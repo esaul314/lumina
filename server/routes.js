@@ -14,6 +14,7 @@ const {
   decodePoolFeedConfigCommand,
   decodePoolKeywordsCommand,
   decodePhotoCommentCommand,
+  decodePhotoCurationCommand,
   decodePhotoRatingCommand,
   decodePoolScopedRecrawlCommand,
   PHOTO_PATCH_COMMAND_ROUTE_SPECS,
@@ -124,6 +125,7 @@ const buildWeatherResponse = buildWeatherDataSnapshot;
  *   io: { emit: (event: string, payload: any) => void },
  *   port: number,
  *   dispatchCommand?: (command: Record<string, any>) => Promise<DispatchResult | null>,
+ *   readPhotoCuration?: (url: string) => Record<string, unknown>,
  *   readPhotoComment?: (photo: Record<string, unknown>) => {key: string, comment: string},
  *   broadcastStateSync?: () => void
  * }} RoutesEnvironment
@@ -182,7 +184,8 @@ module.exports = function configureRoutes({
   now = Date.now,
   dispatchCommand,
   broadcastStateSync,
-  readPhotoComment
+  readPhotoComment,
+  readPhotoCuration = /** @type {((url:string)=>Record<string,unknown>)|undefined} */ (undefined)
 }) {
   const pendingGoogleOAuthStates = new Map();
   const expireGoogleOAuthStates = (currentTime) => [...pendingGoogleOAuthStates]
@@ -948,6 +951,23 @@ module.exports = function configureRoutes({
   const knownCommentPhoto = url => getPhotoByUrl(collections, url, {
     [GOOGLE_PHOTOS_CATEGORY]: googlePhotos.getCachedMediaItems({ readOnly: true, includeUnavailable: true })
   });
+  app.get('/api/admin/photo-curation', privateCommentRoute(createAsyncRoute(async (/** @type {any} */ req, /** @type {any} */ res) => {
+    const url = req.query.url;
+    if (typeof url !== 'string' || !url.trim() || url.length > 8192) return sendError(res, 400, 'A bounded exact photo URL is required.');
+    if (typeof readPhotoCuration !== 'function') return sendError(res, 503, 'Curation reader unavailable.');
+    return res.json(readPhotoCuration(url));
+  })));
+  app.patch('/api/admin/photo-curation', privateCommentRoute(createAsyncRoute(async (/** @type {any} */ req, /** @type {any} */ res) => {
+    if (!req.body || !Object.hasOwn(req.body,'expected')) return sendError(res,428,'Reload curation before saving; a last-read precondition is required.');
+    const command = decodePhotoCurationCommand(req.body);
+    if (!command) return sendError(res,400,'Invalid curation fields, capability or precondition.');
+    if (typeof dispatchCommand !== 'function') return sendError(res,503,'Durable curation dispatcher unavailable.');
+    const result = await dispatchCommand(command);
+    const confirmation = result?.curation;
+    if (confirmation?.url !== command.payload?.url || confirmation?.capability !== 'curated-fields-v1') return sendError(res,503,'Durable curation writer unavailable.');
+    return confirmation.conflict ? res.status(409).json({error:'Curation changed or is no longer editable. Review latest before saving.',latest:confirmation})
+      : res.json(confirmation);
+  })));
   app.get('/api/admin/photo-comment', privateCommentRoute(createAsyncRoute(async (req, res) => {
     const url = req.query.url;
     if (typeof url !== 'string' || !url.trim()) return sendError(res, 400, 'A photo URL is required.');

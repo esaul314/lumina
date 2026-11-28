@@ -20,7 +20,7 @@ function createApplication() {
   const { sendEmailAlert } = require('./services/notifier.js');
   const { screensaverState, buildFeedConfigsFromKeywords } = require('./config/state.js');
   const { defaultCuratedCollections, saveCuratedCollections } = require('./config/collections.js');
-  const { loadCollectionsSnapshot } = require('./config/collectionsCodec.js');
+  const { loadCollectionsSnapshot, readPhotoCuration, commitPhotoCuration } = require('./config/collectionsCodec.js');
   const {
     createActiveCategoryDispatcher,
     loadActiveCategories,
@@ -314,10 +314,11 @@ function createApplication() {
     });
   }
 
-  function getExternalCollections() {
+  /** @param {{readOnly?:boolean}|undefined} [cacheOptions] */
+  function getExternalCollections(cacheOptions = undefined) {
     const googlePhotosPolicy = screensaverState.poolPolicies?.['Google Photos'];
     const googlePhotosItems = applyPoolPolicy(new Date(), googlePhotosPolicy)(
-      googlePhotos.getCachedMediaItems()
+      googlePhotos.getCachedMediaItems(cacheOptions)
     );
 
     return {
@@ -426,11 +427,12 @@ function createApplication() {
     launchChromiumKiosk
   });
 
-  function getRuntimeContext() {
+  /** @param {{readOnly?:boolean}|undefined} [cacheOptions] */
+  function getRuntimeContext(cacheOptions = undefined) {
     return {
       weather: serverWeatherData,
       ...kioskControlRuntime.getRuntimeContext(),
-      externalCollections: getExternalCollections()
+      externalCollections: getExternalCollections(cacheOptions)
     };
   }
 
@@ -484,6 +486,10 @@ function createApplication() {
     return googlePhotos.updateCachedMediaItemMetadata(url, metadata || {});
   };
 
+  /** @param {string} url */
+  const curationContext = url => ({jsonPath, collections:curatedCollections,
+    externalCollections:{'Google Photos':googlePhotos.getCachedMediaItems({readOnly:true, includeUnavailable:true})},
+    googleProxy:googlePhotos.isGooglePhotoProxyUrl(url)});
   const { dispatchCommand, broadcastStateSync, refreshSnapshot } = createDomainDispatcher({
     state: screensaverState,
     collections: curatedCollections,
@@ -500,6 +506,7 @@ function createApplication() {
     persistExternalPhotoMetadata,
     refreshActiveFeed: ({ categories } = {}) => activeFeedRuntime.refreshActiveFeedIfIncluded(categories),
     runCrawler,
+    commitPhotoCuration: payload => commitPhotoCuration(curationContext(payload.url), payload),
     savePhotoComment: ({ url, comment, expected }) => {
       const photo = getPhotoByUrl(curatedCollections, url, { 'Google Photos': googlePhotos.getCachedMediaItems({ readOnly: true, includeUnavailable: true }) });
       if (!photo) throw new Error('Photo identity no longer available.');
@@ -564,6 +571,7 @@ function createApplication() {
     state: screensaverState,
     collections: curatedCollections,
     readPhotoComment: (photo) => photoComments.read(photo),
+    readPhotoCuration: (/** @type {string} */ url) => readPhotoCuration({...curationContext(url), url}).current,
     getWeatherData,
     setWeatherData,
     getEnvironmentData: async () => {

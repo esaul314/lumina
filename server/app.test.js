@@ -24,7 +24,7 @@ function loadIsolated(filename, dependencies, globals = {}, onImport = () => {},
 }
 // App is executed with closed fixture imports, fake timers and the actual vision
 // job module. No private config load, history DB, provider or service is touched.
-function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport = false, port, collectionWriter, weatherService = {}, environmentRefreshFactory, initialState, snapshotLoader, environmentSettings, environmentRead, historyStore } = {}) {
+function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport = false, port, collectionWriter, weatherService = {}, environmentRefreshFactory, initialState, snapshotLoader, environmentSettings, environmentRead, historyStore, curationCodec = {} } = {}) {
   const captured = {}, timers = [], intervals = [], effects = [], calls = [], imports = [], history = [];
   const hit = name => { calls.push(name); failAt[name]?.(); };
   const state = initialState ?? {};
@@ -71,7 +71,7 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
     './services/photoComments.js': { createPhotoCommentStore: capture('comments', { read: () => ({ key: 'url:fixture', comment: '' }), write: (_photo, comment, expected) => { assert.equal(typeof expected,'string'); captured.commentExpected=expected; return { key: 'url:fixture', comment }; } }) },
     './services/notifier.js': { sendEmailAlert: () => hit('email') }, './config/state.js': { screensaverState: state, buildFeedConfigsFromKeywords: () => ({}) },
     './config/collections.js': { defaultCuratedCollections: collections, saveCuratedCollections: collectionWriter ?? ((...args) => effects.push(['persist', ...args])) },
-    './config/collectionsCodec.js': { loadCollectionsSnapshot: snapshotLoader ?? (() => ({ collections, persistedState: { visionConfig: { apiUrl: 'https://vision.example.test' } } })) },
+    './config/collectionsCodec.js': { ...curationCodec, loadCollectionsSnapshot: snapshotLoader ?? (() => ({ collections, persistedState: { visionConfig: { apiUrl: 'https://vision.example.test' } } })) },
     './config/activeCategories.js': { loadActiveCategories: () => ['A'], createActiveCategoryDispatcher: ({ dispatchCommand }) => dispatchCommand },
     './domain/dispatch.js': { createDomainDispatcher: capture('domain', dispatcher) },
     './domain/poolRetention.js': { applyPoolPolicy: () => values => values },
@@ -86,7 +86,7 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
     } },
     './runtime/idleDaemon.js': { createIdleDaemonRuntime: () => ({ notifyActivity: noop, start: () => hit('idle.start'), stop: () => hit('idle.stop') }) },
     './runtime/kioskControl.js': { createKioskControlRuntime: () => ({ getRuntimeContext: () => ({}), killKioskBrowser: () => hit('kiosk.stop') }) },
-    './services/system.js': {}, './services/weather.js': weatherService, './services/googlePhotos.js': { getCachedMediaItems: options => { captured.googleReadOptions=options; return []; } },
+    './services/system.js': {}, './services/weather.js': weatherService, './services/googlePhotos.js': { isGooglePhotoProxyUrl:value=>Boolean(require('./services/googlePhotosCache.js').getGooglePhotoMediaItemId(value)), getCachedMediaItems: options => { captured.googleReadOptions=options; return []; } },
     './services/sentiment.js': {}, './services/ecowitt.js': { createEcowittRuntime: capture('ecowitt', {}) }, './services/sensorHistory.js': { ...require('./services/sensorHistory.js'), createSensorHistoryStore: options => { hit('history.open'); history.push(options); return historyStore ?? { close: () => hit('history.close'), record: () => hit('history.record') }; } },
     './config/localSettings.js': {}, './services/sensorPlatform.js': { createSensorPlatform: () => ({ read: async () => environmentRead?.(), start: () => hit('sensor.start'), stop: () => hit('sensor.stop') }) },
     './domain/environmentSettings.js': { normalizeEnvironmentSettings: () => environmentSettings ?? ({}), toRuntimeSettings: () => ({}) },
@@ -661,7 +661,9 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
   };
   const reconstruct = () => {
     const h = appFixture('test', { initialState: defaultState(), collectionWriter: writerModule.exports.saveCuratedCollections,
-      snapshotLoader: options => codec.loadCollectionsSnapshot({ ...options, jsonPath }) });
+      snapshotLoader: options => codec.loadCollectionsSnapshot({ ...options, jsonPath }),
+      curationCodec:{readPhotoCuration:options=>codec.readPhotoCuration({...options,jsonPath}),
+        commitPhotoCuration:(options,payload)=>{if(failWrite)throw new Error('Fixture curation disk unavailable');return codec.commitPhotoCuration({...options,jsonPath},payload);}} });
     h.exports.createApplication();
     return h;
   };
@@ -1102,3 +1104,18 @@ test('client sparkline independent C/F scales, missing metrics, gaps, freshness 
   const delta={...environment,units:{temperature:'F'},trend:{observedAt:environment.observedAt,referenceAt:new Date(now-86400000).toISOString(),temperatureC:2,humidityPercent:-5}};
   assert(formatIndoorTrend(delta,now).text.includes('+3.6°F'));
 });
+
+
+test('assembled curation composition wires current read-only ownership, actual file CAS and engine confirmation',()=>withBadgeFixture(async f=>{
+  const url='curated-fixture',read=()=>f.h.captured.routes.readPhotoCuration(url);
+  const dispatcher=require('./domain/dispatch.js').createDomainDispatcher(f.h.captured.domain);
+  const before=read();assert.equal(before.editable,true);assert.equal(before.occurrences[0].savedScore,6);
+  const payload={url,capability:'curated-fields-v1',expected:before.expected,patch:{rating:9,loved:true}};
+  const saved=await dispatcher.dispatchCommand({type:'set-photo-curation',payload});
+  assert.deepEqual(f.h.captured.googleReadOptions,{readOnly:true,includeUnavailable:true});
+  assert.equal(saved.curation.occurrences[0].savedScore,9);assert.equal(f.disk().feeds.A[0].loved,true);
+  assert.equal(f.reconstruct().captured.domain.collections.A[0].rating,9);
+  f.fail(true);const latest=read();
+  await assert.rejects(dispatcher.dispatchCommand({type:'set-photo-curation',payload:{...payload,expected:latest.expected,patch:{rating:3}}}),/disk unavailable/);
+  assert.equal(f.h.captured.domain.collections.A[0].rating,9);assert.equal(f.disk().feeds.A[0].rating,9);
+},{raw:{feeds:{A:[{url:'curated-fixture',rating:6,loved:false,title:'Existing',cropPercent:20}]}}}));
