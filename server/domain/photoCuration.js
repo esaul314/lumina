@@ -1,0 +1,77 @@
+// @ts-check
+const { createHash } = require('node:crypto');
+/** Classify saved metadata without coercion or a claim of human provenance. @param {unknown} value */
+const savedScore = value => typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 10 ? value : null;
+/** @param {unknown} value */
+const scoreState = value => value === null || value === undefined ? 'unrated' : savedScore(value) !== null ? 'scored' : 'unknown';
+/** @param {unknown} value */
+const membershipState = value => value === true ? 'true' : value === false ? 'false' : 'unknown';
+// Saved-field fingerprints are observations, not media identities or durable revisions.
+/** @typedef {{rating?:number|null,loved?:boolean}} CurationPatch */
+/** @typedef {{url:string,patch:CurationPatch,expected:{revision:string,owners:string},capability:string}} CurationPayload */
+/** @typedef {{pool:string,index:number,row:Record<string,unknown>}} CurationRow */
+/** @param {unknown} value */
+const fingerprint = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
+const record = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+/** @param {Record<string,unknown>} collections @param {string} url @returns {CurationRow[]} */
+const curationRows = (collections, url) => Object.entries(collections).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+  .flatMap(([pool, rows]) => Array.isArray(rows) ? rows.flatMap((row,index) => row?.url === url ? [{pool,index,row}] : []) : []);
+/** @param {Record<string,unknown>} row */
+const observedFields = row => [scoreState(row.rating), savedScore(row.rating), membershipState(row.loved),
+  scoreState(row.rating) === 'unknown' ? fingerprint(row.rating) : null,
+  membershipState(row.loved) === 'unknown' ? fingerprint(row.loved ?? null) : null];
+/** @param {CurationRow[]} rows @param {string} url */
+const curationRevision = (rows,url) => fingerprint([url,rows.map(({pool,index,row}) => [pool,index,...observedFields(row)])]);
+/** @param {CurationRow[]} rows @param {string} url */
+const curationOwners = (rows,url) => fingerprint([url,rows.map(({pool,index}) => [pool,index])]);
+/** @param {unknown} patch @returns {patch is CurationPatch} */
+const curationPatchValid = patch => record(patch) && Object.keys(patch).length > 0
+  && Object.keys(patch).every(key => key === 'rating' ? patch.rating === null || savedScore(patch.rating) !== null
+    : key === 'loved' && typeof patch.loved === 'boolean');
+/** @param {unknown} value */
+const token = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+/** @param {unknown} input @returns {CurationPayload|null} */
+const curationPatchRequest = input => record(input) && typeof input.url === 'string' && input.url.trim() && input.url.length <= 8192
+  && input.capability === 'curated-fields-v1' && curationPatchValid(input.patch)
+  && record(input.expected) && token(input.expected.revision) && token(input.expected.owners)
+  && Object.keys(input).every(key => ['url', 'patch', 'expected', 'capability'].includes(key))
+  ? {url:input.url, patch:{...input.patch}, expected:{revision:/** @type {string} */(input.expected.revision), owners:/** @type {string} */(input.expected.owners)}, capability:input.capability} : null;
+
+/** Pure readiness and allowlisted confirmation; raw private/provider fields never leave this boundary.
+ * @param {{url:string,collections:Record<string,unknown>,persisted:Record<string,unknown>,externalCollections?:Record<string,unknown>,googleProxy?:boolean}} input */
+const projectPhotoCuration = ({url, collections, persisted, externalCollections = {}, googleProxy = false}) => {
+  const rows = curationRows(persisted, url), runtime = curationRows(collections, url);
+  const external = curationRows(externalCollections, url).length > 0;
+  const reason = googleProxy ? 'Google proxy rows are read-only in this editor.'
+    : external ? (runtime.length ? 'Mixed local/external ownership is read-only.' : 'External rows are read-only.')
+      : !rows.length || !runtime.length ? 'Image is no longer present in both local runtime and saved collections.'
+        : curationRevision(rows,url) !== curationRevision(runtime,url) ? 'Runtime and saved curation differ. Refresh the admin after resolving the existing writer.' : '';
+  return {url, capability:'curated-fields-v1', editable:!reason, reason, count:rows.length,
+    expected:{revision:curationRevision(rows,url), owners:curationOwners(rows,url)},
+    occurrences:rows.slice(0, 20).map(({pool, row}) => ({pool:pool.slice(0,200), savedScore:savedScore(row.rating), scoreState:scoreState(row.rating), membership:membershipState(row.loved)}))};
+};
+/** CAS decision protects owner changes; identical retry confirms actual current disk, not a prior echo.
+ * @param {ReturnType<typeof projectPhotoCuration>} current @param {Record<string,unknown>} persisted @param {CurationPayload} payload */
+const decidePhotoCuration = (current, persisted, {url, expected, patch}) => !current.editable
+  || current.expected.owners !== expected.owners ? 'conflict'
+  : current.expected.revision === expected.revision ? 'write'
+    : curationRows(persisted, url).every(({row}) => Object.entries(patch).every(([key, value]) => row[key] === value)) ? 'confirmed' : 'conflict';
+/** @param {Record<string,unknown>} collections @param {string} url @param {CurationPatch} patch */
+const patchCuratedRows = (collections, url, patch) => Object.fromEntries(Object.entries(collections)
+  .map(([pool, rows]) => [pool, Array.isArray(rows) ? rows.map(row => row?.url === url ? {...row, ...patch} : row) : rows]));
+
+/** Only the original runtime observation can prove an uncertain rename committed this patch.
+ * Compare every saved field/occurrence position after the patch; never repair arbitrary divergence.
+ * Other metadata/private sections are neither restored nor rewritten.
+ * @param {Parameters<typeof projectPhotoCuration>[0]} context @param {CurationPayload} payload
+ */
+const confirmCommittedPhotoCuration = (context, {url,expected,patch}) => {
+  const original = projectPhotoCuration({...context,url,persisted:context.collections});
+  const confirmed = projectPhotoCuration({...context,url,collections:patchCuratedRows(context.collections,url,patch)});
+  return original.editable && original.expected.owners === expected.owners
+    && original.expected.revision === expected.revision && confirmed.editable
+    && confirmed.expected.owners === expected.owners ? confirmed : null;
+};
+
+module.exports = { savedScore, scoreState, membershipState, curationPatchRequest, projectPhotoCuration, decidePhotoCuration, patchCuratedRows, confirmCommittedPhotoCuration };

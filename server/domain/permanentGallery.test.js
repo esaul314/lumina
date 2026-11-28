@@ -251,3 +251,53 @@ test('selection200 cap is all-or-nothing for a page and duplicates at limit neve
   const readd=updateGallerySelection(room,{type:'add',photos:[{...photo(0),title:'New observation'}],scope:'Third'});
   assert.equal(readd.items.at(-1).title,'New observation');assert.equal(readd.items.length,200);
 });
+
+test('curation pure readiness classifies malformed legacy fields, duplicates, missing owners and bounded observations without mutation',()=>{
+  const {projectPhotoCuration,curationPatchRequest,decidePhotoCuration,patchCuratedRows}=require('./photoCuration.js');
+  const values=[undefined,null,0,'5',false,{},1,10];
+  const collections={A:values.map(rating=>({url:'same',rating,loved:rating===1?true:rating===10?false:undefined,comment:'PRIVATE'}))};
+  const before=JSON.stringify(collections), current=projectPhotoCuration({url:'same',collections,persisted:collections});
+  assert.equal(current.count,8);assert.equal(current.editable,true);
+  assert.deepEqual(current.occurrences.map(r=>r.scoreState),['unrated','unrated','unknown','unknown','unknown','unknown','scored','scored']);
+  assert(!JSON.stringify(current).includes('PRIVATE'));
+  const payload=curationPatchRequest({url:'same',capability:'curated-fields-v1',expected:current.expected,patch:{loved:true}});
+  assert.equal(decidePhotoCuration(current,collections,payload),'write');
+  const changed=patchCuratedRows(collections,'same',payload.patch), latest=projectPhotoCuration({url:'same',collections:changed,persisted:changed});
+  assert.equal(decidePhotoCuration(latest,changed,payload),'confirmed');
+  assert.equal(decidePhotoCuration(latest,changed,{...payload,patch:{rating:2}}),'conflict');
+  const moved={B:changed.A};const movedView=projectPhotoCuration({url:'same',collections:moved,persisted:moved});
+  assert.equal(decidePhotoCuration(movedView,moved,payload),'conflict');
+  const other={A:collections.A.map(row=>({...row,url:'different'}))};
+  assert.notDeepEqual(projectPhotoCuration({url:'different',collections:other,persisted:other}).expected,current.expected,'observations bind exact URL');
+  assert.equal(JSON.stringify(collections),before);
+  const huge={A:Array.from({length:10000},()=>({url:'same',rating:5,loved:true}))};
+  const bounded=projectPhotoCuration({url:'same',collections:huge,persisted:huge});assert.equal(bounded.count,10000);assert.equal(bounded.occurrences.length,20);
+  assert.equal(projectPhotoCuration({url:'same',collections,persisted:collections,googleProxy:true}).editable,false);
+});
+
+test('curation session transitions are immutable, bounded, URL/request isolated and explicitly reconcile conflicts',async()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/permanentGallery.js'),'utf8');
+  const {updateCurationEntries:step,readCurationResult:read,canRetainCuration,curationSavedValue}=await import('data:text/javascript,'+encodeURIComponent(source));
+  const {projectPhotoCuration}=require('./photoCuration.js');
+  const collections={A:[{url:'a',rating:null,loved:true}]};
+  const result=read(projectPhotoCuration({url:'a',collections,persisted:collections}),'a');
+  assert.throws(()=>read({...result,url:'other'},'a'));assert.throws(()=>read({...result,capability:'old'},'a'));
+  const request=Symbol(),saveRequest=Symbol();let state=step(Object.freeze([]),{url:'a',type:'read',request});
+  state=step(state,{url:'a',type:'loaded',request,result});assert.equal(curationSavedValue(result,'rating'),'null');
+  const original=JSON.stringify(state);Object.freeze(state[0].draft);Object.freeze(state[0]);Object.freeze(state);
+  let draft=step(state,{url:'a',type:'edit',field:'rating',value:'8'});assert.equal(draft[0].draft.rating,8);assert.equal(JSON.stringify(state),original);
+  assert.equal(step(draft,{url:'a',type:'loaded',request:Symbol(),result}),draft);
+  draft=step(draft,{url:'a',type:'saving',request:saveRequest});
+  assert.equal(step(draft,{url:'other',type:'saved',request:saveRequest,result}),draft);
+  assert.equal(step(draft,{url:'a',type:'saved',request:Symbol(),result}),draft);
+  draft=step(draft,{url:'a',type:'conflict',request:saveRequest,result});assert.equal(draft[0].draft.rating,8);
+  draft=step(draft,{url:'a',type:'reconcile',keep:true});assert.equal(draft[0].draft.rating,8);assert.equal(draft[0].latest,undefined);
+  draft=step(draft,{url:'a',type:'cancel'});assert.deepEqual(draft[0].draft,{});
+  for(let i=0;i<16;i++){
+    const url='u'+i,r=Symbol();draft=step(draft,{url,type:'read',request:r});
+    draft=step(draft,{url,type:'loaded',request:r,result:{...result,url}});
+    draft=step(draft,{url,type:'edit',field:'rating',value:'5'});
+  }
+  assert.equal(draft.length,16);assert.equal(canRetainCuration(draft,'extra'),false);
+  assert.equal(step(draft,{url:'extra',type:'read',request:Symbol()}),draft);
+});

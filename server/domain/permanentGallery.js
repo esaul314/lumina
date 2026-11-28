@@ -9,12 +9,7 @@ const pageInteger = (value, fallback) => value === undefined ? fallback
 const normalize = value => value.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
 const sorts = ['stored', 'title', 'title-desc', 'author', 'author-desc', 'pool', 'pool-desc', 'score', 'score-desc'];
 
-/** Classify saved metadata without coercion or a claim of human provenance. @param {unknown} value */
-const savedScore = value => typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 10 ? value : null;
-/** @param {unknown} value */
-const scoreState = value => value === null || value === undefined ? 'unrated' : savedScore(value) !== null ? 'scored' : 'unknown';
-/** @param {unknown} value */
-const membershipState = value => value === true ? 'true' : value === false ? 'false' : 'unknown';
+const { savedScore, scoreState, membershipState } = require('./photoCuration.js');
 const exclusionLabels = { banned: 'Banned rating', broken: 'Marked broken', keyword: 'Excluded keyword' };
 const filterOptions = {
   score: ['any', 'scored', 'unrated', 'unknown', ...Array.from({ length: 10 }, (_, i) => String(i + 1))],
@@ -65,7 +60,7 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], excludedKeywo
   const status = source?.status ?? 'unavailable';
   const owners = scope === 'permanent' ? Object.entries(collections).concat([['Google Photos', googlePhotos]])
     : scope === 'google-cache' ? [['Google Photos', googlePhotos]]
-      : scope.startsWith('local:') && Object.hasOwn(collections, scope.slice(6)) ? [[scope.slice(6), collections[scope.slice(6)]]] : [];
+      : scope.startsWith('local:') && Object.prototype.hasOwnProperty.call(collections, scope.slice(6)) ? [[scope.slice(6), collections[scope.slice(6)]]] : [];
   const seen = new Set();
   const rows = owners.flatMap(([pool, photos]) => Array.isArray(photos) ? photos
     .filter(photo => photo && typeof photo.url === 'string' && photo.url.trim()
