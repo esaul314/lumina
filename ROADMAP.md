@@ -566,27 +566,17 @@ measurable CPU/memory savings, visual sufficiency, and reliable recovery. The
 canonical state, selectors, metadata, and persistence layers should remain
 shared if this feature is pursued.
 
-### Beautiful Code Spotlight — later candidate (Alex, 2026-11-24)
+### Beautiful Code Spotlight — monthly documentation upkeep
 
-Use a dedicated, repository-versioned prompt to ask an AI agent to select a code
-snippet it considers especially beautiful and explain why. Showcase Lumina's
-project-wide declarative/functional objective: clarity, composition, useful lawful
-abstractions and modern language constructs, not cleverness or shortest code.
-Retain the source path, revision and enough context to understand the selection;
-link existing tests where relevant. Review the existing tracked
-[Code Spotlight](CODE_SPOTLIGHT.md) every few months: check its last entry, verify
-the snippet against the current source/revision and linked tests, and refresh
-only when useful. This is a light review cadence, not an enabled schedule or a
-request to refresh the current entry now. [Coding conventions](CONVENTIONS.md)
-continue to own the functional/declarative objective.
+Refresh the [Code Spotlight](CODE_SPOTLIGHT.md) roughly monthly without waiting
+for a reminder from Alex. Select a fresh example of clear, maintainable
+functional or declarative code; cite its source revision and relevant tests,
+explain the tradeoff, and retain the prior selection in the review log. The
+native monthly job updates the document itself. Coordinate with the current
+writer; the job does not change application behavior, deploy, or push.
 
-Deferred until selected: agree the AI prompt, optional admin/TV presentation and
-simple repeat-selection policy. Prefer one reviewed
-output through the existing agent/workflow rather than a new service, selection
-DB or scheduler. Alex recalls a similar pdf_chunker idea; verify/reuse its useful
-parts during design, without assuming that feature already exists. Acceptance:
-a representative selection and explanation are useful to Alex and match actual
-source; no application behavior or public publication is implied by capture.
+Optional AI prompt design and admin/TV presentation remain deferred. No new
+runtime service, selection database or application scheduler is needed.
 
 ## Current Baseline
 
