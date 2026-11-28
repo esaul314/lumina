@@ -1790,12 +1790,147 @@ async function runCurationGallery(browser) {
   console.log('PASS: curation finder advanced disclosure, filters AND before paging, inspector context, score sorting, coherent reset, stale read isolation and responsive targets');
 }
 
+
+async function runSelectionGallery(browser) {
+  await withFixture(browser,async({page,fixture})=>{
+    fixture.collections.Selection=Array.from({length:240},(_,i)=>({...photo('select-'+i),title:'Select '+String(i).padStart(3,'0'),loved:true}));
+    fixture.collections.Other=[{...photo('select-0'),title:'Changed duplicate label',loved:true},{...photo('other'),title:'Other observation',loved:true}];
+    const before=structuredClone(fixture.collections),remote=await page.context().newPage();
+    const apiReads=[],writes=[],images=[];const errors=[];
+    remote.on('pageerror',e=>errors.push(e.message));
+    remote.on('request',r=>{
+      if(r.method()!=='GET'&&r.method()!=='HEAD'&&!new URL(r.url()).pathname.startsWith('/socket.io/'))writes.push(r.method());
+      if(new URL(r.url()).pathname==='/api/admin/permanent-gallery')apiReads.push(r.url());
+      if(r.resourceType()==='image')images.push(r.url());
+    });
+    try{
+      await remote.setViewportSize({width:320,height:900});await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      const toggle=remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true});await toggle.click();
+      const gallery=remote.locator('.permanent-gallery'),scope=gallery.getByLabel('Collection scope');
+      const counts=gallery.locator('[aria-label="Temporary selection counts"]'),bulk=gallery.getByRole('button',{name:'Add current page to selection',exact:true});
+      await scope.selectOption('local:Selection');await expect(gallery.locator('p[role="status"]')).toContainText('240 images');
+      const initialReads=apiReads.length;
+      await remote.evaluate(()=>{
+        window.__selectionStorageWrites=[];
+        const set=Storage.prototype.setItem,remove=Storage.prototype.removeItem,clear=Storage.prototype.clear;
+        Storage.prototype.setItem=function(key,value){window.__selectionStorageWrites.push(['set',key]);return set.call(this,key,value);};
+        Storage.prototype.removeItem=function(key){window.__selectionStorageWrites.push(['remove',key]);return remove.call(this,key);};
+        Storage.prototype.clear=function(){window.__selectionStorageWrites.push(['clear']);return clear.call(this);};
+      });
+      const initialHistory=await remote.evaluate(()=>({state:JSON.stringify(history.state),length:history.length}));
+      const check=gallery.getByRole('checkbox',{name:'Select Select 000',exact:true});
+      await check.focus();await remote.keyboard.press('Space');await expect(check).toBeChecked();
+      assert.equal(apiReads.length,initialReads,'individual selection is local');
+      assert.deepEqual(await remote.evaluate(()=>({state:JSON.stringify(history.state),length:history.length})),initialHistory,'selection never adds a history entry');
+      await expect(gallery.getByRole('region',{name:'Expanded collection image'})).toHaveCount(0);
+      await expect(counts).toContainText('1 selected · 1 on current ready page · 0 off page');
+      await gallery.getByRole('button',{name:'Open Select 000',exact:true}).click();await remote.keyboard.press('Escape');
+      await expect(check).toBeChecked();
+      await gallery.getByRole('button',{name:'Open Select 000',exact:true}).click();await remote.goBack();
+      await expect(check).toBeChecked();await expect(gallery.getByRole('region',{name:'Expanded collection image'})).toHaveCount(0);
+      await bulk.click();await expect(counts).toContainText('24 selected · 24 on current ready page · 0 off page');
+      await gallery.getByRole('button',{name:'Next page',exact:true}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('Page 2 of 10');
+      await expect(counts).toContainText('24 selected · 0 on current ready page · 24 off page');
+      await bulk.click();await expect(counts).toContainText('48 selected');
+      await scope.selectOption('local:Other');await expect(gallery.locator('p[role="status"]')).toContainText('2 images');
+      await expect(gallery.getByRole('checkbox',{name:'Select Changed duplicate label',exact:true})).toBeChecked();
+      await expect(counts).toContainText('48 selected · 1 on current ready page · 47 off page');
+      const search=gallery.getByLabel('Search saved text');
+      await search.fill('Other observation');await search.press('Enter');
+      await expect(counts).toContainText('48 selected · 0 on current ready page · 48 off page');
+      await bulk.click();await expect(counts).toContainText('49 selected');
+      await gallery.locator('.gallery-filters summary').click();
+      await gallery.getByLabel('Saved score',{exact:true}).selectOption('unrated');
+      await expect(gallery).toContainText('No images match');
+      await expect(counts).toContainText('49 selected · 0 on current ready page · 49 off page');
+      await gallery.getByLabel('Sort images').selectOption('score-desc');
+      await expect(gallery).toContainText('No images match');await expect(counts).toContainText('49 selected');
+      await gallery.getByRole('button',{name:'Reset search and filters',exact:true}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('2 images');
+      const review=gallery.locator('.gallery-selection summary');await review.focus();await remote.keyboard.press('Enter');
+      const selected=gallery.getByRole('list',{name:'Selected observations',exact:true});await expect(selected.locator('li')).toHaveCount(49);
+      await expect(selected.locator('li').first()).toContainText('Select 000');await expect(selected).not.toContainText('Changed duplicate label');
+      assert.equal(await selected.locator('img').count(),0,'review never mounts originals');
+      const reads=apiReads.length;
+      await gallery.getByRole('button',{name:'Remove selection 1',exact:true}).focus();await remote.keyboard.press('Enter');
+      await expect(gallery.getByRole('heading',{name:'Previously observed · unvalidated',exact:true})).toBeFocused();
+      await expect(counts).toContainText('48 selected');assert.equal(apiReads.length,reads,'review removal is local');
+      await gallery.getByRole('button',{name:'Clear temporary selection',exact:true}).click();await expect(counts).toContainText('0 selected');
+      await scope.selectOption('local:Selection');await expect(gallery.locator('p[role="status"]')).toContainText('240 images');
+      // Reach192, reject whole24 page, fill remaining8 individually, then reject one more.
+      await bulk.click();
+      for(let pageNumber=2;pageNumber<=8;pageNumber++){
+        await gallery.getByRole('button',{name:'Next page',exact:true}).click();
+        await expect(gallery.locator('p[role="status"]')).toContainText('Page '+pageNumber+' of 10');await bulk.click();
+      }
+      await expect(counts).toContainText('192 selected');
+      await gallery.getByRole('button',{name:'Next page',exact:true}).click();await expect(gallery.locator('p[role="status"]')).toContainText('Page 9 of 10');
+      await bulk.click();await expect(gallery.locator('.gallery-selection-notice')).toContainText('limit 200. Selection unchanged');
+      await expect(counts).toContainText('192 selected');
+      const checks=gallery.getByRole('checkbox');
+      for(let i=0;i<8;i++)await checks.nth(i).check();
+      await expect(counts).toContainText('200 selected');await checks.nth(8).click();
+      await expect(checks.nth(8)).not.toBeChecked();await expect(counts).toContainText('200 selected');
+      await expect(selected.locator('li')).toHaveCount(200);assert.equal(await selected.locator('img').count(),0);
+      assert.equal(await gallery.locator('.permanent-gallery-grid > li').count(),24);
+      const lastPagePayload=await(await remote.request.get(apiReads.at(-1))).json();
+      const delayed=[];
+      await remote.route('**/api/admin/permanent-gallery?*',route=>{delayed.push(route);});
+      await gallery.getByRole('button',{name:'Refresh collection',exact:true}).click();
+      await expect.poll(()=>delayed.length).toBe(1);
+      await expect(bulk).toBeDisabled();await expect(checks.first()).toBeDisabled();
+      await expect(counts).toContainText('Current page unavailable');
+      await delayed.shift().fulfill({status:503,body:'fixture failed read'});
+      await expect(gallery.getByRole('alert')).toContainText('could not be loaded');
+      await expect(bulk).toBeDisabled();await expect(counts).toContainText('200 selected');
+      await gallery.getByRole('button',{name:'Retry collection',exact:true}).click();await expect.poll(()=>delayed.length).toBe(1);
+      // Change context before a held old read returns; selection and counts cannot derive from it.
+      await scope.selectOption('local:Other');await expect.poll(()=>delayed.length).toBe(2);
+      const stale=delayed.shift(),current=delayed.shift();
+      await current.continue();await expect(gallery.locator('p[role="status"]')).toContainText('2 images');
+      await stale.fulfill({status:200,contentType:'application/json',body:JSON.stringify(lastPagePayload)}).catch(()=>{});
+      await expect(gallery.getByRole('alert')).toHaveCount(0);
+      await expect(gallery.locator('p[role="status"]')).toContainText('2 images');
+      await expect(counts).toContainText('200 selected · 1 on current ready page · 199 off page');
+      await remote.unroute('**/api/admin/permanent-gallery?*');
+      // Deleting/renaming source does not turn stored observations into validated rows.
+      delete fixture.collections.Selection;
+      await gallery.getByRole('button',{name:'Refresh collection',exact:true}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('2 images');
+      await expect(selected.locator('li')).toHaveCount(200);await expect(gallery).toContainText('not confirmed current membership or availability');
+      for(const width of [320,375,1280]){
+        await remote.setViewportSize({width,height:900});assert(await gallery.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'selection reflow');
+        await remote.screenshot({path:path.join(captureDirectory,'selection-'+width+'.png')});
+      }
+      const galleryImages=await gallery.locator('img').count();assert(galleryImages<=24,'review adds no image mounts');
+      await toggle.click();await toggle.click();await expect(counts).toContainText('0 selected');
+      await expect(gallery.getByRole('list',{name:'Selected observations',exact:true})).toHaveCount(0);
+      assert.deepEqual(await remote.evaluate(()=>window.__selectionStorageWrites),[],'selection never writes browser storage');
+      const firstAfterClose=gallery.getByRole('checkbox').first();await firstAfterClose.check();await expect(counts).toContainText('1 selected');
+      await remote.reload();
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await toggle.click();await expect(counts).toContainText('0 selected');
+      const stateKeys=await remote.evaluate(()=>JSON.stringify(history.state));assert(!stateKeys.includes('/fixtures/'));
+      assert.equal(writes.length,0);assert.equal(fixture.persistence.collections.length,0);
+      assert.equal(fixture.events.filter(e=>['next-photo','mark-photo-broken','patch-state'].includes(e.event)).length,0);
+      assert.deepEqual(errors,[]);
+      // Fixture itself intentionally deleted one pool; compare all surviving bytes.
+      delete before.Selection;assert.deepEqual(fixture.collections,before);
+      fs.writeFileSync(path.join(captureDirectory,'selection-readonly.json'),JSON.stringify({maximumReviewItems:200,gridItemsBound:24,reviewImages:0,galleryImages,apiReads:apiReads.length,imageRequests:images.length,mutations:writes.length,fixturePersistenceCalls:0},null,2));
+    }finally{await remote.close();}
+  });
+  console.log('PASS: deliberate temporary selection keyboard/inspection separation, page-only cap200/dedupe, scope/query/race/removal honesty, text-only review and close clearing');
+}
+
 async function main() {
   const browser = await chromium.launch({
     executablePath: process.env.LUMINA_CHROMIUM_PATH || '/usr/bin/chromium-browser',
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if(process.env.LUMINA_TEST_ONLY_SELECTION==='1'){await runSelectionGallery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_CURATION==='1'){await runCurationGallery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SCOPES==='1'){await runScopedGallery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BROWSE==='1'){await runGalleryExperience(browser);return;}
@@ -1867,6 +2002,7 @@ async function main() {
     await runGalleryExperience(browser);
     await runScopedGallery(browser);
     await runCurationGallery(browser);
+    await runSelectionGallery(browser);
   } finally {
     await browser.close();
   }

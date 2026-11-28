@@ -205,3 +205,49 @@ test('numeric score sort missing-last both directions, deterministic ties and qu
     assert.throws(()=>readPermanentGallery({...page,photos:page.photos.map((p,i)=>i?p:{...p,...patch})}),/Invalid permanent/);
   }
 });
+
+
+test('temporary selection is immutable exact-URL first-observation dedupe with owned metadata only', async () => {
+  const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/permanentGallery.js'),'utf8');
+  const {emptyGallerySelection,updateGallerySelection}=await import('data:text/javascript,'+encodeURIComponent(source));
+  const photo=(url,title='Original')=>({url,title,pool:'Pool',author:'Artist',savedScore:4,scoreState:'scored',membership:'true',exclusions:['Marked broken'],comment:'PRIVATE',googleId:'same-id'});
+  const original=photo('https://fixture.test/A?x=1&y=2');
+  Object.freeze(original.exclusions);Object.freeze(original);
+  const initial=Object.freeze({items:Object.freeze([]),notice:''}),input=Object.freeze([original,Object.freeze({...original,title:'Duplicate'})]);
+  const first=updateGallerySelection(initial,{type:'add',photos:input,scope:'Old scope'});
+  assert.equal(first.items.length,1);assert.equal(first.items[0].title,'Original');assert.equal(first.items[0].observedScope,'Old scope');
+  assert.notEqual(first.items[0],original);assert.notEqual(first.items[0].exclusions,original.exclusions);
+  assert(!JSON.stringify(first).includes('PRIVATE'));assert(!JSON.stringify(first).includes('same-id'));
+  const observed=Object.freeze({...first,items:Object.freeze(first.items.map(Object.freeze))});
+  const variants=[photo(original.url,'New label'),photo('https://fixture.test/A?y=2&x=1'),photo('https://fixture.test/a?x=1&y=2'),photo('https://fixture.test/changed-url')];
+  const next=updateGallerySelection(observed,{type:'add',photos:Object.freeze(variants),scope:'Renamed scope'});
+  assert.equal(next.items.length,4);assert.equal(next.items[0],first.items[0]);
+  assert.equal(next.items[0].title,'Original');assert.equal(next.items[0].observedScope,'Old scope');
+  assert.deepEqual(next.items.map(p=>p.url),[original.url,...variants.slice(1).map(p=>p.url)]);
+  const removed=updateGallerySelection(next,{type:'remove',url:original.url});assert.equal(removed.items.length,3);
+  assert.equal(updateGallerySelection(removed,{type:'clear'}).items.length,0);
+  assert.deepEqual(initial,emptyGallerySelection());assert.equal(observed.items.length,1);
+  const invalid=updateGallerySelection(initial,{type:'add',photos:[original,null],scope:'Pool'});
+  assert.equal(invalid.items,initial.items);assert.match(invalid.notice,/invalid/);
+});
+
+test('selection200 cap is all-or-nothing for a page and duplicates at limit never replace observations', async () => {
+  const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/permanentGallery.js'),'utf8');
+  const {emptyGallerySelection,updateGallerySelection,GALLERY_SELECTION_LIMIT}=await import('data:text/javascript,'+encodeURIComponent(source));
+  const photo=i=>({url:'u'+i,title:'Observed '+i,pool:'Pool',exclusions:[]});
+  let state=emptyGallerySelection();
+  state=updateGallerySelection(state,{type:'add',photos:Array.from({length:199},(_,i)=>photo(i)),scope:'First scope'});
+  const before=JSON.stringify(state);
+  const rejected=updateGallerySelection(state,{type:'add',photos:[photo(199),photo(200)],scope:'Second'});
+  assert.equal(rejected.items,state.items);assert.match(rejected.notice,/limit 200.*unchanged/);
+  assert.equal(JSON.stringify(state),before);
+  const full=updateGallerySelection(state,{type:'add',photos:[photo(198),photo(199)],scope:'Second'});
+  assert.equal(full.items.length,GALLERY_SELECTION_LIMIT);assert.equal(full.items.at(-1).observedScope,'Second');
+  const duplicate=updateGallerySelection(full,{type:'add',photos:[{...photo(0),title:'Replacement'}],scope:'Third'});
+  assert.equal(duplicate.items,full.items);assert.equal(duplicate.items[0].title,'Observed 0');
+  const blocked=updateGallerySelection(full,{type:'add',photos:[photo(201)],scope:'Third'});
+  assert.equal(blocked.items,full.items);
+  const room=updateGallerySelection(full,{type:'remove',url:'u0'});
+  const readd=updateGallerySelection(room,{type:'add',photos:[{...photo(0),title:'New observation'}],scope:'Third'});
+  assert.equal(readd.items.at(-1).title,'New observation');assert.equal(readd.items.length,200);
+});
