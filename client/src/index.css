@@ -295,13 +295,16 @@ body {
   grid-column: 2;
   grid-row: 1;
   justify-self: flex-end;
-  display: flex;
   align-items: center;
-  gap: 32px;
-  min-width: 480px;
+  gap: 20px;
+  width: min(760px, 100%);
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 1px minmax(150px, .7fr);
 }
 
 .weather-main {
+  min-width: 0;
   display: flex;
   flex-direction: column;
 }
@@ -352,7 +355,14 @@ body {
   color: rgba(255, 255, 255, 0.62);
   letter-spacing: 0.02em;
   margin-top: 10px;
-  white-space: nowrap;
+  white-space: normal;
+}
+
+/* ponytail: reserve only enabled indoor presentation, not content-dependent rows. */
+.indoor-readings {
+  height: 2.8em;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .indoor-environment span {
@@ -385,12 +395,15 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 24px;
-  font-size: 1.3rem;
+  gap: 8px;
+  font-size: clamp(.85rem, 1.1vw, 1.3rem);
   font-weight: 400;
   color: rgba(255, 255, 255, 0.9);
   text-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
 }
+
+.forecast-day > span:last-child { white-space: nowrap; }
+.forecast-day > span:nth-child(2), .forecast-day > span:nth-child(2) span { min-width: 0; overflow-wrap: anywhere; }
 
 .forecast-day-name {
   opacity: 0.75;
@@ -2478,30 +2491,19 @@ summary.remote-section-title::-webkit-details-marker {
 }
 .pool-lifecycle-footer [role="status"] { color: rgba(255,255,255,0.85); }
 
-/* Keep elapsed comparisons subordinate to readings, absent states reserve no row. */
-.indoor-trend {
-  font-size: 0.75rem;
-  line-height: 1.35;
-  color: rgba(255, 255, 255, 0.9);
-  white-space: normal;
-  max-width: 270px;
-  margin-top: 3px;
-}
 
-/* The existing TV card's 480px minimum clips comparisons on phone viewports.
-   Stack existing widgets only at narrow widths; retain every forecast/day. */
-@media (max-width: 1000px) {
+/* Stack bounded weather tracks on narrow screens; retain every forecast/day. */
+@media (max-width: 1200px) {
   .tv-dashboard-ui { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr auto; gap: 12px; }
   .clock-widget { grid-column: 1; grid-row: 1; max-width: 100%; }
   .clock-time { font-size: clamp(2rem, 12vw, 4rem); }
   .clock-date { font-size: 1rem; }
-  .weather-widget { grid-column: 1; grid-row: 2; min-width: 0; width: 100%; max-width: 100%; padding: 16px; gap: 10px; flex-direction: column; align-items: stretch; }
+  .weather-widget { display: flex; grid-column: 1; grid-row: 2; min-width: 0; width: 100%; max-width: 100%; padding: 16px; gap: 10px; flex-direction: column; align-items: stretch; }
   .weather-temp { font-size: 3rem; }
   .weather-icon-wrapper { font-size: 2.5rem; }
   .weather-condition { font-size: 1.3rem; }
   .weather-city { font-size: 0.85rem; white-space: normal; }
   .indoor-environment { font-size: 0.85rem; white-space: normal; }
-  .indoor-trend { max-width: 100%; }
   .weather-divider { width: 100%; height: 1px; }
   .weather-forecast { gap: 4px; }
   .forecast-day { font-size: 0.85rem; gap: 8px; }
@@ -2533,7 +2535,7 @@ summary.remote-section-title::-webkit-details-marker {
 
 /* Short TV surfaces keep every forecast and reading, using columns inside the
    weather card rather than shrinking the whole overlay or clipping its footer. */
-@media (max-width: 1000px) and (max-height: 740px) {
+@media (max-width: 1200px) and (max-height: 740px) {
   .tv-dashboard-ui { padding: 64px 12px 12px; gap: 6px; }
   .tv-dashboard-ui .glass-widget { padding: 8px 12px; border-radius: 16px; min-width: 0; }
   .clock-widget { gap: 2px; }
@@ -2562,7 +2564,7 @@ summary.remote-section-title::-webkit-details-marker {
   .lumina-tv-container:has(.slide.active .split-slide-container) .connection-widget { margin-bottom: 0; }
 }
 
-@media (max-width: 1000px) and (max-height: 450px) and (min-aspect-ratio: 1/1) {
+@media (max-width: 1200px) and (max-height: 450px) and (min-aspect-ratio: 1/1) {
   .tv-dashboard-ui { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); grid-template-rows: auto 1fr auto; gap: 6px 8px; }
   .weather-widget { grid-column: 2; grid-row: 1 / -1; }
   .connection-widget { grid-column: 1; grid-row: 2; }
@@ -2591,14 +2593,14 @@ summary.remote-section-title::-webkit-details-marker {
 .indoor-sparkline .humidity circle { fill: none; }
 
 /* Keep every reading/forecast and the fixed chart at the12px short-screen floor. */
-@media (max-width: 1000px) and (max-height: 450px) and (min-aspect-ratio: 1/1) {
+@media (max-width: 1200px) and (max-height: 450px) and (min-aspect-ratio: 1/1) {
   .weather-temp { font-size: 2rem; }
 }
 
 /* Short portrait compositions also retain the badge and attribution below weather. */
-@media (max-width: 1000px) and (max-height: 740px) {
+@media (max-width: 1200px) and (max-height: 740px) {
   .weather-main { gap: 2px 8px; }
-  .weather-condition, .weather-humidity, .weather-city, .indoor-environment, .indoor-trend, .forecast-day { font-size: 12px; line-height: 14px; }
+  .weather-condition, .weather-humidity, .weather-city, .indoor-environment, .forecast-day { font-size: 12px; line-height: 14px; }
   .weather-forecast { gap: 2px; }
   .forecast-day svg { width: 16px; height: 16px; }
 }

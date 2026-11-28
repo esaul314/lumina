@@ -16,7 +16,7 @@ import {
 } from '../state/frameSelectors';
 import { toCssImageUrl } from '../state/cssImage.js';
 import { formatClockParts } from '../state/clock.js';
-import { convertPressure, convertTemperature, formatIndoorTrend, projectIndoorSparkline, formatEnvironmentMetric, projectForecastDays } from '../state/environmentHistory.js';
+import { convertPressure, convertTemperature, projectIndoorSparkline, formatEnvironmentMetric, projectForecastDays } from '../state/environmentHistory.js';
 import { isEscapeKey, isScreensaverDismissalActivity } from '../state/screensaverActivity.js';
 import { buildMediaOriginProbeUrl, decideMediaFailure } from '../state/mediaRecovery.js';
 import { getPhotoSlideTitle, projectSplitSlideTitles } from '../state/photoTitles.js';
@@ -104,7 +104,6 @@ function Dashboard({ state, socket, connectionInfo, allowScreensaverDismissal = 
   const displayedSlide = activeSlides.find(slide => slide.active);
   const displayedPrimaryUrl = displayedSlide?.url;
   const clockParts = formatClockParts(currentTime);
-  const indoorTrend = formatIndoorTrend(environment, currentTime.getTime());
   const indoorSparkline = projectIndoorSparkline(environment, weather, currentTime.getTime());
   const forecastDays = projectForecastDays(weather?.daily);
   const indoorPressure = convertPressure(environment?.indoor?.pressureRelativeHpa, environment?.units?.pressure);
@@ -946,13 +945,16 @@ function Dashboard({ state, socket, connectionInfo, allowScreensaverDismissal = 
                     {weather.location.city}, {weather.location.regionName}
                   </div>
                 )}
-                {state.widgets.indoorEnvironment && environment?.enabled && environment.indoor && (
-                  <div className={`indoor-environment ${environment.stale ? 'stale' : ''}`}>
-                    <span>Indoor</span>
-                    {` ${formatEnvironmentMetric(convertTemperature(environment.indoor.temperatureC, environment.units?.temperature))}°${environment.units?.temperature || 'C'}`}
-                    {` · ${formatEnvironmentMetric(environment.indoor.humidityPercent)}% humidity`}
-                    {indoorPressure !== null && ` · ${Math.round(indoorPressure)} ${environment.units?.pressure || 'hPa'}`}
-                    {indoorTrend && <div className="indoor-trend" role="note" aria-label={indoorTrend.label}>{indoorTrend.text}</div>}
+                {state.widgets.indoorEnvironment && (
+                  <div className={`indoor-environment ${environment?.stale ? 'stale' : ''}`}>
+                    <div className="indoor-readings">
+                      <span>Indoor</span>{' '}
+                      {environment?.enabled && environment.indoor ? <>
+                        {`${formatEnvironmentMetric(convertTemperature(environment.indoor.temperatureC, environment.units?.temperature))}°${environment.units?.temperature || 'C'}`}
+                        {` · ${formatEnvironmentMetric(environment.indoor.humidityPercent)}% humidity`}
+                        {indoorPressure !== null && ` · ${Math.round(indoorPressure)} ${environment.units?.pressure || 'hPa'}`}
+                      </> : 'Current reading unavailable'}
+                    </div>
                     <IndoorSparkline chart={indoorSparkline} />
                   </div>
                 )}
