@@ -797,11 +797,15 @@ test('indoor elapsed selector is bounded, comparable and finite; missing values 
 
 test('actual environment route + app + SQLite history produces comparisons, silence on failure and recovery without a new resource', async () => {
   const { createRequire } = require('node:module');
-  const store = trendService.createSensorHistoryStore();
+  const directory=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'lumina-spark-history-'));
+  const store = trendService.createSensorHistoryStore({databasePath:path.join(directory,'history.db')});
   let current = trendEnvironment(), fail = false, changeDuringRead = null;
   const settings = structuredClone(trendSettings);
   const historical = { ...current, observedAt: new Date(Date.parse(current.observedAt) - 86400000).toISOString(), indoor: { temperatureC: 20, humidityPercent: 55 } };
   store.record({ environment: historical, weather: trendWeather });
+  for(let hours=1;hours<24;hours++)store.record({environment:{...current,
+    observedAt:new Date(Date.parse(current.observedAt)-hours*3600000).toISOString(),
+    indoor:{temperatureC:hours===2?null:21,humidityPercent:52}},weather:trendWeather});
   const h = appFixture('production', { historyEnabled: true, environmentSettings: settings, environmentRead: async () => { changeDuringRead?.(); return current; },
     historyStore: { ...store, history: query => { if (fail) throw new Error('Fixture history unavailable'); return store.history(query); } } });
   const application = h.exports.createApplication(); application.startServer();
@@ -819,15 +823,26 @@ test('actual environment route + app + SQLite history produces comparisons, sile
     };
     const firstTrendResponse = await get();
     assert.equal(firstTrendResponse.trend?.temperatureC, 2, JSON.stringify(firstTrendResponse));
-    fail = true; assert.equal((await get()).trend, null);
+    assert.equal(firstTrendResponse.sparkline.status,'observed');
+    assert.equal(firstTrendResponse.sparkline.samples.length,24,'persisted hourly rows only, no live point fabricated');
+    assert.equal(firstTrendResponse.sparkline.samples[0].observedAt,historical.observedAt);
+    assert.notEqual(firstTrendResponse.sparkline.samples.at(-1).observedAt,current.observedAt);
+    assert(firstTrendResponse.sparkline.samples.some(row=>row.temperatureC===null&&row.humidityPercent===52));
+    assert(!JSON.stringify(firstTrendResponse.sparkline).includes('gateway_metrics'));
+    fail = true; const failed=await get();assert.equal(failed.trend, null);assert.equal(failed.sparkline.status,'error');
+    assert.equal(failed.indoor.temperatureC,22);assert.deepEqual(failed.sparkline.samples,[]);
     fail = false; assert.equal((await get()).trend.humidityPercent, -5);
-    current = { ...current, stale: true }; assert.equal((await get()).trend, null);
+    current = { ...current, stale: true }; const stale=await get();assert.equal(stale.trend, null);assert.equal(stale.sparkline.status,'stale');
     current = trendEnvironment(); h.captured.routes.setWeatherData({ location: { lat: 13, lon: 34 } });
     assert.equal((await get()).trend, null);
     h.captured.routes.setWeatherData(trendWeather);
     h.captured.ecowitt.onReading(current);
     assert.equal(store.history({ limit: 1 })[0].device, current.device, 'actual recording stores comparison identity');
     assert.equal((await get()).trend.temperatureC, 2);
+    const withCurrent=await get();assert(withCurrent.sparkline.samples.some(row=>row.observedAt===current.observedAt));
+    changeDuringRead=()=>h.captured.routes.setWeatherData({location:{lat:13,lon:34}});
+    const moved=await get();assert.equal(moved.sparkline.status,'unavailable');assert.equal(moved.trend,null,'location changed during awaited read');
+    changeDuringRead=null;h.captured.routes.setWeatherData(trendWeather);
     const changedSettings = { ...settings, devices: [{ ...settings.devices[0], baseUrl: 'http://other.example.test' }] };
     store.record({ environment: { ...historical, device: trendService.environmentDeviceKey(changedSettings) }, weather: trendWeather });
     changeDuringRead = () => { settings.devices[0].baseUrl = changedSettings.devices[0].baseUrl; };
@@ -840,6 +855,7 @@ test('actual environment route + app + SQLite history produces comparisons, sile
   } finally {
     server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
     await application.stopServer();
+    fs.rmSync(directory,{recursive:true,force:true});
   }
 });
 
@@ -1027,3 +1043,61 @@ test('unrated policy saves preserve explicit scores, null, broken flags and priv
     assert.deepEqual(f.disk().privatePhotoComments,{version:1,entries:{}});
   }
 }, {raw:{feeds:{A:unratedRows},privatePhotoComments:{version:1,entries:{}}}}));
+
+
+test('indoor sparkline strictly bounds persisted context, windows, hourly winners, gaps and immutable input', () => {
+  const now=Date.parse('2026-11-28T18:15:00.000Z'),environment=trendEnvironment(now);
+  const row=(hours,patch={})=>{const at=new Date(now-hours*3600000).toISOString();return {observed_at:at,hour_key:at.slice(0,13),source:environment.source,device:environment.device,latitude:12,longitude:34,indoor_temperature_c:20+hours/24,indoor_humidity_percent:50,...patch};};
+  const select=readings=>trendService.selectIndoorSparkline({environment,weather:trendWeather,readings,now});
+  const rows=Object.freeze([Object.freeze(row(0)),Object.freeze(row(24)),Object.freeze(row(1)),Object.freeze(row(2,{device:'GW1200'})),Object.freeze(row(3)),Object.freeze(row(4,{indoor_temperature_c:null})),Object.freeze(row(6))]);
+  const result=select(rows);assert.equal(result.samples.length,6);
+  assert.equal(result.samples[0].observedAt,row(24).observed_at);assert.equal(result.samples.at(-1).observedAt,environment.observedAt);
+  assert(result.samples.find(p=>p.observedAt===row(4).observed_at).gapBefore);
+  assert(result.samples.find(p=>p.observedAt===row(1).observed_at).gapBefore,'incompatible row interrupts continuity');
+  const one=select([row(0),row(25),row(-1),row(1,{source:'other'}),row(2,{latitude:'12'}),row(3,{hour_key:'wrong'}),row(4,{observed_at:'invalid'})]);
+  assert.equal(one.samples.length,1);
+  const latest=select([row(1),{...row(1),observed_at:new Date(now-3500000).toISOString(),indoor_temperature_c:30}]);
+  assert.equal(latest.samples[0].temperatureC,30);
+  const conflicting=[row(2),row(1),row(1,{indoor_temperature_c:25}),row(0)];
+  assert.deepEqual(select(conflicting),select([...conflicting].reverse()));
+  assert.equal(select(conflicting).samples.length,2);assert(select(conflicting).samples.at(-1).gapBefore);
+  assert.equal(select([row(1),row(1)]).samples.length,1);
+  assert.equal(select([row(0,{indoor_temperature_c:'20',indoor_humidity_percent:101})]).status,'missing');
+  assert.equal(select([row(0,{indoor_temperature_c:0,indoor_humidity_percent:0})]).samples[0].temperatureC,0);
+  const many=select(Array.from({length:10000},(_,i)=>row(i/100)));
+  assert(many.samples.length<=26);assert(JSON.stringify(many).length<7000);
+  assert.deepEqual(trendService.indoorHistoryQuery(environment,now),{from:new Date(now-90000000).toISOString(),to:environment.observedAt,limit:27});
+  for(const patch of [{stale:true},{enabled:false},{device:'env-v1-unproven'},{source:''},{observedAt:new Date(now+1).toISOString()},{observedAt:new Date(now-600001).toISOString()}]){
+    const value=trendService.selectIndoorSparkline({environment:{...environment,...patch},weather:trendWeather,readings:[row(0)],now});
+    assert.equal(value.samples.length,0);
+  }
+});
+
+test('client sparkline independent C/F scales, missing metrics, gaps, freshness and malformed boundaries', async () => {
+  const code=fs.readFileSync(path.join(__dirname,'../client/src/state/environmentHistory.js'),'utf8');
+  const {projectIndoorSparkline,formatIndoorTrend}=await import('data:text/javascript,'+encodeURIComponent(code));
+  const now=Date.parse('2026-11-28T18:15:00.000Z'),environment=trendEnvironment(now),row=(h,t=20,v=50)=>({
+    observed_at:new Date(now-h*3600000).toISOString(),hour_key:new Date(now-h*3600000).toISOString().slice(0,13),
+    source:environment.source,device:environment.device,latitude:12,longitude:34,indoor_temperature_c:t,indoor_humidity_percent:v});
+  const payload=trendService.selectIndoorSparkline({environment,weather:trendWeather,readings:[row(24,0,0),row(2,20,50),row(1,null,51),row(0,22,52)],now});
+  const project=(patch={},chart=payload,time=now,weather=trendWeather)=>projectIndoorSparkline({...environment,...patch,sparkline:chart},weather,time);
+  const c=project(),f=project({units:{temperature:'F'}});
+  assert.equal(c.series[0].observedRange,'0.0–22.0');assert.equal(f.series[0].observedRange,'32.0–71.6');
+  assert(c.series[0].singletons.length>=2,'per-metric missing breaks lines');assert(f.summary.includes('Temperature solid; humidity dashed'));
+  assert(f.summary.includes('partial'));assert(f.summary.includes(environment.observedAt));
+  assert(c.series.flatMap(s=>s.singletons).some(p=>p.x===2));assert(c.series.flatMap(s=>s.singletons).some(p=>p.x===98));
+  const constant=project({},trendService.selectIndoorSparkline({environment,weather:trendWeather,readings:[row(1),row(0)],now}));
+  assert.equal(constant.series[0].scale,'19.5–20.5');assert(!constant.series[0].path.includes('NaN'));
+  const absent=project({},trendService.selectIndoorSparkline({environment,weather:trendWeather,readings:[row(1,null,20),row(0,null,40)],now}));
+  assert.equal(absent.series[0].path,'');assert.equal(absent.series[0].count,0);assert(absent.series[1].path);
+  assert.equal(project({},payload,now+600001).status,'stale');
+  assert.equal(project({},payload,now-1).status,'unavailable');
+  assert.equal(project({device:'other'}).status,'unavailable');
+  assert.equal(project({},payload,now,{location:{lat:13,lon:34}}).status,'unavailable');
+  for(const chart of [{...payload,samples:[...payload.samples].reverse()},{...payload,samples:Array(27).fill(payload.samples[0])},{...payload,device:'legacy'},{...payload,latitude:'12'},{...payload,from:'invalid'},{...payload,samples:[{...payload.samples[0],humidityPercent:'50'}]}])
+    assert.equal(project({},chart).status,'unavailable');
+  assert.equal(project({},{status:'error',samples:[]}).status,'error');
+  assert.equal(project({},trendService.selectIndoorSparkline({environment,weather:trendWeather,readings:[],now})).status,'missing');
+  const delta={...environment,units:{temperature:'F'},trend:{observedAt:environment.observedAt,referenceAt:new Date(now-86400000).toISOString(),temperatureC:2,humidityPercent:-5}};
+  assert(formatIndoorTrend(delta,now).text.includes('+3.6°F'));
+});

@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { compileFunction } = require('node:vm');
 const { createRequire } = require('node:module');
-const { createSensorHistoryStore, selectIndoorTrend, environmentDeviceKey } = require('./server/services/sensorHistory.js');
+const { createSensorHistoryStore, selectIndoorTrend, selectIndoorSparkline, environmentDeviceKey } = require('./server/services/sensorHistory.js');
 const { createPhotoCommentStore } = require('./server/services/photoComments.js');
 const path = require('path');
 const express = require('express');
@@ -102,7 +102,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
   }, weather: { location: { lat: 12, lon: 34 } } });
 
   const weather = {
-    location: { city: 'Fixture City', regionName: 'Fixture Region' },
+    location: { city: 'Fixture City', regionName: 'Fixture Region', lat: 12, lon: 34 },
     current: { temperature_2m: 21, weather_code: 0, relative_humidity_2m: 50 },
     daily: {
       time: ['2026-11-24', '2026-11-25', '2026-11-26', '2026-11-27'],
@@ -137,8 +137,8 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
       if (!environmentControl) return { enabled: false };
       if (environmentControl.fail) throw new Error('Fixture environment unavailable');
       const current = environmentControl.current;
-      return { ...current, trend: selectIndoorTrend({ environment: current, weather: { location: { lat: 12, lon: 34 } },
-        readings: sensorHistory.history(), now: Date.now() }) };
+      const input = { environment: current, weather, readings: sensorHistory.history(), now: Date.now() };
+      return { ...current, trend: selectIndoorTrend(input), sparkline: selectIndoorSparkline(input) };
     }
   });
   app.use((error, _req, res, _next) => res.status(500).json({ error: error.message }));
@@ -167,7 +167,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   return {
-    state, collections, weather, events, errors, logs, persistence, dispatch, commentStore, environmentControl,
+    state, collections, weather, events, errors, logs, persistence, dispatch, commentStore, environmentControl, sensorHistory,
     get reportedViewport() { return reportedViewport; },
     saveLegacy: () => writerModule.exports.saveCuratedCollections(collections, state), readPersisted: () => JSON.parse(fs.readFileSync(commentPath, 'utf8')),
     readPersistedWidgets: () => fixtureCodec.loadCollectionsSnapshot({ jsonPath: commentPath,
@@ -1924,12 +1924,86 @@ async function runSelectionGallery(browser) {
   console.log('PASS: deliberate temporary selection keyboard/inspection separation, page-only cap200/dedupe, scope/query/race/removal honesty, text-only review and close clearing');
 }
 
+
+async function runIndoorSparkline(browser) {
+  const current={enabled:true,stale:false,source:'ecowitt-gw1200',
+    device:environmentDeviceKey({activeDeviceId:'fixture',devices:[{id:'fixture',adapterId:'ecowitt-local-http',baseUrl:'http://fixture.example.test'}]}),
+    observedAt:new Date().toISOString(),indoor:{temperatureC:22,humidityPercent:50,pressureRelativeHpa:1015},units:{temperature:'F'}};
+  await withFixture(browser,async({page,fixture})=>{
+    const control=fixture.environmentControl,chart=page.locator('.indoor-sparkline'),reading=page.locator('.indoor-environment');
+    const requests=[];page.on('request',request=>{const path=new URL(request.url()).pathname;if(path.startsWith('/api/environment'))requests.push(path);});
+    const seed=missingTemperature=>{
+      for(let h=0;h<=24;h++){
+        if(h===12||h===13)continue;
+        fixture.sensorHistory.record({environment:{...control.current,device:h===17?'GW1200':current.device,source:current.source,
+          observedAt:new Date(Date.parse(current.observedAt)-h*3600000).toISOString(),
+          indoor:{temperatureC:missingTemperature||h===8?null:h===24?20:22-h/12,
+            humidityPercent:h===5?null:h===24?55:50+h/4}},weather:fixture.weather});
+      }
+    };
+    seed(false);await page.clock.fastForward(60000);
+    await expect(chart.locator('path')).toHaveCount(2);
+    await expect(chart).toHaveAttribute('aria-label',/temperature observed range 68.0–71.6°F/);
+    await expect(chart.locator('figcaption')).toContainText('T 68.0–71.6°F');
+    await expect(chart.locator('figcaption')).toContainText('H 50.0–55.8%');
+    await expect(chart.locator('.sparkline-time-axis')).toContainText('partial');await expect(chart.locator('.sparkline-time-axis')).toContainText('gaps');
+    await expect(page.locator('.indoor-trend')).toContainText('Temp +3.6°F');
+    const temperaturePath=await chart.locator('.temperature path').getAttribute('d');
+    assert((temperaturePath.match(/M/g)||[]).length>=2,'per-metric and incompatible/long gaps break segments');
+    assert.equal(await chart.locator('.humidity path').evaluate(el=>getComputedStyle(el).strokeDasharray),'4px, 3px');
+    assert.equal(await chart.locator('.temperature path').evaluate(el=>getComputedStyle(el).strokeDasharray),'none');
+    const measurements=[];
+    for(const [width,height] of overlayViewports){
+      await page.setViewportSize({width,height});
+      const geometry=await page.evaluate(overlayGeometry);
+      assert.deepEqual(geometry.overflow,[],'sparkline viewport edges');assert.deepEqual(geometry.overlaps,[],'sparkline overlay noncollision');
+      const box=await chart.boundingBox();assert.equal(box.height,58);assert(box.width>=200);
+      assert(await chart.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'numeric scales/status fit');
+      assert(await chart.locator('svg').evaluate(el=>el.querySelectorAll('*').length<=60),'bounded svg');
+      for(const text of geometry.text)assert(text.right<=width+1&&text.bottom<=height+1&&text.top>=-1,'current/delta/forecast retained');
+      await page.screenshot({path:path.join(captureDirectory,'sparkline-'+width+'x'+height+'.png')});measurements.push({width,height,box});
+    }
+    await page.setViewportSize({width:1280,height:720});
+    await page.locator('.clock-time').click();
+    await page.evaluate(()=>document.documentElement.requestFullscreen());
+    assert(await page.evaluate(()=>Boolean(document.fullscreenElement)),'actual headless fullscreen');
+    assert.equal((await chart.boundingBox()).height,58);
+    assert.deepEqual((await page.evaluate(overlayGeometry)).overflow,[]);
+    await page.evaluate(()=>document.exitFullscreen());
+    for(const widgets of [{indoorEnvironment:false},{indoorEnvironment:true,weather:false},{weather:true,clock:false,qrcode:false},{clock:true,qrcode:true}]){
+      await fixture.dispatch(decodeStatePatchCommand({widgets}));
+      await expect(chart).toHaveCount(widgets.indoorEnvironment===false||widgets.weather===false?0:1);
+    }
+    control.current.units.temperature='C';await page.clock.fastForward(60000);
+    await expect(chart.locator('figcaption')).toContainText('T 20.0–22.0°C');
+    control.current.stale=true;await page.clock.fastForward(60000);await expect(chart).toHaveAttribute('aria-label',/history stale/);
+    await expect(chart.locator('path')).toHaveCount(0);await expect(reading).toContainText('22.0°C');
+    control.current.stale=false;control.current.device=environmentDeviceKey({activeDeviceId:'other',devices:[{id:'other',adapterId:'ecowitt-local-http',baseUrl:'http://other.example.test'}]});
+    await page.clock.fastForward(60000);await expect(chart.locator('path')).toHaveCount(0);
+    control.current.device=current.device;await page.clock.fastForward(60000);await expect(chart.locator('path')).toHaveCount(2);
+    fixture.weather.location.lat=13;await page.clock.fastForward(60000);
+    await expect(chart).toHaveAttribute('aria-label',/history unavailable/);await expect(chart.locator('path')).toHaveCount(0);
+    fixture.weather.location.lat=12;seed(true);await page.clock.fastForward(60000);
+    await expect(chart.locator('.temperature path')).toHaveCount(0);await expect(chart.locator('.humidity path')).toHaveCount(1);
+    await expect(chart.locator('figcaption')).toContainText('T —°C');await expect(page.locator('.indoor-trend')).toContainText('Humidity');
+    seed(false);control.fail=true;await page.clock.fastForward(60000);
+    await expect(chart).toHaveAttribute('aria-label',/history error/);await expect(chart.locator('path')).toHaveCount(0);
+    await expect(reading).toContainText('22.0°C');
+    control.fail=false;await page.clock.fastForward(60000);await expect(chart.locator('path')).toHaveCount(2);
+    await page.clock.fastForward(120001);await expect(chart).toHaveAttribute('aria-label',/history stale/);await expect(chart.locator('path')).toHaveCount(0);
+    assert(requests.every(path=>path==='/api/environment'),'no new history request/poll owner');
+    fs.writeFileSync(path.join(captureDirectory,'sparkline-layout.json'),JSON.stringify({measurements,fullscreen:true,svgBound60:true,sharedExistingPoll:true,environmentRequests:requests.length},null,2));
+  },portraitPhotos().filter(row=>!row.url.includes('broken')),{widgets:{clock:true,weather:true,indoorEnvironment:true,qrcode:true},environmentControl:{current:structuredClone(current)}});
+  console.log('PASS: indoor two-scale sparkline elapsed gaps/legend/units,58px geometry/fullscreen/split/widgets, source/location/error/stale-clock recovery on existing poll');
+}
+
 async function main() {
   const browser = await chromium.launch({
     executablePath: process.env.LUMINA_CHROMIUM_PATH || '/usr/bin/chromium-browser',
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if(process.env.LUMINA_TEST_ONLY_SPARKLINE==='1'){await runIndoorSparkline(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SELECTION==='1'){await runSelectionGallery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_CURATION==='1'){await runCurationGallery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SCOPES==='1'){await runScopedGallery(browser);return;}
@@ -2003,6 +2077,7 @@ async function main() {
     await runScopedGallery(browser);
     await runCurationGallery(browser);
     await runSelectionGallery(browser);
+    await runIndoorSparkline(browser);
   } finally {
     await browser.close();
   }
