@@ -30,13 +30,15 @@ marker. Guarded live GET capability/no-store and UI checks pass; writes/conflict
 are qualified in disposable fixtures, never by live PATCH. Physical/AT/provider/
 RSS/GPU/live downgrade acceptance remains separate.
 
-## Indoor sparkline refresh correction — accepted in source
+## Indoor sparkline refresh correction — released in1.1.22
 
 The chart replaces the old visible24h delta, retaining current indoor readings,
 valid pressure and the accessible observed-range/coverage summary. Enabled indoor
 presentation keeps the same whole-weather-card footprint across refreshes, including
 missing observations and explicit history error/stale/unavailable states. Turning
-the indoor widget off removes its space. This correction is not released yet.
+the indoor widget off removes its space. Released in1.1.22; live read-only guards
+substitute effectful climate reads, so current provider observations and physical
+TV/AT acceptance remain separate.
 
 ## Released indoor trailing24h sparkline — 1.1.19
 

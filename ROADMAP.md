@@ -2,7 +2,25 @@
 
 Last updated: 2026-11-28
 
-## Current release — 1.1.21
+## Current release — 1.1.22
+
+The independently accepted indoor sparkline correction is released: the chart
+replaces visible legacy24h text, with current readings/pressure and accessible
+summaries retained. Enabled weather-card tracks remain stable through same-context
+refreshes; disabling the indoor widget reclaims its space. No server/history,
+dependency, configuration or provider change is included.
+
+One native restart preserved fresh inactive/automatic intent without activation.
+Fresh isolated tests, private build, whole-card refresh matrix and guarded live
+API/assets/runtime/socket/admin/TV checks pass. Climate/repair GETs and private UI
+payloads were substituted; no live edit or provider acceptance is claimed.
+Named1.1.21 rollback and old/current codec/history fixtures are retained; latest
+private data/history survived without stale restoration. Native evidence owner:
+`.agents/instruction-archives/indoor-sparkline-refresh-release-20261128/`.
+PhysicalTV/AT/nativezoom/provider/GPU/RSS/live downgrade remain unverified.
+Renewed cycle1 release only; parent receipt acceptance precedes any next milestone.
+
+## Previous release — 1.1.21
 
 Independently accepted G6.2 local single-image curation is released. Gallery
 inspectors expose saved score1–10/null and strict permanent membership through a
@@ -26,7 +44,7 @@ Old open admin pages need a normal refresh to load new controls; preserve unsave
 local drafts first. PhysicalTV/AT/provider/GPU/RSS/live downgrade stay unverified.
 
 The three additional source milestones are accepted. **The sparkline refresh
-correction is not included in 1.1.21**; it remains source-only. The bounded
+correction was not included in 1.1.21**; it is delivered separately in1.1.22. The bounded
 three-cycle batch is complete.
 
 ## Previous release — 1.1.20
@@ -61,10 +79,10 @@ unverified. Native evidence: `.agents/instruction-archives/gallery-comments-rele
 This cycle 2 release was superseded by 1.1.21, which delivers gallery curation
 (G6.2).
 
-## Indoor sparkline refresh correction — third additional milestone, source accepted
+## Indoor sparkline refresh correction — released in1.1.22
 
 Alex's requested correction passed independent review and is accepted in source.
-Legacy-control migration remains deferred. Release 1.1.21 stays live unchanged.
+Legacy-control migration remains deferred. Release1.1.22 delivers this correction.
 
 The two-line indoor chart replaces the visible24h delta. Current indoor readings,
 valid pressure, units, separate outdoor forecast and accessible observed ranges,
@@ -88,8 +106,8 @@ and unverified physicalTV/AT/provider/GPU/RSS limits live in the native evidence
 Old assets jumped in 176 of 300 transitions. The fixed build showed no card
 movement in 900 same-context measurements; independent focused probes and
 adjacent breakpoint checks also passed. Native zoom and physical display and
-assistive-technology checks remain separate. No deployment, restart, push or
-version change.
+assistive-technology checks remain separate. The separate1.1.22 release receipt
+above owns deployment, preservation and publication evidence.
 
 ## Previous release — 1.1.19
 
@@ -555,11 +573,15 @@ snippet it considers especially beautiful and explain why. Showcase Lumina's
 project-wide declarative/functional objective: clarity, composition, useful lawful
 abstractions and modern language constructs, not cleverness or shortest code.
 Retain the source path, revision and enough context to understand the selection;
-link existing tests where relevant. A different selection roughly monthly is the
-initial idea, not an enabled schedule.
+link existing tests where relevant. Review the existing tracked
+[Code Spotlight](CODE_SPOTLIGHT.md) every few months: check its last entry, verify
+the snippet against the current source/revision and linked tests, and refresh
+only when useful. This is a light review cadence, not an enabled schedule or a
+request to refresh the current entry now. [Coding conventions](CONVENTIONS.md)
+continue to own the functional/declarative objective.
 
-Deferred until selected: agree the prompt, presentation surface (developer docs,
-admin or TV), cadence and simple repeat-selection policy. Prefer one reviewed
+Deferred until selected: agree the AI prompt, optional admin/TV presentation and
+simple repeat-selection policy. Prefer one reviewed
 output through the existing agent/workflow rather than a new service, selection
 DB or scheduler. Alex recalls a similar pdf_chunker idea; verify/reuse its useful
 parts during design, without assuming that feature already exists. Acceptance:
