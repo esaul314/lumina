@@ -1,85 +1,81 @@
 import { useEffect, useId, useState } from 'react';
 import { getPhotoComment, setPhotoComment } from '../../api/luminaClient.js';
+import { canRetainComment, findCommentEntry, readCommentResult, updateCommentEntries, COMMENT_DRAFT_LIMIT } from '../../state/photoComments.js';
 
-const requireComment = result => {
-  if (typeof result?.comment !== 'string') throw new Error('Invalid comment response.');
-  return result.comment;
-};
-
-function PhotoCommentEditor({ url }) {
+function PhotoCommentEditor({ url, session }) {
   const id = useId();
-  // ponytail: drafts live only in this admin tab; no private data in shared state.
-  const [entries, setEntries] = useState({});
   const [retry, setRetry] = useState(0);
-  const entry = entries[url];
-  const update = (key, patch) => setEntries(current => ({
-    ...current, [key]: { ...current[key], ...patch }
-  }));
-
+  const [entries, setEntries] = session;
+  const entry = findCommentEntry(entries, url);
+  const blocked = !canRetainComment(entries, url);
+  const update = action => setEntries(current => updateCommentEntries(current, {url,...action}));
   useEffect(() => {
-    // Retain per-photo drafts across selection; never accept an old GET on a new photo.
-    if (entry?.saved !== undefined) return;
+    if (blocked || entry?.status === 'saving') return;
     let active = true;
-    update(url, { status: 'loading', error: '' });
-    getPhotoComment(url).then(requireComment).then(comment => {
-      if (active) update(url, { saved: comment, draft: comment, status: 'ready', error: '' });
-    }).catch(error => {
-      if (active) update(url, { status: 'error', error: error.message });
-    });
+    const request = Symbol('comment read');
+    update({type:'read',request});
+    getPhotoComment(url).then(readCommentResult).then(result => {
+      if (active) update({type:'loaded',request,result});
+    }).catch(error => { if (active) update({type:'read-error',request,error:error.message}); });
     return () => { active = false; };
-  }, [url, retry]);
+  }, [url, retry, blocked]);
 
   const loaded = entry?.saved !== undefined;
   const saving = entry?.status === 'saving';
+  const ready = entry?.status === 'ready';
   const dirty = loaded && entry.draft !== entry.saved;
+  const conflict = entry?.latest !== undefined;
   const save = async comment => {
-    update(url, { status: 'saving', error: '' });
+    const request = Symbol('comment save'), draft = entry.draft;
+    update({type:'saving',request});
     try {
-      const saved = requireComment(await setPhotoComment(url, comment));
-      // Captured URL keeps an in-flight save from overwriting another photo's draft.
-      update(url, { saved, draft: saved, status: 'ready', error: '' });
+      const result = readCommentResult(await setPhotoComment(url, comment, entry.saved));
+      if (result.key !== entry.key) throw new Error('Comment identity changed. Reload before saving.');
+      update({type:'saved',request,result,draft});
     } catch (error) {
-      update(url, { status: 'ready', error: error.message });
+      if (error.status === 409) {
+        try { const result = readCommentResult(error.payload?.latest);
+          if (result.key === entry.key) { update({type:'conflict',request,result}); return; }
+        } catch { /* An invalid conflict response cannot authorize another write. */ }
+      }
+      update({type:'save-error',request,error:error.message});
     }
   };
-
-  const status = saving ? 'Saving comment…'
-    : !loaded ? (entry?.status === 'error' ? 'Unable to load comment' : 'Loading comment…')
-      : entry.error ? 'Comment not saved' : dirty ? 'Unsaved comment' : entry.saved ? 'Comment saved' : '';
-
-  return (
-    <section aria-label="Private photo comment">
-      <details key={url} className="photo-comment-disclosure" open={Boolean(entry?.expanded)}
-        onToggle={event => update(url, { expanded: event.currentTarget.open })}>
-        <summary aria-expanded={Boolean(entry?.expanded)} aria-controls={`${id}-editor`}>
-          {loaded ? (entry.saved ? 'View/edit comment' : 'Add comment') : 'Private comment'}
-        </summary>
-        <div id={`${id}-editor`}>
-          <label htmlFor={id} style={{ fontSize: '0.82rem', fontWeight: 600 }}>Private photo comment</label>
-          <p id={`${id}-help`} style={{ fontSize: '0.72rem', opacity: 0.6 }}>
-            Plain text for local curation; not shown on the TV. Drafts stay while this tab is open.
-          </p>
-          <textarea id={id} aria-describedby={`${id}-help ${id}-count`} maxLength={2000}
-            rows={3} value={entry?.draft ?? ''} disabled={!loaded || saving}
-            onChange={event => update(url, { draft: event.target.value, error: '' })}
-            style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical', padding: '10px',
-              color: 'inherit', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.2)',
-              borderRadius: '8px', font: 'inherit' }} />
-          <div id={`${id}-count`} style={{ fontSize: '0.72rem' }}>{entry?.draft?.length ?? 0}/2000</div>
-          <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
-            <button className="remote-btn" disabled={!dirty || saving} onClick={() => save(entry.draft)}>Save comment</button>
-            <button className="remote-btn" disabled={!loaded || saving || (!entry.saved && !entry.draft)} onClick={() => save('')}>Clear comment</button>
-            {!loaded && entry?.status === 'error' && (
-              <button className="remote-btn" onClick={() => setRetry(value => value + 1)}>Retry loading comment</button>
-            )}
-          </div>
+  const status = blocked ? `Comment draft limit ${COMMENT_DRAFT_LIMIT} reached. Return to a drafted image and save or cancel it.`
+    : saving ? 'Saving comment…' : entry?.status === 'loading' ? (loaded ? 'Refreshing comment…' : 'Loading comment…')
+      : entry?.status === 'error' ? 'Unable to load comment' : conflict ? 'Comment conflict · draft retained'
+        : entry?.error ? 'Comment save not confirmed' : dirty ? 'Unsaved comment' : entry?.saved ? 'Comment saved' : '';
+  return <section aria-label="Private photo comment">
+    <details key={url} className="photo-comment-disclosure" open={Boolean(entry?.expanded)}
+      onToggle={event => update({type:'expanded',expanded:event.currentTarget.open})}>
+      <summary aria-expanded={Boolean(entry?.expanded)} aria-controls={`${id}-editor`}>
+        {loaded ? (entry.saved ? 'View/edit comment' : 'Add comment') : 'Private comment'}
+      </summary>
+      <div id={`${id}-editor`}>
+        <label htmlFor={id}>Private photo comment</label>
+        <p id={`${id}-help`}>Plain text for local curation; not shown on the TV. Session drafts survive navigation, not reload or closing this admin. Cancel discards local edits and reloads latest; it cannot undo an uncertain successful write.</p>
+        {loaded && !entry.saved && <small>No saved comment</small>}
+        <textarea id={id} aria-describedby={`${id}-help ${id}-count`} maxLength={2000} rows={3}
+          value={entry?.draft ?? ''} disabled={!loaded || saving}
+          onChange={event => update({type:'edit',draft:event.target.value})} />
+        <div id={`${id}-count`}>{entry?.draft?.length ?? 0}/2000</div>
+        <div className="photo-comment-actions">
+          <button className="remote-btn" disabled={!dirty || !ready || conflict} onClick={() => save(entry.draft)}>Save comment</button>
+          <button className="remote-btn" disabled={!loaded || !ready || conflict || (!entry.saved && !entry.draft)} onClick={() => save('')}>Clear comment</button>
+          <button className="remote-btn" disabled={(!dirty && !entry?.error) || saving || conflict} onClick={() => { update({type:'cancel'}); setRetry(value => value + 1); }}>Cancel edits</button>
+          {entry?.status === 'error' && <button className="remote-btn" onClick={() => setRetry(value => value + 1)}>Retry loading comment</button>}
         </div>
-      </details>
-      {/* Keep the live region mounted for announcements, but reserve no clean-empty row. */}
-      <div role="status" aria-live="polite" className="photo-comment-status">{status}</div>
-      {entry?.error && <p role="alert">{entry.error}</p>}
-    </section>
-  );
+        {conflict && <div className="photo-comment-conflict">
+          <p>Comment changed elsewhere. Your draft is unchanged. Latest saved text:</p>
+          <pre aria-label="Latest saved comment">{entry.latest || 'No saved comment'}</pre>
+          <button className="remote-btn" onClick={() => update({type:'reconcile'})}>Use latest comment</button>
+          <button className="remote-btn" onClick={() => update({type:'reconcile',draft:'keep'})}>Keep my draft against latest</button>
+          <small>Review your text, then save explicitly. A newer edit can conflict again.</small>
+        </div>}
+      </div>
+    </details>
+    <div role="status" aria-live="polite" className="photo-comment-status">{status}</div>
+    {entry?.error && !conflict && <p role="alert">{entry.error}</p>}
+  </section>;
 }
-
 export default PhotoCommentEditor;

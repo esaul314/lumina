@@ -159,10 +159,12 @@ export function startVisionAnalysisJob(body = {}, { socket } = {}) {
 }
 
 
+/** @param {string} url */
 export function getPhotoComment(url) {
   return readJson(`/api/admin/photo-comment?url=${encodeURIComponent(url)}`);
 }
 
-export function setPhotoComment(url, comment) {
-  return requestJson('/api/admin/photo-comment', { method: 'PATCH', body: { url, comment } });
+/** @param {string} url @param {string} comment @param {string} expected */
+export function setPhotoComment(url, comment, expected) {
+  return requestJson('/api/admin/photo-comment', { method: 'PATCH', body: { url, comment, expected } });
 }

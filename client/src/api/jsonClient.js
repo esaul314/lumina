@@ -1,7 +1,7 @@
 // @ts-check
 
 /**
- * @typedef {Error & { status?: number, path?: string }} ApiError
+ * @typedef {Error & { status?: number, path?: string, payload?: unknown }} ApiError
  */
 
 /**
@@ -48,6 +48,7 @@ const createRequestError = (payload, status, path) => {
   const error = /** @type {ApiError} */ (new Error(message));
   error.status = status;
   error.path = path;
+  error.payload = payload;
   return error;
 };
 
