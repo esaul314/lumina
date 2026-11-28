@@ -68,7 +68,7 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
       createImageAnalysisRunner: options => { captured.runnerOptions = options; captured.runner = vision.createImageAnalysisRunner(options); return captured.runner; },
       createVisionAnalysisJobService: capture('manual', fakeJob)
     },
-    './services/photoComments.js': { createPhotoCommentStore: capture('comments', { read: () => ({ key: 'url:fixture', comment: '' }), write: (_photo, comment) => ({ key: 'url:fixture', comment }) }) },
+    './services/photoComments.js': { createPhotoCommentStore: capture('comments', { read: () => ({ key: 'url:fixture', comment: '' }), write: (_photo, comment, expected) => { assert.equal(typeof expected,'string'); captured.commentExpected=expected; return { key: 'url:fixture', comment }; } }) },
     './services/notifier.js': { sendEmailAlert: () => hit('email') }, './config/state.js': { screensaverState: state, buildFeedConfigsFromKeywords: () => ({}) },
     './config/collections.js': { defaultCuratedCollections: collections, saveCuratedCollections: collectionWriter ?? ((...args) => effects.push(['persist', ...args])) },
     './config/collectionsCodec.js': { loadCollectionsSnapshot: snapshotLoader ?? (() => ({ collections, persistedState: { visionConfig: { apiUrl: 'https://vision.example.test' } } })) },
@@ -86,7 +86,7 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
     } },
     './runtime/idleDaemon.js': { createIdleDaemonRuntime: () => ({ notifyActivity: noop, start: () => hit('idle.start'), stop: () => hit('idle.stop') }) },
     './runtime/kioskControl.js': { createKioskControlRuntime: () => ({ getRuntimeContext: () => ({}), killKioskBrowser: () => hit('kiosk.stop') }) },
-    './services/system.js': {}, './services/weather.js': weatherService, './services/googlePhotos.js': { getCachedMediaItems: () => [] },
+    './services/system.js': {}, './services/weather.js': weatherService, './services/googlePhotos.js': { getCachedMediaItems: options => { captured.googleReadOptions=options; return []; } },
     './services/sentiment.js': {}, './services/ecowitt.js': { createEcowittRuntime: capture('ecowitt', {}) }, './services/sensorHistory.js': { ...require('./services/sensorHistory.js'), createSensorHistoryStore: options => { hit('history.open'); history.push(options); return historyStore ?? { close: () => hit('history.close'), record: () => hit('history.record') }; } },
     './config/localSettings.js': {}, './services/sensorPlatform.js': { createSensorPlatform: () => ({ read: async () => environmentRead?.(), start: () => hit('sensor.start'), stop: () => hit('sensor.stop') }) },
     './domain/environmentSettings.js': { normalizeEnvironmentSettings: () => environmentSettings ?? ({}), toRuntimeSettings: () => ({}) },
@@ -389,9 +389,10 @@ test('composition binds private comments to the existing file and known-photo ef
   const h = appFixture('test');
   h.exports.createApplication();
   assert.equal(h.captured.comments.jsonPath, path.join(__dirname, '../curated_collections.json'));
-  assert.deepEqual(h.captured.domain.savePhotoComment({ url: 'photo-0', comment: 'Note' }), { key: 'url:fixture', comment: 'Note' });
+  assert.deepEqual(h.captured.domain.savePhotoComment({ url: 'photo-0', comment: 'Note', expected: '' }), { key: 'url:fixture', comment: 'Note' });
   assert.throws(() => h.captured.domain.savePhotoComment({ url: 'unknown', comment: 'Note' }), /identity no longer available/);
   assert.deepEqual(h.captured.routes.readPhotoComment({ url: 'photo-0' }), { key: 'url:fixture', comment: '' });
+  assert.equal(h.captured.commentExpected,'');assert.deepEqual(h.captured.googleReadOptions,{readOnly:true,includeUnavailable:true});
   assert.deepEqual(h.effects, []);
 });
 

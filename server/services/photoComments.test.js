@@ -8,6 +8,8 @@ const { createPhotoCommentStore } = require('./photoComments.js');
 const { saveCollectionsSnapshot, loadCollectionsSnapshot } = require('../config/collectionsCodec.js');
 const { mergeSyncedMediaItems } = require('./googlePhotosCache.js');
 
+const write = (store, photo, comment) => store.write(photo, comment, store.read(photo).comment);
+
 const photo = { url: 'https://images.example.test/a.jpg', rating: 7, title: 'Caption' };
 function fixture(run) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-comments-'));
@@ -48,21 +50,21 @@ test('legacy private metadata defaults empty; malformed versions/text fail close
 
 test('durable create/read/edit/clear survives reconstruction without changing photo metadata', () => fixture(({ jsonPath, store, original }) => {
   assert.equal(store.read(photo).comment, '');
-  store.write(photo, '  My note  ');
+  write(store, photo, '  My note  ');
   assert.equal(createPhotoCommentStore({ jsonPath }).read(photo).comment, 'My note');
-  store.write({ ...photo, category: 'B' }, 'Edited');
+  write(store, { ...photo, category: 'B' }, 'Edited');
   assert.equal(store.read(photo).comment, 'Edited');
   assert.deepEqual(JSON.parse(fs.readFileSync(jsonPath)).feeds, original.feeds);
   assert.deepEqual(JSON.parse(fs.readFileSync(jsonPath)).custom, original.custom);
   assert.equal(fs.statSync(jsonPath).mode & 0o777, 0o600);
-  store.write(photo, '');
+  write(store, photo, '');
   assert.equal(store.read(photo).comment, '');
   assert.deepEqual(JSON.parse(fs.readFileSync(jsonPath)).privatePhotoComments.entries, {});
   assert.ok(!fs.existsSync(jsonPath + '.tmp'));
 }));
 
 test('normal collection save/load, pruning and duplicate cleanup retain private dictionary', () => fixture(({ jsonPath, store }) => {
-  store.write(photo, 'Retained');
+  write(store, photo, 'Retained');
   saveCollectionsSnapshot({ jsonPath, collections: { A: [photo], B: [photo] }, state: {}, lastFeedUpdated: 456 });
   const snapshot = loadCollectionsSnapshot({ jsonPath, defaultCollections: {}, defaultState: {}, buildFeedConfigsFromKeywords: () => ({}) });
   assert.ok(!JSON.stringify(snapshot).includes('Retained'));
@@ -74,7 +76,7 @@ test('normal collection save/load, pruning and duplicate cleanup retain private 
 
 test('Google sync and changed signed URLs keep stable private annotation without cache injection', () => fixture(({ store }) => {
   const a = { id: 'id', url: '/api/google-photos/media/id?w=20', googleBaseUrl: 'old', rating: 9 };
-  store.write(a, 'Private');
+  write(store, a, 'Private');
   const [refreshed] = mergeSyncedMediaItems([{ ...a, url: '/api/google-photos/media/id?w=200', googleBaseUrl: 'fresh' }], [a]);
   assert.equal(store.read(refreshed).comment, 'Private');
   assert.equal(refreshed.rating, 9);
@@ -84,11 +86,11 @@ test('Google sync and changed signed URLs keep stable private annotation without
 test('corrupt collection/private data and read failures never overwrite the original', () => fixture(({ jsonPath, store }) => {
   for (const content of ['{', '[]', '{"privatePhotoComments":{"version":2,"entries":{}}}']) {
     fs.writeFileSync(jsonPath, content);
-    assert.throws(() => store.write(photo, 'Must not save'));
+    assert.throws(() => write(store, photo, 'Must not save'));
     assert.equal(fs.readFileSync(jsonPath, 'utf8'), content);
   }
   fs.unlinkSync(jsonPath);
-  assert.throws(() => store.write(photo, 'Must not recreate'));
+  assert.throws(() => write(store, photo, 'Must not recreate'));
   assert.ok(!fs.existsSync(jsonPath));
 }));
 
@@ -96,31 +98,31 @@ test('failed write or rename preserves original and cleans only the task tempora
   const before = fs.readFileSync(jsonPath);
   for (const operation of ['writeFileSync', 'renameSync']) {
     const fsImpl = { ...fs, [operation]() { throw new Error('Injected ' + operation); } };
-    assert.throws(() => createPhotoCommentStore({ jsonPath, fsImpl }).write(photo, 'Private'), /Injected/);
+    assert.throws(() => write(createPhotoCommentStore({ jsonPath, fsImpl }), photo, 'Private'), /Injected/);
     assert.deepEqual(fs.readFileSync(jsonPath), before);
     assert.ok(!fs.existsSync(jsonPath + '.tmp'));
   }
 }));
 
 test('equal write/empty clear needs no filesystem mutation', () => fixture(({ jsonPath, store }) => {
-  store.write(photo, 'Note');
+  write(store, photo, 'Note');
   const fsImpl = { ...fs, writeFileSync() { throw new Error('Unexpected write'); } };
   const unchanged = createPhotoCommentStore({ jsonPath, fsImpl });
-  assert.equal(unchanged.write(photo, 'Note').comment, 'Note');
-  assert.equal(unchanged.write({ url: 'https://images.example.test/missing' }, '').comment, '');
+  assert.equal(write(unchanged, photo, 'Note').comment, 'Note');
+  assert.equal(write(unchanged, { url: 'https://images.example.test/missing' }, '').comment, '');
 }));
 
 
 test('generated identity keys round-trip for encoded line breaks and reserved names', () => fixture(({ store }) => {
   ['\n', '\r', '\u2028', '__proto__', 'constructor', 'a/b', '#?%'].forEach(id => {
     const row = { url: `/api/google-photos/media/${encodeURIComponent(id)}?w=20` };
-    store.write(row, 'Retained');
+    write(store, row, 'Retained');
     assert.equal(store.read(row).comment, 'Retained');
   });
 }));
 
 test('normal-save and startup-dedup partial-write/rename failures preserve original', () => fixture(({ jsonPath, store }) => {
-  store.write(photo, 'Private');
+  write(store, photo, 'Private');
   const before = fs.readFileSync(jsonPath);
   // Isolate the codec filesystem dependency; never patch global fs.
   const { compileFunction } = require('node:vm');
@@ -143,3 +145,41 @@ test('normal-save and startup-dedup partial-write/rename failures preserve origi
     assert.ok(!fs.existsSync(jsonPath + '.tmp'));
   });
 }));
+
+test('pure exact compare and actual two stores preserve concurrent data, required conditions and idempotent retry', () => fixture(({jsonPath,store,original}) => {
+  const {comparePhotoComment}=require('../domain/photoComments.js');
+  assert.equal(comparePhotoComment('old','new','new'),'unchanged');assert.equal(comparePhotoComment('old','new','other'),'conflict');assert.equal(comparePhotoComment('old','new','old'),'write');
+  for(const expected of [undefined,null,0,' untrimmed '])assert.throws(()=>store.write(photo,'',expected),/precondition/);
+  const other=createPhotoCommentStore({jsonPath});const observed=other.read(photo);
+  store.write(photo,'Newer','');const bytes=fs.readFileSync(jsonPath);
+  assert.deepEqual(other.write(photo,'Stale',observed.comment),{key:observed.key,comment:'Newer',precondition:'exact-comment-v1',conflict:true});assert.deepEqual(fs.readFileSync(jsonPath),bytes);
+  const noWrites=createPhotoCommentStore({jsonPath,fsImpl:{...fs,writeFileSync(){throw new Error('No rewrite permitted');}}});
+  assert.equal(noWrites.write(photo,'Newer','').comment,'Newer');assert.deepEqual(fs.readFileSync(jsonPath),bytes);
+  assert.deepEqual(JSON.parse(bytes).feeds,original.feeds);assert.deepEqual(JSON.parse(bytes).custom,original.custom);
+}));
+
+test('pure bounded comment drafts retain navigation, isolate stale completions and never evict protected entries', async () => {
+  const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/photoComments.js'),'utf8');
+  const {updateCommentEntries:reduce,findCommentEntry:find,canRetainComment,readCommentResult,COMMENT_DRAFT_LIMIT}=await import('data:text/javascript,'+encodeURIComponent(source));
+  const token=Symbol(),result={key:'url:a',comment:''};
+  assert.throws(()=>readCommentResult(result),/support safe saves/);
+  assert.deepEqual(readCommentResult({...result,precondition:'exact-comment-v1'}),result);
+  const initial=Object.freeze([]),read=reduce(initial,{type:'read',url:'a',request:token});
+  let state=reduce(read,{type:'loaded',url:'a',request:token,result});state=reduce(state,{type:'edit',url:'a',draft:'My draft'});
+  const original=state.map(row=>({...row}));const frozen=Object.freeze(state.map(row=>Object.freeze(row)));
+  assert.deepEqual(reduce(frozen,{type:'loaded',url:'a',request:Symbol(),result:{...result,comment:'Late'}}),frozen);
+  let refreshed=reduce(frozen,{type:'read',url:'a',request:token});refreshed=reduce(refreshed,{type:'loaded',url:'a',request:token,result:{...result,comment:'Other client'}});
+  assert.equal(find(refreshed,'a').draft,'My draft');assert.equal(find(refreshed,'a').latest,'Other client');
+  refreshed=reduce(refreshed,{type:'reconcile',url:'a',draft:'keep'});assert.equal(find(refreshed,'a').saved,'Other client');assert.equal(find(refreshed,'a').draft,'My draft');
+  let pending=reduce(refreshed,{type:'saving',url:'a',request:token});
+  // A newer draft may have been retained by another mounted view; late ack preserves it.
+  pending=pending.map(row=>({...row,draft:'Even newer draft'}));pending=reduce(pending,{type:'saved',url:'a',request:token,result:{...result,comment:'My draft'},draft:'My draft'});
+  assert.equal(find(pending,'a').draft,'Even newer draft');assert.equal(find(pending,'a').saved,'My draft');
+  const uncertain=reduce(reduce(refreshed,{type:'saving',url:'a',request:token}),{type:'save-error',url:'a',request:token,error:'Acknowledgement unavailable'});
+  const edited=reduce(uncertain,{type:'edit',url:'a',draft:'Other client'});assert.equal(find(edited,'a').error,'Acknowledgement unavailable');
+  const cancelled=reduce(edited,{type:'cancel',url:'a'});assert.equal(find(cancelled,'a').status,'loading');assert.equal(find(cancelled,'a').error,'');
+  assert.deepEqual(frozen,original);assert.deepEqual(initial,[]);
+  const full=Object.freeze(Array.from({length:COMMENT_DRAFT_LIMIT},(_,i)=>Object.freeze({url:String(i),key:'url:'+i,saved:'',draft:'private',status:'ready',error:'',expanded:false})));
+  assert.equal(canRetainComment(full,'new'),false);assert.equal(reduce(full,{type:'read',url:'new',request:token}),full);
+  const clean=reduce(full,{type:'cancel',url:'0'});assert(canRetainComment(clean,'new'));assert.equal(reduce(clean,{type:'read',url:'new',request:token}).length,COMMENT_DRAFT_LIMIT);
+});
