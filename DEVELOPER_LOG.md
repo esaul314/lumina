@@ -7612,3 +7612,33 @@ focus, page/scope/Back/panel transitions and lost-ack retries in the built fixtu
 URL lookup preserves raw metadata aliases; reading a known row never certifies
 its rating/other attributes as canonical. Keep the local property-read assertion
 separate from runtime validation, and retain primitive/nullish lookup behavior.
+
+
+### A strict edit is not a legacy decoded echo
+
+Trace the real writer and all normalizers before reusing an optimistic action hook.
+For a single-file local edit, keep a pure patch/readiness plan and synchronous
+current-file CAS/merge/atomic rename before applying runtime state. Preserve raw
+unrelated metadata and private sections; avoid broad serializers that deduplicate.
+Keep external/mixed ownership explicitly read-only when its separate writer cannot
+join safely. Do not globally change compatibility failure semantics to make one
+new editor look durable. Bind observation fingerprints to exact URL and owners;
+confirm identical retries against current disk, not a prior requested response.
+Disk-first ordering still has an uncertain rename-success/before-memory window:
+prove the original runtime precondition and exact occurrence positions, then prove
+disk equals only this patch over that observation, including untouched saved fields.
+Only that request may reconcile memory without rewriting. A fresh GET observation
+is not a repair capability. Inject real rename followed by a throw; announcement
+failure after memory and pre-rename failure do not cover this boundary. Reject
+unrelated divergence, partial occurrence updates, owner/order changes and external
+rows, and show disabled recovery/CAS fail those same file/HTTP oracles.
+Exercise disabled-comparison and decoded-echo negatives through the same HTTP/file
+oracle. Retain the test-mode write guard without issuing a false saved result.
+
+A nominal runtime read may repair caches: trace reduction and state announcements,
+not just the PATCH handler. Pass read-only options through the existing composition
+and announce its already-applied snapshot; keep legacy refresh behavior separate.
+Lock a revisited editor before paint, since a passive effect can expose stale enabled
+controls for one input frame. Test query-removal focus after native history returns,
+not only the modal disappearing. Reuse existing bounded session transitions and
+fixture owners instead of adding a controller or transaction/retry framework.

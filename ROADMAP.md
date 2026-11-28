@@ -31,8 +31,31 @@ private replies/previews/legacy repairGETs substituted; climate GETs503-substitu
 not live provider/climate acceptance. No dependency/config/credential/provider/GPU
 change. PhysicalTV/AT/nativezoom/RSS/GPU/provider/offhost/live downgrade remain
 unverified. Native evidence: `.agents/instruction-archives/gallery-comments-release-20261128/`.
-Cycle2 release only; parent readiness acceptance selects the next meaningful source
-milestone. Additional source milestones accepted1/3; no next scope implemented here.
+Cycle 2 release remains current in production. Gallery curation (G6.2) has since
+been accepted in source; two of three additional milestones are accepted.
+
+## Next priority — indoor sparkline TLC (third additional source milestone)
+
+This is the next planned outcome: Alex requested the correction and delegates
+roadmap sequencing. G6.2 is accepted in source; start sparkline work after its
+separately authorized release is verified.
+This priority supersedes speculative legacy-control migration as the next milestone;
+that migration remains deferred debt, not an unsafe fallback in G6.2.
+
+- The tiny two-line indoor sparkline must **replace** the old visible textual24h
+  trend, not coexist with it. Preserve current indoor readings/units and an
+  accessible text summary of observations, coverage and honest status.
+- Reproduce and stabilize the **whole weather container**, not only the58px graph.
+  Measure its width, height and position across repeated same-context refreshes:
+  fresh/error/stale/missing/sparse/partial data, changing scales/points/status and
+  legacy-delta availability, C/F, narrow/short/wide viewports. Include all contained
+  labels and layout effects; status must remain visible/readable, not clipped or
+  hidden to obtain stable geometry, and freshness must never be fabricated.
+- Source inspection confirms the conditional legacy trend remains alongside the
+  sparkline. The reported whole-widget refresh jump has not yet been reproduced;
+  intrinsic flex widths/nowrap legend-status changes and the conditional row are
+  hypotheses to measure, **not a confirmed diagnosis**. Parent supplies the full
+  grounded implementation/acceptance brief after G6.2 acceptance/release.
 
 ## Previous release — 1.1.19
 
@@ -1178,7 +1201,7 @@ existing fairness, sequence, weight, crop and policy owners, not a second engine
 
 **G6.1 — Private comments in the inspector — released in1.1.20.**
 The current release checkpoint above owns qualified scope/evidence; G6.2
-remains a separate, unselected transition. As a curator, view/add/edit/clear without
+is the separately commissioned source-only candidate below. As a curator, view/add/edit/clear without
 leaving the gallery. Ready: existing private-comment owner and cross-view/concurrent-
 edit policy. Test compact saved cue, distinct loading/no-comment/read-error, per-image
 drafts, explicit save/cancel, no navigation loss, failed/identical retry, delayed-ack
@@ -1193,6 +1216,39 @@ values survive refresh/all writers; provider facts and advisory AI stay read-onl
 without a separate override contract. Captions are not private comments. Distinguish
 rating1 ban, broken state, permanent and delete; unrate neither repairs broken media
 nor changes the playback default. Reuse the [metadata foundation](#metadata-foundation).
+
+**G6.2 source accepted after independent R2 review — not yet deployed.** The inspector adds a compact
+score/membership disclosure, explicit per-image drafts/save/cancel, conflict review
+and deliberate retry. The new conditional no-store admin contract edits only exact
+URLs jointly present in saved/current curated-local rows. It updates every matching
+local occurrence without merging identities; response detail is capped at20 rows,
+with the actual total shown. Google proxies, external/mixed ownership, missing rows
+and saved/runtime divergence are disabled with reasons; browsing and comments remain.
+Unknown legacy fields stay untouched unless explicitly replaced. Provider facts,
+exclusions, comments, crops and global weight are not part of the patch.
+
+A narrow synchronous current-file CAS/merge/rename precedes runtime application;
+failed disk writes cannot apply the draft to playback. Existing rating1 recovery
+runs through the same reducer; unrate leaves broken/default state untouched.
+Lost-ack identical retry observes disk before confirming. An uncertain committed
+rename before memory apply recovers without rewriting only from the original
+runtime observation/occurrence positions and an exact disk-with-patch match;
+untouched saved fields and owners must agree. GET alone cannot authorize repair.
+Refresh retains scope, query, filters, sort and comment/selection state; removal
+from a query returns focus to its heading. Up to16 protected curation drafts live only in the mounted gallery.
+
+Compatibility is deliberately bounded: old generic REST/socket controls retain
+last-writer behavior and best-effort persistence. A completed legacy change conflicts
+with a different new-inspector save; a later legacy write is not globally prevented.
+Broad legacy saves/cold loading may deduplicate URLs as before, and divergence is
+not silently repaired. No multi-process lock, ABA revision, cross-file transaction,
+provider edit, new store or schema is claimed. Legacy mutation-consumer migration
+remains deferred; the next explicit priority is
+[indoor sparkline TLC](#next-priority--indoor-sparkline-tlc-third-additional-source-milestone),
+not an unsafe fallback from this editor. Native candidate/review owner:
+ignored gallery-curation-edit-20261128/repair-r2 acceptance, handoff and review.
+An actual rename-then-throw HTTP test now confirms 500→200 without rewriting;
+eleven independent refusal controls protect concurrent fields and ownership.
 
 **G6.3 — Crops with context, if justified.** After comments/ratings, preview existing
 supported crop at actual playback ratios. Ready: existing crop owner, shared/per-feed

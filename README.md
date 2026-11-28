@@ -314,6 +314,43 @@ it is not a live downgrade or off-host recovery guarantee.
 new authentication, encryption or network-access control. Existing trusted-local
 admin access remains the boundary. Do not expose this API as a public service.
 
+### Conditional gallery curation — source accepted, not yet released
+
+In a gallery inspector, **Edit score / permanent membership** exposes explicit
+saved-score (integer1–10 or null) and strict boolean membership changes. Drafts
+remain separate from private comments, provider facts and temporary selection.
+Up to16 per-URL drafts survive navigation inside the mounted gallery; closing it
+or reloading clears them. Save is explicit; cancel reloads latest and cannot undo
+an uncertain successful write. Query removal returns to the refreshed gallery.
+
+`GET /api/admin/photo-curation?url=<encoded-exact-url>` returns the image-bound
+`curated-fields-v1` capability, editable/reason, occurrence total, up to20 saved
+occurrences and opaque `expected: {owners, revision}` fingerprints. Both GET and
+PATCH are no-store. `PATCH /api/admin/photo-curation` requires
+`{url, capability: "curated-fields-v1", expected, patch: {rating?, loved?}}`, with
+at least one allowlisted field. Missing expected is428; malformed input400;
+changed observation/ownership or unsupported source409 with allowlisted `latest`;
+unavailable adapter/dispatcher503; file or announcement failure500. A successful
+response follows synchronous atomic collection-file persistence, then runtime
+application; no generic-photo or Socket fallback is used. An identical lost-ack
+retry checks actual disk; an uncertain rename before memory applies can reconcile
+without rewriting only when the original runtime precondition/occurrence positions
+still match and disk equals exactly that patch, including untouched saved fields.
+Keep the original draft/precondition to retry: a new GET alone cannot authorize
+repairing divergence. Other metadata/private sections are not restored or
+rewritten. A different stale draft must reconcile explicitly and save again.
+Failed reads never enable a blind save.
+
+Only curated-local exact URLs with matching saved/runtime ownership are editable.
+Every matching local occurrence is updated. External/Google, mixed or divergent
+rows are read-only with reasons; comments remain independently available. Unknown
+legacy saved fields are left unchanged unless explicitly selected. Existing
+legacy generic REST/socket writers are not upgraded to this conditional protocol;
+their best-effort persistence/last-writer behavior and startup dedupe remain.
+The new editor detects completed changes, not future old-client overwrites, ABA
+or multiprocess races. No identity/schema migration or cross-file transaction is
+implied. NODE_ENV=test rejects this strict save rather than pretending persistence.
+
 ### Photo curation (released in 1.1.1)
 
 The selected [curation milestone](./ROADMAP.md#selected-milestone-honest-low-friction-photo-curation--2026-11-26)
