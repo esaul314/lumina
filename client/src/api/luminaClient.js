@@ -168,3 +168,13 @@ export function getPhotoComment(url) {
 export function setPhotoComment(url, comment, expected) {
   return requestJson('/api/admin/photo-comment', { method: 'PATCH', body: { url, comment, expected } });
 }
+
+/** @param {string} url */
+export function getPhotoCuration(url) {
+  return readJson(`/api/admin/photo-curation?url=${encodeURIComponent(url)}`);
+}
+/** @param {string} url @param {{rating?:number|null,loved?:boolean}} patch @param {{revision:string,owners:string}} expected */
+export function setPhotoCuration(url, patch, expected) {
+  // No legacy/socket fallback: a decoded request echo is not a durable confirmation.
+  return requestJson('/api/admin/photo-curation', {method:'PATCH',body:{url,patch,expected,capability:'curated-fields-v1'}});
+}
