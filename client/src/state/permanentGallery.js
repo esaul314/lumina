@@ -10,7 +10,10 @@ export const permanentGalleryRequest = (page, context = {}) => ({
 const isRecord = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 /** @param {unknown} value @returns {value is number} */
 const positive = value => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-/** @param {unknown} photo */
+/** @typedef {{url: string, title: string, pool: string, author?: string|null, savedScore?: number|null, scoreState?: string, membership?: string, exclusions: string[]}} GalleryPhoto */
+/** @typedef {GalleryPhoto & {observedScope: string}} GalleryObservation */
+/** @typedef {{items: ReadonlyArray<GalleryObservation>, notice: string}} GallerySelection */
+/** @param {unknown} photo @returns {photo is GalleryPhoto} */
 const isGalleryPhoto = photo => isRecord(photo) && typeof photo.url === 'string' && Boolean(photo.url.trim())
   && typeof photo.title === 'string' && typeof photo.pool === 'string'
   && (photo.author === undefined || photo.author === null || typeof photo.author === 'string')
@@ -37,4 +40,34 @@ export const readPermanentGallery = data => {
     throw new Error('Invalid permanent collection response.');
   }
   return data;
+};
+
+
+// Pure bounded observation transitions; never a durable media identity or writer.
+export const GALLERY_SELECTION_LIMIT = 200;
+/** @returns {GallerySelection} */
+export const emptyGallerySelection = () => ({ items: [], notice: '' });
+/**
+ * @param {GallerySelection} selection
+ * @param {{type:'add', photos:ReadonlyArray<unknown>, scope:string}|{type:'remove', url:string}|{type:'clear'}} action
+ * @returns {GallerySelection}
+ */
+export const updateGallerySelection = (selection, action) => {
+  if (action.type === 'clear') return { items: [], notice: 'Temporary selection cleared.' };
+  if (action.type === 'remove') return {
+    items: selection.items.filter(photo => photo.url !== action.url), notice: 'Observation removed from temporary selection.'
+  };
+  if (!action.photos.every(isGalleryPhoto)) return { ...selection, notice: 'Cannot select an invalid observed page. Selection unchanged.' };
+  const seen = new Set(selection.items.map(photo => photo.url));
+  const additions = action.photos.filter(photo => seen.has(photo.url) ? false : (seen.add(photo.url), true))
+    .map(({ url, title, pool, author, savedScore, scoreState, membership, exclusions }) => ({
+      url, title, pool, author, savedScore, scoreState, membership, exclusions: [...exclusions], observedScope: action.scope
+    }));
+  if (selection.items.length + additions.length > GALLERY_SELECTION_LIMIT) return {
+    ...selection, notice: `Cannot add ${additions.length} images: limit ${GALLERY_SELECTION_LIMIT}. Selection unchanged.`
+  };
+  return {
+    items: additions.length ? [...selection.items, ...additions] : selection.items,
+    notice: additions.length ? `Added ${additions.length} observed images to temporary selection.` : 'No new observations added.'
+  };
 };

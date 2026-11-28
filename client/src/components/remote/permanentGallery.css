@@ -49,3 +49,15 @@ body:has(.permanent-gallery-dialog[open]) { overflow: hidden; }
 .gallery-filters { margin: 12px 0; border: 1px solid var(--glass-border); border-radius: 12px; padding: 8px; }
 .gallery-filters summary { min-height: 44px; display: list-item; align-content: center; cursor: pointer; }
 .gallery-active-query { font-size: 0.85rem; color: #cbd5e1; }
+
+.gallery-selection { margin: 12px 0; border: 1px solid var(--glass-border); border-radius: 12px; padding: 10px; }
+.gallery-selection > small { display: block; margin-top: 8px; }
+.gallery-selection summary { min-height: 44px; align-content: center; cursor: pointer; }
+.gallery-selection-notice { padding: 8px 0; overflow-wrap: anywhere; }
+.gallery-selection-review { max-height: 20rem; overflow: auto; padding-left: 28px; }
+.gallery-selection-review li { padding: 8px 0; overflow-wrap: anywhere; }
+.gallery-selection-review small { display: block; }
+.gallery-select-image { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 4px; cursor: pointer; }
+.gallery-select-image input { width: 24px; height: 24px; margin: 0; flex: 0 0 24px; accent-color: #8bd7ff; }
+.gallery-select-image:has(input:disabled) { opacity: 0.5; cursor: default; }
+.permanent-gallery-grid li:has(input:checked) > button { border-color: #8bd7ff; }

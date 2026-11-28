@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { permanentGalleryRequest, readPermanentGallery } from '../../state/permanentGallery.js';
+import { permanentGalleryRequest, readPermanentGallery, emptyGallerySelection, updateGallerySelection, GALLERY_SELECTION_LIMIT } from '../../state/permanentGallery.js';
 import './permanentGallery.css';
 
 // Image failure is presentation state, never the slideshow's broken-photo effect.
@@ -19,6 +19,9 @@ function GalleryBrowser() {
   const [result, setResult] = useState({ status: 'loading' });
   const [draftQuery, setDraftQuery] = useState('');
   const [selected, setSelected] = useState(null);
+  const [selection, setSelection] = useState(emptyGallerySelection);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const reviewHeading = useRef(null);
   const heading = useRef(null), expandedHeading = useRef(null), thumbnails = useRef([]);
   const returnIndex = useRef(0), returnScroll = useRef(null), inspectorHistory = useRef(null);
 
@@ -42,7 +45,7 @@ function GalleryBrowser() {
           setSelected(index);
         }
       })
-      .catch(error => { if (current) setResult({ status: 'error', message: error.message }); });
+      .catch(error => { if (current) setResult(previous => ({ status: 'error', message: error.message, data: previous.data })); });
     return () => { current = false; controller.abort(); };
   }, [request]);
 
@@ -59,7 +62,13 @@ function GalleryBrowser() {
   }, [selected]);
 
   const page = result.data;
-  const changePage = (next, expand) => { returnScroll.current = null; setSelected(null); setRequest(previous => ({ ...previous, page: next, focus: true, expand })); };
+  // One transition marks old rows inert immediately, before the fetch effect starts.
+  const loadGallery = patch => {
+    returnScroll.current = null; setSelected(null);
+    setResult(previous => ({ status: 'loading', data: previous.data }));
+    setRequest(previous => ({ ...previous, ...patch, focus: true }));
+  };
+  const changePage = (next, expand) => loadGallery({ page: next, expand });
   const restoreGrid = () => {
     const thumbnail = thumbnails.current[returnIndex.current];
     const target = thumbnail && !thumbnail.disabled ? thumbnail : heading.current;
@@ -112,14 +121,17 @@ function GalleryBrowser() {
       inspectorHistory.current = 'closing'; window.history.back();
     }
   }, [request, result]);
-  const changeContext = patch => {
-    returnScroll.current = null;
-    setSelected(null);
-    setResult(previous => ({ status: 'loading', data: previous.data }));
-    setRequest(previous => ({ ...previous, ...patch, page: 1, expand: undefined, focus: true }));
-  };
+  const changeContext = patch => loadGallery({ ...patch, page: 1, expand: undefined });
   const selectedPhoto = page?.photos[selected];
   const busy = result.status !== 'ready';
+  const readyPage = !busy && page && !['unknown', 'unavailable'].includes(page.status);
+  const selectedUrls = new Set(selection.items.map(photo => photo.url));
+  const onPageCount = readyPage ? page.photos.filter(photo => selectedUrls.has(photo.url)).length : null;
+  const observedScope = page?.scopes?.find(scope => scope.id === request.scope)?.label ?? request.scope;
+  const addObserved = photos => {
+    if (readyPage) setSelection(previous => updateGallerySelection(previous, { type: 'add', photos, scope: observedScope }));
+  };
+  const removeObserved = url => setSelection(previous => updateGallerySelection(previous, { type: 'remove', url }));
   return <div className="permanent-gallery-browser" aria-busy={result.status === 'loading'}>
     <h3 ref={heading} tabIndex={-1}>Permanent collection images</h3>
     <p>Browse stored images, including exclusions. Browsing never changes playback or your collection.</p>
@@ -155,7 +167,33 @@ function GalleryBrowser() {
     </details>
     <p className="gallery-active-query" aria-label="Applied gallery query">Applied search: {request.q || 'none'} · Sort: {request.sort} · Score: {request.score} · Membership: {request.membership} · Exclusions: {request.exclusion}</p>
     <button onClick={() => { setDraftQuery(''); changeContext(defaultQuery); }}>Reset search and filters</button>
-    <button disabled={result.status === 'loading'} onClick={() => setRequest({ ...request, focus: true })}>Refresh collection</button>
+    <button disabled={result.status === 'loading'} onClick={() => loadGallery({ expand: undefined })}>Refresh collection</button>
+    <section className="gallery-selection" aria-label="Temporary image selection">
+      <p aria-label="Temporary selection counts">{selection.items.length} selected · {onPageCount === null
+        ? 'Current page unavailable; page/off-page counts unknown'
+        : `${onPageCount} on current ready page · ${selection.items.length - onPageCount} off page`}</p>
+      <button disabled={!readyPage || !page.photos.length} onClick={() => addObserved(page.photos)}>Add current page to selection</button>
+      <small>Current ready page only, not all matches. Limit {GALLERY_SELECTION_LIMIT}. Closing this gallery or reloading clears selection.</small>
+      {selection.notice && <div role="status" className="gallery-selection-notice">{selection.notice}</div>}
+      <details onToggle={event => setReviewOpen(event.currentTarget.open)}>
+        <summary>Review temporary selection ({selection.items.length})</summary>
+        {reviewOpen && <>
+          <h4 ref={reviewHeading} tabIndex={-1}>Previously observed · unvalidated</h4>
+          <p>These are original observations, not confirmed current membership or availability. Exact URLs are temporary keys, not durable identities. Changed URLs are distinct. No feed has been created.</p>
+          <button disabled={!selection.items.length} onClick={() => {
+            reviewHeading.current?.focus();
+            setSelection(previous => updateGallerySelection(previous, { type: 'clear' }));
+          }}>Clear temporary selection</button>
+          <ol className="gallery-selection-review" aria-label="Selected observations">
+            {selection.items.map((photo, index) => <li key={photo.url}>
+              <p>{photo.title}</p>
+              <small>Observed in {photo.observedScope} · Pool: {photo.pool} · {photo.author || 'Attribution unavailable'} · Saved score: {photo.scoreState === 'scored' ? photo.savedScore : photo.scoreState ?? 'unknown'} · Membership: {photo.membership ?? 'unknown'}{photo.exclusions.length > 0 && ` · ${photo.exclusions.join(' · ')}`}</small>
+              <button aria-label={`Remove selection ${index + 1}`} onClick={() => { reviewHeading.current?.focus(); removeObserved(photo.url); }}>Remove</button>
+            </li>)}
+          </ol>
+        </>}
+      </details>
+    </section>
     <p>Viewing: {page?.scope === request.scope ? page.scopes?.find(scope => scope.id === request.scope)?.label ?? request.scope : request.scope}</p>
     <small>Search: saved title, author and pool name; all words must match (up to 12). No comment/date text search or inferred provider metadata. Missing sort values appear last. Google cache presence is not connectivity; zero known rows is unknown.</small>
     {result.status === 'loading' && <>
@@ -165,7 +203,7 @@ function GalleryBrowser() {
       </div>}
     </>}
     {result.status === 'error' && <div role="alert"><p>{result.message}</p>
-      <button onClick={() => setRequest({ ...request, focus: true })}>Retry collection</button></div>}
+      <button onClick={() => loadGallery({ expand: undefined })}>Retry collection</button></div>}
     {page && <>
       <p role={busy ? undefined : "status"}>{busy && "Previous results · "}{page.total} images · {page.matching ?? page.total} matching · Page {page.page} of {page.pages}</p>
       {page.status === 'unavailable' ? <p role="alert">Collection unavailable. It may have been renamed, deleted or contain invalid data. Choose another scope or retry.</p>
@@ -204,6 +242,14 @@ function GalleryBrowser() {
               disabled={busy} aria-label={`Open ${photo.title}`} aria-expanded={selected === index}>
               <GalleryImage photo={photo} /><span className="gallery-card-title"><span title={photo.title}>{photo.title}</span></span>
             </button>
+            <label className="gallery-select-image">
+              <input type="checkbox" checked={selectedUrls.has(photo.url)} disabled={!readyPage}
+                aria-label={`Select ${photo.title}`} onChange={event => {
+                  if (!readyPage) return;
+                  if (event.target.checked) addObserved([photo]); else removeObserved(photo.url);
+                }} />
+              {selectedUrls.has(photo.url) ? 'Selected' : 'Select image'}
+            </label>
             <small>{photo.pool}{photo.exclusions.length > 0 && ` · ${photo.exclusions.join(' · ')}`}</small>
           </li>)}
         </ul>
