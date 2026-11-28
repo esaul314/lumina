@@ -2,7 +2,26 @@
 
 Last updated: 2026-11-28
 
-## Current release — 1.1.17
+## Current release — 1.1.18
+
+The accepted temporary-selection slice is released: separate accessible checkboxes,
+ready-page-only add,200cap with atomic rejection, cross-query/scope/page retention,
+original observation labels and text-only bounded review/remove/clear. Close/reload
+clears local selection; inspector Back/Escape retains it. No durable identity,
+validation API, all-matches/ranges, manual feeds, editing, server or browser-storage
+writes. One shared request transition keeps old rows inert during loading/error.
+Fresh958shared/424native tests, lint/private build and60headless journeys pass;
+inherited203/17/43 strict debt/four lint warnings unchanged. Six actual1.1.17-codec
+rollback cases pass and named archive/assets remain retained. One native restart
+preserves fresh inactive/automatic intent without forced activation. All8758prior
+photos/fields/comments/settings/private cache/config and3179history keys survive.
+Guarded live queries/socket/admin/TV/selection/close/reload checks pass with zero
+application mutations. Legacy repair-capable GETs and preview images substituted;
+provider bytes/accounts/physicalTV/AT/nativezoom/GPU/RSS/offhost/live downgrade
+remain unverified. Refresh an open admin normally; reload clears temporary selection.
+No next sprint is selected or implemented by this release.
+
+## Previous release — 1.1.17
 
 The accepted read-only curation finder is released: strict saved-score/membership
 classification, known-exclusion filters and numeric missing-last sorting compose
@@ -1026,7 +1045,7 @@ for legacy scores.
 
 #### G4 — Deliberate multi-image selection (P1; G0 identity/G2/G3)
 
-**Temporary explicit/page selection — SOURCE ACCEPTED (not deployed).**
+**Temporary explicit/page selection — RELEASED in1.1.18.**
 This bounded G4.1/page-only slice retains up to200 ordered observations while the
 gallery is mounted. A separate accessible checkbox selects without opening the
 inspector; Add current page means only the ready page, not all matching results.
@@ -1053,7 +1072,8 @@ The accepted slice extends existing state/browser/native tests and helper; evide
 owner is ignored gallery-selection-20261128 implementation_plan/acceptance.json.
 Independent review ACCEPT: 1,000 model-based transitions and focused headless
 probes passed. Bound958shared424native60browser/lint/privatebuild pass; strict
-203/17/43 and four lint warnings inherited. No deployment or push of this slice.
+203/17/43 and four lint warnings inherited. Initial source-only acceptance was
+followed by the separately authorized1.1.18 rollout above.
 All-matches/range selection, persistent identity/recovery, G5 manual feeds and
 editing/provider subsets remain deferred. Physical/AT/nativezoom/provider/RSS/GPU
 qualification is not established by bounded DOM and fixture checks.

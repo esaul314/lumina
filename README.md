@@ -17,6 +17,16 @@ It is designed for a dedicated HTPC or living-room display running GNOME/Mutter.
   </tr>
 </table>
 
+## Released temporary multi-image selection — 1.1.18
+
+Select images separately from inspecting them, add only the current ready page and
+review up to200 ordered observations without fetching their originals. Selection
+survives query/scope/page changes and inspector return; close or reload clears it.
+Original labels remain unvalidated observations, not durable identities or confirmed
+membership/availability. There is no persistent selection, all-matches operation,
+manual-feed creation or editing. Guarded live and isolated checks pass; physical/AT/
+provider/RSS/GPU acceptance remains separate.
+
 ## Released read-only curation finder — 1.1.17
 
 Find saved scores, unrated or unknown metadata, strict permanent membership and
@@ -545,9 +555,9 @@ acceptance is unverified. Source acceptance was followed by the separately
 authorized1.1.17 release above.
 
 
-#### Temporary multi-image selection — source accepted
+#### Temporary multi-image selection — released in1.1.18
 
-The source-accepted gallery adds a checkbox separate from each inspector button and an
+The gallery adds a checkbox separate from each inspector button and an
 explicit Add current page action. It selects only the current ready page, never all
 matches. The200-observation cap is all-or-nothing for a page add; duplicate URLs do
 not consume another slot or replace the first observation's metadata. Changed URLs
@@ -565,5 +575,5 @@ No browser storage, URL/history selection payload, extra validation API, server
 write or manual feed is introduced. Independent review ACCEPT: 1,000 model-based
 transitions and focused built-headless probes passed. Bound958shared/424native/
 60browser journeys, lint/private build pass. Strict203/17/43 and four lint warnings
-remain inherited; physical/AT/provider/performance acceptance unverified. This
-source-only milestone is not deployed or pushed. Production remains1.1.17.
+remain inherited; physical/AT/provider/performance acceptance unverified. Initial
+source-only acceptance was followed by the separately authorized1.1.18 release above.
