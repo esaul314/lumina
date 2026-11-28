@@ -2,24 +2,34 @@
 
 Last updated: 2026-11-28
 
-## Current accepted source — indoor trailing24h sparkline
+## Current release — 1.1.19
 
-Source accepted after independent review (no blocking findings); release1.1.18 below is
-unchanged. Indoor-only, persisted hourly observations require proven configured
-profile/source and exact finite location; legacy/unproven/future/out-of-window
-rows are excluded. Independent numeric C/F and% ranges share one elapsed axis;
-solid/dashed legends, per-metric/incompatible/long-gap breaks and observed-range/
-coverage text avoid invented data. A fixed58px slot retains current readings,
-existing valid24h deltas, three forecasts, badge and attribution on the bounded
-short-screen matrix. No additional store/timer/schema/framework/dependency.
-Fresh958shared/426native checks, lint/private build and61headless journeys pass.
-Strict203configured/17gallery/43cache/33environment/1055app diagnostics are unchanged;
-four inherited lint warnings remain. Native plan/candidate/check/review evidence owner:
-`.agents/instruction-archives/environment-sparkline-20261128/`. Source only; no
-deploy/restart/push or production/provider writes at source acceptance. Outdoor timestamp
-provenance, physicalTV/AT/GPU/RSS and live downgrade remain unverified/deferred.
+The independently accepted indoor trailing24h sparkline is released. Proven saved
+hourly observations use opaque configured profile/source and exact finite location;
+legacy/unproven/future/out-of-window rows are excluded. Independent numeric C/F
+and% ranges share an elapsed axis with solid/dashed legend, per-metric/incompatible/
+long-gap breaks and accessible observed-range/coverage text. Fixed58px geometry
+retains current readings, valid24h deltas, forecasts, badge and attribution in the
+bounded short-screen matrix. No new store/timer/schema/framework/dependency.
+Fresh958shared/426native, lint/private build and61headless journeys pass; inherited
+203configured/17gallery/43cache/33environment/1055app strict debt and four lint
+warnings remain. Six actual1.1.18-codec latest-data/conflict cases and actual old/
+current SQLite history roundtrip pass; named1.1.18 archive/assets are retained.
+One restart preserves fresh inactive/automatic intent without forced activation.
+All8758prior photos/fields/comments/settings/private cache/config and3180history
+keys survive; no stale restoration. Guarded state/history/scoped-query/socket/admin/
+TV probes pass with zero application mutations. Existing environment GET polls the
+sensor and records history; uncached weather GET fetches a provider. Both are
+substituted as explicitly unavailable in the read-only live browser probe, not
+claimed live series/provider acceptance. Full transport/series behavior is covered
+by isolated actualSQLite/HTTP and the exact built fixtures. No provider/config/
+credential/GPU change. Outdoor timestamps, physicalTV/AT/nativezoom/provider/RSS/
+GPU/offhost/live downgrade remain unverified. Refresh an open admin for new assets.
+Native release evidence owner: `.agents/instruction-archives/environment-sparkline-release-20261128/`.
+This cycle1 release does not select or implement the next source milestone; parent
+readiness acceptance owns that grounded delta and the bounded continuation count.
 
-## Current release — 1.1.18
+## Previous release — 1.1.18
 
 The accepted temporary-selection slice is released: separate accessible checkboxes,
 ready-page-only add,200cap with atomic rejection, cross-query/scope/page retention,
@@ -1428,7 +1438,7 @@ Goal: make Lumina socially extensible and context-aware without mixing public an
   combinations and6Google layouts. Initial source acceptance was source-only; the
   separately authorized1.1.12 rollout is recorded above. Physical acceptance remains
   outstanding. No automatic continuation selected.
-- **Tiny indoor temperature/humidity sparkline — source accepted, 2026-11-28.**
+- **Tiny indoor temperature/humidity sparkline — released in1.1.19, 2026-11-28.**
   The separately commissioned candidate uses the existing environment/history path,
   not a chart framework or extra request owner. See the current accepted source
   checkpoint above for scope and evidence. Outdoor timestamps remain unproven, so
@@ -1508,8 +1518,8 @@ Goal: expand Lumina from a static-photo ambient display into a broader media eng
   and non-color-only identification. Acceptance covers proven indoor
   sources, time boundaries, missing/sparse/stale/incomparable history without
   fabricated points, honest unlike-unit presentation and bounded readable
-  short-screen geometry. Outdoor provenance remains deferred; the source candidate
-  is independently source accepted, not a deployment claim.
+  short-screen geometry. Outdoor provenance remains deferred; the indoor slice is
+  independently accepted and released in1.1.19 at the qualified boundaries above.
 
 ### Phase 3
 

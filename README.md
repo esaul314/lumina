@@ -17,6 +17,16 @@ It is designed for a dedicated HTPC or living-room display running GNOME/Mutter.
   </tr>
 </table>
 
+## Released indoor trailing24h sparkline — 1.1.19
+
+A tiny indoor temperature/humidity graph uses proven persisted hourly observations,
+independent numeric scales and solid/dashed lines on one elapsed-time axis. Gaps,
+missing metrics and stale history remain explicit; current readings and existing
+24h deltas retain their meaning. Outdoor timestamp provenance remains deferred.
+Isolated SQLite/HTTP and built-display checks pass. Guarded live probes deliberately
+skip sensor-poll/weather-repair GETs; they do not prove current provider readings.
+PhysicalTV/AT/GPU/RSS and live downgrade remain unverified.
+
 ## Released temporary multi-image selection — 1.1.18
 
 Select images separately from inspecting them, add only the current ready page and
@@ -475,7 +485,7 @@ are deferred because outdoor cache values were stamped with the indoor poll time
 not their own weather-observation time. No inference or backfill is performed.
 
 
-#### Indoor sparkline — source accepted, not released
+#### Indoor sparkline — released in1.1.19
 
 The indoor widget adds a fixed58px trailing24-elapsed-hour graph ending at its
 fresh current observation. Only persisted hourly rows with the same proven
@@ -490,7 +500,7 @@ without resampling or adding a current point. Accessible text gives observed
 ranges, point counts and time coverage. Sparse, missing, stale and failed history
 are explicit; current readings and valid24h deltas retain their existing meaning.
 The existing environment poll/UI clock own freshness and recovery. No additional
-endpoint, timer, schema, store, dependency or production change is introduced.
+endpoint, timer, schema, store or dependency is introduced.
 Short-screen weather typography retains all three forecasts and attribution.
 
 
