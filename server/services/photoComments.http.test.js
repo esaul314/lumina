@@ -11,7 +11,7 @@ const { createDomainDispatcher } = require('../domain/dispatch.js');
 const { decodePhotoCommentCommand } = require('../domain/commands.js');
 const { createPhotoCommentStore } = require('./photoComments.js');
 const { buildGooglePhotoProxyUrl, mergeSyncedMediaItems } = require('./googlePhotosCache.js');
-const { loadCollectionsSnapshot, saveCollectionsSnapshot } = require('../config/collectionsCodec.js');
+const { loadCollectionsSnapshot, saveCollectionsSnapshot, readPhotoCuration, commitPhotoCuration } = require('../config/collectionsCodec.js');
 
 const a = { url: 'https://images.example.test/a.jpg', title: 'Caption', rating: 7 };
 const g = { id: 'picker-id', url: buildGooglePhotoProxyUrl('picker-id'), googleBaseUrl: 'signed', rating: 6 };
@@ -25,7 +25,7 @@ function loadRoutes(googleRows, reads = []) {
   );
   return module.exports;
 }
-async function withHttp(run, { missingWriter = false, missingReader = false, failWrite = false, snapshotPath = null, persistRatings = false, googleRows = [structuredClone(g)], storeFactory = createPhotoCommentStore } = {}) {
+async function withHttp(run, { missingWriter = false, missingReader = false, failWrite = false, snapshotPath = null, persistRatings = false, googleRows = [structuredClone(g)], storeFactory = createPhotoCommentStore, curationFailure = false, curationCommit = commitPhotoCuration, missingCurationWriter = false, emitFailure = false } = {}) {
   const dir = snapshotPath ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-comments-http-'));
   const jsonPath = snapshotPath ?? path.join(dir, 'collections.json');
   const collections = fs.existsSync(jsonPath)
@@ -36,7 +36,15 @@ async function withHttp(run, { missingWriter = false, missingReader = false, fai
   if (!fs.existsSync(jsonPath)) fs.writeFileSync(jsonPath, JSON.stringify({ feeds: collections }));
   const store = storeFactory({ jsonPath });
   const events = [], saved = [], cacheReads = [];
-  const io = { emit: (...args) => events.push(args) };
+  const failures = {write:curationFailure, emit:emitFailure, afterRename:false, renames:0};
+  const curationOptions = url => ({jsonPath, collections, externalCollections:{'Google Photos':googleRows},
+    googleProxy:typeof url === 'string' && url.startsWith('/api/google-photos/'),
+    fsImpl:{...fs, renameSync(...args) {
+      if (failures.write) throw new Error('Injected file failure');
+      fs.renameSync(...args);failures.renames++;
+      if (failures.afterRename) {failures.afterRename=false;throw new Error('Injected uncertainty after actual rename');}
+    }}});
+  const io = { emit: (...args) => { if (failures.emit) throw new Error('Injected lost acknowledgement'); events.push(args); } };
   const dispatcher = createDomainDispatcher({
     state, collections, io, getRuntimeContext: () => ({ externalCollections: { 'Google Photos': googleRows } }),
     persistCollections(collections, state) {
@@ -47,6 +55,7 @@ async function withHttp(run, { missingWriter = false, missingReader = false, fai
       const row = googleRows.find(row => row.url === url);
       if (row) Object.assign(row, metadata);
     },
+    ...(!missingCurationWriter ? {commitPhotoCuration:payload => curationCommit(curationOptions(payload.url),payload)} : {}),
     persistEnvVars() { throw new Error('Must not persist secrets'); },
     ...(!missingWriter ? { savePhotoComment: ({ url, comment, expected }) => {
       if (failWrite) throw new Error('Injected persistence failure');
@@ -57,6 +66,7 @@ async function withHttp(run, { missingWriter = false, missingReader = false, fai
   const app = require('express')(); app.use(require('express').json());
   loadRoutes(googleRows, cacheReads)({ app, state, collections, io, port: 0, getWeatherData: () => null, setWeatherData() {},
     dispatchCommand: dispatcher.dispatchCommand,
+    readPhotoCuration:url => readPhotoCuration({...curationOptions(url),url}).current,
     ...(!missingReader ? { readPhotoComment: photo => store.read(photo) } : {})
   });
   const server = http.createServer(app);
@@ -64,13 +74,13 @@ async function withHttp(run, { missingWriter = false, missingReader = false, fai
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const origin = `http://127.0.0.1:${server.address().port}`;
     const request = async (method, body = {}, url = '/api/admin/photo-comment') => {
-      if (method === 'PATCH' && !Object.hasOwn(body, 'expected')) body = { ...body, expected: store.read({url:body.url || 'fixture-unknown'}).comment };
+      if (method === 'PATCH' && url === '/api/admin/photo-comment' && !Object.hasOwn(body, 'expected')) body = { ...body, expected: store.read({url:body.url || 'fixture-unknown'}).comment };
       const response = await fetch(origin + (method === 'GET' ? url + '?url=' + encodeURIComponent(body.url ?? '') : url), {
         method, ...(method !== 'GET' ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {})
       });
       return { status: response.status, body: await response.json(), cache: response.headers.get('cache-control') };
     };
-    await run({ request, state, collections, store, jsonPath, events, saved, dispatcher, origin, googleRows, cacheReads });
+    await run({ request, state, collections, store, jsonPath, events, saved, dispatcher, origin, googleRows, cacheReads, failures, curationOptions });
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
@@ -152,6 +162,8 @@ test('assembled comments survive real crawl/save, Google refresh and HTTP applic
   try {
     await withHttp(async f => {
       for (const url of [a.url, g.url]) assert.equal((await f.request('PATCH', { url, comment: 'PRIVATE_INTEGRATED' })).status, 200);
+      const observed=await f.request('GET',{url:a.url},'/api/admin/photo-curation');
+      assert.equal((await f.request('PATCH',{url:a.url,capability:'curated-fields-v1',expected:observed.body.expected,patch:{rating:9,loved:true}},'/api/admin/photo-curation')).status,200);
       // Closed credential adapter; real crawler with an offline provider response.
       const filename = require.resolve('./crawler.js'), module = { exports: {} }, native = createRequire(filename);
       compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module', 'exports'], { filename })(
@@ -185,7 +197,8 @@ test('assembled comments survive real crawl/save, Google refresh and HTTP applic
       const persisted = JSON.parse(fs.readFileSync(f.jsonPath, 'utf8'));
       assert.equal(persisted.feeds.A.filter(row => row.url === a.url).length, 1);
       assert.deepEqual(persisted.privatePhotoComments, privateBefore);
-      assert.equal(f.collections.A.find(row => row.url === a.url).rating, 7);
+      assert.equal(f.collections.A.find(row => row.url === a.url).rating, 9);
+      assert.equal(f.collections.A.find(row => row.url === a.url).loved, true);
       for (const route of ['/api/state', '/api/photos', '/api/pools', '/api/pools/A/photos']) {
         assert.ok(!(await (await fetch(f.origin + route)).text()).includes('PRIVATE_INTEGRATED'));
       }
@@ -295,4 +308,196 @@ test('actual unreadable private file rejects HTTP read/write without reconstruct
   assert.equal((await f.request('PATCH',{url:a.url,comment:'Must not replace',expected:''})).status,500);
   assert.equal(fs.readFileSync(f.jsonPath,'utf8'),'{');
   fs.writeFileSync(f.jsonPath,valid);assert.equal((await f.request('GET',{url:a.url})).body.comment,'');
+}));
+
+// Curation uses the same actual HTTP/dispatcher/file harness, never the legacy echo.
+const curationPath = '/api/admin/photo-curation';
+const observeCuration = f => f.request('GET',{url:a.url},curationPath);
+const curationBody = (observed, patch) => ({url:a.url,capability:'curated-fields-v1',expected:observed.body.expected,patch});
+test('curation strict HTTP CAS updates all exact local occurrences and preserves latest raw metadata/comments', () => withHttp(async f => {
+  const left = await observeCuration(f), right = await observeCuration(f);
+  assert.equal(left.cache,'no-store'); assert.equal(left.body.editable,true); assert.equal(left.body.count,2);
+  const latest=JSON.parse(fs.readFileSync(f.jsonPath)); latest.privatePhotoComments={version:1,entries:{'url:fixture':'Retain private'}};
+  latest.extra={preserve:true}; latest.feeds.A[0].dimensions={width:123}; latest.feeds.B[0].isBroken=true;
+  fs.writeFileSync(f.jsonPath,JSON.stringify(latest));
+  const saved=await f.request('PATCH',curationBody(left,{rating:9,loved:true}),curationPath);
+  assert.equal(saved.status,200);assert.equal(saved.body.url,a.url);assert.equal(saved.body.occurrences[0].savedScore,9);
+  const disk=JSON.parse(fs.readFileSync(f.jsonPath));
+  assert.deepEqual(disk.extra,latest.extra);assert.deepEqual(disk.privatePhotoComments,latest.privatePhotoComments);
+  assert.deepEqual(disk.feeds.A[0].dimensions,{width:123});assert.equal(disk.feeds.B[0].isBroken,true);
+  assert.ok(Object.values(disk.feeds).flat().every(p=>p.rating===9&&p.loved===true));
+  assert.ok(Object.values(f.collections).flat().every(p=>p.rating===9&&p.loved===true));
+  const stale=await f.request('PATCH',curationBody(right,{rating:3}),curationPath);
+  assert.equal(stale.status,409);assert.equal(stale.body.latest.occurrences[0].savedScore,9);
+  assert.equal(f.collections.A[0].rating,9);assert.equal(JSON.parse(fs.readFileSync(f.jsonPath)).feeds.A[0].rating,9);
+  assert.ok(!JSON.stringify(saved.body).includes('Retain private')); assert.ok(!JSON.stringify(f.events).includes('Retain private'));
+  assert.equal((await f.request('PATCH',{url:a.url,comment:'Private after curation'})).status,200);
+  assert.equal(JSON.parse(fs.readFileSync(f.jsonPath)).feeds.A[0].rating,9);
+  const cold=loadCollectionsSnapshot({jsonPath:f.jsonPath,defaultCollections:{},defaultState:{},buildFeedConfigsFromKeywords:()=>({})});
+  assert.equal(cold.collections.A[0].rating,9);assert.ok(Object.values(cold.collections).flat().filter(p=>p.url===a.url).every(p=>p.loved===true));
+}));
+test('curation atomic file failure leaves memory untouched; identical retry and lost-ack retry confirm actual disk', () => withHttp(async f => {
+  const observed=await observeCuration(f), body=curationBody(observed,{rating:8,loved:true});
+  const before=fs.readFileSync(f.jsonPath,'utf8'); f.failures.write=true;
+  assert.equal((await f.request('PATCH',body,curationPath)).status,500);
+  assert.equal(f.collections.A[0].rating,7);assert.equal(fs.readFileSync(f.jsonPath,'utf8'),before);assert.deepEqual(f.events,[]);
+  f.failures.write=false;f.failures.emit=true;
+  assert.equal((await f.request('PATCH',body,curationPath)).status,500);
+  assert.equal(f.collections.A[0].rating,8);assert.equal(JSON.parse(fs.readFileSync(f.jsonPath)).feeds.A[0].rating,8);
+  f.failures.emit=false;f.failures.write=true;
+  assert.equal((await f.request('PATCH',body,curationPath)).status,200,'retry reads actual disk and needs no rewrite');
+  assert.deepEqual(fs.readdirSync(require('node:path').dirname(f.jsonPath)),['collections.json']);
+}));
+test('curation rating1 recovers playback; unrate leaves broken flag and global fallback unchanged; loved never deletes', () => withHttp(async f => {
+  f.state.unratedPlaybackWeight=6;
+  f.collections.A.push({url:'https://images.example.test/next.jpg',rating:8,title:'Next'});
+  const snapshot=JSON.parse(fs.readFileSync(f.jsonPath));snapshot.feeds=f.collections;fs.writeFileSync(f.jsonPath,JSON.stringify(snapshot));
+  let read=await observeCuration(f);
+  assert.equal((await f.request('PATCH',curationBody(read,{rating:1}),curationPath)).status,200);
+  assert.notEqual(f.state.activePhoto?.url,a.url);assert.ok(f.state.photosList.every(p=>p.url!==a.url));
+  Object.values(f.collections).flat().filter(p=>p.url===a.url).forEach(p=>{p.isBroken=true;});
+  const raw=JSON.parse(fs.readFileSync(f.jsonPath));Object.values(raw.feeds).flat().filter(p=>p.url===a.url).forEach(p=>{p.isBroken=true;});fs.writeFileSync(f.jsonPath,JSON.stringify(raw));
+  read=await observeCuration(f);
+  assert.equal((await f.request('PATCH',curationBody(read,{rating:null,loved:false}),curationPath)).status,200);
+  assert.equal(f.state.unratedPlaybackWeight,6);assert.equal(f.collections.A[0].isBroken,true);assert.equal(f.collections.A[0].rating,null);
+  assert.equal(f.collections.B.length,1);assert.equal(f.collections.B[0].loved,false);
+}));
+test('curation allowlist rejects coercion, missing preconditions, capability downgrade and unknown fields', () => withHttp(async f => {
+  const read=await observeCuration(f), valid=curationBody(read,{rating:5});
+  for (const patch of [{rating:'5'},{rating:0},{rating:11},{rating:1.5},{loved:1},{loved:null},{comment:'no'},{isBroken:false},{rating:5,title:'no'},{}]) {
+    assert.equal((await f.request('PATCH',{...valid,patch},curationPath)).status,400);
+  }
+  assert.equal((await f.request('PATCH',{...valid,capability:'old'},curationPath)).status,400);
+  assert.equal((await f.request('PATCH',{...valid,comment:'no'},curationPath)).status,400);
+  const missing={...valid};delete missing.expected;
+  assert.equal((await f.request('PATCH',missing,curationPath)).status,428);
+  assert.equal(f.collections.A[0].rating,7);
+}));
+test('curation external, mixed, proxy, deleted and divergent saved/runtime rows stay explicitly read-only', () => withHttp(async f => {
+  for (const url of [g.url,'unknown']) {
+    const read=await f.request('GET',{url},curationPath);assert.equal(read.body.editable,false);assert.ok(read.body.reason);
+    assert.equal((await f.request('PATCH',{...curationBody(read,{rating:5}),url},curationPath)).status,409);
+  }
+  f.googleRows.push({...a});let read=await observeCuration(f);assert.equal(read.body.editable,false);assert.match(read.body.reason,/Mixed/);
+  f.googleRows.pop();f.collections.A[0].rating=2;read=await observeCuration(f);assert.equal(read.body.editable,false);assert.match(read.body.reason,/differ/);
+  assert.equal((await f.request('PATCH',curationBody(read,{rating:5}),curationPath)).status,409);
+  assert.equal(JSON.parse(fs.readFileSync(f.jsonPath)).feeds.A[0].rating,7);
+}));
+test('curation detects old generic writer changes, preserves unknown untouched fields, and supports explicit reconciliation', () => withHttp(async f => {
+  delete f.collections.B;const initial=JSON.parse(fs.readFileSync(f.jsonPath));delete initial.feeds.B;fs.writeFileSync(f.jsonPath,JSON.stringify(initial));
+  let first=await observeCuration(f);
+  assert.equal((await f.request('PATCH',{url:a.url,rating:4},'/api/photos')).status,200);
+  assert.equal((await f.request('PATCH',curationBody(first,{loved:true}),curationPath)).status,409);
+  const next=await observeCuration(f);assert.equal((await f.request('PATCH',curationBody(next,{loved:true}),curationPath)).status,200);
+  assert.equal(f.collections.A[0].rating,4);
+  const disk=JSON.parse(fs.readFileSync(f.jsonPath));disk.feeds.A[0].rating='legacy';f.collections.A[0].rating='legacy';
+  fs.writeFileSync(f.jsonPath,JSON.stringify(disk));first=await observeCuration(f);
+  assert.equal(first.body.occurrences[0].scoreState,'unknown');
+  assert.equal((await f.request('PATCH',curationBody(first,{loved:false}),curationPath)).status,200);
+  assert.equal(JSON.parse(fs.readFileSync(f.jsonPath)).feeds.A[0].rating,'legacy');
+}, {persistRatings:true}));
+test('curation unavailable writer/read failures never acknowledge a save or leak a file path', () => withHttp(async f => {
+  const read=await observeCuration(f);
+  assert.equal((await f.request('PATCH',curationBody(read,{rating:5}),curationPath)).status,500);
+  fs.writeFileSync(f.jsonPath,'{');const error=await observeCuration(f);
+  assert.equal(error.status,500);assert.ok(!JSON.stringify(error.body).includes(f.jsonPath));assert.equal(f.collections.A[0].rating,7);
+}, {missingCurationWriter:true}));
+
+const curationStaleOracle=async f=>{
+  const first=await observeCuration(f),other=await observeCuration(f);
+  assert.equal((await f.request('PATCH',curationBody(first,{rating:8}),curationPath)).status,200);
+  assert.equal(JSON.parse(fs.readFileSync(f.jsonPath)).feeds.A[0].rating,8,'A response echo must not pass durability');
+  assert.equal((await f.request('PATCH',curationBody(other,{rating:2}),curationPath)).status,409,'Stale writes must be rejected');
+};
+test('disabled CAS and disabled writer fail the actual curation HTTP/disk oracles',async()=>{
+  await assert.rejects(withHttp(curationStaleOracle,{curationCommit:(options,payload)=>{
+    const {current}=readPhotoCuration({...options,url:payload.url});return commitPhotoCuration(options,{...payload,expected:current.expected});
+  }}),assert.AssertionError);
+  await assert.rejects(withHttp(curationStaleOracle,{curationCommit:(options,payload)=>{
+    const {projectPhotoCuration,patchCuratedRows}=require('../domain/photoCuration.js');
+    const imagined=patchCuratedRows(options.collections,payload.url,payload.patch);
+    return projectPhotoCuration({url:payload.url,collections:imagined,persisted:imagined});
+  }}),assert.AssertionError);
+});
+
+test('strict curation keeps the established test-mode production write protection without a false acknowledgement',()=>withHttp(async f=>{
+  const observed=await observeCuration(f),before=fs.readFileSync(f.jsonPath,'utf8'),mode=process.env.NODE_ENV;
+  try {process.env.NODE_ENV='test';assert.throws(()=>commitPhotoCuration(f.curationOptions(a.url),curationBody(observed,{rating:5})),/disabled in test mode/);}
+  finally {if(mode===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=mode;}
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),before);assert.equal(f.collections.A[0].rating,7);
+}));
+
+
+const committedRenameOracle=async f=>{
+  const observed=await observeCuration(f),body=curationBody(observed,{rating:8,loved:true});
+  const originalRuntime=structuredClone(f.collections);f.failures.afterRename=true;
+  assert.equal((await f.request('PATCH',body,curationPath)).status,500);
+  assert.equal(JSON.parse(fs.readFileSync(f.jsonPath)).feeds.A[0].rating,8);
+  assert.deepEqual(f.collections,originalRuntime);assert.deepEqual(f.events,[]);
+  assert.equal((await observeCuration(f)).body.editable,false,'GET alone cannot authorize reconciliation');
+  const disk=JSON.parse(fs.readFileSync(f.jsonPath));disk.privatePhotoComments={version:1,entries:{'url:fixture':'Private concurrent note'}};disk.settings={latest:true};
+  fs.writeFileSync(f.jsonPath,JSON.stringify(disk));
+  const bytes=fs.readFileSync(f.jsonPath,'utf8'),renames=f.failures.renames;f.failures.write=true;
+  const retry=await f.request('PATCH',body,curationPath);
+  assert.equal(retry.status,200,'the original identical request must recover after an actual committed rename');
+  assert.equal(retry.body.editable,true);assert.deepEqual(retry.body.occurrences.map(p=>[p.savedScore,p.membership]),[[8,'true'],[8,'true']]);
+  assert.ok(Object.values(f.collections).flat().every(p=>p.rating===8&&p.loved===true));
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),bytes,'recovery must not rewrite even unrelated latest metadata/comments');assert.equal(f.failures.renames,renames);
+  assert.equal((await f.request('PATCH',body,curationPath)).status,200,'post-memory identical retry remains safe');
+};
+test('actual rename-success then throw recovers only by original identical request without disk rewrite',()=>withHttp(committedRenameOracle));
+
+const recoveryRejectionOracle=async(f,mutate)=>{
+  // Give the owner a real positional witness, independent of saved curation values.
+  f.collections.A.push({url:'other',rating:6,loved:false});
+  const initial=JSON.parse(fs.readFileSync(f.jsonPath));initial.feeds=f.collections;fs.writeFileSync(f.jsonPath,JSON.stringify(initial));
+  const observed=await observeCuration(f),body=curationBody(observed,{rating:8});f.failures.afterRename=true;
+  assert.equal((await f.request('PATCH',body,curationPath)).status,500);
+  await mutate(f,body);
+  const bytes=fs.readFileSync(f.jsonPath,'utf8'),memory=JSON.stringify(f.collections);f.failures.write=true;
+  assert.equal((await f.request('PATCH',body,curationPath)).status,409,'unrelated divergence is not an uncertain-commit recovery');
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),bytes);assert.equal(JSON.stringify(f.collections),memory);
+};
+const recoveryMutations={
+  'runtime no longer original':f=>{f.collections.A[0].rating=2;},
+  'untouched saved field changed':f=>{const disk=JSON.parse(fs.readFileSync(f.jsonPath));disk.feeds.A[0].loved=true;fs.writeFileSync(f.jsonPath,JSON.stringify(disk));},
+  'only one occurrence committed':f=>{const disk=JSON.parse(fs.readFileSync(f.jsonPath));disk.feeds.B[0].rating=7;fs.writeFileSync(f.jsonPath,JSON.stringify(disk));},
+  'disk occurrence reordered':f=>{const disk=JSON.parse(fs.readFileSync(f.jsonPath));disk.feeds.A.reverse();fs.writeFileSync(f.jsonPath,JSON.stringify(disk));},
+  'runtime occurrence reordered':f=>{f.collections.A.reverse();},
+  'both owners reordered since read':f=>{f.collections.A.reverse();const disk=JSON.parse(fs.readFileSync(f.jsonPath));disk.feeds.A.reverse();fs.writeFileSync(f.jsonPath,JSON.stringify(disk));},
+  'owner renamed':f=>{const disk=JSON.parse(fs.readFileSync(f.jsonPath));disk.feeds.Renamed=disk.feeds.B;delete disk.feeds.B;fs.writeFileSync(f.jsonPath,JSON.stringify(disk));},
+  'external owner added':f=>{f.googleRows.push({...a});},
+  'deleted disk owner':f=>{const disk=JSON.parse(fs.readFileSync(f.jsonPath));delete disk.feeds.B;fs.writeFileSync(f.jsonPath,JSON.stringify(disk));},
+  'new GET precondition is not original':async(f,body)=>{body.expected=(await observeCuration(f)).body.expected;},
+  'different requested patch':(_f,body)=>{body.patch.rating=9;}
+};
+for(const [name,mutate] of Object.entries(recoveryMutations))test('committed-rename recovery refuses '+name,()=>withHttp(f=>recoveryRejectionOracle(f,mutate)));
+
+test('post-rename rating1 recovery applies existing playback plan, not broken/default mutations',()=>withHttp(async f=>{
+  f.collections.A.push({url:'next',rating:9});const disk=JSON.parse(fs.readFileSync(f.jsonPath));disk.feeds=f.collections;fs.writeFileSync(f.jsonPath,JSON.stringify(disk));
+  f.state.unratedPlaybackWeight=6;const observed=await observeCuration(f),body=curationBody(observed,{rating:1});f.failures.afterRename=true;
+  assert.equal((await f.request('PATCH',body,curationPath)).status,500);assert.equal(f.state.activePhoto.url,a.url);
+  f.failures.write=true;assert.equal((await f.request('PATCH',body,curationPath)).status,200);
+  assert.notEqual(f.state.activePhoto?.url,a.url);assert.ok(f.state.photosList.every(p=>p.url!==a.url));
+  assert.equal(f.collections.A[0].isBroken,undefined);assert.equal(f.state.unratedPlaybackWeight,6);
+}));
+
+test('actual-file recovery oracles catch disabled recovery and missing original-runtime CAS',async()=>{
+  const codecFile=require.resolve('../config/collectionsCodec.js'),domainFile=require.resolve('../domain/photoCuration.js');
+  const native=createRequire(codecFile),actual=native('../domain/photoCuration.js');
+  const loadCommit=domain=>{const module={exports:{}};compileFunction(fs.readFileSync(codecFile,'utf8'),['module','require'],{filename:codecFile})(module,name=>name==='../domain/photoCuration.js'?domain:native(name));return module.exports.commitPhotoCuration;};
+  await assert.rejects(withHttp(committedRenameOracle,{curationCommit:loadCommit({...actual,confirmCommittedPhotoCuration:()=>null})}),assert.AssertionError);
+  const source=fs.readFileSync(domainFile,'utf8'),unsafe=source.replace('original.expected.revision === expected.revision','true');assert.notEqual(unsafe,source);
+  const module={exports:{}};compileFunction(unsafe,['module','require'],{filename:domainFile})(module,createRequire(domainFile));
+  await assert.rejects(withHttp(f=>recoveryRejectionOracle(f,recoveryMutations['runtime no longer original']),{curationCommit:loadCommit(module.exports)}),assert.AssertionError);
+});
+
+for(const patch of [{rating:null},{loved:false},{loved:true}])test('committed-rename partial patch retains untouched fields '+JSON.stringify(patch),()=>withHttp(async f=>{
+  if(patch.loved===true){Object.values(f.collections).flat().forEach(row=>{row.rating='legacy';});const disk=JSON.parse(fs.readFileSync(f.jsonPath));disk.feeds=f.collections;fs.writeFileSync(f.jsonPath,JSON.stringify(disk));}
+  const observed=await observeCuration(f),body=curationBody(observed,patch);f.failures.afterRename=true;
+  assert.equal((await f.request('PATCH',body,curationPath)).status,500);const bytes=fs.readFileSync(f.jsonPath,'utf8');f.failures.write=true;
+  assert.equal((await f.request('PATCH',body,curationPath)).status,200);assert.equal(fs.readFileSync(f.jsonPath,'utf8'),bytes);
+  if(patch.loved===true)assert.equal(f.collections.A[0].rating,'legacy');
+  else if(Object.hasOwn(patch,'loved'))assert.equal(f.collections.A[0].rating,7);
+  else assert.equal(f.collections.A[0].loved,undefined);
 }));
