@@ -12,8 +12,10 @@ function GalleryImage({ photo, expanded = false }) {
   </div>;
 }
 
+const defaultQuery = { q: '', sort: 'stored', score: 'any', membership: 'any', exclusion: 'all' };
+
 function GalleryBrowser() {
-  const [request, setRequest] = useState({ page: 1, focus: false, scope: 'permanent', q: '', sort: 'stored' });
+  const [request, setRequest] = useState({ page: 1, focus: false, scope: 'permanent', ...defaultQuery });
   const [result, setResult] = useState({ status: 'loading' });
   const [draftQuery, setDraftQuery] = useState('');
   const [selected, setSelected] = useState(null);
@@ -24,7 +26,7 @@ function GalleryBrowser() {
     const controller = new AbortController();
     let current = true;
     setResult(previous => ({ status: 'loading', data: previous.data }));
-    const { path, options } = permanentGalleryRequest(request.page, { scope: request.scope, q: request.q, sort: request.sort });
+    const { path, options } = permanentGalleryRequest(request.page, { scope: request.scope, q: request.q, sort: request.sort, score: request.score, membership: request.membership, exclusion: request.exclusion });
     fetch(path, { ...options, signal: controller.signal })
       .then(response => {
         if (!response.ok) throw new Error('Permanent collection could not be loaded.');
@@ -132,12 +134,30 @@ function GalleryBrowser() {
         <button type="submit">Search images</button>
       </form>
       <label>Sort images<select value={request.sort} onChange={event => changeContext({ sort: event.target.value })}>
-        {[['stored','Stored order'],['title','Title A–Z'],['title-desc','Title Z–A'],['author','Author A–Z'],['author-desc','Author Z–A'],['pool','Pool A–Z'],['pool-desc','Pool Z–A']].map(([value,label]) => <option key={value} value={value}>{label}</option>)}
+        {[['stored','Stored order'],['title','Title A–Z'],['title-desc','Title Z–A'],['author','Author A–Z'],['author-desc','Author Z–A'],['pool','Pool A–Z'],['pool-desc','Pool Z–A'],['score','Saved score low–high'],['score-desc','Saved score high–low']].map(([value,label]) => <option key={value} value={value}>{label}</option>)}
       </select></label>
     </div>
+    <details className="gallery-filters">
+      <summary>Advanced curation filters</summary>
+      <div className="gallery-query">
+        <label>Saved score<select aria-label="Saved score" value={request.score} onChange={event => changeContext({ score: event.target.value })}>
+          {[['any','Any score state'],['scored','Saved integer score (1–10)'],['unrated','Unrated (missing/null)'],['unknown','Unknown/invalid score'],...Array.from({length:10},(_,i)=>[String(i+1),String(i+1)])].map(([value,label])=><option key={value} value={value}>{label}</option>)}
+        </select></label>
+        <label>Permanent membership<select aria-label="Permanent membership" value={request.membership} onChange={event => changeContext({ membership: event.target.value })}>
+          {[['any','Any membership'],['true','Permanent (true)'],['false','Not permanent (false)'],['unknown','Unknown membership']].map(([value,label])=><option key={value} value={value}>{label}</option>)}
+        </select></label>
+        <label>Known exclusions<select aria-label="Known exclusions" value={request.exclusion} onChange={event => changeContext({ exclusion: event.target.value })}>
+          {[['all','Any exclusion state'],['any','Any known exclusion'],['none','No known exclusions'],['banned','Banned rating'],['broken','Marked broken'],['keyword','Excluded keyword']].map(([value,label])=><option key={value} value={value}>{label}</option>)}
+        </select></label>
+      </div>
+      <small>Saved scores do not establish human provenance. Unknown values are never coerced.
+      Membership uses strict booleans. These three exclusion reasons are not complete playback eligibility.</small>
+    </details>
+    <p className="gallery-active-query" aria-label="Applied gallery query">Applied search: {request.q || 'none'} · Sort: {request.sort} · Score: {request.score} · Membership: {request.membership} · Exclusions: {request.exclusion}</p>
+    <button onClick={() => { setDraftQuery(''); changeContext(defaultQuery); }}>Reset search and filters</button>
     <button disabled={result.status === 'loading'} onClick={() => setRequest({ ...request, focus: true })}>Refresh collection</button>
     <p>Viewing: {page?.scope === request.scope ? page.scopes?.find(scope => scope.id === request.scope)?.label ?? request.scope : request.scope}</p>
-    <small>Search: saved title, author and pool name; all words must match (up to 12). No comments, dates, ratings or inferred provider metadata. Missing sort values appear last. Google cache presence is not connectivity; zero known rows is unknown.</small>
+    <small>Search: saved title, author and pool name; all words must match (up to 12). No comment/date text search or inferred provider metadata. Missing sort values appear last. Google cache presence is not connectivity; zero known rows is unknown.</small>
     {result.status === 'loading' && <>
       <p role="status">Loading permanent collection…</p>
       {!page && <div className="gallery-loading" aria-hidden="true">
@@ -168,6 +188,7 @@ function GalleryBrowser() {
           <h4 ref={expandedHeading} tabIndex={-1}>{selectedPhoto.title} · Image {(page.page - 1) * 24 + selected + 1} of {page.matching ?? page.total}</h4>
           <GalleryImage key={selectedPhoto.url} photo={selectedPhoto} expanded />
           <p className="gallery-attribution">{selectedPhoto.author || "Attribution unavailable"}</p>
+          <p>Saved score: {selectedPhoto.scoreState === 'scored' ? selectedPhoto.savedScore : selectedPhoto.scoreState ?? 'unknown'} · Membership: {selectedPhoto.membership ?? 'unknown'}</p>
           <p>{selectedPhoto.pool}{selectedPhoto.exclusions.length > 0 && ` · ${selectedPhoto.exclusions.join(' · ')}`}</p>
           </div>
           <nav aria-label="Expanded image controls">

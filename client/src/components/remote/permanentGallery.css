@@ -45,3 +45,7 @@ body:has(.permanent-gallery-dialog[open]) { overflow: hidden; }
   .gallery-query form { flex: auto; flex-wrap: wrap; }
   .gallery-query form label { flex-basis: 100%; }
 }
+
+.gallery-filters { margin: 12px 0; border: 1px solid var(--glass-border); border-radius: 12px; padding: 8px; }
+.gallery-filters summary { min-height: 44px; display: list-item; align-content: center; cursor: pointer; }
+.gallery-active-query { font-size: 0.85rem; color: #cbd5e1; }

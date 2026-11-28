@@ -1,6 +1,6 @@
 // @ts-check
 // Pure read plan and response boundary; no slideshow command/fallback transport.
-/** @param {number} page @param {{scope?: string, q?: string, sort?: string}} context */
+/** @param {number} page @param {{scope?: string, q?: string, sort?: string, score?: string, membership?: string, exclusion?: string}} context */
 export const permanentGalleryRequest = (page, context = {}) => ({
   path: `/api/admin/permanent-gallery?page=${page}&pageSize=24${Object.entries(context).map(([key, value]) => `&${key}=${encodeURIComponent(value)}`).join('')}`,
   options: { method: 'GET', cache: 'no-store' }
@@ -14,6 +14,10 @@ const positive = value => typeof value === 'number' && Number.isSafeInteger(valu
 const isGalleryPhoto = photo => isRecord(photo) && typeof photo.url === 'string' && Boolean(photo.url.trim())
   && typeof photo.title === 'string' && typeof photo.pool === 'string'
   && (photo.author === undefined || photo.author === null || typeof photo.author === 'string')
+  && (photo.savedScore === undefined || photo.savedScore === null || (typeof photo.savedScore === 'number'
+    && Number.isInteger(photo.savedScore) && photo.savedScore >= 1 && photo.savedScore <= 10))
+  && (photo.scoreState === undefined || typeof photo.scoreState === 'string' && ['scored', 'unrated', 'unknown'].includes(photo.scoreState))
+  && (photo.membership === undefined || typeof photo.membership === 'string' && ['true', 'false', 'unknown'].includes(photo.membership))
   && Array.isArray(photo.exclusions) && photo.exclusions.every(label => typeof label === 'string');
 
 /** @param {unknown} data */
