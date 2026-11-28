@@ -16,7 +16,7 @@ import {
 } from '../state/frameSelectors';
 import { toCssImageUrl } from '../state/cssImage.js';
 import { formatClockParts } from '../state/clock.js';
-import { convertPressure, convertTemperature, formatIndoorTrend, formatEnvironmentMetric, projectForecastDays } from '../state/environmentHistory.js';
+import { convertPressure, convertTemperature, formatIndoorTrend, projectIndoorSparkline, formatEnvironmentMetric, projectForecastDays } from '../state/environmentHistory.js';
 import { isEscapeKey, isScreensaverDismissalActivity } from '../state/screensaverActivity.js';
 import { buildMediaOriginProbeUrl, decideMediaFailure } from '../state/mediaRecovery.js';
 import { getPhotoSlideTitle, projectSplitSlideTitles } from '../state/photoTitles.js';
@@ -63,6 +63,23 @@ const loadImageMeta = (url, timeoutMs = 8000) => new Promise((resolve, reject) =
   img.src = url;
 });
 
+function IndoorSparkline({ chart }) {
+  return <figure className="indoor-sparkline" role="img" aria-label={chart.summary}>
+    <figcaption aria-label="Independent vertical scales" title="Independent vertical scales">
+      {chart.series.map(series => <span key={series.key} className={`sparkline-legend ${series.key}`}>
+        <i aria-hidden="true" />{series.label} {series.scale}{series.unit}
+      </span>)}
+    </figcaption>
+    <svg viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
+      {chart.series.map(series => <g key={series.key} className={series.key}>
+        {series.path && <path d={series.path} vectorEffect="non-scaling-stroke" />}
+        {series.singletons.map((point, index) => <circle key={index} cx={point.x} cy={point.y} r="1.5" vectorEffect="non-scaling-stroke" />)}
+      </g>)}
+    </svg>
+    <div className="sparkline-time-axis" aria-hidden="true"><span>−24h</span><span>{chart.compactText}</span><span>{chart.endLabel}</span></div>
+  </figure>;
+}
+
 function Dashboard({ state, socket, connectionInfo, allowScreensaverDismissal = false }) {
   const [currentTime, setCurrentTime] = useState(new Date());
   const [weather, setWeather] = useState(null);
@@ -88,6 +105,7 @@ function Dashboard({ state, socket, connectionInfo, allowScreensaverDismissal = 
   const displayedPrimaryUrl = displayedSlide?.url;
   const clockParts = formatClockParts(currentTime);
   const indoorTrend = formatIndoorTrend(environment, currentTime.getTime());
+  const indoorSparkline = projectIndoorSparkline(environment, weather, currentTime.getTime());
   const forecastDays = projectForecastDays(weather?.daily);
   const indoorPressure = convertPressure(environment?.indoor?.pressureRelativeHpa, environment?.units?.pressure);
 
@@ -104,10 +122,10 @@ function Dashboard({ state, socket, connectionInfo, allowScreensaverDismissal = 
     const fetchEnvironment = async () => {
       try {
         const data = await readJson('/api/environment');
-        if (!cancelled) setEnvironment(current => data && !data.error ? data : current ? { ...current, trend: null } : null);
+        if (!cancelled) setEnvironment(current => data && !data.error ? data : current ? { ...current, trend: null, sparkline: { status: 'error', samples: [] } } : null);
       } catch (error) {
         console.error('Failed to load indoor environment data', error);
-        if (!cancelled) setEnvironment(current => current ? { ...current, trend: null } : null);
+        if (!cancelled) setEnvironment(current => current ? { ...current, trend: null, sparkline: { status: 'error', samples: [] } } : null);
       }
     };
     fetchEnvironment();
@@ -935,6 +953,7 @@ function Dashboard({ state, socket, connectionInfo, allowScreensaverDismissal = 
                     {` · ${formatEnvironmentMetric(environment.indoor.humidityPercent)}% humidity`}
                     {indoorPressure !== null && ` · ${Math.round(indoorPressure)} ${environment.units?.pressure || 'hPa'}`}
                     {indoorTrend && <div className="indoor-trend" role="note" aria-label={indoorTrend.label}>{indoorTrend.text}</div>}
+                    <IndoorSparkline chart={indoorSparkline} />
                   </div>
                 )}
               </div>

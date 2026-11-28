@@ -2575,3 +2575,30 @@ summary.remote-section-title::-webkit-details-marker {
   .lumina-tv-container:has(.slide.active .split-slide-container) .tv-dashboard-ui { padding-bottom: 12px; }
   .lumina-tv-container:has(.slide.active .split-slide-container) .connection-widget { align-self: start; }
 }
+
+/* Two independent numeric scales share an elapsed axis, never an outdoor timestamp. */
+.indoor-sparkline { display: grid; grid-template-rows: 14px 28px 14px; gap: 1px; height: 58px; min-width: 0; max-width: 100%; margin: 3px 0 0; font-size: 12px; line-height: 14px; letter-spacing: 0; white-space: normal; color: #f0f6ff; }
+.indoor-sparkline figcaption, .sparkline-time-axis { display: flex; justify-content: space-between; gap: 4px; min-width: 0; }
+.indoor-sparkline span { color: inherit; margin: 0; white-space: nowrap; }
+.sparkline-legend { display: inline-flex; align-items: center; gap: 3px; }
+.sparkline-legend i { display: inline-block; width: 12px; border-top: 2px solid #ffd39a; }
+.sparkline-legend.humidity i { border-color: #a4dfff; border-top-style: dashed; }
+.indoor-sparkline svg { display: block; width: 100%; height: 28px; background: #07101c80; overflow: hidden; }
+.indoor-sparkline path { fill: none; stroke-width: 1.5; }
+.indoor-sparkline .temperature path, .indoor-sparkline .temperature circle { stroke: #ffd39a; }
+.indoor-sparkline .humidity path, .indoor-sparkline .humidity circle { stroke: #a4dfff; stroke-dasharray: 4 3; }
+.indoor-sparkline .temperature circle { fill: #ffd39a; }
+.indoor-sparkline .humidity circle { fill: none; }
+
+/* Keep every reading/forecast and the fixed chart at the12px short-screen floor. */
+@media (max-width: 1000px) and (max-height: 450px) and (min-aspect-ratio: 1/1) {
+  .weather-temp { font-size: 2rem; }
+}
+
+/* Short portrait compositions also retain the badge and attribution below weather. */
+@media (max-width: 1000px) and (max-height: 740px) {
+  .weather-main { gap: 2px 8px; }
+  .weather-condition, .weather-humidity, .weather-city, .indoor-environment, .indoor-trend, .forecast-day { font-size: 12px; line-height: 14px; }
+  .weather-forecast { gap: 2px; }
+  .forecast-day svg { width: 16px; height: 16px; }
+}
