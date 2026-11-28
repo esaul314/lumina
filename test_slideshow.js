@@ -87,7 +87,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
   };
   const dispatcher = createDomainDispatcher({
     state, collections, io,
-    savePhotoComment: ({ url, comment }) => commentStore.write({ url }, comment),
+    savePhotoComment: ({ url, comment, expected }) => commentStore.write({ url }, comment, expected),
     persistCollections: persistFixtureCollections,
     persistDisplayPreference: (savedCollections, savedState) => persistFixtureCollections(savedCollections, savedState, { throwOnError: true }),
     persistPoolPolicy: (savedCollections, savedState) => persistFixtureCollections(savedCollections, savedState, { throwOnError: true }),
@@ -606,7 +606,7 @@ const commentCases = [
     await expect(remote.getByRole('alert')).toHaveText('Injected comment failure');
     await remote.locator('.photo-comment-disclosure summary').click();
     await expect(text).not.toBeVisible();
-    await expect(remote.getByRole('status')).toHaveText('Comment not saved');
+    await expect(remote.getByRole('status')).toHaveText('Comment save not confirmed');
     await openComment(remote);
     await expect(text).toHaveValue('Unsaved private draft');
     assert.equal(fixture.commentStore.read(fixture.collections.Fixture[0]).comment, '');
@@ -1381,7 +1381,7 @@ const galleryCases = [
     const expanded = gallery.getByRole('region', { name: 'Expanded collection image' });
     await expect(expanded.getByRole('heading')).toBeFocused();
     await remote.keyboard.press('ArrowRight');
-    await expect(expanded.getByRole('status')).toContainText('Image unavailable');
+    await expect(expanded.locator('.gallery-media').getByRole('status')).toContainText('Image unavailable');
     await expect(expanded).toContainText('Banned rating');
     await remote.keyboard.press('ArrowLeft'); await remote.keyboard.press('Escape');
     await expect(first).toBeFocused();
@@ -1610,7 +1610,7 @@ async function runGalleryExperience(browser){
     const fourth=gallery.getByRole('button',{name:'Open Browse 4',exact:true});await fourth.click();
     const expanded=gallery.getByRole('region',{name:'Expanded collection image'});
     await remote.keyboard.press('ArrowLeft');await expect(expanded.locator('.gallery-attribution')).toHaveText('Attribution unavailable');
-    await remote.keyboard.press('ArrowLeft');await expect(expanded.getByRole('status')).toContainText('Image unavailable');
+    await remote.keyboard.press('ArrowLeft');await expect(expanded.locator('.gallery-media').getByRole('status')).toContainText('Image unavailable');
     await expect(expanded).toContainText('Banned rating');await expect(expanded).toContainText('Marked broken');
     await remote.keyboard.press('Escape');await expect(fourth).toBeFocused();
     let pending,delayPage=2;
@@ -1925,6 +1925,99 @@ async function runSelectionGallery(browser) {
 }
 
 
+async function runGalleryComments(browser) {
+  await withFixture(browser,async({page,fixture})=>{
+    const first={...fixture.collections.Fixture[0],title:'Comment 001',loved:true};
+    fixture.collections.Notes=[first,...Array.from({length:63},(_,i)=>({...photo('comment-'+(i+2)),title:'Comment '+String(i+2).padStart(3,'0'),loved:true}))];
+    fixture.commentStore.write(first,'Saved private note','');
+    const before=JSON.stringify(fixture.collections),remote=await page.context().newPage();let other;
+    const title=i=>'Comment '+String(i).padStart(3,'0');
+    try{
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery'),dialog=remote.getByRole('dialog',{name:'Collection image inspector'});
+      const editor=dialog.getByRole('region',{name:'Private photo comment',exact:true}),text=editor.getByRole('textbox',{name:'Private photo comment',exact:true});
+      const open=async i=>{await gallery.getByRole('button',{name:'Open '+title(i),exact:true}).click();await expect(dialog.locator('h4')).toContainText(title(i));};
+      const next=async i=>{await dialog.getByRole('button',{name:'Next image',exact:true}).click();await expect(dialog.locator('h4')).toContainText(title(i));};
+      const expand=async()=>{const d=editor.locator('details');if(!await d.evaluate(el=>el.open))await d.locator('summary').press('Enter');await expect(text).toBeEnabled();};
+      const save=()=>editor.getByRole('button',{name:'Save comment',exact:true}).click();
+      await expect(gallery.locator('.permanent-gallery-grid li')).toHaveCount(24);
+      assert(!(await gallery.locator('.permanent-gallery-grid').innerText()).includes('Saved private note'));
+      await open(1);await expect(editor.locator('summary')).toHaveText('View/edit comment');await expect(text).not.toBeVisible();
+      for(const width of [320,375,1280]){
+        await remote.setViewportSize({width,height:850});await expand();
+        assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'comment controls fit inspector');
+        for(const control of await editor.locator('button,summary').all()){const box=await control.boundingBox();assert(box.width>=44&&box.height>=44);}
+        await remote.screenshot({path:path.join(captureDirectory,'gallery-comment-'+width+'.png')});
+      }
+      await text.fill('Caret and cancel draft');await text.press('Home');await text.press('ArrowRight');await expect(dialog.locator('h4')).toContainText(title(1));
+      await editor.getByRole('button',{name:'Cancel edits',exact:true}).click();await expect(text).toHaveValue('Saved private note');
+      await text.fill('Saved first comment');await save();await expect(editor.getByRole('status')).toHaveText('Comment saved');
+      await text.fill('First retained draft');await next(2);await expand();await expect(text).toHaveValue('');await expect(editor).toContainText('No saved comment');
+      await text.fill('Second retained draft');await remote.keyboard.press('Escape');await expect(dialog).toHaveCount(0);
+      await open(2);await expand();await expect(text).toHaveValue('Second retained draft');await remote.keyboard.press('Escape');
+      const scope=gallery.getByLabel('Collection scope');await scope.selectOption('local:Notes');
+      const query=gallery.getByLabel('Search saved text');await query.fill('Comment 001');await query.press('Enter');await open(1);await expand();await expect(text).toHaveValue('First retained draft');
+      await remote.keyboard.press('Escape');await query.fill('');await query.press('Enter');await scope.selectOption('permanent');
+      await gallery.getByRole('button',{name:'Next page',exact:true}).click();await open(25);await expand();await text.fill('Page two draft');
+      await remote.goBack();await expect(dialog).toHaveCount(0);await expect(gallery.locator('p[role="status"]')).toContainText('Page 2');
+      await open(25);await expand();await expect(text).toHaveValue('Page two draft');await remote.keyboard.press('Escape');
+      await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();
+      await open(1);await expand();await expect(text).toHaveValue('First retained draft');await remote.keyboard.press('Escape');
+      await remote.getByRole('button',{name:'Direct Control',exact:true}).click();await openComment(remote);
+      const direct=remote.getByRole('textbox',{name:'Private photo comment',exact:true});await expect(direct).toHaveValue('First retained draft');
+      await remote.getByRole('button',{name:'Cancel edits',exact:true}).click();await expect(direct).toHaveValue('Saved first comment');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();await open(1);await expand();
+      await text.fill('My draft before conflict');
+      other=await browser.newContext();const second=await other.newPage();await second.goto(fixture.url+'/?mode=remote');await openComment(second);
+      const otherText=second.getByRole('textbox',{name:'Private photo comment',exact:true});await otherText.fill('Other client saved');await second.getByRole('button',{name:'Save comment',exact:true}).click();await expect(second.getByRole('status')).toHaveText('Comment saved');
+      await save();await expect(editor.getByRole('status')).toHaveText('Comment conflict · draft retained');await expect(text).toHaveValue('My draft before conflict');
+      await expect(editor.getByLabel('Latest saved comment')).toHaveText('Other client saved');assert.equal(fixture.commentStore.read(first).comment,'Other client saved');
+      await expect(editor.getByRole('button',{name:'Save comment',exact:true})).toBeDisabled();
+      await editor.getByRole('button',{name:'Use latest comment',exact:true}).click();await expect(text).toHaveValue('Other client saved');
+      await text.fill('My deliberate reconciliation');await otherText.fill('Other client again');await second.getByRole('button',{name:'Save comment',exact:true}).click();await expect(second.getByRole('status')).toHaveText('Comment saved');
+      await save();await expect(editor.getByLabel('Latest saved comment')).toHaveText('Other client again');
+      await editor.getByRole('button',{name:'Keep my draft against latest',exact:true}).click();await expect(text).toHaveValue('My deliberate reconciliation');assert.equal(fixture.commentStore.read(first).comment,'Other client again','reconcile never auto-saves');
+      await save();await expect(editor.getByRole('status')).toHaveText('Comment saved');assert.equal(fixture.commentStore.read(first).comment,'My deliberate reconciliation');
+      let lost=true;
+      await remote.route('**/api/admin/photo-comment',async route=>{
+        if(route.request().method()!=='PATCH'||!lost)return route.continue();lost=false;await route.fetch();
+        return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Acknowledgement unavailable"}'});
+      });
+      await text.fill('Succeeded with lost acknowledgement');await save();await expect(editor.getByRole('status')).toHaveText('Comment save not confirmed');await expect(text).toHaveValue('Succeeded with lost acknowledgement');assert.equal(fixture.commentStore.read(first).comment,'Succeeded with lost acknowledgement');
+      await save();await expect(editor.getByRole('status')).toHaveText('Comment saved');
+      lost=true;await text.fill('Committed despite a second lost acknowledgement');await save();await expect(editor.getByRole('status')).toHaveText('Comment save not confirmed');
+      await text.fill('New local text after uncertainty');await expect(editor.getByRole('status')).toHaveText('Comment save not confirmed');
+      let reloadLatest;await remote.route('**/api/admin/photo-comment?*',route=>{reloadLatest=route;});
+      await editor.getByRole('button',{name:'Cancel edits',exact:true}).click();await expect(editor.getByRole('status')).toHaveText('Refreshing comment…');await expect(editor.getByRole('button',{name:'Save comment',exact:true})).toBeDisabled();
+      await expect.poll(()=>Boolean(reloadLatest)).toBe(true);await reloadLatest.continue();await expect(text).toHaveValue('Committed despite a second lost acknowledgement');await expect(editor.getByRole('status')).toHaveText('Comment saved');
+      await remote.unroute('**/api/admin/photo-comment?*');await remote.unroute('**/api/admin/photo-comment');
+      let releaseAck;await remote.route('**/api/admin/photo-comment',async route=>{if(route.request().method()!=='PATCH')return route.continue();const response=await route.fetch();await new Promise(resolve=>{releaseAck=resolve;});await route.fulfill({response});});
+      await text.fill('Ack bound to original image');await save();await expect(text).toBeDisabled();await next(2);await expand();await expect(text).toHaveValue('Second retained draft');await text.fill('Second newer draft');
+      await expect.poll(()=>typeof releaseAck).toBe('function');releaseAck();await expect.poll(()=>fixture.commentStore.read(first).comment).toBe('Ack bound to original image');await expect(text).toHaveValue('Second newer draft');await remote.unroute('**/api/admin/photo-comment');
+      let held;await remote.route('**/api/admin/photo-comment?*',route=>{if(new URL(route.request().url()).searchParams.get('url')===fixture.collections.Notes[2].url)held=route;else return route.continue();});
+      await next(3);await expect(editor.getByRole('status')).toHaveText('Loading comment…');await next(4);await expand();await text.fill('Fourth draft');await expect.poll(()=>Boolean(held)).toBe(true);await held.continue();await expect(text).toHaveValue('Fourth draft');await remote.unroute('**/api/admin/photo-comment?*');
+      let fail=true;await remote.route('**/api/admin/photo-comment?*',route=>fail?route.fulfill({status:503,contentType:'application/json',body:'{"error":"Read unavailable"}'}):route.continue());
+      await next(5);await expect(editor.getByRole('status')).toHaveText('Unable to load comment');await editor.locator('summary').press('Enter');await expect(text).toBeDisabled();fail=false;await editor.getByRole('button',{name:'Retry loading comment'}).click();await expect(text).toBeEnabled();await expect(text).toHaveValue('');await remote.unroute('**/api/admin/photo-comment?*');
+      const legacy={...fixture.commentStore.read(fixture.collections.Notes[5])};delete legacy.precondition;
+      await remote.route('**/api/admin/photo-comment?*',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(legacy)}));
+      await next(6);await expect(editor.getByRole('status')).toHaveText('Unable to load comment');await editor.locator('summary').press('Enter');await expect(text).toBeDisabled();await expect(editor.getByRole('button',{name:'Save comment',exact:true})).toBeDisabled();await expect(editor.getByRole('alert')).toContainText('does not support safe saves');
+      await remote.unroute('**/api/admin/photo-comment?*');await editor.getByRole('button',{name:'Retry loading comment'}).click();await expect(text).toBeEnabled();
+      await remote.keyboard.press('Escape');await open(1);await expand();await editor.getByRole('button',{name:'Clear comment',exact:true}).click();await expect(text).toHaveValue('');assert.equal(fixture.commentStore.read(first).comment,'');
+      await text.fill('Cold persistent comment');await save();await expect(editor.getByRole('status')).toHaveText('Comment saved');
+      await remote.reload();await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();await open(1);await expand();await expect(text).toHaveValue('Cold persistent comment');
+      for(let i=1;i<=32;i++) {if(i>1){await next(i);await expand();}await text.fill('Retained draft '+i);}
+      await next(33);await expect(editor.getByRole('status')).toContainText('Comment draft limit 32 reached');await editor.locator('summary').press('Enter');await expect(text).toBeDisabled();
+      await dialog.getByRole('button',{name:'Previous image',exact:true}).click();await expect(dialog.locator('h4')).toContainText(title(32));await expand();await expect(text).toHaveValue('Retained draft 32');await editor.getByRole('button',{name:'Cancel edits',exact:true}).click();await next(33);await expand();await expect(text).toHaveValue('');
+      const privateState=await remote.evaluate(()=>JSON.stringify({local:Object.entries(localStorage),session:Object.entries(sessionStorage),history:history.state}));assert(!/Retained draft|Cold persistent comment|My deliberate/.test(privateState));
+      assert.equal(await remote.locator('.photo-comment-disclosure').count(),1);assert.equal(JSON.stringify(fixture.collections),before);assert(!JSON.stringify(fixture.refreshSnapshot()).includes('Cold persistent comment'));assert(!(await page.locator('body').innerText()).includes('Cold persistent comment'));
+      fs.writeFileSync(path.join(captureDirectory,'gallery-comments.json'),JSON.stringify({scopesAndPages:true,sessionOwnerSharedWithDirect:true,cap32NoDirtyEviction:true,twoClientConflictAndDeliberateReconciliation:true,lostAckIdenticalRetry:true,lateReadAndAckIsolation:true,explicitCancelClearColdReload:true,noPrivateStorageOrSharedProjection:true},null,2));
+    }finally{await remote.close();await other?.close();}
+  },portraitPhotos().filter(row=>!row.url.includes('broken')));
+  console.log('PASS: gallery private comments across scopes/pages/Back/direct navigation, compact keyboard editor, conflict/lost-ack safety, bounded session drafts and cold persistence');
+}
+
 async function runIndoorSparkline(browser) {
   const current={enabled:true,stale:false,source:'ecowitt-gw1200',
     device:environmentDeviceKey({activeDeviceId:'fixture',devices:[{id:'fixture',adapterId:'ecowitt-local-http',baseUrl:'http://fixture.example.test'}]}),
@@ -2003,6 +2096,10 @@ async function main() {
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_COMMENTS==='1'){await runGalleryComments(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_COMMENTS==='1'){
+      for(const [name,run,photos] of commentCases){await withFixture(browser,run,photos||landscapePhotos());console.log(`PASS: ${name}`);}return;
+    }
     if(process.env.LUMINA_TEST_ONLY_SPARKLINE==='1'){await runIndoorSparkline(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SELECTION==='1'){await runSelectionGallery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_CURATION==='1'){await runCurationGallery(browser);return;}
@@ -2078,6 +2175,7 @@ async function main() {
     await runCurationGallery(browser);
     await runSelectionGallery(browser);
     await runIndoorSparkline(browser);
+    await runGalleryComments(browser);
   } finally {
     await browser.close();
   }
