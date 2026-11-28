@@ -54,7 +54,7 @@ const { createClosedInterpreter } = require('../utils/fn.js');
  * @property {PayloadAdapter<ExternalPhotoMetadataPayload>} [persistExternalPhotoMetadata]
  * @property {PayloadAdapter<CategoryEffectPayload>} [refreshActiveFeed]
  * @property {PayloadAdapter<CategoryEffectPayload>} [runCrawler]
- * @property {PayloadAdapter<{url: string, comment: string}>} [savePhotoComment]
+ * @property {PayloadAdapter<{url: string, comment: string, expected: string}>} [savePhotoComment]
  * @property {PayloadAdapter<CategoryEffectPayload>} [startRecrawlJob]
  * @property {PayloadAdapter<CategoryEffectPayload>} [startVisionAnalysisJob]
  * @property {(() => unknown)} [triggerWeatherUpdate]

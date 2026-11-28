@@ -500,10 +500,10 @@ function createApplication() {
     persistExternalPhotoMetadata,
     refreshActiveFeed: ({ categories } = {}) => activeFeedRuntime.refreshActiveFeedIfIncluded(categories),
     runCrawler,
-    savePhotoComment: ({ url, comment }) => {
-      const photo = getPhotoByUrl(curatedCollections, url, { 'Google Photos': googlePhotos.getCachedMediaItems() });
+    savePhotoComment: ({ url, comment, expected }) => {
+      const photo = getPhotoByUrl(curatedCollections, url, { 'Google Photos': googlePhotos.getCachedMediaItems({ readOnly: true, includeUnavailable: true }) });
       if (!photo) throw new Error('Photo identity no longer available.');
-      return photoComments.write(photo, comment);
+      return photoComments.write(photo, comment, expected);
     },
     startRecrawlJob: (payload) => recrawlJobService?.submit(payload),
     startVisionAnalysisJob: (payload) => visionAnalysisJobService?.submit(payload),

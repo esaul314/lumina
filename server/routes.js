@@ -601,6 +601,7 @@ module.exports = function configureRoutes({
     unavailableMessage = 'Dispatcher unavailable.',
     missingSubmissionMessage = 'Requested async effect service unavailable.',
     isSubmitted = (submission) => Boolean(submission?.job),
+    validateSubmission = /** @type {(submission: any) => any} */ (() => null),
     guards = []
   }) => createDispatchRoute({
     decode,
@@ -621,7 +622,7 @@ module.exports = function configureRoutes({
       validate: ({ command, result, submission }) => (
         !isSubmitted(submission, result, command)
           ? createRouteFailure(503, missingSubmissionMessage)
-          : null
+          : validateSubmission(submission)
       )
     })
   });
@@ -939,24 +940,35 @@ module.exports = function configureRoutes({
   registerRouteSpecs(REST_ASYNC_JOB_ROUTE_SPECS, createAsyncJobRoute);
 
   // Comments are private admin reads/effects, never additions to shared snapshots.
-  const knownCommentPhoto = url => getPhotoByUrl(collections, url, buildExternalCollections());
-  app.get('/api/admin/photo-comment', createAsyncRoute(async (req, res) => {
+  /** @param {(req:any,res:any)=>any} handler @returns {(req:any,res:any)=>any} */
+  const privateCommentRoute = handler => (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return handler(req, res);
+  };
+  const knownCommentPhoto = url => getPhotoByUrl(collections, url, {
+    [GOOGLE_PHOTOS_CATEGORY]: googlePhotos.getCachedMediaItems({ readOnly: true, includeUnavailable: true })
+  });
+  app.get('/api/admin/photo-comment', privateCommentRoute(createAsyncRoute(async (req, res) => {
     const url = req.query.url;
     if (typeof url !== 'string' || !url.trim()) return sendError(res, 400, 'A photo URL is required.');
     const photo = knownCommentPhoto(url);
     if (!photo) return sendError(res, 404, 'Photo URL not found.');
     if (typeof readPhotoComment !== 'function') return sendError(res, 503, 'Comment reader unavailable.');
     return res.json(await readPhotoComment(photo));
-  }));
-  app.patch('/api/admin/photo-comment', createEffectSubmissionRoute({
-    decode: req => decodePhotoCommentCommand(req.body),
+  })));
+  app.patch('/api/admin/photo-comment', privateCommentRoute(createEffectSubmissionRoute({
+    decode: req => !req.body || !Object.hasOwn(req.body, 'expected')
+      ? createRouteDecodeFailure(428, 'Reload the comment before saving; a last-read precondition is required.')
+      : decodePhotoCommentCommand(req.body),
     effectType: 'save-photo-comment',
     status: 200,
     guards: [({ command }) => knownCommentPhoto(command.payload.url) ? null : createRouteFailure(404, 'Photo URL not found.')],
     isSubmitted: submission => typeof submission?.comment === 'string',
     missingSubmissionMessage: 'Comment writer unavailable.',
+    validateSubmission: submission => submission.conflict
+      ? createRouteFailure(409, 'Comment changed elsewhere. Review the latest saved text.', { latest: { key: submission.key, comment: submission.comment, precondition: submission.precondition } }) : null,
     present: ({ submission }) => submission
-  }));
+  })));
 
   app.get('/api/pools', (_req, res) => {
     res.json([...Object.keys(collections), GOOGLE_PHOTOS_CATEGORY].map(buildPoolResponse));
