@@ -25,11 +25,9 @@ owner: `.agents/instruction-archives/gallery-curation-release-20261128/release-1
 Old open admin pages need a normal refresh to load new controls; preserve unsaved
 local drafts first. PhysicalTV/AT/provider/GPU/RSS/live downgrade stay unverified.
 
-Additional source milestones accepted2/3. Sparkline correction is the selected
-next meaningful source outcome, subject to parent readiness/placement and a new
-bounded dispatch; **no sparkline correction is included in1.1.21**. Its reported
-whole-widget jump remains unconfirmed pending reproduction; no fourth cycle or
-next-source work was started by this release.
+The three additional source milestones are accepted. **The sparkline refresh
+correction is not included in 1.1.21**; it remains source-only. The bounded
+three-cycle batch is complete.
 
 ## Previous release — 1.1.20
 
@@ -60,31 +58,38 @@ private replies/previews/legacy repairGETs substituted; climate GETs503-substitu
 not live provider/climate acceptance. No dependency/config/credential/provider/GPU
 change. PhysicalTV/AT/nativezoom/RSS/GPU/provider/offhost/live downgrade remain
 unverified. Native evidence: `.agents/instruction-archives/gallery-comments-release-20261128/`.
-Cycle 2 release remains current in production. Gallery curation (G6.2) has since
-been accepted in source; two of three additional milestones are accepted.
+This cycle 2 release was superseded by 1.1.21, which delivers gallery curation
+(G6.2).
 
-## Next priority — indoor sparkline TLC (third additional source milestone)
+## Indoor sparkline refresh correction — third additional milestone, source accepted
 
-This is the next planned outcome: Alex requested the correction and delegates
-roadmap sequencing. G6.2 is accepted in source; start sparkline work after its
-separately authorized release is verified.
-This priority supersedes speculative legacy-control migration as the next milestone;
-that migration remains deferred debt, not an unsafe fallback in G6.2.
+Alex's requested correction passed independent review and is accepted in source.
+Legacy-control migration remains deferred. Release 1.1.21 stays live unchanged.
 
-- The tiny two-line indoor sparkline must **replace** the old visible textual24h
-  trend, not coexist with it. Preserve current indoor readings/units and an
-  accessible text summary of observations, coverage and honest status.
-- Reproduce and stabilize the **whole weather container**, not only the58px graph.
-  Measure its width, height and position across repeated same-context refreshes:
-  fresh/error/stale/missing/sparse/partial data, changing scales/points/status and
-  legacy-delta availability, C/F, narrow/short/wide viewports. Include all contained
-  labels and layout effects; status must remain visible/readable, not clipped or
-  hidden to obtain stable geometry, and freshness must never be fabricated.
-- Source inspection confirms the conditional legacy trend remains alongside the
-  sparkline. The reported whole-widget refresh jump has not yet been reproduced;
-  intrinsic flex widths/nowrap legend-status changes and the conditional row are
-  hypotheses to measure, **not a confirmed diagnosis**. Parent supplies the full
-  grounded implementation/acceptance brief after G6.2 acceptance/release.
+The two-line indoor chart replaces the visible24h delta. Current indoor readings,
+valid pressure, units, separate outdoor forecast and accessible observed ranges,
+point coverage and honest status remain. The backend comparison/API is retained;
+only its dead TV presentation formatter/CSS is removed.
+
+Verified old1.1.21 built assets reproduce whole-card movement independently of
+text absence: delta disappearance shrinks a narrow card17px; losing its indoor
+observation removes the rest of the conditional section, and desktop precision
+changes move the width/left edge. The repair uses bounded responsive card tracks
+and an enabled-only stable current-reading slot plus the existing58px graph.
+Missing readings say unavailable; stale/error/provenance/partial history stays
+explicit. Disabled indoor widgets reserve no indoor slot. No freshness invention,
+server/storage/provider/poll/schema/dependency/controller changes.
+
+The existing disposable SQLite/HTTP and browser harnesses cover refresh geometry,
+contained-label collision checks and narrow/short/portrait/wide/fullscreen/split/
+optional-widget matrix. Exact gates, screenshots, old negative, candidate hashes
+and unverified physicalTV/AT/provider/GPU/RSS limits live in the native evidence:
+`.agents/instruction-archives/indoor-sparkline-refresh-20261128/`.
+Old assets jumped in 176 of 300 transitions. The fixed build showed no card
+movement in 900 same-context measurements; independent focused probes and
+adjacent breakpoint checks also passed. Native zoom and physical display and
+assistive-technology checks remain separate. No deployment, restart, push or
+version change.
 
 ## Previous release — 1.1.19
 

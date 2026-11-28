@@ -7642,3 +7642,17 @@ Lock a revisited editor before paint, since a passive effect can expose stale en
 controls for one input frame. Test query-removal focus after native history returns,
 not only the modal disappearing. Reuse existing bounded session transitions and
 fixture owners instead of adding a controller or transaction/retry framework.
+
+
+### Refresh invariance belongs to the enclosing composition
+
+A fixed-height chart does not stabilize a content-sized weather card. Measure the
+whole card and internal readable rows under the same viewport/options/location,
+then vary refresh observations, failure/provenance and numeric precision. Keep an
+old-assets geometry negative independent of obsolete-text assertions. Conditional
+row removal and intrinsic width can independently move enclosing edges; reserve
+only enabled presentation tracks, show honest missing values and remove dead
+presentation helpers without changing transport data. Screenshot inspection must
+complement outer bounds: a grid-to-stacked breakpoint can fit its box while its
+children overlap. Existing indoor-refresh browser oracle and pure history/actual
+SQLite->HTTP tests own the proof; no new state, timer or layout controller needed.

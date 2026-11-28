@@ -30,6 +30,14 @@ marker. Guarded live GET capability/no-store and UI checks pass; writes/conflict
 are qualified in disposable fixtures, never by live PATCH. Physical/AT/provider/
 RSS/GPU/live downgrade acceptance remains separate.
 
+## Indoor sparkline refresh correction — accepted in source
+
+The chart replaces the old visible24h delta, retaining current indoor readings,
+valid pressure and the accessible observed-range/coverage summary. Enabled indoor
+presentation keeps the same whole-weather-card footprint across refreshes, including
+missing observations and explicit history error/stale/unavailable states. Turning
+the indoor widget off removes its space. This correction is not released yet.
+
 ## Released indoor trailing24h sparkline — 1.1.19
 
 A tiny indoor temperature/humidity graph uses proven persisted hourly observations,
@@ -538,32 +546,20 @@ protecting this preference before an old writer runs and merging it into the
 latest document on forward return, never restoring an older whole data snapshot.
 This does not migrate other widgets or change QR generation/network policy.
 
-### Indoor elapsed trends
+### Indoor elapsed history
 
-The TV environment widget may show compact temperature/humidity changes labelled
-“vs ~24h ago.” This is the nearest comparable hourly observation23–25elapsed hours
-before the current indoor observation, not calendar yesterday or an aggregate.
-The current observation must be enabled, non-stale, no older than10minutes and
-not future-dated. Both observations need matching source, opaque configured
-profile/connection identity and exact finite weather-location coordinates.
-Missing, invalid, incomparable or failed history reads produce no trend row.
-The existing environment poll and display clock handle recovery and ageing;
-there is no additional timer, store or schema migration.
-
-Temperature deltas use C or F scale without the absolute32-degree offset; humidity
-changes use percentage points (`pp`). Direction is signed text, with expanded
-screen-reader units, not color alone. The row occupies at most two compact lines
-at qualified widths; missing trends reserve no space. Existing weather/credits
-stack on narrow screens so the complete comparison and forecast remain visible.
+The environment API retains its nearest comparable hourly24h delta contract
+(23–25elapsed hours, not calendar yesterday or an aggregate). The accepted refresh correction
+replaces that visible TV delta row with the two-line chart rather than showing both.
+Other API consumers and history persistence are unchanged.
 
 Only newly recorded, identified indoor observations qualify. Old history rows use
 a constant model label and cannot prove device continuity, so they remain stored
-but excluded; expect up to a day before a comparison is available after rollout.
-Indoor timestamps describe adapter receipt/poll time, not hardware sampling time.
-The identity represents configured profile/connection, not hardware attestation:
-an unconfigured physical relocation/replacement is not detectable. Outdoor trends
-are deferred because outdoor cache values were stamped with the indoor poll time,
-not their own weather-observation time. No inference or backfill is performed.
+but excluded. Indoor timestamps describe adapter receipt/poll time, not hardware
+sampling time. Identity represents configured profile/connection, not hardware
+attestation: an unconfigured physical relocation/replacement is not detectable.
+Outdoor history is deferred because outdoor cache values were stamped with the
+indoor poll time, not their own weather-observation time. No backfill is performed.
 
 
 #### Indoor sparkline — released in1.1.19
@@ -579,7 +575,10 @@ ranges in°C/°F and%. Temperature is solid, humidity dashed; isolated observati
 use markers. Missing metrics, incompatible rows and gaps over90minutes break lines
 without resampling or adding a current point. Accessible text gives observed
 ranges, point counts and time coverage. Sparse, missing, stale and failed history
-are explicit; current readings and valid24h deltas retain their existing meaning.
+are explicit; current readings retain their existing meaning. The accepted refresh correction
+removes the duplicate visible delta and keeps the enabled indoor reading/chart
+tracks mounted through missing observations, without fabricating values. Weather
+card widths are responsive tracks, not the intrinsic width of changing labels.
 The existing environment poll/UI clock own freshness and recovery. No additional
 endpoint, timer, schema, store or dependency is introduced.
 Short-screen weather typography retains all three forecasts and attribution.
