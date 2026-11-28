@@ -2,7 +2,7 @@
 
 const { hasDurableDisplayPreference, hasDurablePlaybackPreference } = require('./statePatch.js');
 const { reduceDomainCommand } = require('./reducer.js');
-const { applyDomainState, buildDomainState, syncLegacySnapshot } = require('./snapshot.js');
+const { applyDomainState, buildDomainState, buildSnapshot, syncLegacySnapshot } = require('./snapshot.js');
 const { reduceAsyncSequentially } = require('../utils/asyncReduce.js');
 const { createClosedInterpreter } = require('../utils/fn.js');
 
@@ -47,13 +47,14 @@ const { createClosedInterpreter } = require('../utils/fn.js');
  * @property {(collections: CollectionsState, state: LegacyState) => unknown} [persistDisplayPreference]
  * @property {(entries: Record<string, unknown>) => unknown} persistEnvVars
  * @property {{emit: (event: 'photo-update' | 'state-sync', payload: import('./types').FeedPhoto | LegacyState) => unknown}} io
- * @property {(() => RuntimeOverrides)} [getRuntimeContext]
+ * @property {((options?: {readOnly?:boolean}) => RuntimeOverrides)} [getRuntimeContext]
  * @property {(() => unknown)} [launchKioskBrowser]
  * @property {(() => unknown)} [killKioskBrowser]
  * @property {((active: boolean) => unknown)} [setManualOverride]
  * @property {PayloadAdapter<ExternalPhotoMetadataPayload>} [persistExternalPhotoMetadata]
  * @property {PayloadAdapter<CategoryEffectPayload>} [refreshActiveFeed]
  * @property {PayloadAdapter<CategoryEffectPayload>} [runCrawler]
+ * @property {(payload: {url:string,patch:{rating?:number|null,loved?:boolean},expected:{revision:string,owners:string},capability:string}) => unknown} [commitPhotoCuration]
  * @property {PayloadAdapter<{url: string, comment: string, expected: string}>} [savePhotoComment]
  * @property {PayloadAdapter<CategoryEffectPayload>} [startRecrawlJob]
  * @property {PayloadAdapter<CategoryEffectPayload>} [startVisionAnalysisJob]
@@ -85,7 +86,7 @@ const { createClosedInterpreter } = require('../utils/fn.js');
  * Reducer, snapshot and emitted photos preserve raw active URL values; dispatch
  * does not validate or serialize them before handing them to the emitter.
  *
- * @typedef {{ reducerResult: ReducerResult, snapshot: Snapshot, effectResults: EffectResult[] }} DispatchResult
+ * @typedef {{ reducerResult: ReducerResult, snapshot: Snapshot, effectResults: EffectResult[], curation?: {url?:unknown,capability?:unknown,conflict?:unknown,editable?:unknown} }} DispatchResult
  */
 
 const callIfFunction = (handler, ...args) => (
@@ -254,6 +255,7 @@ function createDomainDispatcher({
   persistCollections,
   persistPoolPolicy = persistCollections,
   persistDisplayPreference = persistCollections,
+  commitPhotoCuration,
   persistEnvVars,
   io,
   getRuntimeContext = () => ({}),
@@ -283,7 +285,7 @@ function createDomainDispatcher({
    * @returns {ReducerResult}
    */
   const reduceCommand = (command, env = {}) => reduceDomainCommand(
-    buildDomainState(state, collections, getRuntimeContext()),
+    buildDomainState(state, collections, command.type === 'set-photo-curation' ? getRuntimeContext({readOnly:true}) : getRuntimeContext()),
     command,
     env
   );
@@ -322,6 +324,8 @@ function createDomainDispatcher({
     persist: async () => { await persistDisplayPreference(collections, state); }
   });
   const emitEvents = createEventEmitter(eventHandlers);
+  const emitCurationEvents = createEventEmitter(createEventHandlers({state,io,
+    broadcastStateSync: () => { io.emit('state-sync',state); }}));
 
   /**
    * Reduce -> apply snapshot -> await effects in order -> emit events.
@@ -341,6 +345,20 @@ function createDomainDispatcher({
 
     /** @type {ReducerResult} */
     const reducerResult = reduceCommand(command, env);
+    // ponytail: this single-file contract commits synchronously BEFORE applying memory.
+    // Legacy writers/effects retain their original ordering and failure semantics.
+    if (command.type === 'set-photo-curation') {
+      if (!command.payload) throw new Error('Curation payload required.');
+      if (typeof commitPhotoCuration !== 'function') throw new Error('Curation writer unavailable.');
+      const value = commitPhotoCuration(command.payload);
+      if (!value || typeof value !== 'object' || 'then' in value) throw new Error('Curation commit must finish synchronously.');
+      const confirmation = /** @type {{url?:unknown,capability?:unknown,conflict?:unknown,editable?:unknown}} */ (value);
+      if (confirmation.url !== command.payload?.url || confirmation.capability !== 'curated-fields-v1'
+        || (!confirmation.conflict && confirmation.editable !== true)) throw new Error('Invalid durable curation confirmation.');
+      const snapshot = confirmation.conflict ? buildSnapshot(buildDomainState(state,collections,getRuntimeContext({readOnly:true}))) : applyReducerResult(reducerResult);
+      if (!confirmation.conflict) emitCurationEvents(reducerResult.events);
+      return {reducerResult, snapshot, effectResults:[], curation:confirmation};
+    }
     const snapshot = applyReducerResult(reducerResult);
     const interpret = command.type === 'set-pool-policy' ? interpretPolicyEffects
       : command.type === 'patch-state' && (hasDurableDisplayPreference(command.payload) || hasDurablePlaybackPreference(command.payload)) ? interpretDisplayEffects

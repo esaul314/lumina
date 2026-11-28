@@ -1018,7 +1018,7 @@ function runDomainTests({ logSuite, assertTest }) {
     const payloads = types.match(/@typedef \{\{([^]*?)\}\} CommandPayloads/)[1];
     const declared = [...payloads.matchAll(/^ \* {3}'([^']+)':/gm)].map(([, name]) => name);
     const handled = [...reducer.matchAll(/^ {2}(?: {4})?'([^']+)':/gm)].map(([, name]) => name);
-    assert.strictEqual(declared.length, 26);
+    assert.strictEqual(declared.length, 27);
     assert.deepStrictEqual(declared.sort(), handled.sort());
     assert.match(types, /payload\?: CommandPayloads\[K\]/);
     assert.match(types, /keywords: unknown\[\]/);

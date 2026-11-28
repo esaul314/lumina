@@ -445,7 +445,42 @@ function stateWithFeedTimestamp(state = {}, lastFeedUpdated) {
   return { ...state, lastFeedUpdated };
 }
 
+/** Narrow strict edit seam in the existing owner. No broad serializer, dedupe or provider write.
+ * Synchronous current-file merge/rename finishes before dispatch applies memory.
+ * @typedef {{jsonPath:string, url?:string, collections:Record<string,unknown>, externalCollections?:Record<string,unknown>, googleProxy?:boolean, fsImpl?:typeof fs}} CurationFileOptions
+ */
+/** @param {CurationFileOptions & {url:string}} options
+ */
+function readPhotoCuration({jsonPath, url, collections, externalCollections = {}, googleProxy = false, fsImpl = fs}) {
+  const { projectPhotoCuration } = require('../domain/photoCuration.js');
+  let snapshot;
+  try { snapshot = JSON.parse(fsImpl.readFileSync(jsonPath, 'utf8')); }
+  catch { throw new Error('Saved curation could not be read. No edit applied.'); }
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)
+    || !snapshot.feeds || typeof snapshot.feeds !== 'object' || Array.isArray(snapshot.feeds)
+    || !Object.values(snapshot.feeds).every(Array.isArray)) throw new Error('Saved collections unavailable.');
+  return {snapshot, current:projectPhotoCuration({url, collections, persisted:snapshot.feeds, externalCollections, googleProxy})};
+}
+/** @param {CurationFileOptions} options @param {import('../domain/photoCuration.js').CurationPayload} payload */
+function commitPhotoCuration(options, payload) {
+  if (process.env.NODE_ENV === 'test') throw new Error('Curation persistence is disabled in test mode.');
+  const { curationPatchRequest, decidePhotoCuration, patchCuratedRows, projectPhotoCuration, confirmCommittedPhotoCuration } = require('../domain/photoCuration.js');
+  if (!curationPatchRequest(payload)) throw new Error('Invalid curation precondition or fields.');
+  const {snapshot, current} = readPhotoCuration({...options, url:payload.url});
+  const recovered = !current.editable && confirmCommittedPhotoCuration({...options,url:payload.url,persisted:snapshot.feeds},payload);
+  if (recovered) return recovered; // Disk already committed; reconcile the planned memory without rewriting it.
+  const decision = decidePhotoCuration(current, snapshot.feeds, payload);
+  if (decision === 'conflict') return {...current, conflict:true};
+  if (decision === 'confirmed') return current;
+  const feeds = patchCuratedRows(snapshot.feeds, payload.url, payload.patch);
+  try { writeCollectionsFile(options.jsonPath, JSON.stringify({...snapshot, feeds}, null, 2) + '\n', options.fsImpl ?? fs); }
+  catch { throw new Error('Curation save not confirmed. Retry the identical edit before discarding its original observation.'); }
+  return projectPhotoCuration({url:payload.url, collections:patchCuratedRows(options.collections, payload.url, payload.patch), persisted:feeds});
+}
+
 module.exports = {
+  readPhotoCuration,
+  commitPhotoCuration,
   buildPersistedSnapshot,
   writeCollectionsFile,
   loadCollectionsSnapshot,

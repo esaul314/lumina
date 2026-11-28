@@ -113,3 +113,14 @@ test('core and client-state runtime imports keep the established pure dependency
     visit(source);
   });
 });
+
+
+test('curation uses an explicit read-only context and direct announcement, never legacy persistence/context or external effects',async()=>{
+  const {projectPhotoCuration}=require('./photoCuration.js');let reads=0, h;
+  h=harness({getRuntimeContext(options){assert.deepEqual(options,{readOnly:true},'No repairing legacy context');reads++;return {};},
+    persistCollections(){throw new Error('Legacy swallowed writer forbidden');},persistExternalPhotoMetadata(){throw new Error('No external writes');},
+    commitPhotoCuration:payload=>projectPhotoCuration({url:payload.url,collections:h.collections,persisted:h.collections})});
+  const result=await h.dispatcher.dispatchCommand({type:'set-photo-curation',payload:{url:'fixture',patch:{rating:8},expected:{revision:'r',owners:'o'},capability:'curated-fields-v1'}});
+  assert.equal(reads,1);assert.equal(result.curation.url,'fixture');
+  await assert.rejects(harness().dispatcher.dispatchCommand({type:'set-photo-curation',payload:{}}),/Curation writer unavailable/);
+});
