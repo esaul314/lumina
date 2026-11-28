@@ -140,6 +140,7 @@ const ImageFeedsPanel = ({
 };
 
 function ImageFeedsTab({
+  commentSession,
   state,
   actions,
   categories,
@@ -350,7 +351,7 @@ function ImageFeedsTab({
 
   return (
     <div className="image-feeds-page">
-      <PermanentGallery />
+      <PermanentGallery commentSession={commentSession} />
       <details className="image-feeds-arrangement">
         <summary>Arrange panels</summary>
         <p>Move panels earlier or later below. Order and open panels are remembered on this browser.</p>

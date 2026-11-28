@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { permanentGalleryRequest, readPermanentGallery, emptyGallerySelection, updateGallerySelection, GALLERY_SELECTION_LIMIT } from '../../state/permanentGallery.js';
 import './permanentGallery.css';
+import PhotoCommentEditor from './PhotoCommentEditor';
 
 // Image failure is presentation state, never the slideshow's broken-photo effect.
 function GalleryImage({ photo, expanded = false }) {
@@ -14,7 +15,7 @@ function GalleryImage({ photo, expanded = false }) {
 
 const defaultQuery = { q: '', sort: 'stored', score: 'any', membership: 'any', exclusion: 'all' };
 
-function GalleryBrowser() {
+function GalleryBrowser({ commentSession }) {
   const [request, setRequest] = useState({ page: 1, focus: false, scope: 'permanent', ...defaultQuery });
   const [result, setResult] = useState({ status: 'loading' });
   const [draftQuery, setDraftQuery] = useState('');
@@ -218,7 +219,7 @@ function GalleryBrowser() {
           <section className="permanent-gallery-expanded" aria-label="Expanded collection image"
           onKeyDown={event => {
             if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeImage(); }
-            if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+            if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !event.target.closest('textarea,input,select,button,[contenteditable]')) {
               event.preventDefault(); event.stopPropagation(); moveImage(event.key === 'ArrowLeft' ? -1 : 1);
             }
           }}>
@@ -228,13 +229,14 @@ function GalleryBrowser() {
           <p className="gallery-attribution">{selectedPhoto.author || "Attribution unavailable"}</p>
           <p>Saved score: {selectedPhoto.scoreState === 'scored' ? selectedPhoto.savedScore : selectedPhoto.scoreState ?? 'unknown'} · Membership: {selectedPhoto.membership ?? 'unknown'}</p>
           <p>{selectedPhoto.pool}{selectedPhoto.exclusions.length > 0 && ` · ${selectedPhoto.exclusions.join(' · ')}`}</p>
+          <PhotoCommentEditor url={selectedPhoto.url} session={commentSession} />
           </div>
           <nav aria-label="Expanded image controls">
             <button disabled={selected === 0 && page.page === 1} onClick={() => moveImage(-1)}>Previous image</button>
             <button disabled={selected === page.photos.length - 1 && page.page === page.pages} onClick={() => moveImage(1)}>Next image</button>
             <button onClick={() => closeImage()}>Close image</button>
           </nav>
-          <small>Use arrow keys for adjacent images, including across pages. Escape returns to the grid.</small>
+          <small>Use arrow keys outside editing controls for adjacent images, including across pages. Escape returns to the grid; session drafts remain.</small>
         </section></dialog>}
         <ul className="permanent-gallery-grid" aria-label="Permanent image thumbnails">
           {page.photos.map((photo, index) => <li key={photo.url}>
@@ -258,11 +260,11 @@ function GalleryBrowser() {
   </div>;
 }
 
-export default function PermanentGallery() {
+export default function PermanentGallery({ commentSession }) {
   const [open, setOpen] = useState(false);
   return <section className="permanent-gallery">
     <button className="permanent-gallery-toggle" aria-expanded={open} aria-controls="permanent-gallery-content"
       onClick={() => setOpen(value => !value)}>Permanent Collection Gallery</button>
-    {open && <div id="permanent-gallery-content"><GalleryBrowser /></div>}
+    {open && <div id="permanent-gallery-content"><GalleryBrowser commentSession={commentSession} /></div>}
   </section>;
 }

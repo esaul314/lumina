@@ -76,6 +76,8 @@ function formatTvPreviewMetaLabel(displayInfo, viewport) {
 }
 
 function RemoteControl({ state, socket, setClientState, connectionInfo }) {
+  // One bounded private session survives panel/inspector unmounts, never browser storage.
+  const commentSession = useState([]);
   const [activeTab, setActiveTab] = useState('controls'); // controls, settings, photos
   const [googleClientId, setGoogleClientId] = useState('');
   const [googleClientSecret, setGoogleClientSecret] = useState('');
@@ -656,6 +658,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
       {/* 3. Active Panel Component */}
       {activeTab === 'controls' && (
         <DirectControlTab
+          commentSession={commentSession}
           state={state}
           actions={actions}
           activePhotoOrientation={activePhotoOrientation}
@@ -687,6 +690,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
 
       {activeTab === 'photos' && (
         <ImageFeedsTab
+          commentSession={commentSession}
           state={state}
           socket={socket}
           actions={actions}

@@ -7,6 +7,7 @@ import {
 } from '../../state/photoCrop';
 
 function DirectControlTab({
+  commentSession,
   state,
   actions,
   activePhotoOrientation,
@@ -318,7 +319,7 @@ function DirectControlTab({
           <div className="photo-curation-controls">
             <PhotoRatingControl photo={selectedPhoto} onRate={actions.ratePhoto}
               sideLabel={isSplitLayoutActive ? (selectedPhotoSide === 'left' ? ' (Left Photo)' : ' (Right Photo)') : ''} />
-            {selectedPhoto.url && <PhotoCommentEditor url={selectedPhoto.url} />}
+            {selectedPhoto.url && <PhotoCommentEditor url={selectedPhoto.url} session={commentSession} />}
           </div>
         )}
 
