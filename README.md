@@ -314,7 +314,7 @@ it is not a live downgrade or off-host recovery guarantee.
 new authentication, encryption or network-access control. Existing trusted-local
 admin access remains the boundary. Do not expose this API as a public service.
 
-### Conditional gallery curation — source accepted, not yet released
+### Conditional gallery curation — released in1.1.21
 
 In a gallery inspector, **Edit score / permanent membership** exposes explicit
 saved-score (integer1–10 or null) and strict boolean membership changes. Drafts

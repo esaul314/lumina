@@ -2,7 +2,36 @@
 
 Last updated: 2026-11-28
 
-## Current release — 1.1.20
+## Current release — 1.1.21
+
+Independently accepted G6.2 local single-image curation is released. Gallery
+inspectors expose saved score1–10/null and strict permanent membership through a
+compact explicit editor, bounded16 session drafts and20 occurrence details.
+Conditional exact-URL owner/position observations guard the existing atomic local
+file seam; a proven committed-rename/pre-memory gap can reconcile only the original
+request without rewriting disk. Other divergence and Google/external/mixed rows
+stay read-only. Comments, selection, query context and playback semantics remain
+separate; legacy generic controls retain their documented limitations.
+
+One native restart and ordinary main publication qualify this rollout; automatic
+intent remained automatic, without forced activation. Guarded actual read-only
+API/asset/runtime/socket/admin/TV checks passed; actual curation GET is redacted,
+while live editor state/previews/climate/legacy repair reads are substituted.
+No live curation PATCH or provider/climate acceptance is claimed. Named1.1.20
+rollback and actual old/current latest-data codec/history fixtures are retained;
+no schema/dependency/config/credential/GPU or stale whole-file restoration occurred.
+Exact checks, hashes, preservation and release receipt have one native evidence
+owner: `.agents/instruction-archives/gallery-curation-release-20261128/release-1.1.21/`.
+Old open admin pages need a normal refresh to load new controls; preserve unsaved
+local drafts first. PhysicalTV/AT/provider/GPU/RSS/live downgrade stay unverified.
+
+Additional source milestones accepted2/3. Sparkline correction is the selected
+next meaningful source outcome, subject to parent readiness/placement and a new
+bounded dispatch; **no sparkline correction is included in1.1.21**. Its reported
+whole-widget jump remains unconfirmed pending reproduction; no fourth cycle or
+next-source work was started by this release.
+
+## Previous release — 1.1.20
 
 Independently accepted G6.1 private comments are released in every supported-scope
 inspector and Direct Control. One progressive editor and32bounded per-URL session
@@ -1217,7 +1246,7 @@ without a separate override contract. Captions are not private comments. Disting
 rating1 ban, broken state, permanent and delete; unrate neither repairs broken media
 nor changes the playback default. Reuse the [metadata foundation](#metadata-foundation).
 
-**G6.2 source accepted after independent R2 review — not yet deployed.** The inspector adds a compact
+**G6.2 independently accepted after R2 review — released in1.1.21.** The inspector adds a compact
 score/membership disclosure, explicit per-image drafts/save/cancel, conflict review
 and deliberate retry. The new conditional no-store admin contract edits only exact
 URLs jointly present in saved/current curated-local rows. It updates every matching
