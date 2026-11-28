@@ -210,3 +210,87 @@ export const projectForecastDays = input => {
       && typeof code === 'number' && Number.isFinite(code) ? [{ time, maximum, minimum, code }] : [];
   });
 };
+
+
+/** @typedef {{observedAt:string,temperatureC:number|null,humidityPercent:number|null,gapBefore:boolean}} IndoorSparkSample */
+/** @param {unknown} value @returns {value is number} */
+const finiteHistoryMetric = value => typeof value === 'number' && Number.isFinite(value);
+/** @param {unknown} value @returns {value is IndoorSparkSample} */
+const isIndoorSparkSample = value => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = /** @type {Record<string,unknown>} */ (value);
+  return typeof row.observedAt === 'string' && Number.isFinite(Date.parse(row.observedAt)) && typeof row.gapBefore === 'boolean'
+    && (row.temperatureC === null || finiteHistoryMetric(row.temperatureC))
+    && (row.humidityPercent === null || finiteHistoryMetric(row.humidityPercent) && row.humidityPercent >= 0 && row.humidityPercent <= 100);
+};
+
+/** Strict bounded history presentation, separate from current-reading coercions.
+ * Revalidate the existing UI clock/profile/location so an old response cannot
+ * continue plotting after it becomes stale or its context changes.
+ * @param {any} environment @param {any} weather @param {number} now */
+export const projectIndoorSparkline = (environment, weather, now) => {
+  const unit = environment?.units?.temperature === 'F' ? 'F' : 'C';
+  const blankSeries = [{ key: 'temperature', label: 'T', unit: '°' + unit }, { key: 'humidity', label: 'H', unit: '%' }]
+    .map(series => ({ ...series, scale: '—', path: '', singletons: /** @type {Array<{x:number,y:number}>} */ ([]), count: 0, observedRange: '—', firstAt: '', lastAt: '' }));
+  /** @param {string} status */
+  const unavailable = status => ({ status, series: blankSeries, endLabel: 'Observation', text: 'History ' + status, compactText: 'History ' + status,
+    summary: 'Indoor trailing 24-hour history ' + status + '. No comparable series shown.' });
+  const observed = typeof environment?.observedAt === 'string' ? Date.parse(environment.observedAt) : NaN;
+  if (environment?.enabled !== true || !Number.isFinite(observed) || !Number.isFinite(now) || observed > now) return unavailable('unavailable');
+  if (environment.stale !== false || now - observed > 600_000) return unavailable('stale');
+  /** @type {Record<string, unknown>} */
+  const history = environment.sparkline && typeof environment.sparkline === 'object' && !Array.isArray(environment.sparkline) ? environment.sparkline : {};
+  if (history?.status === 'error') return unavailable('error');
+  if (typeof history.status !== 'string' || !['observed', 'missing'].includes(history.status)) return unavailable('unavailable');
+  const start = observed - 86_400_000;
+  if (!/^env-v1-[a-f0-9]{64}$/.test(environment.device) || history.device !== environment.device
+    || history.source !== environment.source || history.observedAt !== environment.observedAt
+    || typeof history.from !== 'string' || typeof history.to !== 'string'
+    || Date.parse(history.from) !== start || Date.parse(history.to) !== observed
+    || typeof history.latitude !== 'number' || !Number.isFinite(history.latitude) || history.latitude !== weather?.location?.lat
+    || typeof history.longitude !== 'number' || !Number.isFinite(history.longitude) || history.longitude !== weather?.location?.lon
+    || !Array.isArray(history.samples) || history.samples.length > 26) return unavailable('unavailable');
+  const finite = finiteHistoryMetric;
+  const samples = /** @type {unknown[]} */ (history.samples);
+  if (!samples.every(isIndoorSparkSample) || !samples.every((row, index) =>
+    Date.parse(row.observedAt) >= start && Date.parse(row.observedAt) <= observed
+    && (!index || Date.parse(row.observedAt) > Date.parse(samples[index - 1].observedAt)))) return unavailable('unavailable');
+  const series = blankSeries.map(series => {
+    const values = samples.map(row => series.key === 'temperature'
+      ? (finite(row.temperatureC) ? convertTemperature(row.temperatureC, unit) : null) : row.humidityPercent);
+    const present = values.filter(finite);
+    if (!present.length) return series;
+    const minimum = Math.min(...present), maximum = Math.max(...present);
+    const padding = minimum === maximum ? Math.max(0.5, Math.abs(minimum) * 0.01) : 0;
+    const low = series.key === 'humidity' ? Math.max(0, minimum - padding) : minimum - padding;
+    const high = series.key === 'humidity' ? Math.min(100, maximum + padding) : maximum + padding;
+    const span = high - low;
+    if (!finite(span) || span <= 0) return series;
+    const segments = /** @type {Array<Array<{x:number,y:number}>>} */ ([]);
+    let interrupted = true;
+    samples.forEach((row, index) => {
+      const value = values[index], at = Date.parse(row.observedAt);
+      if (!finite(value)) { interrupted = true; return; }
+      const gap = row.gapBefore || index > 0 && at - Date.parse(samples[index - 1].observedAt) > 5_400_000;
+      if (interrupted || gap) segments.push([]);
+      segments[segments.length - 1].push({ x: 2 + (at - start) / 86_400_000 * 96, y: 26 - (value - low) / span * 24 });
+      interrupted = false;
+    });
+    return { ...series, scale: low.toFixed(1) + '–' + high.toFixed(1), count: present.length,
+      path: segments.filter(points => points.length > 1).map(points => points.map((point, i) => (i ? 'L' : 'M') + point.x.toFixed(2) + ',' + point.y.toFixed(2)).join(' ')).join(' '),
+      singletons: segments.filter(points => points.length === 1).map(points => points[0]),
+      observedRange: minimum.toFixed(1) + '–' + maximum.toFixed(1),
+      firstAt: samples[values.findIndex(finite)].observedAt,
+      lastAt: samples[values.length - 1 - [...values].reverse().findIndex(finite)].observedAt };
+  });
+  const plotted = series.filter(row => row.count > 0);
+  const gaps = samples.some((row, index) => row.gapBefore && index > 0 || row.temperatureC === null || row.humidityPercent === null);
+  const partial = samples.length < 24 || !samples.length || Date.parse(samples[0].observedAt) > start + 3_600_000;
+  const status = !plotted.length ? 'missing' : partial || plotted.some(row => row.count < 2) ? 'sparse' : 'observed';
+  const text = !plotted.length ? 'No comparable history' : `${samples.length} obs · ${partial ? 'partial · ' : ''}${gaps ? 'gaps · ' : ''}independent scales`;
+  return { status, series, text, compactText: !plotted.length ? 'No history' : `${samples.length} obs${partial ? ' · partial' : ''}${gaps ? ' · gaps' : ''}`, endLabel: 'Obs ' + new Date(observed).toISOString().slice(11, 16) + 'Z',
+    summary: `Indoor trailing 24 elapsed hours ending ${environment.observedAt}. ${text}. `
+      + series.map(row => row.count ? `${row.key} observed range ${row.observedRange}${row.unit}, ${row.count} points from ${row.firstAt} to ${row.lastAt}; independent scale ${row.scale}${row.unit}.`
+        : row.key + ' history missing or not plottable.').join(' ')
+      + ' Temperature solid; humidity dashed. Only adjacent observations within 90 minutes connect; gaps are not interpolated.' };
+};

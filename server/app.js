@@ -57,7 +57,7 @@ function createApplication() {
   const googlePhotos = require('./services/googlePhotos.js');
   const { analyzeSentiment } = require('./services/sentiment.js');
   const { createEcowittRuntime } = require('./services/ecowitt.js');
-  const { createSensorHistoryStore, environmentDeviceKey, indoorTrendQuery, selectIndoorTrend } = require('./services/sensorHistory.js');
+  const { createSensorHistoryStore, environmentDeviceKey, indoorHistoryQuery, selectIndoorTrend, selectIndoorSparkline } = require('./services/sensorHistory.js');
   const { saveLocalConfigPatch } = require('./config/localSettings.js');
   const { createSensorPlatform } = require('./services/sensorPlatform.js');
   const {
@@ -568,17 +568,22 @@ function createApplication() {
     setWeatherData,
     getEnvironmentData: async () => {
       const device = environmentDeviceKey(environmentSettings);
+      const locationBefore = { lat: getWeatherData()?.location?.lat, lon: getWeatherData()?.location?.lon };
       const reading = await sensorPlatform.read('ecowitt-gw1200');
       // Do not relabel an in-flight observation after a profile/connection edit.
       const environment = { ...(reading && typeof reading === 'object' ? reading : {}),
         device: device === environmentDeviceKey(environmentSettings) ? device : null };
-      const now = Date.now(), query = indoorTrendQuery(environment, now);
+      const weather = getWeatherData();
+      const locationUnchanged = locationBefore.lat === weather?.location?.lat && locationBefore.lon === weather?.location?.lon;
+      const comparableWeather = locationUnchanged ? weather : null;
+      const now = Date.now(), query = indoorHistoryQuery(environment, now);
       try {
         const readings = query ? sensorHistoryStore?.history(query) || [] : [];
-        return { ...environment, trend: selectIndoorTrend({ environment, weather: getWeatherData(), readings, now }) };
+        return { ...environment, trend: selectIndoorTrend({ environment, weather: comparableWeather, readings, now }),
+          sparkline: sensorHistoryStore ? selectIndoorSparkline({ environment, weather: comparableWeather, readings, now }) : { status: 'unavailable', samples: [] } };
       } catch (error) {
         console.warn('Indoor trend unavailable:', error instanceof Error ? error.message : String(error));
-        return { ...environment, trend: null };
+        return { ...environment, trend: null, sparkline: { status: 'error', samples: [] } };
       }
     },
     getEnvironmentHistory: query => sensorHistoryStore?.history(query) || [],

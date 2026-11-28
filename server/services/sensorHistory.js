@@ -172,15 +172,32 @@ const environmentDeviceKey = settings => {
     : null;
 };
 
-/** @param {any} environment @param {number} now */
-const indoorTrendQuery = (environment, now) => {
+/** Shared current-observation eligibility for elapsed comparisons/history.
+ * @param {any} environment @param {number} now @returns {number|null} */
+const indoorObservationTime = (environment, now) => {
   const current = timestampMs(environment?.observedAt);
   return environment?.enabled === true && environment.stale === false && environment.indoor
     && typeof environment.device === 'string' && environment.device.startsWith('env-v1-') && typeof environment.source === 'string' && environment.source
-    && Number.isFinite(current) && realNumber(now) && current <= now && now - current <= TREND_FRESH_MS
-    ? { from: new Date(current - TREND_DAY_MS - TREND_TOLERANCE_MS).toISOString(),
-      to: new Date(current - TREND_DAY_MS + TREND_TOLERANCE_MS).toISOString(), limit: 3 }
-    : null;
+    && Number.isFinite(current) && realNumber(now) && current <= now && now - current <= TREND_FRESH_MS ? current : null;
+};
+/** @param {any} environment @param {number} now */
+const indoorTrendQuery = (environment, now) => {
+  const current = indoorObservationTime(environment, now);
+  return current === null ? null : { from: new Date(current - TREND_DAY_MS - TREND_TOLERANCE_MS).toISOString(),
+    to: new Date(current - TREND_DAY_MS + TREND_TOLERANCE_MS).toISOString(), limit: 3 };
+};
+/** One read includes the existing delta's tolerance; chart filters its stricter24h.
+ * @param {any} environment @param {number} now */
+const indoorHistoryQuery = (environment, now) => {
+  const query = indoorTrendQuery(environment, now);
+  return query ? { from: query.from, to: environment.observedAt, limit: 27 } : null;
+};
+/** @param {any} row @param {any} environment @param {any} weather */
+const sameIndoorContext = (row, environment, weather) => {
+  const { lat, lon } = weather?.location || {};
+  return row && typeof row === 'object' && row.source === environment.source && row.device === environment.device
+    && realNumber(lat) && realNumber(lon) && realNumber(row.latitude) && realNumber(row.longitude)
+    && row.latitude === lat && row.longitude === lon;
 };
 
 /** Pure nearest comparable observation, no interpolation or invented zeros.
@@ -193,8 +210,7 @@ const selectIndoorTrend = ({ environment, weather, readings, now }) => {
   const { lat, lon } = weather?.location || {};
   if (!realNumber(lat) || !realNumber(lon)) return null;
   const current = timestampMs(environment.observedAt), target = current - TREND_DAY_MS;
-  const comparable = (Array.isArray(readings) ? readings : []).filter(row => row && typeof row === 'object' && row.source === environment.source && row.device === environment.device
-    && realNumber(row.latitude) && realNumber(row.longitude) && row.latitude === lat && row.longitude === lon
+  const comparable = (Array.isArray(readings) ? readings : []).filter(row => sameIndoorContext(row, environment, weather)
     && Number.isFinite(timestampMs(row.observed_at)) && Math.abs(timestampMs(row.observed_at) - target) <= TREND_TOLERANCE_MS)
     .sort((a,b) => Math.abs(timestampMs(a.observed_at) - target) - Math.abs(timestampMs(b.observed_at) - target));
   const reference = comparable[0];
@@ -208,6 +224,48 @@ const selectIndoorTrend = ({ environment, weather, readings, now }) => {
   const humidityPercent = delta(environment.indoor.humidityPercent, reference.indoor_humidity_percent);
   return temperatureC === null && humidityPercent === null ? null
     : { temperatureC, humidityPercent, observedAt: environment.observedAt, referenceAt: reference.observed_at };
+};
+
+/** Indoor-only persisted hourly observations; unproven rows are continuity barriers.
+ * Never resample, append a live reading or publish raw gateway/outdoor fields.
+ * @param {{environment:any, weather:any, readings:any[], now:number}} input */
+const selectIndoorSparkline = ({ environment, weather, readings, now }) => {
+  const current = indoorObservationTime(environment, now);
+  if (current === null) return { status: environment?.stale || timestampMs(environment?.observedAt) < now - TREND_FRESH_MS ? 'stale' : 'unavailable', samples: [] };
+  const { lat, lon } = weather?.location || {};
+  if (!/^env-v1-[a-f0-9]{64}$/.test(environment.device) || !realNumber(lat) || !realNumber(lon))
+    return { status: 'unavailable', samples: [] };
+  const start = current - TREND_DAY_MS;
+  const events = (Array.isArray(readings) ? readings : [])
+    .map(row => ({ row, at: timestampMs(row?.observed_at) }))
+    .filter(({ at }) => Number.isFinite(at) && at >= start && at <= current)
+    .sort((a, b) => a.at - b.at);
+  // Hourly storage has one row per hour. Conservative duplicate ties never pick
+  // a value by input order; incompatible winners still interrupt the next sample.
+  const hours = /** @type {Map<string,{row:any,at:number}>} */ (new Map());
+  events.forEach(event => {
+    const key = new Date(event.at).toISOString().slice(0, 13), prior = hours.get(key);
+    /** @param {any} row */
+    const fingerprint = (row) => JSON.stringify([row?.source, row?.device, row?.latitude, row?.longitude,
+      row?.hour_key, row?.indoor_temperature_c, row?.indoor_humidity_percent]);
+    hours.set(key, prior?.at === event.at && fingerprint(prior.row) !== fingerprint(event.row)
+      ? { at: event.at, row: null } : prior?.at === event.at && prior.row === null ? prior : event);
+  });
+  const result = [...hours.values()].reduce((state, { row, at }) => {
+    if (!sameIndoorContext(row, environment, weather) || row.hour_key !== new Date(at).toISOString().slice(0, 13))
+      return { ...state, interrupted: true };
+    const previous = state.samples.at(-1);
+    return { interrupted: false, samples: [...state.samples, {
+      observedAt: new Date(at).toISOString(),
+      temperatureC: realNumber(row.indoor_temperature_c) ? row.indoor_temperature_c : null,
+      humidityPercent: realNumber(row.indoor_humidity_percent) && row.indoor_humidity_percent >= 0 && row.indoor_humidity_percent <= 100 ? row.indoor_humidity_percent : null,
+      gapBefore: state.interrupted || Boolean(previous && at - timestampMs(previous.observedAt) > 90 * 60 * 1000)
+    }] };
+  }, { samples: /** @type {Array<{observedAt:string, temperatureC:number|null, humidityPercent:number|null, gapBefore:boolean}>} */ ([]), interrupted: false });
+  const samples = result.samples.slice(-26);
+  return { status: samples.some(row => row.temperatureC !== null || row.humidityPercent !== null) ? 'observed' : 'missing',
+    observedAt: environment.observedAt, from: new Date(start).toISOString(), to: environment.observedAt,
+    device: environment.device, source: environment.source, latitude: lat, longitude: lon, samples };
 };
 
 /** @param {unknown} value @returns {number} */
@@ -409,6 +467,8 @@ function createSensorHistoryStore({ databasePath = ':memory:', database = null }
 module.exports = {
   environmentDeviceKey,
   indoorTrendQuery,
+  indoorHistoryQuery,
+  selectIndoorSparkline,
   selectIndoorTrend,
   DEFAULT_LIMIT,
   MAX_LIMIT,
