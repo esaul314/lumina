@@ -288,15 +288,19 @@ function findPhotoInFeed(photosList, url) {
 }
 
 /**
- * @param {Readonly<CollectionsState>} collections Curated pools searched first.
+ * Lookup preserves raw metadata; retained external rows are not canonical Photos.
+ * @template T
+ * @template [U=never]
+ * @param {Readonly<Record<string,ReadonlyArray<T | null | undefined>>>} collections Curated pools searched first.
  * @param {unknown} url Strict equality; no visibility filtering or coercion.
- * @param {Readonly<CollectionsState>} [externalCollections={}]
- * @returns {Photo | null} First row alias or null.
+ * @param {Readonly<Record<string,ReadonlyArray<U | null | undefined>>>} [externalCollections={}]
+ * @returns {T | U | null} First row alias or null.
  */
 function getPhotoByUrl(collections, url, externalCollections = {}) {
   return [...Object.values(collections), ...Object.values(externalCollections)]
     .flat()
-    .find((photo) => photo?.url === url) ?? null;
+    // A property-read assertion, not validation: preserve native primitive/nullish lookup.
+    .find((photo) => /** @type {{url?: unknown} | null | undefined} */ (photo)?.url === url) ?? null;
 }
 
 /**

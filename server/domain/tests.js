@@ -1338,6 +1338,10 @@ function runDomainTests({ logSuite, assertTest }) {
     assert.strictEqual(selectors.getPhotoByUrl({ Pool: [first] }, 'same', { External: [duplicate] }), first);
     assert.strictEqual(selectors.findPhotoInFeed(undefined, 'same'), null);
     assert.strictEqual(selectors.getPhotoByUrl({}, 'missing'), null);
+    const raw=Object.freeze({url:'raw',rating:'legacy',metadata:Object.freeze({keep:true})});
+    assert.strictEqual(selectors.getPhotoByUrl({},'raw',{External:Object.freeze([raw])}),raw);
+    assert.strictEqual(selectors.getPhotoByUrl({A:[0]},undefined),0);
+    assert.strictEqual(selectors.getPhotoByUrl({A:[null,raw]},undefined),null);
   });
 
   assertTest('generic list selectors retain aliases and pure filter composition laws', () => {
@@ -2788,6 +2792,10 @@ reducePhotoLibraryCommand(cloneFixture, { url: 'u', updater: photoUpdaterFixture
 buildPhotoCommandReducer({ buildPatch: () => ({ rating: 'raw' }) });
 `;
     const selectorFixture = `
+const rawLookupFixture = getPhotoByUrl({A:[{url:'raw',rating:'legacy'}]},'raw');
+/** @type {string|undefined} */ const rawLookupRatingFixture = rawLookupFixture?.rating;
+// @ts-expect-error URL lookup does not canonicalize raw saved metadata into Photo
+/** @type {Photo|null} */ const falseLookupGuaranteeFixture = rawLookupFixture;
 const libraryInputFixture = { A: [{ url: 'u', category: 'A', metadata: { shared: true } }] };
 /** @type {PhotoUpdater} */ const libraryIdentityFixture = photo => photo;
 const namedLibraryFixture = updatePhotoInNamedCollections(libraryInputFixture, 'u', photo => {
@@ -2873,10 +2881,14 @@ const commentDecoderFixture = decodePhotoCommentCommand(/** @type {unknown} */ (
 /** @type {0 extends (1 & typeof commentDecoderFixture) ? true : false} */ const commentDecoderIsAny = false;
 if (commentDecoderFixture) {
   /** @type {string} */ const commentTextFixture = commentDecoderFixture.payload.comment;
+  /** @type {string} */ const commentExpectedFixture = commentDecoderFixture.payload.expected;
   // @ts-expect-error a validated private comment remains text, not a rating
   /** @type {number} */ const wrongCommentTextFixture = commentDecoderFixture.payload.comment;
 }
-/** @type {import('./types').Effect} */ const commentEffectFixture = { type: 'save-photo-comment', payload: {url: 'photo', comment: ''} };
+/** @type {import('./types').Effect} */ const commentEffectFixture = { type: 'save-photo-comment', payload: {url: 'photo', comment: '', expected: ''} };
+/** @type {import('./types').Effect} */ const missingPreconditionFixture = { type: 'save-photo-comment',
+  // @ts-expect-error conditional private writes require their last-read text
+  payload: {url: 'photo', comment: ''} };
 // @ts-expect-error durable private effects require their payload
 /** @type {import('./types').Effect} */ const missingCommentEffectFixture = { type: 'save-photo-comment' };
 // @ts-expect-error canonical private payloads cannot carry non-text comments
