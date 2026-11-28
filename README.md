@@ -17,6 +17,17 @@ It is designed for a dedicated HTPC or living-room display running GNOME/Mutter.
   </tr>
 </table>
 
+## Released read-only curation finder — 1.1.17
+
+Find saved scores, unrated or unknown metadata, strict permanent membership and
+known exclusion reasons across the supported galleries. Filters and saved-score
+sorting precede paging; the inspector retains context. Advanced controls stay
+collapsed by default, with an applied summary and scope-preserving reset.
+Scores do not prove human provenance; exclusions are not complete eligibility.
+No orientation/date/comment/provider filters, selection, editing or manual feeds.
+Guarded live queries and UI checks pass; real-photo/provider/physical/AT and live
+downgrade remain unverified.
+
 ## Released scoped galleries and findability — 1.1.16
 
 The existing gallery now browses permanent membership, named local pools and the
@@ -503,7 +514,7 @@ identities. Provider subsets, dates/ratings/comments querying, selection and
 editing remain outside this extension.
 
 
-#### Curation finder extension — source accepted
+#### Curation finder extension — released in1.1.17
 
 The read-only gallery adds optional `score`, `membership`, `exclusion`
 parameters, AND-composed with existing `q` before paging. Score accepts `any`
@@ -530,5 +541,5 @@ date/comment/provider predicates, selection, editing or writes are introduced.
 Source accepted after independent review; 958 shared assertions, 422 native tests
 and 59 browser journeys pass, with lint/private build passing. Inherited strict
 diagnostics and four lint warnings remain; physical/AT/provider/performance
-acceptance is unverified. This extension is not pushed or deployed; live1.1.16
-is unchanged.
+acceptance is unverified. Source acceptance was followed by the separately
+authorized1.1.17 release above.

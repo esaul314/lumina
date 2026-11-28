@@ -2,7 +2,25 @@
 
 Last updated: 2026-11-28
 
-## Current release — 1.1.16
+## Current release — 1.1.17
+
+The accepted read-only curation finder is released: strict saved-score/membership
+classification, known-exclusion filters and numeric missing-last sorting compose
+before paging. Compact advanced disclosure, applied summary and scope-preserving
+reset retain the single gallery/inspector context. Default Google playback/repair
+behavior remains unchanged; its gallery getter opts into saved membership reads.
+Fresh958shared/422native tests, lint/private build and59headless journeys pass.
+Strict203configured17gallery43cache debt remains inherited, including the documented
+signature-text variation; four lint warnings remain. Six actual1.1.16-codec offline
+rollback cases pass and named archive/assets are retained. One restart preserves
+fresh automatic intent without forced activation; all8132photos/fields/comments/
+settings and3178history keys survive. Guarded live30filter queries and keyboard/
+filtered-inspector/reset/socket/admin/TV probes pass with no application writes.
+Preview images/legacy repair-capable GETs are substituted; provider bytes/accounts,
+physicalTV/AT/nativezoom/GPU/RSS/offhost/live downgrade remain unverified.
+Refresh an open admin normally. This release selects/implements no next sprint.
+
+## Previous release — 1.1.16
 
 The independently accepted G2/G3 read-only scoped-gallery/findability slice is
 released. Permanent membership, named local pools and retained Google cache share
@@ -840,7 +858,7 @@ remain, not strict-clean. Scoped feature/test/acceptance commits complete this
 source-only sprint; the subsequent separately authorized1.1.16 rollout is recorded above. No further rollout or reminder is implied.
 G4–G8 and provider-specific G2 galleries remain deferred.
 
-#### G3 curation candidate finder — SOURCE ACCEPTED
+#### G3 curation candidate finder — RELEASED in1.1.17
 
 Extend read-only findability across the existing permanent/local/cache scopes:
 saved-score state/exact-value, strict permanent membership and known exclusion
@@ -871,8 +889,8 @@ interaction and actual disposable-cache probes passed. Full 958 shared assertion
 422 native tests, 59 browser journeys, lint and private build pass. Inherited strict
 counts203/17/43 and four lint warnings remain; cache diagnostic signature text delta
 is retained with its unchanged root cause. Physical/AT/provider/performance limits
-remain unverified. Scoped commits deliver this source-only milestone, not a version
-bump, rollout or push; live1.1.16 remains unchanged. Selection, editing/manual feeds,
+remain unverified. Initial scoped source-only acceptance was followed by the
+separately authorized1.1.17 rollout above. Selection, editing/manual feeds,
 identity migration and G4–G8 remain deferred. No task continuation/reminder remains.
 
 #### Product experience and scope
