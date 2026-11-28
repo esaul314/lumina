@@ -7521,3 +7521,23 @@ the actual HTTP seam. Compare object data, not JSON insertion order, after an
 intentional delete/reinsert race fixture. Native and browser regression owners:
 permanentGallery.test.js and test_slideshow.js; private candidate evidence links
 from the G2/G3 roadmap checkpoint.
+
+
+### Read-only curation semantics and lossy render normalization
+
+A rendering normalizer can be correct for playback yet erase distinctions needed
+by an inspector. Google membership normalizes nontrue values to false; a strict
+finder therefore opts into preserving the saved value in the existing read-only
+getter, then classifies it without exposing malformed raw values. Default readers
+and repair writers retain their old behavior. Preserve this boundary with actual
+cache-byte/provider-call assertions and a default-repair negative control, not
+only a pure projection spy. Historical normalized data cannot recover provenance.
+
+Keep valid numeric scores separate from unrated and unknown, without calling them
+human ratings. Filter after exact first-owner dedupe but before paging; otherwise
+a duplicate can silently change metadata or an off-page candidate becomes
+undiscoverable. Share one sort-value projection for both compared rows and compute
+the lexical haystack once per row. Collapse occasional controls behind a native
+disclosure, but keep applied state visible and reset draft/applied query together.
+Regression owners: permanentGallery.test.js, googlePhotos.media.test.js and the
+existing built browser harness; the G3 curation roadmap checkpoint links evidence.

@@ -840,6 +840,41 @@ remain, not strict-clean. Scoped feature/test/acceptance commits complete this
 source-only sprint; the subsequent separately authorized1.1.16 rollout is recorded above. No further rollout or reminder is implied.
 G4–G8 and provider-specific G2 galleries remain deferred.
 
+#### G3 curation candidate finder — SOURCE ACCEPTED
+
+Extend read-only findability across the existing permanent/local/cache scopes:
+saved-score state/exact-value, strict permanent membership and known exclusion
+filters compose with lexical search before paging. A saved integer1–10 is a score,
+not evidence of a human rating; null/undefined is unrated, everything else unknown.
+Membership is strict true/false; nonbooleans/missing are unknown. The gallery's
+opt-in read-only Google projection preserves saved membership for classification;
+ordinary playback/repair normalization remains unchanged and no cache is resaved.
+Already-normalized historical data cannot recover lost provenance.
+
+The three existing exclusion labels remain the only supported reasons: numeric
+rating1, marked broken and excluded keyword. Any/none/specific means known labels,
+not all eligibility, availability or provider status. Total remains the distinct
+selected-scope inventory; matching reflects AND-composed filters/search. Saved
+score ascending/descending puts unrated/invalid last, with deterministic exact-URL
+ties; no numeric-string coercion, inferred date/orientation/provider predicates or
+private-comment search. First exact-URL owner is chosen before filters, not merged.
+
+The default grid remains image-first: advanced controls are in a closed native
+disclosure; an active summary makes applied state visible. Reset clears draft/
+applied text, sort, all filters and page while retaining scope. Existing inspector
+return and obsolete-request guards retain the query. Only classified score/state/
+membership is exposed, never raw malformed metadata or private comments.
+Source-only acceptance owner: ignored gallery-curation-20261128 implementation_plan,
+acceptance.json and review-r1/report.md. Parent full-diff review and independent
+ACCEPT cover the exact frozen candidate; 336 adversarial combinations, built-headless
+interaction and actual disposable-cache probes passed. Full 958 shared assertions,
+422 native tests, 59 browser journeys, lint and private build pass. Inherited strict
+counts203/17/43 and four lint warnings remain; cache diagnostic signature text delta
+is retained with its unchanged root cause. Physical/AT/provider/performance limits
+remain unverified. Scoped commits deliver this source-only milestone, not a version
+bump, rollout or push; live1.1.16 remains unchanged. Selection, editing/manual feeds,
+identity migration and G4–G8 remain deferred. No task continuation/reminder remains.
+
 #### Product experience and scope
 
 An image-first library with generous imagery, restrained chrome, clear selection,

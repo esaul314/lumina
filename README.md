@@ -501,3 +501,34 @@ query/sort/scope resets page. Inspector return preserves that context; labelled
 previous results are inert while loading. Name-based scope keys are not durable
 identities. Provider subsets, dates/ratings/comments querying, selection and
 editing remain outside this extension.
+
+
+#### Curation finder extension — source accepted
+
+The read-only gallery adds optional `score`, `membership`, `exclusion`
+parameters, AND-composed with existing `q` before paging. Score accepts `any`
+(default), `scored`, `unrated`, `unknown`, or exact `1`–`10`. Only saved numeric
+integers1–10 are scored, with no human-provenance claim; missing/null is unrated,
+all other values unknown. Membership accepts `any`, `true`, `false`, `unknown`
+using strict saved booleans. A read-only Google option preserves saved membership;
+normal playback and cache-repair defaults are unchanged.
+
+Exclusion accepts `all` (default), `any`, `none`, `banned`, `broken`, `keyword`:
+these mean the existing three known exclusion labels only, not complete playback
+eligibility. Unsupported parameter values (including arrays/repeated values) reject
+with400. `sort=score` or `score-desc` orders valid saved scores numerically, with
+unrated/unknown last in either direction and exact-URL ties. First exact URL owns
+metadata before filtering. Each photo additionally returns `savedScore` (valid
+integer or null), `scoreState` and `membership`; raw malformed values/comments
+are never returned. Response echoes applied filters; total/matching retain their
+existing pre/post-query meanings.
+
+Advanced filters are collapsed by default. The applied summary remains visible;
+Reset search and filters clears both draft/applied search, sort, filters and page,
+preserving scope. Inspector return retains the applied context. No orientation,
+date/comment/provider predicates, selection, editing or writes are introduced.
+Source accepted after independent review; 958 shared assertions, 422 native tests
+and 59 browser journeys pass, with lint/private build passing. Inherited strict
+diagnostics and four lint warnings remain; physical/AT/provider/performance
+acceptance is unverified. This extension is not pushed or deployed; live1.1.16
+is unchanged.
