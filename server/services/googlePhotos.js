@@ -1515,16 +1515,22 @@ const downloadSyncMediaItems = async (items) => {
  * readOnly suppresses repair writes; includeUnavailable retains normalized rows
  * lacking refresh metadata for inspection (not playback). Existing callers retain
  * their filtering/repair behavior. Neither option contacts a provider.
+ * preserveMembership is honored only with readOnly: retain saved loved metadata
+ * for strict gallery true/false/unknown classification, never for persistence.
  * Unchanged rows and test-mode reads never write. Existence-check and write
  * failures propagate. File access and warnings remain in this service shell.
  *
  * @returns {Array<import('./googlePhotosCache.js').GooglePhotoMediaItem & {id: string; url: string}>}
  * Newly projected, source-local render rows with stable ids and proxy URLs.
  */
-function getCachedMediaItems({ readOnly = false, includeUnavailable = false } = {}) {
+function getCachedMediaItems({ readOnly = false, includeUnavailable = false, preserveMembership = false } = {}) {
   const rawItems = readCachedMediaItemsRaw();
   const normalizedItems = dedupeMediaItemsById(rawItems
-    .map(normalizeCachedMediaItem)
+    .map(/** @param {Parameters<typeof normalizeCachedMediaItem>[0]} item */ item => {
+      const normalized = normalizeCachedMediaItem(item);
+      // Gallery-only read projection; default repair/playback normalization is unchanged.
+      return normalized && readOnly && preserveMembership ? { ...normalized, loved: item?.loved } : normalized;
+    })
     .filter(Boolean)
     .filter(item => includeUnavailable || isUsableCachedMediaItem(item)));
 

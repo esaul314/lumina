@@ -770,7 +770,7 @@ module.exports = function configureRoutes({
     if (!paging) return sendError(res, 400, 'Invalid gallery scope, query, sort or paging (maximum 60 rows).');
     res.setHeader('Cache-Control', 'no-store');
     return res.json(projectPermanentGallery({ collections,
-      googlePhotos: googlePhotos.getCachedMediaItems({ readOnly: true, includeUnavailable: true }),
+      googlePhotos: googlePhotos.getCachedMediaItems({ readOnly: true, includeUnavailable: true, preserveMembership: true }),
       excludedKeywords: state.excludedKeywords, ...paging }));
   }));
 

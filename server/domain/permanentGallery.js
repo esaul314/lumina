@@ -7,16 +7,36 @@ const pageInteger = (value, fallback) => value === undefined ? fallback
     ? Number(value) : null;
 /** @param {string} value */
 const normalize = value => value.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
-const sorts = ['stored', 'title', 'title-desc', 'author', 'author-desc', 'pool', 'pool-desc'];
+const sorts = ['stored', 'title', 'title-desc', 'author', 'author-desc', 'pool', 'pool-desc', 'score', 'score-desc'];
+
+/** Classify saved metadata without coercion or a claim of human provenance. @param {unknown} value */
+const savedScore = value => typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 10 ? value : null;
+/** @param {unknown} value */
+const scoreState = value => value === null || value === undefined ? 'unrated' : savedScore(value) !== null ? 'scored' : 'unknown';
+/** @param {unknown} value */
+const membershipState = value => value === true ? 'true' : value === false ? 'false' : 'unknown';
+const exclusionLabels = { banned: 'Banned rating', broken: 'Marked broken', keyword: 'Excluded keyword' };
+const filterOptions = {
+  score: ['any', 'scored', 'unrated', 'unknown', ...Array.from({ length: 10 }, (_, i) => String(i + 1))],
+  membership: ['any', 'true', 'false', 'unknown'],
+  exclusion: ['all', 'any', 'none', ...Object.keys(exclusionLabels)]
+};
+/** @param {Record<string, unknown>} query */
+const decodeFilters = query => {
+  const filters = Object.fromEntries(Object.entries(filterOptions).map(([key, values]) => [key, query[key] === undefined ? values[0] : query[key]]));
+  return Object.entries(filters).every(([key, value]) => typeof value === 'string'
+    && filterOptions[/** @type {keyof typeof filterOptions} */ (key)].includes(value)) ? filters : null;
+};
 
 /** Validate bounded lexical queries, never regex or private fields. @param {Record<string, unknown>} query */
 const galleryPageRequest = query => {
   const page = pageInteger(query.page, 1), pageSize = pageInteger(query.pageSize, 24);
   const { scope = 'permanent', q = '', sort = 'stored' } = query;
-  if (page === null || pageSize === null || pageSize > 60 || typeof scope !== 'string' || scope.length > 1024
+  const filters = decodeFilters(query);
+  if (!filters || page === null || pageSize === null || pageSize > 60 || typeof scope !== 'string' || scope.length > 1024
     || typeof q !== 'string' || q.length > 200 || normalize(q).length > 200
     || normalize(q).split(' ').length > 12 || typeof sort !== 'string' || !sorts.includes(sort)) return null;
-  return { page, pageSize, scope, q: normalize(q), sort };
+  return { page, pageSize, scope, q: normalize(q), sort, ...filters };
 };
 
 /** Explicit owner keys avoid collisions; zero Google rows do not prove an empty cache.
@@ -36,10 +56,10 @@ const lexical = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
 /**
  * Shared scope/query projection; never playback filtering or durable identities.
- * @param {{collections: Record<string, unknown>, googlePhotos?: unknown[], excludedKeywords?: unknown, page: number, pageSize: number, scope?: string, q?: string, sort?: string}} input
+ * @param {{collections: Record<string, unknown>, googlePhotos?: unknown[], excludedKeywords?: unknown, page: number, pageSize: number, scope?: string, q?: string, sort?: string, score?: string, membership?: string, exclusion?: string}} input
  */
 const projectPermanentGallery = ({ collections, googlePhotos = [], excludedKeywords, page, pageSize,
-  scope = 'permanent', q = '', sort = 'stored' }) => {
+  scope = 'permanent', q = '', sort = 'stored', score = 'any', membership = 'any', exclusion = 'all' }) => {
   const scopes = galleryScopes(collections, googlePhotos);
   const source = scopes.find(item => item.id === scope);
   const status = source?.status ?? 'unavailable';
@@ -53,23 +73,34 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], excludedKeywo
     .filter(photo => seen.has(photo.url) ? false : (seen.add(photo.url), true))
     .map(photo => ({
       url: photo.url, title: savedText(photo.title) ?? 'Untitled image', pool: String(pool),
-      author: savedText(photo.author), sortTitle: savedText(photo.title),
+      author: savedText(photo.author), savedScore: savedScore(photo.rating), scoreState: scoreState(photo.rating), membership: membershipState(photo.loved), sortTitle: savedText(photo.title),
       exclusions: [photo.rating === 1 && 'Banned rating', photo.isBroken && 'Marked broken',
         matchesExcludedKeywords(excludedKeywords, photo) && 'Excluded keyword'].filter(Boolean)
     })) : []);
   const tokens = normalize(q).split(' ').filter(Boolean);
-  const filtered = rows.filter(row => tokens.every(token => normalize([row.sortTitle, row.author, row.pool].filter(Boolean).join(' ')).includes(token)));
+  const filtered = rows.filter(row => {
+    const text = normalize([row.sortTitle, row.author, row.pool].filter(Boolean).join(' '));
+    return tokens.every(token => text.includes(token))
+      && (score === 'any' || score === row.scoreState || score === String(row.savedScore))
+      && (membership === 'any' || membership === row.membership)
+      && (exclusion === 'all' || (exclusion === 'any' ? row.exclusions.length > 0
+        : exclusion === 'none' ? row.exclusions.length === 0
+          : row.exclusions.includes(exclusionLabels[/** @type {keyof typeof exclusionLabels} */ (exclusion)])));
+  });
   const field = sort.split('-')[0], direction = sort.endsWith('-desc') ? -1 : 1;
+  /** @param {typeof rows[number]} row */
+  const sortValue = row => field === 'score' ? row.savedScore
+    : field === 'title' ? row.sortTitle : field === 'author' ? row.author : row.pool;
   const sorted = sort === 'stored' ? filtered : filtered.slice().sort((a, b) => {
-    const left = field === 'title' ? a.sortTitle : field === 'author' ? a.author : a.pool;
-    const right = field === 'title' ? b.sortTitle : field === 'author' ? b.author : b.pool;
+    const left = sortValue(a), right = sortValue(b);
     return left === null && right !== null ? 1 : right === null && left !== null ? -1
-      : direction * lexical(normalize(left ?? ''), normalize(right ?? '')) || lexical(a.url, b.url);
+      : direction * (typeof left === 'number' && typeof right === 'number' ? left - right
+        : lexical(normalize(String(left ?? '')), normalize(String(right ?? '')))) || lexical(a.url, b.url);
   });
   const total = rows.length, matching = sorted.length, pages = Math.max(1, Math.ceil(matching / pageSize));
   const currentPage = Math.min(page, pages);
   return {
-    scope, status, scopes, q, sort, page: currentPage, pageSize, total, matching, pages,
+    scope, status, scopes, q, sort, score, membership, exclusion, page: currentPage, pageSize, total, matching, pages,
     photos: sorted.slice((currentPage - 1) * pageSize, currentPage * pageSize)
       .map(({ sortTitle: _sortTitle, ...photo }) => photo)
   };
