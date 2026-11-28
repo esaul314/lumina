@@ -13,7 +13,7 @@ test('permanent projection ignores feed selection, retains exclusions, exact ded
   const input = { collections, googlePhotos, excludedKeywords: ['hidden'], page: 1, pageSize: 24 };
   const first = projectPermanentGallery(input);
   assert.equal(first.total, 127); assert.equal(first.photos.length, 24);
-  assert.deepEqual(first.photos[0], { url: 'same', title: 'Hidden', pool: 'A', author: null, exclusions: ['Banned rating', 'Marked broken', 'Excluded keyword'] });
+  assert.deepEqual(first.photos[0], { url: 'same', title: 'Hidden', pool: 'A', author: null, savedScore: 1, scoreState: 'scored', membership: 'true', exclusions: ['Banned rating', 'Marked broken', 'Excluded keyword'] });
   const last = projectPermanentGallery({ ...input, page: 999 });
   assert.equal(last.page, 6); assert.equal(last.photos.length, 7); assert.equal(last.photos.at(-1).url, 'google');
   assert.equal(JSON.stringify({ collections, googlePhotos }), before);
@@ -21,7 +21,7 @@ test('permanent projection ignores feed selection, retains exclusions, exact ded
 });
 
 test('page decode rejects arrays, coercions, fractions, zero, unsafe values and oversized responses', () => {
-  assert.deepEqual(galleryPageRequest({}), { page: 1, pageSize: 24, scope: 'permanent', q: '', sort: 'stored' });
+  assert.deepEqual(galleryPageRequest({}), { page: 1, pageSize: 24, scope: 'permanent', q: '', sort: 'stored', score: 'any', membership: 'any', exclusion: 'all' });
   for (const value of ['', '0', '-1', '1.2', '1e2', 'Infinity', '9007199254740992', ['1'], {}, 1, null]) {
     assert.equal(galleryPageRequest({ page: value }), null);
   }
@@ -36,7 +36,7 @@ test('actual gallery HTTP route reads Google explicitly read-only and never disp
       googleCalls.push(options); return [{ url: 'g', loved: true, googleBaseUrl: 'secret' }];
     } } : name === './services/weather.js' ? {} : nativeRequire(name));
   const app = require('express')(), state = { currentCategory: 'Other', photosList: [], excludedKeywords: [] };
-  const collections = { A: [{ url: 'a', loved: true, comment: 'private' }] };
+  const collections = { A: [{ url: 'a', loved: true, rating: 1, comment: 'private', isBroken: true }] };
   module.exports({ app, state, collections, getWeatherData: () => null, setWeatherData: () => assert.fail(),
     io: { emit: () => assert.fail('emit') }, port: 0, dispatchCommand: () => assert.fail('dispatch') });
   const server = app.listen(0, '127.0.0.1');
@@ -48,15 +48,22 @@ test('actual gallery HTTP route reads Google explicitly read-only and never disp
     assert.equal(response.status, 200); assert.equal(response.headers.get('cache-control'), 'no-store');
     const body = await response.json(); assert.equal(body.total, 2);
     assert.ok(!JSON.stringify(body).includes('secret')); assert.ok(!JSON.stringify(body).includes('private'));
-    assert.deepEqual(googleCalls, [{ readOnly: true, includeUnavailable: true }]);
+    assert.deepEqual(googleCalls, [{ readOnly: true, includeUnavailable: true, preserveMembership: true }]);
     const scoped = await fetch(origin + '/api/admin/permanent-gallery?scope=local%3AA&q=a&sort=title-desc');
     assert.equal(scoped.status,200);assert.equal((await scoped.json()).matching,1);
+    const filterResponse = await fetch(origin + '/api/admin/permanent-gallery?scope=local%3AA&score=1&membership=true&exclusion=broken&sort=score-desc');
+    const filtered = await filterResponse.json(); assert.equal(filterResponse.status,200);
+    assert.equal(filtered.total,1);assert.equal(filtered.matching,1);assert.equal(filtered.photos[0].savedScore,1);
+    assert(!JSON.stringify(filtered).includes('private'));
+    for(const query of ['score=0','score=01','score=1.5','membership=yes','exclusion=orientation','score=1&score=2']){
+      assert.equal((await fetch(origin + '/api/admin/permanent-gallery?'+query)).status,400);
+    }
     assert.equal(JSON.stringify({ state, collections }), before);
     delete collections.A;
     const removed = await fetch(origin + '/api/admin/permanent-gallery?scope=local%3AA');
     assert.equal((await removed.json()).status,'unavailable');
     const invalid = await fetch(origin + '/api/admin/permanent-gallery?pageSize=2000'); assert.equal(invalid.status, 400);
-    assert.equal(googleCalls.length, 3); assert.deepEqual(state, JSON.parse(before).state);
+    assert.equal(googleCalls.length, 4); assert.deepEqual(state, JSON.parse(before).state);
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 });
 
@@ -137,5 +144,64 @@ test('sort/filter precede paging at1500/10000, deterministic missing-last ties a
     assert.equal(JSON.stringify(collections),before);
     assert(!JSON.stringify(sorted).includes('not exported'));
     assert(performance.now()-start<5000,'bounded representative projection smoke budget, not host benchmark');
+  }
+});
+
+
+test('saved-score and strict membership classify immutable malformed/legacy metadata without coercion', () => {
+  const scores=[undefined,null,0,'1','10',false,{},[],NaN,Infinity,1.5,-1,11,1,2,10];
+  const memberships=[undefined,null,0,'true','false',1,{},[],true,false];
+  const photos=scores.map((rating,i)=>Object.freeze({url:'s'+i,rating,loved:memberships[i%memberships.length],comment:'PRIVATE'}));
+  const collections=Object.freeze({Pool:Object.freeze(photos)});
+  const base={collections,scope:'local:Pool',page:1,pageSize:60};
+  const all=projectPermanentGallery(base);
+  assert.deepEqual(all.photos.map(p=>p.scoreState),scores.map(v=>v==null?'unrated':typeof v==='number'&&Number.isInteger(v)&&v>=1&&v<=10?'scored':'unknown'));
+  assert.deepEqual(all.photos.map(p=>p.membership),photos.map(p=>p.loved===true?'true':p.loved===false?'false':'unknown'));
+  for(const score of ['scored','unrated','unknown','1','2','10']){
+    const result=projectPermanentGallery({...base,score});
+    assert.equal(result.total,scores.length);
+    assert(result.photos.every(p=>p.scoreState===score||String(p.savedScore)===score));
+  }
+  for(const membership of ['true','false','unknown'])
+    assert(projectPermanentGallery({...base,membership}).photos.every(p=>p.membership===membership));
+  assert(!JSON.stringify(all).includes('PRIVATE'));
+  assert(!JSON.stringify(all).includes('"rating"'));
+  for(const [key,values] of Object.entries({score:[null,0,[],{},'01','1.0','11','NaN'],membership:[null,true,[],'yes'],exclusion:[null,{},[],'all-eligible']}))
+    for(const value of values)assert.equal(galleryPageRequest({[key]:value}),null,key+String(value));
+});
+
+test('known exclusions and all filters AND with query before paging; first URL occurrence wins', () => {
+  const photos=Object.freeze(Array.from({length:130},(_,i)=>Object.freeze({url:'u'+String(i).padStart(3,'0'),
+    title:i%2?'Keep':'Other',rating:i%3===0?1:4,loved:i%2===1,isBroken:i%5===0})));
+  const base={collections:Object.freeze({Pool:photos,Duplicate:Object.freeze([{url:'u001',rating:10,loved:false,title:'Not owner'}])}),
+    scope:'local:Pool',excludedKeywords:['Keep'],page:1,pageSize:24};
+  const match=projectPermanentGallery({...base,q:'Keep',score:'4',membership:'true',exclusion:'keyword',page:2});
+  const expected=photos.filter(p=>p.title==='Keep'&&p.rating===4&&p.loved===true);
+  assert.equal(match.total,130);assert.equal(match.matching,expected.length);
+  assert.deepEqual(match.photos.map(p=>p.url),expected.slice(24,48).map(p=>p.url));
+  for(const exclusion of ['any','none','banned','broken','keyword']){
+    const result=projectPermanentGallery({...base,exclusion,pageSize:60});
+    const label={banned:'Banned rating',broken:'Marked broken',keyword:'Excluded keyword'}[exclusion];
+    assert(result.photos.every(p=>exclusion==='any'?p.exclusions.length>0:exclusion==='none'?p.exclusions.length===0:p.exclusions.includes(label)));
+  }
+  const first=projectPermanentGallery({...base,scope:'permanent',q:'u001',score:'10'});
+  assert.equal(first.matching,0,'URL is not a text query or alternative duplicate metadata');
+  const aggregate=projectPermanentGallery({...base,scope:'permanent',score:'10'});assert.equal(aggregate.matching,0);
+  assert.equal(projectPermanentGallery({...base,scope:'local:absent',score:'4'}).status,'unavailable');
+  assert.equal(projectPermanentGallery({...base,scope:'google-cache',googlePhotos:[],score:'unknown'}).status,'unknown');
+});
+
+test('numeric score sort missing-last both directions, deterministic ties and query/reset plans', async () => {
+  const rows=[{url:'b',rating:4},{url:'a',rating:4},{url:'null',rating:null},{url:'bad',rating:'10'},{url:'high',rating:10},{url:'low',rating:1}];
+  const base={collections:{Pool:rows},scope:'local:Pool',page:1,pageSize:24};
+  assert.deepEqual(projectPermanentGallery({...base,sort:'score'}).photos.map(p=>p.url),['low','a','b','high','bad','null']);
+  assert.deepEqual(projectPermanentGallery({...base,sort:'score-desc'}).photos.map(p=>p.url),['high','a','b','low','bad','null']);
+  const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/permanentGallery.js'),'utf8');
+  const {permanentGalleryRequest,readPermanentGallery}=await import('data:text/javascript,'+encodeURIComponent(source));
+  const plan=permanentGalleryRequest(2,{scope:'local:Pool',score:'unrated',membership:'unknown',exclusion:'none',sort:'score-desc'});
+  assert(plan.path.includes('score=unrated&membership=unknown&exclusion=none'));assert.equal(plan.options.method,'GET');
+  const page=projectPermanentGallery(base);assert.equal(readPermanentGallery(page),page);
+  for(const patch of [{savedScore:0},{savedScore:'4'},{membership:true},{scoreState:'human'}]){
+    assert.throws(()=>readPermanentGallery({...page,photos:page.photos.map((p,i)=>i?p:{...p,...patch})}),/Invalid permanent/);
   }
 });

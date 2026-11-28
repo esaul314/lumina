@@ -1718,12 +1718,85 @@ async function runScopedGallery(browser) {
   console.log('PASS: scoped gallery search/sort before pagination, context, race, availability, narrow reflow and read-only1500 fixture');
 }
 
+
+async function runCurationGallery(browser) {
+  await withFixture(browser,async({page,fixture})=>{
+    fixture.collections.Curation=Array.from({length:100},(_,i)=>({
+      ...photo('curation-'+i),title:'Candidate '+String(i).padStart(3,'0'),
+      rating:i<60?4:i<80?null:i<90?'4':1,loved:i<70?true:i<90?false:'true',
+      isBroken:i%2===0,comment:'PRIVATE_CURATION_SENTINEL'
+    }));
+    const before=structuredClone(fixture.collections);
+    const remote=await page.context().newPage();
+    try {
+      await remote.setViewportSize({width:320,height:900});
+      await remote.goto(fixture.url+'/?mode=admin');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery'),scope=gallery.getByLabel('Collection scope'),
+        score=gallery.getByLabel('Saved score',{exact:true}),membership=gallery.getByLabel('Permanent membership',{exact:true}),
+        exclusion=gallery.getByLabel('Known exclusions',{exact:true}),search=gallery.getByLabel('Search saved text'),
+        sort=gallery.getByLabel('Sort images');
+      await expect(gallery.locator('.gallery-filters')).not.toHaveAttribute('open','');
+      await scope.selectOption('local:Curation');await expect(gallery.locator('p[role="status"]')).toContainText('100 images');
+      const disclosure=gallery.locator('.gallery-filters summary');await disclosure.focus();await remote.keyboard.press('Enter');
+      await expect(score).toBeVisible();await score.selectOption('4');await membership.selectOption('true');await exclusion.selectOption('broken');
+      await expect(gallery.locator('p[role="status"]')).toContainText('100 images · 30 matching');
+      await gallery.getByRole('button',{name:'Next page',exact:true}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('Page 2 of 2');
+      await gallery.getByRole('button',{name:'Open Candidate 048',exact:true}).click();
+      const detail=gallery.getByRole('region',{name:'Expanded collection image'});
+      await expect(detail).toContainText('Saved score: 4 · Membership: true');
+      await remote.keyboard.press('Escape');await expect(gallery.getByRole('button',{name:'Open Candidate 048',exact:true})).toBeFocused();
+      await expect(score).toHaveValue('4');await expect(membership).toHaveValue('true');await expect(exclusion).toHaveValue('broken');
+      await sort.selectOption('score-desc');
+      await expect(gallery.locator('p[role="status"]')).toContainText('Page 1 of 2');
+      await search.fill('Candidate');await search.press('Enter');
+      await expect(gallery.locator('[aria-label="Applied gallery query"]')).toContainText('Applied search: Candidate');
+      await search.fill('unsent draft');
+      await gallery.getByRole('button',{name:'Reset search and filters',exact:true}).click();
+      await expect(search).toHaveValue('');await expect(scope).toHaveValue('local:Curation');await expect(sort).toHaveValue('stored');
+      await expect(score).toHaveValue('any');await expect(membership).toHaveValue('any');await expect(exclusion).toHaveValue('all');
+      await expect(gallery.locator('p[role="status"]')).toContainText('100 images · 100 matching · Page 1');
+      await score.selectOption('unknown');await expect(gallery.locator('p[role="status"]')).toContainText('10 matching');
+      await membership.selectOption('unknown');await expect(gallery).toContainText('No images match');
+      await score.selectOption('any');await expect(gallery.locator('p[role="status"]')).toContainText('10 matching');
+      await gallery.getByRole('button',{name:'Reset search and filters',exact:true}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('100 matching');
+      let held;
+      await remote.route('**/api/admin/permanent-gallery?*',route=>{
+        if(new URL(route.request().url()).searchParams.get('score')==='unrated')held=route;
+        else return route.continue();
+      });
+      await score.selectOption('unrated');await expect.poll(()=>Boolean(held)).toBe(true);
+      await gallery.getByRole('button',{name:'Reset search and filters',exact:true}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('100 matching');
+      await held.fulfill({status:500,body:'obsolete error'}).catch(()=>{});
+      await expect(gallery.getByRole('alert')).toHaveCount(0);
+      await remote.unroute('**/api/admin/permanent-gallery?*');
+      for(const width of [320,375,1280]){
+        await remote.setViewportSize({width,height:900});
+        assert(await gallery.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'curation controls fit');
+        for(const control of await gallery.locator('.gallery-filters select, .gallery-filters summary').all()){
+          const box=await control.boundingBox();assert(box.width>=44&&box.height>=44,'advanced targets');
+        }
+        await remote.screenshot({path:path.join(captureDirectory,'curation-filters-'+width+'.png')});
+      }
+      await expect(gallery).not.toContainText('PRIVATE_CURATION_SENTINEL');
+      assert.deepEqual(fixture.collections,before);assert.equal(fixture.persistence.collections.length,0);
+      assert.equal(fixture.events.filter(e=>['next-photo','mark-photo-broken','patch-state'].includes(e.event)).length,0);
+    }finally{await remote.close();}
+  });
+  console.log('PASS: curation finder advanced disclosure, filters AND before paging, inspector context, score sorting, coherent reset, stale read isolation and responsive targets');
+}
+
 async function main() {
   const browser = await chromium.launch({
     executablePath: process.env.LUMINA_CHROMIUM_PATH || '/usr/bin/chromium-browser',
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if(process.env.LUMINA_TEST_ONLY_CURATION==='1'){await runCurationGallery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SCOPES==='1'){await runScopedGallery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BROWSE==='1'){await runGalleryExperience(browser);return;}
     if(process.env.LUMINA_GALLERY_PROTOTYPES==='1'){await runGalleryPrototypes(browser);return;}
@@ -1793,6 +1866,7 @@ async function main() {
     await runHeaderCase(browser);
     await runGalleryExperience(browser);
     await runScopedGallery(browser);
+    await runCurationGallery(browser);
   } finally {
     await browser.close();
   }

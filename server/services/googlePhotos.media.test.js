@@ -515,3 +515,16 @@ test('read-only gallery cache access normalizes legacy rows without repair write
   f.getCachedMediaItems();
   assert.notEqual(fs.readFileSync(f.cache,'utf8'),before,'Default existing repair behavior remains enabled');
 });
+
+
+test('opt-in gallery membership preserves saved booleans/unknown without writes; ordinary playback remains normalized',t=>{
+  const f=fixture(t),legacy=[true,false,undefined,null,'true',1,{}].map((loved,i)=>({id:'MEMBER'+i,loved,rating:i===6?'4':null,comment:'PRIVATE'}));
+  fs.writeFileSync(f.cache,JSON.stringify(legacy));const before=fs.readFileSync(f.cache,'utf8'),ioBefore=f.io.length;
+  const rows=f.getCachedMediaItems({readOnly:true,includeUnavailable:true,preserveMembership:true});
+  assert.deepEqual(rows.map(p=>p.loved),legacy.map(p=>p.loved));
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);assert.equal(f.calls.length,0);
+  assert.equal(f.io.slice(ioBefore).filter(([method])=>['writeFileSync','renameSync','unlinkSync'].includes(method)).length,0);
+  assert.deepEqual(f.getCachedMediaItems({readOnly:true,includeUnavailable:true}).map(p=>p.loved),[true,false,false,false,false,false,false]);
+  f.getCachedMediaItems({includeUnavailable:true,preserveMembership:true});
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')).map(p=>p.loved),[true,false,false,false,false,false,false]);
+});
