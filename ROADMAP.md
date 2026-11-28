@@ -2,6 +2,23 @@
 
 Last updated: 2026-11-28
 
+## Current accepted source — indoor trailing24h sparkline
+
+Source accepted after independent review (no blocking findings); release1.1.18 below is
+unchanged. Indoor-only, persisted hourly observations require proven configured
+profile/source and exact finite location; legacy/unproven/future/out-of-window
+rows are excluded. Independent numeric C/F and% ranges share one elapsed axis;
+solid/dashed legends, per-metric/incompatible/long-gap breaks and observed-range/
+coverage text avoid invented data. A fixed58px slot retains current readings,
+existing valid24h deltas, three forecasts, badge and attribution on the bounded
+short-screen matrix. No additional store/timer/schema/framework/dependency.
+Fresh958shared/426native checks, lint/private build and61headless journeys pass.
+Strict203configured/17gallery/43cache/33environment/1055app diagnostics are unchanged;
+four inherited lint warnings remain. Native plan/candidate/check/review evidence owner:
+`.agents/instruction-archives/environment-sparkline-20261128/`. Source only; no
+deploy/restart/push or production/provider writes at source acceptance. Outdoor timestamp
+provenance, physicalTV/AT/GPU/RSS and live downgrade remain unverified/deferred.
+
 ## Current release — 1.1.18
 
 The accepted temporary-selection slice is released: separate accessible checkboxes,
@@ -840,7 +857,8 @@ nonblocking lint warnings remain (three quote-style and one unused test binding)
 lint exits0, not warning-free. Initial source acceptance made no deployment/push/live writes; the separately
 authorized1.1.15 rollout is recorded above.
 Physical TV, assistive technology, provider and native-zoom acceptance remain unverified.
-The separately requested tiny sensor sparkline remains planning-only, not this slice.
+The tiny sensor sparkline was outside this gallery slice; its later source-only
+accepted source has its own current checkpoint above.
 
 #### G2/G3 scoped read-only findability — RELEASED in1.1.16
 
@@ -1410,17 +1428,17 @@ Goal: make Lumina socially extensible and context-aware without mixing public an
   combinations and6Google layouts. Initial source acceptance was source-only; the
   separately authorized1.1.12 rollout is recorded above. Physical acceptance remains
   outstanding. No automatic continuation selected.
-- **Planned tiny temperature/humidity sparkline — Alex, 2026-11-28.**
-  Adjust the TV weather/environment trend display to draw a tiny graph with two
-  distinguishable temperature and humidity lines over one shared, explicit time
-  window, using available hourly history where appropriate. Provide readable
-  units/labels and line distinctions that do not rely on color alone; distinguish
-  unlike units honestly rather than implying a common numeric scale. Decide indoor
-  versus outdoor coverage explicitly. Preserve honest missing, sparse, stale or
-  incomparable-history states without invented points or trends. Qualify a bounded
-  short-screen footprint and legible contrast. This is planned only, not part of
-  the current gallery commission; released1.1.7 delta/no-chart history above remains
-  historical evidence, not a prohibition on this separately planned sparkline.
+- **Tiny indoor temperature/humidity sparkline — source accepted, 2026-11-28.**
+  The separately commissioned candidate uses the existing environment/history path,
+  not a chart framework or extra request owner. See the current accepted source
+  checkpoint above for scope and evidence. Outdoor timestamps remain unproven, so
+  outdoor series are deferred. Configured-profile identity is not hardware
+  attestation; an unconfigured physical move/replacement remains undetectable.
+  Hourly storage replaces the current hour's observation rather than preserving
+  every poll. Draw only those retained points, with independent numeric scales and
+  explicit gaps/coverage; no implied full-day sampling or new hardware precision.
+  Released1.1.7 delta/no-chart behavior above is historical, not a chart prohibition.
+  Independent source review accepted; release remains a separate authorized transition.
 
 ## Phase 3
 
@@ -1485,13 +1503,13 @@ Goal: expand Lumina from a static-photo ambient display into a broader media eng
 - Publish flows omit non-shareable assets such as Google Photos.
 - Ecowitt-class devices ingest into normalized sensor records that the UI can render without device-specific logic.
 - Hourly sensor snapshots are recorded into local SQLite database and served via REST query/export API for Grafana.
-- Planned temperature/humidity trends include a tiny sparkline with two
+- Indoor temperature/humidity candidate includes a tiny sparkline with two
   distinguishable lines sharing an explicit time window, readable units/labels
-  and non-color-only identification. Acceptance covers selected indoor/outdoor
+  and non-color-only identification. Acceptance covers proven indoor
   sources, time boundaries, missing/sparse/stale/incomparable history without
   fabricated points, honest unlike-unit presentation and bounded readable
-  short-screen geometry. This future acceptance criterion is not an implementation
-  or deployment claim.
+  short-screen geometry. Outdoor provenance remains deferred; the source candidate
+  is independently source accepted, not a deployment claim.
 
 ### Phase 3
 

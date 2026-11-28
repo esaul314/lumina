@@ -7562,3 +7562,26 @@ than use an automation helper that insists it become checked. Reload fixtures
 need an explicit remote mode at desktop width; auto-mode switching is not loss of
 selection state. Existing permanentGallery native and built browser regressions
 plus the G4 candidate evidence retain these checks; no new controller is needed.
+
+
+### Persisted observations, unlike-unit scales and bounded overlay composition
+
+Reuse a single bounded history read for a tolerant24h comparison and a strict
+trailing window; sharing eligibility/context predicates removes duplicated
+freshness rules without widening the existing delta semantics. Treat a configured
+profile hash as opaque connection provenance, not hardware identity. Snapshot
+location primitives before an awaited read so a changed location cannot relabel
+an older observation. Exclude incompatible rows but retain their discontinuity.
+Choose one latest hourly winner; conflicting timestamp ties must not depend on
+input order. Keep metric absence separate from zero and never append a fabricated
+current point to persisted history.
+
+Independent scales need numeric ranges and solid/dashed identification, not color
+alone. Give constants a finite range; use markers for isolated observations and
+break each metric at its own missing values. Test actual disposable SQLite through
+HTTP as well as pure projections. Age the existing browser clock without changing
+the server response to prove client-side expiry. Clone fixture controls before
+profile-switch recovery so mutating the test control cannot redefine its baseline.
+A tiny graph can overflow a previously fitted weather stack: qualify the combined
+badge/forecast/credits composition at short portrait and landscape sizes. Keep the
+existing harness and a fixed58px slot, not another layout/chart controller.

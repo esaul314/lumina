@@ -475,6 +475,25 @@ are deferred because outdoor cache values were stamped with the indoor poll time
 not their own weather-observation time. No inference or backfill is performed.
 
 
+#### Indoor sparkline — source accepted, not released
+
+The indoor widget adds a fixed58px trailing24-elapsed-hour graph ending at its
+fresh current observation. Only persisted hourly rows with the same proven
+configured profile/source and exact finite location qualify; legacy, future,
+out-of-window or incompatible rows cannot draw comparable points. Outdoor history
+remains deferred because its observation timestamps are not proven.
+
+Temperature and humidity share a labelled time axis but have independent numeric
+ranges in°C/°F and%. Temperature is solid, humidity dashed; isolated observations
+use markers. Missing metrics, incompatible rows and gaps over90minutes break lines
+without resampling or adding a current point. Accessible text gives observed
+ranges, point counts and time coverage. Sparse, missing, stale and failed history
+are explicit; current readings and valid24h deltas retain their existing meaning.
+The existing environment poll/UI clock own freshness and recovery. No additional
+endpoint, timer, schema, store, dependency or production change is introduced.
+Short-screen weather typography retains all three forecasts and attribution.
+
+
 ### Collection gallery
 
 In Image Feeds, open **Permanent Collection Gallery** to browse saved permanent
