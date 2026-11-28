@@ -7541,3 +7541,24 @@ the lexical haystack once per row. Collapse occasional controls behind a native
 disclosure, but keep applied state visible and reset draft/applied query together.
 Regression owners: permanentGallery.test.js, googlePhotos.media.test.js and the
 existing built browser harness; the G3 curation roadmap checkpoint links evidence.
+
+
+### Temporary observations and immediate request boundaries
+
+A bounded observation list is not a media-identity store. Dedupe exact URLs before
+the cap check, copy the first observation's permitted metadata, and retain its
+original labels through later query/scope changes. Reject an oversized page
+atomically; silently truncating it would misrepresent the current-page action.
+Keep row selection separate from inspection and never infer current availability
+from a retained off-page observation. A text-only bounded review avoids fetching
+every selected original.
+
+Mark old rows inert in the request transition, not only in the later fetch effect:
+the intervening render must not offer a stale page-add action. Reuse that transition
+for query, paging and refresh, while retaining a labelled inert catalogue on error.
+Keep derived page counts unknown during reads, and restore focus before removing
+a review action's own DOM node. Tests must click a cap-rejected checkbox rather
+than use an automation helper that insists it become checked. Reload fixtures
+need an explicit remote mode at desktop width; auto-mode switching is not loss of
+selection state. Existing permanentGallery native and built browser regressions
+plus the G4 candidate evidence retain these checks; no new controller is needed.

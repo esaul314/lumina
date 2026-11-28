@@ -1026,6 +1026,39 @@ for legacy scores.
 
 #### G4 — Deliberate multi-image selection (P1; G0 identity/G2/G3)
 
+**Temporary explicit/page selection — SOURCE ACCEPTED (not deployed).**
+This bounded G4.1/page-only slice retains up to200 ordered observations while the
+gallery is mounted. A separate accessible checkbox selects without opening the
+inspector; Add current page means only the ready page, not all matching results.
+Page additions exceeding the cap reject completely, with visible feedback.
+
+Exact URLs dedupe first observation across scopes; the original label/scope/score/
+membership/attribution/exclusion metadata is copied and retained. Changed URLs
+remain distinct, including Google observations; no canonicalization, ID merge or
+durable references. Selection survives paging/search/filter/sort/scope/refresh and
+inspector Back/Escape. Closing/unmounting the gallery or reloading clears it, with
+no browser storage, URL/history payload, server command or collection write.
+
+Total/current-ready-page/off-page counts expose hidden selections. When reading
+or failed, current-page/off-page counts are unknown, bulk/checkbox additions are
+disabled, and labelled prior rows cannot be selected. Previous scope choices stay
+available on error for recovery. One shared request transition makes rows inert
+immediately, before fetch effects run. A closed native review disclosure contains
+an insertion-ordered, scroll-bound text-only list (at most200), remove/clear and
+focus restoration. Observations remain explicitly unvalidated, not current
+membership or availability—even after source removal/rename. No validation API,
+all-row fetch, review image mounts or eager original fetches.
+
+The accepted slice extends existing state/browser/native tests and helper; evidence
+owner is ignored gallery-selection-20261128 implementation_plan/acceptance.json.
+Independent review ACCEPT: 1,000 model-based transitions and focused headless
+probes passed. Bound958shared424native60browser/lint/privatebuild pass; strict
+203/17/43 and four lint warnings inherited. No deployment or push of this slice.
+All-matches/range selection, persistent identity/recovery, G5 manual feeds and
+editing/provider subsets remain deferred. Physical/AT/nativezoom/provider/RSS/GPU
+qualification is not established by bounded DOM and fixture checks.
+
+
 **G4.1 — Select across pages without surprises.** As a curator, select individuals,
 optional ranges/all on this page, and see persistent count/reviewable tray. Ready:
 identity, lifetime, keyboard model and query/scope-change policy; prefer session-local

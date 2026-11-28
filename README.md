@@ -543,3 +543,27 @@ and 59 browser journeys pass, with lint/private build passing. Inherited strict
 diagnostics and four lint warnings remain; physical/AT/provider/performance
 acceptance is unverified. Source acceptance was followed by the separately
 authorized1.1.17 release above.
+
+
+#### Temporary multi-image selection — source accepted
+
+The source-accepted gallery adds a checkbox separate from each inspector button and an
+explicit Add current page action. It selects only the current ready page, never all
+matches. The200-observation cap is all-or-nothing for a page add; duplicate URLs do
+not consume another slot or replace the first observation's metadata. Changed URLs
+and query strings remain distinct; no canonical URL or Google-ID merging occurs.
+
+Selection survives query/filter/sort/scope/page changes, refresh and inspector
+Back/Escape, but closing/unmounting the gallery or reloading clears it. Counts show
+total/on-ready-page/off-page; pending/error pages have unknown page counts and
+disabled additions. Review temporary selection opens a bounded text-only list
+(max200), with explicit remove/clear and original labels. No review images are
+mounted. All selections are previously observed/unvalidated, not confirmation of
+current membership or media availability; missing/renamed sources are not rechecked.
+
+No browser storage, URL/history selection payload, extra validation API, server
+write or manual feed is introduced. Independent review ACCEPT: 1,000 model-based
+transitions and focused built-headless probes passed. Bound958shared/424native/
+60browser journeys, lint/private build pass. Strict203/17/43 and four lint warnings
+remain inherited; physical/AT/provider/performance acceptance unverified. This
+source-only milestone is not deployed or pushed. Production remains1.1.17.
