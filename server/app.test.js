@@ -1078,7 +1078,7 @@ test('indoor sparkline strictly bounds persisted context, windows, hourly winner
 
 test('client sparkline independent C/F scales, missing metrics, gaps, freshness and malformed boundaries', async () => {
   const code=fs.readFileSync(path.join(__dirname,'../client/src/state/environmentHistory.js'),'utf8');
-  const {projectIndoorSparkline,formatIndoorTrend}=await import('data:text/javascript,'+encodeURIComponent(code));
+  const {projectIndoorSparkline}=await import('data:text/javascript,'+encodeURIComponent(code));
   const now=Date.parse('2026-11-28T18:15:00.000Z'),environment=trendEnvironment(now),row=(h,t=20,v=50)=>({
     observed_at:new Date(now-h*3600000).toISOString(),hour_key:new Date(now-h*3600000).toISOString().slice(0,13),
     source:environment.source,device:environment.device,latitude:12,longitude:34,indoor_temperature_c:t,indoor_humidity_percent:v});
@@ -1102,7 +1102,7 @@ test('client sparkline independent C/F scales, missing metrics, gaps, freshness 
   assert.equal(project({},{status:'error',samples:[]}).status,'error');
   assert.equal(project({},trendService.selectIndoorSparkline({environment,weather:trendWeather,readings:[],now})).status,'missing');
   const delta={...environment,units:{temperature:'F'},trend:{observedAt:environment.observedAt,referenceAt:new Date(now-86400000).toISOString(),temperatureC:2,humidityPercent:-5}};
-  assert(formatIndoorTrend(delta,now).text.includes('+3.6°F'));
+  assert.deepEqual(projectIndoorSparkline({...delta,sparkline:payload},trendWeather,now),f,'legacy delta availability does not change chart observations or accessibility');
 });
 
 
