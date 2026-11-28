@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { permanentGalleryRequest, readPermanentGallery, emptyGallerySelection, updateGallerySelection, GALLERY_SELECTION_LIMIT } from '../../state/permanentGallery.js';
 import './permanentGallery.css';
 import PhotoCommentEditor from './PhotoCommentEditor';
+import PhotoCurationEditor from './PhotoCurationEditor';
 
 // Image failure is presentation state, never the slideshow's broken-photo effect.
 function GalleryImage({ photo, expanded = false }) {
@@ -22,6 +23,8 @@ function GalleryBrowser({ commentSession }) {
   const [selected, setSelected] = useState(null);
   const [selection, setSelection] = useState(emptyGallerySelection);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const curationSession = useState([]);
+  const inspectedUrl = useRef(null);
   const reviewHeading = useRef(null);
   const heading = useRef(null), expandedHeading = useRef(null), thumbnails = useRef([]);
   const returnIndex = useRef(0), returnScroll = useRef(null), inspectorHistory = useRef(null);
@@ -40,6 +43,11 @@ function GalleryBrowser({ commentSession }) {
       .then(data => {
         if (!current) return;
         setResult({ status: 'ready', data });
+        if (request.inspectUrl && inspectorHistory.current === 'open') {
+          const index = data.photos.findIndex(photo => photo.url === request.inspectUrl);
+          if (index >= 0) { returnIndex.current = index; setSelected(index); }
+          else { returnIndex.current = -1; returnScroll.current = null; inspectorHistory.current = 'closing'; window.history.back(); }
+        }
         if (request.expand !== undefined && data.photos.length && inspectorHistory.current === 'open') {
           const index = request.expand === -1 ? data.photos.length - 1 : 0;
           returnIndex.current = index;
@@ -66,8 +74,9 @@ function GalleryBrowser({ commentSession }) {
   // One transition marks old rows inert immediately, before the fetch effect starts.
   const loadGallery = patch => {
     returnScroll.current = null; setSelected(null);
+    inspectedUrl.current = null;
     setResult(previous => ({ status: 'loading', data: previous.data }));
-    setRequest(previous => ({ ...previous, ...patch, focus: true }));
+    setRequest(previous => ({ ...previous, inspectUrl:undefined, ...patch, focus: true }));
   };
   const changePage = (next, expand) => loadGallery({ page: next, expand });
   const restoreGrid = () => {
@@ -124,6 +133,8 @@ function GalleryBrowser({ commentSession }) {
   }, [request, result]);
   const changeContext = patch => loadGallery({ ...patch, page: 1, expand: undefined });
   const selectedPhoto = page?.photos[selected];
+  inspectedUrl.current = selectedPhoto?.url ?? null;
+  const refreshCuration = () => loadGallery({inspectUrl:inspectedUrl.current, expand:undefined});
   const busy = result.status !== 'ready';
   const readyPage = !busy && page && !['unknown', 'unavailable'].includes(page.status);
   const selectedUrls = new Set(selection.items.map(photo => photo.url));
@@ -135,7 +146,7 @@ function GalleryBrowser({ commentSession }) {
   const removeObserved = url => setSelection(previous => updateGallerySelection(previous, { type: 'remove', url }));
   return <div className="permanent-gallery-browser" aria-busy={result.status === 'loading'}>
     <h3 ref={heading} tabIndex={-1}>Permanent collection images</h3>
-    <p>Browse stored images, including exclusions. Browsing never changes playback or your collection.</p>
+    <p>Browse stored images, including exclusions. Browsing never changes playback or your collection. Explicit inspector saves can edit supported local curation.</p>
     <div className="gallery-query">
       <label>Collection scope<select value={request.scope} onChange={event => changeContext({ scope: event.target.value })}>
         {(page?.scopes ?? [{ id: request.scope, label: request.scope === 'permanent' ? 'Permanent collection' : request.scope }]).map(scope =>
@@ -229,6 +240,7 @@ function GalleryBrowser({ commentSession }) {
           <p className="gallery-attribution">{selectedPhoto.author || "Attribution unavailable"}</p>
           <p>Saved score: {selectedPhoto.scoreState === 'scored' ? selectedPhoto.savedScore : selectedPhoto.scoreState ?? 'unknown'} · Membership: {selectedPhoto.membership ?? 'unknown'}</p>
           <p>{selectedPhoto.pool}{selectedPhoto.exclusions.length > 0 && ` · ${selectedPhoto.exclusions.join(' · ')}`}</p>
+          <PhotoCurationEditor url={selectedPhoto.url} session={curationSession} onSaved={refreshCuration} />
           <PhotoCommentEditor url={selectedPhoto.url} session={commentSession} />
           </div>
           <nav aria-label="Expanded image controls">

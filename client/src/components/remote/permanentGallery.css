@@ -61,3 +61,11 @@ body:has(.permanent-gallery-dialog[open]) { overflow: hidden; }
 .gallery-select-image input { width: 24px; height: 24px; margin: 0; flex: 0 0 24px; accent-color: #8bd7ff; }
 .gallery-select-image:has(input:disabled) { opacity: 0.5; cursor: default; }
 .permanent-gallery-grid li:has(input:checked) > button { border-color: #8bd7ff; }
+
+.photo-curation-disclosure { border-top: 1px solid #ffffff22; min-width: 0; }
+.photo-curation-disclosure summary { min-height: 44px; padding: 10px 0; cursor: pointer; font-size: .82rem; }
+.photo-curation-disclosure label { display: block; margin-top: 8px; font-size: .82rem; }
+.photo-curation-disclosure select { width: 100%; min-width: 0; min-height: 44px; padding: 8px; color: inherit; background: #101820; border: 1px solid #ffffff44; border-radius: 8px; font: inherit; }
+.photo-curation-disclosure p, .photo-curation-disclosure li { font-size: .75rem; }
+.photo-curation-disclosure ul { max-height: 10rem; overflow: auto; padding-left: 24px; }
+.photo-curation-disclosure small { display: block; margin-top: 8px; }
