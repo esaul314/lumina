@@ -234,6 +234,8 @@ Comments are not included in normal REST photo/state responses or Socket/TV
 snapshots. Available from **1.1.0**; refresh an already-open admin page to load
 the new editor.
 
+Released contract through1.1.19 (the accepted source below is not live):
+
 `GET /api/admin/photo-comment?url=<encoded-current-photo-url>` returns
 `{key, comment}`. `PATCH /api/admin/photo-comment` takes `{url, comment}` and returns
 `{success: true, key, comment}` only after persistence completes. Text must be a
@@ -245,6 +247,34 @@ retry. Selection changes keep separate drafts; reloading or leaving Direct Contr
 loses unsaved drafts. Saved entries are cached only for the open tab lifetime;
 this is not live multi-client synchronization or conflict detection. Concurrent
 accepted writes are last-writer-wins.
+
+#### Conditional gallery comments — source accepted
+
+Any gallery inspector now reuses the compact private editor from Direct Control.
+Only the selected image loads a comment; lists and shared/TV snapshots remain
+private-text-free. Save, cancel and clear are explicit. Up to32 per-URL session
+observations live under the mounted admin owner across inspector Back, pages,
+scopes and panels; clean entries may be evicted, never dirty/conflicting/pending-save
+ones. If all slots are protected, return to a drafted image and save or cancel it.
+After an uncertain save, editing retains the unconfirmed cue; cancel discards the
+local draft and rereads latest, never silently labels an old baseline as saved or
+undoes a possibly committed write. Reload or closing the admin loses unsaved drafts;
+no local/session storage is used.
+Candidate private GET/PATCH responses, including conflicts, carry `Cache-Control: no-store`.
+
+Candidate GET/write replies advertise `precondition: 'exact-comment-v1'`.
+Candidate PATCH requires `{url, comment, expected}` with the exact last-read saved
+text, including the empty string. Missing expected returns428; malformed values
+400. Different current text returns409 with private `latest: {key, comment,
+precondition}`; the draft remains until an explicit use-latest or keep-draft-
+against-latest choice, then a separate save. A current value already equal to the
+request succeeds without rewriting, so a lost-success acknowledgement can retry
+identically. This is current-value comparison, not revision/ABA detection or a
+multi-process transaction. Old unconditioned clients must reload; new clients
+refuse safe-save editing when the server lacks the marker. Unsupported mixed
+versions/downgrade between read/write are not a distributed consistency promise.
+Known-photo lookup remains unchanged in identity but opts into retained read-only
+Google rows, avoiding unrelated cache repair. Independently source accepted, not deployed; production1.1.19 retains its released contract above.
 
 A private, versioned `privatePhotoComments` section in `curated_collections.json`
 keeps one comment per identity across pools. Google proxy media IDs survive

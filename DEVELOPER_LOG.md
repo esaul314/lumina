@@ -7585,3 +7585,30 @@ profile-switch recovery so mutating the test control cannot redefine its baselin
 A tiny graph can overflow a previously fitted weather stack: qualify the combined
 badge/forecast/credits composition at short portrait and landscape sizes. Keep the
 existing harness and a fixed58px slot, not another layout/chart controller.
+
+
+### Conditional private edits and session-owned drafts
+
+Check an exact last-read value inside the synchronous file read/merge/write, not
+in a preceding HTTP read. Validate the required precondition even on a no-op,
+then compare current against requested before expected: a committed write with a
+lost acknowledgement can retry identically without rewriting, while a different
+newer value conflicts. Return latest text only through the private endpoint.
+Current-value CAS does not detect ABA or create a multi-process transaction.
+Advertise the safe-save capability so a new editor cannot assume an old server
+supports it; reject old unconditioned writes explicitly rather than retaining a
+legacy overwrite path. Exercise disabled-comparison negatives through actual HTTP.
+
+A component's per-image dictionary is not session retention if navigation unmounts
+that component. Lift the existing owner and reuse one editor; keep pure bounded
+transitions separately testable. Evict clean observations only, pin dirty/conflict/
+pending-save entries, and report a full protected cap honestly. Bind reads/acks to their
+request and image; a late ack must not replace a newer local draft. Editing must retain an unconfirmed-save cue;
+cancel must re-read latest rather than relabel an uncertain baseline as saved.
+Reconcile a
+conflict explicitly against displayed latest text, then require a separate save.
+Do not let inspector arrow navigation consume textarea caret keys. Test keyboard
+focus, page/scope/Back/panel transitions and lost-ack retries in the built fixture.
+URL lookup preserves raw metadata aliases; reading a known row never certifies
+its rating/other attributes as canonical. Keep the local property-read assertion
+separate from runtime validation, and retain primitive/nullish lookup behavior.
