@@ -1440,7 +1440,7 @@ Goal: make Lumina socially extensible and context-aware without mixing public an
   outstanding. No automatic continuation selected.
 - **Tiny indoor temperature/humidity sparkline — released in1.1.19, 2026-11-28.**
   The separately commissioned candidate uses the existing environment/history path,
-  not a chart framework or extra request owner. See the current accepted source
+  not a chart framework or extra request owner. See the current release
   checkpoint above for scope and evidence. Outdoor timestamps remain unproven, so
   outdoor series are deferred. Configured-profile identity is not hardware
   attestation; an unconfigured physical move/replacement remains undetectable.
@@ -1448,7 +1448,7 @@ Goal: make Lumina socially extensible and context-aware without mixing public an
   every poll. Draw only those retained points, with independent numeric scales and
   explicit gaps/coverage; no implied full-day sampling or new hardware precision.
   Released1.1.7 delta/no-chart behavior above is historical, not a chart prohibition.
-  Independent source review accepted; release remains a separate authorized transition.
+  Independent source acceptance and separately authorized1.1.19 rollout are complete.
 
 ## Phase 3
 
