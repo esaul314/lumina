@@ -2602,3 +2602,13 @@ summary.remote-section-title::-webkit-details-marker {
   .weather-forecast { gap: 2px; }
   .forecast-day svg { width: 16px; height: 16px; }
 }
+
+/* One progressive private editor serves Direct Control and any gallery inspector. */
+.photo-comment-disclosure label { font-size: .82rem; font-weight: 600; }
+.photo-comment-disclosure p, .photo-comment-disclosure small, .photo-comment-disclosure textarea + div { font-size: .75rem; }
+.photo-comment-disclosure textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 10px; color: inherit; background: #ffffff0a; border: 1px solid #ffffff33; border-radius: 8px; font: inherit; }
+.photo-comment-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.photo-comment-conflict { border: 1px solid var(--accent-color); padding: 8px; margin-top: 8px; }
+.photo-comment-conflict pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; font: inherit; }
+.photo-comment-conflict button { margin: 4px; }
+.photo-comment-conflict small { display: block; }
