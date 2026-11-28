@@ -40,7 +40,12 @@ function createFixtureCodec(directory, control = {}) {
       inside(args[1]);
       if (control.fail) throw new Error('Fixture disk unavailable');
     }
-    return fs[method](...args);
+    const result = fs[method](...args);
+    if (method === 'renameSync' && control.afterRename) {
+      control.afterRename = false;
+      throw new Error('Fixture uncertainty after actual rename');
+    }
+    return result;
   }]));
   compileFunction(fs.readFileSync(filename, 'utf8'), ['module', 'require', 'process'], { filename })(
     module, name => name === 'fs' ? fixtureFs : nativeRequire(name), { env: { NODE_ENV: 'isolated-browser-fixture' } }
@@ -85,8 +90,12 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     persistence.collections.push(structuredClone({ collections: savedCollections, state: savedState }));
     writerModule.exports.saveCuratedCollections(savedCollections, savedState, options);
   };
+  const curationExternal = [];
+  const curationOptions = url => ({jsonPath:commentPath,collections,externalCollections:{external:curationExternal},
+    googleProxy:Boolean(require('./server/services/googlePhotosCache.js').getGooglePhotoMediaItemId(url))});
   const dispatcher = createDomainDispatcher({
     state, collections, io,
+    commitPhotoCuration: payload => fixtureCodec.commitPhotoCuration(curationOptions(payload.url),payload),
     savePhotoComment: ({ url, comment, expected }) => commentStore.write({ url }, comment, expected),
     persistCollections: persistFixtureCollections,
     persistDisplayPreference: (savedCollections, savedState) => persistFixtureCollections(savedCollections, savedState, { throwOnError: true }),
@@ -132,6 +141,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
       : name === './services/weather.js' ? {} : nativeRequire(name)
   );
   routeModule.exports({ app, state, collections, io, port: 0, dispatchCommand: dispatch,
+    readPhotoCuration:url => fixtureCodec.readPhotoCuration({...curationOptions(url),url}).current,
     readPhotoComment: row => commentStore.read(row), getWeatherData: () => weather, setWeatherData() {},
     getEnvironmentData: () => {
       if (!environmentControl) return { enabled: false };
@@ -167,7 +177,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   return {
-    state, collections, weather, events, errors, logs, persistence, dispatch, commentStore, environmentControl, sensorHistory,
+    state, collections, weather, events, errors, logs, persistence, dispatch, commentStore, environmentControl, sensorHistory, curationExternal,
     get reportedViewport() { return reportedViewport; },
     saveLegacy: () => writerModule.exports.saveCuratedCollections(collections, state), readPersisted: () => JSON.parse(fs.readFileSync(commentPath, 'utf8')),
     readPersistedWidgets: () => fixtureCodec.loadCollectionsSnapshot({ jsonPath: commentPath,
@@ -1565,11 +1575,11 @@ async function runGalleryExperience(browser){
       const fit=await first.locator('img').evaluate(el=>{const image=el.getBoundingClientRect(),frame=el.parentElement.getBoundingClientRect();return {naturalWidth:el.naturalWidth,naturalHeight:el.naturalHeight,image:{width:image.width,height:image.height},frame:{width:frame.width,height:frame.height},fit:getComputedStyle(el).objectFit};});
       assert(fit.image.width<=fit.frame.width+1&&fit.image.height<=fit.frame.height+1&&fit.fit==='contain','original is fully contained inside reserved frame');
       const item=gallery.getByRole('button',{name:'Open Browse 4',exact:true});await item.scrollIntoViewIfNeeded();await item.focus();
-      const scroll=await remote.evaluate(()=>scrollY),grid=await gallery.locator('ul').boundingBox();
+      const scroll=await remote.evaluate(()=>scrollY),grid=await gallery.locator('.permanent-gallery-grid').boundingBox();
       await remote.screenshot({path:path.join(captureDirectory,`gallery-grid-${width}.png`)});
       await remote.keyboard.press('Enter');
       await expect(gallery.getByRole('region',{name:'Expanded collection image'}).getByRole('heading')).toBeFocused();
-      const openedGrid=await gallery.locator('ul').boundingBox();
+      const openedGrid=await gallery.locator('.permanent-gallery-grid').boundingBox();
       assert(Math.abs(openedGrid.y+await remote.evaluate(()=>scrollY)-grid.y-scroll)<=1,'inspection never displaces the grid document position');
       const dialog=remote.getByRole('dialog',{name:'Collection image inspector'}),detail=dialog.getByRole('region',{name:'Expanded collection image'});
       await expect(dialog).toBeVisible();await expect(detail.getByRole('heading')).toBeFocused();
@@ -1584,7 +1594,7 @@ async function runGalleryExperience(browser){
       await remote.keyboard.press('Escape');await expect(dialog).toHaveCount(0);
       await expect.poll(()=>remote.evaluate(()=>Boolean(history.state?.luminaGalleryInspector))).toBe(false);await remote.clock.runFor(32);await expect(item).toBeFocused();
       assert(Math.abs(await remote.evaluate(()=>scrollY)-scroll)<=1,'closing restores exact scroll');
-      const returned=await gallery.locator('ul').boundingBox();assert(Math.abs(returned.y-grid.y)<=1,'grid context stable');
+      const returned=await gallery.locator('.permanent-gallery-grid').boundingBox();assert(Math.abs(returned.y-grid.y)<=1,'grid context stable');
       measurements.push({width,height,media,dialog:box,scrollRestored:true});
     }
     await remote.setViewportSize({width:320,height:568});
@@ -1734,7 +1744,7 @@ async function runCurationGallery(browser) {
       await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
       await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();
       const gallery=remote.locator('.permanent-gallery'),scope=gallery.getByLabel('Collection scope'),
-        score=gallery.getByLabel('Saved score',{exact:true}),membership=gallery.getByLabel('Permanent membership',{exact:true}),
+        score=gallery.locator('.gallery-filters').getByLabel('Saved score',{exact:true}),membership=gallery.locator('.gallery-filters').getByLabel('Permanent membership',{exact:true}),
         exclusion=gallery.getByLabel('Known exclusions',{exact:true}),search=gallery.getByLabel('Search saved text'),
         sort=gallery.getByLabel('Sort images');
       await expect(gallery.locator('.gallery-filters')).not.toHaveAttribute('open','');
@@ -1842,7 +1852,7 @@ async function runSelectionGallery(browser) {
       await expect(counts).toContainText('48 selected · 0 on current ready page · 48 off page');
       await bulk.click();await expect(counts).toContainText('49 selected');
       await gallery.locator('.gallery-filters summary').click();
-      await gallery.getByLabel('Saved score',{exact:true}).selectOption('unrated');
+      await gallery.locator('.gallery-filters').getByLabel('Saved score',{exact:true}).selectOption('unrated');
       await expect(gallery).toContainText('No images match');
       await expect(counts).toContainText('49 selected · 0 on current ready page · 49 off page');
       await gallery.getByLabel('Sort images').selectOption('score-desc');
@@ -2018,6 +2028,89 @@ async function runGalleryComments(browser) {
   console.log('PASS: gallery private comments across scopes/pages/Back/direct navigation, compact keyboard editor, conflict/lost-ack safety, bounded session drafts and cold persistence');
 }
 
+async function runGalleryCurationEdit(browser) {
+  await withFixture(browser,async({page,fixture})=>{
+    fixture.collections.Edits=Array.from({length:72},(_,i)=>({...photo('edit-'+i),title:'Edit '+String(i+1).padStart(3,'0'),loved:true}));
+    fixture.saveLegacy();const first=fixture.collections.Edits[0];
+    fixture.commentStore.write(first,'Saved separate note','');
+    const remote=await page.context().newPage();let other;
+    const title=i=>'Edit '+String(i).padStart(3,'0');
+    const enter=async view=>{
+      await view.goto(fixture.url+'/?mode=remote');await view.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await view.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();
+    };
+    const gallery=remote.locator('.permanent-gallery'),dialog=remote.getByRole('dialog',{name:'Collection image inspector'});
+    const editor=dialog.getByRole('region',{name:'Single-image curation',exact:true});
+    const score=editor.getByLabel('Saved score',{exact:true}),membership=editor.getByLabel('Permanent membership',{exact:true});
+    const open=async i=>{await gallery.getByRole('button',{name:'Open '+title(i),exact:true}).click();await expect(dialog.locator('h4')).toContainText(title(i));};
+    const expand=async()=>{if(!await editor.locator('details').evaluate(el=>el.open))await editor.locator('summary').press('Enter');await expect(score).toBeEnabled();};
+    const save=async()=>{try {await editor.getByRole('button',{name:'Save curation',exact:true}).click({timeout:7000});}
+      catch(error){console.log('CURATION SAVE FAILURE',await editor.innerText());await remote.screenshot({path:path.join(captureDirectory,'curation-failure.png')});throw error;}};
+    const next=async i=>{await dialog.getByRole('button',{name:'Next image',exact:true}).click();await expect(dialog.locator('h4')).toContainText(title(i));};
+    try{
+      await enter(remote);await gallery.getByLabel('Collection scope').selectOption('local:Edits');
+      await gallery.getByRole('checkbox',{name:'Select '+title(1),exact:true}).check();await open(1);
+      await expect(editor.getByRole('status')).toHaveText('Curation saved locally');await expect(score).not.toBeVisible();
+      for(const width of [320,375,1280]){
+        await remote.setViewportSize({width,height:850});await expand();
+        assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'curation disclosure fits viewport');
+        for(const control of await editor.locator('select,button,summary').all()) {const box=await control.boundingBox();assert(box.width>=44&&box.height>=44,'curation touch target');}
+        await remote.screenshot({path:path.join(captureDirectory,'gallery-curation-edit-'+width+'.png')});
+      }
+      const comments=dialog.getByRole('region',{name:'Private photo comment'});
+      await comments.locator('summary').press('Enter');await comments.getByRole('textbox').fill('Retained separate comment draft');
+      await score.selectOption('8');await membership.selectOption('false');
+      await expect(editor.getByRole('status')).toHaveText('Unsaved curation');
+      await remote.keyboard.press('Escape');await open(2);await expand();await expect(score).toHaveValue('10');
+      await remote.keyboard.press('Escape');await open(1);await expand();await expect(score).toHaveValue('8');await expect(membership).toHaveValue('false');
+      await save();await expect(editor.getByRole('status')).toHaveText('Curation saved locally');await expand();
+      assert.equal(fixture.readPersisted().feeds.Edits[0].rating,8);assert.equal(fixture.readPersisted().feeds.Edits[0].loved,false);
+      await expect(comments.getByRole('textbox')).toHaveValue('Retained separate comment draft');assert.equal(fixture.commentStore.read(first).comment,'Saved separate note');
+      await remote.keyboard.press('Escape');await gallery.getByLabel('Collection scope').selectOption('permanent');
+      await expect(gallery.locator('p[role="status"]')).toContainText('71 images');
+      await gallery.getByLabel('Collection scope').selectOption('local:Edits');await open(1);await expand();
+      let readFail=true;await remote.route('**/api/admin/photo-curation?*',route=>readFail?route.fulfill({status:503,contentType:'application/json',body:'{"error":"Curation read unavailable"}'}):route.continue());
+      await next(2);if(!await editor.locator('details').evaluate(el=>el.open))await editor.locator('summary').press('Enter');await expect(editor.getByRole('alert')).toContainText('Curation read unavailable');await expect(score).toBeDisabled();
+      readFail=false;await editor.getByRole('button',{name:'Retry loading curation'}).click();await expect(score).toBeEnabled();await remote.unroute('**/api/admin/photo-curation?*');
+      await score.selectOption('6');fixture.persistence.fail=true;await save();await expect(editor.getByRole('alert')).toContainText('save not confirmed');await expect(score).toHaveValue('6');
+      assert.equal(fixture.collections.Edits[1].rating,10);assert.equal(fixture.readPersisted().feeds.Edits[1].rating,10);
+      fixture.persistence.fail=false;await save();await expect(editor.getByRole('status')).toHaveText('Curation saved locally');await expand();await expect(score).toHaveValue('6');
+      await score.selectOption('8');fixture.persistence.afterRename=true;await save();
+      await expect(editor.getByRole('alert')).toContainText('Retry the identical edit');
+      assert.equal(fixture.collections.Edits[1].rating,6);assert.equal(fixture.readPersisted().feeds.Edits[1].rating,8);
+      fixture.persistence.fail=true;await save();await expect(editor.getByRole('status')).toHaveText('Curation saved locally');
+      fixture.persistence.fail=false;await expand();await expect(score).toHaveValue('8');assert.equal(fixture.collections.Edits[1].rating,8);
+      other=await page.context().newPage();await enter(other);const og=other.locator('.permanent-gallery');await og.getByLabel('Collection scope').selectOption('local:Edits');await og.getByRole('button',{name:'Open '+title(2),exact:true}).click();
+      const oe=other.getByRole('region',{name:'Single-image curation',exact:true});await oe.locator('summary').press('Enter');await expect(oe.getByLabel('Saved score',{exact:true})).toBeEnabled();
+      await score.selectOption('9');await oe.getByLabel('Saved score',{exact:true}).selectOption('7');await oe.getByRole('button',{name:'Save curation',exact:true}).click();await expect(oe.getByRole('status')).toHaveText('Curation saved locally');
+      await save();await expect(editor.getByRole('status')).toHaveText('Curation conflict · draft retained');await expect(score).toHaveValue('9');assert.equal(fixture.collections.Edits[1].rating,7);
+      await editor.getByRole('button',{name:'Keep curation draft against latest',exact:true}).click();assert.equal(fixture.readPersisted().feeds.Edits[1].rating,7);await save();await expect(editor.getByRole('status')).toHaveText('Curation saved locally');await expand();assert.equal(fixture.readReconstructed().Edits[1].rating,9);
+      let lose=true;await remote.route('**/api/admin/photo-curation',async route=>{
+        if(route.request().method()!=='PATCH'||!lose)return route.continue();lose=false;await route.fetch();return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Lost curation acknowledgement"}'});
+      });
+      await score.selectOption('5');await save();await expect(editor.getByRole('alert')).toContainText('Lost curation acknowledgement');assert.equal(fixture.readPersisted().feeds.Edits[1].rating,5);
+      await save();await expect(editor.getByRole('status')).toHaveText('Curation saved locally');await expand();await remote.unroute('**/api/admin/photo-curation');
+      let release;await remote.route('**/api/admin/photo-curation',async route=>{if(route.request().method()!=='PATCH')return route.continue();const response=await route.fetch();await new Promise(resolve=>{release=resolve;});await route.fulfill({response});});
+      await score.selectOption('4');await save();await expect(score).toBeDisabled();await next(3);await expand();await score.selectOption('3');await expect.poll(()=>typeof release).toBe('function');release();
+      await expect(editor.getByRole('status')).toHaveText('Unsaved curation');await expand();await expect(score).toHaveValue('3');await expect(dialog.locator('h4')).toContainText(title(3));await remote.unroute('**/api/admin/photo-curation');
+      await editor.getByRole('button',{name:'Cancel curation edits',exact:true}).click();await expect(score).toHaveValue('10');
+      let delayed;await remote.route('**/api/admin/photo-curation?*',route=>new URL(route.request().url()).searchParams.get('url')===fixture.collections.Edits[3].url?(delayed=route):route.continue());
+      await next(4);await expect.poll(()=>Boolean(delayed)).toBe(true);await next(5);await expand();await expect(score).toHaveValue('10');await delayed.continue();await expect(dialog.locator('h4')).toContainText(title(5));await expect(score).toHaveValue('10');await remote.unroute('**/api/admin/photo-curation?*');
+      fixture.curationExternal.push({...fixture.collections.Edits[5]});await next(6);await expect(editor.getByRole('status')).toContainText('Mixed local/external');if(!await editor.locator('details').evaluate(el=>el.open))await editor.locator('summary').press('Enter');await expect(score).toBeDisabled();await expect(editor.getByRole('button',{name:'Save curation'})).toBeDisabled();fixture.curationExternal.length=0;
+      await remote.keyboard.press('Escape');await gallery.getByLabel('Collection scope').selectOption('permanent');await open(3);await expand();
+      await membership.selectOption('false');await save();await expect(dialog).toHaveCount(0);await expect(gallery.locator('p[role="status"]')).toContainText('70 images');
+      await expect(gallery.locator('[aria-label="Temporary selection counts"]')).toContainText('1 selected');await expect(gallery.getByRole('heading',{name:'Permanent collection images'})).toBeFocused();
+      await gallery.getByLabel('Collection scope').selectOption('local:Edits');await gallery.locator('.gallery-filters summary').click();await gallery.locator('.gallery-filters').getByLabel('Saved score',{exact:true}).selectOption('4');await open(2);await expand();await score.selectOption('2');await save();await expect(dialog).toHaveCount(0);await expect(gallery).toContainText('No images match');await expect(gallery.locator('[aria-label="Applied gallery query"]')).toContainText('Score: 4');
+      await gallery.getByRole('button',{name:'Reset search and filters',exact:true}).click();await gallery.getByRole('button',{name:'Next page',exact:true}).click();await open(25);await expand();await score.selectOption('1');await save();await expect(editor.getByRole('status')).toHaveText('Curation saved locally');await expand();assert.equal(fixture.readPersisted().feeds.Edits[24].rating,1);await score.selectOption('null');await save();await expect(editor.getByRole('status')).toHaveText('Curation saved locally');assert.equal(fixture.readPersisted().feeds.Edits[24].rating,null);
+      await remote.reload();await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();await gallery.getByLabel('Collection scope').selectOption('local:Edits');await open(1);await expand();await expect(score).toHaveValue('8');await expect(membership).toHaveValue('false');
+      assert(!JSON.stringify(fixture.refreshSnapshot()).includes('Saved separate note'));
+      assert(!/Retained separate comment draft/.test(await remote.evaluate(()=>JSON.stringify({local:Object.entries(localStorage),session:Object.entries(sessionStorage),history:history.state}))));
+      fs.writeFileSync(path.join(captureDirectory,'gallery-curation-edit.json'),JSON.stringify({actualFileConfirmation:true,twoClientConflict:true,deliberateReconciliation:true,failedWriteAndIdenticalLostAckRetry:true,committedRenamePreMemoryRecoveryWithoutRewrite:true,lateReadAckIsolation:true,commentDraftSelectionRetained:true,membershipAndScoreQueryRemovalFocus:true,page2BanUnrate:true,narrowWideTargets:true,disabledMixedOwnership:true,coldReloadSavedFields:true},null,2));
+    }catch(error){if(await editor.count())console.log('CURATION FAILURE',await editor.innerText());throw error;}finally{await remote.close();await other?.close();}
+  },portraitPhotos().filter(row=>!row.url.includes('broken')));
+  console.log('PASS: durable gallery curation with local-only matrix, explicit drafts/conflicts/retry, comment/selection isolation and query-removal focus');
+}
+
 async function runIndoorSparkline(browser) {
   const current={enabled:true,stale:false,source:'ecowitt-gw1200',
     device:environmentDeviceKey({activeDeviceId:'fixture',devices:[{id:'fixture',adapterId:'ecowitt-local-http',baseUrl:'http://fixture.example.test'}]}),
@@ -2096,6 +2189,7 @@ async function main() {
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if(process.env.LUMINA_TEST_ONLY_CURATION_EDIT==='1'){await runGalleryCurationEdit(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_COMMENTS==='1'){await runGalleryComments(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_COMMENTS==='1'){
       for(const [name,run,photos] of commentCases){await withFixture(browser,run,photos||landscapePhotos());console.log(`PASS: ${name}`);}return;
@@ -2176,6 +2270,7 @@ async function main() {
     await runSelectionGallery(browser);
     await runIndoorSparkline(browser);
     await runGalleryComments(browser);
+    await runGalleryCurationEdit(browser);
   } finally {
     await browser.close();
   }
