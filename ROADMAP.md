@@ -2,31 +2,39 @@
 
 Last updated: 2026-11-28
 
-## Current accepted source — G6.1 conditional private gallery comments
+## Current release — 1.1.20
 
-Source accepted after parent full-diff inspection and independent ACCEPT.
-Any supported-scope inspector and Direct Control share one compact editor and a
-bounded32-entry session under the existing admin owner. Drafts survive Back/page/
-scope/panel changes; no browser storage/list/socket/TV/log text leakage. Loading,
-no-comment, read-error, dirty and conflict remain distinct; save/cancel/clear are
-explicit. A synchronous exact last-read precondition rejects changed current text;
-conflict shows latest and retains draft for deliberate reconciliation, never an
-automatic overwrite. Identical current/requested values allow safe uncertain-
-success retries without rewriting. Missing preconditions return428; old clients
-must reload, and new clients require the advertised conditional-save capability.
-This compares current text, not event history/ABA or cross-process transactions.
-Only comment lookups opt into retained read-only Google cache rows. Existing
-mediaID/exactURL API identity/current-known-photo limits remain; no migration,
-provider IO, ratings/loved/crops/manualfeed/batch edits, schema/dependency/timer/
-controller/store added. A pure session projection replaces editor-owned lifecycle
-state; no extra persistence owner. Fresh958shared/432native checks, lint/private
-build and62headless journeys pass. Strict adds0diagnostics; configured203/17gallery/
-43cache/33environment unchanged, app1055→1052 and comments55→52 (six removed).
-Four inherited lint warnings remain. Qualification evidence is under
-`.agents/instruction-archives/gallery-comments-20261128/`. Production1.1.19 is
-unchanged at source acceptance; release is a separate authorized transition.
+Independently accepted G6.1 private comments are released in every supported-scope
+inspector and Direct Control. One progressive editor and32bounded per-URL session
+observations retain drafts through Back/page/scope/panel navigation, without list/
+socket/TV/log/browser-storage text leakage. Exact current-value preconditions at
+the synchronous store seam reject stale writes;409shows latest and retains draft
+for explicit reconciliation, then separate save. Identical current/requested
+values permit lost-success retry without rewriting; cancel rereads latest, never
+silently confirms an uncertain old baseline or undoes a committed write.
+**Old admin tabs must refresh; preserve unsaved local text before reload.** New
+PATCH requires expected (428missing/400malformed), new client requires the reply
+capability, and private replies are no-store. This is not ABA/event history or a
+multi-process/distributed transaction. Existing identity/current-known lookup
+stays unchanged; comment-only Google lookups use retained read-only rows.
+Fresh958shared/432native/lint/privatebuild62browser pass; strict203/17/43/33/app1052/
+comments52 and4lintwarnings remain inherited. Six actual1.1.19-codec latest-data/
+conflict cases, actual legacy comment writer conflict refusal/conditional forward
+and actual old/current SQLite roundtrip pass; named prior artifact/assets retained.
+One restart preserves fresh inactive/automatic intent without forced activation.
+All8758prior photos/fields/comments/settings/private cache/config and3181history
+keys survive, including later row rating/dimensions/orientation edits captured
+fresh; no stale restore. Guarded state/history/query/socket/admin/TV/gallery checks
+pass with0applicationwrites. Actual private GET capability/no-store checked only
+in memory, no personal text/URL/key logged or persisted and no live PATCH. Browser
+private replies/previews/legacy repairGETs substituted; climate GETs503-substituted,
+not live provider/climate acceptance. No dependency/config/credential/provider/GPU
+change. PhysicalTV/AT/nativezoom/RSS/GPU/provider/offhost/live downgrade remain
+unverified. Native evidence: `.agents/instruction-archives/gallery-comments-release-20261128/`.
+Cycle2 release only; parent readiness acceptance selects the next meaningful source
+milestone. Additional source milestones accepted1/3; no next scope implemented here.
 
-## Current release — 1.1.19
+## Previous release — 1.1.19
 
 The independently accepted indoor trailing24h sparkline is released. Proven saved
 hourly observations use opaque configured profile/source and exact finite location;
@@ -1168,9 +1176,9 @@ existing fairness, sequence, weight, crop and policy owners, not a second engine
 
 #### G6 — Comments and supported attributes in any gallery (P1; G0/G2/G1 detail)
 
-**G6.1 — Private comments in the inspector — source accepted, not released.**
-The current accepted-source checkpoint above owns contracts/evidence; release
-and G6.2 are separate transitions. As a curator, view/add/edit/clear without
+**G6.1 — Private comments in the inspector — released in1.1.20.**
+The current release checkpoint above owns qualified scope/evidence; G6.2
+remains a separate, unselected transition. As a curator, view/add/edit/clear without
 leaving the gallery. Ready: existing private-comment owner and cross-view/concurrent-
 edit policy. Test compact saved cue, distinct loading/no-comment/read-error, per-image
 drafts, explicit save/cancel, no navigation loss, failed/identical retry, delayed-ack
