@@ -932,12 +932,13 @@ const SOCKET_COMMAND_LISTENER_SPECS = [
 
 /** Strict private-text boundary; no coercion of URLs or comment values.
  * @param {unknown} input
- * @returns {{type: 'set-photo-comment', payload: {url: string, comment: string}} | null}
+ * @returns {{type: 'set-photo-comment', payload: {url: string, comment: string, expected: string}} | null}
  */
 function decodePhotoCommentCommand(input) {
   if (!isPlainObject(input) || typeof input.url !== 'string' || !input.url.trim()) return null;
   const comment = normalizePhotoComment(input.comment);
-  return comment === null ? null : { type: 'set-photo-comment', payload: { url: input.url, comment } };
+  return comment === null || typeof input.expected !== 'string' || normalizePhotoComment(input.expected) !== input.expected
+    ? null : { type: 'set-photo-comment', payload: { url: input.url, comment, expected: input.expected } };
 }
 
 module.exports = {

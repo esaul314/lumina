@@ -51,4 +51,9 @@ const withPhotoComment = (key, comment, document) => ({
   ])
 });
 
-module.exports = { MAX_COMMENT_LENGTH, photoCommentKey, normalizePhotoComment, readPhotoComments, withPhotoComment };
+/** Exact-value precondition, with idempotent success after an uncertain acknowledgement.
+ * @param {string} expected @param {string} requested @param {string} current */
+const comparePhotoComment = (expected, requested, current) => current === requested ? 'unchanged'
+  : current === expected ? 'write' : 'conflict';
+
+module.exports = { comparePhotoComment, MAX_COMMENT_LENGTH, photoCommentKey, normalizePhotoComment, readPhotoComments, withPhotoComment };

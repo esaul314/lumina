@@ -182,7 +182,7 @@
  *   'update-excluded-keywords': {keywords: unknown[]},
  *   'set-active-photo': {url: string, photo?: ActivePhotoPreview},
  *   'advance-photo': {direction?: 'next' | 'prev', strategy?: AdvanceStrategy},
- *   'set-photo-comment': {url: string, comment: string},
+ *   'set-photo-comment': {url: string, comment: string, expected: string},
  *   'rate-photo': {url: string, rating: number | null},
  *   'mark-photo-broken': {url: string},
  *   'set-photo-crop': {url: string, cropPercent?: number, cropPositionY?: number},
@@ -244,7 +244,7 @@
  * } | {
  *   type: 'persist-env-vars', payload: EnvVarsEffectPayload
  * } | {
- *   type: 'save-photo-comment', payload: {url: string, comment: string}
+ *   type: 'save-photo-comment', payload: {url: string, comment: string, expected: string}
  * }} Effect
  */
 
