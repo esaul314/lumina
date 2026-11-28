@@ -182,6 +182,7 @@
  *   'update-excluded-keywords': {keywords: unknown[]},
  *   'set-active-photo': {url: string, photo?: ActivePhotoPreview},
  *   'advance-photo': {direction?: 'next' | 'prev', strategy?: AdvanceStrategy},
+ *   'set-photo-curation': {url:string, patch:{rating?:number|null,loved?:boolean}, expected:{revision:string,owners:string}, capability:string},
  *   'set-photo-comment': {url: string, comment: string, expected: string},
  *   'rate-photo': {url: string, rating: number | null},
  *   'mark-photo-broken': {url: string},

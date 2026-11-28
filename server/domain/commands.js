@@ -941,7 +941,14 @@ function decodePhotoCommentCommand(input) {
     ? null : { type: 'set-photo-comment', payload: { url: input.url, comment, expected: input.expected } };
 }
 
+/** @param {unknown} input @returns {Extract<Command,{type:'set-photo-curation'}>|null} */
+const decodePhotoCurationCommand = input => {
+  const payload = require('./photoCuration.js').curationPatchRequest(input);
+  return payload ? {type:'set-photo-curation', payload} : null;
+};
+
 module.exports = {
+  decodePhotoCurationCommand,
   decodePhotoCommentCommand,
   decodeAddPoolCommand,
   decodeActivePhotoCommand,

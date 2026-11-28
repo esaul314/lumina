@@ -814,10 +814,10 @@ const readPhotoCommandUrl = (command) => String(command.payload?.url || '');
  * Patch, URL coercion, finalizer resolution, then clone/update/finalize. Falsy
  * payloads use {}; defaults apply only to undefined callbacks. Patch objects are
  * shared with persistence and shallow-spread into each row; failures propagate.
- * @param {{buildPatch?: (payload: Partial<Photo> & {preserveActive?: boolean}) => PhotoMetadataPatch & Partial<Photo>,
- *   resolveAfterUpdate?: (payload: Partial<Photo> & {preserveActive?: boolean}) => NonNullable<Parameters<typeof reducePhotoLibraryCommand>[1]['afterUpdate']>,
+ * @param {{buildPatch?: (payload: Partial<Photo> & {preserveActive?: boolean, patch?: import('./photoCuration.js').CurationPatch}) => PhotoMetadataPatch & Partial<Photo>,
+ *   resolveAfterUpdate?: (payload: Partial<Photo> & {preserveActive?: boolean, patch?: import('./photoCuration.js').CurationPatch}) => NonNullable<Parameters<typeof reducePhotoLibraryCommand>[1]['afterUpdate']>,
  *   eventsFor?: NonNullable<Parameters<typeof reducePhotoLibraryCommand>[1]['eventsFor']>}} spec
- * @returns {(state: DomainState, command: {payload?: Partial<Photo> & {preserveActive?: boolean} | null}, env?: ReducerEnvironment) => ReducerResult}
+ * @returns {(state: DomainState, command: {payload?: Partial<Photo> & {preserveActive?: boolean, patch?: import('./photoCuration.js').CurationPatch} | null}, env?: ReducerEnvironment) => ReducerResult}
  */
 function buildPhotoCommandReducer({
   buildPatch = () => ({}),
@@ -1057,6 +1057,10 @@ function buildPlaybackCommandReducer({
 }
 
 const reducePhotoCommand = {
+  'set-photo-curation': buildPhotoCommandReducer({
+    buildPatch: ({patch}) => ({...patch}),
+    resolveAfterUpdate: ({patch}) => patch?.rating === 1 ? recomputeAndEnsureActivePhoto : keepUpdatedPhotoState
+  }),
   'rate-photo': buildPhotoCommandReducer({
     buildPatch: ({ rating }) => ({
       rating: rating === null ? null : Number(rating)

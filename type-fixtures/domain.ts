@@ -308,3 +308,15 @@ createDomainDispatcher(missingCollectionWriter);
 const { persistEnvVars: omittedEnvironmentWriter, ...missingEnvironmentWriter } = injectedDependencies;
 // @ts-expect-error an absent environment writer must not silently fall back to module I/O
 createDomainDispatcher(missingEnvironmentWriter);
+
+
+// Conditional gallery edits are narrow canonical requests, not generic photo echoes.
+import { decodePhotoCurationCommand } from '../server/domain/commands.js';
+const decodedCuration: Extract<Command, {type:'set-photo-curation'}>|null = decodePhotoCurationCommand({});
+if (decodedCuration?.payload) {
+  const score: number|null|undefined = decodedCuration.payload.patch.rating;
+  const member: boolean|undefined = decodedCuration.payload.patch.loved;
+  // @ts-expect-error untouched provider metadata is not an editable field
+  const caption = decodedCuration.payload.patch.title;
+  void [score,member,caption];
+}
