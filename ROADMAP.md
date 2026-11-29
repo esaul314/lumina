@@ -2,6 +2,14 @@
 
 Last updated: 2026-11-29
 
+## Current source milestone — image-first Gallery accepted
+
+The selected [Gallery UX priority](#ux-priority--make-the-gallery-substantially-easier-to-use)
+passed independent review and is accepted in source, not yet deployed.
+The batch is 1/3 accepted; release and push are next.
+Weather spacing/blank-refresh is next after Gallery acceptance/release; C4
+maintenance is a closeout/review check, not architecture implementation here.
+
 ## Current release —1.1.26, combined accepted Deck and immediate Direct
 
 Normal main rollout includes the independently accepted Deck/Direct source, with
@@ -338,6 +346,19 @@ reintroducing refresh jumps, clipping readings or hiding stale/missing data.
 Prefer removing unnecessary spacing over shrinking text; smaller legible labels
 are acceptable. Compare before/after screenshots and whole-card geometry through
 realistic refresh transitions. Planned, not implemented.
+
+Next source milestone after Gallery acceptance/release: assess the whole weather
+card, including outer panel padding and unused space across current-reading and
+forecast columns and rows on wide, narrow and short layouts. Preserve TV
+legibility, forecast content and stable refresh geometry; this extends the
+spacing acceptance above, not a separate milestone.
+
+A brief blank-chart flash during refresh is also reported; its cause is not yet
+diagnosed. Reproduce delayed, failed and partial refreshes, recording time-resolved
+plotted marks as well as whole-card geometry. Preserve the last valid compatible
+plot until its replacement is ready, with honest stale/unavailable states. Never
+reuse it across changed source/location or fabricate readings or freshness.
+Planned only; no weather implementation is included in the Gallery candidate.
 
 ## Previous release — 1.1.19
 
@@ -705,7 +726,7 @@ single Step 6 checkpoint. Materialize a maintenance action in Beads only when se
 | **Keep one current engineering checkpoint** | Consolidate competing current/next-seam paragraphs in this roadmap, the companion and the guide. The companion owns one concise current Step 6 result/next action; other documents link to it. Label older diagnostic/tooling audits as history. Verify current tests/counts and deferrals agree, without duplicating a Beads checklist. | Canonical checkpoint consolidation complete; dependent implementation proceeds through Beads. |
 | **Reduce the test-runner hotspot selectively** | Extract the coherent `runClientStateTests` group from the large `run-tests.js` into a domain-owned test module, reusing the existing assertion/log interface and entrypoint. Preserve assertions, execution order, failure exit and runtime. No second framework, duplicated runner or broad test rewrite. | Accepted: group body byte-exact, shared runner 1,111 lines shorter, same930pass-line inventory/order and verified failure exit. No new framework. |
 | **Keep or retire the tracker on evidence** | This slice observed ready → claim → implementation close → dependent acceptance readiness, with stable task/evidence references. Retain narrow opt-in; manual task translation and short claim-lease renewal remain costs, not an unattended/concurrent-safety proof. No measured productivity uplift. Reassess after the next selected slice; add no dashboard, synchronizer or scheduler to justify the tool. | Queue-first two-outcome trial accepted: one import/two atomic selections, zero between-outcome full-roadmap context reloads.17total tracker calls include5custody updates/3renewals; the older14-call slice is not equivalent. Selection/context are simpler, net time/token/quality savings unproved. Keep narrow opt-in and status-neutral execution links; no new monitor. |
-| **Use source-grounded architecture to remove coupling** | Current/target C4 model and concrete AR-1–AR-5 acceptance/removal criteria are in the [engineering bridge](./FUNCTIONAL_REFACTOR_ROADMAP.md#architecture-bridge--2026-11-24). Keep the same daemon/state/stores; begin with the observed legacy back-reference, not a framework rewrite. | Audit and bounded AR-1–AR-5 bridge accepted and qualified in1.0.3; the companion owns exact evidence, remaining coverage and next selection. |
+| **Use source-grounded architecture to remove coupling** | Current/target C4 model and concrete AR-1–AR-5 acceptance/removal criteria are in the [engineering bridge](./FUNCTIONAL_REFACTOR_ROADMAP.md#architecture-bridge--2026-11-24). Keep the same daemon/state/stores; begin with the observed legacy back-reference, not a framework rewrite. At milestone closeout and periodic layer reviews, check the current C4 view against source and follow the [C4 maintenance procedure](./docs/architecture/README.md#maintain-and-validate-without-another-service) when modeled boundaries change. | Audit and bounded AR-1–AR-5 bridge accepted and qualified in1.0.3; the companion owns exact evidence, remaining coverage and next selection. |
 
 **Factory reuse audit — 2026-11-26:** the comments exercise exposed repeated
 manual candidate hashing and scattered operating guidance. A small repository
@@ -1273,16 +1294,31 @@ identity migration and G4–G8 remain deferred. No task continuation/reminder re
 
 #### UX priority — make the Gallery substantially easier to use
 
-Review the actual Gallery journey from first entry through finding, inspecting,
-selecting and returning to photos. Make browsing image-first and the default
-actions obvious; give library scope, search/filter state and selection clear
-homes, and disclose infrequent editing/details only when needed. Compare relevant
-patterns from public photo-library projects (for example, Immich or digiKam)
-and adapt what works without copying their interface or adding dependencies.
-Qualify a built design on narrow and wide layouts with touch and keyboard:
-find a photo, open it, return without losing position, and review/clear a
-selection without guessing. Preserve existing capabilities and write/privacy
-boundaries. This is a planned UX improvement, not a provider or data-model rewrite.
+Accepted cycle 1 source: one clear Gallery entry for all existing library
+scopes; compact Library/search and results before thumbnails. Sort/filters,
+refresh/page-selection tools and technical explanation use native disclosure.
+Applied search/filter/sort constraints and reset stay visible when details close.
+A short selected-count/Review/Clear bar separates selection from opening an image.
+Review remains bounded text-only saved observations, not validated availability;
+selection spans pages/queries and closing Gallery/reloading still clears it.
+Inspection keeps native modal Back/Escape, scope/query/scroll/focus and session
+drafts, with image facts secondary. No second store, server/persistence/provider
+change, dependencies, feature removal or weather work.
+
+Adapted principles from [Immich search](https://docs.immich.app/features/searching/)
+(primary search versus advanced constraints) and [digiKam interface areas](https://docs.digikam.org/en/main_window/interface_layout.html)
+(source context, thumbnail/preview and secondary details), not copied layouts.
+Paired private built fixtures at320/375/1280×850 measure first-image offsets
+1361/1261/788px before versus423/403/289px in the candidate, with default
+pre-image controls12→8. The intrinsic140px track retains the existing readable
+thumbnail gate, rather than forcing too-small phone columns. New behavior covers
+Library/search/reset, actual inspector return, selection review/remove/clear,
+failed/unknown reads and bounded requests without persisted writes. Existing
+comment/curation/Deck/selection capabilities and 200% text remain qualified by
+the retained harness. Native evidence owner:
+`.agents/instruction-archives/gallery-ux-20261129/`.
+Independent review accepted the exact source. Paired browser captures and
+keyboard/simulated pointer checks are not physical touch or AT proof.
 
 #### Product experience and scope
 

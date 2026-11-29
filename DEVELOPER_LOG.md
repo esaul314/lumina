@@ -7731,3 +7731,17 @@ version inputs still match the isolated release. Keep client/test/doc difference
 explicit; a clean main alone does not establish what the browser serves. Preserve
 local refs and latest user data; never rebuild future client work just to reconcile
 a version or replay a consumed restart.
+
+
+## Make the image area the default, without hiding context
+
+Keep the library and submitted search primary; disclose secondary tools instead
+of placing every action ahead of photos. Applied constraints and reset must remain
+visible outside the disclosure. Distinguish open-image from local selection, and
+retain scope/query/scroll/focus when returning from inspection. Label retained old
+results explicitly while reads are pending or failed; disabled controls must not
+present those rows as current. Review saved observations without fetching originals.
+Keep image-navigation shortcuts out of native disclosure and editing controls.
+Measure actual component edges and painted controls at the same scroll anchor,
+including closed native disclosures and the harness's virtual paint clock. Preserve
+a readable thumbnail floor and full targets rather than maximizing column count.

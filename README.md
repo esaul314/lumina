@@ -684,7 +684,22 @@ endpoint, timer, schema, store or dependency is introduced.
 Short-screen weather typography retains all three forecasts and attribution.
 
 
-### Collection gallery
+### Image-first Gallery — accepted source
+
+The accepted source puts **Gallery** first in Image Feeds, with a Library selector,
+submitted image search and photos before secondary controls. **Sort & filters**
+and **More options** retain sorting, curation constraints, refresh, page selection
+and technical help; applied constraints and reset remain visible when closed.
+Thumbnail buttons open images; separate checkboxes only select. Review/Clear
+remain explicit, selection stays text-only and local across queries/pages, and
+closing Gallery or reloading clears it. Back/Escape preserves the browsing context;
+private comment and conditional curation drafts keep their existing session owner.
+
+Independent browser review accepted this source. The live 1.1.26 workflow below
+remains current until the next release.
+No provider, persistence, weather or architecture-model implementation is included.
+
+### Released collection gallery (through1.1.26)
 
 In Image Feeds, open **Permanent Collection Gallery** to browse saved permanent
 images across pools, independently of the active slideshow. Grid pages contain24
