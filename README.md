@@ -324,7 +324,7 @@ it is not a live downgrade or off-host recovery guarantee.
 new authentication, encryption or network-access control. Existing trusted-local
 admin access remains the boundary. Do not expose this API as a public service.
 
-### Direct Control conditional curation — source accepted, not released
+### Direct Control conditional curation — released in 1.1.23
 
 Direct Control now uses the same compact **Edit score / permanent membership**
 editor as the gallery, labelled with the current image and split side. Curated-local

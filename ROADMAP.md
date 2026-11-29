@@ -2,9 +2,9 @@
 
 Last updated: 2026-11-29
 
-## Selected renewed milestone1 — Direct Control curation, source accepted
+## Renewed milestone1 — Direct Control curation, released in 1.1.23
 
-Release1.1.22 remains live. Extend the proven local conditional editor into Direct
+Release1.1.23 extends the proven local conditional editor into Direct
 Control rather than trusting generic rating/membership echoes as saves. The compact
 default identifies current photo/split side; keyboard-native explicit save/cancel/
 reload and separate saved/draft/conflict/error states preserve deliberate control.
@@ -41,14 +41,34 @@ Readiness and exact disposable HTTP/file/browser checks, candidate/assets/hashes
 retained failures and independent-review assumptions have one native owner:
 `.agents/instruction-archives/direct-control-curation-20261128/`.
 Source accepted: 957 shared, 13 sensor, 466 native and 67 browser checks; lint
-and private build passed with inherited debt unchanged. Not yet deployed. Next:
-release and push this milestone, then select renewed milestone 2. Visual checks
+and private build passed with inherited debt unchanged. Released in1.1.23. Next:
+parent release-receipt verification, then selection of renewed milestone2. Visual checks
 used disposable fixtures; physical TV, native zoom and assistive technology remain
 unverified.
 November Spotlight entry and existing monthly documentation-upkeep automation
 are preserved; no Spotlight refresh or automation change is part of this sprint.
 
-## Current release — 1.1.22
+## Current release — 1.1.23
+
+Independently accepted Direct Control conditional curation and asynchronous action
+guards are released. One existing admin-session draft owner and local conditional
+writer serve gallery and Direct Control; disclosed external-only legacy controls
+remain best-effort, never a fallback from strict errors or conflicts.
+
+Fresh shared/sensor/native tests, lint, private build and67 browser journeys pass;
+compiler inputs retain the accepted strict-debt baseline. Six actual1.1.22 codec
+rollback cases and old/current history roundtrip pass. One native restart retained
+fresh inactive/automatic intent without activation; latest photo fields, private
+comments, settings and history survived. Guarded actual read-only contracts,
+assets/runtime/socket/admin/TV pass without live edits. Climate/repair GETs, image
+bytes and private editor UI replies were substituted, not provider acceptance.
+Named1.1.22 rollback remains retained. Old admin pages need a normal refresh;
+preserve unsaved session drafts first. PhysicalTV/AT/provider/nativezoom/GPU/RSS/
+live downgrade remain unverified. Native evidence owner:
+`.agents/instruction-archives/direct-control-curation-release-20261129/`.
+Release-only dispatch; no next milestone, quiet-sparkline work or automation change.
+
+## Previous release — 1.1.22
 
 The independently accepted indoor sparkline correction is released: the chart
 replaces visible legacy24h text, with current readings/pressure and accessible
