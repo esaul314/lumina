@@ -2,7 +2,7 @@
 
 Last updated: 2026-11-29
 
-## Direct Control quick rating — local hotfix1.1.25 (parent receipt verification next)
+## Direct Control quick rating — local hotfix 1.1.25 (verified on Playwright)
 
 Direct Control's edit/save step and ownership/legacy dual menus are rejected.
 Rating is a frequent action here: expose the existing shared score buttons and
@@ -41,8 +41,8 @@ gallery rather than introducing the conditional Deck. Fresh tests, rollback and
 guarded live default-UI proof are retained under
 `.agents/instruction-archives/direct-control-quick-rating-release-20261129/`.
 Main retains all accepted source with matching runtime/version metadata, but no
-main frontend build was promoted and no ref was pushed. Parent independently
-verifies the local rollout receipt; this is not another milestone cycle. Monthly
+main frontend build was promoted and no ref was pushed. Independent readback
+verified the local rollout receipt; this is not another milestone cycle. Monthly
 Spotlight timing is unchanged.
 
 ## Selected renewed milestone3 — Rating Deck conditional curation (source accepted)
