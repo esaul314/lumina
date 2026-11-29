@@ -25,6 +25,9 @@ import {
 import {
   applyCategorySelection,
   applyFeedSourceConfigPatch,
+  applyObservedFeedSource,
+  readFeedSourceReceipt,
+  readFeedSourceSnapshot,
   serializeCategorySelection
 } from '../state/feedMutations';
 import {
@@ -115,6 +118,17 @@ export function useLuminaActions(socket, setState) {
         await previewPhoto(photo);
         await refreshState();
       });
+    },
+    // Source cards await scoped runtime observations. The legacy action below stays unchanged.
+    updateFeedSource: async (category, source, patch, expected, accept) => {
+      const observed = readFeedSourceReceipt(await patchPoolFeedSource(category, source, patch), category, source, patch);
+      if (accept()) applySnapshotPatch(current => applyObservedFeedSource(current, category, source, expected, observed));
+      return observed;
+    },
+    reloadFeedSource: async (category, source, expected, accept) => {
+      const observed = readFeedSourceSnapshot(await getStateSnapshot(), category, source);
+      if (accept()) applySnapshotPatch(current => applyObservedFeedSource(current, category, source, expected, observed));
+      return observed;
     },
     updateFeedConfig: (category, source, config) => {
       void runAction(async () => {

@@ -456,6 +456,11 @@ async function runClientStateTests({
   const {
     applyCategorySelection,
     applyFeedSourceConfigPatch,
+    applyObservedFeedSource,
+    getFeedSourceConfig,
+    readFeedSourceReceipt,
+    readFeedSourceSnapshot,
+    settleFeedSourceEntry,
     getSelectedCategories,
     isCategorySelected,
     normalizeCategorySelection,
@@ -602,6 +607,67 @@ async function runClientStateTests({
     assert.deepStrictEqual(snapshot.playback.selectedCategories, ['Scenic Nature']);
     assert.deepStrictEqual(snapshot.currentFrame.context.categories, ['Scenic Nature']);
     assert.strictEqual(applyCategorySelection(null, 'Scenic Nature'), null);
+  });
+
+  assertTest('source settlement clears only the admitted observation and matching latest request revision', () => {
+    const observed = {enabled:true, keywords:['accepted']};
+    const snapshot = {searchKeywords:{Pool:[]}, feedConfigs:{Pool:{unsplash:observed}}};
+    const request = {pool:'Pool',source:'unsplash',valid:true,revision:1,clearInput:true};
+    const entry = {text:'submitted',revision:1,request,receipt:observed};
+    const accepted = settleFeedSourceEntry(snapshot,'Pool','unsplash',entry);
+    assert.equal(accepted.text,'');assert.equal(accepted.revision,2);assert.equal(accepted.outcome,'accepted');assert.equal(accepted.request,undefined);
+    assert.equal(entry.text,'submitted');assert.strictEqual(entry.request,request);
+    const newerDraft = settleFeedSourceEntry(snapshot,'Pool','unsplash',{...entry,text:'newer',revision:2});
+    assert.equal(newerDraft.text,'newer');assert.equal(newerDraft.outcome,'accepted');
+    const newer = {...snapshot,feedConfigs:{Pool:{unsplash:{keywords:['newer canonical']}}}};
+    for(const state of [newer,{...snapshot,searchKeywords:{}}]) {
+      const refused=settleFeedSourceEntry(state,'Pool','unsplash',entry);
+      assert.equal(refused.text,'submitted');assert.equal(refused.error,'changed');assert.equal(refused.outcome,'');
+    }
+    assert.equal(settleFeedSourceEntry(snapshot,'Pool','unsplash',{...entry,request:{...request,valid:false}}).text,'submitted');
+    assert.equal(settleFeedSourceEntry(snapshot,'Pool','wallhaven',entry).error,'changed');
+    const pending={...entry,receipt:undefined};assert.strictEqual(settleFeedSourceEntry(snapshot,'Pool','unsplash',pending),pending);
+  });
+  assertTest('idle source observations retire success cues without locking or erasing fresh drafts and uncertainty', () => {
+    const observation={enabled:true,keywords:['old']};
+    const entry={text:'unsent',revision:3,observation,outcome:'accepted',error:'request'};
+    const snapshot={searchKeywords:{Pool:[]},feedConfigs:{Pool:{unsplash:observation}}};
+    assert.strictEqual(settleFeedSourceEntry(snapshot,'Pool','unsplash',entry),entry);
+    const next=settleFeedSourceEntry({...snapshot,feedConfigs:{Pool:{unsplash:{enabled:false}}}},'Pool','unsplash',entry);
+    assert.equal(next.text,'unsent');assert.equal(next.revision,3);assert.equal(next.outcome,'');assert.equal(next.observation,undefined);
+    assert.equal(next.error,'request');assert.equal(entry.outcome,'accepted');
+  });
+
+  assertTest('source receipts validate exact pool/provider/patch without adopting full snapshots', () => {
+    const observed={enabled:false,keywords:['current'],other:17};
+    const receipt={pool:{name:'Pool',feedConfigs:{unsplash:observed}},feedSource:'unsplash',state:{theme:'obsolete'}};
+    assert.deepStrictEqual(readFeedSourceReceipt(receipt,'Pool','unsplash',{enabled:false}),observed);
+    assert.throws(()=>readFeedSourceReceipt(receipt,'Other','unsplash',{enabled:false}));
+    assert.throws(()=>readFeedSourceReceipt(receipt,'Pool','wallhaven',{enabled:false}));
+    assert.throws(()=>readFeedSourceReceipt(receipt,'Pool','unsplash',{enabled:true}));
+    for(const value of [null,{}, {pool:{name:'Pool',feedConfigs:{unsplash:[]}},feedSource:'unsplash'}])assert.throws(()=>readFeedSourceReceipt(value,'Pool','unsplash',{}));
+  });
+  assertTest('source observations replace only the scoped source behind an unchanged current observation', () => {
+    const snapshot={searchKeywords:{Pool:[]},feedConfigs:{Pool:{unsplash:{enabled:true,keywords:['old'],removed:1},wallhaven:{enabled:true}},Other:{}},theme:'newest',activePhoto:{url:'keep'}};
+    const base=snapshot.feedConfigs.Pool.unsplash,observed={enabled:false};
+    const next=applyObservedFeedSource(snapshot,'Pool','unsplash',base,observed);
+    assert.deepStrictEqual(next.feedConfigs.Pool.unsplash,observed);
+    assert.strictEqual(next.feedConfigs.Pool.wallhaven,snapshot.feedConfigs.Pool.wallhaven);
+    assert.strictEqual(next.activePhoto,snapshot.activePhoto);assert.equal(next.theme,'newest');
+    assert.strictEqual(applyObservedFeedSource(next,'Pool','unsplash',base,{enabled:true}),next);
+    assert.strictEqual(applyObservedFeedSource({...snapshot,searchKeywords:{}},'Pool','unsplash',base,observed).feedConfigs,snapshot.feedConfigs);
+    assert.deepStrictEqual(snapshot.feedConfigs.Pool.unsplash,base);
+    const canonical={...snapshot,config:{searchKeywords:{Pool:[]},feedConfigs:snapshot.feedConfigs}};
+    assert.deepStrictEqual(getFeedSourceConfig(canonical,'Pool','unsplash'),base);
+  });
+  assertTest('source recovery reads runtime only, refuses removed pools and preserves unknown fields', () => {
+    const state={searchKeywords:{Pool:[]},feedConfigs:{Pool:{unsplash:{enabled:true,custom:{keep:'value'}}}}};
+    assert.deepStrictEqual(readFeedSourceSnapshot({state},'Pool','unsplash'),state.feedConfigs.Pool.unsplash);
+    assert.deepStrictEqual(readFeedSourceSnapshot(state,'Pool','unset'),{});
+    assert.deepStrictEqual(readFeedSourceSnapshot({...state,config:{feedConfigs:state.feedConfigs}},'Pool','unsplash'),state.feedConfigs.Pool.unsplash);
+    assert.throws(()=>readFeedSourceSnapshot(state,'Missing','unsplash'));
+    assert.throws(()=>readFeedSourceSnapshot({...state,feedConfigs:{Pool:{unsplash:[]}}},'Pool','unsplash'));
+    assert.throws(()=>readFeedSourceSnapshot({},'Pool','unsplash'));
   });
 
   assertTest('applyFeedSourceConfigPatch merges source patches without dropping sibling fields', () => {

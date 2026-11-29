@@ -102,12 +102,13 @@ export {
  * @param {FeedConfigs|null|undefined} feedConfigs
  * @param {string} source
  * @param {Record<string, unknown>|null|undefined} configPatch
+ * @param {boolean} [replace]
  * @returns {FeedConfigs}
  */
-const mergeFeedSourceConfig = (feedConfigs, source, configPatch) => ({
+const mergeFeedSourceConfig = (feedConfigs, source, configPatch, replace = false) => ({
   ...(feedConfigs || {}),
   [source]: {
-    ...((feedConfigs || {})[source] || {}),
+    ...(replace ? {} : ((feedConfigs || {})[source] || {})),
     ...(configPatch || {})
   }
 });
@@ -120,9 +121,10 @@ const mergeFeedSourceConfig = (feedConfigs, source, configPatch) => ({
  * @param {unknown} category
  * @param {unknown} source
  * @param {unknown} configPatch
+ * @param {{replace?: boolean}} [options]
  * @returns {ClientMutationSnapshot|null|undefined}
  */
-export function applyFeedSourceConfigPatch(snapshot, category, source, configPatch) {
+export function applyFeedSourceConfigPatch(snapshot, category, source, configPatch, { replace = false } = {}) {
   if (!snapshot || !trim(category) || !trim(source) || !configPatch || typeof configPatch !== 'object') {
     return snapshot;
   }
@@ -131,7 +133,7 @@ export function applyFeedSourceConfigPatch(snapshot, category, source, configPat
   const nextSource = trim(source);
   const nextFeedConfigs = {
     ...(snapshot.feedConfigs || {}),
-    [nextCategory]: mergeFeedSourceConfig(snapshot.feedConfigs?.[nextCategory], nextSource, configPatch)
+    [nextCategory]: mergeFeedSourceConfig(snapshot.feedConfigs?.[nextCategory], nextSource, configPatch, replace)
   };
 
   return normalizeSnapshot({
@@ -140,8 +142,95 @@ export function applyFeedSourceConfigPatch(snapshot, category, source, configPat
     config: updateSnapshotSlice(snapshot, 'config', (config) => ({
       feedConfigs: {
         ...(config.feedConfigs || {}),
-        [nextCategory]: mergeFeedSourceConfig(config.feedConfigs?.[nextCategory], nextSource, configPatch)
+        [nextCategory]: mergeFeedSourceConfig(config.feedConfigs?.[nextCategory], nextSource, configPatch, replace)
       }
     }))
   });
 }
+
+
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
+const sourceRecord = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+/** JSON observations only; changed key order conservatively requires another observation. @param {unknown} a @param {unknown} b */
+export const sameFeedSourceConfig = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+/** @param {ClientMutationSnapshot|null|undefined} snapshot @param {string} category @param {string} source @returns {Record<string, unknown>|null} */
+export const getFeedSourceConfig = (snapshot, category, source) => {
+  const configs = snapshot?.config?.feedConfigs ?? snapshot?.feedConfigs;
+  if (configs === undefined || configs === null) return {};
+  if (!sourceRecord(configs)) return null;
+  const pool = configs[category];
+  if (pool !== undefined && !sourceRecord(pool)) return null;
+  const value = sourceRecord(pool) ? pool[source] : undefined;
+  return value === undefined ? {} : sourceRecord(value) ? value : null;
+};
+
+/** Consume only the existing narrow PATCH receipt, never its full-state envelope.
+ * @param {unknown} value @param {string} category @param {string} source @param {Record<string, unknown>} patch
+ * @returns {Record<string, unknown>}
+ */
+export const readFeedSourceReceipt = (value, category, source, patch) => {
+  const pool = sourceRecord(value) && sourceRecord(value.pool) ? value.pool : null;
+  const configs = pool && sourceRecord(pool.feedConfigs) ? pool.feedConfigs : null;
+  const config = configs?.[source];
+  if (!sourceRecord(value) || value.feedSource !== source || pool?.name !== category || !sourceRecord(config)
+    || !Object.entries(patch).every(([key, entry]) => sameFeedSourceConfig(config[key], entry))) {
+    throw new Error('Source update was not confirmed for the requested pool and source.');
+  }
+  return { ...config };
+};
+
+/** Existing read-only snapshot recovery; not disk verification or a write retry.
+ * @param {unknown} value @param {string} category @param {string} source @returns {Record<string, unknown>}
+ */
+export const readFeedSourceSnapshot = (value, category, source) => {
+  const root = sourceRecord(value) && sourceRecord(value.state) ? value.state : value;
+  const config = sourceRecord(root) && sourceRecord(root.config) ? root.config : root;
+  const keywords = sourceRecord(config) ? config.searchKeywords ?? (sourceRecord(root) ? root.searchKeywords : null) : null;
+  if (!sourceRecord(root) || !sourceRecord(keywords) || !Object.hasOwn(keywords, category)) {
+    throw new Error('Current pool settings are unavailable.');
+  }
+  const sourceConfig = getFeedSourceConfig(/** @type {ClientMutationSnapshot} */ (root), category, source);
+  if (sourceConfig === null) throw new Error('Current source settings are invalid.');
+  return { ...sourceConfig };
+};
+
+/** Admit one observation only if no newer different source is already visible.
+ * This is a client observation guard, not server CAS or durable persistence.
+ * @param {ClientMutationSnapshot|null|undefined} snapshot @param {string} category @param {string} source
+ * @param {Record<string, unknown>} expected @param {Record<string, unknown>} observed
+ * @returns {ClientMutationSnapshot|null|undefined}
+ */
+export const applyObservedFeedSource = (snapshot, category, source, expected, observed) => {
+  const keywords = snapshot?.config?.searchKeywords ?? snapshot?.searchKeywords;
+  const current = getFeedSourceConfig(snapshot, category, source);
+  if (!sourceRecord(keywords) || !Object.hasOwn(keywords, category) || current === null
+    || !sameFeedSourceConfig(current, expected)) return snapshot;
+  return applyFeedSourceConfigPatch(snapshot, category, source, observed, { replace: true });
+};
+
+/** @typedef {{pool: string, source: string, valid: boolean, revision: number, clearInput: boolean}} SourceSetupRequest */
+/** @typedef {{text: string, revision: number, request?: SourceSetupRequest, receipt?: Record<string, unknown>, observation?: Record<string, unknown>, reading?: boolean, outcome?: string, error?: string, notice?: string}} SourceSetupEntry */
+
+/** Settle against the committed projection and latest session entry together, never the HTTP receipt alone.
+ * @param {ClientMutationSnapshot|null|undefined} snapshot @param {string} category @param {string} source
+ * @param {SourceSetupEntry} entry @returns {SourceSetupEntry}
+ */
+export const settleFeedSourceEntry = (snapshot, category, source, entry) => {
+  const current = getFeedSourceConfig(snapshot, category, source);
+  if (!entry.request) {
+    return entry.observation && !sameFeedSourceConfig(current, entry.observation)
+      ? { ...entry, observation: undefined, outcome: '' } : entry;
+  }
+  if (!entry.receipt) return entry;
+  const keywords = snapshot?.config?.searchKeywords ?? snapshot?.searchKeywords;
+  const admitted = entry.request.valid && entry.request.pool === category && entry.request.source === source
+    && sourceRecord(keywords) && Object.hasOwn(keywords, category) && sameFeedSourceConfig(current, entry.receipt);
+  const clear = admitted && entry.request.clearInput && entry.revision === entry.request.revision;
+  return {
+    ...entry, request: undefined, receipt: undefined,
+    observation: admitted ? entry.receipt : undefined,
+    outcome: admitted ? entry.reading ? 'observed' : 'accepted' : '', error: admitted ? '' : 'changed',
+    ...(clear ? { text: '', revision: entry.revision + 1 } : {})
+  };
+};
