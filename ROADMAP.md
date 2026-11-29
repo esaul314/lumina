@@ -1183,6 +1183,46 @@ restoration. Initial source acceptance excluded deployment/push; the later1.1.10
 setup redesign remain unassessed, not implied complete by headless tests. Further
 Image Feeds optimization remains feedback, not automatic next-sprint authority.
 
+### Image Feeds source setup — independently accepted, 2026-11-29
+
+Renewed batch cycle 1 source accepted after R2 review; not yet released.
+The exact1.1.29 private build clears an add field before a held request completes,
+shows an optimistic parameter, and carries a newer unsent draft into another pool.
+Its Add target is31px high. Scoped source cards now identify the current scenic
+pool, provider and On/Off state; direct44px switches stay immediately available
+without an Edit gate. Configured counts, labelled inputs, empty states and native
+format help preserve all supported separators and timed parameter syntax. Off
+means disabled for future crawls, not unavailable; On is not a provider-health
+claim. This setup panel never starts a crawl.
+
+Add/remove/toggle await the existing narrow REST receipt, with per-pool/provider
+pending and failure cues and session drafts retained through pool/panel/tab changes.
+No optimistic whole-state replacement or success refetch is used here; legacy
+callers, Socket sync/fallback, reducer/codec/crawler/writer remain unchanged.
+HTTP acceptance describes runtime settings, not durable disk commitment: the
+existing best-effort writer may fail after runtime changes. Lost/refused/mismatched
+receipts preserve input and require explicit read-only Reload current settings,
+not blind retry of an obsolete parameter list. New deliberate edits use the latest
+observed list; newer input revisions cannot be cleared by an earlier receipt.
+A returned tab keeps its pending lock until the old transport settles. Removed
+pools and newer different canonical observations refuse obsolete projection.
+Confirmation and input clearing settle together against the committed projection,
+current request context and latest draft revision, not the returned receipt alone.
+A later idle canonical refresh retires the old success cue without blocking direct
+edits, erasing a newer draft or requiring another read; genuine uncertainty still
+requires explicit recovery.
+This is a local observation guard, not server CAS, global concurrent-write safety,
+a network deadline, durable drafts or a provider-availability guarantee.
+
+Built private before/after320/1280, keyboard and200% text checks plus actual
+held/refused/lost/late receipts, concurrent canonical change, read recovery,
+disk-vs-runtime disagreement, pool deletion and unmount/return qualify the scoped
+journey. Physical touch, assistive technology and native zoom remain unverified.
+Admin→REST→domain/storage modeled relationships are unchanged; no C4 redraw,
+new dependency/store/backend/schema/provider or arrangement redesign. Source
+acceptance did not deploy, write live settings, push or change Spotlight.
+Evidence owner: `.agents/instruction-archives/image-feeds-source-setup-20261129/repair-r2/`.
+
 ### Responsive remote header — independently reviewed and released in1.1.14
 
 Built baseline320/375px logo and floating mode switch collide; switch height35px.

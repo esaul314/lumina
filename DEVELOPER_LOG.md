@@ -7802,3 +7802,35 @@ policy explicitly (original scroll on the opened page,
 current-image anchor after crossing/refresh), rather than promising incompatible
 notions of exact return. Existing fixture evidence and limits are recorded under
 Gallery G1.2 in ROADMAP; no new framework/store/helper is needed.
+
+
+## Keep source intent distinct from observations — 2026-11-29
+
+Do not clear a field when its request starts, or label an HTTP runtime receipt
+as a disk commit. Reuse the existing narrow source receipt and show exactly the
+boundary it proves; inject the real best-effort writer failure to test that claim.
+Keep unsent text and its revision under the existing admin-session lifetime,
+keyed by pool/provider rather than a changing selected pool. A text ABA is still
+a newer edit. Scope pending/error to that source, and keep direct enablement
+accessible while other sources remain independent.
+
+A lost acknowledgement may hide an applied list replacement. Offer explicit
+read recovery before new intent, never automatically replay an old whole list.
+Consume only the requested source, not an attached full-state envelope; preserve
+unknown source fields and refuse projection behind a newer different canonical
+observation. This remains a client admission rule, not server CAS or durable
+storage. Unmount invalidates receipt admission but must not release the pending
+lock before settlement: returning early must not permit an overlapping write.
+Use functional session updates so old completion cannot erase a remounted field.
+An HTTP observation and a queued snapshot update are not one acknowledgement:
+stage the receipt, then use one pure committed-projection/session settlement for
+admission and revision-safe clearing. Test native JSON completion in the same
+React delivery as a newer canonical event, not only after a completed render.
+Retire settled success cues on fresh idle observations; historical confirmation
+must never become a permanent capability lock or erase unsent text.
+Retain existing panel order/focus rules and keyboard controls; exit focus before
+asserting panel collapse. Native disable can blur after an effect runs: transfer
+only the initiating control's focus to its input/status before disabling, without
+scrolling. No acknowledgement may steal a user's later focus. Current source-setup
+evidence is linked from ROADMAP.
+Existing fixtures/pure helpers suffice; no new controller/store/helper extraction.
