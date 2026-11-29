@@ -662,7 +662,6 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
       {activeTab === 'controls' && (
         <DirectControlTab
           commentSession={commentSession}
-          curationSession={curationSession}
           state={state}
           actions={actions}
           activePhotoOrientation={activePhotoOrientation}

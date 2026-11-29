@@ -1,4 +1,4 @@
-import PhotoCurationEditor, { LegacyExternalCuration } from './PhotoCurationEditor';
+import PhotoRatingControl from './PhotoRatingControl';
 import PhotoCommentEditor from './PhotoCommentEditor';
 import { ChevronLeft, ChevronRight, Eye, EyeOff } from 'lucide-react';
 import {
@@ -8,7 +8,6 @@ import {
 
 function DirectControlTab({
   commentSession,
-  curationSession,
   state,
   actions,
   activePhotoOrientation,
@@ -35,6 +34,7 @@ function DirectControlTab({
   selectedPhoto,
   isSplitLayoutActive
 }) {
+  const sideLabel = isSplitLayoutActive ? (selectedPhotoSide === 'left' ? ' (Left Photo)' : ' (Right Photo)') : '';
   const handlePairingToggle = () => {
     if (!selectedPhoto) {
       return;
@@ -304,9 +304,17 @@ function DirectControlTab({
               Editing {isSplitLayoutActive ? (selectedPhotoSide === 'left' ? 'left photo' : 'right photo') : 'current photo'}:
               {' '}{selectedPhoto.title || 'Untitled photo'}
             </p>
-            <PhotoCurationEditor url={selectedPhoto.url} session={curationSession}
-              refreshKey={JSON.stringify([selectedPhoto.rating,selectedPhoto.loved])}
-              legacyControls={<LegacyExternalCuration key={selectedPhoto.url} photo={selectedPhoto} actions={actions} />} />
+            <PhotoRatingControl photo={selectedPhoto} onRate={actions.ratePhoto}
+              sideLabel={sideLabel} />
+            <div className="direct-permanent-control">
+              <span>Permanent collection</span>
+              <button type="button" className="remote-btn" role="switch"
+                aria-label={`Permanent collection${sideLabel}`}
+                aria-checked={Boolean(selectedPhoto.loved)}
+                onClick={() => actions.setLoved(selectedPhoto.url, !selectedPhoto.loved)}>
+                {selectedPhoto.loved ? 'Included' : 'Not included'}
+              </button>
+            </div>
             <PhotoCommentEditor url={selectedPhoto.url} session={commentSession} />
           </div>
         )}

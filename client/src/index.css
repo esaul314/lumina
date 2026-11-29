@@ -2622,3 +2622,7 @@ summary.remote-section-title::-webkit-details-marker {
 
 /* Deck navigation and explicit actions remain full keyboard/touch targets. */
 .image-feeds-rating .remote-btn { min-width: 44px; min-height: 44px; }
+
+/* Frequent Direct actions stay immediately visible; no edit/save gate. */
+.direct-permanent-control { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: .82rem; }
+.direct-permanent-control .remote-btn { min-width: 108px; min-height: 44px; }
