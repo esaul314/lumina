@@ -2,15 +2,30 @@
 
 Last updated: 2026-11-29
 
-## Current source milestone — image-first Gallery accepted
+## Current source milestone — image-first Gallery released in1.1.27
 
 The selected [Gallery UX priority](#ux-priority--make-the-gallery-substantially-easier-to-use)
-passed independent review and is accepted in source, not yet deployed.
-The batch is 1/3 accepted; release and push are next.
+passed independent review and is now released in1.1.27.
+The batch remains 1/3 accepted; parent release verification precedes next source work.
 Weather spacing/blank-refresh is next after Gallery acceptance/release; C4
 maintenance is a closeout/review check, not architecture implementation here.
 
-## Current release —1.1.26, combined accepted Deck and immediate Direct
+## Current release —1.1.27, image-first Gallery
+
+One Gallery entry, primary Library/search, photos before secondary controls and
+visible selection Review/Clear now ship on Playwright. Fresh958shared/13sensor/
+466native/72browser checks, lint/private build and unchanged seven-graph strict
+debt pass. Guarded live Gallery/API/socket/admin/TV deliver no application writes;
+private editor, preview and effectful climate/repair GETs are substituted. Fresh
+photo/private metadata/settings/history and automatic intent survive one native
+restart without forced activation. Named1.1.26 source/artifact/assets and actual
+old-codec rollback cases are retained. Refresh existing admin tabs normally;
+copy unsaved text first. Native release receipt owner:
+`.agents/instruction-archives/gallery-ux-release-20261129/`.
+Parent independently verifies this receipt before weather or other next-source work.
+No weather implementation, provider/config/dependency or Spotlight timing change.
+
+## Previous release —1.1.26, combined accepted Deck and immediate Direct
 
 Normal main rollout includes the independently accepted Deck/Direct source, with
 exact1.1.25 hotfix ancestry reconciled without an application-tree change. Fresh
@@ -1294,7 +1309,7 @@ identity migration and G4–G8 remain deferred. No task continuation/reminder re
 
 #### UX priority — make the Gallery substantially easier to use
 
-Accepted cycle 1 source: one clear Gallery entry for all existing library
+Released1.1.27 from accepted cycle1 source: one clear Gallery entry for all existing library
 scopes; compact Library/search and results before thumbnails. Sort/filters,
 refresh/page-selection tools and technical explanation use native disclosure.
 Applied search/filter/sort constraints and reset stay visible when details close.
@@ -1317,7 +1332,8 @@ failed/unknown reads and bounded requests without persisted writes. Existing
 comment/curation/Deck/selection capabilities and 200% text remain qualified by
 the retained harness. Native evidence owner:
 `.agents/instruction-archives/gallery-ux-20261129/`.
-Independent review accepted the exact source. Paired browser captures and
+Independent review accepted the exact source; separately authorized1.1.27 rollout
+retains the exact accepted assets. Paired browser captures and
 keyboard/simulated pointer checks are not physical touch or AT proof.
 
 #### Product experience and scope
