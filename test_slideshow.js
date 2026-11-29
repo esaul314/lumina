@@ -2081,6 +2081,78 @@ async function runGalleryCurationEdit(browser) {
   console.log('PASS: durable gallery curation with local-only matrix, explicit drafts/conflicts/retry, comment/selection isolation and query-removal focus');
 }
 
+// Measure content edges, not just CSS declarations or total document height.
+async function runIndoorPolish(browser) {
+  const record = process.env.LUMINA_POLISH_RECORD === '1';
+  const baseline = process.env.LUMINA_POLISH_BASELINE
+    ? JSON.parse(fs.readFileSync(process.env.LUMINA_POLISH_BASELINE, 'utf8')) : [];
+  const measurements = [];
+  const current = { enabled: true, stale: false, source: 'ecowitt-gw1200',
+    device: environmentDeviceKey({ activeDeviceId: 'fixture', devices: [{ id: 'fixture', adapterId: 'ecowitt-local-http', baseUrl: 'http://fixture.example.test' }] }),
+    observedAt: new Date().toISOString(), indoor: { temperatureC: 22, humidityPercent: 50, pressureRelativeHpa: 1015 }, units: { temperature: 'C' } };
+  await withFixture(browser, async ({ page, fixture }) => {
+    let project = body => body, replies = 0;
+    await page.route('**/api/environment', async route => {
+      const response = await route.fetch(); await route.fulfill({ response, json: project(await response.json()) }); replies++;
+    });
+    Array.from({ length: 25 }, (_, h) => fixture.sensorHistory.record({ environment: { ...current,
+      observedAt: new Date(Date.parse(current.observedAt) - h * 3600000).toISOString(),
+      indoor: { temperatureC: 22 - h / 12, humidityPercent: 50 + h / 4 } }, weather: fixture.weather }));
+    // Same fixture-owned image URLs and preload path; never substitute private imagery.
+    for (const [image, fill] of [['dark', '#101820'], ['bright', '#f4eddf']]) {
+      await page.route('**/fixtures/*.svg', route => route.fulfill({ contentType: 'image/svg+xml',
+        body: `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="960"><rect width="640" height="960" fill="${fill}"/><path d="M0 0L640 960M0 480L640 0" stroke="${image === 'bright' ? '#c7dabd' : '#30485b'}" stroke-width="120"/></svg>` }));
+      await page.reload();
+      for (const [width, height] of [[320,568], [375,667], [568,320], [1200,700], [1201,700], [1280,720], [1920,1080]]) {
+        await page.setViewportSize({ width, height });
+        for (const unit of ['C', 'F']) for (const [name, change] of [
+          ['fresh', body => body], ['stale', body => ({ ...body, stale: true })],
+          ['wrapped', body => ({ ...body, indoor: { temperatureC: -123.45, humidityPercent: 100, pressureRelativeHpa: 1085 } })],
+          ['missing', body => ({ ...body, indoor: null, observedAt: null })]
+        ]) {
+          fixture.environmentControl.current = { ...current, units: { temperature: unit } }; project = change;
+          await page.clock.setSystemTime(new Date(current.observedAt)); const before = replies;
+          await page.clock.fastForward(60000); await expect.poll(() => replies).toBeGreaterThan(before); await page.clock.runFor(50);
+          const geometry = await page.evaluate(() => {
+            const box = el => { const r = el.getBoundingClientRect(); return { left:r.left, top:r.top, width:r.width, height:r.height, bottom:r.bottom }; };
+            const card = document.querySelector('.weather-widget'), reading = card.querySelector('.indoor-readings'), chart = card.querySelector('.indoor-sparkline');
+            const range = document.createRange(); range.selectNodeContents(reading);
+            const textBottom = Math.max(...[...range.getClientRects()].map(r => r.bottom));
+            return { card:box(card), indoor:box(card.querySelector('.indoor-environment')), reading:box(reading), chart:box(chart),
+              gap:chart.querySelector('figcaption').getBoundingClientRect().top - textBottom,
+              summary:chart.getAttribute('aria-label'), readings:reading.textContent, overflow:reading.scrollHeight > reading.clientHeight + 1,
+              labels:[...chart.querySelectorAll('span')].map(el => ({ text:el.textContent, width:el.clientWidth, scroll:el.scrollWidth, font:parseFloat(getComputedStyle(el).fontSize) })),
+              background:getComputedStyle(chart.querySelector('svg')).backgroundColor,
+              staleOpacity:getComputedStyle(card.querySelector('.indoor-environment')).opacity,
+              strokes:[...chart.querySelectorAll('path')].map(el => ({ width:parseFloat(getComputedStyle(el).strokeWidth), dash:getComputedStyle(el).strokeDasharray })) };
+          });
+          const key = [image,width,height,unit,name].join('-'); measurements.push({ key, ...geometry });
+          if (!record) {
+            assert(geometry.gap <= 6, 'actual reading-to-chart whitespace bounded: ' + key + ' ' + geometry.gap);
+            assert.equal(geometry.overflow, false, 'wrapped readings stay contained');
+            assert.equal(geometry.background, 'rgba(0, 0, 0, 0)', 'plot blends into existing panel');
+            assert(Number(geometry.staleOpacity) >= .9, 'stale status must not dim chart or labels');
+            assert(geometry.labels.every(label => label.width >= label.scroll - 1 && label.font >= 12), 'legible complete labels');
+            assert(geometry.summary && geometry.readings.includes('Indoor'), 'current readings and accessible observations retained');
+            assert(geometry.strokes.every(stroke => stroke.width <= 1.25), 'restrained non-scaling strokes');
+            if (['fresh', 'wrapped'].includes(name)) assert(geometry.strokes.some(stroke => stroke.dash === 'none') && geometry.strokes.some(stroke => stroke.dash !== 'none'), 'solid and dashed series retained');
+            const previous = baseline.find(row => row.key === key);
+            if (previous) {
+              assert(geometry.card.height <= previous.card.height + 1, 'weather card no taller');
+              assert(geometry.indoor.height < previous.indoor.height - 3, 'actual indoor footprint reduced');
+              if (name === 'fresh') assert(geometry.gap < previous.gap - 2, 'actual apparent whitespace reduced');
+            }
+          }
+          if (unit === 'C' && ['fresh','stale','wrapped'].includes(name)) await page.screenshot({ path:path.join(captureDirectory, 'polish-' + key + '.png') });
+        }
+      }
+      await page.unroute('**/fixtures/*.svg');
+    }
+  }, portraitPhotos().filter(row => !row.url.includes('broken')), { widgets:{clock:true,weather:true,indoorEnvironment:true,qrcode:true}, environmentControl:{current:structuredClone(current)} });
+  fs.writeFileSync(path.join(captureDirectory, 'polish-measurements.json'), JSON.stringify(measurements, null, 2));
+  console.log('PASS: indoor polish paired bright/dark content-edge density, readable stale legends and transparent solid/dashed chart');
+}
+
 // Whole-card refresh oracle is independent of the legacy-text absence check.
 async function runIndoorRefresh(browser) {
   const old = process.env.LUMINA_REFRESH_OLD === '1';
@@ -2501,6 +2573,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_COMMENTS==='1'){
       for(const [name,run,photos] of commentCases){await withFixture(browser,run,photos||landscapePhotos());console.log(`PASS: ${name}`);}return;
     }
+    if(process.env.LUMINA_TEST_ONLY_POLISH==='1'){await runIndoorPolish(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_REFRESH==='1'){await runIndoorRefresh(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SPARKLINE==='1'){await runIndoorSparkline(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SELECTION==='1'){await runSelectionGallery(browser);return;}
@@ -2578,6 +2651,7 @@ async function main() {
     await runSelectionGallery(browser);
     await runIndoorSparkline(browser);
     await runIndoorRefresh(browser);
+    await runIndoorPolish(browser);
     await runGalleryComments(browser);
     await runGalleryCurationEdit(browser);
     await runDirectCuration(browser);
