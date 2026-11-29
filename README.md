@@ -324,13 +324,63 @@ it is not a live downgrade or off-host recovery guarantee.
 new authentication, encryption or network-access control. Existing trusted-local
 admin access remains the boundary. Do not expose this API as a public service.
 
+### Direct Control conditional curation — source accepted, not released
+
+Direct Control now uses the same compact **Edit score / permanent membership**
+editor as the gallery, labelled with the current image and split side. Curated-local
+saves require the existing image-bound capability and last-read observation; saved,
+draft, loading, conflict, failure and explicit retry states are separate. Incoming
+rating/membership changes re-read the selected observation, preserving a dirty
+draft for deliberate reconciliation. Invalidations observed during a save are
+retained in that same image entry: settlement starts one fresh read, with fields
+locked and no current saved confirmation until it settles. A newer value or
+ownership becomes a conflict; a matching fresh observation confirms success.
+Reload saved curation also checks ownership. Only an actual conditional
+confirmation says saved; generic photo echoes do not.
+
+After an uncertain result and deferred refresh, the fresh observation is shown
+without replacing the original draft/precondition. Fields stay locked; **Save
+curation** explicitly retries that exact original conditional request, including
+committed-rename recovery. It does not save against a silently adopted latest
+precondition, and changed owners may reject it. Use latest, keep draft against
+latest, or cancel are deliberate reconciliation choices; cancel re-reads and
+cannot undo a possibly committed write. A failed refresh remains disabled until
+read retry. Use latest and Keep draft are unavailable during any active read or
+save; Keep additionally requires an editable latest observation. Cancel and
+manual reload cannot escape an active request. The same pure legal-transition
+guards protect the reducer even if a UI control is forced enabled. Read/save
+completion must match both its active phase and current token; failed reads
+consume their token, and settled reconciliation cannot revive older completions.
+This remains URL/request-scoped through side/panel/gallery remounts, without a
+status-driven refresh loop or a legacy fallback.
+
+One bounded16-entry admin-session curation owner spans Direct Control, both split
+sides, gallery inspection and gallery close/reopen. Reload clears it. Comments have
+their separate bounded private owner; temporary selection still clears on gallery
+close. Neither uses browser storage. Late replies update only their original
+URL/request entry and never select or navigate another image. Provider facts,
+crop/pairing/preview and score1 playback advancement keep their existing owners.
+
+The read projection adds optional boolean `legacyEditable` for known external-only
+rows with NO saved or runtime local occurrences. Older servers default false.
+Only that observation exposes a separate keyboard-native **Legacy external
+controls · best effort** disclosure in Direct Control. These preserved generic
+controls remain optimistic/last-writer-wins, with no durable, cross-client or
+provider-refresh guarantee; their status says request sent, persistence unconfirmed.
+They are not a strict-save fallback. Errors, absent capability, mixed ownership,
+local divergence or unknown rows never enable them. Existing legacy Image Feeds
+and external callers are not migrated; do not treat their replies as strict saves.
+A later ownership change still requires a fresh observation; this is not an
+exclusive multi-process lock or a new identity model. Independent source review accepted R3; physical-device and provider checks remain separate.
+
 ### Conditional gallery curation — released in1.1.21
 
 In a gallery inspector, **Edit score / permanent membership** exposes explicit
 saved-score (integer1–10 or null) and strict boolean membership changes. Drafts
 remain separate from private comments, provider facts and temporary selection.
-Up to16 per-URL drafts survive navigation inside the mounted gallery; closing it
-or reloading clears them. Save is explicit; cancel reloads latest and cannot undo
+In1.1.21, up to16 per-URL drafts survive navigation inside the mounted gallery;
+closing it or reloading clears them. The accepted source above extends this to
+one admin-session lifetime across both curation surfaces. Save is explicit; cancel reloads latest and cannot undo
 an uncertain successful write. Query removal returns to the refreshed gallery.
 
 `GET /api/admin/photo-curation?url=<encoded-exact-url>` returns the image-bound

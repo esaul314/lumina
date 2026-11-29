@@ -7656,3 +7656,25 @@ presentation helpers without changing transport data. Screenshot inspection must
 complement outer bounds: a grid-to-stacked breakpoint can fit its box while its
 children overlap. Existing indoor-refresh browser oracle and pure history/actual
 SQLite->HTTP tests own the proof; no new state, timer or layout controller needed.
+
+
+## Reuse confirmation, not optimistic controls
+
+When a proven conditional editor gains another surface, move its bounded transient
+owner to the common session rather than duplicating persistence or drafts. Keep
+photo/side selection outside asynchronous save completion: update only the original
+URL/request entry. Revalidate changed canonical observations before enabling edits. Retain invalidations
+seen during pending effects in that same entry, then consume them once at settlement;
+a status dependency can loop, while component-local flags disappear on remount.
+A fresh read after an uncertain write must not replace its original retry payload
+or precondition: observation and deliberate reconciliation are different actions.
+Reconciliation also needs a legal ready phase with no live request tokens, not
+merely a cached latest value. Share that predicate with the UI, consume failure
+tokens, and reject stale completions in the wrong phase; view-only disclosure
+must not release the active operation.
+A retained legacy action must be visibly separate and explicitly unconfirmed;
+classify known external-only ownership at the producer, never infer permission
+from error prose or fall back after strict conflicts. Validate missing/old
+capability as disabled. Shared controls need target-size checks in their new
+container, not just the original gallery. Direct Control source-candidate tests
+cover these contracts; global legacy/provider migration remains deferred.

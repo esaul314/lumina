@@ -1,6 +1,52 @@
 # Lumina Product Roadmap
 
-Last updated: 2026-11-28
+Last updated: 2026-11-29
+
+## Selected renewed milestone1 — Direct Control curation, source accepted
+
+Release1.1.22 remains live. Extend the proven local conditional editor into Direct
+Control rather than trusting generic rating/membership echoes as saves. The compact
+default identifies current photo/split side; keyboard-native explicit save/cancel/
+reload and separate saved/draft/conflict/error states preserve deliberate control.
+One bounded16-entry admin-session draft owner spans Direct/gallery/close; comments
+and temporary selection retain their distinct lifetimes. Reuse the file CAS,
+playback reduction and bounded occurrence projection; no new store or schema.
+
+Current layer review: Direct selection derives the canonical frame; a refresh of
+rating/membership revalidates the observation, while URL/request-scoped replies
+cannot reselect another image. R1 review rejected a dropped invalidation during
+save. The R2 candidate retains it in the same image entry and uses one finite
+settlement epoch to re-read before confirming/editing. Newer values or mixed
+owners conflict. Uncertain saves retain their original draft/precondition for
+explicit identical retry; a fresh read never silently rebases that retry.
+Side/gallery remounts and actual held-ack/two-client file tests qualify this repair.
+R2 review then rejected reconciliation while retry/read tokens were active.
+The R3 candidate shares pure busy/ready/reconcile guards between UI and reducer:
+Use/Keep wait for settled ready, Keep requires editable latest, and adjacent
+cancel/edit/save/reload plus phase-bound completion guards cannot escape active
+requests. Actual held-read/retry tests cover both choices and mixed refusal.
+Independent review accepted R3 after six built cases, lifecycle probes and 194
+reducer assertions. R1/R2 rejection evidence remains retained.
+Local exact-owner edits alone receive durable
+confirmation. Preserve external-only legacy controls as an explicitly disclosed,
+unconfirmed best-effort entry when a server projection proves no local owners.
+Missing capability/errors, mixed ownership and local divergence never use legacy
+as a bypass. No reason-string inference or automatic fallback is involved.
+Legacy Image Feeds/external callers, global socket behavior and provider refresh
+remain unchanged; their optimistic/last-writer limits are remaining opportunities,
+not part of this milestone. Crop/pairing, preview, comments and score1 playback
+remain separate. Long-term identity/provider-safe editing remains deferred.
+
+Readiness and exact disposable HTTP/file/browser checks, candidate/assets/hashes,
+retained failures and independent-review assumptions have one native owner:
+`.agents/instruction-archives/direct-control-curation-20261128/`.
+Source accepted: 957 shared, 13 sensor, 466 native and 67 browser checks; lint
+and private build passed with inherited debt unchanged. Not yet deployed. Next:
+release and push this milestone, then select renewed milestone 2. Visual checks
+used disposable fixtures; physical TV, native zoom and assistive technology remain
+unverified.
+November Spotlight entry and existing monthly documentation-upkeep automation
+are preserved; no Spotlight refresh or automation change is part of this sprint.
 
 ## Current release — 1.1.22
 
@@ -108,6 +154,16 @@ movement in 900 same-context measurements; independent focused probes and
 adjacent breakpoint checks also passed. Native zoom and physical display and
 assistive-technology checks remain separate. The separate1.1.22 release receipt
 above owns deployment, preservation and publication evidence.
+
+### Planned — quieter, more compact indoor sparklines
+
+Blend the temperature and humidity lines into the weather panel instead of making
+the chart look like a bold inset box. Trim the empty space above the chart and
+keep the weather panel no taller in the same layout. Smaller labels are fine if
+they remain legible. Keep both series distinguishable without color alone, retain
+accessible summaries and honest gap/stale states, and preserve card geometry
+across refresh. Check light and dark slideshow backgrounds and the existing
+narrow, short and wide layouts.
 
 ## Previous release — 1.1.19
 
