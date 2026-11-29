@@ -758,6 +758,25 @@ writes; explicit saves and races are qualified in disposable fixtures. Named
 text first. Physical touch/AT/native zoom/provider/GPU/RSS acceptance remains
 separate. No API, persistence, provider or architecture-model change is included.
 
+### Recoverable Image Feeds sources — released in1.1.30
+
+Choose a scenic pool in Source Manager, then use the source's direct On/Off switch
+or labelled parameter fields. Configured counts, empty states and format help keep
+setup clear on narrow screens. On enables future crawls; it does not verify provider
+availability, and this panel does not start a crawl. Pending/error state belongs to
+that pool/source, and newer unsent input survives responses, panel and tab changes.
+After an uncertain request, use **Reload current settings** before a new deliberate
+edit: no obsolete parameter list is blindly retried. Fresh idle server observations
+remain directly editable. **Server accepted** describes runtime settings only;
+the existing best-effort writer does not establish durable disk commitment.
+
+Fresh qualification and guarded served-UI checks pass; live source mutations are
+intercepted, while real writes/failures/races use disposable fixtures. Named1.1.29
+rollback is retained. Refresh existing admin tabs normally, copying unsent text
+first: session drafts do not survive reload. No provider/persistence/API/schema or
+architecture-model change; physical touch/AT/native zoom/provider/GPU/RSS remain
+separate.
+
 ### Released collection gallery
 
 In Image Feeds, open **Gallery** to browse saved permanent

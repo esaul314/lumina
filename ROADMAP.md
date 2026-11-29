@@ -2,7 +2,31 @@
 
 Last updated: 2026-11-29
 
-## Current release — 1.1.29, photo-first Gallery inspector
+## Current release — 1.1.30, recoverable Image Feeds source setup
+
+Independently accepted renewed milestone1 now ships: explicit pool/provider/On-Off
+cards, immediate44px switches and scoped pending/error/read recovery preserve
+unsent/newer drafts through pool/panel/tab changes. Committed-observation settlement
+keeps ambiguous text; fresh idle observations remain directly editable. Runtime
+receipts are explicitly not disk verification; legacy REST/Socket/codec/writer and
+provider behavior are unchanged. Fresh963shared/13sensor/468native/77browser,
+lint/privatebuild and unchanged8graph strict debt pass. The initial inherited
+20ms clock-setup failure is retained; the exact unchanged browser rerun and input
+verifier pass. Assets are byte-identical to accepted R2. Six actual1.1.29 codec,
+latest-data/private preferences/history rollback cases pass; named prior artifact
+and assets remain retained. One native restart preserves fresh data/private fields,
+comments/settings/history and inactive automatic intent without forcing activation.
+Guarded actual served source Toggle/Add/Remove requests are intercepted before
+production; failure/recovery/newer draft/tab return and narrow/wide controls pass
+with0deliveredapplicationwrites. Private/provider/effectful climate reads are
+substituted; no live durability/provider-health or physical touch/AT/native zoom/
+GPU/RSS claim. Refresh old admin tabs normally; copy unsent text before reload.
+Release receipt owner:
+`.agents/instruction-archives/image-feeds-source-setup-release-20261129/`.
+Current renewed batch1/3; parent independently verifies release before selecting
+next source. No next-source, extra release, C4/model, Spotlight or schedule change.
+
+## Previous release — 1.1.29, photo-first Gallery inspector
 
 The independently accepted G1.2 inspector now ships: primary navigation above the
 photo, a persistent native modal during bounded page reads, contextual retry and
@@ -1183,9 +1207,10 @@ restoration. Initial source acceptance excluded deployment/push; the later1.1.10
 setup redesign remain unassessed, not implied complete by headless tests. Further
 Image Feeds optimization remains feedback, not automatic next-sprint authority.
 
-### Image Feeds source setup — independently accepted, 2026-11-29
+### Image Feeds source setup — released in1.1.30, 2026-11-29
 
-Renewed batch cycle 1 source accepted after R2 review; not yet released.
+Renewed batch cycle1 source accepted after R2 review, now separately released in1.1.30.
+The current release checkpoint owns rollout/preservation and guarded live limits.
 The exact1.1.29 private build clears an add field before a held request completes,
 shows an optimistic parameter, and carries a newer unsent draft into another pool.
 Its Add target is31px high. Scoped source cards now identify the current scenic
