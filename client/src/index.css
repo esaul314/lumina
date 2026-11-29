@@ -296,8 +296,9 @@ body {
   grid-row: 1;
   justify-self: flex-end;
   align-items: center;
-  gap: 20px;
-  width: min(760px, 100%);
+  gap: 12px;
+  padding: 16px;
+  width: min(640px, 100%);
   min-width: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 1px minmax(150px, .7fr);
@@ -326,7 +327,7 @@ body {
   font-size: 2rem;
   font-weight: 400;
   color: rgba(255, 255, 255, 0.95);
-  margin-top: 8px;
+  margin-top: 2px;
   text-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
 }
 
@@ -334,7 +335,7 @@ body {
   font-size: 1.4rem;
   font-weight: 400;
   color: rgba(255, 255, 255, 0.7);
-  margin-top: 4px;
+  margin-top: 2px;
   text-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
   display: flex;
   align-items: center;
@@ -346,26 +347,28 @@ body {
   color: var(--accent-color);
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  margin-top: 4px;
+  margin-top: 2px;
 }
 
 .indoor-environment {
-  font-size: 1rem;
+  font-size: clamp(12px, 1.1vw, 16px);
   font-weight: 400;
   color: rgba(255, 255, 255, 0.62);
   letter-spacing: 0.02em;
-  margin-top: 10px;
+  margin-top: 4px;
   white-space: normal;
 }
 
-/* ponytail: two compact wrapped lines keep refresh geometry stable; end-align
-   shorter readings beside their chart instead of leaving a blank row between. */
+/* ponytail: concise labeled metrics fit one stable row, including valid pressure;
+   remove the old empty reading track without shrinking the plot labels. */
 .indoor-readings {
-  height: 2.5em;
+  height: 1.25em;
   line-height: 1.25;
   align-content: end;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
 }
+
+.indoor-readings abbr { text-decoration: none; }
 
 .indoor-environment span {
   color: var(--accent-color);
@@ -388,9 +391,11 @@ body {
   background-color: rgba(255, 255, 255, 0.2);
 }
 
+/* Three bounded forecast slots keep same-context partial/unavailable refreshes
+   stationary; empty slots never invent a day or hide the unavailable status. */
 .weather-forecast {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-rows: repeat(3, minmax(24px, auto));
   gap: 12px;
 }
 
@@ -2501,12 +2506,12 @@ summary.remote-section-title::-webkit-details-marker {
   .clock-widget { grid-column: 1; grid-row: 1; max-width: 100%; }
   .clock-time { font-size: clamp(2rem, 12vw, 4rem); }
   .clock-date { font-size: 1rem; }
-  .weather-widget { display: flex; grid-column: 1; grid-row: 2; min-width: 0; width: 100%; max-width: 100%; padding: 16px; gap: 10px; flex-direction: column; align-items: stretch; }
+  .weather-widget { display: flex; grid-column: 1; grid-row: 2; min-width: 0; width: min(640px, 100%); max-width: 640px; padding: 12px; gap: 6px; flex-direction: column; align-items: stretch; }
   .weather-temp { font-size: 3rem; }
   .weather-icon-wrapper { font-size: 2.5rem; }
   .weather-condition { font-size: 1.3rem; }
   .weather-city { font-size: 0.85rem; white-space: normal; }
-  .indoor-environment { font-size: 0.85rem; white-space: normal; }
+  .indoor-environment { font-size: 12px; white-space: normal; }
   .weather-divider { width: 100%; height: 1px; }
   .weather-forecast { gap: 4px; }
   .forecast-day { font-size: 0.85rem; gap: 8px; }
@@ -2545,7 +2550,7 @@ summary.remote-section-title::-webkit-details-marker {
   .clock-time { font-size: 2rem; }
   .clock-period { font-size: 1rem; }
   .clock-date { font-size: 0.9rem; margin: 0; white-space: normal; }
-  .weather-widget { gap: 6px; }
+  .tv-dashboard-ui .weather-widget { padding: 6px 10px; gap: 4px; }
   .weather-main { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 8px; }
   .weather-temp-row { grid-column: 1; grid-row: 1 / 4; gap: 8px; }
   .weather-temp { font-size: 2.5rem; }
@@ -2553,7 +2558,7 @@ summary.remote-section-title::-webkit-details-marker {
   .weather-condition { font-size: 1rem; }
   .weather-humidity { font-size: 0.85rem; }
   .weather-city { font-size: 0.8rem; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-  .indoor-environment { grid-column: 1 / -1; margin-top: 4px; }
+  .indoor-environment { grid-column: 1 / -1; margin-top: 2px; }
   .forecast-day svg { width: 20px; height: 20px; flex-shrink: 0; }
   .photo-info-widget { width: 100%; gap: 4px; }
   .photo-title { font-size: 1rem; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
@@ -2604,7 +2609,7 @@ summary.remote-section-title::-webkit-details-marker {
 @media (max-width: 1200px) and (max-height: 740px) {
   .weather-main { gap: 2px 8px; }
   .weather-condition, .weather-humidity, .weather-city, .indoor-environment, .forecast-day { font-size: 12px; line-height: 14px; }
-  .weather-forecast { gap: 2px; }
+  .weather-forecast { gap: 2px; grid-template-rows: repeat(3, minmax(16px, auto)); font-size: 12px; line-height: 16px; }
   .forecast-day svg { width: 16px; height: 16px; }
 }
 

@@ -197,7 +197,7 @@ const isIndoorSparkSample = value => {
  * Revalidate the existing UI clock/profile/location so an old response cannot
  * continue plotting after it becomes stale or its context changes.
  * @param {any} environment @param {any} weather @param {number} now */
-export const projectIndoorSparkline = (environment, weather, now) => {
+const projectObservedIndoorSparkline = (environment, weather, now) => {
   const unit = environment?.units?.temperature === 'F' ? 'F' : 'C';
   const blankSeries = [{ key: 'temperature', label: 'T', unit: '°' + unit }, { key: 'humidity', label: 'H', unit: '%' }]
     .map(series => ({ ...series, scale: '—', path: '', singletons: /** @type {Array<{x:number,y:number}>} */ ([]), count: 0, observedRange: '—', firstAt: '', lastAt: '' }));
@@ -262,4 +262,87 @@ export const projectIndoorSparkline = (environment, weather, now) => {
       + series.map(row => row.count ? `${row.key} observed range ${row.observedRange}${row.unit}, ${row.count} points from ${row.firstAt} to ${row.lastAt}; independent scale ${row.scale}${row.unit}.`
         : row.key + ' history missing or not plottable.').join(' ')
       + ' Temperature solid; humidity dashed. Only adjacent observations within 90 minutes connect; gaps are not interpolated.' };
+};
+
+
+/** Compact immutable observation, never a second poll/store or a recursively
+ * retained environment. Raw hourly samples keep their original endpoint.
+ * @param {any} environment */
+const historySnapshot = environment => environment ? {
+  enabled: environment.enabled, stale: environment.stale, source: environment.source,
+  device: environment.device, observedAt: environment.observedAt, sparkline: environment.sparkline
+} : null;
+/** @param {any} snapshot @param {number} now */
+const snapshotChart = (snapshot, now) => projectObservedIndoorSparkline(snapshot,
+  { location: { lat: snapshot?.sparkline?.latitude, lon: snapshot?.sparkline?.longitude } }, now);
+/** @param {any} chart */
+const plottedKeys = chart => chart.series.filter((/** @type {any} */ series) => series.count > 0).map((/** @type {any} */ series) => series.key);
+/** @param {any} environment */
+export const clearIndoorHistory = environment => !environment || !environment.lastHistory && environment.sparkline?.status === 'unavailable' && environment.latestObservedAt === null
+  ? environment : { ...environment, lastHistory: null, latestObservedAt: null, sparkline: { status: 'unavailable', samples: [] } };
+
+/** Invalidate in the existing weather-success shell, including a return to an
+ * earlier location: old context cannot reappear without a new observation.
+ * @param {any} environment @param {any} weather */
+export const matchIndoorHistoryLocation = (environment, weather) => {
+  const snapshots = [environment?.lastHistory, environment].filter(snapshot => snapshot?.sparkline?.latitude !== undefined);
+  const { lat, lon } = weather?.location || {};
+  return snapshots.some(snapshot => !finiteHistoryMetric(lat) || !finiteHistoryMetric(lon)
+    || snapshot.sparkline.latitude !== lat || snapshot.sparkline.longitude !== lon)
+    ? clearIndoorHistory(environment) : environment;
+};
+
+/** One existing environment owner retains at most one proven26-row snapshot.
+ * An incomplete response never combines old/new samples into an invented series.
+ * @param {any} current @param {any} reply @param {number} now */
+export const updateIndoorEnvironment = (current, reply, now) => {
+  const received = reply && typeof reply === 'object' && !Array.isArray(reply) && !reply.error;
+  const next = received ? { ...reply, lastHistory: null }
+    : current ? { ...current, trend: null, sparkline: { status: 'error', samples: [] }, lastHistory: null } : null;
+  if (!next) return null;
+  const prior = current?.lastHistory || historySnapshot(current), priorChart = snapshotChart(prior, now);
+  const previous = plottedKeys(priorChart).length ? prior : null;
+  const history = next.sparkline;
+  const chart = snapshotChart(next, now), keys = plottedKeys(chart);
+  const observed = typeof next.observedAt === 'string' ? Date.parse(next.observedAt) : NaN;
+  const wrongClock = next.observedAt != null && (!Number.isFinite(observed) || observed > now);
+  const sameContext = current && next.device === current.device && next.source === current.source
+    && ['latitude','longitude'].every(key => next.sparkline?.[key] === undefined || (current.sparkline?.[key] ?? current.lastHistory?.sparkline?.[key]) === undefined
+      || next.sparkline[key] === (current.sparkline?.[key] ?? current.lastHistory?.sparkline?.[key]));
+  const frontier = sameContext ? Math.max(...(current.latestObservedAt === undefined ? [current.observedAt] : [current.latestObservedAt])
+    .map(value => typeof value === 'string' ? Date.parse(value) : NaN).filter(value => Number.isFinite(value) && value <= now), -Infinity) : -Infinity;
+  if (received && Number.isFinite(observed) && observed < frontier) return current;
+  const newest = Math.max(frontier, Number.isFinite(observed) && observed <= now ? observed : -Infinity);
+  next.latestObservedAt = Number.isFinite(newest) ? new Date(newest).toISOString() : null;
+  const unproven = next.enabled !== true || ![false,true].includes(next.stale) || wrongClock
+    || !/^env-v1-[a-f0-9]{64}$/.test(next.device) || typeof next.source !== 'string' || !next.source
+    || previous && (next.device !== previous.device || next.source !== previous.source);
+  const changedHistory = previous && history && ['device','source','latitude','longitude'].some(key =>
+    history[key] !== undefined && history[key] !== previous.sparkline[key]);
+  const malformed = history != null && (typeof history !== 'object' || Array.isArray(history)
+    || !['observed','missing','error','unavailable','stale'].includes(history.status)
+    || ['observed','missing'].includes(history.status) && chart.status === 'unavailable');
+  if (unproven || changedHistory || malformed) return next;
+  if (received && previous && Number.isFinite(observed) && observed < Date.parse(previous.observedAt)) return current;
+  const keepPrevious = previous && plottedKeys(priorChart).some((/** @type {string} */ key) => !keys.includes(key));
+  return { ...next, lastHistory: keepPrevious ? previous : keys.length ? historySnapshot(next) : null };
+};
+
+/** Current projection remains strict; only an explicitly retained, compatible,
+ * still-within10minutes snapshot may bridge an incomplete replacement.
+ * @param {any} environment @param {any} weather @param {number} now */
+export const projectIndoorSparkline = (environment, weather, now) => {
+  const current = projectObservedIndoorSparkline(environment, weather, now), saved = environment?.lastHistory;
+  const observed = typeof environment?.observedAt === 'string' ? Date.parse(environment.observedAt) : NaN;
+  if (!saved || environment.observedAt != null && (!Number.isFinite(observed) || observed > now)
+    || environment.enabled !== true || ![false,true].includes(environment.stale)
+    || environment.device !== saved.device || environment.source !== saved.source) return current;
+  const previous = projectObservedIndoorSparkline({ ...saved, units: environment.units }, weather, now);
+  const keys = plottedKeys(previous);
+  if (!keys.length || keys.every((/** @type {string} */ key) => plottedKeys(current).includes(key))) return current;
+  const age = Math.max(0, Math.floor((now - Date.parse(saved.observedAt)) / 60000));
+  const reason = current.status === 'error' ? 'error' : plottedKeys(current).length ? 'partial' : current.status;
+  return { ...previous, status: current.status, retained: true, compactText: age + 'm old · ' + reason,
+    summary: 'Last compatible plot retained after ' + reason + ' refresh; observation age ' + age + ' minutes. '
+      + previous.summary + ' Current readings are separate; no new observations or interpolated points were added.' };
 };

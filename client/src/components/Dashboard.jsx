@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Sun, Cloud, CloudRain, CloudSnow, MapPin, Settings, X, Check, RefreshCw, Droplets } from 'lucide-react';
 import { readJson } from '../api/jsonClient.js';
 import { patchState, selectCategories, setScreensaverActive as requestScreensaverState } from '../api/luminaClient';
@@ -16,7 +16,7 @@ import {
 } from '../state/frameSelectors';
 import { toCssImageUrl } from '../state/cssImage.js';
 import { formatClockParts } from '../state/clock.js';
-import { convertPressure, convertTemperature, projectIndoorSparkline, formatEnvironmentMetric, projectForecastDays } from '../state/environmentHistory.js';
+import { convertPressure, convertTemperature, projectIndoorSparkline, updateIndoorEnvironment, matchIndoorHistoryLocation, clearIndoorHistory, formatEnvironmentMetric, projectForecastDays } from '../state/environmentHistory.js';
 import { isEscapeKey, isScreensaverDismissalActivity } from '../state/screensaverActivity.js';
 import { buildMediaOriginProbeUrl, decideMediaFailure } from '../state/mediaRecovery.js';
 import { getPhotoSlideTitle, projectSplitSlideTitles } from '../state/photoTitles.js';
@@ -105,6 +105,7 @@ function Dashboard({ state, socket, connectionInfo, allowScreensaverDismissal = 
   const displayedPrimaryUrl = displayedSlide?.url;
   const clockParts = formatClockParts(currentTime);
   const indoorSparkline = projectIndoorSparkline(environment, weather, currentTime.getTime());
+  const environmentReceipts = useRef({ generation: 0, request: 0, settled: 0, enabled: Boolean(state.widgets.weather && state.widgets.indoorEnvironment), location: null });
   const forecastDays = projectForecastDays(weather?.daily);
   const indoorPressure = convertPressure(environment?.indoor?.pressureRelativeHpa, environment?.units?.pressure);
 
@@ -116,15 +117,39 @@ function Dashboard({ state, socket, connectionInfo, allowScreensaverDismissal = 
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
+  useLayoutEffect(() => {
+    const owner = environmentReceipts.current;
+    const enabled = Boolean(state.widgets.weather && state.widgets.indoorEnvironment);
+    const location = weather?.location ? JSON.stringify([weather.location.lat, weather.location.lon]) : null;
+    if (enabled !== owner.enabled || owner.location !== null && location !== owner.location) {
+      owner.generation++;
+      setEnvironment(clearIndoorHistory);
+    }
+    owner.enabled = enabled;
+    owner.location = location;
+  }, [state.widgets.weather, state.widgets.indoorEnvironment, weather?.location?.lat, weather?.location?.lon]);
+
   useEffect(() => {
     let cancelled = false;
+    // Commit the response and its clock together: a valid subsecond observation
+    // must not look future-dated until the next existing display-clock tick.
+    const receive = (data, generation, request, enabled) => {
+      const owner = environmentReceipts.current;
+      if (cancelled || !enabled || !owner.enabled || generation !== owner.generation || request < owner.settled) return;
+      owner.settled = request;
+      const now = Date.now();
+      setCurrentTime(new Date(now));
+      setEnvironment(current => updateIndoorEnvironment(current, data, now));
+    };
     const fetchEnvironment = async () => {
+      const { generation, enabled } = environmentReceipts.current;
+      const request = ++environmentReceipts.current.request;
       try {
         const data = await readJson('/api/environment');
-        if (!cancelled) setEnvironment(current => data && !data.error ? data : current ? { ...current, trend: null, sparkline: { status: 'error', samples: [] } } : null);
+        receive(data, generation, request, enabled);
       } catch (error) {
         console.error('Failed to load indoor environment data', error);
-        if (!cancelled) setEnvironment(current => current ? { ...current, trend: null, sparkline: { status: 'error', samples: [] } } : null);
+        receive(null, generation, request, enabled);
       }
     };
     fetchEnvironment();
@@ -170,6 +195,7 @@ function Dashboard({ state, socket, connectionInfo, allowScreensaverDismissal = 
       const data = await readJson('/api/weather');
       if (data && !data.error) {
         setWeather(data);
+        setEnvironment(current => matchIndoorHistoryLocation(current, data));
       }
     } catch (e) {
       console.error('Failed to load weather data', e);
@@ -951,7 +977,7 @@ function Dashboard({ state, socket, connectionInfo, allowScreensaverDismissal = 
                       <span>Indoor</span>{' '}
                       {environment?.enabled && environment.indoor ? <>
                         {`${formatEnvironmentMetric(convertTemperature(environment.indoor.temperatureC, environment.units?.temperature))}°${environment.units?.temperature || 'C'}`}
-                        {` · ${formatEnvironmentMetric(environment.indoor.humidityPercent)}% humidity`}
+                        {' · '}<abbr title="Relative humidity">{formatEnvironmentMetric(environment.indoor.humidityPercent)}% RH</abbr>
                         {indoorPressure !== null && ` · ${Math.round(indoorPressure)} ${environment.units?.pressure || 'hPa'}`}
                       </> : 'Current reading unavailable'}
                     </div>
