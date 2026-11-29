@@ -328,3 +328,18 @@ export function getPhotoCropState(state, url, fallbackPercent = undefined, fallb
     cropPositionY: photo?.cropPositionY ?? fallbackPositionY
   };
 }
+
+
+/**
+ * One observed URL anchors the deck; removal keeps the nearest valid position.
+ * Duplicates remain occurrences, not a new identity or deduplication scheme.
+ * @param {ClientPhoto[]|null|undefined} photos
+ * @param {{url:string|null,index:number}} cursor
+ */
+export const projectRatingDeck = (photos, cursor) => {
+  const list = photos ?? [];
+  const position = Math.min(Math.max(Number.isSafeInteger(cursor.index) ? cursor.index : 0, 0), Math.max(0, list.length - 1));
+  const retained = list[position]?.url === cursor.url ? position : list.findIndex(photo => photo.url === cursor.url);
+  const index = retained >= 0 ? retained : position;
+  return { index, photo: list[index] ?? null };
+};

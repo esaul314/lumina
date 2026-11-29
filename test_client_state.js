@@ -122,12 +122,26 @@ async function runClientStateTests({
   });
 
   const {
+    projectRatingDeck,
     applyPhotoEvent,
     getConfirmedPhotoPatch,
     normalizeSnapshot: normalizeClientSnapshot,
     normalizeSnapshotResponse,
     projectPhotoEvent
   } = await importClientModule('./client/src/state/frameSelectors.js');
+  assertTest('Rating Deck cursor retains observed URL across refresh and clamps removal without mutating photos', () => {
+    const a=Object.freeze({url:'a'}),b=Object.freeze({url:'b'}),c=Object.freeze({url:'c'});
+    const photos=Object.freeze([a,b,c]),cursor=Object.freeze({url:'b',index:1});
+    assert.deepStrictEqual(projectRatingDeck(photos,cursor),{index:1,photo:b});
+    assert.deepStrictEqual(projectRatingDeck([c,a,b],cursor),{index:2,photo:b});
+    assert.deepStrictEqual(projectRatingDeck([c,b],{url:'b',index:2}),{index:1,photo:b});
+    assert.deepStrictEqual(projectRatingDeck([a,c],cursor),{index:1,photo:c});
+    assert.deepStrictEqual(projectRatingDeck([a],cursor),{index:0,photo:a});
+    assert.deepStrictEqual(projectRatingDeck([],cursor),{index:0,photo:null});
+    assert.deepStrictEqual(projectRatingDeck(null,{url:null,index:NaN}),{index:0,photo:null});
+    assert.deepStrictEqual(projectRatingDeck([a,b,b],{url:'b',index:2}),{index:2,photo:b});
+    assert.deepStrictEqual(cursor,{url:'b',index:1});assert.deepStrictEqual(photos,[a,b,c]);
+  });
   const { projectJobEvent, projectJobStatus } = await importClientModule('./client/src/state/jobStatus.js');
   const { projectCredentialSaveStatus } = await importClientModule('./client/src/state/credentialStatus.js');
   const credentialStatusSource = fs.readFileSync(
