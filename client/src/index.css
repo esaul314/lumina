@@ -2619,3 +2619,6 @@ summary.remote-section-title::-webkit-details-marker {
 .photo-comment-conflict small { display: block; }
 
 .direct-curation-context { font-size: .82rem; overflow-wrap: anywhere; }
+
+/* Deck navigation and explicit actions remain full keyboard/touch targets. */
+.image-feeds-rating .remote-btn { min-width: 44px; min-height: 44px; }
