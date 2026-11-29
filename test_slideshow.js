@@ -939,7 +939,8 @@ const environmentTrendCases = [
     await expect(page.locator('.indoor-readings')).toContainText('71.6°F');
     await expect(page.locator('.indoor-readings')).toContainText('1015 hPa');
     fixture.environmentControl.fail=true;await page.clock.fastForward(60000);
-    await expect(page.locator('.indoor-sparkline')).toHaveAttribute('aria-label',/history error/);
+    await expect(page.locator('.indoor-sparkline')).toHaveAttribute('aria-label',/Last compatible plot retained after error refresh/);
+    await expect(page.locator('.indoor-sparkline').locator('path,circle')).toHaveCount(2); // Actual recorded singleton for each metric, not current readings added to history.
     await expect(page.locator('.indoor-readings')).toContainText('71.6°F');
     fixture.environmentControl.fail=false;await page.clock.fastForward(60000);
     await expect(page.locator('.indoor-sparkline')).toHaveAttribute('aria-label',/Indoor trailing 24 elapsed/);
@@ -2187,6 +2188,227 @@ async function runGalleryCurationEdit(browser) {
 }
 
 // Measure content edges, not just CSS declarations or total document height.
+
+
+async function runWeatherReceiptRaces(browser){
+ const out=captureDirectory,results=[];
+ const baseAt=Date.now(),current={enabled:true,stale:false,source:'ecowitt-gw1200',device:environmentDeviceKey({activeDeviceId:'fixture',devices:[{id:'fixture',adapterId:'ecowitt-local-http',baseUrl:'http://fixture.example.test'}]}),observedAt:new Date(baseAt).toISOString(),indoor:{temperatureC:22,humidityPercent:50,pressureRelativeHpa:1015},units:{temperature:'C'}};
+ for(const mode of (process.env.LUMINA_WEATHER_RACE_MODE?[process.env.LUMINA_WEATHER_RACE_MODE]:['overlap','overlap-failure','disable','weather-off','location-cycle'])){const control={current:structuredClone(current)};await withFixture(browser,async({page,fixture})=>{
+ let held,holdNext=false,partial=false,fail=false,replies=0,requests=0;const chart=page.locator('.indoor-sparkline'),reading=page.locator('.indoor-readings');
+ await page.mouse.move(0,0);await page.route('**/api/environment',async route=>{requests++;const holding=holdNext,part=partial,bad=fail;if(holding)holdNext=false;const response=await route.fetch(),raw=await response.json(),body=raw.enabled?{...raw,sparkline:selectIndoorSparkline({environment:raw,weather:fixture.weather,readings:fixture.sensorHistory.history(),now:Date.parse(raw.observedAt)})}:raw;if(holding){held={route,response,body};return;}if(bad)await route.fulfill({status:503,contentType:'application/json',body:'{"error":"Fixture failure"}'});else await route.fulfill({response,json:part?{...body,sparkline:{...body.sparkline,samples:body.sparkline.samples.map(s=>({...s,temperatureC:null}))}}:body});replies++;});
+ Array.from({length:25},(_,h)=>fixture.sensorHistory.record({environment:{...current,observedAt:new Date(baseAt-h*3600000).toISOString(),indoor:{temperatureC:22-h/12,humidityPercent:50+h/4}},weather:fixture.weather}));
+ const poll=async()=>{const n=replies;await page.clock.fastForward(60000);await expect.poll(()=>replies).toBeGreaterThan(n);await page.clock.runFor(30);};
+ const set=(at,temp)=>{control.current={...current,observedAt:new Date(at).toISOString(),indoor:{...current.indoor,temperatureC:temp}};fixture.sensorHistory.record({environment:control.current,weather:fixture.weather});};
+ const pixels=async phase=>{const svg=chart.locator('svg'),normal=await svg.screenshot(),counts={};for(const key of ['temperature','humidity']){const group=svg.locator('g.'+key);await group.evaluate(e=>e.style.visibility='hidden');let hidden;try{hidden=await svg.screenshot();}finally{await group.evaluate(e=>e.style.removeProperty('visibility'));}counts[key]=await page.evaluate(async pair=>{const arrays=[];for(const src of pair){const i=new Image();i.src='data:image/png;base64,'+src;await i.decode();const c=document.createElement('canvas');c.width=i.width;c.height=i.height;const x=c.getContext('2d');x.drawImage(i,0,0);arrays.push(x.getImageData(0,0,c.width,c.height).data);}let n=0;for(let j=0;j<arrays[0].length;j+=4)if(Math.abs(arrays[0][j]-arrays[1][j])+Math.abs(arrays[0][j+1]-arrays[1][j+1])+Math.abs(arrays[0][j+2]-arrays[1][j+2])>32)n++;return n;},[normal.toString('base64'),hidden.toString('base64')]);}fs.writeFileSync(path.join(out,mode+'-'+phase+'.png'),normal);return {phase,pixels:counts,reading:await reading.innerText(),summary:await chart.getAttribute('aria-label'),requests};};
+ try{
+ await page.setViewportSize({width:1280,height:720});await poll();await expect(chart.locator('path')).toHaveCount(2);
+ if(mode==='overlap'||mode==='overlap-failure'){
+  set(baseAt+60000,25);holdNext=true;await page.clock.fastForward(60000);await expect.poll(()=>Boolean(held)).toBe(true);
+  set(baseAt+120000,35);partial=true;await poll();await expect(reading).toContainText('35.0°C');const newer=await pixels('newer-partial');assert(newer.pixels.temperature>8&&newer.pixels.humidity>8);assert(newer.summary.includes('retained'));
+  if(mode==='overlap-failure')await held.route.fulfill({status:503,contentType:'application/json',body:'{"error":"Late fixture failure"}'});else await held.route.fulfill({response:held.response,json:held.body});held=null;await page.clock.runFor(100);await expect(reading).toContainText('35.0°C');const older=await pixels('older-ignored');assert.equal(older.summary,newer.summary);assert.deepEqual(older.pixels,newer.pixels);results.push({mode,newer,older});partial=false;set(baseAt+180000,36);await poll();await expect(reading).toContainText('36.0°C');
+ }else if(mode==='disable'||mode==='weather-off'){
+  holdNext=true;await page.clock.fastForward(60000);await expect.poll(()=>Boolean(held)).toBe(true);await fixture.dispatch(decodeStatePatchCommand({widgets:mode==='disable'?{indoorEnvironment:false}:{weather:false}}));await expect(chart).toHaveCount(0);await fixture.dispatch(decodeStatePatchCommand({widgets:mode==='disable'?{indoorEnvironment:true}:{weather:true}}));await expect(chart).toHaveCount(1);await expect(chart.locator('path,circle')).toHaveCount(0);const before=await pixels('after-reenable-before-old-reply');const count=requests;
+  await held.route.fulfill({response:held.response,json:held.body});held=null;await page.clock.runFor(100);await expect(chart.locator('path,circle')).toHaveCount(0);const after=await pixels('old-success-ignored');assert.deepEqual(after.pixels,{temperature:0,humidity:0});assert.equal(requests,count);await poll();await expect(chart.locator('path')).toHaveCount(2);results.push({mode,before,after,noRequestAfterReenable:true,eventualNormalPollRecovers:true});
+ }else if(mode==='location-cycle'){
+  holdNext=true;await page.clock.fastForward(60000);await expect.poll(()=>Boolean(held)).toBe(true);fail=true;let weatherReplies=0;await page.route('**/api/weather',async route=>{await route.fulfill({json:fixture.weather});weatherReplies++;});
+  for(const [i,lat]of [13,12].entries()){fixture.weather.location.lat=lat;const n=weatherReplies;await page.clock.fastForward(1800000);await expect.poll(()=>weatherReplies).toBeGreaterThan(n);await page.clock.setSystemTime(new Date(baseAt+(i+3)*60000));await page.clock.runFor(1000);await expect(chart.locator('path,circle')).toHaveCount(0);}
+  const before=await pixels('returned-A-no-valid-reply');await held.route.fulfill({response:held.response,json:held.body});held=null;await page.clock.runFor(100);await expect(chart.locator('path,circle')).toHaveCount(0);const after=await pixels('old-A-success-ignored');assert.deepEqual(after.pixels,{temperature:0,humidity:0});fail=false;await poll();await expect(chart.locator('path')).toHaveCount(2);results.push({mode,controlledClockAgeIsolation:true,before,after,eventualNormalPollRecovers:true});
+ }
+ }finally{if(held)await held.route.abort().catch(()=>{});}
+},portraitPhotos().filter(p=>!p.url.includes('broken')),{widgets:{clock:true,weather:true,indoorEnvironment:true,qrcode:true},environmentControl:control});}
+
+ fs.writeFileSync(path.join(out,'weather-receipt-races.json'),JSON.stringify(results,null,2));
+ console.log('PASS: weather newest partial frontier and invalidated held successes/failures require normal fresh poll');
+}
+
+async function runWeatherPanelContinuity(browser) {
+  const record=process.env.LUMINA_WEATHER_PANEL_RECORD==='1';
+  const geometryOnly=process.env.LUMINA_WEATHER_PANEL_GEOMETRY_ONLY==='1';
+  const baseline=process.env.LUMINA_WEATHER_PANEL_BASELINE?JSON.parse(fs.readFileSync(process.env.LUMINA_WEATHER_PANEL_BASELINE,'utf8')):null;
+  const current={enabled:true,stale:false,source:'ecowitt-gw1200',
+    device:environmentDeviceKey({activeDeviceId:'fixture',devices:[{id:'fixture',adapterId:'ecowitt-local-http',baseUrl:'http://fixture.example.test'}]}),
+    observedAt:new Date().toISOString(),indoor:{temperatureC:22,humidityPercent:50,pressureRelativeHpa:1015},units:{temperature:'C'}};
+  const measurements=[],frames=[],requests=[];
+  await withFixture(browser,async({page,fixture})=>{
+    let replies=0,project=body=>body,held=null,mode='normal';
+    page.on('request',r=>{if(new URL(r.url()).pathname.startsWith('/api/environment'))requests.push(new URL(r.url()).pathname);});
+    await page.route('**/api/environment',async route=>{
+      const response=await route.fetch(),body=await response.json();
+      if(mode==='held'){held={route,response,body};return;}
+      await route.fulfill({response,json:project(body)});replies++;
+    });
+    const seed=()=>Array.from({length:25},(_,h)=>fixture.sensorHistory.record({environment:{...current,
+      observedAt:new Date(Date.parse(current.observedAt)-h*3600000).toISOString(),
+      indoor:{temperatureC:22-h/12,humidityPercent:50+h/4}},weather:fixture.weather}));
+    const poll=async change=>{
+      project=change||((body)=>body);await page.clock.setSystemTime(new Date(current.observedAt));
+      const before=replies,requestCount=requests.length;await page.clock.fastForward(60000);
+      await expect.poll(()=>replies).toBeGreaterThan(before);await page.clock.runFor(50);assert.equal(requests.length,requestCount+1,'one existing environment request per interval');
+    };
+    seed();await page.setViewportSize({width:1280,height:720});await poll();
+    const chart=page.locator('.indoor-sparkline');
+    await expect(chart.locator('path')).toHaveCount(2);
+    const sample=async phase=>{
+      const svg=chart.locator('svg'),normal=await svg.screenshot(),pixels={};
+      for(const key of ['temperature','humidity']){
+        const group=svg.locator('g.'+key);const previous=await group.getAttribute('style');
+        let hidden;
+        try{await group.evaluate(el=>{el.style.visibility='hidden';});hidden=await svg.screenshot();}
+        finally{await group.evaluate((el,value)=>{if(value===null)el.removeAttribute('style');else el.setAttribute('style',value);},previous);}
+        pixels[key]=await page.evaluate(async pair=>{
+          const images=await Promise.all(pair.map(async data=>{const image=new Image();image.src='data:image/png;base64,'+data;await image.decode();return image;}));
+          const arrays=images.map(image=>{const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height;const ctx=canvas.getContext('2d');ctx.drawImage(image,0,0);return ctx.getImageData(0,0,image.width,image.height).data;});
+          let count=0;for(let i=0;i<arrays[0].length;i+=4)if(Math.abs(arrays[0][i]-arrays[1][i])+Math.abs(arrays[0][i+1]-arrays[1][i+1])+Math.abs(arrays[0][i+2]-arrays[1][i+2])>32)count++;
+          return count;
+        },[normal.toString('base64'),hidden.toString('base64')]);
+      }
+      const row={phase,at:await page.evaluate(()=>Date.now()),pixels,summary:await chart.getAttribute('aria-label'),
+        marks:await chart.locator('path,circle').count(),axis:await chart.locator('.sparkline-time-axis').innerText()};
+      frames.push(row);fs.writeFileSync(path.join(captureDirectory,'continuity-'+phase+'.png'),normal);
+      return row;
+    };
+    const both=async phase=>{
+      const row=await sample(phase);
+      if(!record&&!geometryOnly)assert(Object.values(row.pixels).every(n=>n>8),'both series remain actually painted '+phase+' '+JSON.stringify(row));
+      return row;
+    };
+    await both('fresh');
+
+    // A fresh poll response may arrive BETWEEN display-clock ticks. Its real
+    // timestamp is valid now, not necessarily against the last rendered second.
+    mode='held';await page.clock.fastForward(60000);await expect.poll(()=>Boolean(held)).toBe(true);
+    await page.clock.runFor(250);
+    const validAt=await page.evaluate(()=>Date.now()-25);
+    const newlyObserved={...current,observedAt:new Date(validAt).toISOString(),indoor:{...current.indoor,temperatureC:23.7}};
+    fixture.sensorHistory.record({environment:newlyObserved,weather:fixture.weather});
+    const observedBody={...newlyObserved,sparkline:selectIndoorSparkline({environment:newlyObserved,weather:fixture.weather,readings:fixture.sensorHistory.history(),now:validAt})};
+    await held.route.fulfill({response:held.response,json:observedBody});held=null;mode='normal';
+    await expect(page.locator('.indoor-readings')).toContainText('23.7°C');
+    const noAdditionalPoll=requests.length;
+    for(const delay of [0,200,1000]){
+      await page.clock.runFor(delay);const row=await both('subsecond-'+delay);
+      row.responseObservedAt=newlyObserved.observedAt;row.timestampAlreadyPast=row.at>=validAt;
+    }
+    assert.equal(requests.length,noAdditionalPoll,'clock catch-up does not require another request');
+    await poll();await both('after-subsecond');
+
+    mode='held';await page.clock.setSystemTime(new Date(current.observedAt));
+    const before=requests.length;await page.clock.fastForward(60000);await expect.poll(()=>Boolean(held)).toBe(true);
+    assert.equal(requests.length,before+1);
+    for(const delay of [0,100,300]){await page.clock.runFor(delay);await both('delayed-'+delay);}
+    await held.route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Fixture refresh unavailable'})});held=null;mode='normal';
+    await page.clock.runFor(50);
+    for(const delay of [0,100,300]){await page.clock.runFor(delay);await both('failed-'+delay);}
+    await poll();await both('recovered');
+    fixture.environmentControl.current.stale=true;await poll();await both('adapter-stale');
+    fixture.environmentControl.current.stale=false;await poll();await both('adapter-recovered');
+    await poll(body=>({...body,units:{temperature:'F',pressure:'inHg'},sparkline:{...body.sparkline,samples:body.sparkline.samples.map(row=>({...row,temperatureC:null}))}}));
+    await both('partial');await poll();await both('partial-recovered');
+    await poll(body=>({...body,sparkline:{...body.sparkline,samples:[]}}));await both('empty');
+    await poll();await both('empty-recovered');
+    await poll(body=>({...body,sparkline:{...body.sparkline,device:'unknown'}}));
+    const incompatible=await sample('incompatible');assert.deepEqual(incompatible.pixels,{temperature:0,humidity:0},'unproven history never retained');
+    await poll();await both('compatible-returned');
+    if(!record&&!geometryOnly){
+      // Existing10minute observation limit still wins over continuity, with no extra poll.
+      await page.clock.setSystemTime(new Date(Date.parse(current.observedAt)+600001));await page.clock.runFor(1000);
+      const expired=await sample('expired');assert.deepEqual(expired.pixels,{temperature:0,humidity:0});assert(expired.summary.includes('stale'));
+      await poll();await both('fresh-after-expiry');
+
+      // Hold environment replies while the EXISTING weather poll changes context.
+      let weatherReplies=0;
+      await page.route('**/api/weather',async route=>{await route.fulfill({json:fixture.weather});weatherReplies++;});
+      for(const [name,latitude] of [['changed-location',13],['returned-location-pending',12]]){
+        fixture.weather.location.lat=latitude;mode='held';const beforeWeather=weatherReplies;
+        await page.clock.fastForward(1800000);
+        await expect.poll(()=>Boolean(held)).toBe(true);await expect.poll(()=>weatherReplies).toBeGreaterThan(beforeWeather);
+        await page.clock.setSystemTime(new Date(current.observedAt));await page.clock.runFor(1000);
+        const row=await sample(name);assert.deepEqual(row.pixels,{temperature:0,humidity:0},'changed context cannot resurrect saved plot');
+        await held.route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Held fixture refresh'})});
+        held=null;mode='normal';await page.clock.runFor(50);
+      }
+      await page.unroute('**/api/weather');await poll();await both('location-new-valid-reply');
+      await fixture.dispatch(decodeStatePatchCommand({widgets:{indoorEnvironment:false}}));
+      await expect(chart).toHaveCount(0);
+      await fixture.dispatch(decodeStatePatchCommand({widgets:{indoorEnvironment:true}}));
+      const enabled=await sample('enabled-awaiting-new-reply');assert.deepEqual(enabled.pixels,{temperature:0,humidity:0});
+      await poll();await both('enabled-new-valid-reply');
+      await poll(body=>({...body,indoor:null,observedAt:null,sparkline:{status:'unavailable',samples:[]}}));
+      await both('missing-current');await expect(page.locator('.indoor-readings')).toContainText('Current reading unavailable');
+      await poll();await both('current-returned');
+
+    }
+
+    // Existing30minute weather poll: forecast availability is a refresh state,
+    // not widget enablement or permission to move the whole card.
+    const forecastRefresh=[];
+    const daily=structuredClone(fixture.weather.daily);let weatherReplies=0;
+    await page.setViewportSize({width:320,height:568});
+    await page.route('**/api/weather',async route=>{await route.fulfill({json:fixture.weather});weatherReplies++;});
+    const forecastReference=await page.locator('.weather-widget').boundingBox();
+    for(const [phase,value] of [['unavailable',{}],['partial',{...daily,temperature_2m_max:daily.temperature_2m_max.slice(0,2)}],['recovered',daily]]){
+      fixture.weather.daily=value;mode='held';const previous=weatherReplies;
+      await page.clock.fastForward(1800000);await expect.poll(()=>Boolean(held)).toBe(true);await expect.poll(()=>weatherReplies).toBeGreaterThan(previous);
+      await page.clock.setSystemTime(new Date(current.observedAt));await page.clock.runFor(1000);
+      const box=await page.locator('.weather-widget').boundingBox();
+      const delta=Object.fromEntries(['x','y','width','height'].map(key=>[key,box[key]-forecastReference[key]]));
+      forecastRefresh.push({phase,box,delta,days:await page.locator('.forecast-day').count(),text:await page.locator('.weather-forecast').innerText()});
+      if(!record&&!geometryOnly)assert(Object.values(delta).every(n=>Math.abs(n)<=1),'whole card stable across forecast '+phase+' '+JSON.stringify(delta));
+      await held.route.fulfill({response:held.response,json:held.body});held=null;mode='normal';await page.clock.runFor(50);
+    }
+    await page.unroute('**/api/weather');
+    fs.writeFileSync(path.join(captureDirectory,'forecast-refresh-geometry.json'),JSON.stringify(forecastRefresh,null,2));
+
+    const originalCodes=[...fixture.weather.daily.weather_code];
+    for(const [background,fill] of [['dark','#101820'],['bright','#f4eddf']]){
+      await page.route('**/fixtures/*.svg',route=>route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="960"><rect width="640" height="960" fill="'+fill+'"/></svg>'}));
+    for(const [width,height] of [[320,568],[375,667],[568,320],[900,600],[1200,700],[1201,700],[1280,720],[1920,1080]]){
+      await page.setViewportSize({width,height});
+      for(const indoor of [true,false])for(const long of [false,true]){
+        fixture.weather.daily.weather_code=long?[0,2,63,85]:originalCodes;
+        await page.route('**/api/weather',route=>route.fulfill({json:fixture.weather}));
+        // Existing weather interval only; reset its deadline via native reload for an intentional context change.
+        await fixture.dispatch(decodeStatePatchCommand({widgets:{indoorEnvironment:indoor}}));await page.reload();
+        await expect(page.locator('.forecast-day')).toHaveCount(3);await page.clock.runFor(50);
+        const geometry=await page.locator('.weather-widget').evaluate(el=>{
+          const box=e=>{const r=e.getBoundingClientRect();return {left:r.left,top:r.top,width:r.width,height:r.height,right:r.right,bottom:r.bottom};};
+          const main=el.querySelector('.weather-main'),forecast=el.querySelector('.weather-forecast'),style=getComputedStyle(el);
+          const reading=el.querySelector('.indoor-readings'),chart=el.querySelector('.indoor-sparkline');
+          return {card:box(el),main:box(main),forecast:box(forecast),padding:[style.paddingTop,style.paddingRight,style.paddingBottom,style.paddingLeft].map(parseFloat),
+            interGroupGap:box(forecast).left>=box(main).right?box(forecast).left-box(main).right:box(forecast).top-box(main).bottom,
+            indoor:reading?box(reading.parentElement):null,reading:reading?box(reading):null,chart:chart?box(chart):null,
+            labels:[...el.querySelectorAll('.weather-condition,.weather-humidity,.weather-city,.indoor-readings,.forecast-day,figcaption span,.sparkline-time-axis span')].map(e=>({text:e.textContent,font:parseFloat(getComputedStyle(e).fontSize),box:box(e),overflow:e.scrollWidth>e.clientWidth+1})),
+            forecasts:[...forecast.querySelectorAll('.forecast-day')].map(e=>e.textContent)};
+        });
+        const key=[width,height,indoor,long].join('-');measurements.push({key,background,width,height,indoorEnabled:indoor,longForecast:long,...geometry});
+        if(!record){
+          const old=baseline?.measurements.find(row=>row.key===key);
+          assert(!baseline||old,'paired baseline exists '+key);
+          if(old){
+            assert(geometry.card.height<=old.card.height-(indoor?12:3),'actual whole-card height reduced '+key);
+            assert(geometry.card.width<=old.card.width+1,'card no wider '+key);
+            if(indoor)assert(geometry.reading.height<=old.reading.height-8,'actual reserved reading track reduced '+key);
+          }
+          assert(geometry.card.width<=641,'bounded weather width, not empty viewport-wide tracks '+key);
+          assert(geometry.interGroupGap<=26,'actual inter-group space bounded '+key);
+          assert(geometry.labels.every(label=>label.font>=12&&!label.overflow),'all labels readable '+key);
+          const overlay=await page.evaluate(overlayGeometry);assert.deepEqual(overlay.overflow,[]);assert.deepEqual(overlay.overlaps,[]);
+        }
+        if([320,568,1280,1920].includes(width))await page.screenshot({path:path.join(captureDirectory,'weather-panel-'+background+'-'+key+'.png')});
+        await page.unroute('**/api/weather');
+      }
+    }
+      await page.unroute('**/fixtures/*.svg');
+    }
+    assert(requests.every(p=>p==='/api/environment'),'same existing environment poll, no separate history fetch');
+    // Scripted widget changes and existing automatic metadata persist only inside this disposable fixture.
+    assert.equal(fixture.persistence.env.length,0,'weather presentation never changes provider configuration');
+    assert.equal(fixture.events.filter(e=>['patch-photo','rate-photo','mark-photo-broken'].includes(e.event)).length,0);
+  },portraitPhotos().filter(row=>!row.url.includes('broken')),{widgets:{clock:true,weather:true,indoorEnvironment:true,qrcode:true},environmentControl:{current:structuredClone(current)}});
+  fs.writeFileSync(path.join(captureDirectory,'weather-panel-observations.json'),JSON.stringify({record,frames,measurements,environmentRequests:requests.length},null,2));
+  console.log('PASS: '+(record?'recorded exact old weather geometry and painted refresh marks':'weather panel compactness and compatible painted-plot refresh continuity'));
+}
+
 async function runIndoorPolish(browser) {
   const record = process.env.LUMINA_POLISH_RECORD === '1';
   const baseline = process.env.LUMINA_POLISH_BASELINE
@@ -2316,7 +2538,7 @@ async function runIndoorRefresh(browser) {
               labels:[...el.querySelectorAll('figcaption span,.sparkline-time-axis span')].map(label=>({text:label.textContent,
                 width:label.clientWidth,scroll:label.scrollWidth,height:label.getBoundingClientRect().height})),
               legacy:!!el.querySelector('.indoor-trend'),
-              readingsOverflow:(()=>{const reading=el.querySelector('.indoor-readings');return reading?reading.scrollHeight>reading.clientHeight+1:false;})(),
+              readingsOverflow:(()=>{const reading=el.querySelector('.indoor-readings');return reading?reading.scrollHeight>reading.clientHeight+1||reading.scrollWidth>reading.clientWidth+1:false;})(),
               collisions:(()=>{
                 const rows=[...el.querySelectorAll('.weather-temp-row,.weather-condition,.weather-humidity,.weather-city,.indoor-readings,.indoor-sparkline,.forecast-day')]
                   .map(row=>({name:row.className,box:row.getBoundingClientRect()}));
@@ -2424,8 +2646,9 @@ async function runIndoorSparkline(browser) {
     }
     control.current.units.temperature='C';await page.clock.fastForward(60000);
     await expect(chart.locator('figcaption')).toContainText('T 20.0–22.0°C');
-    control.current.stale=true;await page.clock.fastForward(60000);await expect(chart).toHaveAttribute('aria-label',/history stale/);
-    await expect(chart.locator('path')).toHaveCount(0);await expect(reading).toContainText('22.0°C');
+    control.current.stale=true;await page.clock.fastForward(60000);await expect(chart).toHaveAttribute('aria-label',/stale refresh/);
+    await expect(chart.locator('path')).toHaveCount(2); // Only the already-proven, still-age-valid plot is retained.
+    await expect(reading).toContainText('22.0°C');
     control.current.stale=false;control.current.device=environmentDeviceKey({activeDeviceId:'other',devices:[{id:'other',adapterId:'ecowitt-local-http',baseUrl:'http://other.example.test'}]});
     await page.clock.fastForward(60000);await expect(chart.locator('path')).toHaveCount(0);
     control.current.device=current.device;await page.clock.fastForward(60000);await expect(chart.locator('path')).toHaveCount(2);
@@ -2435,7 +2658,8 @@ async function runIndoorSparkline(browser) {
     await expect(chart.locator('.temperature path')).toHaveCount(0);await expect(chart.locator('.humidity path')).toHaveCount(1);
     await expect(chart.locator('figcaption')).toContainText('T —°C');await expect(page.locator('.indoor-trend')).toHaveCount(0);
     seed(false);control.fail=true;await page.clock.fastForward(60000);
-    await expect(chart).toHaveAttribute('aria-label',/history error/);await expect(chart.locator('path')).toHaveCount(0);
+    await expect(chart).toHaveAttribute('aria-label',/error refresh/);await expect(chart.locator('.humidity path')).toHaveCount(1);
+    await expect(chart.locator('.temperature path')).toHaveCount(0); // Previously absent metric is not fabricated on a failed refresh.
     await expect(reading).toContainText('22.0°C');
     control.fail=false;await page.clock.fastForward(60000);await expect(chart.locator('path')).toHaveCount(2);
     await page.clock.fastForward(120001);await expect(chart).toHaveAttribute('aria-label',/history stale/);await expect(chart.locator('path')).toHaveCount(0);
@@ -2811,6 +3035,8 @@ async function main() {
     }
     if(process.env.LUMINA_TEST_ONLY_DECK==='1'){await runRatingDeckCuration(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DECK_BASELINE==='1'){await runDeckSelectionAndFailure(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_WEATHER_RACES==='1'){await runWeatherReceiptRaces(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_WEATHER_PANEL==='1'){await runWeatherPanelContinuity(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POLISH==='1'){await runIndoorPolish(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_REFRESH==='1'){await runIndoorRefresh(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SPARKLINE==='1'){await runIndoorSparkline(browser);return;}
@@ -2892,6 +3118,8 @@ async function main() {
     await runIndoorSparkline(browser);
     await runIndoorRefresh(browser);
     await runIndoorPolish(browser);
+    await runWeatherPanelContinuity(browser);
+    await runWeatherReceiptRaces(browser);
     await runGalleryComments(browser);
     await runGalleryCurationEdit(browser);
     await runDeckSelectionAndFailure(browser,'selection');
