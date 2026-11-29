@@ -69,3 +69,6 @@ body:has(.permanent-gallery-dialog[open]) { overflow: hidden; }
 .photo-curation-disclosure p, .photo-curation-disclosure li { font-size: .75rem; }
 .photo-curation-disclosure ul { max-height: 10rem; overflow: auto; padding-left: 24px; }
 .photo-curation-disclosure small { display: block; margin-top: 8px; }
+
+.photo-curation-disclosure button { min-height: 44px; min-width: 44px; white-space: normal; overflow-wrap: normal; }
+.photo-curation-disclosure .photo-comment-actions > button { flex: 1 1 140px; }

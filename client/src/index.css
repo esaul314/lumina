@@ -2614,3 +2614,5 @@ summary.remote-section-title::-webkit-details-marker {
 .photo-comment-conflict pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; font: inherit; }
 .photo-comment-conflict button { margin: 4px; }
 .photo-comment-conflict small { display: block; }
+
+.direct-curation-context { font-size: .82rem; overflow-wrap: anywhere; }
