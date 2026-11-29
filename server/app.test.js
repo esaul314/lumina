@@ -1106,6 +1106,86 @@ test('client sparkline independent C/F scales, missing metrics, gaps, freshness 
 });
 
 
+
+test('indoor refresh retains only one bounded compatible original plot through incomplete replacements', async () => {
+  const code=fs.readFileSync(path.join(__dirname,'../client/src/state/environmentHistory.js'),'utf8');
+  const {updateIndoorEnvironment,projectIndoorSparkline,clearIndoorHistory,matchIndoorHistoryLocation}=await import('data:text/javascript,'+encodeURIComponent(code));
+  const now=Date.parse('2026-11-29T12:15:00.000Z');
+  const body=(at=now)=>{
+    const environment=trendEnvironment(at);
+    const readings=Array.from({length:25},(_,h)=>({observed_at:new Date(at-h*3600000).toISOString(),hour_key:new Date(at-h*3600000).toISOString().slice(0,13),
+      source:environment.source,device:environment.device,latitude:12,longitude:34,indoor_temperature_c:22-h/12,indoor_humidity_percent:50+h/4}));
+    return {...environment,sparkline:trendService.selectIndoorSparkline({environment,weather:trendWeather,readings,now:at})};
+  };
+  const first=body(),fresh=updateIndoorEnvironment(null,first,now),serialized=JSON.stringify(fresh);
+  const plot=(value,time=now)=>projectIndoorSparkline(value,trendWeather,time);
+  const marks=(value,time=now)=>plot(value,time).series.filter(s=>s.count).length;
+  assert.equal(marks(fresh),2);
+  const failed=updateIndoorEnvironment(fresh,{error:'Fixture unavailable'},now+60000);
+  assert.equal(marks(failed),2);assert(plot(failed,now+60000).summary.includes('age 1 minutes'));
+  const adapterStale=updateIndoorEnvironment(fresh,{...first,stale:true,sparkline:{status:'stale',samples:[]}},now+60000);
+  assert.equal(marks(adapterStale,now+60000),2);assert(plot(adapterStale,now+60000).summary.includes('stale refresh'));
+  assert.equal(marks(adapterStale,now+600001),0,'adapter stale cannot extend original ten-minute history age');
+  assert.equal(marks(updateIndoorEnvironment(null,{...first,stale:true},now)),0,'initial stale response has no proven prior plot');
+  assert(plot(failed).summary.includes(first.observedAt));assert.equal(plot(failed).endLabel,plot(fresh).endLabel);
+  assert.equal(failed.lastHistory.sparkline,first.sparkline);assert(!('lastHistory' in failed.lastHistory));
+  const latest=body(now+60000);
+  const partial={...latest,indoor:{temperatureC:99,humidityPercent:0},units:{temperature:'F'},
+    sparkline:{...latest.sparkline,samples:latest.sparkline.samples.map(row=>({...row,temperatureC:null}))}};
+  const held=updateIndoorEnvironment(failed,partial,now+60000);
+  assert.equal(held.indoor.temperatureC,99,'new current reading is separate from retained plot');
+  const between=body(now+30000);
+  const reset=clearIndoorHistory(held);
+  assert.equal(updateIndoorEnvironment(reset,between,now+60000).observedAt,between.observedAt,'a new valid reply after context invalidation starts a new chronological frontier');
+  assert.equal(updateIndoorEnvironment(held,between,now+60000),held,'T1 cannot replace partial T2 whose plot still ends T0');
+  const missing=updateIndoorEnvironment(held,{...partial,observedAt:null,indoor:null,sparkline:{status:'unavailable',samples:[]}},now+60000);
+  assert.equal(updateIndoorEnvironment(missing,between,now+60000),missing,'missing current timestamp must retain newest accepted frontier');
+  const error=updateIndoorEnvironment(missing,null,now+60000);
+  assert.equal(updateIndoorEnvironment(error,between,now+60000),error,'failure must not reset chronology');
+  const chart=plot(held,now+60000);assert.equal(chart.series.filter(s=>s.count).length,2);assert(chart.summary.includes('partial refresh'));
+  assert.equal(chart.series[0].observedRange,'68.0–71.6');assert.equal(chart.endLabel,plot(fresh).endLabel);
+  assert.equal(JSON.stringify(fresh),serialized,'inputs immutable and no synthetic samples appended');
+  assert.equal(marks(updateIndoorEnvironment(held,{...latest,sparkline:{...latest.sparkline,samples:[]}},now+60000),now+60000),2);
+  const recovered=updateIndoorEnvironment(held,latest,now+60000);
+  assert.equal(plot(recovered,now+60000).retained,undefined);assert.equal(recovered.lastHistory.observedAt,latest.observedAt);
+  assert.equal(updateIndoorEnvironment(recovered,first,now+60000),recovered,'late older same-context reply cannot replace a newer observation');
+  const firstPartial=updateIndoorEnvironment(null,{...partial,lastHistory:fresh.lastHistory},now+60000);
+  assert.equal(plot(firstPartial,now+60000).series[0].count,0,'never invent a metric absent on initial load; ignore response-injected cache');
+  assert.equal(plot(failed,now+600000).series.filter(s=>s.count).length,2);
+  assert.equal(plot(failed,now+600001).series.filter(s=>s.count).length,0,'existing10minute limit remains absolute');
+  assert.equal(plot(failed,now-1).series.filter(s=>s.count).length,0,'clock rewind cannot retain future observation');
+  assert.equal(projectIndoorSparkline({...held,observedAt:new Date(now+60000).toISOString()},trendWeather,now).series.filter(s=>s.count).length,0,'future current observation cannot bypass the clock guard using an older cache');
+  const cleared=clearIndoorHistory(fresh);assert.equal(marks(cleared),0);assert.equal(clearIndoorHistory(cleared),cleared);
+  const switched=matchIndoorHistoryLocation(failed,{location:{lat:13,lon:34}});
+  assert.equal(marks(switched),0);assert.equal(marks(matchIndoorHistoryLocation(switched,trendWeather)),0,'returning location cannot resurrect cache');
+  assert.equal(marks(updateIndoorEnvironment(switched,first,now)),2,'new valid reply restores plot');
+  let repeated=failed;for(let i=0;i<1000;i++)repeated=updateIndoorEnvironment(repeated,null,now+60000);
+  assert.equal(repeated.lastHistory,failed.lastHistory);assert(repeated.lastHistory.sparkline.samples.length<=26);assert(JSON.stringify(repeated).length<10000);
+});
+
+test('retained indoor plot rejects disabled unknown changed or malformed provenance without weakening raw projection', async () => {
+  const code=fs.readFileSync(path.join(__dirname,'../client/src/state/environmentHistory.js'),'utf8');
+  const {updateIndoorEnvironment,projectIndoorSparkline,matchIndoorHistoryLocation}=await import('data:text/javascript,'+encodeURIComponent(code));
+  const now=Date.parse('2026-11-29T12:15:00.000Z'),environment=trendEnvironment(now);
+  const readings=[1,0].map(h=>({observed_at:new Date(now-h*3600000).toISOString(),hour_key:new Date(now-h*3600000).toISOString().slice(0,13),source:environment.source,device:environment.device,latitude:12,longitude:34,indoor_temperature_c:22+h,indoor_humidity_percent:50+h}));
+  const first={...environment,sparkline:trendService.selectIndoorSparkline({environment,weather:trendWeather,readings,now})};
+  const current=updateIndoorEnvironment(null,first,now);
+  for(const change of [
+    {enabled:false},{stale:undefined},{source:''},{source:'other'},{device:'unknown'},{device:'env-v1-'+'b'.repeat(64)},
+    {observedAt:new Date(now+1).toISOString()},{observedAt:'invalid'},
+    {sparkline:{...first.sparkline,latitude:13}},{sparkline:{...first.sparkline,longitude:null}},
+    {sparkline:{...first.sparkline,samples:[...first.sparkline.samples].reverse()}},
+    {sparkline:{...first.sparkline,samples:Array(27).fill(first.sparkline.samples[0])}},
+    {sparkline:{...first.sparkline,samples:[{...first.sparkline.samples[0],humidityPercent:'50'}]}},
+    {sparkline:{status:'error',device:'unknown'}},{sparkline:'malformed'},{sparkline:[]},{sparkline:{}},{sparkline:{status:'unexpected'}}
+  ]){
+    const next=updateIndoorEnvironment(current,{...first,...change},now);
+    assert.equal(next.lastHistory,null,JSON.stringify(change));
+    assert.equal(projectIndoorSparkline(next,trendWeather,now).series.filter(s=>s.count).length,0);
+  }
+  assert.equal(projectIndoorSparkline(matchIndoorHistoryLocation(current,{location:{lat:'12',lon:34}}),trendWeather,now).series.filter(s=>s.count).length,0);
+});
+
 test('assembled curation composition wires current read-only ownership, actual file CAS and engine confirmation',()=>withBadgeFixture(async f=>{
   const url='curated-fixture',read=()=>f.h.captured.routes.readPhotoCuration(url);
   const dispatcher=require('./domain/dispatch.js').createDomainDispatcher(f.h.captured.domain);
