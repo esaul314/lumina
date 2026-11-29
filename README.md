@@ -739,6 +739,25 @@ existing admin tabs normally; copy unsaved text first. Named1.1.26 rollback is
 retained; physical touch/AT/provider/GPU/RSS acceptance remains separate.
 No provider, persistence, weather or architecture-model implementation is included.
 
+### Photo-first inspector — released in 1.1.29
+
+Back, image position and Previous/Next stay above the photo and optional editors.
+The native dialog survives cross-page reads, with explicit loading/retry states
+and no stale image or editor target. Unknown/unavailable libraries are distinct;
+a missing URL means only not observed on that page, not deletion or absence from
+the whole query. One history entry owns Back/Escape: the opened page restores its
+original opener/scroll; after crossing or curation refresh, return targets the
+current image on the accepted page. Pending close returns to results without
+reopening. Selection and existing bounded private editor drafts remain intact.
+
+Fresh release gates and guarded served-UI checks pass, including a client-held
+page failure/retry, both page directions and Back/focus restoration. The live
+probe substitutes private/editor/provider/climate reads and delivers no application
+writes; explicit saves and races are qualified in disposable fixtures. Named
+1.1.28 rollback is retained. Refresh existing admin tabs normally; copy unsaved
+text first. Physical touch/AT/native zoom/provider/GPU/RSS acceptance remains
+separate. No API, persistence, provider or architecture-model change is included.
+
 ### Released collection gallery
 
 In Image Feeds, open **Gallery** to browse saved permanent

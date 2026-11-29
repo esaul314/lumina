@@ -2,13 +2,28 @@
 
 Last updated: 2026-11-29
 
-## Current source — Gallery inspector accepted; batch complete
+## Current release — 1.1.29, photo-first Gallery inspector
 
-G1.2 passed independent review. All three source milestones are accepted.
-Lumina 1.1.28 remains the deployed release; the inspector is source-only.
-No further release or batch continuation is scheduled.
+The independently accepted G1.2 inspector now ships: primary navigation above the
+photo, a persistent native modal during bounded page reads, contextual retry and
+honest off-page/unknown/unavailable states. Existing selection/private drafts and
+query/scope/page/scroll/focus rules survive navigation and delayed acknowledgements.
+Fresh 958 shared/13 sensor/468 native/75 browser checks, lint/private build and
+unchanged seven-graph strict debt pass. Built assets are byte-identical to the
+accepted inspector. Six actual 1.1.28 codec/latest-data/SQLite rollback cases pass;
+the named prior source/artifact/assets remain retained. One native restart
+preserves fresh data/comments/settings/history and automatic intent without forced
+activation. Guarded served inspector checks exercise held failure/retry, both page
+directions, one Back and focus; private/editor/provider/climate reads are substituted
+and no application writes are delivered. Refresh existing admin tabs normally;
+copy unsaved text first. Physical touch/AT/native zoom/provider/GPU/RSS remain
+separate. Native release receipt owner:
+`.agents/instruction-archives/gallery-inspector-ux-release-20261129/`.
+The earlier source batch is complete. Parent independently verifies this release
+before selecting the renewed batch's next source milestone; this release selects
+no new implementation and changes no C4/model, Spotlight or schedule.
 
-## Current release — 1.1.28, compact weather and continuous plots
+## Previous release — 1.1.28, compact weather and continuous plots
 
 Accepted cycle 2 weather source is released.
 Whole-card compactness, compatible history retention and the between-ticks clock
@@ -1482,7 +1497,7 @@ stability and implementation cost. Accept paired narrow/wide captures, skeletons
 empty/error/unavailable states and no jumps moving a target; no new UI framework
 solely for polish.
 
-**G1.2 — Inspect and return effortlessly — source accepted (final batch milestone).** As a curator, open a crisp larger image,
+**G1.2 — Inspect and return effortlessly — released in 1.1.29.** As a curator, open a crisp larger image,
 source/attribution and compact inspector, traverse previous/next and return to exact
 grid context. Test Escape/back, focus restoration, retained query/sort/page/scroll,
 cross-page boundaries, portrait/landscape, long metadata, missing media and reduced
@@ -1518,8 +1533,9 @@ Built before/after private fixtures cover narrow/short/wide, first/last and both
 page edges, held error/retry/close, obsolete failures after a changed query,
 response-before-history-settlement, draft retention and explicit-editor query
 removal. Independent review passed, including real nonempty page clamping and
-a delayed explicit save after Back and a changed query. Source accepted only;
-not pushed or deployed.
+a delayed explicit save after Back and a changed query. The source acceptance is
+now separately released in 1.1.29; the current release checkpoint owns qualified
+rollout, preservation and guarded live scope.
 Physical touch/assistive technology/native zoom remain unverified. Existing
 Gallery/admin-to-REST/editor responsibilities are unchanged; no C4 redraw or
 Spotlight work. Evidence owner:
