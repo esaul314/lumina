@@ -1306,6 +1306,256 @@ const imageFeedsCases = [
   }]
 ];
 
+async function runFeedSourceSettlementRaces(browser) {
+  const results = [];
+  for (const mode of ['queued-native', 'queued-fast', 'delayed', 'queued-read', 'idle-external']) {
+    await withFixture(browser, async ({ page, fixture }) => {
+      fixture.state.searchKeywords = { Fixture: ['fixture'] };
+      fixture.state.feedConfigs = { Fixture: { unsplash: { enabled: true, keywords: ['existing'] } } };
+      fixture.saveLegacy();
+      const remote = await page.context().newPage(), writes = [], reads = [];
+      remote.on('request', request => {
+        const url = new URL(request.url());
+        if (request.method() === 'PATCH' && url.pathname.includes('/feed-sources/')) writes.push(request.postDataJSON());
+        if (request.method() === 'GET' && url.pathname === '/api/state') reads.push(url.pathname);
+      });
+      try {
+        await remote.goto(fixture.url + '/?mode=remote');
+        await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+        await remote.getByRole('button', { name: 'Focus Scenic Feed Source Manager', exact: true }).click();
+        const card = remote.locator('[data-source="unsplash"]'), input = card.locator('textarea');
+        const status = card.getByRole('status'), toggle = card.getByRole('switch');
+        const add = card.getByRole('button', { name: 'Add', exact: true });
+        if (mode === 'queued-read' || mode === 'idle-external') {
+          await input.fill('submitted phrase'); await add.click();
+          await expect(status).toContainText('Server accepted'); await expect(input).toHaveValue('');
+        }
+        if (mode === 'idle-external') {
+          await input.fill('new idle draft'); const beforeReads = reads.length;
+          await fixture.dispatch({ type: 'merge-pool-feed-config', payload: {
+            name: 'Fixture', source: 'unsplash', config: { enabled: false, keywords: ['fresh external'] }
+          } });
+          await expect(card).toContainText('fresh external'); await expect(toggle).toBeEnabled();
+          await expect(toggle).toHaveAttribute('aria-checked', 'false'); await expect(input).toHaveValue('new idle draft');
+          await expect(status).not.toContainText('while the request was pending');
+          await toggle.focus(); await remote.keyboard.press('Space'); await expect(status).toContainText('Server accepted');
+          assert.equal(reads.length, beforeReads, 'idle fresh observation needs no recovery read');
+          assert.equal(fixture.readPersisted().feedConfigs.Fixture.unsplash.enabled, true);
+          assert.deepEqual(fixture.readPersisted().feedConfigs.Fixture.unsplash.keywords, ['fresh external']);
+          await expect(input).toHaveValue('new idle draft');
+        } else {
+          // Native real response bytes, held only at delivery; no product-source instrumentation.
+          await remote.evaluate(mode => {
+            const original = window.fetch;
+            window.fetch = async (...args) => {
+              const response = await original(...args), url = String(args[0]);
+              const target = mode === 'queued-read' ? url.endsWith('/api/state') && args[1]?.method === 'GET'
+                : url.includes('/feed-sources/') && args[1]?.method === 'PATCH';
+              if (!target) return response;
+              const body = await response.json();
+              return new Promise(resolve => { window.__settleSource = snapshot => {
+                const emit = () => window.__socket.listeners('state-sync').forEach(listener => listener(snapshot));
+                if (mode === 'queued-fast') emit();
+                resolve({ ok: true, status: 200, headers: response.headers, json: () => mode === 'queued-fast'
+                  ? Promise.resolve(body) : new Response(JSON.stringify(body)).json().then(parsed => {
+                    if (mode !== 'delayed') emit(); return parsed;
+                  }) });
+              }; });
+            };
+          }, mode);
+          await input.fill(mode === 'queued-read' ? 'retained read draft' : 'submitted phrase');
+          if (mode === 'queued-read') await card.getByRole('button', { name: 'Reload current settings', exact: true }).click();
+          else await add.click();
+          await expect.poll(() => remote.evaluate(() => typeof window.__settleSource)).toBe('function');
+          const newer = structuredClone(fixture.refreshSnapshot());
+          newer.feedConfigs.Fixture.unsplash = { enabled: true, keywords: ['newer canonical'] };
+          if (newer.config) newer.config.feedConfigs.Fixture.unsplash = { enabled: true, keywords: ['newer canonical'] };
+          if (mode === 'delayed') {
+            await remote.evaluate(snapshot => window.__socket.listeners('state-sync').forEach(listener => listener(snapshot)), newer);
+            await expect(card).toContainText('newer canonical');
+          }
+          await remote.evaluate(snapshot => window.__settleSource(snapshot), newer);
+          await expect(card).toHaveAttribute('aria-busy', 'false'); await expect(card).toContainText('newer canonical');
+          await expect(input).toHaveValue(mode === 'queued-read' ? 'retained read draft' : 'submitted phrase');
+          await expect(status).toContainText('Settings changed'); await expect(toggle).toBeDisabled();
+          assert.equal(writes.length, 1, 'refusal never retries an obsolete list');
+        }
+        results.push({ mode, text: await input.inputValue(), status: await status.innerText(), writes: writes.length, reads: reads.length });
+        await card.screenshot({ path: path.join(captureDirectory, `source-settlement-${mode}.png`) });
+      } finally { await remote.close(); }
+    });
+  }
+  fs.writeFileSync(path.join(captureDirectory, 'source-settlement-races.json'), JSON.stringify(results, null, 2));
+  console.log('PASS: source receipt settlement follows queued projection, preserves ambiguous drafts and permits fresh idle toggles without reads');
+}
+
+async function runFeedSourceSetup(browser) {
+  await withFixture(browser, async ({ page, fixture }) => {
+    fixture.collections.Other = [photo('other-source')];
+    fixture.state.searchKeywords = { Fixture:['fixture'], Other:['other'] };
+    fixture.state.feedConfigs = {
+      Fixture:{ unsplash:{enabled:true,keywords:['existing'],custom:'preserve'}, wallhaven:{enabled:false,keywords:['wall']} },
+      Other:{ unsplash:{enabled:true,keywords:['other original']} }
+    };
+    fixture.saveLegacy();
+    const remote=await page.context().newPage(),held=[],patches=[],stateReads=[];
+    const baseline=process.env.LUMINA_SOURCE_SETUP_BASELINE==='1';
+    const negative=process.env.LUMINA_SOURCE_SETUP_NEGATIVE==='1';
+    let mode='hold',releaseSuccess;
+    remote.on('request',request=>{
+      const url=new URL(request.url());
+      if(request.method()==='PATCH'&&url.pathname.includes('/feed-sources/'))patches.push({path:url.pathname,body:request.postDataJSON()});
+      if(request.method()==='GET'&&url.pathname==='/api/state')stateReads.push(url.pathname);
+    });
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Focus Scenic Feed Source Manager',exact:true}).click();
+      const panel=remote.locator('.image-feeds-sources'),pool=panel.locator('select').first();
+      await expect(pool).toHaveValue('Fixture');
+      const card=panel.locator('.image-feed-source-grid > *').first();
+      const input=card.locator('textarea[name="unsplash_input"]'),add=card.locator('button[type="submit"]');
+      const measurements=[];
+      for(const width of [320,1280]){
+        await remote.setViewportSize({width,height:900});await panel.scrollIntoViewIfNeeded();
+        const g=await card.evaluate(el=>({width:el.clientWidth,scroll:el.scrollWidth,buttons:[...el.querySelectorAll('button')].map(button=>{const r=button.getBoundingClientRect();return {text:button.textContent,width:r.width,height:r.height};})}));
+        measurements.push({viewport:width,...g});
+        await remote.screenshot({path:path.join(captureDirectory,`source-setup-${width}.png`),fullPage:true});
+        if(!baseline&&!negative){assert(g.scroll<=g.width+1);assert(g.buttons.every(b=>b.width>=44&&b.height>=44),'all source targets at least44px');}
+      }
+      await remote.setViewportSize({width:320,height:900});
+      await remote.route('**/api/pools/*/feed-sources/*',async route=>{
+        if(route.request().method()!=='PATCH')return route.fallback();
+        if(mode==='hold'){held.push(route);return;}
+        if(mode==='wrong')return route.fulfill({json:{pool:{name:'Other',feedConfigs:{unsplash:{enabled:true,keywords:['WRONG']}}},feedSource:'unsplash',state:{theme:'OLD'}}});
+        if(mode==='lost'){await route.fetch();return route.fulfill({status:503,json:{error:'Lost fixture acknowledgement'}});}
+        if(mode==='late'){
+          const response=await route.fetch();await new Promise(resolve=>{releaseSuccess=resolve;});return route.fulfill({response});
+        }
+        return route.fallback();
+      });
+      await input.fill('submitted phrase');await add.click();await expect.poll(()=>held.length).toBe(1);
+      const pendingInput=await input.inputValue(),optimisticText=(await card.innerText()).includes('submitted phrase');
+      await remote.screenshot({path:path.join(captureDirectory,'source-pending.png')});
+      if(!baseline){await expect(input).toHaveValue('submitted phrase');assert(!optimisticText,'no optimistic parameter claim before receipt');}
+      await input.fill('newer Fixture draft');await pool.selectOption('Other');
+      const otherInput=await input.inputValue();
+      if(!baseline)await expect(input).toHaveValue('');
+      await input.fill('Other draft');await pool.selectOption('Fixture');
+      if(!baseline)await expect(input).toHaveValue('newer Fixture draft');
+      await held.shift().fulfill({status:503,json:{error:'Fixture source refusal'}});
+      if(baseline){
+        fs.writeFileSync(path.join(captureDirectory,'source-baseline.json'),JSON.stringify({measurements,pendingInput,optimisticText,otherInput,patches:patches.length,fixtureDiskKeywords:fixture.readPersisted().feedConfigs.Fixture.unsplash.keywords},null,2));return;
+      }
+      const status=card.getByRole('status'),toggle=card.getByRole('switch',{name:'Use Unsplash Scenic for Fixture',exact:true});
+      await expect(status).toContainText('not confirmed');await expect(add).toBeDisabled();await expect(toggle).toBeDisabled();
+      await expect(input).toHaveValue('newer Fixture draft');
+      await remote.screenshot({path:path.join(captureDirectory,'source-refused.png')});
+      assert.deepEqual(fixture.readPersisted().feedConfigs.Fixture.unsplash.keywords,['existing']);
+      mode='normal';const reload=card.getByRole('button',{name:'Reload current settings',exact:true});
+      await reload.click();await expect(status).toContainText('Current server settings');
+      const beforeSuccessRead=stateReads.length;await add.click();await expect(status).toContainText('Server accepted');
+      await expect(input).toHaveValue('');assert.equal(stateReads.length,beforeSuccessRead,'success consumes narrow receipt without full refetch');
+      assert.deepEqual(fixture.readPersisted().feedConfigs.Fixture.unsplash.keywords,['existing','newer Fixture draft']);
+      assert.equal(fixture.readPersisted().feedConfigs.Fixture.unsplash.custom,'preserve');
+      // Existing best-effort writer swallows disk failure: HTTP/runtime receipt must not claim storage.
+      fixture.persistence.fail=true;await toggle.focus();await remote.keyboard.press('Space');await expect(status).toContainText('Server accepted');
+      await expect(status).toContainText('storage not verified');await expect(toggle).toHaveAttribute('aria-checked','false');
+      assert.equal(fixture.state.feedConfigs.Fixture.unsplash.enabled,false);assert.equal(fixture.readPersisted().feedConfigs.Fixture.unsplash.enabled,true);
+      fixture.persistence.fail=false;
+      // A lost successful append is not retried as an obsolete whole-list replacement.
+      mode='lost';await input.fill('lost phrase');await add.click();await expect(status).toContainText('not confirmed');
+      assert(fixture.readPersisted().feedConfigs.Fixture.unsplash.keywords.includes('lost phrase'));await expect(input).toHaveValue('lost phrase');
+      await fixture.dispatch({type:'merge-pool-feed-config',payload:{name:'Fixture',source:'unsplash',config:{keywords:[...fixture.state.feedConfigs.Fixture.unsplash.keywords,'other client']}}});
+      mode='normal';const beforeReload=patches.length;await reload.click();await expect(status).toContainText('Current server settings');
+      assert.equal(patches.length,beforeReload,'recovery reads, never resends unknown patch');
+      await add.click();await expect(status).toContainText('already configured');assert.equal(patches.length,beforeReload);
+      await input.fill('after recovery');await add.click();await expect(status).toContainText('Server accepted');
+      assert(fixture.readPersisted().feedConfigs.Fixture.unsplash.keywords.includes('other client'));
+      // Later canonical state must beat a held old receipt/full snapshot.
+      mode='late';await input.fill('held success');await add.click();await expect.poll(()=>typeof releaseSuccess).toBe('function');
+      await input.fill('new unsent text');
+      await fixture.dispatch({type:'merge-pool-feed-config',payload:{name:'Fixture',source:'unsplash',config:{keywords:[...fixture.state.feedConfigs.Fixture.unsplash.keywords,'new canonical']}}});
+      fixture.state.theme='Cosmic Night';fixture.broadcastStateSync();
+      releaseSuccess();releaseSuccess=null;await expect(status).toContainText('changed');
+      await expect(input).toHaveValue('new unsent text');await expect(card).toContainText('new canonical');await expect(toggle).toBeDisabled();
+      await pool.selectOption('Other');await expect(input).toHaveValue('Other draft');await pool.selectOption('Fixture');await expect(input).toHaveValue('new unsent text');
+      mode='normal';await reload.click();await expect(status).toContainText('Current server settings');
+      // Wrong-pool receipt is not acceptance and cannot erase the input.
+      mode='wrong';await add.click();await expect(status).toContainText('not confirmed');await expect(input).toHaveValue('new unsent text');await expect(card).not.toContainText('WRONG');
+      mode='normal';await reload.click();await expect(status).toContainText('Current server settings');
+      // A stale explicit reload is likewise refused behind a newer canonical source.
+      let heldRead;const oldSnapshot=fixture.refreshSnapshot();
+      await remote.route('**/api/state',route=>{heldRead=route;});
+      // Induce uncertain receipt again to make the explicit recovery control available.
+      mode='wrong';await add.click();await expect(status).toContainText('not confirmed');await reload.click();await expect.poll(()=>Boolean(heldRead)).toBe(true);
+      await fixture.dispatch({type:'merge-pool-feed-config',payload:{name:'Fixture',source:'unsplash',config:{keywords:[...fixture.state.feedConfigs.Fixture.unsplash.keywords,'after read started']}}});
+      await heldRead.fulfill({json:oldSnapshot});await expect(status).toContainText('changed');await expect(card).toContainText('after read started');
+      await remote.unroute('**/api/state');mode='normal';await reload.click();await expect(status).toContainText('Current server settings');
+      await input.fill('red wood; quiet\n[06:00-12:00] morning, sunrise');await add.click();await expect(status).toContainText('Server accepted');
+      const current=fixture.readPersisted().feedConfigs.Fixture.unsplash.keywords;
+      assert(current.includes('red wood')&&current.includes('quiet'));assert.deepEqual(current.at(-1),{timeStart:'06:00',timeEnd:'12:00',keywords:['morning','sunrise']});
+      const remove=card.getByRole('button',{name:'Remove red wood',exact:true});
+      mode='hold';await remove.focus();await remote.keyboard.press('Enter');await expect.poll(()=>held.length).toBe(1);
+      await expect(card).toContainText('red wood');await held.shift().fulfill({status:503,json:{error:'Fixture remove refused'}});
+      await expect(status).toContainText('not confirmed');assert(fixture.readPersisted().feedConfigs.Fixture.unsplash.keywords.includes('red wood'));
+      mode='normal';await reload.click();await expect(status).toContainText('Current server settings');
+      await remove.focus();await remote.keyboard.press('Enter');await expect(status).toContainText('Server accepted');assert(!fixture.readPersisted().feedConfigs.Fixture.unsplash.keywords.includes('red wood'));
+      await expect(input).toBeFocused();
+      // Panel collapse/reorder keeps local source input without changing other drafts.
+      await input.fill('retained panel draft');await remote.getByRole('button',{name:'Exit focus mode for Scenic Feed Source Manager',exact:true}).click();
+      await remote.getByRole('button',{name:'Collapse Scenic Feed Source Manager',exact:true}).click();
+      await remote.getByRole('button',{name:'Expand Scenic Feed Source Manager',exact:true}).click();await expect(input).toHaveValue('retained panel draft');
+      await expect(toggle).toBeEnabled();
+      // A settled request belongs to its submitted pool, not the now-selected pool.
+      mode='hold';await toggle.click();await expect.poll(()=>held.length).toBe(1);await pool.selectOption('Other');
+      await expect(input).toHaveValue('Other draft');const scopeReply=remote.waitForResponse(response=>response.request().method()==='PATCH'&&new URL(response.url()).pathname.includes('/feed-sources/'));
+      await held.shift().continue();await scopeReply;await remote.clock.runFor(32);
+      await expect(card.getByRole('status')).not.toContainText('Server accepted');await expect(input).toHaveValue('Other draft');
+      await pool.selectOption('Fixture');await expect(status).toContainText('Server accepted');await expect(input).toHaveValue('retained panel draft');
+      // Revision, not text equality: typing away and back while pending is a newer draft.
+      await input.fill('repeat phrase');await add.click();await expect.poll(()=>held.length).toBe(1);
+      await input.fill('different');await input.fill('repeat phrase');await held.shift().continue();await expect(status).toContainText('Server accepted');await expect(input).toHaveValue('repeat phrase');
+      // Leaving the tab invalidates the receipt but retains an explicit recovery draft.
+      await input.fill('pending across tab');await add.click();await expect.poll(()=>held.length).toBe(1);
+      await remote.getByRole('button',{name:'Direct Control',exact:true}).click();
+      const tabReply=remote.waitForResponse(response=>response.request().method()==='PATCH'&&new URL(response.url()).pathname.includes('/feed-sources/'));
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await expect(input).toHaveValue('pending across tab');await expect(status).toContainText('Earlier request still pending');
+      await expect(add).toBeDisabled();await expect(toggle).toBeDisabled();await expect(reload).toHaveCount(0);
+      await input.fill('newer after return');const pendingCount=patches.length;
+      await input.evaluate(element=>element.form.requestSubmit());assert.equal(patches.length,pendingCount);
+      await held.shift().continue();await tabReply;await expect(status).toContainText('not confirmed');await expect(input).toHaveValue('newer after return');
+      mode='normal';await reload.click();await expect(status).toContainText('Current server settings');
+      await expect(input).toHaveValue('newer after return');await input.fill('pending across tab');
+      const beforeDuplicate=patches.length;await add.click();await expect(status).toContainText('already configured');assert.equal(patches.length,beforeDuplicate);
+      // Another provider's direct keyboard switch cannot follow an Unsplash draft or clear it.
+      const wall=panel.locator('[data-source="wallhaven"]'),wallSwitch=wall.getByRole('switch');
+      await wallSwitch.focus();await remote.keyboard.press('Space');await expect(wall.getByRole('status')).toContainText('Server accepted');
+      assert.equal(fixture.readPersisted().feedConfigs.Fixture.wallhaven.enabled,true);await expect(input).toHaveValue('pending across tab');
+      const nasa=panel.locator('[data-source="nasaApod"]'),nasaSwitch=nasa.getByRole('switch');
+      mode='hold';await nasaSwitch.focus();await remote.keyboard.press('Space');await expect.poll(()=>held.length).toBe(1);
+      await expect(nasa.getByRole('status')).toBeFocused();await input.focus();
+      await held.shift().continue();await expect(nasa.getByRole('status')).toContainText('Server accepted');await expect(input).toBeFocused();mode='normal';
+      await remote.addStyleTag({content:'html { font-size: 200% !important; }'});
+      const textScale=await card.evaluate(el=>({width:el.clientWidth,scroll:el.scrollWidth}));assert(textScale.scroll<=textScale.width+1);
+      await card.screenshot({path:path.join(captureDirectory,'source-setup-320-text200.png')});
+      await remote.addStyleTag({content:'html { font-size: 100% !important; }'});
+      // A removed pool cannot be reintroduced by a valid but obsolete receipt.
+      await pool.selectOption('Other');await input.fill('orphan draft');mode='hold';await add.click();await expect.poll(()=>held.length).toBe(1);
+      await fixture.dispatch({type:'delete-pool',payload:{name:'Other'}});await expect(pool).toHaveValue('Fixture');
+      await held.shift().fulfill({json:{pool:{name:'Other',feedConfigs:{unsplash:{enabled:true,keywords:['orphan draft']}}},feedSource:'unsplash'}});
+      await remote.clock.runFor(32);await expect(pool.locator('option[value="Other"]')).toHaveCount(0);
+      assert.equal(fixture.state.feedConfigs.Other,undefined);await expect(input).toHaveValue('pending across tab');await expect(card).not.toContainText('orphan draft');
+      assert(!/retained panel draft|Other draft|new unsent text/.test(await remote.evaluate(()=>JSON.stringify({local:Object.entries(localStorage),session:Object.entries(sessionStorage)}))));
+      assert.equal(fixture.state.theme,'Cosmic Night');
+      assert(!fixture.events.some(e=>['run-crawler','trigger-recrawl','start-recrawl-job'].includes(e.event)));
+      fs.writeFileSync(path.join(captureDirectory,'source-setup-behavior.json'),JSON.stringify({measurements,refusalKeepsDraft:true,poolDraftsSeparated:true,newerInputRetained:true,noOptimisticClaim:true,narrowReceiptNoFullRefetch:true,bestEffortDiskFailureNotMislabelled:true,lostAckReadBeforeNewIntent:true,noObsoleteListRetry:true,lateReceiptAndReadBehindCanonicalRefused:true,wrongScopeRefused:true,grammarPreserved:true,panelDraftRetained:true,keyboardSwitchAndRemove:true,text200NoHorizontalOverflow:true,refusedRemovalRetainsParameters:true,tabUncertaintyDraftRetained:true,tabReturnCannotUnlockUnsettledRequest:true,revisionAbaPreserved:true,receiptCannotReintroduceRemovedPool:true,patches:patches.length,stateReads:stateReads.length,providerOrCrawlCalls:0},null,2));
+    }finally{releaseSuccess?.();for(const route of held)await route.abort().catch(()=>{});await remote.close();}
+  });
+  console.log('PASS: scoped source setup direct toggle, recoverable parameter edits and honest runtime receipts without obsolete retry');
+}
+
 const galleryCases = [
   ['expanded gallery navigation focuses heading when concurrent removal clamps the next page empty', async ({ page, fixture }) => {
     // Retain the review's49-row/page2/last-image race against the real read-only route.
@@ -3184,6 +3434,7 @@ async function main() {
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if(process.env.LUMINA_TEST_ONLY_SOURCE_SETUP==='1'){await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_INSPECTOR==='1'){await runGalleryInspector(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_RECONCILE_GUARDS==='1'){await runCurationReconciliationGuards(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_PENDING_CURATION==='1'){await runPendingCurationRefresh(browser);return;}
@@ -3273,6 +3524,8 @@ async function main() {
     await runGalleryUx(browser);
     await runGalleryExperience(browser);
     await runGalleryInspector(browser);
+    await runFeedSourceSettlementRaces(browser);
+    await runFeedSourceSetup(browser);
     await runScopedGallery(browser);
     await runCurationGallery(browser);
     await runSelectionGallery(browser);
