@@ -15,6 +15,10 @@ function GalleryImage({ photo, expanded = false }) {
 }
 
 const defaultQuery = { q: '', sort: 'stored', score: 'any', membership: 'any', exclusion: 'all' };
+const sortOptions = [['stored','Stored order'],['title','Title A–Z'],['title-desc','Title Z–A'],['author','Author A–Z'],['author-desc','Author Z–A'],['pool','Pool A–Z'],['pool-desc','Pool Z–A'],['score','Saved score low–high'],['score-desc','Saved score high–low']];
+const scoreOptions = [['any','Any score state'],['scored','Scored'],['unrated','Unrated'],['unknown','Unknown / invalid'],...Array.from({length:10},(_,i)=>[String(i+1),String(i+1)])];
+const membershipOptions = [['any','Any membership'],['true','Permanent'],['false','Not permanent'],['unknown','Unknown membership']];
+const exclusionOptions = [['all','Any exclusion state'],['any','Any known exclusion'],['none','No known exclusions'],['banned','Banned rating'],['broken','Marked broken'],['keyword','Excluded keyword']];
 
 function GalleryBrowser({ commentSession, curationSession }) {
   const [request, setRequest] = useState({ page: 1, focus: false, scope: 'permanent', ...defaultQuery });
@@ -24,7 +28,7 @@ function GalleryBrowser({ commentSession, curationSession }) {
   const [selection, setSelection] = useState(emptyGallerySelection);
   const [reviewOpen, setReviewOpen] = useState(false);
   const inspectedUrl = useRef(null);
-  const reviewHeading = useRef(null);
+  const reviewHeading = useRef(null), reviewButton = useRef(null);
   const heading = useRef(null), expandedHeading = useRef(null), thumbnails = useRef([]);
   const returnIndex = useRef(0), returnScroll = useRef(null), inspectorHistory = useRef(null);
 
@@ -68,6 +72,8 @@ function GalleryBrowser({ commentSession, curationSession }) {
       expandedHeading.current?.focus();
     }
   }, [selected]);
+
+  useEffect(() => { if (reviewOpen) reviewHeading.current?.focus(); }, [reviewOpen]);
 
   const page = result.data;
   // One transition marks old rows inert immediately, before the fetch effect starts.
@@ -143,72 +149,89 @@ function GalleryBrowser({ commentSession, curationSession }) {
     if (readyPage) setSelection(previous => updateGallerySelection(previous, { type: 'add', photos, scope: observedScope }));
   };
   const removeObserved = url => setSelection(previous => updateGallerySelection(previous, { type: 'remove', url }));
+  const appliedQuery = [
+    request.q && ['Search', request.q],
+    request.sort !== defaultQuery.sort && ['Sort', sortOptions.find(([value])=>value===request.sort)?.[1] ?? request.sort],
+    request.score !== defaultQuery.score && ['Score', scoreOptions.find(([value])=>value===request.score)?.[1] ?? request.score],
+    request.membership !== defaultQuery.membership && ['Membership', membershipOptions.find(([value])=>value===request.membership)?.[1] ?? request.membership],
+    request.exclusion !== defaultQuery.exclusion && ['Exclusions', exclusionOptions.find(([value])=>value===request.exclusion)?.[1] ?? request.exclusion]
+  ].filter(Boolean);
+  const filterCount = appliedQuery.filter(([label])=>label!=='Search').length;
+  const resultScope = page?.scopes?.find(scope=>scope.id===page.scope)?.label ?? page?.scope;
+  const clearSelection = () => {
+    (reviewOpen ? reviewHeading : reviewButton).current?.focus();
+    setSelection(previous => updateGallerySelection(previous, { type: 'clear' }));
+  };
+  const closeReview = () => { setReviewOpen(false); reviewButton.current?.focus(); };
   return <div className="permanent-gallery-browser" aria-busy={result.status === 'loading'}>
-    <h3 ref={heading} tabIndex={-1}>Permanent collection images</h3>
-    <p>Browse stored images, including exclusions. Browsing never changes playback or your collection. Explicit inspector saves can edit supported local curation.</p>
-    <div className="gallery-query">
-      <label>Collection scope<select value={request.scope} onChange={event => changeContext({ scope: event.target.value })}>
+    <div className="gallery-query gallery-query-primary">
+      <label>Library<select aria-label="Library" value={request.scope} onChange={event => changeContext({ scope: event.target.value })}>
         {(page?.scopes ?? [{ id: request.scope, label: request.scope === 'permanent' ? 'Permanent collection' : request.scope }]).map(scope =>
           <option key={scope.id} value={scope.id}>{scope.label}{scope.status && scope.status !== 'available' ? ' · ' + scope.status : ''}</option>)}
-        {page?.scopes && !page.scopes.some(scope => scope.id === request.scope) && <option value={request.scope}>Unavailable collection</option>}
+        {page?.scopes && !page.scopes.some(scope => scope.id === request.scope) && <option value={request.scope}>Unavailable library</option>}
       </select></label>
       <form onSubmit={event => { event.preventDefault(); changeContext({ q: draftQuery }); }}>
-        <label>Search saved text<input type="search" maxLength={200} value={draftQuery} onChange={event => setDraftQuery(event.target.value)} /></label>
-        <button type="submit">Search images</button>
+        <label>Search images<input type="search" placeholder="Title, author or pool" maxLength={200} value={draftQuery} onChange={event => setDraftQuery(event.target.value)} /></label>
+        <button type="submit" aria-label="Search images">Search</button>
       </form>
-      <label>Sort images<select value={request.sort} onChange={event => changeContext({ sort: event.target.value })}>
-        {[['stored','Stored order'],['title','Title A–Z'],['title-desc','Title Z–A'],['author','Author A–Z'],['author-desc','Author Z–A'],['pool','Pool A–Z'],['pool-desc','Pool Z–A'],['score','Saved score low–high'],['score-desc','Saved score high–low']].map(([value,label]) => <option key={value} value={value}>{label}</option>)}
-      </select></label>
     </div>
-    <details className="gallery-filters">
-      <summary>Advanced curation filters</summary>
-      <div className="gallery-query">
-        <label>Saved score<select aria-label="Saved score" value={request.score} onChange={event => changeContext({ score: event.target.value })}>
-          {[['any','Any score state'],['scored','Saved integer score (1–10)'],['unrated','Unrated (missing/null)'],['unknown','Unknown/invalid score'],...Array.from({length:10},(_,i)=>[String(i+1),String(i+1)])].map(([value,label])=><option key={value} value={value}>{label}</option>)}
-        </select></label>
-        <label>Permanent membership<select aria-label="Permanent membership" value={request.membership} onChange={event => changeContext({ membership: event.target.value })}>
-          {[['any','Any membership'],['true','Permanent (true)'],['false','Not permanent (false)'],['unknown','Unknown membership']].map(([value,label])=><option key={value} value={value}>{label}</option>)}
-        </select></label>
-        <label>Known exclusions<select aria-label="Known exclusions" value={request.exclusion} onChange={event => changeContext({ exclusion: event.target.value })}>
-          {[['all','Any exclusion state'],['any','Any known exclusion'],['none','No known exclusions'],['banned','Banned rating'],['broken','Marked broken'],['keyword','Excluded keyword']].map(([value,label])=><option key={value} value={value}>{label}</option>)}
-        </select></label>
-      </div>
-      <small>Saved scores do not establish human provenance. Unknown values are never coerced.
-      Membership uses strict booleans. These three exclusion reasons are not complete playback eligibility.</small>
-    </details>
-    <p className="gallery-active-query" aria-label="Applied gallery query">Applied search: {request.q || 'none'} · Sort: {request.sort} · Score: {request.score} · Membership: {request.membership} · Exclusions: {request.exclusion}</p>
-    <button onClick={() => { setDraftQuery(''); changeContext(defaultQuery); }}>Reset search and filters</button>
-    <button disabled={result.status === 'loading'} onClick={() => loadGallery({ expand: undefined })}>Refresh collection</button>
-    <section className="gallery-selection" aria-label="Temporary image selection">
-      <p aria-label="Temporary selection counts">{selection.items.length} selected · {onPageCount === null
-        ? 'Current page unavailable; page/off-page counts unknown'
-        : `${onPageCount} on current ready page · ${selection.items.length - onPageCount} off page`}</p>
-      <button disabled={!readyPage || !page.photos.length} onClick={() => addObserved(page.photos)}>Add current page to selection</button>
-      <small>Current ready page only, not all matches. Limit {GALLERY_SELECTION_LIMIT}. Closing this gallery or reloading clears selection.</small>
-      {selection.notice && <div role="status" className="gallery-selection-notice">{selection.notice}</div>}
-      <details onToggle={event => setReviewOpen(event.currentTarget.open)}>
-        <summary>Review temporary selection ({selection.items.length})</summary>
-        {reviewOpen && <>
-          <h4 ref={reviewHeading} tabIndex={-1}>Previously observed · unvalidated</h4>
-          <p>These are original observations, not confirmed current membership or availability. Exact URLs are temporary keys, not durable identities. Changed URLs are distinct. No feed has been created.</p>
-          <button disabled={!selection.items.length} onClick={() => {
-            reviewHeading.current?.focus();
-            setSelection(previous => updateGallerySelection(previous, { type: 'clear' }));
-          }}>Clear temporary selection</button>
-          <ol className="gallery-selection-review" aria-label="Selected observations">
-            {selection.items.map((photo, index) => <li key={photo.url}>
-              <p>{photo.title}</p>
-              <small>Observed in {photo.observedScope} · Pool: {photo.pool} · {photo.author || 'Attribution unavailable'} · Saved score: {photo.scoreState === 'scored' ? photo.savedScore : photo.scoreState ?? 'unknown'} · Membership: {photo.membership ?? 'unknown'}{photo.exclusions.length > 0 && ` · ${photo.exclusions.join(' · ')}`}</small>
-              <button aria-label={`Remove selection ${index + 1}`} onClick={() => { reviewHeading.current?.focus(); removeObserved(photo.url); }}>Remove</button>
-            </li>)}
-          </ol>
-        </>}
+    <div className="gallery-toolbar">
+      <details className="gallery-filters">
+        <summary>Sort &amp; filters{filterCount > 0 && ` (${filterCount})`}</summary>
+        <div className="gallery-query">
+          <label>Sort images<select aria-label="Sort images" value={request.sort} onChange={event => changeContext({ sort: event.target.value })}>
+            {sortOptions.map(([value,label])=><option key={value} value={value}>{label}</option>)}
+          </select></label>
+          <label>Saved score<select aria-label="Saved score" value={request.score} onChange={event => changeContext({ score: event.target.value })}>
+            {scoreOptions.map(([value,label])=><option key={value} value={value}>{label}</option>)}
+          </select></label>
+          <label>Permanent membership<select aria-label="Permanent membership" value={request.membership} onChange={event => changeContext({ membership: event.target.value })}>
+            {membershipOptions.map(([value,label])=><option key={value} value={value}>{label}</option>)}
+          </select></label>
+          <label>Known exclusions<select aria-label="Known exclusions" value={request.exclusion} onChange={event => changeContext({ exclusion: event.target.value })}>
+            {exclusionOptions.map(([value,label])=><option key={value} value={value}>{label}</option>)}
+          </select></label>
+        </div>
       </details>
+      <details className="gallery-options">
+        <summary>More options</summary>
+        <div className="gallery-secondary-actions">
+          <button disabled={busy} onClick={() => loadGallery({ expand: undefined })}>Refresh collection</button>
+          <button disabled={!readyPage || !page.photos.length} onClick={() => addObserved(page.photos)}>Add current page to selection</button>
+        </div>
+        <small>Adds only the current page, not all matches. Selection limit {GALLERY_SELECTION_LIMIT}.</small>
+        <details className="gallery-help">
+          <summary>About this library</summary>
+          <p>Browsing and selection never change playback or saved images. Explicit inspector saves can edit supported local curation.</p>
+          <p>Search matches saved title, author and pool name; all words must match (up to 12). No private comment/date search or inferred provider metadata. Missing sort values appear last.</p>
+          <p>Saved scores do not establish human provenance. Unknown values are not coerced; membership uses strict booleans. Known exclusions are not complete playback eligibility. Google cache presence is not connectivity.</p>
+          <p>Selection lasts while Gallery is open. Closing it or reloading clears selection. Exact URLs are temporary keys, not durable identities; no feed is created.</p>
+        </details>
+      </details>
+    </div>
+    {(appliedQuery.length > 0 || draftQuery !== '') && <div className="gallery-active-query" aria-label="Applied gallery query">
+      <div>{appliedQuery.map(([label,value])=><span key={label}>{label}: {value}</span>)}
+        {draftQuery !== request.q && <small>Search draft not applied.</small>}</div>
+      <button onClick={() => { setDraftQuery(''); changeContext(defaultQuery); }}>Reset search and filters</button>
+    </div>}
+    <section className="gallery-selection" aria-label="Temporary image selection">
+      <div className="gallery-selection-toolbar">
+        <p aria-label="Temporary selection counts">{selection.items.length} selected{selection.items.length > 0 && <small> · {onPageCount === null
+          ? 'Current page unavailable; counts unknown'
+          : `${onPageCount} on this page · ${selection.items.length - onPageCount} elsewhere`}</small>}</p>
+        <button ref={reviewButton} aria-expanded={reviewOpen} aria-controls="gallery-selection-review" onClick={() => {
+          if (reviewOpen) closeReview(); else setReviewOpen(true);
+        }}>Review selection</button>
+        {!reviewOpen && <button disabled={!selection.items.length} onClick={clearSelection}>Clear selection</button>}
+      </div>
+      {selection.notice && <div role="status" className="gallery-selection-notice">{selection.notice}</div>}
     </section>
-    <p>Viewing: {page?.scope === request.scope ? page.scopes?.find(scope => scope.id === request.scope)?.label ?? request.scope : request.scope}</p>
-    <small>Search: saved title, author and pool name; all words must match (up to 12). No comment/date text search or inferred provider metadata. Missing sort values appear last. Google cache presence is not connectivity; zero known rows is unknown.</small>
+    <div className="gallery-results-heading">
+      <h3 ref={heading} tabIndex={-1} aria-label="Gallery results">Photos</h3>
+      {page && <p role={busy ? undefined : 'status'}>{busy && `Previous results · ${resultScope} · `}{page.total} images · {page.matching ?? page.total} matching · Page {page.page} of {page.pages}</p>}
+    </div>
     {result.status === 'loading' && <>
-      <p role="status">Loading permanent collection…</p>
+      <p role="status">Loading gallery…</p>
       {!page && <div className="gallery-loading" aria-hidden="true">
         {[0, 1, 2, 3].map(index => <span className="gallery-media" key={index} />)}
       </div>}
@@ -216,40 +239,38 @@ function GalleryBrowser({ commentSession, curationSession }) {
     {result.status === 'error' && <div role="alert"><p>{result.message}</p>
       <button onClick={() => loadGallery({ expand: undefined })}>Retry collection</button></div>}
     {page && <>
-      <p role={busy ? undefined : "status"}>{busy && "Previous results · "}{page.total} images · {page.matching ?? page.total} matching · Page {page.page} of {page.pages}</p>
-      {page.status === 'unavailable' ? <p role="alert">Collection unavailable. It may have been renamed, deleted or contain invalid data. Choose another scope or retry.</p>
+      {page.status === 'unavailable' ? <p role="alert">Collection unavailable. It may have been renamed, deleted or contain invalid data. Choose another library or retry.</p>
         : page.status === 'unknown' ? <p>Google cache availability unknown. No retained rows are known; this does not establish an empty or connected provider.</p>
-        : (page.matching ?? page.total) === 0 ? <p>{page.total ? 'No images match this search.' : request.scope === 'permanent' ? 'No permanent images yet. Use the Permanent Collection switch in the rating deck to save an image.' : 'This stored collection is empty.'}</p> : <>
-        <nav aria-label="Collection pages">
-          <button disabled={busy || page.page <= 1} onClick={() => changePage(page.page - 1)}>Previous page</button>
-          <button disabled={busy || page.page >= page.pages} onClick={() => changePage(page.page + 1)}>Next page</button>
-        </nav>
+        : (page.matching ?? page.total) === 0 ? <p>{page.total ? 'No images match this search.' : request.scope === 'permanent' ? 'No permanent images yet. Include an image in the Permanent collection to see it here.' : 'This stored collection is empty.'}</p> : <>
         {selectedPhoto && <dialog className="permanent-gallery-dialog" aria-label="Collection image inspector"
           onCancel={event => { event.preventDefault(); closeImage(); }}>
           <section className="permanent-gallery-expanded" aria-label="Expanded collection image"
           onKeyDown={event => {
             if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeImage(); }
-            if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !event.target.closest('textarea,input,select,button,[contenteditable]')) {
+            if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !event.target.closest('textarea,input,select,button,summary,[contenteditable]')) {
               event.preventDefault(); event.stopPropagation(); moveImage(event.key === 'ArrowLeft' ? -1 : 1);
             }
           }}>
           <div className="gallery-detail-content">
           <h4 ref={expandedHeading} tabIndex={-1}>{selectedPhoto.title} · Image {(page.page - 1) * 24 + selected + 1} of {page.matching ?? page.total}</h4>
           <GalleryImage key={selectedPhoto.url} photo={selectedPhoto} expanded />
-          <p className="gallery-attribution">{selectedPhoto.author || "Attribution unavailable"}</p>
-          <p>Saved score: {selectedPhoto.scoreState === 'scored' ? selectedPhoto.savedScore : selectedPhoto.scoreState ?? 'unknown'} · Membership: {selectedPhoto.membership ?? 'unknown'}</p>
-          <p>{selectedPhoto.pool}{selectedPhoto.exclusions.length > 0 && ` · ${selectedPhoto.exclusions.join(' · ')}`}</p>
+          <p className="gallery-attribution">{selectedPhoto.author || 'Attribution unavailable'}</p>
+          <details className="gallery-image-facts">
+            <summary>Image details</summary>
+            <p>Saved score: {selectedPhoto.scoreState === 'scored' ? selectedPhoto.savedScore : selectedPhoto.scoreState ?? 'unknown'} · Membership: {selectedPhoto.membership ?? 'unknown'}</p>
+            <p>{selectedPhoto.pool}{selectedPhoto.exclusions.length > 0 && ` · ${selectedPhoto.exclusions.join(' · ')}`}</p>
+          </details>
           <PhotoCurationEditor url={selectedPhoto.url} session={curationSession} onSaved={refreshCuration} />
           <PhotoCommentEditor url={selectedPhoto.url} session={commentSession} />
           </div>
           <nav aria-label="Expanded image controls">
             <button disabled={selected === 0 && page.page === 1} onClick={() => moveImage(-1)}>Previous image</button>
             <button disabled={selected === page.photos.length - 1 && page.page === page.pages} onClick={() => moveImage(1)}>Next image</button>
-            <button onClick={() => closeImage()}>Close image</button>
+            <button onClick={() => closeImage()}>Back to Gallery</button>
           </nav>
-          <small>Use arrow keys outside editing controls for adjacent images, including across pages. Escape returns to the grid; session drafts remain.</small>
+          <small>Arrow keys browse · Escape returns to photos</small>
         </section></dialog>}
-        <ul className="permanent-gallery-grid" aria-label="Permanent image thumbnails">
+        <ul className="permanent-gallery-grid" aria-label="Gallery thumbnails">
           {page.photos.map((photo, index) => <li key={photo.url}>
             <button ref={node => { thumbnails.current[index] = node; }} onClick={() => openImage(index)}
               disabled={busy} aria-label={`Open ${photo.title}`} aria-expanded={selected === index}>
@@ -266,8 +287,33 @@ function GalleryBrowser({ commentSession, curationSession }) {
             <small>{photo.pool}{photo.exclusions.length > 0 && ` · ${photo.exclusions.join(' · ')}`}</small>
           </li>)}
         </ul>
+        <nav aria-label="Collection pages">
+          <button disabled={busy || page.page <= 1} onClick={() => changePage(page.page - 1)}>Previous page</button>
+          <button disabled={busy || page.page >= page.pages} onClick={() => changePage(page.page + 1)}>Next page</button>
+        </nav>
       </>}
     </>}
+    <section id="gallery-selection-review" className="gallery-selection-review-panel" hidden={!reviewOpen}>
+      {reviewOpen && <>
+        <div className="gallery-review-heading">
+          <h4 ref={reviewHeading} tabIndex={-1}>Selected images</h4>
+          <button onClick={closeReview}>Back to photos</button>
+          <button disabled={!selection.items.length} onClick={clearSelection}>Clear selection</button>
+        </div>
+        <p>Saved observations, not confirmed current membership or availability. Closing Gallery or reloading clears selection.</p>
+        {!selection.items.length && <p>No images selected. Use the checkbox below a thumbnail to select without opening it.</p>}
+        <ol className="gallery-selection-review" aria-label="Selected observations">
+          {selection.items.map((photo, index) => <li key={photo.url}>
+            <p>{photo.title}</p>
+            <small>{photo.observedScope}</small>
+            <details><summary>Saved details</summary>
+              <small>Pool: {photo.pool} · {photo.author || 'Attribution unavailable'} · Saved score: {photo.scoreState === 'scored' ? photo.savedScore : photo.scoreState ?? 'unknown'} · Membership: {photo.membership ?? 'unknown'}{photo.exclusions.length > 0 && ` · ${photo.exclusions.join(' · ')}`}</small>
+            </details>
+            <button aria-label={`Remove selection ${index + 1}`} onClick={() => { reviewHeading.current?.focus(); removeObserved(photo.url); }}>Remove</button>
+          </li>)}
+        </ol>
+      </>}
+    </section>
   </div>;
 }
 
@@ -275,7 +321,7 @@ export default function PermanentGallery({ commentSession, curationSession, chil
   const [open, setOpen] = useState(false);
   return <><section className="permanent-gallery">
     <button className="permanent-gallery-toggle" aria-expanded={open} aria-controls="permanent-gallery-content"
-      onClick={() => setOpen(value => !value)}>Permanent Collection Gallery</button>
+      aria-label="Gallery" onClick={() => setOpen(value => !value)}><strong>Gallery</strong><span>{open ? 'Hide' : 'Browse libraries'}</span></button>
     {open && <div id="permanent-gallery-content"><GalleryBrowser commentSession={commentSession} curationSession={curationSession} /></div>}
   </section>{children?.(open)}</>;
 }
