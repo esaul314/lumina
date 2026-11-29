@@ -47,7 +47,30 @@ unverified.
 November Spotlight entry and existing monthly documentation-upkeep automation
 are preserved; no Spotlight refresh or automation change is part of this sprint.
 
-## Current release — 1.1.23
+## Current release — 1.1.24
+
+The independently accepted quieter/compact indoor chart is released. The plot
+blends into the weather panel; thinner solid/dashed lines, readable stale status
+and compact wrapped-reading capacity preserve observations, pressure and scales.
+Paired isolated measurements retain the1–2px reading-to-legend gap and6.59–7.80px
+shorter indoor/card footprint, with900 same-context refresh samples showing no
+movement. No projection/history/API/poll/provider/configuration/dependency change.
+
+Fresh shared/sensor/native tests, lint, private build and68 browser journeys pass;
+strict compiler inputs retain inherited debt. Six actual1.1.23 codec rollback
+cases and old/current history roundtrip pass. One native restart retained fresh
+inactive/automatic intent without activation; latest photo fields/private comments,
+settings and history survived. Guarded actual read-only contracts/assets/runtime/
+socket/admin/TV passed without live edits. Effectful climate/repair GETs and private
+UI/image replies were substituted, not current-provider or physical contrast proof.
+Named1.1.23 rollback retained. Refresh existing admin pages normally to load new
+assets; preserve unsaved session drafts first. Native evidence owner:
+`.agents/instruction-archives/indoor-sparkline-polish-release-20261129/`.
+PhysicalTV/AT/arbitrary-image contrast/nativezoom/provider/GPU/RSS/live downgrade
+remain unverified. Release-only dispatch; parent independently verifies the receipt
+before selecting the final source milestone. Spotlight cadence is unchanged.
+
+## Previous release — 1.1.23
 
 Independently accepted Direct Control conditional curation and asynchronous action
 guards are released. One existing admin-session draft owner and local conditional
@@ -174,18 +197,18 @@ adjacent breakpoint checks also passed. Native zoom and physical display and
 assistive-technology checks remain separate. The separate1.1.22 release receipt
 above owns deployment, preservation and publication evidence.
 
-### Selected renewed milestone2 — quieter, more compact indoor sparklines (source accepted)
+### Renewed milestone2 — quieter, more compact indoor sparklines (released in1.1.24)
 
-Source-only follow-up to the independently accepted1.1.23 rollout. Measured built
+Released follow-up to the independently accepted1.1.23 rollout. Measured built
 baseline: a short single-line reading leaves21.59px above the legend; a separate
 half-opacity SVG tint creates the inset box, and stale opacity fades every label.
-The candidate uses the existing CSS owner: transparent plot, thinner desaturated
+The delivered presentation uses the existing CSS owner: transparent plot, thinner desaturated
 solid/dashed strokes with a subtle dark halo, unchanged12px labels and explicit
 opaque stale status. Two compact reserved reading lines retain legitimate wraps;
 shorter text sits beside the chart instead of leaving an empty row between them.
 Paired fixture measurements reduce actual indoor/card height6.59–7.80px and the
 reading-to-legend gap to1–2px. No chart/history projection, API, timer, provider,
-storage, dependency, component or version change is included.
+storage, dependency or component change was needed; release metadata is separate.
 
 Current layer review: projection and transport remain untouched; content-edge
 measurements complement the whole-card refresh oracle, and screenshots check the
@@ -196,8 +219,8 @@ negative, exact candidate and physical/provider/AT limits have one native owner:
 `.agents/instruction-archives/indoor-sparkline-polish-20261129/`.
 Source accepted after independent review: old assets reproduced the gap; 70
 focused fixed-build samples passed with no new refresh movement. Physical-TV
-and arbitrary-image contrast remain unverified. Next: deploy/push in cycle 3,
-then select the final source milestone. Spotlight cadence is unchanged.
+and arbitrary-image contrast remain unverified. Released in1.1.24; parent receipt
+verification precedes final source selection. Spotlight cadence is unchanged.
 
 Original acceptance intent, retained:
 Blend the temperature and humidity lines into the weather panel instead of making

@@ -40,12 +40,14 @@ the indoor widget off removes its space. Released in1.1.22; live read-only guard
 substitute effectful climate reads, so current provider observations and physical
 TV/AT acceptance remain separate.
 
-### Quieter indoor chart — source accepted, not released
+### Quieter indoor chart — released in 1.1.24
 
 A presentation-only follow-up removes the inset plot tint and reduces the measured
 reading-to-chart gap while retaining wrapped readings,12px scale/status labels,
 pressure and accessible observations. Thin solid/dashed lines remain distinct on
-bright/dark fixture imagery; stale status is not faded. Independent review accepted the change; 1.1.23 remains live pending rollout.
+bright/dark fixture imagery; stale status is not faded. Released in1.1.24 after
+independent review; guarded live probes do not claim current provider observations
+or physical-TV contrast.
 History/provenance and polling are unchanged.
 
 ## Released indoor trailing24h sparkline — 1.1.19
