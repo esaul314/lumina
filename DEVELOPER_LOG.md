@@ -7780,3 +7780,25 @@ bind receipts to the existing owner context generation and settled order, and
 reject disabled/obsolete successes and failures before admitting data. Test held
 success across disable/re-enable and A-to-B-to-A, as well as late failure, with
 normal-poll recovery and no added requests.
+
+
+## Keep the inspector shell independent of page availability
+
+Treat the selected photo as a capability of a ready page, not as the lifetime of
+its modal. Keep native dialog/history/navigation mounted while a bounded read is
+pending or failed; remove old media and editors rather than leaving stale actions
+interactive. Pure existing request/response boundaries stay unchanged; abort,
+history traversal and focus restoration remain small effects in the Gallery
+owner. The layout keeps primary navigation outside the scrolling details.
+
+A save acknowledgement can outlive the render that started it. Refresh against
+the latest request intent and current exact URL, not a captured page/index. Keep
+original draft owners, and test a real delayed acknowledgement crossing a page
+boundary. Likewise test HTTP completion before native Back traversal settles:
+closing intent must suppress media admission and restore the results heading.
+Do not infer whole-result absence from a missing URL on one bounded page;
+distinguish unavailable/unknown libraries and offer retry. Document the return
+policy explicitly (original scroll on the opened page,
+current-image anchor after crossing/refresh), rather than promising incompatible
+notions of exact return. Existing fixture evidence and limits are recorded under
+Gallery G1.2 in ROADMAP; no new framework/store/helper is needed.

@@ -2,9 +2,15 @@
 
 Last updated: 2026-11-29
 
+## Current source — Gallery inspector accepted; batch complete
+
+G1.2 passed independent review. All three source milestones are accepted.
+Lumina 1.1.28 remains the deployed release; the inspector is source-only.
+No further release or batch continuation is scheduled.
+
 ## Current release — 1.1.28, compact weather and continuous plots
 
-Accepted cycle 2 weather source is released; batch remains 2/3 source accepted.
+Accepted cycle 2 weather source is released.
 Whole-card compactness, compatible history retention and the between-ticks clock
 correction ship together with the R2 chronology/context receipt guards. Fresh
 958 shared/13 sensor/468 native/74 browser checks, lint/private build and unchanged
@@ -1476,13 +1482,48 @@ stability and implementation cost. Accept paired narrow/wide captures, skeletons
 empty/error/unavailable states and no jumps moving a target; no new UI framework
 solely for polish.
 
-**G1.2 — Inspect and return effortlessly.** As a curator, open a crisp larger image,
+**G1.2 — Inspect and return effortlessly — source accepted (final batch milestone).** As a curator, open a crisp larger image,
 source/attribution and compact inspector, traverse previous/next and return to exact
 grid context. Test Escape/back, focus restoration, retained query/sort/page/scroll,
 cross-page boundaries, portrait/landscape, long metadata, missing media and reduced
 motion. Detail browsing is not slideshow control: errors never mark media broken or
 advance playback. Gestures are optional, never sole navigation or conflicting with
 selection/crop gestures.
+
+The native inspector keeps Back, position and Previous/Next together above the
+photo and scrollable optional details/editors. A single modal/history entry
+survives cross-page reads; pending/error states remove old media and editor
+targets, disable traversal and offer explicit same-page retry or Back. Off-page,
+empty or query-removed observations remain contextual until explicit dismissal; they
+never substitute another photo for an editor. No request on within-page movement
+or Back, and no original prefetch or server/store/API change: only the existing
+24-row page contract is used.
+
+Return rule: within the opened page, Back/Escape restores the opening thumbnail
+and exact document scroll. After a page boundary (or explicit curation refresh),
+return targets the current inspected exact URL on the latest accepted page and
+scrolls only as needed. Closing a pending boundary returns focus to results;
+the requested page can finish in the grid but cannot reopen the inspector.
+A missing URL means only not observed on this page, not deletion or absence from
+the whole query. Unknown/unavailable libraries have distinct retry states.
+Query/scope/sort/filters persist, including after an edit removes its photo.
+Original URL-keyed selection and shared bounded comment/curation draft owners
+remain unchanged. A late save refresh follows the latest navigation intent;
+obsolete reads and receipts settling before Back traversal cannot mount stale
+interactive media. Missing media is presentation-only, never broken-photo or
+playback mutation. Keyboard shortcuts exclude form/button/disclosure controls;
+native modal focus, reduced motion and 44px pointer targets remain required.
+
+Built before/after private fixtures cover narrow/short/wide, first/last and both
+page edges, held error/retry/close, obsolete failures after a changed query,
+response-before-history-settlement, draft retention and explicit-editor query
+removal. Independent review passed, including real nonempty page clamping and
+a delayed explicit save after Back and a changed query. Source accepted only;
+not pushed or deployed.
+Physical touch/assistive technology/native zoom remain unverified. Existing
+Gallery/admin-to-REST/editor responsibilities are unchanged; no C4 redraw or
+Spotlight work. Evidence owner:
+`.agents/instruction-archives/gallery-inspector-ux-20261129/`.
 
 #### G2 — The same gallery for every feed (P0; after G0/G1)
 
