@@ -767,11 +767,11 @@ const commentCases = [
     assert.equal(fixture.commentStore.read(fixture.collections.Fixture[0]).comment, '');
     await remote.close();
   }],
-  ['both admin rating surfaces distinguish unrated, reset explicitly and preserve legacy 10/ban', async ({ page, fixture }) => {
+  ['both conditional admin rating surfaces persist explicit unrated reset and preserve comments/legacy 10/ban', async ({ page, fixture }) => {
     const remote = await page.context().newPage();
     await remote.setViewportSize({ width: 320, height: 850 });
     await remote.goto(fixture.url + '/?mode=remote');
-    const rating = remote.getByRole('group', { name: 'Photo rating', exact: true });
+    const rating = remote.locator('.image-feeds-rating').getByRole('region', { name: 'Single-image curation', exact: true });
     await openComment(remote);
     await remote.getByRole('textbox', { name: 'Private photo comment', exact: true }).fill('PRIVATE_CURATION_NOTE');
     await remote.getByRole('button', { name: 'Save comment', exact: true }).click();
@@ -786,19 +786,26 @@ const commentCases = [
     assert.equal(fixture.readPersisted().feeds.Fixture[0].rating, 4, 'Intermediate rating4 must reach disk before reset');
     assert.equal(fixture.readReconstructed().Fixture[0].rating, 4);
     await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
-    await expect(rating.getByText('4 / 10')).toBeVisible();
+    await expect(rating.getByRole('status')).toHaveText('Curation saved locally');
+    if(await rating.locator('details').first().evaluate(el=>el.open))await rating.locator('summary').first().press('Enter');
+    await expect(rating.getByLabel('Saved score',{exact:true})).not.toBeVisible();
+    await remote.locator('.image-feeds-rating').screenshot({path:path.join(captureDirectory,'deck-compact-320.png')});
+    await rating.locator('summary').first().press('Enter');
+    await expect(rating.getByLabel('Saved score',{exact:true})).toHaveValue('4');
     for (const width of [320, 375, 1280]) {
       await remote.setViewportSize({ width, height: 850 });
-      for (const button of await rating.locator('button').all()) {
+      for (const button of await rating.locator('select,button,summary').all()) {
         const box = await button.boundingBox();
         assert.ok(box.width >= 44 && box.height >= 44, 'Shared Image Feeds rating targets stay usable');
       }
       await remote.screenshot({ path: path.join(captureDirectory, `ratings-image-feeds-${width}.png`), fullPage: true });
     }
-    await rating.getByRole('button', { name: 'Reset to unrated', exact: true }).click();
-    await expect(rating.getByText('Unrated', { exact: true })).toBeVisible();
+    await rating.getByLabel('Saved score',{exact:true}).selectOption('null');
+    await rating.getByRole('button',{name:'Save curation',exact:true}).click();
+    await expect(rating.getByRole('status')).toHaveText('Curation saved locally');
+    await expect(rating.getByLabel('Saved score',{exact:true})).toHaveValue('null');
     assert.equal(fixture.collections.Fixture[0].rating, null);
-    assert.equal(fixture.persistence.collections.at(-1).collections.Fixture[0].rating, null);
+    assert.notEqual(fixture.readPersisted().feeds.Fixture[0].rating, 4, 'Explicit conditional reset changes the proven intermediate disk value');
     assert.equal(fixture.readPersisted().feeds.Fixture[0].rating, null);
     assert.equal(fixture.readReconstructed().Fixture[0].rating, null);
     assert.equal(fixture.commentStore.read(fixture.collections.Fixture[0]).comment, 'PRIVATE_CURATION_NOTE');
@@ -2335,6 +2342,156 @@ async function runIndoorSparkline(browser) {
   console.log('PASS: indoor two-scale sparkline elapsed gaps/legend/units,58px geometry/fullscreen/split/widgets, source/location/error/stale-clock recovery on existing poll');
 }
 
+async function runDeckSelectionAndFailure(browser, probe=process.env.LUMINA_DECK_PROBE??'selection') {
+  await withFixture(browser, async ({page,fixture}) => {
+    if(probe==='failure'){
+      const failed=photo('broken','portrait');fixture.collections.Fixture.push(failed);
+      fixture.state.photosList=[...fixture.state.photosList,failed];fixture.state.splitPortrait=false;fixture.saveLegacy();fixture.broadcastStateSync();
+    }
+    const remote=await page.context().newPage(),writes=[];let heldPreview;
+    remote.on('request',r=>{if(r.method()==='PATCH'&&new URL(r.url()).pathname==='/api/photos')writes.push(r.postData());});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      const deck=remote.locator('.image-feeds-rating'),preview=deck.locator('.image-feeds-rating-preview');
+      await expect(preview).toContainText('p1');
+      if(probe!=='failure'){
+        await deck.getByRole('button',{name:'Next',exact:true}).click();await expect(preview).toContainText('p2');
+        fixture.state.photosList=[photo('inserted','portrait'),...fixture.state.photosList];fixture.broadcastStateSync();
+        await expect(preview).toContainText('p2');
+        fixture.state.photosList=fixture.state.photosList.filter(p=>p.url!=='/fixtures/inserted.svg');fixture.broadcastStateSync();
+        await expect(preview).toContainText('p2');
+        fixture.state.photosList=fixture.state.photosList.filter(p=>p.url!=='/fixtures/p2.svg');fixture.broadcastStateSync();
+        await expect(preview).toContainText('p3');
+        fixture.state.photosList=[];fixture.broadcastStateSync();await expect(deck).toContainText('No photos in active pool');
+        fixture.state.photosList=[photo('restored','portrait')];fixture.broadcastStateSync();await expect(preview).toContainText('restored');
+      } else {
+        for(let i=0;i<3;i++)await deck.getByRole('button',{name:'Next',exact:true}).click();
+        await expect(preview).toContainText('Preview Unavailable');await remote.clock.runFor(100);
+        assert.deepEqual(writes,[],'failed independent preview never writes isBroken/rating');
+        assert.equal(fixture.readPersisted().feeds.Fixture.find(p=>p.url==='/fixtures/broken.svg').isBroken,undefined);
+        await remote.setViewportSize({width:320,height:850});
+        for(const name of ['Retry preview','Skip preview']){const box=await deck.getByRole('button',{name,exact:true}).boundingBox();assert(box.width>=44&&box.height>=44);}
+        await deck.screenshot({path:path.join(captureDirectory,'deck-preview-failed-320.png')});
+        const primary=fixture.state.activePhoto.url;
+        await remote.route('**/fixtures/broken.svg',route=>{heldPreview=route;});
+        await deck.getByRole('button',{name:'Retry preview',exact:true}).press('Enter');await expect.poll(()=>Boolean(heldPreview)).toBe(true);
+        await deck.getByRole('button',{name:'Next',exact:true}).click();await expect(preview).toContainText('p1');
+        await heldPreview.fulfill({status:404});heldPreview=null;await expect(preview).toContainText('p1');assert.equal(fixture.state.activePhoto.url,primary);
+        await remote.unroute('**/fixtures/broken.svg');await deck.getByRole('button',{name:'Previous',exact:true}).click();await expect(preview).toContainText('Preview Unavailable');
+        await deck.getByRole('button',{name:'Skip preview',exact:true}).press('Enter');await expect(preview).toContainText('p1');assert.deepEqual(writes,[]);
+        await deck.getByRole('button',{name:'Previous',exact:true}).click();await expect(preview).toContainText('Preview Unavailable');
+        const editor=deck.getByRole('region',{name:'Single-image curation',exact:true}),score=editor.getByLabel('Saved score',{exact:true});
+        if(!await editor.locator('details').first().evaluate(e=>e.open))await editor.locator('summary').first().press('Enter');await expect(score).toBeEnabled();
+        await score.selectOption('1');fixture.persistence.fail=true;await editor.getByRole('button',{name:'Save curation',exact:true}).click();
+        await expect(editor.getByRole('status')).toHaveText('Curation not confirmed');await expect(preview).toContainText('Preview Unavailable');assert.equal(fixture.readPersisted().feeds.Fixture.at(-1).rating,10);
+        await remote.route('**/fixtures/broken.svg',route=>route.fulfill({status:200,contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="960"><rect width="640" height="960" fill="#345"/></svg>'}));
+        await deck.getByRole('button',{name:'Retry preview',exact:true}).click();await expect(preview).toContainText('brokenby');await expect(deck.getByRole('button',{name:'Disallow side-by-side pairing',exact:true})).toBeVisible();
+        await remote.unroute('**/fixtures/broken.svg');
+        fixture.persistence.fail=false;await editor.getByRole('button',{name:'Save curation',exact:true}).click();
+        await expect.poll(()=>fixture.readPersisted().feeds.Fixture.at(-1).rating).toBe(1);
+        await expect(preview).toContainText(fixture.state.photosList.at(-1).title);
+        assert.equal(fixture.readPersisted().feeds.Fixture.at(-1).rating,1);assert.equal(fixture.readReconstructed().Fixture.at(-1).isBroken,undefined);assert.deepEqual(writes,[]);
+
+      }
+      await remote.screenshot({path:path.join(captureDirectory,'deck-selection-failure.png'),fullPage:true});
+    } finally {
+      fs.writeFileSync(path.join(captureDirectory,'deck-'+probe+'-observation.json'),JSON.stringify({genericWrites:writes.map(body=>JSON.parse(body)),
+        fixtureDisk:fixture.readPersisted().feeds.Fixture.map(({url,rating,isBroken})=>({url,rating,isBroken})),
+        runtimeUrls:fixture.state.photosList.map(p=>p.url)},null,2));
+      if(heldPreview)await heldPreview.abort().catch(()=>{});await remote.close();
+    }
+  },portraitPhotos().filter(row=>!row.url.includes('broken')));
+  console.log('PASS: Rating Deck preserves URL on unrelated list changes and preview failure is read-only');
+}
+
+async function runRatingDeckCuration(browser) {
+  await withFixture(browser,async({page,fixture})=>{
+    const remote=await page.context().newPage(),generic=[];
+    let release,held;
+    const deck=remote.locator('.image-feeds-rating'),editor=deck.getByRole('region',{name:'Single-image curation',exact:true});
+    const score=editor.getByLabel('Saved score',{exact:true}),member=editor.getByLabel('Permanent membership',{exact:true});
+    const expand=async()=>{if(!await editor.locator('details').first().evaluate(e=>e.open))await editor.locator('summary').first().press('Enter');await expect(score).toBeEnabled();};
+    const save=()=>editor.getByRole('button',{name:'Save curation',exact:true}).click();
+    const done=()=>expect(editor.getByRole('status')).toHaveText('Curation saved locally');
+    const otherSave=async(url,rating)=>{
+      const observed=await(await remote.request.get(fixture.url+'/api/admin/photo-curation?url='+encodeURIComponent(url))).json();
+      const response=await remote.request.patch(fixture.url+'/api/admin/photo-curation',{data:{url,capability:'curated-fields-v1',expected:observed.expected,patch:{rating}}});
+      assert.equal(response.status(),200);
+    };
+    remote.on('request',r=>{if(r.method()==='PATCH'&&new URL(r.url()).pathname==='/api/photos')generic.push(JSON.parse(r.postData()));});
+    try {
+      const first=fixture.collections.Fixture[0],second=fixture.collections.Fixture[1];
+      fixture.commentStore.write(first,'Fixture retained private note','');
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await done();await expand();await score.selectOption('8');await member.selectOption('false');await save();await done();
+      assert.equal(fixture.readPersisted().feeds.Fixture[0].rating,8);assert.equal(fixture.readReconstructed().Fixture[0].loved,false);
+      assert.equal(fixture.commentStore.read(first).comment,'Fixture retained private note');
+      await expand();await score.selectOption('7');
+      await remote.getByRole('button',{name:'Direct Control',exact:true}).click();
+      const direct=remote.getByRole('region',{name:'Single-image curation',exact:true});
+      if(!await direct.locator('details').first().evaluate(e=>e.open))await direct.locator('summary').first().press('Enter');
+      await expect(direct.getByLabel('Saved score',{exact:true})).toHaveValue('7');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();await expect(editor).toHaveCount(0);
+      const gallery=remote.locator('.permanent-gallery');await gallery.getByLabel('Collection scope').selectOption('local:Fixture');
+      await gallery.getByRole('button',{name:'Open '+first.title,exact:true}).click();
+      const ge=remote.getByRole('dialog').getByRole('region',{name:'Single-image curation',exact:true});
+      if(!await ge.locator('details').first().evaluate(e=>e.open))await ge.locator('summary').first().press('Enter');
+      await expect(ge.getByLabel('Saved score',{exact:true})).toHaveValue('7');await ge.getByLabel('Saved score',{exact:true}).selectOption('6');
+      await remote.keyboard.press('Escape');await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();
+      await expand();await expect(score).toHaveValue('6');
+      await otherSave(first.url,5);await expect(editor.getByRole('status')).toContainText('conflict');await expect(score).toHaveValue('6');await expect(score).toBeDisabled();
+      await editor.getByRole('button',{name:'Keep curation draft against latest',exact:true}).click();await save();await done();
+      fixture.persistence.fail=true;await expand();await score.selectOption('4');await save();await expect(editor.getByRole('status')).toHaveText('Curation not confirmed');
+      assert.equal(fixture.readPersisted().feeds.Fixture[0].rating,6);assert.equal(await deck.getByText('Legacy external controls · best effort',{exact:true}).count(),0);
+      fixture.persistence.fail=false;await save();await done();
+      let lose=true;await remote.route('**/api/admin/photo-curation',async route=>{
+        if(route.request().method()!=='PATCH'||!lose)return route.continue();lose=false;await route.fetch();return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Fixture lost deck ack"}'});
+      });
+      await expand();await score.selectOption('8');await save();await expect(editor.getByRole('status')).toHaveText('Curation not confirmed');
+      assert.equal(fixture.readPersisted().feeds.Fixture[0].rating,8);fixture.persistence.fail=true;await save();await done();fixture.persistence.fail=false;await remote.unroute('**/api/admin/photo-curation');
+      await remote.route('**/api/admin/photo-curation',async route=>{
+        if(route.request().method()!=='PATCH')return route.continue();const response=await route.fetch();await new Promise(resolve=>{release=resolve;});await route.fulfill({response});
+      });
+      await expand();await score.selectOption('9');await save();await expect.poll(()=>typeof release).toBe('function');
+      await deck.getByRole('button',{name:'Next',exact:true}).click();await expect(deck.locator('.direct-curation-context')).toContainText(second.title);await expand();await score.selectOption('3');
+      await otherSave(first.url,7);release();release=null;
+      await expect(score).toHaveValue('3');await expect(editor.getByRole('status')).toHaveText('Unsaved curation');await expect(deck.locator('.direct-curation-context')).toContainText(second.title);
+      await remote.unroute('**/api/admin/photo-curation');await deck.getByRole('button',{name:'Previous',exact:true}).click();
+      await expect(editor.getByRole('status')).toContainText('conflict');await editor.getByRole('button',{name:'Use latest curation',exact:true}).click();await expand();await expect(score).toHaveValue('7');
+      await remote.route('**/api/admin/photo-curation?*',route=>new URL(route.request().url()).searchParams.get('url')===second.url?(held=route):route.continue());
+      await deck.getByRole('button',{name:'Next',exact:true}).click();await expect.poll(()=>Boolean(held)).toBe(true);await expect(score).toBeDisabled();
+      await deck.getByRole('button',{name:'Next',exact:true}).click();await expand();const third=fixture.collections.Fixture[2];
+      await held.continue();held=null;await expect(deck.locator('.direct-curation-context')).toContainText(third.title);await expect(score).toHaveValue('10');await remote.unroute('**/api/admin/photo-curation?*');
+      await remote.route('**/api/admin/photo-curation?*',route=>route.fulfill({status:200,contentType:'application/json',body:'{"editable":true}'}));
+      await editor.getByRole('button',{name:'Reload saved curation',exact:true}).click();await expect(editor.getByRole('status')).toHaveText('Curation not confirmed');await expect(score).toBeDisabled();await expect(deck.getByText('Legacy external controls · best effort',{exact:true})).toHaveCount(0);
+      await remote.unroute('**/api/admin/photo-curation?*');await editor.getByRole('button',{name:'Retry loading curation',exact:true}).click();await expand();
+      fixture.curationExternal.push({...third});await editor.getByRole('button',{name:'Reload saved curation',exact:true}).click();await expect(score).toBeDisabled();await expect(editor.getByRole('status')).toContainText('Mixed local/external');await expect(deck.getByText('Legacy external controls · best effort',{exact:true})).toHaveCount(0);fixture.curationExternal.length=0;
+      await editor.getByRole('button',{name:'Reload saved curation',exact:true}).click();await expand();
+      // Independent preview actions remain their existing, separately scoped paths.
+      await deck.getByRole('button',{name:'Cast to TV',exact:false}).click();await expect.poll(()=>fixture.state.activePhoto.url).toBe(third.url);await expect(deck.locator('.direct-curation-context')).toContainText(third.title);
+      const crop=deck.locator('input[type="range"]');await crop.fill('65');await crop.dispatchEvent('input');await remote.clock.runFor(40);await expect.poll(()=>fixture.collections.Fixture[2].cropPercent).toBe(65);
+      const pairing=deck.getByRole('button',{name:'Disallow side-by-side pairing',exact:true});await pairing.click();await expect.poll(()=>fixture.collections.Fixture[2].preventPairing).toBe(true);
+      for(const width of [320,375,1280]){
+        await remote.setViewportSize({width,height:900});assert(await deck.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+        for(const target of await editor.locator('select,button,summary').all()){const box=await target.boundingBox();assert(box.width>=44&&box.height>=44);}
+        for(const name of ['Previous','Next','Cast to TV']){const target=deck.getByRole('button',{name,exact:name!=='Cast to TV'});const box=await target.boundingBox();assert(box.width>=44&&box.height>=44);}
+        await deck.screenshot({path:path.join(captureDirectory,'deck-curation-'+width+'.png')});
+      }
+      assert(generic.every(p=>!Object.hasOwn(p,'rating')&&!Object.hasOwn(p,'loved')&&!Object.hasOwn(p,'isBroken')),'supported local editing never uses generic human-field writes');
+      const external={...photo('external-deck'),title:'External deck fixture',rating:6,loved:false};
+      fixture.curationExternal.push(external);fixture.state.photosList=[external];fixture.state.splitPortrait=false;fixture.broadcastStateSync();
+      await expect(deck.locator('.direct-curation-context')).toContainText(external.title);
+      const legacy=deck.getByText('Legacy external controls · best effort',{exact:true});await expect(legacy).toBeVisible();await legacy.press('Enter');
+      await deck.getByRole('button',{name:'Set rating 5 for '+external.title,exact:true}).click();await expect(deck.getByRole('status').last()).toContainText('persistence not confirmed');
+      await expect.poll(()=>generic.some(p=>p.url===external.url&&p.rating===5)).toBe(true);await expect(editor.getByRole('status').first()).not.toHaveText('Curation saved locally');
+    } finally {
+      release?.();if(held)await held.continue().catch(()=>{});await remote.close();
+    }
+  },portraitPhotos().filter(p=>!p.url.includes('broken')).map(p=>({...p,loved:true,cropPercent:17})));
+  console.log('PASS: Rating Deck shared conditional drafts/disk/reconstruction, conflict/held-ack/read isolation, capability boundaries and preview controls');
+}
+
 async function runDirectCuration(browser) {
   await withFixture(browser,async({page,fixture})=>{
     const remote=await page.context().newPage();let other;
@@ -2573,6 +2730,8 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_COMMENTS==='1'){
       for(const [name,run,photos] of commentCases){await withFixture(browser,run,photos||landscapePhotos());console.log(`PASS: ${name}`);}return;
     }
+    if(process.env.LUMINA_TEST_ONLY_DECK==='1'){await runRatingDeckCuration(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_DECK_BASELINE==='1'){await runDeckSelectionAndFailure(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POLISH==='1'){await runIndoorPolish(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_REFRESH==='1'){await runIndoorRefresh(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SPARKLINE==='1'){await runIndoorSparkline(browser);return;}
@@ -2654,6 +2813,9 @@ async function main() {
     await runIndoorPolish(browser);
     await runGalleryComments(browser);
     await runGalleryCurationEdit(browser);
+    await runDeckSelectionAndFailure(browser,'selection');
+    await runDeckSelectionAndFailure(browser,'failure');
+    await runRatingDeckCuration(browser);
     await runDirectCuration(browser);
     await runPendingCurationRefresh(browser);
     await runCurationReconciliationGuards(browser);
