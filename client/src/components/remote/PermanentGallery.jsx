@@ -16,14 +16,13 @@ function GalleryImage({ photo, expanded = false }) {
 
 const defaultQuery = { q: '', sort: 'stored', score: 'any', membership: 'any', exclusion: 'all' };
 
-function GalleryBrowser({ commentSession }) {
+function GalleryBrowser({ commentSession, curationSession }) {
   const [request, setRequest] = useState({ page: 1, focus: false, scope: 'permanent', ...defaultQuery });
   const [result, setResult] = useState({ status: 'loading' });
   const [draftQuery, setDraftQuery] = useState('');
   const [selected, setSelected] = useState(null);
   const [selection, setSelection] = useState(emptyGallerySelection);
   const [reviewOpen, setReviewOpen] = useState(false);
-  const curationSession = useState([]);
   const inspectedUrl = useRef(null);
   const reviewHeading = useRef(null);
   const heading = useRef(null), expandedHeading = useRef(null), thumbnails = useRef([]);
@@ -272,11 +271,11 @@ function GalleryBrowser({ commentSession }) {
   </div>;
 }
 
-export default function PermanentGallery({ commentSession }) {
+export default function PermanentGallery({ commentSession, curationSession }) {
   const [open, setOpen] = useState(false);
   return <section className="permanent-gallery">
     <button className="permanent-gallery-toggle" aria-expanded={open} aria-controls="permanent-gallery-content"
       onClick={() => setOpen(value => !value)}>Permanent Collection Gallery</button>
-    {open && <div id="permanent-gallery-content"><GalleryBrowser commentSession={commentSession} /></div>}
+    {open && <div id="permanent-gallery-content"><GalleryBrowser commentSession={commentSession} curationSession={curationSession} /></div>}
   </section>;
 }
