@@ -80,6 +80,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
   // One bounded private session survives panel/inspector unmounts, never browser storage.
   const commentSession = useState([]);
   const curationSession = useState([]);
+  const sourceSetupSession = useState({});
   const [activeTab, setActiveTab] = useState('controls'); // controls, settings, photos
   const [googleClientId, setGoogleClientId] = useState('');
   const [googleClientSecret, setGoogleClientSecret] = useState('');
@@ -693,6 +694,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
 
       {activeTab === 'photos' && (
         <ImageFeedsTab
+          sourceSetupSession={sourceSetupSession}
           commentSession={commentSession}
           curationSession={curationSession}
           state={state}

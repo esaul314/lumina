@@ -9,7 +9,7 @@ import {
   MAX_PHOTO_CROP_PERCENT,
   getDefaultPhotoCropPercent
 } from '../../state/photoCrop';
-import { isCategorySelected } from '../../state/feedMutations';
+import { isCategorySelected, getFeedSourceConfig, sameFeedSourceConfig, settleFeedSourceEntry } from '../../state/feedMutations';
 import {
   mergePoolPolicyDraft,
   readPoolPolicy,
@@ -139,7 +139,18 @@ const ImageFeedsPanel = ({
   );
 };
 
+const sourceTimeRangePattern = /^\[((?:[0-1]?[0-9]|2[0-3]):[0-5][0-9])-((?:[0-1]?[0-9]|2[0-3]):[0-5][0-9])\]\s+(.+)$/;
+const sourceParameterValid = value => typeof value === 'string' || Boolean(value && typeof value === 'object'
+  && typeof value.timeStart === 'string' && typeof value.timeEnd === 'string'
+  && (typeof value.keywords === 'string' || Array.isArray(value.keywords) && value.keywords.every(word => typeof word === 'string')));
+const sourceParameterLabel = value => typeof value === 'string' ? value
+  : `[${value.timeStart}-${value.timeEnd}] ${(Array.isArray(value.keywords) ? value.keywords : [value.keywords]).join(', ')}`;
+const sameSourceParameter = (a, b) => typeof a === 'string' && typeof b === 'string' ? a.toLowerCase() === b.toLowerCase()
+  : Boolean(a && b && typeof a === 'object' && typeof b === 'object'
+    && a.timeStart === b.timeStart && a.timeEnd === b.timeEnd && JSON.stringify(a.keywords) === JSON.stringify(b.keywords));
+
 function ImageFeedsTab({
+  sourceSetupSession,
   commentSession,
   curationSession,
   state,
@@ -173,6 +184,83 @@ function ImageFeedsTab({
   saveGoogleCredentials
 }) {
   const [keywordInput, setKeywordInput] = useState('');
+  const [sourceEdits, setSourceEdits] = sourceSetupSession;
+  const sourceEditsRef = useRef(sourceEdits), sourceMounted = useRef(true);
+  const sourceContext = useRef({ state, categories, pool: keywordCategory });
+  sourceEditsRef.current = sourceEdits;
+  sourceContext.current = { state, categories, pool: keywordCategory };
+  const sourceKey = (pool, source) => JSON.stringify([pool, source]);
+  const sourceEntry = key => sourceEditsRef.current[key] ?? { text: '', revision: 0 };
+  const setSourceEntry = (key, patch) => {
+    const next = { ...sourceEditsRef.current, [key]: { ...sourceEntry(key), ...patch } };
+    sourceEditsRef.current = next;
+    setSourceEdits(current => ({ ...current, [key]: { ...(current[key] ?? { text: '', revision: 0 }), ...patch } }));
+  };
+  useEffect(() => {
+    sourceMounted.current = true;
+    return () => {
+      sourceMounted.current = false;
+      // Keep the per-source lock until transport settles, even if this tab remounts first.
+      Object.values(sourceEditsRef.current).forEach(entry => {
+        if (entry.request) entry.request.valid = false;
+      });
+    };
+  }, [setSourceEdits]);
+  useEffect(() => {
+    Object.values(sourceEditsRef.current).forEach(entry => {
+      if (entry.request && !categories.includes(entry.request.pool)) entry.request.valid = false;
+    });
+  }, [categories]);
+  // Receipt settlement follows the committed snapshot projection, with the latest session revision.
+  useEffect(() => {
+    if (!Object.values(sourceEdits).some(entry => entry.receipt || entry.observation)) return;
+    setSourceEdits(current => {
+      const next = Object.fromEntries(Object.entries(current).map(([key, entry]) => {
+        const [pool, source] = JSON.parse(key);
+        return [key, settleFeedSourceEntry(state, pool, source, entry)];
+      }));
+      return Object.keys(current).some(key => next[key] !== current[key]) ? next : current;
+    });
+  }, [sourceEdits, state, setSourceEdits]);
+  const editSource = async (src, renderedConfig, makePatch, control, { reload = false, clearInput = false } = {}) => {
+    const pool = keywordCategory, key = sourceKey(pool, src.key), submitted = sourceEntry(key);
+    const expected = getFeedSourceConfig(sourceContext.current.state, pool, src.key);
+    if (!categories.includes(pool) || pool === 'Google Photos' || submitted.request || expected === null) return;
+    if (!reload && submitted.error) return;
+    if (!reload && !sameFeedSourceConfig(expected, renderedConfig)) { setSourceEntry(key, { error: 'changed' }); return; }
+    const patch = reload ? null : makePatch(expected, submitted);
+    if (!reload && !patch) return;
+    const request = { pool, source: src.key, valid: true, revision: submitted.revision, clearInput };
+    const accept = () => sourceMounted.current && request.valid && sourceEntry(key).request === request
+      && sourceContext.current.categories.includes(pool);
+    const settleUnobserved = () => setSourceEdits(current => current[key]?.request !== request ? current
+      : { ...current, [key]: { ...current[key], request: undefined, error: 'request' } });
+    // Move only the initiating focus before native disable can discard it; receipts never move focus.
+    if (document.activeElement === control) {
+      const card = control.closest('[data-source]');
+      (card?.querySelector('textarea,input') ?? card?.querySelector('.source-status'))?.focus({ preventScroll: true });
+    }
+    setSourceEntry(key, { request, receipt: undefined, observation: undefined, outcome: '', reading: reload, error: '', notice: '' });
+    try {
+      const observed = reload ? await actions.reloadFeedSource(pool, src.key, expected, accept)
+        : await actions.updateFeedSource(pool, src.key, patch, expected, accept);
+      if (!sourceMounted.current) { settleUnobserved(); return; }
+      setSourceEdits(current => current[key]?.request !== request ? current
+        : { ...current, [key]: { ...current[key], receipt: observed } });
+    } catch {
+      if (!sourceMounted.current) { settleUnobserved(); return; }
+      if (sourceEntry(key).request === request) setSourceEntry(key, { request: undefined, error: 'request' });
+    }
+  };
+  const addSourceParameters = (src, config, control) => editSource(src, config, (current, entry) => {
+    const key = sourceKey(keywordCategory, src.key), values = parseFeedParameterInput(entry.text, sourceTimeRangePattern);
+    const existing = current[src.param] ?? [];
+    if (!values.length) { setSourceEntry(key, { notice: 'Enter one or more parameters. Input kept.' }); return null; }
+    const additions = values.filter(value => !existing.some(item => sameSourceParameter(item, value)));
+    if (!additions.length) { setSourceEntry(key, { notice: 'Parameters already configured. Input kept.' }); return null; }
+    return { [src.param]: [...existing, ...additions] };
+  }, control, { clearInput: true });
+
   const [policyDrafts, setPolicyDrafts] = useState({});
   const [policySaves, setPolicySaves] = useState({});
   const policyRequestsRef = useRef({});
@@ -964,39 +1052,19 @@ function ImageFeedsTab({
         description="Configure search keywords and public feeds for the selected scenic pool."
         {...panelProps}
       >
-        <p style={{ fontSize: '0.72rem', opacity: 0.5, lineHeight: '1.35', marginTop: '6px', marginBottom: '12px' }}>
-          Configure search keywords, subreddits, Tumblr blogs, or Tumblr tags for each image source in this scenic pool.
-        </p>
-        
-        {/* Category Dropdown Selector */}
-        <div style={{ marginBottom: '12px' }}>
-          <label style={{ display: 'block', fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)', marginBottom: '4px' }}>
-            SELECT SCENIC POOL
-          </label>
-          <select
-            value={keywordCategory}
-            onChange={(e) => setKeywordCategory(e.target.value)}
-            style={{
-              width: '100%',
-              padding: '10px',
-              background: 'rgba(0,0,0,0.4)',
-              border: '1px solid rgba(255,255,255,0.1)',
-              borderRadius: '8px',
-              color: '#fff',
-              fontSize: '0.85rem',
-              outline: 'none'
-            }}
-          >
-            {categories.filter(cat => cat !== 'Google Photos').map(cat => (
-              <option key={cat} value={cat} style={{ background: '#1c1917', color: '#fff' }}>
-                {cat} Pool
-              </option>
-            ))}
+        <div className="source-setup-context">
+          <label htmlFor="source-setup-pool">Scenic pool</label>
+          <select id="source-setup-pool" value={categories.includes(keywordCategory) && keywordCategory !== 'Google Photos' ? keywordCategory : ''}
+            onChange={event => setKeywordCategory(event.target.value)} disabled={!categories.some(cat => cat !== 'Google Photos')}>
+            <option value="" disabled>Choose a scenic pool</option>
+            {categories.filter(cat => cat !== 'Google Photos').map(cat => <option key={cat} value={cat}>{cat} Pool</option>)}
           </select>
+          <p>Configure sources for <strong>{keywordCategory || 'a scenic pool'}</strong>. On means enabled for future crawls, not verified provider availability. This panel does not start a crawl.</p>
+          <small>Server receipts describe current runtime settings; disk storage is not verified. Drafts stay in this admin session until reload.</small>
         </div>
-
-        {/* List of feed sources */}
-        <div className="image-feed-source-grid">
+        {!categories.includes(keywordCategory) || keywordCategory === 'Google Photos'
+          ? <p role="status">Choose a current scenic pool. Create one in Curated Scenic Categories if needed; Google Photos uses its separate Picker.</p>
+          : <div className="image-feed-source-grid">
           {[
             { key: 'unsplash', name: 'Unsplash Scenic', param: 'keywords', placeholder: 'Add keyword (e.g. mountains)...' },
             { key: 'wallhaven', name: 'Wallhaven SFW', param: 'keywords', placeholder: 'Add keyword (e.g. nature)...' },
@@ -1010,202 +1078,61 @@ function ImageFeedsTab({
             { key: 'picsum', name: 'Lorem Picsum', param: null },
             { key: 'midjourney', name: 'Midjourney & Lexica AI', param: null }
           ].map(src => {
-            const feedConfig = (state.feedConfigs && state.feedConfigs[keywordCategory]) || {};
-            const srcConfig = feedConfig[src.key] || { enabled: false };
-            const isEnabled = srcConfig.enabled;
-            const hasParams = src.param !== null;
-            const paramsList = hasParams ? (srcConfig[src.param] || []) : [];
-
-            return (
-              <div
-                key={src.key}
-                style={{
-                  background: 'rgba(255, 255, 255, 0.02)',
-                  border: '1px solid rgba(255, 255, 255, 0.05)',
-                  borderRadius: '12px',
-                  padding: '12px',
-                  transition: 'all 0.3s ease'
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div style={{ fontWeight: 600, fontSize: '0.85rem', color: '#f5f5f7' }}>
-                    {src.name}
-                  </div>
-                  <button
-                    onClick={() => {
-                      actions.updateFeedConfig(keywordCategory, src.key, { enabled: !isEnabled });
-                    }}
-                    style={{
-                      background: isEnabled ? 'var(--accent-color)' : 'rgba(255,255,255,0.1)',
-                      color: '#fff',
-                      border: 'none',
-                      borderRadius: '16px',
-                      padding: '4px 12px',
-                      fontSize: '0.72rem',
-                      fontWeight: 'bold',
-                      cursor: 'pointer',
-                      transition: 'all 0.2s ease'
-                    }}
-                  >
-                    {isEnabled ? 'ENABLED' : 'DISABLED'}
-                  </button>
-                </div>
-
-                {src.key === 'tumblrTags' && (
-                  <div style={{ marginTop: '8px', fontSize: '0.72rem', lineHeight: 1.35, color: 'rgba(255,255,255,0.45)' }}>
-                    Requires `TUMBLR_API_KEY` in the Lumina server environment. Without it, recrawls skip Tumblr tag lookups safely.
-                  </div>
-                )}
-
-                {isEnabled && hasParams && (
-                  <div style={{ marginTop: '10px', borderTop: '1px solid rgba(255,255,255,0.05)', paddingTop: '10px' }}>
-                    {/* Param pills */}
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '8px' }}>
-                      {paramsList.map((val, idx) => (
-                        <div
-                          key={idx}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '6px',
-                            padding: '4px 10px',
-                            background: 'rgba(255, 255, 255, 0.05)',
-                            border: '1px solid rgba(255, 255, 255, 0.08)',
-                            borderRadius: '20px',
-                            fontSize: '0.75rem',
-                            color: 'rgba(255,255,255,0.85)'
-                          }}
-                        >
-                          <span>
-                            {typeof val === 'string'
-                              ? val
-                              : `[${val.timeStart}-${val.timeEnd}] ${(Array.isArray(val.keywords) ? val.keywords : [val.keywords]).join(', ')}`
-                            }
-                          </span>
-                          <button
-                            type="button"
-                            aria-label={`Remove ${typeof val === 'string' ? val : 'this parameter'}`}
-                            onClick={() => {
-                              const nextParams = paramsList.filter((_, pIdx) => pIdx !== idx);
-                              actions.updateFeedConfig(keywordCategory, src.key, { [src.param]: nextParams });
-                            }}
-                            style={{
-                              border: 'none',
-                              background: 'transparent',
-                              cursor: 'pointer',
-                              fontWeight: 'bold',
-                              color: 'rgba(239, 68, 68, 0.8)',
-                              padding: '0 2px',
-                              fontSize: '0.85rem'
-                            }}
-                          >
-                            ×
-                          </button>
-                        </div>
-                      ))}
-                      {paramsList.length === 0 && (
-                        <div style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.4)', fontStyle: 'italic' }}>
-                          No active parameters. Please add one below.
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Inline Input to add parameter */}
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        const inputVal = e.target.elements[src.key + '_input'].value.trim();
-                        if (!inputVal) return;
-
-                        const timeRangeRegex = /^\[((?:[0-1]?[0-9]|2[0-3]):[0-5][0-9])-((?:[0-1]?[0-9]|2[0-3]):[0-5][0-9])\]\s+(.+)$/;
-                        const newVals = parseFeedParameterInput(inputVal, timeRangeRegex);
-
-                        // Filter out duplicates
-                        const uniqueNewVals = newVals.filter(newVal => {
-                          return !paramsList.some(item => {
-                            if (typeof item === 'string' && typeof newVal === 'string') {
-                              return item.toLowerCase() === newVal.toLowerCase();
-                            }
-                            if (item && typeof item === 'object' && newVal && typeof newVal === 'object') {
-                              return item.timeStart === newVal.timeStart &&
-                                     item.timeEnd === newVal.timeEnd &&
-                                     JSON.stringify(item.keywords) === JSON.stringify(newVal.keywords);
-                            }
-                            return false;
-                          });
-                        });
-
-                        if (uniqueNewVals.length === 0) {
-                          alert('The entered parameter(s) already exist.');
-                          return;
-                        }
-
-                        const nextParams = [...paramsList, ...uniqueNewVals];
-                        actions.updateFeedConfig(keywordCategory, src.key, { [src.param]: nextParams });
-                        e.target.reset();
-                      }}
-                      style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}
-                    >
-                      {src.param === 'keywords' ? <textarea
-                        rows="2"
-                        name={src.key + '_input'}
-                        placeholder={`${src.placeholder} One phrase per line or separated by commas.`}
-                        style={{
-                          flex: 1,
-                          padding: '6px 10px',
-                          background: 'rgba(0,0,0,0.4)',
-                          border: '1px solid rgba(255,255,255,0.1)',
-                          borderRadius: '6px',
-                          color: '#fff',
-                          fontSize: '0.8rem',
-                          outline: 'none',
-                          minWidth: '150px',
-                          resize: 'vertical'
-                        }}
-                      /> : <input
-                        type="text"
-                        name={src.key + '_input'}
-                        placeholder={src.placeholder}
-                        style={{
-                          flex: 1,
-                          padding: '6px 10px',
-                          background: 'rgba(0,0,0,0.4)',
-                          border: '1px solid rgba(255,255,255,0.1)',
-                          borderRadius: '6px',
-                          color: '#fff',
-                          fontSize: '0.8rem',
-                          outline: 'none',
-                          minWidth: '150px'
-                        }}
-                      />}
-                      <button
-                        type="submit"
-                        style={{
-                          background: 'rgba(255,255,255,0.1)',
-                          color: '#fff',
-                          border: '1px solid rgba(255,255,255,0.15)',
-                          borderRadius: '6px',
-                          fontWeight: 600,
-                          padding: '0 12px',
-                          fontSize: '0.8rem',
-                          cursor: 'pointer',
-                          height: '31px'
-                        }}
-                      >
-                        Add
-                      </button>
-                      {src.param === 'keywords' && (
-                        <div style={{ width: '100%', fontSize: '0.65rem', opacity: 0.4, marginTop: '4px', lineHeight: '1.2' }}>
-                          Hint: Add one phrase per line or separated by commas. Time-based keywords use <code>[06:00-12:00] morning, sunrise</code>.
-                        </div>
-                      )}
-                    </form>
-                  </div>
-                )}
-              </div>
-            );
+            const config = getFeedSourceConfig(state, keywordCategory, src.key);
+            const key = sourceKey(keywordCategory, src.key), entry = sourceEdits[key] ?? { text: '', revision: 0 };
+            const isEnabled = Boolean(config?.enabled), hasParams = src.param !== null;
+            const params = hasParams ? config?.[src.param] ?? [] : [];
+            const validParams = Array.isArray(params) && params.every(sourceParameterValid);
+            const blocked = Boolean(entry.error || config === null), busy = Boolean(entry.request);
+            const message = busy ? !entry.request.valid ? 'Earlier request still pending. Input kept; wait before reloading.'
+              : entry.reading ? 'Reading current server settings…' : 'Updating source…'
+              : entry.error === 'request' ? 'Request not confirmed. It may already have applied. Reload current settings before another change. Input kept.'
+                : entry.error ? 'Settings changed while the request was pending. Reload current settings before another change. Input kept.'
+                  : entry.notice || (entry.outcome === 'accepted' ? 'Server accepted request; storage not verified.'
+                    : entry.outcome === 'observed' ? 'Current server settings reloaded; storage not verified.'
+                      : hasParams ? validParams ? params.length ? 'Configured parameters below.' : `No ${src.param} yet. Add parameters below.`
+                        : 'Parameter data unavailable; no replacement will be sent.' : 'No parameters required.');
+            return <section key={src.key} className="image-feed-source-card" data-source={src.key}
+              aria-label={`${src.name} for ${keywordCategory}`} aria-busy={busy}>
+              <header className="source-card-header">
+                <h3>{src.name}</h3>
+                <button type="button" role="switch" aria-label={`Use ${src.name} for ${keywordCategory}`} aria-checked={isEnabled}
+                  disabled={busy || blocked} className={`source-enable ${isEnabled ? 'is-enabled' : ''}`}
+                  onClick={event => editSource(src, config, current => ({ enabled: !current.enabled }), event.currentTarget)}>
+                  {isEnabled ? 'On' : 'Off'}
+                </button>
+              </header>
+              {src.key === 'tumblrTags' && <p className="source-availability">Requires TUMBLR_API_KEY in the server environment. Without it, recrawls skip Tumblr tag lookups safely.</p>}
+              {hasParams && <>
+                <p className="source-parameter-heading">Configured {src.param}{validParams ? ` (${params.length})` : ' · unknown'}</p>
+                {validParams && params.length > 0 && <ul className="source-parameter-list">
+                  {params.map((value, index) => <li key={index}>
+                    <span>{sourceParameterLabel(value)}</span>
+                    <button type="button" aria-label={`Remove ${sourceParameterLabel(value)}`} disabled={busy || blocked}
+                      onClick={event => editSource(src, config, current => ({ [src.param]: current[src.param].filter((_, i) => i !== index) }), event.currentTarget)}>Remove</button>
+                  </li>)}
+                </ul>}
+                <form className="source-parameter-form" onSubmit={event => {
+                  event.preventDefault(); if (validParams) addSourceParameters(src, config, event.currentTarget.querySelector('button[type="submit"]'));
+                }}>
+                  <label htmlFor={`source-${src.key}-input`}>Add {src.param}</label>
+                  {src.param === 'keywords' ? <textarea id={`source-${src.key}-input`} rows="2" name={src.key + '_input'}
+                    placeholder={`${src.placeholder} One phrase per line or separated by commas.`} value={entry.text}
+                    onChange={event => setSourceEntry(key, { text: event.target.value, revision: sourceEntry(key).revision + 1, notice: '' })} />
+                    : <input id={`source-${src.key}-input`} type="text" name={src.key + '_input'} placeholder={src.placeholder} value={entry.text}
+                      onChange={event => setSourceEntry(key, { text: event.target.value, revision: sourceEntry(key).revision + 1, notice: '' })} />}
+                  <button type="submit" disabled={busy || blocked || !validParams}>Add</button>
+                </form>
+                {src.param === 'keywords' && <details className="source-format-help"><summary>Parameter format</summary>
+                  <p>One phrase per line, comma or semicolon. Timed keywords use <code>[06:00-12:00] morning, sunrise</code>.</p>
+                </details>}
+              </>}
+              <p className="source-status" role="status" tabIndex={-1}>{message}</p>
+              {!busy && (blocked || entry.outcome) && <button type="button" className="source-reload"
+                onClick={event => editSource(src, config, null, event.currentTarget, { reload: true })}>Reload current settings</button>}
+            </section>;
           })}
-        </div>
+        </div>}
       </ImageFeedsPanel>
       <ImageFeedsPanel
         panelId={IMAGE_FEEDS_PANEL_IDS.GOOGLE}
