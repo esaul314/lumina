@@ -50,7 +50,7 @@ independent review; guarded live probes do not claim current provider observatio
 or physical-TV contrast.
 History/provenance and polling are unchanged.
 
-### Weather-panel compactness and plot continuity — source accepted
+### Weather-panel compactness and plot continuity — released in 1.1.28
 
 The accepted source caps the whole card's unused width, reduces
 outer/inter-group space and uses a single concise indoor-reading row. Temperature,
@@ -83,8 +83,10 @@ Exact1.1.27 fixture assets reproduce erased lines after failed/empty/partial
 replies, not during delay alone; this does not establish the user's exact trigger.
 No server/history/poll/provider API, persistence, dependency or timer is added.
 Independent review accepted the held-response, chronology and context-switch
-regressions. Source only: not released; physical TV/AT/provider/GPU/RSS remain
-unverified.
+regressions. Released in 1.1.28; guarded live checks substitute effectful climate
+reads and do not assert current provider observations. Physical TV/AT/provider/
+GPU/RSS and live downgrade remain unverified. Refresh existing admin tabs normally;
+copy unsaved text first.
 
 ## Released indoor trailing24h sparkline — 1.1.19
 

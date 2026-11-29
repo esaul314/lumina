@@ -2,13 +2,26 @@
 
 Last updated: 2026-11-29
 
-## Current source milestone — compact weather panel accepted
+## Current release — 1.1.28, compact weather and continuous plots
 
-Cycle 2 combines whole-card compactness and compatible sparkline continuity.
-Independent re-review accepted the source; batch is 2/3 accepted. The current
-1.1.27 Gallery release remains live until the next authorized rollout.
+Accepted cycle 2 weather source is released; batch remains 2/3 source accepted.
+Whole-card compactness, compatible history retention and the between-ticks clock
+correction ship together with the R2 chronology/context receipt guards. Fresh
+958 shared/13 sensor/468 native/74 browser checks, lint/private build and unchanged
+seven-graph strict debt pass. The exact built assets match the independent R2
+acceptance. Six actual 1.1.27 codec/latest-data/history rollback cases pass; named
+source/artifact/assets remain retained. One native restart preserves fresh data,
+private comments/settings/history and inactive/automatic intent without forced
+activation. Guarded live API/socket/admin/TV acceptance substitutes effectful
+climate/private/provider reads and delivers no application mutations; actual
+climate and physical-TV/AT/GPU/RSS acceptance remain separate. Refresh existing
+admin tabs normally; copy unsaved text first. Native release receipt owner:
+`.agents/instruction-archives/weather-panel-continuity-release-20261129/`.
+Parent independently verifies this release before selecting the final source-only
+milestone. No next-source, backend/provider/schema/dependency, C4/model, Spotlight
+or scheduler work is included.
 
-## Current release —1.1.27, image-first Gallery
+## Previous release —1.1.27, image-first Gallery
 
 One Gallery entry, primary Library/search, photos before secondary controls and
 visible selection Review/Clear now ship on Playwright. Fresh958shared/13sensor/
@@ -409,7 +422,8 @@ format the held-response journey and reuse one test-local painted-mark probe,
 preserving the current pixel and teardown assertions. No new harness.
 Native evidence owner:
 `.agents/instruction-archives/weather-panel-continuity-20261129/repair-r2/`.
-No live climate/private/provider probes, deployment or version change. Existing
+Source acceptance above is now released in 1.1.28; its separate guarded release
+receipt substitutes live climate/private/provider probes. Existing
 Dashboard/pure-projection/REST modeled relationships are unchanged; leaf work
 does not require diagram regeneration. Spotlight/monthly timing remains separate.
 
