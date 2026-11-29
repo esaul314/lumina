@@ -50,6 +50,42 @@ independent review; guarded live probes do not claim current provider observatio
 or physical-TV contrast.
 History/provenance and polling are unchanged.
 
+### Weather-panel compactness and plot continuity — source accepted
+
+The accepted source caps the whole card's unused width, reduces
+outer/inter-group space and uses a single concise indoor-reading row. Temperature,
+relative humidity (RH, with its expanded label), valid pressure, three forecasts
+and the12px chart labels remain readable in private narrow/short/wide fixtures.
+Three bounded forecast slots keep partial/unavailable refreshes stationary; absent
+days are not invented, and the unavailable message remains visible.
+
+A failed, empty or partial history refresh can retain the last proven compatible
+plot in the existing environment owner until a replacement is ready. The original
+observation endpoint, age and refresh reason remain explicit; current readings are
+separate. No old/new samples are merged. The original10-minute freshness bound,
+source/device/location checks, gaps and independent units/scales still apply.
+Adapter-stale replies retain only a previously proven, still-age-valid plot and
+state their age/reason. Changed/incompatible context, disable, age expiry and
+future/malformed data clear retention;
+an older same-context reply cannot replace the newest accepted current observation,
+even when the plot still ends earlier or the next reading is missing. Owner-local
+receipt generations reject pending successes/failures across disable or observed
+location changes; disabled receipts cannot seed retention. Recovery uses the
+normal existing poll, not an extra request. A location return
+or re-enabling the widget needs a new valid reply, not a resurrected cached plot.
+
+Exact1.1.27 fixtures also reproduce a subsecond blank: a valid fresh reply arrives
+after the last rendered clock tick, then appears only on the next tick. The
+existing clock state now commits with the response; actual future timestamps
+remain rejected, with no new timer or request.
+
+Exact1.1.27 fixture assets reproduce erased lines after failed/empty/partial
+replies, not during delay alone; this does not establish the user's exact trigger.
+No server/history/poll/provider API, persistence, dependency or timer is added.
+Independent review accepted the held-response, chronology and context-switch
+regressions. Source only: not released; physical TV/AT/provider/GPU/RSS remain
+unverified.
+
 ## Released indoor trailing24h sparkline — 1.1.19
 
 A tiny indoor temperature/humidity graph uses proven persisted hourly observations,

@@ -2,13 +2,11 @@
 
 Last updated: 2026-11-29
 
-## Current source milestone — image-first Gallery released in1.1.27
+## Current source milestone — compact weather panel accepted
 
-The selected [Gallery UX priority](#ux-priority--make-the-gallery-substantially-easier-to-use)
-passed independent review and is now released in1.1.27.
-The batch remains 1/3 accepted; parent release verification precedes next source work.
-Weather spacing/blank-refresh is next after Gallery acceptance/release; C4
-maintenance is a closeout/review check, not architecture implementation here.
+Cycle 2 combines whole-card compactness and compatible sparkline continuity.
+Independent re-review accepted the source; batch is 2/3 accepted. The current
+1.1.27 Gallery release remains live until the next authorized rollout.
 
 ## Current release —1.1.27, image-first Gallery
 
@@ -360,20 +358,60 @@ display sizes. Keep the chart visually integrated and the panel compact, without
 reintroducing refresh jumps, clipping readings or hiding stale/missing data.
 Prefer removing unnecessary spacing over shrinking text; smaller legible labels
 are acceptable. Compare before/after screenshots and whole-card geometry through
-realistic refresh transitions. Planned, not implemented.
+realistic refresh transitions.
 
-Next source milestone after Gallery acceptance/release: assess the whole weather
-card, including outer panel padding and unused space across current-reading and
-forecast columns and rows on wide, narrow and short layouts. Preserve TV
-legibility, forecast content and stable refresh geometry; this extends the
-spacing acceptance above, not a separate milestone.
+Selected cycle2 after Gallery release: assess the whole weather card, including
+outer panel padding and unused space across current-reading and forecast columns
+and rows on wide, narrow and short layouts. Preserve TV legibility, forecast
+content and stable refresh geometry; this extends the spacing acceptance above,
+not a separate milestone.
 
-A brief blank-chart flash during refresh is also reported; its cause is not yet
-diagnosed. Reproduce delayed, failed and partial refreshes, recording time-resolved
-plotted marks as well as whole-card geometry. Preserve the last valid compatible
-plot until its replacement is ready, with honest stale/unavailable states. Never
-reuse it across changed source/location or fabricate readings or freshness.
-Planned only; no weather implementation is included in the Gallery candidate.
+Adapter-stale replies may retain only an already-proven plot within its original
+10-minute age bound, explicitly labelled stale. Initial stale data cannot seed it.
+
+The exact1.1.27 assets additionally reproduce a brief blank for a valid fresh
+observation delivered between display-clock ticks: both painted series disappear
+at0/200ms and return after the next tick without another request. Commit the
+existing clock state and reply together; retain genuine-future rejection and the
+original timer/request count. This reproduces a mechanism, not Alex-specific
+live-provider attribution.
+
+A brief blank-chart flash during refresh was reported. Exact1.1.27 disposable
+fixtures retain both painted series during delay alone, erase both after failed
+or empty replies and erase temperature after a partial reply. Recovery restores
+them. This identifies reproducible client paths, not the user's exact trigger.
+Acceptance records time-resolved painted marks, not geometry/DOM counts alone.
+
+The accepted source retains one bounded compatible raw history
+snapshot inside the existing environment owner until a replacement is ready.
+It never merges old/new samples or relabels their endpoint/freshness. Explicit
+age/reason and separate current readings remain; original10-minute/provenance/
+elapsed24h/metric-gap/independent-scale limits apply. Clear on changed/unknown
+source/device/location, disable, age expiry and future/malformed context; a location return
+cannot revive the old plot without a new valid reply. Older same-context replies
+cannot replace the newest accepted current observation, including partial/missing
+current data whose retained plot ends earlier. The existing poll owner rejects
+obsolete successes/failures after widget/weather disable or observed location
+change, including a return to the same location. Disabled receipts cannot seed
+retention; the normal next poll recovers. No new request, timer, store or backend API.
+
+Before/after private built320/375/568short cards measure237→212px high; wide
+1920card760×380→640×328px;1200stacked width1176→640px. Desktop inter-group space
+41→25px; short13→9px. Old forecast-unavailable/partial refreshes independently
+shrink the320card34/36px. Three compact CSS forecast slots keep that footprint
+stable without inventing days or hiding unavailable status; their empty reserve
+is intentional during unavailable data. A concise RH reading row removes the old reserved second
+line without shrinking the12px plot labels. Long forecasts, units/pressure,
+attribution, split/optional/fullscreen and same-context refresh geometry remain
+required, with bright/dark paired captures and no hidden/clipped status.
+Test maintenance follow-up: when touching the weather browser fixtures next,
+format the held-response journey and reuse one test-local painted-mark probe,
+preserving the current pixel and teardown assertions. No new harness.
+Native evidence owner:
+`.agents/instruction-archives/weather-panel-continuity-20261129/repair-r2/`.
+No live climate/private/provider probes, deployment or version change. Existing
+Dashboard/pure-projection/REST modeled relationships are unchanged; leaf work
+does not require diagram regeneration. Spotlight/monthly timing remains separate.
 
 ## Previous release — 1.1.19
 

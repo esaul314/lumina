@@ -7745,3 +7745,38 @@ Keep image-navigation shortcuts out of native disclosure and editing controls.
 Measure actual component edges and painted controls at the same scroll anchor,
 including closed native disclosures and the harness's virtual paint clock. Preserve
 a readable thumbnail floor and full targets rather than maximizing column count.
+
+## Preserve plotted observations without inventing refresh success
+
+A stable SVG rectangle can still flash blank when its response handler clears
+samples. Hold responses and sample actual painted marks for each metric through
+failure, partial replacement and recovery; a DOM/path count alone is insufficient.
+A fresh observation can also fall after the last rendered clock tick while
+already being in the real past. Commit the existing clock and response together;
+do not weaken genuine-future rejection or add a faster timer to hide the gap.
+Keep at most one compatible raw snapshot in the existing owner, separate its
+original endpoint/age from current readings and refresh status, and enforce the
+same provenance, gaps and maximum age. Context invalidation must also survive a
+return to the previous location. Never splice old/new samples or add a poll just
+to conceal an incomplete response.
+
+## Measure the whole panel before compacting a chart
+
+Measure outer padding, content tracks, inter-group gaps and actual reserved rows
+at the component's width, not just the viewport or plot font. Concise explicitly
+labelled metrics can remove an unnecessary second reading track while keeping
+pressure and units. Compare bright/dark/narrow/short/wide fixtures, long forecast
+labels and both indoor enablement states; retain readable floors, attribution,
+honest status and same-context geometry. Native context/clock guards remain part
+of presentation correctness, not a reason for another state owner.
+
+## Separate current chronology from retained plot age
+
+Compare late observations with the newest accepted current observation, not the
+older plot deliberately retained for continuity. Keep that frontier through
+missing timestamps and failures without relabelling the plot endpoint. Clearing
+visible state is not enough when a successful request is still outstanding:
+bind receipts to the existing owner context generation and settled order, and
+reject disabled/obsolete successes and failures before admitting data. Test held
+success across disable/re-enable and A-to-B-to-A, as well as late failure, with
+normal-poll recovery and no added requests.
