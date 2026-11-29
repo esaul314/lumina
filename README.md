@@ -334,10 +334,21 @@ it is not a live downgrade or off-host recovery guarantee.
 new authentication, encryption or network-access control. Existing trusted-local
 admin access remains the boundary. Do not expose this API as a public service.
 
+### Direct Control quick rating — source accepted, not deployed
+
+Direct Control exposes all ten shared rating buttons immediately for the selected
+photo/side, plus reset-to-unrated and a simple adjacent permanent-membership switch.
+There is no Edit/Save step, ownership/legacy menu or score migration. These are the
+existing ordinary immediate actions, not a new durable/CAS guarantee. Comments,
+crop, pairing and playback keep their existing owners. Conditional advanced editing
+remains in Deck/gallery; its drafts survive Direct visits but are not edited there.
+Independent review accepted this correction. Playwright still runs 1.1.24;
+the accepted Rating Deck source remains unpushed and undeployed.
+
 ### Rating Deck conditional curation — source accepted, not deployed
 
 The Independent Rating Deck uses the shared explicit score/permanent editor and
-same bounded session drafts as Direct Control and gallery inspection. Supported
+bounded session drafts with gallery inspection; drafts survive Direct visits. Supported
 curated-local saves require the existing conditional capability; conflicts and
 uncertain retries stay deliberate. External-only legacy controls remain separately
 labelled best-effort/unconfirmed; missing/mixed/error observations never fall back.
@@ -352,10 +363,12 @@ Failed saves retain the card and draft. TV-side broken-photo recovery is unchang
 Crop, pairing and Cast remain separate existing actions, not newly guaranteed
 conditional writes. Independent review accepted this source; 1.1.24 remains live.
 
-### Direct Control conditional curation — released in 1.1.23
+### Historical Direct Control conditional curation — shipped in1.1.23
 
-Direct Control now uses the same compact **Edit score / permanent membership**
-editor as the gallery, labelled with the current image and split side. Curated-local
+The1.1.23 release used the same compact **Edit score / permanent membership**
+editor as the gallery, labelled with the current image and split side. The quick
+rating source correction above supersedes this Direct UI; the shared conditional
+workflow remains in the purpose-built Deck/gallery surfaces. Curated-local
 saves require the existing image-bound capability and last-read observation; saved,
 draft, loading, conflict, failure and explicit retry states are separate. Incoming
 rating/membership changes re-read the selected observation, preserving a dirty

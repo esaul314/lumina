@@ -7708,3 +7708,14 @@ semantics. Cancel obsolete retry callbacks as well as initial loads, and test a
 failed save separately from a successful cached media retry. Old-assets insertion
 and actual automatic-write negatives plus disk reconstruction make these boundaries
 observable without a live user-data probe.
+
+
+## Keep frequent actions immediate
+
+A correct persistence boundary does not dictate a multi-step UI. Keep frequent
+Direct Control ratings immediately available and reserve advanced draft/conflict
+editing for purpose-built review surfaces. Reuse ordinary actions where explicitly
+requested without labelling them durable confirmation, migrating old scores or
+adding a legacy escape menu. Transport improvements should preserve that interaction
+goal. When a surface changes, move shared race tests to a remaining real consumer
+and retain disk/side-routing coverage instead of freezing the rejected UX in tests.

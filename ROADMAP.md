@@ -2,6 +2,38 @@
 
 Last updated: 2026-11-29
 
+## Selected correction — Direct Control quick rating (source accepted)
+
+Direct Control's edit/save step and ownership/legacy dual menus are rejected.
+Rating is a frequent action here: expose the existing shared score buttons and
+ordinary immediate action for the selected side, with a simple adjacent accessible
+permanent-membership switch. No edit disclosure, ownership/capability read, extra
+save, escape menu or score migration is required. Comments keep their existing
+progressive editor; crop/pairing/preview/playback and side routing stay unchanged.
+
+This is a small Direct-only UI/wiring correction, not a new persistence design.
+The existing ordinary actions remain best-effort/last-writer-wins; this correction
+does not claim CAS, write-failure confirmation or legacy provenance guarantees.
+Improving a transport must not reintroduce an interaction gate: the durable UX
+goal is immediate rating, independent of internal storage/transport decisions.
+Advanced conditional editing belongs in purpose-built review surfaces.
+
+Accepted Deck/gallery conditional components, session/store/API contracts and
+behavior remain unchanged and unpushed/undeployed. Their same-URL drafts survive
+visits to Direct, but Direct no longer edits those drafts. Shared pending-save,
+held-read/ack and reconciliation race fixtures now use the real remaining Deck
+consumer. Existing Deck/HTTP/disk/reconstruction/conflict cases retain the former
+Direct conditional coverage; rejected UI expectations are replaced, not defended.
+
+The accepted-source default-UI test fails because the rating controls are hidden;
+the candidate exercises real click/keyboard ordinary and legacy-valued fixtures,
+selected-side exact requests and independent stored reads, null reset/membership,
+comments/crop/pairing/ban and narrow/regular targets. One small layout rule retains
+44px membership targets; no helper/store/controller is added. Evidence owner:
+`.agents/instruction-archives/direct-control-quick-rating-20261129/`.
+Independent review accepted the exact correction. Playwright still runs 1.1.24;
+Rating Deck remains source-only. Monthly Spotlight timing is unchanged.
+
 ## Selected renewed milestone3 — Rating Deck conditional curation (source accepted)
 
 The final source-only milestone extends the proven editor and bounded16-entry
