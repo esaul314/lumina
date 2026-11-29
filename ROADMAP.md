@@ -317,6 +317,17 @@ accessible summaries and honest gap/stale states, and preserve card geometry
 across refresh. Check light and dark slideshow backgrounds and the existing
 narrow, short and wide layouts.
 
+#### Follow-up — remove the remaining weather-panel gap
+
+Alex still sees excess space above the indoor sparklines on Playwright after
+the 1.1.24 polish. Reproduce the reported spacing using the served build and
+measure the full panel, reading-to-chart gap and reserved space at representative
+display sizes. Keep the chart visually integrated and the panel compact, without
+reintroducing refresh jumps, clipping readings or hiding stale/missing data.
+Prefer removing unnecessary spacing over shrinking text; smaller legible labels
+are acceptable. Compare before/after screenshots and whole-card geometry through
+realistic refresh transitions. Planned, not implemented.
+
 ## Previous release — 1.1.19
 
 The independently accepted indoor trailing24h sparkline is released. Proven saved
@@ -1248,6 +1259,19 @@ is retained with its unchanged root cause. Physical/AT/provider/performance limi
 remain unverified. Initial scoped source-only acceptance was followed by the
 separately authorized1.1.17 rollout above. Selection, editing/manual feeds,
 identity migration and G4–G8 remain deferred. No task continuation/reminder remains.
+
+#### UX priority — make the Gallery substantially easier to use
+
+Review the actual Gallery journey from first entry through finding, inspecting,
+selecting and returning to photos. Make browsing image-first and the default
+actions obvious; give library scope, search/filter state and selection clear
+homes, and disclose infrequent editing/details only when needed. Compare relevant
+patterns from public photo-library projects (for example, Immich or digiKam)
+and adapt what works without copying their interface or adding dependencies.
+Qualify a built design on narrow and wide layouts with touch and keyboard:
+find a photo, open it, return without losing position, and review/clear a
+selection without guessing. Preserve existing capabilities and write/privacy
+boundaries. This is a planned UX improvement, not a provider or data-model rewrite.
 
 #### Product experience and scope
 
