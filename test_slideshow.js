@@ -1261,7 +1261,7 @@ const imageFeedsCases = [
     const remote = await page.context().newPage();
     await remote.goto(fixture.url + '/?mode=remote');
     await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
-    const gallery = remote.getByRole('button', { name: 'Permanent Collection Gallery', exact: true });
+    const gallery = remote.getByRole('button', { name: 'Gallery', exact: true });
     await gallery.click();
     await expect(remote.locator('.permanent-gallery h3')).toBeVisible();
     const draft = remote.locator('textarea[name="unsplash_input"]');
@@ -1314,7 +1314,7 @@ const galleryCases = [
     const remote = await page.context().newPage();
     await remote.goto(fixture.url + '/?mode=remote');
     await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
-    await remote.getByRole('button', { name: 'Permanent Collection Gallery', exact: true }).click();
+    await remote.getByRole('button', { name: 'Gallery', exact: true }).click();
     const gallery = remote.locator('.permanent-gallery');
     await expect(gallery.locator('p[role="status"]')).toContainText('49 images');
     await gallery.getByRole('button', { name: 'Next page', exact: true }).click();
@@ -1331,7 +1331,7 @@ const galleryCases = [
     assert.equal(clamped.page, 1); assert.equal(clamped.total, 0); assert.deepEqual(clamped.photos, []);
     await expect(gallery).toContainText('No permanent images yet');
     await expect(gallery.getByRole('region', { name: 'Expanded collection image' })).toHaveCount(0);
-    await expect(gallery.getByRole('heading', { name: 'Permanent collection images' })).toBeFocused();
+    await expect(gallery.getByRole('heading', { name: 'Gallery results' })).toBeFocused();
     assert.equal(JSON.stringify(fixture.collections), collections);
     assert.equal(JSON.stringify(fixture.state), state);
     assert.equal(fixture.persistence.collections.length, writes);
@@ -1350,7 +1350,7 @@ const galleryCases = [
     await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
     const before = JSON.stringify(fixture.collections), active = fixture.state.activePhoto.url;
     const writes = fixture.persistence.collections.length, events = fixture.events.length;
-    await remote.getByRole('button', { name: 'Permanent Collection Gallery', exact: true }).click();
+    await remote.getByRole('button', { name: 'Gallery', exact: true }).click();
     const gallery = remote.locator('.permanent-gallery');
     await expect(gallery.locator('p[role="status"]')).toContainText('1501 images');
     await expect(gallery.locator('.permanent-gallery-grid > li')).toHaveCount(24);
@@ -1366,7 +1366,7 @@ const galleryCases = [
     await expect(first).toBeFocused();
     await gallery.getByRole('button', { name: 'Next page', exact: true }).click();
     await expect(gallery.locator('p[role="status"]')).toContainText('Page 2 of 63');
-    await expect(gallery.getByRole('heading', { name: 'Permanent collection images' })).toBeFocused();
+    await expect(gallery.getByRole('heading', { name: 'Gallery results' })).toBeFocused();
     await expect(gallery.getByRole('button', { name: 'Open Saved 24', exact: true })).toBeVisible();
     await gallery.getByRole('button', { name: 'Previous page', exact: true }).click();
     await expect(gallery.locator('p[role="status"]')).toContainText('Page 1 of 63');
@@ -1400,7 +1400,7 @@ const galleryCases = [
       if (mode === 'delay') { delayed = route; return; }
       return route.continue();
     });
-    const toggle = remote.getByRole('button', { name: 'Permanent Collection Gallery', exact: true });
+    const toggle = remote.getByRole('button', { name: 'Gallery', exact: true });
     await toggle.click(); const gallery = remote.locator('.permanent-gallery');
     await expect(gallery.getByRole('alert')).toContainText('could not be loaded');
     mode = 'malformed'; await gallery.getByRole('button', { name: 'Retry collection' }).click();
@@ -1481,7 +1481,7 @@ async function runHeaderCase(browser) {
     await expect(page.getByRole('heading',{name:'LUMINA LINK'})).toBeVisible();
     await expect(page.getByRole('button',{name:'Switch to TV View',exact:false})).toBeFocused();
     await page.getByRole('button',{name:'Image Feeds',exact:true}).focus();await page.keyboard.press('Enter');
-    await expect(page.getByRole('button',{name:'Permanent Collection Gallery',exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Gallery',exact:true})).toBeVisible();
     for(const theme of ['Zen Retreat','Cosmic Night','Art Museum','Cyberpunk Rain']){
       fixture.state.theme=theme;fixture.broadcastStateSync();
       await expect.poll(()=>page.locator('.lumina-app').evaluate(el=>getComputedStyle(el).getPropertyValue('--accent-color'))).toBe({'Zen Retreat':'#10b981','Cosmic Night':'#6366f1','Art Museum':'#e7e5e4','Cyberpunk Rain':'#ec4899'}[theme]);
@@ -1504,7 +1504,7 @@ async function galleryExperienceFixture(browser, run) {
       return route.fulfill({contentType:'image/svg+xml',body:`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="${i%3===0?960:360}"><rect width="640" height="960" fill="${i%2?'#596b7b':'#70595d'}"/><text x="20" y="70" fill="white" font-size="40">Image ${i}</text></svg>`});
     });
     await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
-    await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();
+    await remote.getByRole('button',{name:'Gallery',exact:true}).click();
     const gallery=remote.locator('.permanent-gallery');await expect(gallery.locator('.permanent-gallery-grid > li')).toHaveCount(24);
     const before=JSON.stringify(fixture.collections),writes=fixture.persistence.collections.length,active=fixture.state.activePhoto.url;
     await run({remote,gallery,fixture});
@@ -1529,6 +1529,112 @@ async function runGalleryPrototypes(browser){
     }
     fs.writeFileSync(path.join(captureDirectory,'gallery-prototypes.json'),JSON.stringify(rows,null,2));
   });console.log('PASS: built regular and justified gallery prototypes compared');
+}
+
+// Measure component edges, not document-bottom scroll or stylesheet literals.
+async function openGalleryOptions(gallery) {
+  const options=gallery.locator('.gallery-options');
+  if(!await options.evaluate(el=>el.open))await options.locator(':scope > summary').press('Enter');
+}
+async function openGalleryFilters(gallery) {
+  const filters=gallery.locator('.gallery-filters');
+  if(!await filters.evaluate(el=>el.open))await filters.locator(':scope > summary').press('Enter');
+}
+
+const galleryUxGeometry = el => {
+  const rect=e=>{const b=e.getBoundingClientRect();return {x:b.x,y:b.y,width:b.width,height:b.height,bottom:b.bottom};};
+  const first=el.querySelector('.permanent-gallery-grid .gallery-media'),box=rect(el),f=rect(first);
+  const visible=e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'&&[...el.querySelectorAll('details:not([open])')].every(d=>!d.contains(e)||d.querySelector(':scope > summary')?.contains(e));
+  return {width:innerWidth,height:innerHeight,gallery:box,firstImage:f,firstImageOffset:f.y-box.y,
+    visibleImages:[...el.querySelectorAll('.permanent-gallery-grid .gallery-media')].filter(e=>{const r=rect(e);return r.y<innerHeight&&r.bottom>0;}).length,
+    fullyVisibleImages:[...el.querySelectorAll('.permanent-gallery-grid .gallery-media')].filter(e=>{const r=rect(e);return r.y>=0&&r.bottom<=innerHeight;}).length,
+    controlsBeforeImages:[...el.querySelectorAll('button,select,input,summary')].filter(e=>!e.closest('.permanent-gallery-grid,.permanent-gallery-dialog')&&visible(e)&&rect(e).y<f.y).length};
+};
+
+async function runGalleryUx(browser) {
+  const old=process.env.LUMINA_GALLERY_UX_OLD==='1',measurements=[];
+  await withFixture(browser,async({page,fixture})=>{
+    fixture.collections.Other=[{...photo('ux-0'),title:'Other duplicate',loved:false},{...photo('other-view'),title:'Another library image',loved:false}];
+    const original=structuredClone(fixture.collections),remote=await page.context().newPage(),reads=[],writes=[];
+    remote.on('request',r=>{const u=new URL(r.url());if(u.pathname==='/api/admin/permanent-gallery')reads.push(u.search);if(!['GET','HEAD'].includes(r.method())&&!u.pathname.startsWith('/socket.io/'))writes.push(r.method()+' '+u.pathname);});
+    try {
+      await remote.setViewportSize({width:320,height:850});await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      const toggle=remote.getByRole('button',{name:old?'Permanent Collection Gallery':'Gallery',exact:true});
+      await expect(toggle).toBeVisible();const entry=await toggle.boundingBox();assert(entry.y<500&&entry.height>=44,'Gallery entry is visible without browsing another panel');
+      await toggle.focus();await remote.keyboard.press('Enter');
+      const gallery=remote.locator('.permanent-gallery'),grid=gallery.locator('.permanent-gallery-grid');
+      await expect(grid.locator(':scope > li')).toHaveCount(24);await remote.clock.runFor(32);
+      if(!old)await expect(gallery.getByLabel('Library',{exact:true})).toHaveValue('permanent');
+      const baseline=process.env.LUMINA_GALLERY_UX_BASELINE?JSON.parse(fs.readFileSync(process.env.LUMINA_GALLERY_UX_BASELINE)):null;
+      for(const width of [320,375,1280]){
+        await remote.setViewportSize({width,height:850});await gallery.evaluate(el=>el.scrollIntoView({block:'start',behavior:'instant'}));
+        const geometry=await gallery.evaluate(galleryUxGeometry);measurements.push(geometry);
+        fs.writeFileSync(path.join(captureDirectory,'gallery-ux-measurements.json'),JSON.stringify(measurements,null,2));
+        await remote.screenshot({path:path.join(captureDirectory,'gallery-ux-'+width+'.png')});
+        assert(geometry.firstImageOffset<=520,'photos start within first screen, independent of entry wording '+JSON.stringify(geometry));
+        assert(geometry.visibleImages>=2,'at least two thumbnails visible on first screen');assert(geometry.fullyVisibleImages>=1,'at least one complete thumbnail is above fold');assert(geometry.controlsBeforeImages<=10,'no default wall of secondary controls');
+        if(baseline){const prior=baseline.find(m=>m.width===width);assert(prior.firstImageOffset-geometry.firstImageOffset>=(width<500?500:150),'actual first-image improvement');assert(geometry.controlsBeforeImages<prior.controlsBeforeImages,'fewer default pre-image controls');}
+        assert(await gallery.evaluate(e=>e.scrollWidth<=e.clientWidth+1),'whole Gallery has no horizontal overflow');
+        for(const target of await gallery.locator('.gallery-query-primary button,.gallery-query-primary input,.gallery-query-primary select,.gallery-toolbar > details > summary,.gallery-selection-toolbar button').all()){
+          if(!await target.isVisible())continue;const b=await target.boundingBox();assert(b.width>=44&&b.height>=44,'full keyboard/touch target');
+        }
+      }
+      await remote.setViewportSize({width:320,height:850});
+      const scope=gallery.getByLabel('Library',{exact:true}),query=gallery.getByRole('searchbox',{name:'Search images',exact:true});
+      const filters=gallery.locator('.gallery-filters'),options=gallery.locator('.gallery-options');
+      await expect(filters).not.toHaveAttribute('open','');await expect(options).not.toHaveAttribute('open','');await expect(gallery.getByLabel('Sort images')).not.toBeVisible();
+      await scope.selectOption('local:Fixture');await expect(gallery.locator('p[role="status"]')).toContainText('80 images');
+      const beforeTyping=reads.length;await query.fill('Gallery photo 007');await remote.clock.runFor(50);assert.equal(reads.length,beforeTyping,'typing does not launch a query');
+      await query.press('Enter');await expect(grid.locator(':scope > li')).toHaveCount(1);await expect(gallery.locator('[aria-label="Applied gallery query"]')).toContainText('Search: Gallery photo 007');
+      await expect(filters).not.toHaveAttribute('open','');await expect(gallery.getByRole('button',{name:'Reset search and filters',exact:true})).toBeVisible();
+      const checkbox=gallery.getByRole('checkbox',{name:'Select Gallery photo 007',exact:true}),open=gallery.getByRole('button',{name:'Open Gallery photo 007',exact:true});
+      const historyBefore=await remote.evaluate(()=>({state:JSON.stringify(history.state),length:history.length}));
+      await checkbox.focus();await remote.keyboard.press('Space');await expect(checkbox).toBeChecked();await expect(gallery.getByRole('dialog')).toHaveCount(0);
+      assert.deepEqual(await remote.evaluate(()=>({state:JSON.stringify(history.state),length:history.length})),historyBefore,'select is not open/history');
+      await open.scrollIntoViewIfNeeded();await open.focus();const beforeInspector=await remote.evaluate(()=>scrollY);await open.press('Enter');const dialog=gallery.getByRole('dialog',{name:'Collection image inspector'});
+      await expect(dialog.getByRole('heading')).toBeFocused();await expect(dialog.getByRole('region',{name:'Expanded collection image'})).toContainText('Gallery photo 007');
+      await remote.screenshot({path:path.join(captureDirectory,'gallery-ux-inspector-320.png')});
+      await remote.keyboard.press('Escape');await expect.poll(()=>remote.evaluate(()=>Boolean(history.state?.luminaGalleryInspector))).toBe(false);await remote.clock.runFor(32);await expect(open).toBeFocused();assert(Math.abs(await remote.evaluate(()=>scrollY)-beforeInspector)<=2,'inspector restores exact Gallery scroll');
+      await expect(scope).toHaveValue('local:Fixture');await expect(query).toHaveValue('Gallery photo 007');await expect(checkbox).toBeChecked();
+      await gallery.getByRole('button',{name:'Reset search and filters',exact:true}).click();await expect(grid.locator(':scope > li')).toHaveCount(24);
+      const anchor=gallery.getByRole('button',{name:'Open Gallery photo 019',exact:true});
+      await anchor.scrollIntoViewIfNeeded();await anchor.focus();const anchorScroll=await remote.evaluate(()=>scrollY);await anchor.press('Enter');
+      const imageHeading=dialog.getByRole('heading');await expect(imageHeading).toContainText('Gallery photo 019');
+      for(const selector of ['.gallery-image-facts > summary','.photo-curation-disclosure > summary','.photo-comment-disclosure > summary']){
+        await dialog.locator(selector).focus();await remote.keyboard.press('ArrowRight');await remote.keyboard.press('ArrowLeft');
+        await expect(imageHeading).toContainText('Gallery photo 019');
+      }
+      await imageHeading.focus();await remote.keyboard.press('ArrowRight');await expect(imageHeading).toContainText('Gallery photo 020');
+      await imageHeading.focus();await remote.keyboard.press('ArrowLeft');await expect(imageHeading).toContainText('Gallery photo 019');
+      await dialog.getByRole('button',{name:'Back to Gallery',exact:true}).click();
+      await expect.poll(()=>remote.evaluate(()=>Boolean(history.state?.luminaGalleryInspector))).toBe(false);await remote.clock.runFor(32);
+      await expect(anchor).toBeFocused();assert(Math.abs(await remote.evaluate(()=>scrollY)-anchorScroll)<=2,'Back button restores the opened card anchor');
+      await filters.locator(':scope > summary').press('Enter');await openGalleryFilters(gallery);await gallery.getByLabel('Sort images').selectOption('title-desc');await filters.getByLabel('Saved score',{exact:true}).selectOption('10');
+      await filters.locator(':scope > summary').press('Enter');await expect(gallery.locator('[aria-label="Applied gallery query"]')).toContainText('Sort: Title Z–A');await expect(gallery.locator('[aria-label="Applied gallery query"]')).toContainText('Score: 10');
+      await gallery.getByRole('button',{name:'Next page',exact:true}).click();await expect(gallery.locator('p[role="status"]')).toContainText('Page 2 of 4');
+      const second=grid.getByRole('checkbox').first();await second.check();const counts=gallery.locator('[aria-label="Temporary selection counts"]');await expect(counts).toContainText('2 selected');
+      const beforeReview=reads.length,review=gallery.getByRole('button',{name:'Review selection',exact:true});await review.focus();await remote.keyboard.press('Enter');
+      const selected=gallery.getByRole('list',{name:'Selected observations',exact:true});await expect(selected.locator('li')).toHaveCount(2);await expect(selected).toContainText('Gallery photo 007');assert.equal(await selected.locator('img').count(),0,'review never loads original images');assert.equal(reads.length,beforeReview,'review has no network effect');
+      await remote.screenshot({path:path.join(captureDirectory,'gallery-ux-review-320.png')});
+      await gallery.getByRole('button',{name:'Remove selection 1',exact:true}).press('Enter');await expect(gallery.getByRole('heading',{name:'Selected images',exact:true})).toBeFocused();await expect(counts).toContainText('1 selected');
+      await gallery.getByRole('button',{name:'Clear selection',exact:true}).click();await expect(counts).toContainText('0 selected');await expect(selected.locator('li')).toHaveCount(0);assert.equal(reads.length,beforeReview);
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();await expect(review).toBeFocused();await expect(selected).toHaveCount(0);await expect(gallery.locator('p[role="status"]')).toContainText('Page 2 of 4');
+      // Preserve selection/context while old results are deliberately inert after a failed read.
+      await gallery.getByRole('button',{name:'Reset search and filters',exact:true}).click();await expect(grid.locator(':scope > li')).toHaveCount(24);await grid.getByRole('checkbox').first().check();
+      await options.locator(':scope > summary').press('Enter');let held,hold=true;
+      await remote.route('**/api/admin/permanent-gallery?*',route=>hold?(held=route):route.continue());
+      await openGalleryOptions(gallery);await gallery.getByRole('button',{name:'Refresh collection',exact:true}).click();await expect.poll(()=>Boolean(held)).toBe(true);await expect(grid.getByRole('checkbox').first()).toBeDisabled();await expect(counts).toContainText('Current page unavailable');
+      await held.fulfill({status:503,body:'Fixture read failure'});await expect(gallery.getByRole('alert')).toContainText('could not be loaded');await expect(gallery.locator('p').filter({hasText:/Previous results/})).toHaveCount(1);hold=false;
+      await gallery.getByRole('button',{name:'Retry collection',exact:true}).click();await expect(grid.getByRole('checkbox').first()).toBeEnabled();await expect(counts).toContainText('1 selected');await remote.unroute('**/api/admin/permanent-gallery?*');
+      await scope.selectOption('google-cache');await expect(gallery).toContainText('Google cache availability unknown');await expect(counts).toContainText('Current page unavailable');
+      await scope.selectOption('local:Other');await expect(gallery.locator('p[role="status"]')).toContainText('2 images');await expect(grid.getByRole('checkbox',{name:'Select Other duplicate',exact:true})).toBeChecked();
+      await toggle.click();await toggle.click();await expect(counts).toContainText('0 selected');await expect(gallery.getByRole('list',{name:'Selected observations',exact:true})).toHaveCount(0);
+      assert(reads.length<=20,'bounded reads, no disclosure/selection query loops '+reads.length);assert.deepEqual(writes,[]);assert.deepEqual(fixture.collections,original);assert.equal(fixture.persistence.collections.length,0);
+      fs.writeFileSync(path.join(captureDirectory,'gallery-ux-behavior.json'),JSON.stringify({librarySearchAndVisibleAppliedReset:true,firstScreen:measurements,inspectorContextScrollAndFocus:true,disclosureArrowsKeepImageAndHeadingArrowsBrowse:true,selectionSeparateFromOpen:true,reviewClearAcrossPagesAndQueries:true,noReviewOriginalFetch:true,failedReadAndUnknownHonest:true,apiReads:reads.length,mutations:writes.length,fixturePersistenceCalls:0},null,2));
+    } finally {await remote.close();}
+  },Array.from({length:80},(_,i)=>({...photo('ux-'+i),title:'Gallery photo '+String(i).padStart(3,'0'),loved:true})));
+  console.log('PASS: image-first Gallery compact defaults, explicit library/search/filter reset, inspector return and selection review/clear keyboard journey');
 }
 
 async function runGalleryExperience(browser){
@@ -1570,7 +1676,7 @@ async function runGalleryExperience(browser){
     const firstCard=gallery.locator('.permanent-gallery-grid button').first();await firstCard.click();
     const longDetail=gallery.getByRole('region',{name:'Expanded collection image'});
     await expect(longDetail.getByRole('heading')).toContainText(fixture.collections.Library[0].title);
-    await expect(longDetail.getByRole('button',{name:'Close image',exact:true})).toBeInViewport();
+    await expect(longDetail.getByRole('button',{name:'Back to Gallery',exact:true})).toBeInViewport();
     const mediaBounds=await longDetail.locator('.gallery-media').boundingBox(),bodyBounds=await longDetail.locator('.gallery-detail-content').boundingBox();
     assert(mediaBounds.height>=120&&mediaBounds.y>=bodyBounds.y-1&&mediaBounds.y+mediaBounds.height<=bodyBounds.y+bodyBounds.height+1,'whole contained image remains visible with long title');
     await longDetail.locator('.gallery-detail-content').evaluate(el=>{el.scrollTop=el.scrollHeight;});
@@ -1579,7 +1685,7 @@ async function runGalleryExperience(browser){
     assert(metadataBox.y+metadataBox.height<=controlsBox.y+1,'footer never covers attribution');
     await remote.evaluate(()=>{document.documentElement.style.fontSize='200%';});
     assert(await remote.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'200% text does not overflow horizontally');
-    await expect(longDetail.getByRole('button',{name:'Close image',exact:true})).toBeInViewport();
+    await expect(longDetail.getByRole('button',{name:'Back to Gallery',exact:true})).toBeInViewport();
     await remote.screenshot({path:path.join(captureDirectory,'gallery-text-200.png')});
     await remote.evaluate(()=>{document.documentElement.style.fontSize='';});
     await longDetail.locator('.gallery-detail-content').evaluate(el=>{el.scrollTop=0;});
@@ -1613,11 +1719,11 @@ async function runGalleryExperience(browser){
     await expect.poll(()=>Boolean(pending)).toBe(true);await remote.goBack();await remote.clock.runFor(32);
     await pending.continue();await expect(gallery.locator('p[role="status"]')).toContainText('Page 3 of 3');
     await expect(gallery.getByRole('region',{name:'Expanded collection image'})).toHaveCount(0);
-    await expect(gallery.getByRole('heading',{name:'Permanent collection images'})).toBeFocused();
-    await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();
+    await expect(gallery.getByRole('heading',{name:'Gallery results'})).toBeFocused();
+    await remote.getByRole('button',{name:'Gallery',exact:true}).click();
     let initial;
     await remote.route('**/api/admin/permanent-gallery?*',route=>{initial=route;});
-    await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();
+    await remote.getByRole('button',{name:'Gallery',exact:true}).click();
     await expect.poll(()=>Boolean(initial)).toBe(true);
     await expect(gallery.locator('p[role="status"]')).toContainText('Loading');
     await expect(gallery.locator('.gallery-loading .gallery-media')).toHaveCount(4);
@@ -1642,13 +1748,13 @@ async function runScopedGallery(browser) {
       await remote.setViewportSize({width:320,height:900});
       await remote.goto(fixture.url+'/?mode=admin');
       await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
-      await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();
-      const gallery=remote.locator('.permanent-gallery'),scope=gallery.getByLabel('Collection scope'),query=gallery.getByLabel('Search saved text');
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery'),scope=gallery.getByLabel('Library'),query=gallery.getByRole('searchbox',{name:'Search images',exact:true});
       await expect(scope.locator('option')).toHaveCount(6);
       await scope.selectOption('local:Google Photos');
       await expect(gallery.locator('p[role="status"]')).toContainText('1500 images');
       await expect(gallery.locator('li')).toHaveCount(24);
-      await gallery.getByLabel('Sort images').selectOption('title');
+      await openGalleryFilters(gallery);await gallery.getByLabel('Sort images').selectOption('title');
       await expect(gallery.getByRole('button',{name:'Open Scoped 0001',exact:true})).toBeVisible();
       await gallery.getByRole('button',{name:'Next page',exact:true}).click();
       await expect(gallery.locator('p[role="status"]')).toContainText('Page 2 of 63');
@@ -1680,10 +1786,10 @@ async function runScopedGallery(browser) {
       await scope.selectOption('google-cache');await expect(gallery).toContainText('Google cache availability unknown');
       await scope.selectOption('local:Google Photos');await expect(gallery.locator('li')).toHaveCount(24);
       delete fixture.collections['Google Photos'];
-      await gallery.getByRole('button',{name:'Refresh collection',exact:true}).click();
+      await openGalleryOptions(gallery);await gallery.getByRole('button',{name:'Refresh collection',exact:true}).click();
       await expect(gallery).toContainText('Collection unavailable');await expect(scope).toHaveValue('local:Google Photos');
       fixture.collections['Google Photos']=JSON.parse(before)['Google Photos'];
-      await gallery.getByRole('button',{name:'Refresh collection',exact:true}).click();await expect(gallery.locator('li')).toHaveCount(24);
+      await openGalleryOptions(gallery);await gallery.getByRole('button',{name:'Refresh collection',exact:true}).click();await expect(gallery.locator('li')).toHaveCount(24);
       for(const width of [320,375,1280]){
         await remote.setViewportSize({width,height:900});
         assert.equal(await gallery.evaluate(el=>el.scrollWidth<=el.clientWidth),true,'scoped controls reflow');
@@ -1711,10 +1817,10 @@ async function runCurationGallery(browser) {
       await remote.setViewportSize({width:320,height:900});
       await remote.goto(fixture.url+'/?mode=admin');
       await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
-      await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();
-      const gallery=remote.locator('.permanent-gallery'),scope=gallery.getByLabel('Collection scope'),
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery'),scope=gallery.getByLabel('Library'),
         score=gallery.locator('.gallery-filters').getByLabel('Saved score',{exact:true}),membership=gallery.locator('.gallery-filters').getByLabel('Permanent membership',{exact:true}),
-        exclusion=gallery.getByLabel('Known exclusions',{exact:true}),search=gallery.getByLabel('Search saved text'),
+        exclusion=gallery.getByLabel('Known exclusions',{exact:true}),search=gallery.getByRole('searchbox',{name:'Search images',exact:true}),
         sort=gallery.getByLabel('Sort images');
       await expect(gallery.locator('.gallery-filters')).not.toHaveAttribute('open','');
       await scope.selectOption('local:Curation');await expect(gallery.locator('p[role="status"]')).toContainText('100 images');
@@ -1728,10 +1834,10 @@ async function runCurationGallery(browser) {
       await expect(detail).toContainText('Saved score: 4 · Membership: true');
       await remote.keyboard.press('Escape');await expect(gallery.getByRole('button',{name:'Open Candidate 048',exact:true})).toBeFocused();
       await expect(score).toHaveValue('4');await expect(membership).toHaveValue('true');await expect(exclusion).toHaveValue('broken');
-      await sort.selectOption('score-desc');
+      await openGalleryFilters(gallery);await sort.selectOption('score-desc');
       await expect(gallery.locator('p[role="status"]')).toContainText('Page 1 of 2');
       await search.fill('Candidate');await search.press('Enter');
-      await expect(gallery.locator('[aria-label="Applied gallery query"]')).toContainText('Applied search: Candidate');
+      await expect(gallery.locator('[aria-label="Applied gallery query"]')).toContainText('Search: Candidate');
       await search.fill('unsent draft');
       await gallery.getByRole('button',{name:'Reset search and filters',exact:true}).click();
       await expect(search).toHaveValue('');await expect(scope).toHaveValue('local:Curation');await expect(sort).toHaveValue('stored');
@@ -1785,8 +1891,8 @@ async function runSelectionGallery(browser) {
     try{
       await remote.setViewportSize({width:320,height:900});await remote.goto(fixture.url+'/?mode=remote');
       await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
-      const toggle=remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true});await toggle.click();
-      const gallery=remote.locator('.permanent-gallery'),scope=gallery.getByLabel('Collection scope');
+      const toggle=remote.getByRole('button',{name:'Gallery',exact:true});await toggle.click();
+      const gallery=remote.locator('.permanent-gallery'),scope=gallery.getByLabel('Library');
       const counts=gallery.locator('[aria-label="Temporary selection counts"]'),bulk=gallery.getByRole('button',{name:'Add current page to selection',exact:true});
       await scope.selectOption('local:Selection');await expect(gallery.locator('p[role="status"]')).toContainText('240 images');
       const initialReads=apiReads.length;
@@ -1803,50 +1909,50 @@ async function runSelectionGallery(browser) {
       assert.equal(apiReads.length,initialReads,'individual selection is local');
       assert.deepEqual(await remote.evaluate(()=>({state:JSON.stringify(history.state),length:history.length})),initialHistory,'selection never adds a history entry');
       await expect(gallery.getByRole('region',{name:'Expanded collection image'})).toHaveCount(0);
-      await expect(counts).toContainText('1 selected · 1 on current ready page · 0 off page');
+      await expect(counts).toContainText('1 selected · 1 on this page · 0 elsewhere');
       await gallery.getByRole('button',{name:'Open Select 000',exact:true}).click();await remote.keyboard.press('Escape');
       await expect(check).toBeChecked();
       await gallery.getByRole('button',{name:'Open Select 000',exact:true}).click();await remote.goBack();
       await expect(check).toBeChecked();await expect(gallery.getByRole('region',{name:'Expanded collection image'})).toHaveCount(0);
-      await bulk.click();await expect(counts).toContainText('24 selected · 24 on current ready page · 0 off page');
+      await openGalleryOptions(gallery);await bulk.click();await expect(counts).toContainText('24 selected · 24 on this page · 0 elsewhere');
       await gallery.getByRole('button',{name:'Next page',exact:true}).click();
       await expect(gallery.locator('p[role="status"]')).toContainText('Page 2 of 10');
-      await expect(counts).toContainText('24 selected · 0 on current ready page · 24 off page');
-      await bulk.click();await expect(counts).toContainText('48 selected');
+      await expect(counts).toContainText('24 selected · 0 on this page · 24 elsewhere');
+      await openGalleryOptions(gallery);await bulk.click();await expect(counts).toContainText('48 selected');
       await scope.selectOption('local:Other');await expect(gallery.locator('p[role="status"]')).toContainText('2 images');
       await expect(gallery.getByRole('checkbox',{name:'Select Changed duplicate label',exact:true})).toBeChecked();
-      await expect(counts).toContainText('48 selected · 1 on current ready page · 47 off page');
-      const search=gallery.getByLabel('Search saved text');
+      await expect(counts).toContainText('48 selected · 1 on this page · 47 elsewhere');
+      const search=gallery.getByRole('searchbox',{name:'Search images',exact:true});
       await search.fill('Other observation');await search.press('Enter');
-      await expect(counts).toContainText('48 selected · 0 on current ready page · 48 off page');
-      await bulk.click();await expect(counts).toContainText('49 selected');
+      await expect(counts).toContainText('48 selected · 0 on this page · 48 elsewhere');
+      await openGalleryOptions(gallery);await bulk.click();await expect(counts).toContainText('49 selected');
       await gallery.locator('.gallery-filters summary').click();
       await gallery.locator('.gallery-filters').getByLabel('Saved score',{exact:true}).selectOption('unrated');
       await expect(gallery).toContainText('No images match');
-      await expect(counts).toContainText('49 selected · 0 on current ready page · 49 off page');
-      await gallery.getByLabel('Sort images').selectOption('score-desc');
+      await expect(counts).toContainText('49 selected · 0 on this page · 49 elsewhere');
+      await openGalleryFilters(gallery);await gallery.getByLabel('Sort images').selectOption('score-desc');
       await expect(gallery).toContainText('No images match');await expect(counts).toContainText('49 selected');
       await gallery.getByRole('button',{name:'Reset search and filters',exact:true}).click();
       await expect(gallery.locator('p[role="status"]')).toContainText('2 images');
-      const review=gallery.locator('.gallery-selection summary');await review.focus();await remote.keyboard.press('Enter');
+      const review=gallery.getByRole('button',{name:'Review selection',exact:true});await review.focus();await remote.keyboard.press('Enter');
       const selected=gallery.getByRole('list',{name:'Selected observations',exact:true});await expect(selected.locator('li')).toHaveCount(49);
       await expect(selected.locator('li').first()).toContainText('Select 000');await expect(selected).not.toContainText('Changed duplicate label');
       assert.equal(await selected.locator('img').count(),0,'review never mounts originals');
       const reads=apiReads.length;
       await gallery.getByRole('button',{name:'Remove selection 1',exact:true}).focus();await remote.keyboard.press('Enter');
-      await expect(gallery.getByRole('heading',{name:'Previously observed · unvalidated',exact:true})).toBeFocused();
+      await expect(gallery.getByRole('heading',{name:'Selected images',exact:true})).toBeFocused();
       await expect(counts).toContainText('48 selected');assert.equal(apiReads.length,reads,'review removal is local');
-      await gallery.getByRole('button',{name:'Clear temporary selection',exact:true}).click();await expect(counts).toContainText('0 selected');
+      await gallery.getByRole('button',{name:'Clear selection',exact:true}).click();await expect(counts).toContainText('0 selected');
       await scope.selectOption('local:Selection');await expect(gallery.locator('p[role="status"]')).toContainText('240 images');
       // Reach192, reject whole24 page, fill remaining8 individually, then reject one more.
-      await bulk.click();
+      await openGalleryOptions(gallery);await bulk.click();
       for(let pageNumber=2;pageNumber<=8;pageNumber++){
         await gallery.getByRole('button',{name:'Next page',exact:true}).click();
-        await expect(gallery.locator('p[role="status"]')).toContainText('Page '+pageNumber+' of 10');await bulk.click();
+        await expect(gallery.locator('p[role="status"]')).toContainText('Page '+pageNumber+' of 10');await openGalleryOptions(gallery);await bulk.click();
       }
       await expect(counts).toContainText('192 selected');
       await gallery.getByRole('button',{name:'Next page',exact:true}).click();await expect(gallery.locator('p[role="status"]')).toContainText('Page 9 of 10');
-      await bulk.click();await expect(gallery.locator('.gallery-selection-notice')).toContainText('limit 200. Selection unchanged');
+      await openGalleryOptions(gallery);await bulk.click();await expect(gallery.locator('.gallery-selection-notice')).toContainText('limit 200. Selection unchanged');
       await expect(counts).toContainText('192 selected');
       const checks=gallery.getByRole('checkbox');
       for(let i=0;i<8;i++)await checks.nth(i).check();
@@ -1857,7 +1963,7 @@ async function runSelectionGallery(browser) {
       const lastPagePayload=await(await remote.request.get(apiReads.at(-1))).json();
       const delayed=[];
       await remote.route('**/api/admin/permanent-gallery?*',route=>{delayed.push(route);});
-      await gallery.getByRole('button',{name:'Refresh collection',exact:true}).click();
+      await openGalleryOptions(gallery);await gallery.getByRole('button',{name:'Refresh collection',exact:true}).click();
       await expect.poll(()=>delayed.length).toBe(1);
       await expect(bulk).toBeDisabled();await expect(checks.first()).toBeDisabled();
       await expect(counts).toContainText('Current page unavailable');
@@ -1872,11 +1978,11 @@ async function runSelectionGallery(browser) {
       await stale.fulfill({status:200,contentType:'application/json',body:JSON.stringify(lastPagePayload)}).catch(()=>{});
       await expect(gallery.getByRole('alert')).toHaveCount(0);
       await expect(gallery.locator('p[role="status"]')).toContainText('2 images');
-      await expect(counts).toContainText('200 selected · 1 on current ready page · 199 off page');
+      await expect(counts).toContainText('200 selected · 1 on this page · 199 elsewhere');
       await remote.unroute('**/api/admin/permanent-gallery?*');
       // Deleting/renaming source does not turn stored observations into validated rows.
       delete fixture.collections.Selection;
-      await gallery.getByRole('button',{name:'Refresh collection',exact:true}).click();
+      await openGalleryOptions(gallery);await gallery.getByRole('button',{name:'Refresh collection',exact:true}).click();
       await expect(gallery.locator('p[role="status"]')).toContainText('2 images');
       await expect(selected.locator('li')).toHaveCount(200);await expect(gallery).toContainText('not confirmed current membership or availability');
       for(const width of [320,375,1280]){
@@ -1914,7 +2020,7 @@ async function runGalleryComments(browser) {
     try{
       await remote.goto(fixture.url+'/?mode=remote');
       await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
-      await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
       const gallery=remote.locator('.permanent-gallery'),dialog=remote.getByRole('dialog',{name:'Collection image inspector'});
       const editor=dialog.getByRole('region',{name:'Private photo comment',exact:true}),text=editor.getByRole('textbox',{name:'Private photo comment',exact:true});
       const open=async i=>{await gallery.getByRole('button',{name:'Open '+title(i),exact:true}).click();await expect(dialog.locator('h4')).toContainText(title(i));};
@@ -1936,18 +2042,18 @@ async function runGalleryComments(browser) {
       await text.fill('First retained draft');await next(2);await expand();await expect(text).toHaveValue('');await expect(editor).toContainText('No saved comment');
       await text.fill('Second retained draft');await remote.keyboard.press('Escape');await expect(dialog).toHaveCount(0);
       await open(2);await expand();await expect(text).toHaveValue('Second retained draft');await remote.keyboard.press('Escape');
-      const scope=gallery.getByLabel('Collection scope');await scope.selectOption('local:Notes');
-      const query=gallery.getByLabel('Search saved text');await query.fill('Comment 001');await query.press('Enter');await open(1);await expand();await expect(text).toHaveValue('First retained draft');
+      const scope=gallery.getByLabel('Library');await scope.selectOption('local:Notes');
+      const query=gallery.getByRole('searchbox',{name:'Search images',exact:true});await query.fill('Comment 001');await query.press('Enter');await open(1);await expand();await expect(text).toHaveValue('First retained draft');
       await remote.keyboard.press('Escape');await query.fill('');await query.press('Enter');await scope.selectOption('permanent');
       await gallery.getByRole('button',{name:'Next page',exact:true}).click();await open(25);await expand();await text.fill('Page two draft');
       await remote.goBack();await expect(dialog).toHaveCount(0);await expect(gallery.locator('p[role="status"]')).toContainText('Page 2');
       await open(25);await expand();await expect(text).toHaveValue('Page two draft');await remote.keyboard.press('Escape');
-      await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();await remote.getByRole('button',{name:'Gallery',exact:true}).click();
       await open(1);await expand();await expect(text).toHaveValue('First retained draft');await remote.keyboard.press('Escape');
       await remote.getByRole('button',{name:'Direct Control',exact:true}).click();await openComment(remote);
       const direct=remote.getByRole('textbox',{name:'Private photo comment',exact:true});await expect(direct).toHaveValue('First retained draft');
       await remote.getByRole('button',{name:'Cancel edits',exact:true}).click();await expect(direct).toHaveValue('Saved first comment');
-      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();await open(1);await expand();
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();await remote.getByRole('button',{name:'Gallery',exact:true}).click();await open(1);await expand();
       await text.fill('My draft before conflict');
       other=await browser.newContext();const second=await other.newPage();await second.goto(fixture.url+'/?mode=remote');await openComment(second);
       const otherText=second.getByRole('textbox',{name:'Private photo comment',exact:true});await otherText.fill('Other client saved');await second.getByRole('button',{name:'Save comment',exact:true}).click();await expect(second.getByRole('region',{name:'Private photo comment',exact:true}).getByRole('status')).toHaveText('Comment saved');
@@ -1985,7 +2091,7 @@ async function runGalleryComments(browser) {
       await remote.unroute('**/api/admin/photo-comment?*');await editor.getByRole('button',{name:'Retry loading comment'}).click();await expect(text).toBeEnabled();
       await remote.keyboard.press('Escape');await open(1);await expand();await editor.getByRole('button',{name:'Clear comment',exact:true}).click();await expect(text).toHaveValue('');assert.equal(fixture.commentStore.read(first).comment,'');
       await text.fill('Cold persistent comment');await save();await expect(editor.getByRole('status')).toHaveText('Comment saved');
-      await remote.reload();await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();await open(1);await expand();await expect(text).toHaveValue('Cold persistent comment');
+      await remote.reload();await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();await remote.getByRole('button',{name:'Gallery',exact:true}).click();await open(1);await expand();await expect(text).toHaveValue('Cold persistent comment');
       for(let i=1;i<=32;i++) {if(i>1){await next(i);await expand();}await text.fill('Retained draft '+i);}
       await next(33);await expect(editor.getByRole('status')).toContainText('Comment draft limit 32 reached');await editor.locator('summary').press('Enter');await expect(text).toBeDisabled();
       await dialog.getByRole('button',{name:'Previous image',exact:true}).click();await expect(dialog.locator('h4')).toContainText(title(32));await expand();await expect(text).toHaveValue('Retained draft 32');await editor.getByRole('button',{name:'Cancel edits',exact:true}).click();await next(33);await expand();await expect(text).toHaveValue('');
@@ -2006,7 +2112,7 @@ async function runGalleryCurationEdit(browser) {
     const title=i=>'Edit '+String(i).padStart(3,'0');
     const enter=async view=>{
       await view.goto(fixture.url+'/?mode=remote');await view.getByRole('button',{name:'Image Feeds',exact:true}).click();
-      await view.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();
+      await view.getByRole('button',{name:'Gallery',exact:true}).click();
     };
     const gallery=remote.locator('.permanent-gallery'),dialog=remote.getByRole('dialog',{name:'Collection image inspector'});
     const editor=dialog.getByRole('region',{name:'Single-image curation',exact:true});
@@ -2017,7 +2123,7 @@ async function runGalleryCurationEdit(browser) {
       catch(error){console.log('CURATION SAVE FAILURE',await editor.innerText());await remote.screenshot({path:path.join(captureDirectory,'curation-failure.png')});throw error;}};
     const next=async i=>{await dialog.getByRole('button',{name:'Next image',exact:true}).click();await expect(dialog.locator('h4')).toContainText(title(i));};
     try{
-      await enter(remote);await gallery.getByLabel('Collection scope').selectOption('local:Edits');
+      await enter(remote);await gallery.getByLabel('Library').selectOption('local:Edits');
       await gallery.getByRole('checkbox',{name:'Select '+title(1),exact:true}).check();await open(1);
       await expect(editor.getByRole('status')).toHaveText('Curation saved locally');await expect(score).not.toBeVisible();
       for(const width of [320,375,1280]){
@@ -2035,9 +2141,9 @@ async function runGalleryCurationEdit(browser) {
       await save();await expect(editor.getByRole('status')).toHaveText('Curation saved locally');await expand();
       assert.equal(fixture.readPersisted().feeds.Edits[0].rating,8);assert.equal(fixture.readPersisted().feeds.Edits[0].loved,false);
       await expect(comments.getByRole('textbox')).toHaveValue('Retained separate comment draft');assert.equal(fixture.commentStore.read(first).comment,'Saved separate note');
-      await remote.keyboard.press('Escape');await gallery.getByLabel('Collection scope').selectOption('permanent');
+      await remote.keyboard.press('Escape');await gallery.getByLabel('Library').selectOption('permanent');
       await expect(gallery.locator('p[role="status"]')).toContainText('71 images');
-      await gallery.getByLabel('Collection scope').selectOption('local:Edits');await open(1);await expand();
+      await gallery.getByLabel('Library').selectOption('local:Edits');await open(1);await expand();
       let readFail=true;await remote.route('**/api/admin/photo-curation?*',route=>readFail?route.fulfill({status:503,contentType:'application/json',body:'{"error":"Curation read unavailable"}'}):route.continue());
       await next(2);if(!await editor.locator('details').evaluate(el=>el.open))await editor.locator('summary').press('Enter');await expect(editor.getByRole('alert')).toContainText('Curation read unavailable');await expect(score).toBeDisabled();
       readFail=false;await editor.getByRole('button',{name:'Retry loading curation'}).click();await expect(score).toBeEnabled();await remote.unroute('**/api/admin/photo-curation?*');
@@ -2049,7 +2155,7 @@ async function runGalleryCurationEdit(browser) {
       assert.equal(fixture.collections.Edits[1].rating,6);assert.equal(fixture.readPersisted().feeds.Edits[1].rating,8);
       fixture.persistence.fail=true;await save();await expect(editor.getByRole('status')).toHaveText('Curation saved locally');
       fixture.persistence.fail=false;await expand();await expect(score).toHaveValue('8');assert.equal(fixture.collections.Edits[1].rating,8);
-      other=await page.context().newPage();await enter(other);const og=other.locator('.permanent-gallery');await og.getByLabel('Collection scope').selectOption('local:Edits');await og.getByRole('button',{name:'Open '+title(2),exact:true}).click();
+      other=await page.context().newPage();await enter(other);const og=other.locator('.permanent-gallery');await og.getByLabel('Library').selectOption('local:Edits');await og.getByRole('button',{name:'Open '+title(2),exact:true}).click();
       const oe=other.getByRole('region',{name:'Single-image curation',exact:true});await oe.locator('summary').press('Enter');await expect(oe.getByLabel('Saved score',{exact:true})).toBeEnabled();
       await score.selectOption('9');await oe.getByLabel('Saved score',{exact:true}).selectOption('7');await oe.getByRole('button',{name:'Save curation',exact:true}).click();await expect(oe.getByRole('status')).toHaveText('Curation saved locally');
       await save();await expect(editor.getByRole('status')).toHaveText('Curation conflict · draft retained');await expect(score).toHaveValue('9');assert.equal(fixture.collections.Edits[1].rating,7);
@@ -2066,12 +2172,12 @@ async function runGalleryCurationEdit(browser) {
       let delayed;await remote.route('**/api/admin/photo-curation?*',route=>new URL(route.request().url()).searchParams.get('url')===fixture.collections.Edits[3].url?(delayed=route):route.continue());
       await next(4);await expect.poll(()=>Boolean(delayed)).toBe(true);await next(5);await expand();await expect(score).toHaveValue('10');await delayed.continue();await expect(dialog.locator('h4')).toContainText(title(5));await expect(score).toHaveValue('10');await remote.unroute('**/api/admin/photo-curation?*');
       fixture.curationExternal.push({...fixture.collections.Edits[5]});await next(6);await expect(editor.getByRole('status')).toContainText('Mixed local/external');if(!await editor.locator('details').evaluate(el=>el.open))await editor.locator('summary').press('Enter');await expect(score).toBeDisabled();await expect(editor.getByRole('button',{name:'Save curation'})).toBeDisabled();fixture.curationExternal.length=0;
-      await remote.keyboard.press('Escape');await gallery.getByLabel('Collection scope').selectOption('permanent');await open(3);await expand();
+      await remote.keyboard.press('Escape');await gallery.getByLabel('Library').selectOption('permanent');await open(3);await expand();
       await membership.selectOption('false');await save();await expect(dialog).toHaveCount(0);await expect(gallery.locator('p[role="status"]')).toContainText('70 images');
-      await expect(gallery.locator('[aria-label="Temporary selection counts"]')).toContainText('1 selected');await expect(gallery.getByRole('heading',{name:'Permanent collection images'})).toBeFocused();
-      await gallery.getByLabel('Collection scope').selectOption('local:Edits');await gallery.locator('.gallery-filters summary').click();await gallery.locator('.gallery-filters').getByLabel('Saved score',{exact:true}).selectOption('4');await open(2);await expand();await score.selectOption('2');await save();await expect(dialog).toHaveCount(0);await expect(gallery).toContainText('No images match');await expect(gallery.locator('[aria-label="Applied gallery query"]')).toContainText('Score: 4');
+      await expect(gallery.locator('[aria-label="Temporary selection counts"]')).toContainText('1 selected');await expect(gallery.getByRole('heading',{name:'Gallery results'})).toBeFocused();
+      await gallery.getByLabel('Library').selectOption('local:Edits');await gallery.locator('.gallery-filters summary').click();await gallery.locator('.gallery-filters').getByLabel('Saved score',{exact:true}).selectOption('4');await open(2);await expand();await score.selectOption('2');await save();await expect(dialog).toHaveCount(0);await expect(gallery).toContainText('No images match');await expect(gallery.locator('[aria-label="Applied gallery query"]')).toContainText('Score: 4');
       await gallery.getByRole('button',{name:'Reset search and filters',exact:true}).click();await gallery.getByRole('button',{name:'Next page',exact:true}).click();await open(25);await expand();await score.selectOption('1');await save();await expect(editor.getByRole('status')).toHaveText('Curation saved locally');await expand();assert.equal(fixture.readPersisted().feeds.Edits[24].rating,1);await score.selectOption('null');await save();await expect(editor.getByRole('status')).toHaveText('Curation saved locally');assert.equal(fixture.readPersisted().feeds.Edits[24].rating,null);
-      await remote.reload();await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();await gallery.getByLabel('Collection scope').selectOption('local:Edits');await open(1);await expand();await expect(score).toHaveValue('8');await expect(membership).toHaveValue('false');
+      await remote.reload();await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();await remote.getByRole('button',{name:'Gallery',exact:true}).click();await gallery.getByLabel('Library').selectOption('local:Edits');await open(1);await expand();await expect(score).toHaveValue('8');await expect(membership).toHaveValue('false');
       assert(!JSON.stringify(fixture.refreshSnapshot()).includes('Saved separate note'));
       assert(!/Retained separate comment draft/.test(await remote.evaluate(()=>JSON.stringify({local:Object.entries(localStorage),session:Object.entries(sessionStorage),history:history.state}))));
       fs.writeFileSync(path.join(captureDirectory,'gallery-curation-edit.json'),JSON.stringify({actualFileConfirmation:true,twoClientConflict:true,deliberateReconciliation:true,failedWriteAndIdenticalLostAckRetry:true,committedRenamePreMemoryRecoveryWithoutRewrite:true,lateReadAckIsolation:true,commentDraftSelectionRetained:true,membershipAndScoreQueryRemovalFocus:true,page2BanUnrate:true,narrowWideTargets:true,disabledMixedOwnership:true,coldReloadSavedFields:true},null,2));
@@ -2429,13 +2535,13 @@ async function runRatingDeckCuration(browser) {
       await expect(remote.getByRole('group',{name:/^Photo rating/})).toBeVisible();
       await expect(remote.getByRole('group',{name:/^Photo rating/}).getByText('8 / 10',{exact:true})).toBeVisible();
       await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
-      await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();await expect(editor).toHaveCount(0);
-      const gallery=remote.locator('.permanent-gallery');await gallery.getByLabel('Collection scope').selectOption('local:Fixture');
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();await expect(editor).toHaveCount(0);
+      const gallery=remote.locator('.permanent-gallery');await gallery.getByLabel('Library').selectOption('local:Fixture');
       await gallery.getByRole('button',{name:'Open '+first.title,exact:true}).click();
       const ge=remote.getByRole('dialog').getByRole('region',{name:'Single-image curation',exact:true});
       if(!await ge.locator('details').first().evaluate(e=>e.open))await ge.locator('summary').first().press('Enter');
       await expect(ge.getByLabel('Saved score',{exact:true})).toHaveValue('7');await ge.getByLabel('Saved score',{exact:true}).selectOption('6');
-      await remote.keyboard.press('Escape');await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();
+      await remote.keyboard.press('Escape');await remote.getByRole('button',{name:'Gallery',exact:true}).click();
       await expand();await expect(score).toHaveValue('6');
       await otherSave(first.url,5);await expect(editor.getByRole('status')).toContainText('conflict');await expect(score).toHaveValue('6');await expect(score).toBeDisabled();
       await editor.getByRole('button',{name:'Keep curation draft against latest',exact:true}).click();await save();await done();
@@ -2576,7 +2682,7 @@ async function runPendingCurationRefresh(browser) {
         if(mode==='mixed-gallery'){
           fixture.curationExternal.push({...fixture.collections.Fixture.find(row=>row.url===url)});
           await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
-          await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();
+          await remote.getByRole('button',{name:'Gallery',exact:true}).click();
           await remote.getByRole('button',{name:'Open '+fixture.collections.Fixture.find(row=>row.url===url).title,exact:true}).click();
           editor=remote.getByRole('dialog').getByRole('region',{name:'Single-image curation',exact:true});
         }
@@ -2713,6 +2819,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_SCOPES==='1'){await runScopedGallery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BROWSE==='1'){await runGalleryExperience(browser);return;}
     if(process.env.LUMINA_GALLERY_PROTOTYPES==='1'){await runGalleryPrototypes(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_UX==='1'){await runGalleryUx(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_HEADER==='1'){await runHeaderCase(browser);return;}
     const otherFocused = ['OVERLAY','UNRATED','FEEDS','GALLERY','BLUE_LIGHT','TRENDS']
       .some(name => process.env[`LUMINA_TEST_ONLY_${name}`] === '1');
@@ -2777,6 +2884,7 @@ async function main() {
     }
     console.log(`${policyCases.length} pool policy browser regressions passed.`);
     await runHeaderCase(browser);
+    await runGalleryUx(browser);
     await runGalleryExperience(browser);
     await runScopedGallery(browser);
     await runCurationGallery(browser);
