@@ -1,6 +1,23 @@
+import PhotoRatingControl from './PhotoRatingControl';
 import { useLayoutEffect, useId, useState } from 'react';
 import { getPhotoCuration, setPhotoCuration } from '../../api/luminaClient.js';
 import { canRetainCuration, curationSavedValue, findCurationEntry, readCurationResult, updateCurationEntries, CURATION_DRAFT_LIMIT, curationBusy, curationReady, canReconcileCuration, canCancelCuration } from '../../state/permanentGallery.js';
+
+// Deliberately separate legacy provider entry; never a fallback for strict failures.
+export function LegacyExternalCuration({photo, actions}) {
+  const [requested, setRequested] = useState(false);
+  const request = effect => { effect(); setRequested(true); };
+  return <details className="photo-curation-disclosure">
+    <summary>Legacy external controls · best effort</summary>
+    <p>Known external-only observation. These older controls are last-writer-wins,
+      may be optimistic and cannot confirm storage or protect against other clients.
+      They never retry a failed strict local save. Provider facts stay read-only.</p>
+    <PhotoRatingControl photo={photo} onRate={(url,rating)=>request(()=>actions.ratePhoto(url,rating))} />
+    <button type="button" className="remote-btn" role="switch" aria-checked={photo.loved===true}
+      onClick={()=>request(()=>actions.setLoved(photo.url,photo.loved!==true))}>Legacy permanent membership</button>
+    <p role="status">{requested?'Legacy request sent; persistence not confirmed.':'Legacy values are runtime observations, not durable confirmation.'}</p>
+  </details>;
+}
 
 export default function PhotoCurationEditor({url, session, onSaved = () => {}, refreshKey, legacyControls}) {
   const id=useId(), [retry,setRetry]=useState(0), [entries,setEntries]=session;
@@ -46,7 +63,7 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
       onToggle={event=>update({type:'expanded',expanded:event.currentTarget.open})}>
       <summary aria-expanded={Boolean(entry?.expanded)} aria-controls={`${id}-fields`}>Edit score / permanent membership</summary>
       <div id={`${id}-fields`}>
-        <p>Explicit saves affect all matching curated-local occurrences of this exact URL. External/Google or mixed rows are read-only. Up to 16 session drafts survive gallery and Direct Control navigation, including closing the gallery; reload clears them.</p>
+        <p>Explicit saves affect all matching curated-local occurrences of this exact URL. External/Google or mixed rows are read-only. Up to 16 session drafts survive gallery, Direct Control and Rating Deck navigation, including closing the gallery; reload clears them.</p>
         {saved&&!saved.editable&&<p role="alert">{saved.reason}</p>}
         {saved&&<p>{saved.count} matching saved local occurrences · showing {saved.occurrences.length}. No URL merging or deletion.</p>}
         <label htmlFor={`${id}-rating`}>Saved score</label>

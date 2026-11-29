@@ -1,28 +1,10 @@
-import { useState } from 'react';
-import PhotoCurationEditor from './PhotoCurationEditor';
-import PhotoRatingControl from './PhotoRatingControl';
+import PhotoCurationEditor, { LegacyExternalCuration } from './PhotoCurationEditor';
 import PhotoCommentEditor from './PhotoCommentEditor';
 import { ChevronLeft, ChevronRight, Eye, EyeOff } from 'lucide-react';
 import {
   DEFAULT_COVER_CROP_PERCENT,
   MAX_PHOTO_CROP_PERCENT
 } from '../../state/photoCrop';
-
-// Deliberately separate legacy provider entry; never a fallback for strict failures.
-function LegacyExternalCuration({photo, actions}) {
-  const [requested, setRequested] = useState(false);
-  const request = effect => { effect(); setRequested(true); };
-  return <details className="photo-curation-disclosure">
-    <summary>Legacy external controls · best effort</summary>
-    <p>Known external-only observation. These older controls are last-writer-wins,
-      may be optimistic and cannot confirm storage or protect against other clients.
-      They never retry a failed strict local save. Provider facts stay read-only.</p>
-    <PhotoRatingControl photo={photo} onRate={(url,rating)=>request(()=>actions.ratePhoto(url,rating))} />
-    <button type="button" className="remote-btn" role="switch" aria-checked={photo.loved===true}
-      onClick={()=>request(()=>actions.setLoved(photo.url,photo.loved!==true))}>Legacy permanent membership</button>
-    <p role="status">{requested?'Legacy request sent; persistence not confirmed.':'Legacy values are runtime observations, not durable confirmation.'}</p>
-  </details>;
-}
 
 function DirectControlTab({
   commentSession,
