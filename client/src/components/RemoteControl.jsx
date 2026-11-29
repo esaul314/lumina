@@ -20,6 +20,7 @@ import {
 } from './remote/tvPreview';
 import {
   findPhotoByUrl,
+  projectRatingDeck,
   getFrameOrientation,
   getFramePhoto,
   getPhotoCropState,
@@ -187,22 +188,23 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
   }, [activeTab, primaryPhoto?.url]);
 
   // 6. Feeds Tab Independent Rating Deck Preloader Hook
-  const [galleryIndex, setGalleryIndex] = useState(0);
-  const activeGalleryPhoto = state.photosList && state.photosList[galleryIndex] ? state.photosList[galleryIndex] : null;
-  
-  const { imageStatus, setImageStatus } = useImagePreloader(
-    activeGalleryPhoto ? activeGalleryPhoto.url : null,
-    actions,
-    remoteDimensionsCache,
-    remoteOrientationCache
+  const [galleryCursor, setGalleryCursor] = useState({url:null,index:0});
+  const {index:galleryIndex,photo:activeGalleryPhoto}=projectRatingDeck(state.photosList,galleryCursor);
+  const setGalleryIndex = next => setGalleryCursor(current => {
+    const {index}=projectRatingDeck(state.photosList,current);
+    const position=typeof next==='function'?next(index):next;
+    return {url:state.photosList?.[position]?.url??null,index:position};
+  });
+  // Reconcile this same cursor only when its URL disappears or its position moves.
+  useEffect(()=>{
+    setGalleryCursor(current=>{
+      const {index,photo}=projectRatingDeck(state.photosList,current),url=photo?.url??null;
+      return current.index===index&&current.url===url?current:{url,index};
+    });
+  },[state.photosList]);
+  const { imageStatus, retryImage } = useImagePreloader(
+    activeGalleryPhoto?.url, remoteDimensionsCache, remoteOrientationCache
   );
-
-  // Bounds check galleryIndex if the photos list changes
-  useEffect(() => {
-    if (state.photosList && galleryIndex >= state.photosList.length) {
-      setGalleryIndex(0);
-    }
-  }, [state.photosList, galleryIndex]);
 
   // Tab Panel Helpers mapping local variables to abstracted actions
   const [keywordCategory, setKeywordCategory] = useState('Scenic Nature');
@@ -709,7 +711,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
           galleryIndex={galleryIndex}
           setGalleryIndex={setGalleryIndex}
           imageStatus={imageStatus}
-          setImageStatus={setImageStatus}
+          retryImage={retryImage}
           handleDragStart={handleDragStart}
           dragState={dragState}
           getGalleryPhotoPreviewStyle={getGalleryPhotoPreviewStyle}

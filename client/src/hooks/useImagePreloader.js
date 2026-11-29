@@ -1,38 +1,27 @@
-import { useState, useEffect } from 'react';
+import { useState, useLayoutEffect } from 'react';
 
-export function useImagePreloader(url, actions, remoteDimensionsCache, remoteOrientationCache) {
-  const [imageStatus, setImageStatus] = useState('loading');
-
-  useEffect(() => {
+// Deck preview availability is local UI, never a durable broken-photo report.
+export function useImagePreloader(url, remoteDimensionsCache, remoteOrientationCache) {
+  const [image, setImage] = useState({url:null,status:'loading',attempt:0});
+  useLayoutEffect(() => {
     if (!url) return;
-
     let active = true;
-    setImageStatus('loading');
+    setImage(current => ({...current,url,status:'loading'}));
     const img = new window.Image();
-    
-    // Set event handlers BEFORE setting src to prevent race conditions with cached images
+    // Bind before src; cleanup also isolates an old retry after URL navigation.
     img.onload = () => {
       if (!active) return;
-      const width = img.naturalWidth || img.width;
-      const height = img.naturalHeight || img.height;
-      setImageStatus('loaded');
-      remoteDimensionsCache.current[url] = { w: width, h: height };
+      const width = img.naturalWidth || img.width, height = img.naturalHeight || img.height;
+      remoteDimensionsCache.current[url] = {w:width,h:height};
       remoteOrientationCache.current[url] = height > width ? 'portrait' : 'landscape';
+      setImage(current => ({...current,url,status:'loaded'}));
     };
-
-    img.onerror = () => {
-      if (!active) return;
-      setImageStatus('failed');
-      console.warn(`[Image Preloader] Failed to load image URL: ${url}`);
-      actions.markPhotoBroken(url);
-    };
-
+    img.onerror = () => {if (active) setImage(current => ({...current,url,status:'failed'}));};
     img.src = url;
-
-    return () => {
-      active = false;
-    };
-  }, [url, actions, remoteDimensionsCache, remoteOrientationCache]);
-
-  return { imageStatus, setImageStatus };
+    return () => {active=false;img.onload=null;img.onerror=null;};
+  }, [url, image.attempt, remoteDimensionsCache, remoteOrientationCache]);
+  return {
+    imageStatus:image.url===url?image.status:'loading',
+    retryImage:()=>setImage(current=>({...current,status:'loading',attempt:current.attempt+1}))
+  };
 }

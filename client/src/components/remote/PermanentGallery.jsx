@@ -271,11 +271,11 @@ function GalleryBrowser({ commentSession, curationSession }) {
   </div>;
 }
 
-export default function PermanentGallery({ commentSession, curationSession }) {
+export default function PermanentGallery({ commentSession, curationSession, children }) {
   const [open, setOpen] = useState(false);
-  return <section className="permanent-gallery">
+  return <><section className="permanent-gallery">
     <button className="permanent-gallery-toggle" aria-expanded={open} aria-controls="permanent-gallery-content"
       onClick={() => setOpen(value => !value)}>Permanent Collection Gallery</button>
     {open && <div id="permanent-gallery-content"><GalleryBrowser commentSession={commentSession} curationSession={curationSession} /></div>}
-  </section>;
+  </section>{children?.(open)}</>;
 }

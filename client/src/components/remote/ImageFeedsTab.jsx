@@ -1,5 +1,5 @@
 import PermanentGallery from './PermanentGallery';
-import PhotoRatingControl from './PhotoRatingControl';
+import PhotoCurationEditor, { LegacyExternalCuration } from './PhotoCurationEditor';
 import { Children, useState, useEffect, useRef } from 'react';
 import { HelpCircle, RefreshCw, Trash2, Check, ChevronLeft, ChevronRight, ChevronDown, Plus, Focus, ArrowUp, ArrowDown } from 'lucide-react';
 import { getPools } from '../../api/luminaClient.js';
@@ -156,7 +156,7 @@ function ImageFeedsTab({
   galleryIndex,
   setGalleryIndex,
   imageStatus,
-  setImageStatus,
+  retryImage,
   handleDragStart,
   dragState,
   getGalleryPhotoPreviewStyle,
@@ -352,7 +352,8 @@ function ImageFeedsTab({
 
   return (
     <div className="image-feeds-page">
-      <PermanentGallery commentSession={commentSession} curationSession={curationSession} />
+      <PermanentGallery commentSession={commentSession} curationSession={curationSession}>
+      {galleryOpen => <>
       <details className="image-feeds-arrangement">
         <summary>Arrange panels</summary>
         <p>Move panels earlier or later below. Order and open panels are remembered on this browser.</p>
@@ -760,35 +761,7 @@ function ImageFeedsTab({
                       }}>
                         <HelpCircle size={24} style={{ color: '#ef4444' }} />
                         <span style={{ fontSize: '0.85rem', fontWeight: 600, color: '#ef4444' }}>Preview Unavailable</span>
-                        <span style={{ fontSize: '0.72rem', opacity: 0.6, lineHeight: 1.3 }}>
-                          Source link is broken or restricted. Rate as 1 or use Ban & Next to skip.
-                        </span>
-                        
-                        <div style={{ display: 'flex', gap: '8px', width: '100%', marginTop: '6px', maxWidth: '240px' }}>
-                          <button 
-                            className="remote-btn" 
-                            onClick={() => {
-                              setImageStatus('loading');
-                              const img = new window.Image();
-                              img.onload = () => setImageStatus('loaded');
-                              img.onerror = () => setImageStatus('failed');
-                              img.src = photo.url;
-                            }}
-                            style={{ flex: 1, padding: '4px 0', fontSize: '0.75rem', background: 'rgba(255,255,255,0.02)' }}
-                          >
-                            Retry
-                          </button>
-                          <button 
-                            className="remote-btn" 
-                            onClick={() => {
-                              actions.ratePhoto(photo.url, 1);
-                              setGalleryIndex((prev) => (prev + 1) % state.photosList.length);
-                            }}
-                            style={{ flex: 1.3, padding: '4px 0', fontSize: '0.75rem', borderColor: '#ef4444', color: '#ef4444', background: 'rgba(239,68,68,0.05)' }}
-                          >
-                            🛑 Ban & Next
-                          </button>
-                        </div>
+
                       </div>
                       <div style={{
                         position: 'absolute',
@@ -800,6 +773,14 @@ function ImageFeedsTab({
                     </div>
                   </div>
                 )}
+
+                {imageStatus === 'failed' && <div role="status" aria-label="Rating Deck preview status">
+                  <small>Preview failed here, not proof of a broken source. Skip only changes this deck. To ban playback, explicitly save score 1 below when eligible.</small>
+                  <div className="photo-comment-actions">
+                    <button type="button" className="remote-btn" onClick={retryImage}>Retry preview</button>
+                    <button type="button" className="remote-btn" onClick={()=>setGalleryIndex(index=>(index+1)%state.photosList.length)}>Skip preview</button>
+                  </div>
+                </div>}
 
                 {imageStatus === 'loaded' && (
                   <div 
@@ -866,10 +847,11 @@ function ImageFeedsTab({
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
                   <button 
                     className="remote-btn" 
+                    aria-label="Previous"
                     onClick={() => setGalleryIndex((prev) => (prev - 1 + state.photosList.length) % state.photosList.length)}
                     style={{ flex: 1, padding: '8px 0', fontSize: '0.85rem' }}
                   >
-                    <ChevronLeft size={16} /> Previous
+                    <ChevronLeft size={16} /> Prev
                   </button>
                   <button 
                     className="remote-btn" 
@@ -887,7 +869,12 @@ function ImageFeedsTab({
                   </button>
                 </div>
 
-                <PhotoRatingControl photo={photo} onRate={actions.ratePhoto} />
+                <div className="photo-curation-controls">
+                  <p className="direct-curation-context">Editing deck photo: {photo.title || 'Untitled photo'}</p>
+                  {galleryOpen ? <small>Close the gallery to edit this deck photo; session drafts are kept.</small> : <PhotoCurationEditor url={photo.url} session={curationSession}
+                    refreshKey={JSON.stringify([photo.rating,photo.loved])}
+                    legacyControls={<LegacyExternalCuration key={photo.url} photo={photo} actions={actions} />} />}
+                </div>
 
                 {/* Photo Crop/Zoom range slider */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '6px' }}>
@@ -957,22 +944,6 @@ function ImageFeedsTab({
                   </div>
                 )}
 
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px' }}>
-                  <div>
-                    <div style={{ fontSize: '0.8rem', fontWeight: 600 }}>Permanent Collection</div>
-                    <div style={{ fontSize: '0.7rem', opacity: 0.5 }}>Loved photos will never be pruned during crawls</div>
-                  </div>
-                  <button
-                    type="button"
-                    className="switch-wrapper"
-                    aria-label={`${photo.loved ? 'Remove' : 'Add'} photo ${photo.loved ? 'from' : 'to'} Permanent Collection`}
-                    aria-pressed={Boolean(photo.loved)}
-                    onClick={() => actions.setLoved(photo.url, !photo.loved)}
-                    style={{ cursor: 'pointer', padding: 0, border: 0, background: 'transparent' }}
-                  >
-                    <span className={`switch-slider ${photo.loved ? 'checked' : ''}`}></span>
-                  </button>
-                </div>
 
                 <div style={{ fontSize: '0.72rem', opacity: 0.4, textAlign: 'center' }}>
                   Card {galleryIndex + 1} of {state.photosList.length} (Pool: {photo.category || 'Default'})
@@ -1287,6 +1258,8 @@ function ImageFeedsTab({
           </div>
       </ImageFeedsPanel>
       </ImageFeedsWorkspace>
+      </>}
+      </PermanentGallery>
 
     </div>
   );
