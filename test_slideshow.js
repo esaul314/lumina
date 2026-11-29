@@ -562,7 +562,7 @@ const commentCases = [
     for (const comment of ['<script>window.commentInjected = true</script>\nPrivate note', 'Edited private note']) {
       await text.fill(comment);
       await remote.getByRole('button', { name: 'Save comment', exact: true }).click();
-      await expect(remote.getByRole('status')).toHaveText('Comment saved');
+      await expect(remote.getByRole('region', { name: 'Private photo comment', exact: true }).getByRole('status')).toHaveText('Comment saved');
       await remote.reload();
       await openComment(remote);
       await expect(text).toHaveValue(comment);
@@ -578,13 +578,13 @@ const commentCases = [
     assert.equal(JSON.stringify(fixture.collections), before);
     await text.fill('');
     await remote.locator('.photo-comment-disclosure summary').click();
-    await expect(remote.getByRole('status')).toHaveText('Unsaved comment');
+    await expect(remote.getByRole('region', { name: 'Private photo comment', exact: true }).getByRole('status')).toHaveText('Unsaved comment');
     assert.equal(fixture.commentStore.read(fixture.collections.Fixture[0]).comment, 'Edited private note');
     await openComment(remote);
     await expect(text).toHaveValue('');
     await expect(remote.getByRole('button', { name: 'Save comment', exact: true })).toBeEnabled();
     await remote.getByRole('button', { name: 'Clear comment', exact: true }).click();
-    await expect(remote.getByRole('status')).toBeEmpty();
+    await expect(remote.getByRole('region', { name: 'Private photo comment', exact: true }).getByRole('status')).toBeEmpty();
     await expect(text).toHaveValue('');
     await remote.reload();
     await openComment(remote);
@@ -605,24 +605,24 @@ const commentCases = [
     await openComment(remote);
     const text = remote.getByRole('textbox', { name: 'Private photo comment', exact: true });
     await expect(remote.getByRole('alert')).toHaveText('Injected comment failure');
-    await expect(remote.getByRole('status')).toHaveText('Unable to load comment');
+    await expect(remote.getByRole('region', { name: 'Private photo comment', exact: true }).getByRole('status')).toHaveText('Unable to load comment');
     await expect(text).toBeDisabled();
     failRead = false;
     await remote.getByRole('button', { name: 'Retry loading comment' }).click();
     await expect(text).toBeEnabled();
-    await expect(remote.getByRole('status')).toBeEmpty();
+    await expect(remote.getByRole('region', { name: 'Private photo comment', exact: true }).getByRole('status')).toBeEmpty();
     await text.fill('Unsaved private draft');
     await remote.getByRole('button', { name: 'Save comment', exact: true }).click();
     await expect(remote.getByRole('alert')).toHaveText('Injected comment failure');
     await remote.locator('.photo-comment-disclosure summary').click();
     await expect(text).not.toBeVisible();
-    await expect(remote.getByRole('status')).toHaveText('Comment save not confirmed');
+    await expect(remote.getByRole('region', { name: 'Private photo comment', exact: true }).getByRole('status')).toHaveText('Comment save not confirmed');
     await openComment(remote);
     await expect(text).toHaveValue('Unsaved private draft');
     assert.equal(fixture.commentStore.read(fixture.collections.Fixture[0]).comment, '');
     failSave = false;
     await remote.getByRole('button', { name: 'Save comment', exact: true }).click();
-    await expect(remote.getByRole('status')).toHaveText('Comment saved');
+    await expect(remote.getByRole('region', { name: 'Private photo comment', exact: true }).getByRole('status')).toHaveText('Comment saved');
     await text.fill('Draft after saved comment');
     failSave = true;
     await remote.getByRole('button', { name: 'Clear comment', exact: true }).click();
@@ -644,11 +644,15 @@ const commentCases = [
     await expect(text).toBeEnabled();
     await text.fill('Right draft');
     const rightUrl = fixture.state.activeSecondPhoto.url;
-    const rightRating = remote.getByRole('group', { name: 'Photo rating (Right Photo)', exact: true });
-    await rightRating.getByRole('button', { name: /^Set rating 5 for / }).click();
-    await expect(rightRating.getByText('5 / 10', { exact: true })).toBeVisible();
-    await rightRating.getByRole('button', { name: 'Reset to unrated', exact: true }).click();
-    await expect(rightRating.getByText('Unrated', { exact: true })).toBeVisible();
+    const rightRating = remote.getByRole('region', { name: 'Single-image curation', exact: true });
+    await rightRating.locator('summary').press('Enter');
+    const score=rightRating.getByLabel('Saved score',{exact:true});
+    await score.selectOption('5');await rightRating.getByRole('button',{name:'Save curation',exact:true}).click();
+    await expect(rightRating.getByRole('status')).toHaveText('Curation saved locally');
+    await expect(score).toHaveValue('5');
+    await score.selectOption('null');await rightRating.getByRole('button',{name:'Save curation',exact:true}).click();
+    await expect(rightRating.getByRole('status')).toHaveText('Curation saved locally');
+    await expect(score).toHaveValue('null');
     assert.equal(fixture.collections.Fixture.find(row => row.url === rightUrl).rating, null);
     assert.equal(fixture.collections.Fixture[0].rating, 10);
     await remote.getByRole('button', { name: 'Select left photo', exact: true }).press('Enter');
@@ -662,7 +666,7 @@ const commentCases = [
     await remote.getByRole('button', { name: 'Save comment', exact: true }).click();
     await expect(text).toBeDisabled();
     await remote.locator('.photo-comment-disclosure summary').click();
-    await expect(remote.getByRole('status')).toHaveText('Saving comment…');
+    await expect(remote.getByRole('region', { name: 'Private photo comment', exact: true }).getByRole('status')).toHaveText('Saving comment…');
     await remote.getByRole('button', { name: 'Select right photo', exact: true }).click();
     await openComment(remote);
     await expect(text).toHaveValue('Right draft');
@@ -670,9 +674,9 @@ const commentCases = [
     release();
     await expect.poll(() => fixture.commentStore.read(fixture.collections.Fixture[0]).comment).toBe('Left draft');
     await expect(text).toHaveValue('Right draft');
-    await expect(remote.getByRole('status')).toHaveText('Unsaved comment');
+    await expect(remote.getByRole('region', { name: 'Private photo comment', exact: true }).getByRole('status')).toHaveText('Unsaved comment');
     await remote.getByRole('button', { name: 'Select left photo', exact: true }).click();
-    await expect(remote.getByRole('status')).toHaveText('Comment saved');
+    await expect(remote.getByRole('region', { name: 'Private photo comment', exact: true }).getByRole('status')).toHaveText('Comment saved');
     await expect(text).not.toBeVisible();
     await openComment(remote);
     await expect(text).toHaveValue('Left draft');
@@ -692,7 +696,7 @@ const commentCases = [
     await openComment(remote);
     const text = remote.getByRole('textbox', { name: 'Private photo comment', exact: true });
     await expect(text).toBeDisabled();
-    await expect(remote.getByRole('status')).toHaveText('Loading comment…');
+    await expect(remote.getByRole('region', { name: 'Private photo comment', exact: true }).getByRole('status')).toHaveText('Loading comment…');
     await expect.poll(() => typeof release).toBe('function');
     await remote.getByRole('button', { name: 'Select right photo', exact: true }).click();
     await openComment(remote);
@@ -715,13 +719,13 @@ const commentCases = [
     for (const width of [320, 375, 1280]) {
       await remote.setViewportSize({ width, height: 850 });
       await remote.goto(fixture.url + '/?mode=remote');
-      const status = remote.getByRole('status');
+      const status = remote.getByRole('region', { name: 'Private photo comment', exact: true }).getByRole('status');
       await expect(status).toBeEmpty();
       await expect(status).toHaveAttribute('aria-live', 'polite');
       const geometry = await disclosure.evaluate(summary => {
         const details = summary.parentElement, section = details.parentElement;
         const card = section.closest('.remote-card');
-        const scale = card.querySelector('.image-feeds-rating-scale').getBoundingClientRect();
+        const scale = card.querySelector('[aria-label="Single-image curation"]').getBoundingClientRect();
         return { gap: details.getBoundingClientRect().top - scale.bottom,
           statusHeight: section.querySelector('[role="status"]').getBoundingClientRect().height,
           commentHeight: section.getBoundingClientRect().height, disclosureHeight: details.getBoundingClientRect().height };
@@ -743,7 +747,7 @@ const commentCases = [
       await expect(disclosure).toBeFocused();
       await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
       await expect(text).not.toBeVisible();
-      await expect(remote.getByRole('status')).toHaveText('Unsaved comment');
+      await expect(remote.getByRole('region', { name: 'Private photo comment', exact: true }).getByRole('status')).toHaveText('Unsaved comment');
       await disclosure.press('Enter');
       await expect(text).toHaveValue('Private draft retained');
       const panel = remote.locator('.remote-card').first();
@@ -771,12 +775,14 @@ const commentCases = [
     await openComment(remote);
     await remote.getByRole('textbox', { name: 'Private photo comment', exact: true }).fill('PRIVATE_CURATION_NOTE');
     await remote.getByRole('button', { name: 'Save comment', exact: true }).click();
-    await expect(remote.getByRole('status')).toHaveText('Comment saved');
+    await expect(remote.getByRole('region', { name: 'Private photo comment', exact: true }).getByRole('status')).toHaveText('Comment saved');
     await remote.locator('.photo-comment-disclosure summary').click();
-    await expect(rating.getByText('Unrated', { exact: true })).toBeVisible();
-    await expect(rating.locator('button[aria-pressed="true"]')).toHaveCount(0);
-    await rating.getByRole('button', { name: 'Set rating 4 for a', exact: true }).click();
-    await expect(rating.getByText('4 / 10')).toBeVisible();
+    const direct=remote.getByRole('region',{name:'Single-image curation',exact:true});
+    await direct.locator('summary').press('Enter');
+    await expect(direct.getByLabel('Saved score',{exact:true})).toHaveValue('null');
+    await direct.getByLabel('Saved score',{exact:true}).selectOption('4');
+    await direct.getByRole('button',{name:'Save curation',exact:true}).click();
+    await expect(direct.getByRole('status')).toHaveText('Curation saved locally');
     assert.equal(fixture.readPersisted().feeds.Fixture[0].rating, 4, 'Intermediate rating4 must reach disk before reset');
     assert.equal(fixture.readReconstructed().Fixture[0].rating, 4);
     await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
@@ -798,15 +804,17 @@ const commentCases = [
     assert.equal(fixture.commentStore.read(fixture.collections.Fixture[0]).comment, 'PRIVATE_CURATION_NOTE');
     assert.ok(!JSON.stringify(fixture.refreshSnapshot()).includes('PRIVATE_CURATION_NOTE'));
     await remote.reload();
-    await expect(rating.getByText('Unrated', { exact: true })).toBeVisible();
+    await expect(direct.getByRole('status')).toHaveText('Curation saved locally');
     await remote.getByRole('button', { name: 'Direct Control', exact: true }).click();
     await expect(remote.locator('.photo-comment-disclosure summary')).toHaveText('View/edit comment');
     await expect(remote.getByRole('textbox', { name: 'Private photo comment', exact: true })).not.toBeVisible();
-    await expect(remote.getByRole('status')).toHaveText('Comment saved');
-    await expect(rating.locator('button[aria-pressed="true"]')).toHaveCount(0);
-    await rating.getByRole('button', { name: 'Set rating 1 for a', exact: true }).click();
+    await expect(remote.getByRole('region', { name: 'Private photo comment', exact: true }).getByRole('status')).toHaveText('Comment saved');
+    await direct.locator('summary').press('Enter');
+    await expect(direct.getByLabel('Saved score',{exact:true})).toHaveValue('null');
+    await direct.getByLabel('Saved score',{exact:true}).selectOption('1');
+    await direct.getByRole('button',{name:'Save curation',exact:true}).click();
     await expect.poll(() => fixture.state.photosList.some(row => row.url === '/fixtures/a.svg')).toBe(false);
-    await expect(rating.getByRole('button', { name: 'Set rating 10 for b', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(direct.getByLabel('Saved score',{exact:true})).toHaveValue('10');
     await remote.close();
   }, [{ ...photo('a'), rating: null }, photo('b'), photo('c')]]
 
@@ -1920,7 +1928,7 @@ async function runGalleryComments(browser) {
       for(const width of [320,375,1280]){
         await remote.setViewportSize({width,height:850});await expand();
         assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'comment controls fit inspector');
-        for(const control of await editor.locator('button,summary').all()){const box=await control.boundingBox();assert(box.width>=44&&box.height>=44);}
+        for(const control of await editor.locator('button,summary').all()){const box=await control.boundingBox();assert(box.width>=44&&box.height>=44,await control.innerText()+JSON.stringify(box));}
         await remote.screenshot({path:path.join(captureDirectory,'gallery-comment-'+width+'.png')});
       }
       await text.fill('Caret and cancel draft');await text.press('Home');await text.press('ArrowRight');await expect(dialog.locator('h4')).toContainText(title(1));
@@ -1943,12 +1951,12 @@ async function runGalleryComments(browser) {
       await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();await remote.getByRole('button',{name:'Permanent Collection Gallery',exact:true}).click();await open(1);await expand();
       await text.fill('My draft before conflict');
       other=await browser.newContext();const second=await other.newPage();await second.goto(fixture.url+'/?mode=remote');await openComment(second);
-      const otherText=second.getByRole('textbox',{name:'Private photo comment',exact:true});await otherText.fill('Other client saved');await second.getByRole('button',{name:'Save comment',exact:true}).click();await expect(second.getByRole('status')).toHaveText('Comment saved');
+      const otherText=second.getByRole('textbox',{name:'Private photo comment',exact:true});await otherText.fill('Other client saved');await second.getByRole('button',{name:'Save comment',exact:true}).click();await expect(second.getByRole('region',{name:'Private photo comment',exact:true}).getByRole('status')).toHaveText('Comment saved');
       await save();await expect(editor.getByRole('status')).toHaveText('Comment conflict · draft retained');await expect(text).toHaveValue('My draft before conflict');
       await expect(editor.getByLabel('Latest saved comment')).toHaveText('Other client saved');assert.equal(fixture.commentStore.read(first).comment,'Other client saved');
       await expect(editor.getByRole('button',{name:'Save comment',exact:true})).toBeDisabled();
       await editor.getByRole('button',{name:'Use latest comment',exact:true}).click();await expect(text).toHaveValue('Other client saved');
-      await text.fill('My deliberate reconciliation');await otherText.fill('Other client again');await second.getByRole('button',{name:'Save comment',exact:true}).click();await expect(second.getByRole('status')).toHaveText('Comment saved');
+      await text.fill('My deliberate reconciliation');await otherText.fill('Other client again');await second.getByRole('button',{name:'Save comment',exact:true}).click();await expect(second.getByRole('region',{name:'Private photo comment',exact:true}).getByRole('status')).toHaveText('Comment saved');
       await save();await expect(editor.getByLabel('Latest saved comment')).toHaveText('Other client again');
       await editor.getByRole('button',{name:'Keep my draft against latest',exact:true}).click();await expect(text).toHaveValue('My deliberate reconciliation');assert.equal(fixture.commentStore.read(first).comment,'Other client again','reconcile never auto-saves');
       await save();await expect(editor.getByRole('status')).toHaveText('Comment saved');assert.equal(fixture.commentStore.read(first).comment,'My deliberate reconciliation');
