@@ -2619,3 +2619,7 @@ summary.remote-section-title::-webkit-details-marker {
 .photo-comment-conflict small { display: block; }
 
 .direct-curation-context { font-size: .82rem; overflow-wrap: anywhere; }
+
+/* Frequent Direct actions stay immediately visible; no edit/save gate. */
+.direct-permanent-control { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: .82rem; }
+.direct-permanent-control .remote-btn { min-width: 108px; min-height: 44px; }

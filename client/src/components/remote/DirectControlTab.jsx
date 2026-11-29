@@ -1,5 +1,3 @@
-import { useState } from 'react';
-import PhotoCurationEditor from './PhotoCurationEditor';
 import PhotoRatingControl from './PhotoRatingControl';
 import PhotoCommentEditor from './PhotoCommentEditor';
 import { ChevronLeft, ChevronRight, Eye, EyeOff } from 'lucide-react';
@@ -8,25 +6,8 @@ import {
   MAX_PHOTO_CROP_PERCENT
 } from '../../state/photoCrop';
 
-// Deliberately separate legacy provider entry; never a fallback for strict failures.
-function LegacyExternalCuration({photo, actions}) {
-  const [requested, setRequested] = useState(false);
-  const request = effect => { effect(); setRequested(true); };
-  return <details className="photo-curation-disclosure">
-    <summary>Legacy external controls · best effort</summary>
-    <p>Known external-only observation. These older controls are last-writer-wins,
-      may be optimistic and cannot confirm storage or protect against other clients.
-      They never retry a failed strict local save. Provider facts stay read-only.</p>
-    <PhotoRatingControl photo={photo} onRate={(url,rating)=>request(()=>actions.ratePhoto(url,rating))} />
-    <button type="button" className="remote-btn" role="switch" aria-checked={photo.loved===true}
-      onClick={()=>request(()=>actions.setLoved(photo.url,photo.loved!==true))}>Legacy permanent membership</button>
-    <p role="status">{requested?'Legacy request sent; persistence not confirmed.':'Legacy values are runtime observations, not durable confirmation.'}</p>
-  </details>;
-}
-
 function DirectControlTab({
   commentSession,
-  curationSession,
   state,
   actions,
   activePhotoOrientation,
@@ -53,6 +34,7 @@ function DirectControlTab({
   selectedPhoto,
   isSplitLayoutActive
 }) {
+  const sideLabel = isSplitLayoutActive ? (selectedPhotoSide === 'left' ? ' (Left Photo)' : ' (Right Photo)') : '';
   const handlePairingToggle = () => {
     if (!selectedPhoto) {
       return;
@@ -322,9 +304,17 @@ function DirectControlTab({
               Editing {isSplitLayoutActive ? (selectedPhotoSide === 'left' ? 'left photo' : 'right photo') : 'current photo'}:
               {' '}{selectedPhoto.title || 'Untitled photo'}
             </p>
-            <PhotoCurationEditor url={selectedPhoto.url} session={curationSession}
-              refreshKey={JSON.stringify([selectedPhoto.rating,selectedPhoto.loved])}
-              legacyControls={<LegacyExternalCuration key={selectedPhoto.url} photo={selectedPhoto} actions={actions} />} />
+            <PhotoRatingControl photo={selectedPhoto} onRate={actions.ratePhoto}
+              sideLabel={sideLabel} />
+            <div className="direct-permanent-control">
+              <span>Permanent collection</span>
+              <button type="button" className="remote-btn" role="switch"
+                aria-label={`Permanent collection${sideLabel}`}
+                aria-checked={Boolean(selectedPhoto.loved)}
+                onClick={() => actions.setLoved(selectedPhoto.url, !selectedPhoto.loved)}>
+                {selectedPhoto.loved ? 'Included' : 'Not included'}
+              </button>
+            </div>
             <PhotoCommentEditor url={selectedPhoto.url} session={commentSession} />
           </div>
         )}
