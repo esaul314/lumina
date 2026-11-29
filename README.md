@@ -334,7 +334,7 @@ it is not a live downgrade or off-host recovery guarantee.
 new authentication, encryption or network-access control. Existing trusted-local
 admin access remains the boundary. Do not expose this API as a public service.
 
-### Direct Control quick rating — local hotfix1.1.25
+### Direct Control quick rating — retained in1.1.26
 
 Direct Control exposes all ten shared rating buttons immediately for the selected
 photo/side, plus reset-to-unrated and a simple adjacent permanent-membership switch.
@@ -342,14 +342,14 @@ There is no Edit/Save step, ownership/legacy menu or score migration. These are 
 existing ordinary immediate actions, not a new durable/CAS guarantee. Comments,
 crop, pairing and playback keep their existing owners. Conditional advanced editing
 remains in Deck/gallery; its drafts survive Direct visits but are not edited there.
-Independent review accepted this correction. An isolated Direct-only1.1.25 hotfix
-is now deployed locally on Playwright from the1.1.24 release baseline. The served
-Rating Deck remains unchanged; its accepted conditional source is not included,
-pushed or published. Existing admin tabs need a normal refresh to load the UI.
-The checkout returns to main with matching runtime/version metadata while keeping
-unreleased client work separate from the served isolated assets.
+The independently accepted immediate controls first shipped in the isolated
+Direct-only1.1.25 hotfix and remain unchanged in the combined1.1.26 main release.
+The Rating Deck now receives its separately accepted conditional workflow below;
+Direct rating still has no extra step. Existing admin tabs need a normal refresh
+to load new frontend code. The normal main release retains the exact deployed
+hotfix ancestry without changing the accepted application tree.
 
-### Rating Deck conditional curation — source accepted, not deployed
+### Rating Deck conditional curation — released in1.1.26
 
 The Independent Rating Deck uses the shared explicit score/permanent editor and
 bounded session drafts with gallery inspection; drafts survive Direct visits. Supported
@@ -365,8 +365,9 @@ Retry and Next/Skip only affect this preview/deck, not saved curation or TV sele
 An eligible score1 ban requires a separate explicit Save and may change playback.
 Failed saves retain the card and draft. TV-side broken-photo recovery is unchanged.
 Crop, pairing and Cast remain separate existing actions, not newly guaranteed
-conditional writes. Independent review accepted this source; it is excluded from
-the local Direct-only1.1.25 hotfix and remains unpushed/undeployed.
+conditional writes. Independent review accepted this source; the combined1.1.26
+release deploys it alongside the immediate Direct controls. The named1.1.25
+rollback and fresh data-preservation evidence are retained in native release notes.
 
 ### Historical Direct Control conditional curation — shipped in1.1.23
 

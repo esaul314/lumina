@@ -2,7 +2,19 @@
 
 Last updated: 2026-11-29
 
-## Direct Control quick rating — local hotfix 1.1.25 (verified on Playwright)
+## Current release —1.1.26, combined accepted Deck and immediate Direct
+
+Normal main rollout includes the independently accepted Deck/Direct source, with
+exact1.1.25 hotfix ancestry reconciled without an application-tree change. Fresh
+native/browser/private-build checks, guarded read-only live UI and latest-data
+preservation pass; the named1.1.25 rollback remains available. No forced automatic
+activation or live user-data test write was used. Native evidence owner:
+`.agents/instruction-archives/rating-deck-release-20261129/`.
+Parent independently verifies the release receipt before any new source work.
+The remaining weather gap and substantial Gallery UX entries below stay planned,
+not implemented by this release; Spotlight/monthly maintenance stays separate.
+
+## Direct Control quick rating — retained in1.1.26
 
 Direct Control's edit/save step and ownership/legacy dual menus are rejected.
 Rating is a frequent action here: expose the existing shared score buttons and
@@ -19,8 +31,8 @@ goal is immediate rating, independent of internal storage/transport decisions.
 Advanced conditional editing belongs in purpose-built review surfaces.
 
 Accepted Deck/gallery conditional components and session/store/API contracts
-remain unchanged. The accepted Deck source remains unpushed/undeployed; gallery
-keeps its existing released workflow. Their same-URL drafts survive
+remain unchanged. The combined1.1.26 release now ships the accepted Deck source;
+gallery keeps its existing workflow. Their same-URL drafts survive
 visits to Direct, but Direct no longer edits those drafts. Shared pending-save,
 held-read/ack and reconciliation race fixtures now use the real remaining Deck
 consumer. Existing Deck/HTTP/disk/reconstruction/conflict cases retain the former
@@ -32,20 +44,16 @@ selected-side exact requests and independent stored reads, null reset/membership
 comments/crop/pairing/ban and narrow/regular targets. One small layout rule retains
 44px membership targets; no helper/store/controller is added. Evidence owner:
 `.agents/instruction-archives/direct-control-quick-rating-20261129/`.
-Independent review accepted the exact correction. An isolated Direct-only1.1.25
-hotfix is deployed locally from the exact1.1.24 release descendant, not integrated
-main's unreleased Deck work. The served Deck/shared editor/preloader/selectors stay
-at1.1.24 behavior; only the three accepted Direct production paths and root version
-metadata change. Shared race fixtures in the isolated baseline use the existing
-gallery rather than introducing the conditional Deck. Fresh tests, rollback and
-guarded live default-UI proof are retained under
+Independent review accepted the exact correction. The separately verified local
+Direct-only1.1.25 hotfix retained the1.1.24 Deck and shipped no future client work.
+Its exact source/artifact and private preservation evidence remain under
 `.agents/instruction-archives/direct-control-quick-rating-release-20261129/`.
-Main retains all accepted source with matching runtime/version metadata, but no
-main frontend build was promoted and no ref was pushed. Independent readback
-verified the local rollout receipt; this is not another milestone cycle. Monthly
-Spotlight timing is unchanged.
+The normal1.1.26 main release now reconciles that exact hotfix ancestry with a
+byte-identical pre-version main tree and deploys the accepted combined assets.
+The ordinary main push includes this history; the hotfix branch itself is not
+pushed or rewritten. Monthly Spotlight timing remains unchanged.
 
-## Selected renewed milestone3 — Rating Deck conditional curation (source accepted)
+## Rating Deck conditional curation — released in1.1.26 (prior renewed milestone3)
 
 The final source-only milestone extends the proven editor and bounded16-entry
 admin-session owner to Image Feeds' Independent Rating Deck. Gallery/Deck
@@ -84,8 +92,11 @@ Actual disposable disk/HTTP/reconstruction, old-assets negatives, cursor pure ca
 late reads/acks/media retries, lost-ack no-rewrite retry, capability matrix, shared
 drafts, preview failure/skip/explicit ban and cast/crop/pairing are retained under:
 `.agents/instruction-archives/rating-deck-curation-20261129/`.
-Independent review accepted the exact candidate. Renewed batch complete (3/3);
-this last source milestone is not pushed or deployed. Live 1.1.24 stays unchanged.
+Independent review accepted the exact candidate. The prior renewed batch ended
+with3/3 source milestones accepted; its final source was deliberately not deployed
+then. Separately authorized cycle1 of the next batch now releases this source in
+1.1.26, preserving the immediate Direct controls. Current new source acceptance
+remains0/3 until the parent verifies this release and selects a next milestone.
 PhysicalTV/AT/native zoom/provider/GPU/RSS remain unverified.
 
 ## Renewed milestone1 — Direct Control curation, released in 1.1.23
