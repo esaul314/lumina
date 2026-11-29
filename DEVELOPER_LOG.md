@@ -7719,3 +7719,15 @@ requested without labelling them durable confirmation, migrating old scores or
 adding a legacy escape menu. Transport improvements should preserve that interaction
 goal. When a surface changes, move shared race tests to a remaining real consumer
 and retain disk/side-routing coverage instead of freezing the rejected UX in tests.
+
+
+## Isolate urgent UI rollout from accepted future work
+
+An accepted integrated source tree can contain features that must not ship with a
+narrow hotfix. Start from the exact live release descendant in the same checkout,
+apply only reviewed production hunks and qualify the isolated assets. Returning to
+main must preserve those served assets and prove all server/transitive runtime and
+version inputs still match the isolated release. Keep client/test/doc differences
+explicit; a clean main alone does not establish what the browser serves. Preserve
+local refs and latest user data; never rebuild future client work just to reconcile
+a version or replay a consumed restart.

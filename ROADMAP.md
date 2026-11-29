@@ -2,7 +2,7 @@
 
 Last updated: 2026-11-29
 
-## Selected correction — Direct Control quick rating (source accepted)
+## Direct Control quick rating — local hotfix1.1.25 (parent receipt verification next)
 
 Direct Control's edit/save step and ownership/legacy dual menus are rejected.
 Rating is a frequent action here: expose the existing shared score buttons and
@@ -18,8 +18,9 @@ Improving a transport must not reintroduce an interaction gate: the durable UX
 goal is immediate rating, independent of internal storage/transport decisions.
 Advanced conditional editing belongs in purpose-built review surfaces.
 
-Accepted Deck/gallery conditional components, session/store/API contracts and
-behavior remain unchanged and unpushed/undeployed. Their same-URL drafts survive
+Accepted Deck/gallery conditional components and session/store/API contracts
+remain unchanged. The accepted Deck source remains unpushed/undeployed; gallery
+keeps its existing released workflow. Their same-URL drafts survive
 visits to Direct, but Direct no longer edits those drafts. Shared pending-save,
 held-read/ack and reconciliation race fixtures now use the real remaining Deck
 consumer. Existing Deck/HTTP/disk/reconstruction/conflict cases retain the former
@@ -31,19 +32,29 @@ selected-side exact requests and independent stored reads, null reset/membership
 comments/crop/pairing/ban and narrow/regular targets. One small layout rule retains
 44px membership targets; no helper/store/controller is added. Evidence owner:
 `.agents/instruction-archives/direct-control-quick-rating-20261129/`.
-Independent review accepted the exact correction. Playwright still runs 1.1.24;
-Rating Deck remains source-only. Monthly Spotlight timing is unchanged.
+Independent review accepted the exact correction. An isolated Direct-only1.1.25
+hotfix is deployed locally from the exact1.1.24 release descendant, not integrated
+main's unreleased Deck work. The served Deck/shared editor/preloader/selectors stay
+at1.1.24 behavior; only the three accepted Direct production paths and root version
+metadata change. Shared race fixtures in the isolated baseline use the existing
+gallery rather than introducing the conditional Deck. Fresh tests, rollback and
+guarded live default-UI proof are retained under
+`.agents/instruction-archives/direct-control-quick-rating-release-20261129/`.
+Main retains all accepted source with matching runtime/version metadata, but no
+main frontend build was promoted and no ref was pushed. Parent independently
+verifies the local rollout receipt; this is not another milestone cycle. Monthly
+Spotlight timing is unchanged.
 
 ## Selected renewed milestone3 — Rating Deck conditional curation (source accepted)
 
 The final source-only milestone extends the proven editor and bounded16-entry
-admin-session owner to Image Feeds' Independent Rating Deck. Gallery/Direct/Deck
+admin-session owner to Image Feeds' Independent Rating Deck. Gallery/Deck
 share same-URL drafts and strict local save/retry/conflict behavior, not optimistic
 rating echoes. The existing file/HTTP CAS, capability and async reducer guards stay
 the authority; no new writer/store/API/controller or provider migration is added.
 Local exact-owner rows alone get durable confirmation. Missing/unknown/mixed/
 divergent observations and failed strict saves never enable a generic fallback.
-The existing producer-proven external-only entry is shared with Direct Control,
+The existing producer-proven external-only entry remains in the conditional Deck,
 explicitly best-effort/unconfirmed and still vulnerable to later legacy/provider
 or ownership changes; no broader cross-client guarantee is invented.
 
