@@ -27,13 +27,14 @@ function GalleryBrowser({ commentSession, curationSession }) {
   const [selected, setSelected] = useState(null);
   const [selection, setSelection] = useState(emptyGallerySelection);
   const [reviewOpen, setReviewOpen] = useState(false);
-  const inspectedUrl = useRef(null);
+  const inspectedUrl = useRef(null), pendingRead = useRef(null);
   const reviewHeading = useRef(null), reviewButton = useRef(null);
   const heading = useRef(null), expandedHeading = useRef(null), thumbnails = useRef([]);
   const returnIndex = useRef(0), returnScroll = useRef(null), inspectorHistory = useRef(null);
 
   useEffect(() => {
     const controller = new AbortController();
+    pendingRead.current = controller;
     let current = true;
     setResult(previous => ({ status: 'loading', data: previous.data }));
     const { path, options } = permanentGalleryRequest(request.page, { scope: request.scope, q: request.q, sort: request.sort, score: request.score, membership: request.membership, exclusion: request.exclusion });
@@ -44,46 +45,56 @@ function GalleryBrowser({ commentSession, curationSession }) {
       })
       .then(readPermanentGallery)
       .then(data => {
-        if (!current) return;
+        if (!current || controller.signal.aborted) return;
+        pendingRead.current = null;
         setResult({ status: 'ready', data });
         if (request.inspectUrl && inspectorHistory.current === 'open') {
           const index = data.photos.findIndex(photo => photo.url === request.inspectUrl);
           if (index >= 0) { returnIndex.current = index; setSelected(index); }
-          else { returnIndex.current = -1; returnScroll.current = null; inspectorHistory.current = 'closing'; window.history.back(); }
+          else { returnIndex.current = -1; returnScroll.current = null; setSelected(-1); }
         }
-        if (request.expand !== undefined && data.photos.length && inspectorHistory.current === 'open') {
-          const index = request.expand === -1 ? data.photos.length - 1 : 0;
+        if (request.expand !== undefined && inspectorHistory.current === 'open') {
+          const index = data.photos.length ? request.expand === -1 ? data.photos.length - 1 : 0 : -1;
           returnIndex.current = index;
           setSelected(index);
         }
       })
-      .catch(error => { if (current) setResult(previous => ({ status: 'error', message: error.message, data: previous.data })); });
+      .catch(error => {
+        if (current && !controller.signal.aborted) {
+          pendingRead.current = null;
+          setResult(previous => ({ status: 'error', message: error.message, data: previous.data }));
+        }
+      });
     return () => { current = false; controller.abort(); };
   }, [request]);
 
   useEffect(() => {
-    if (result.status !== 'loading' && request.focus
-      && (request.expand === undefined || result.status === 'error' || result.data?.photos.length === 0 || inspectorHistory.current === null)) heading.current?.focus();
+    if (result.status !== 'loading' && request.focus && inspectorHistory.current === null) heading.current?.focus();
   }, [result, request]);
   useEffect(() => {
-    if (selected !== null) {
-      const dialog = expandedHeading.current?.closest('dialog');
-      if (dialog && !dialog.open) dialog.showModal();
-      expandedHeading.current?.focus();
+    if (selected === null || inspectorHistory.current !== 'open') return;
+    const dialog = expandedHeading.current?.closest('dialog');
+    if (!dialog) return;
+    const opening = !dialog.open;
+    if (opening) dialog.showModal();
+    // Keep navigation/form focus stable; recover focus only when removed content owned it.
+    if (opening || !dialog.contains(document.activeElement) || document.activeElement === dialog || document.activeElement?.matches(':disabled')) {
+      expandedHeading.current?.focus({ preventScroll: true });
     }
-  }, [selected]);
+  }, [selected, result.status]);
 
   useEffect(() => { if (reviewOpen) reviewHeading.current?.focus(); }, [reviewOpen]);
 
   const page = result.data;
   // One transition marks old rows inert immediately, before the fetch effect starts.
-  const loadGallery = patch => {
-    returnScroll.current = null; setSelected(null);
-    inspectedUrl.current = null;
+  const loadGallery = (patch, keepInspector = false) => {
+    pendingRead.current?.abort();
+    returnScroll.current = null;
+    if (!keepInspector) { setSelected(null); inspectedUrl.current = null; }
     setResult(previous => ({ status: 'loading', data: previous.data }));
-    setRequest(previous => ({ ...previous, inspectUrl:undefined, ...patch, focus: true }));
+    setRequest(previous => ({ ...previous, inspectUrl:undefined, ...(typeof patch === 'function' ? patch(previous) : patch), focus: true }));
   };
-  const changePage = (next, expand) => loadGallery({ page: next, expand });
+  const changePage = (next, expand) => loadGallery({ page: next, expand }, expand !== undefined);
   const restoreGrid = () => {
     const thumbnail = thumbnails.current[returnIndex.current];
     const target = thumbnail && !thumbnail.disabled ? thumbnail : heading.current;
@@ -93,6 +104,7 @@ function GalleryBrowser({ commentSession, curationSession }) {
     else target.scrollIntoView({ block: 'nearest', behavior: 'instant' });
   };
   const closeImage = (stepBack = true) => {
+    if (pendingRead.current) returnIndex.current = -1;
     // Keep the modal inert until its one history traversal settles, avoiding a
     // rapid close/reopen being mistaken for the previous inspector's popstate.
     if (stepBack && inspectorHistory.current !== null) {
@@ -103,16 +115,21 @@ function GalleryBrowser({ commentSession, curationSession }) {
     }
     expandedHeading.current?.closest('dialog')?.close();
     inspectorHistory.current = null;
-    setSelected(null); restoreGrid();
+    setSelected(null); inspectedUrl.current = null; restoreGrid();
   };
   const openImage = index => {
+    if (result.status !== 'ready' || inspectorHistory.current !== null) return;
     returnIndex.current = index; returnScroll.current = window.scrollY;
     window.history.pushState({ ...window.history.state, luminaGalleryInspector: true }, '');
     inspectorHistory.current = 'open'; setSelected(index);
   };
   const moveImage = direction => {
+    if (result.status !== 'ready' || !page?.photos[selected] || inspectorHistory.current !== 'open') return;
     const next = selected + direction;
-    if (next >= 0 && next < page.photos.length) setSelected(next);
+    if (next >= 0 && next < page.photos.length) {
+      if (returnScroll.current === null) returnIndex.current = next;
+      setSelected(next);
+    }
     else if (next < 0 && page.page > 1) changePage(page.page - 1, -1);
     else if (next >= page.photos.length && page.page < page.pages) changePage(page.page + 1, 0);
   };
@@ -130,16 +147,21 @@ function GalleryBrowser({ commentSession, curationSession }) {
       inspectorHistory.current = null;
     };
   }, []);
-  useEffect(() => {
-    if (request.expand !== undefined && result.status !== 'loading'
-      && (result.status === 'error' || result.data?.photos.length === 0) && inspectorHistory.current === 'open') {
-      inspectorHistory.current = 'closing'; window.history.back();
-    }
-  }, [request, result]);
   const changeContext = patch => loadGallery({ ...patch, page: 1, expand: undefined });
-  const selectedPhoto = page?.photos[selected];
+  const inspectorClosing = inspectorHistory.current === 'closing';
+  const unavailable = ['unknown', 'unavailable'].includes(page?.status);
+  const inspectorLabel = inspectorClosing ? 'Returning to Gallery'
+    : ({ loading: 'Loading image page', error: 'Image page unavailable' }[result.status]
+      ?? { unknown: 'Library availability unknown', unavailable: 'Library unavailable' }[page?.status]
+      ?? 'Image not on this page');
+  const selectedPhoto = inspectorHistory.current === 'open' && result.status === 'ready' && !unavailable ? page?.photos[selected] : undefined;
   inspectedUrl.current = selectedPhoto?.url ?? null;
-  const refreshCuration = () => loadGallery({inspectUrl:inspectedUrl.current, expand:undefined});
+  const refreshCuration = () => {
+    // A save may settle after navigation. Refresh the current intent, not its old render.
+    const url = inspectedUrl.current;
+    loadGallery(previous => url ? { inspectUrl: url, expand: undefined }
+      : { inspectUrl: previous.inspectUrl, expand: previous.expand }, inspectorHistory.current === 'open');
+  };
   const busy = result.status !== 'ready';
   const readyPage = !busy && page && !['unknown', 'unavailable'].includes(page.status);
   const selectedUrls = new Set(selection.items.map(photo => photo.url));
@@ -242,34 +264,6 @@ function GalleryBrowser({ commentSession, curationSession }) {
       {page.status === 'unavailable' ? <p role="alert">Collection unavailable. It may have been renamed, deleted or contain invalid data. Choose another library or retry.</p>
         : page.status === 'unknown' ? <p>Google cache availability unknown. No retained rows are known; this does not establish an empty or connected provider.</p>
         : (page.matching ?? page.total) === 0 ? <p>{page.total ? 'No images match this search.' : request.scope === 'permanent' ? 'No permanent images yet. Include an image in the Permanent collection to see it here.' : 'This stored collection is empty.'}</p> : <>
-        {selectedPhoto && <dialog className="permanent-gallery-dialog" aria-label="Collection image inspector"
-          onCancel={event => { event.preventDefault(); closeImage(); }}>
-          <section className="permanent-gallery-expanded" aria-label="Expanded collection image"
-          onKeyDown={event => {
-            if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeImage(); }
-            if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !event.target.closest('textarea,input,select,button,summary,[contenteditable]')) {
-              event.preventDefault(); event.stopPropagation(); moveImage(event.key === 'ArrowLeft' ? -1 : 1);
-            }
-          }}>
-          <div className="gallery-detail-content">
-          <h4 ref={expandedHeading} tabIndex={-1}>{selectedPhoto.title} · Image {(page.page - 1) * 24 + selected + 1} of {page.matching ?? page.total}</h4>
-          <GalleryImage key={selectedPhoto.url} photo={selectedPhoto} expanded />
-          <p className="gallery-attribution">{selectedPhoto.author || 'Attribution unavailable'}</p>
-          <details className="gallery-image-facts">
-            <summary>Image details</summary>
-            <p>Saved score: {selectedPhoto.scoreState === 'scored' ? selectedPhoto.savedScore : selectedPhoto.scoreState ?? 'unknown'} · Membership: {selectedPhoto.membership ?? 'unknown'}</p>
-            <p>{selectedPhoto.pool}{selectedPhoto.exclusions.length > 0 && ` · ${selectedPhoto.exclusions.join(' · ')}`}</p>
-          </details>
-          <PhotoCurationEditor url={selectedPhoto.url} session={curationSession} onSaved={refreshCuration} />
-          <PhotoCommentEditor url={selectedPhoto.url} session={commentSession} />
-          </div>
-          <nav aria-label="Expanded image controls">
-            <button disabled={selected === 0 && page.page === 1} onClick={() => moveImage(-1)}>Previous image</button>
-            <button disabled={selected === page.photos.length - 1 && page.page === page.pages} onClick={() => moveImage(1)}>Next image</button>
-            <button onClick={() => closeImage()}>Back to Gallery</button>
-          </nav>
-          <small>Arrow keys browse · Escape returns to photos</small>
-        </section></dialog>}
         <ul className="permanent-gallery-grid" aria-label="Gallery thumbnails">
           {page.photos.map((photo, index) => <li key={photo.url}>
             <button ref={node => { thumbnails.current[index] = node; }} onClick={() => openImage(index)}
@@ -293,6 +287,44 @@ function GalleryBrowser({ commentSession, curationSession }) {
         </nav>
       </>}
     </>}
+    {selected !== null && <dialog className="permanent-gallery-dialog" aria-label="Collection image inspector"
+      onCancel={event => { event.preventDefault(); closeImage(); }}>
+      <section className="permanent-gallery-expanded" aria-label="Expanded collection image"
+      onKeyDown={event => {
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeImage(); }
+        if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !event.target.closest('textarea,input,select,button,summary,[contenteditable]')) {
+          event.preventDefault(); event.stopPropagation(); moveImage(event.key === 'ArrowLeft' ? -1 : 1);
+        }
+      }}>
+      <nav aria-label="Expanded image controls">
+        <button onClick={() => closeImage()}>Back to Gallery</button>
+        <p className="gallery-image-position" aria-label="Image position" aria-live="polite">{inspectorClosing ? 'Returning to Gallery' : selectedPhoto
+          ? `Image ${(page.page - 1) * 24 + selected + 1} of ${page.matching ?? page.total}`
+          : result.status === 'loading' ? `Loading page ${request.page}` : result.status === 'error' ? `Page ${request.page} not loaded` : inspectorLabel}</p>
+        <button disabled={!selectedPhoto || selected === 0 && page.page === 1} onClick={() => moveImage(-1)}>Previous image</button>
+        <button disabled={!selectedPhoto || selected === page.photos.length - 1 && page.page === page.pages} onClick={() => moveImage(1)}>Next image</button>
+      </nav>
+      <div className="gallery-detail-content">
+      <h4 ref={expandedHeading} tabIndex={-1}>{selectedPhoto ? selectedPhoto.title : inspectorLabel}</h4>
+      {selectedPhoto ? <>
+      <GalleryImage key={selectedPhoto.url} photo={selectedPhoto} expanded />
+      <p className="gallery-attribution">{selectedPhoto.author || 'Attribution unavailable'}</p>
+      <details className="gallery-image-facts">
+        <summary>Image details</summary>
+        <p>Saved score: {selectedPhoto.scoreState === 'scored' ? selectedPhoto.savedScore : selectedPhoto.scoreState ?? 'unknown'} · Membership: {selectedPhoto.membership ?? 'unknown'}</p>
+        <p>{selectedPhoto.pool}{selectedPhoto.exclusions.length > 0 && ` · ${selectedPhoto.exclusions.join(' · ')}`}</p>
+      </details>
+      <PhotoCurationEditor url={selectedPhoto.url} session={curationSession} onSaved={refreshCuration} />
+      <PhotoCommentEditor url={selectedPhoto.url} session={commentSession} />
+      </> : inspectorClosing ? <p role="status">Returning to Gallery…</p> : result.status === 'loading' ? <p role="status">Loading image page {request.page}…</p>
+        : result.status === 'error' || unavailable ? <div role="alert"><p>{result.status === 'error' ? result.message
+          : page.status === 'unknown' ? 'Library availability is unknown, not confirmed empty. Retry or return to Gallery.'
+            : 'Library unavailable. Retry or return to Gallery to choose another library.'}</p>
+          <button onClick={() => loadGallery({ expand: request.expand, inspectUrl: request.inspectUrl }, true)}>Retry image page</button></div>
+        : <p role="status">This image is not on this page. It may have moved or no longer match. Return to Gallery; your selection and editor drafts are retained.</p>}
+      </div>
+      <small>Arrow keys browse · Escape returns to photos</small>
+    </section></dialog>}
     <section id="gallery-selection-review" className="gallery-selection-review-panel" hidden={!reviewOpen}>
       {reviewOpen && <>
         <div className="gallery-review-heading">
