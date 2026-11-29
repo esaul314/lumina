@@ -77,6 +77,21 @@ Static acyclicity alone is insufficient: injected callbacks, mutation, ambient
 time/randomness and import-time effects require behavior tests and inspection.
 Do not advertise the entire domain directory or snapshot module as pure. Review initially caught that false mapping: no I/O imports does not exclude mutation. Correct the conceptual boundary without inventing a module solely to make the picture cleaner.
 
+### Boundary check against 1.1.26 source
+
+The private-comment REST path resolves the photo in composition and uses
+`server/services/photoComments.js` as a local persistence adapter: it read/merge/
+renames `privatePhotoComments` in the existing collections JSON, not live photo
+rows. The conditional curated-field path uses the same REST, dispatcher and
+composition boundaries and the existing collections codec. Its explicit
+`set-photo-curation` branch confirms the file before updating memory or emitting
+events; that ordering does not apply to generic legacy commands.
+
+Both paths fit the modeled command, persistence and file-store relationships.
+The Gallery presentation update changes none of them. No DSL/view redraw was
+needed for these changes. This targeted source check is distinct from the
+historical import audit and 1.0.3 runtime qualification above and below.
+
 ## Target decision
 
 Keep a modular monolith with a functional core and an explicit effect shell:
