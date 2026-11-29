@@ -7691,3 +7691,20 @@ check synthetic bright/dark imagery, non-color line styles and stale ancestor
 opacity before reducing stroke salience. Keep labels readable rather than shrinking
 all type. The existing indoor polish/refresh browser fixtures retain paired
 content-edge measurements and old-assets negatives without another state owner.
+
+
+## Preserve the observation, not its incidental index
+
+When a review deck receives canonical snapshots, anchor its single existing cursor
+to the observed URL and keep only a positional fallback for removal. Resolve it
+purely before rendering; metadata, ordering and late acknowledgements must not
+select another photo. Reuse the shared conditional editor/session rather than
+turning generic write echoes into confirmation. If two mounted surfaces can edit
+the same URL, use the existing visibility owner to suspend the background reader
+instead of introducing another token owner or subscription controller.
+Preview availability is not a durable broken/ban decision. Keep Retry/Skip local,
+route deliberate bans through the normal explicit save and preserve server playback
+semantics. Cancel obsolete retry callbacks as well as initial loads, and test a
+failed save separately from a successful cached media retry. Old-assets insertion
+and actual automatic-write negatives plus disk reconstruction make these boundaries
+observable without a live user-data probe.

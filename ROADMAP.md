@@ -2,6 +2,49 @@
 
 Last updated: 2026-11-29
 
+## Selected renewed milestone3 — Rating Deck conditional curation (source accepted)
+
+The final source-only milestone extends the proven editor and bounded16-entry
+admin-session owner to Image Feeds' Independent Rating Deck. Gallery/Direct/Deck
+share same-URL drafts and strict local save/retry/conflict behavior, not optimistic
+rating echoes. The existing file/HTTP CAS, capability and async reducer guards stay
+the authority; no new writer/store/API/controller or provider migration is added.
+Local exact-owner rows alone get durable confirmation. Missing/unknown/mixed/
+divergent observations and failed strict saves never enable a generic fallback.
+The existing producer-proven external-only entry is shared with Direct Control,
+explicitly best-effort/unconfirmed and still vulnerable to later legacy/provider
+or ownership changes; no broader cross-client guarantee is invented.
+
+Readiness confirmed two deck defects with verified1.1.24 assets: index-only
+selection switched p2 to p1 after insertion, and a failed preview automatically
+persisted isBroken plus score1 without an explicit ban. One URL-anchored cursor now
+retains card selection across unrelated updates, preserves duplicate occurrences,
+and clamps to the nearest remaining position on removal; empty/restored lists are
+safe. This is an observation, not identity migration or deduplication.
+Preview failure is local availability only: Retry and read-only Next/Skip neither
+ban nor mark broken nor cast. An eligible user can explicitly choose score1 and
+Save; failed saves keep the card/draft, while a confirmed ban can change the server
+pool and active playback through its existing owner. TV broken-photo recovery is
+separate and unchanged. Crop/pairing/cast keep their existing separate contracts.
+A successful cached retry is not proof of a fresh network fetch or provider health.
+
+Composition review: do not mount competing same-URL reader effects beneath the
+open gallery. Its existing open owner suspends only the deck editor, retaining
+preview controls and the shared draft, then reobserves on return. URL-scoped save
+acks never navigate a different card; pending invalidation/uncertain original retry
+and busy reconciliation protections remain in the existing core. Native keyboard
+controls, compact disclosure and44px actions work in actual narrow card widths.
+Remaining legacy external clients/server writes, stable provider identity, manual
+feeds and batch editing stay deferred. Spotlight/monthly timing is separate.
+
+Actual disposable disk/HTTP/reconstruction, old-assets negatives, cursor pure cases,
+late reads/acks/media retries, lost-ack no-rewrite retry, capability matrix, shared
+drafts, preview failure/skip/explicit ban and cast/crop/pairing are retained under:
+`.agents/instruction-archives/rating-deck-curation-20261129/`.
+Independent review accepted the exact candidate. Renewed batch complete (3/3);
+this last source milestone is not pushed or deployed. Live 1.1.24 stays unchanged.
+PhysicalTV/AT/native zoom/provider/GPU/RSS remain unverified.
+
 ## Renewed milestone1 — Direct Control curation, released in 1.1.23
 
 Release1.1.23 extends the proven local conditional editor into Direct

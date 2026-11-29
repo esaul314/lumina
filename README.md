@@ -334,6 +334,24 @@ it is not a live downgrade or off-host recovery guarantee.
 new authentication, encryption or network-access control. Existing trusted-local
 admin access remains the boundary. Do not expose this API as a public service.
 
+### Rating Deck conditional curation — source accepted, not deployed
+
+The Independent Rating Deck uses the shared explicit score/permanent editor and
+same bounded session drafts as Direct Control and gallery inspection. Supported
+curated-local saves require the existing conditional capability; conflicts and
+uncertain retries stay deliberate. External-only legacy controls remain separately
+labelled best-effort/unconfirmed; missing/mixed/error observations never fall back.
+The open gallery temporarily suspends deck editing, without losing its draft or
+preview context. Acks cannot select another card, and unrelated list updates retain
+the observed URL; removal clamps to a remaining card, without new media identity.
+
+A failed deck preview no longer automatically bans or marks a photo broken.
+Retry and Next/Skip only affect this preview/deck, not saved curation or TV selection.
+An eligible score1 ban requires a separate explicit Save and may change playback.
+Failed saves retain the card and draft. TV-side broken-photo recovery is unchanged.
+Crop, pairing and Cast remain separate existing actions, not newly guaranteed
+conditional writes. Independent review accepted this source; 1.1.24 remains live.
+
 ### Direct Control conditional curation — released in 1.1.23
 
 Direct Control now uses the same compact **Edit score / permanent membership**
@@ -378,8 +396,9 @@ controls · best effort** disclosure in Direct Control. These preserved generic
 controls remain optimistic/last-writer-wins, with no durable, cross-client or
 provider-refresh guarantee; their status says request sent, persistence unconfirmed.
 They are not a strict-save fallback. Errors, absent capability, mixed ownership,
-local divergence or unknown rows never enable them. Existing legacy Image Feeds
-and external callers are not migrated; do not treat their replies as strict saves.
+local divergence or unknown rows never enable them. The1.1.23 release did not migrate legacy Image Feeds or external callers; the
+source-only Rating Deck follow-up above is separate. Do not treat generic replies
+as strict saves.
 A later ownership change still requires a fresh observation; this is not an
 exclusive multi-process lock or a new identity model. Independent source review accepted R3; physical-device and provider checks remain separate.
 
