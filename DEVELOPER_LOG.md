@@ -7678,3 +7678,16 @@ from error prose or fall back after strict conflicts. Validate missing/old
 capability as disabled. Shared controls need target-size checks in their new
 container, not just the original gallery. Direct Control source-candidate tests
 cover these contracts; global legacy/provider migration remains deferred.
+
+
+## Measure apparent density without sacrificing refresh stability
+
+Measure the last rendered text edge as well as the reserved block: CSS margins
+and total document height do not reveal an unused wrapped-reading row. Keep the
+capacity for legitimate wraps, end-align shorter content toward its chart, and
+verify both reduced component footprint and unchanged same-context refresh edges.
+A transparent plot removes a second panel, but also removes its contrast support;
+check synthetic bright/dark imagery, non-color line styles and stale ancestor
+opacity before reducing stroke salience. Keep labels readable rather than shrinking
+all type. The existing indoor polish/refresh browser fixtures retain paired
+content-edge measurements and old-assets negatives without another state owner.

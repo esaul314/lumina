@@ -41,8 +41,7 @@ Readiness and exact disposable HTTP/file/browser checks, candidate/assets/hashes
 retained failures and independent-review assumptions have one native owner:
 `.agents/instruction-archives/direct-control-curation-20261128/`.
 Source accepted: 957 shared, 13 sensor, 466 native and 67 browser checks; lint
-and private build passed with inherited debt unchanged. Released in1.1.23. Next:
-parent release-receipt verification, then selection of renewed milestone2. Visual checks
+and private build passed with inherited debt unchanged. Released in 1.1.23; the release receipt is independently accepted. Visual checks
 used disposable fixtures; physical TV, native zoom and assistive technology remain
 unverified.
 November Spotlight entry and existing monthly documentation-upkeep automation
@@ -175,8 +174,32 @@ adjacent breakpoint checks also passed. Native zoom and physical display and
 assistive-technology checks remain separate. The separate1.1.22 release receipt
 above owns deployment, preservation and publication evidence.
 
-### Planned — quieter, more compact indoor sparklines
+### Selected renewed milestone2 — quieter, more compact indoor sparklines (source accepted)
 
+Source-only follow-up to the independently accepted1.1.23 rollout. Measured built
+baseline: a short single-line reading leaves21.59px above the legend; a separate
+half-opacity SVG tint creates the inset box, and stale opacity fades every label.
+The candidate uses the existing CSS owner: transparent plot, thinner desaturated
+solid/dashed strokes with a subtle dark halo, unchanged12px labels and explicit
+opaque stale status. Two compact reserved reading lines retain legitimate wraps;
+shorter text sits beside the chart instead of leaving an empty row between them.
+Paired fixture measurements reduce actual indoor/card height6.59–7.80px and the
+reading-to-legend gap to1–2px. No chart/history projection, API, timer, provider,
+storage, dependency, component or version change is included.
+
+Current layer review: projection and transport remain untouched; content-edge
+measurements complement the whole-card refresh oracle, and screenshots check the
+transparent plot against bright/dark imagery. Reserved wrapped-reading capacity
+still has a purpose: variable-height content would reopen the accepted refresh
+jump. Smaller labels were unnecessary. Full gates, paired images, old-assets
+negative, exact candidate and physical/provider/AT limits have one native owner:
+`.agents/instruction-archives/indoor-sparkline-polish-20261129/`.
+Source accepted after independent review: old assets reproduced the gap; 70
+focused fixed-build samples passed with no new refresh movement. Physical-TV
+and arbitrary-image contrast remain unverified. Next: deploy/push in cycle 3,
+then select the final source milestone. Spotlight cadence is unchanged.
+
+Original acceptance intent, retained:
 Blend the temperature and humidity lines into the weather panel instead of making
 the chart look like a bold inset box. Trim the empty space above the chart and
 keep the weather panel no taller in the same layout. Smaller labels are fine if
