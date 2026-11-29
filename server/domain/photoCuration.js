@@ -47,7 +47,8 @@ const projectPhotoCuration = ({url, collections, persisted, externalCollections 
     : external ? (runtime.length ? 'Mixed local/external ownership is read-only.' : 'External rows are read-only.')
       : !rows.length || !runtime.length ? 'Image is no longer present in both local runtime and saved collections.'
         : curationRevision(rows,url) !== curationRevision(runtime,url) ? 'Runtime and saved curation differ. Refresh the admin after resolving the existing writer.' : '';
-  return {url, capability:'curated-fields-v1', editable:!reason, reason, count:rows.length,
+  return {url, capability:'curated-fields-v1', editable:!reason, reason,
+    legacyEditable: !rows.length && !runtime.length && external, count:rows.length,
     expected:{revision:curationRevision(rows,url), owners:curationOwners(rows,url)},
     occurrences:rows.slice(0, 20).map(({pool, row}) => ({pool:pool.slice(0,200), savedScore:savedScore(row.rating), scoreState:scoreState(row.rating), membership:membershipState(row.loved)}))};
 };

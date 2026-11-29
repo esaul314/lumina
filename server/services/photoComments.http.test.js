@@ -501,3 +501,19 @@ for(const patch of [{rating:null},{loved:false},{loved:true}])test('committed-re
   else if(Object.hasOwn(patch,'loved'))assert.equal(f.collections.A[0].rating,7);
   else assert.equal(f.collections.A[0].loved,undefined);
 }));
+
+
+test('curation actual no-store HTTP classifies external-only legacy capability without weakening strict writes',()=>withHttp(async f=>{
+  const local=await observeCuration(f);
+  assert.equal(local.body.legacyEditable,false);
+  const external=await f.request('GET',{url:g.url},curationPath);
+  assert.equal(external.cache,'no-store');assert.equal(external.body.editable,false);assert.equal(external.body.legacyEditable,true);
+  const raw=fs.readFileSync(f.jsonPath,'utf8');
+  const refused=await f.request('PATCH',{url:g.url,capability:'curated-fields-v1',expected:external.body.expected,patch:{rating:9}},curationPath);
+  assert.equal(refused.status,409);assert.equal(fs.readFileSync(f.jsonPath,'utf8'),raw);
+  f.googleRows.push({...a});
+  const mixed=await observeCuration(f);assert.equal(mixed.body.editable,false);assert.equal(mixed.body.legacyEditable,false);
+  f.googleRows.pop();f.collections.A[0].rating=3;
+  const diverged=await observeCuration(f);assert.equal(diverged.body.editable,false);assert.equal(diverged.body.legacyEditable,false);
+  assert.equal((await f.request('GET',{url:'unknown'},curationPath)).body.legacyEditable,false);
+}));

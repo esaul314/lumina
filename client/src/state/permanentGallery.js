@@ -72,17 +72,28 @@ export const updateGallerySelection = (selection, action) => {
   };
 };
 
-// Bounded inspector drafts share the gallery's session owner, never browser storage.
+// One bounded admin-session owner spans gallery and Direct Control, never browser storage.
 /** @typedef {{rating?:number|null,loved?:boolean}} CurationDraft */
 /** @typedef {{pool:string,savedScore:number|null,scoreState:string,membership:string}} CurationOccurrence */
-/** @typedef {{url:string,capability:string,editable:boolean,reason:string,count:number,expected:{revision:string,owners:string},occurrences:CurationOccurrence[]}} CurationObservation */
-/** @typedef {{url:string,draft:CurationDraft,status:string,error:string,expanded:boolean,saved?:CurationObservation,latest?:CurationObservation,request?:unknown,saveRequest?:unknown}} CurationEntry */
+/** @typedef {{url:string,capability:string,editable:boolean,legacyEditable?:boolean,reason:string,count:number,expected:{revision:string,owners:string},occurrences:CurationOccurrence[]}} CurationObservation */
+/** @typedef {{url:string,draft:CurationDraft,status:string,error:string,expanded:boolean,saved?:CurationObservation,latest?:CurationObservation,request?:unknown,saveRequest?:unknown,refreshPending?:boolean,settlement?:number,confirmation?:CurationObservation,uncertain?:boolean}} CurationEntry */
 /** @typedef {{url:string,type:string,request?:unknown,result?:CurationObservation,field?:'rating'|'loved',value?:string,error?:string,keep?:boolean,expanded?:boolean}} CurationAction */
 export const CURATION_DRAFT_LIMIT = 16;
+/** @param {CurationEntry|undefined} entry */
+export const curationBusy = entry => Boolean(entry && (entry.status === 'loading' || entry.status === 'saving'
+  || entry.request !== undefined || entry.saveRequest !== undefined));
+/** @param {CurationEntry|undefined} entry */
+export const curationReady = entry => Boolean(entry?.status === 'ready' && !curationBusy(entry)
+  && !entry.confirmation && !entry.refreshPending);
+/** @param {CurationEntry|undefined} entry @param {boolean} [keep=false] */
+export const canReconcileCuration = (entry, keep = false) => Boolean(curationReady(entry) && entry?.latest
+  && (!keep || entry.latest.editable === true));
+/** @param {CurationEntry|undefined} entry */
+export const canCancelCuration = entry => Boolean(entry && ['ready','error'].includes(entry.status) && !curationBusy(entry));
 /** @param {ReadonlyArray<CurationEntry>} entries @param {string} url */
 export const findCurationEntry = (entries, url) => entries.find(entry => entry.url === url);
 /** @param {CurationEntry} entry */
-const protectedCuration = entry => entry.status === 'saving' || entry.latest || Boolean(entry.error) || Object.keys(entry.draft).length > 0;
+const protectedCuration = entry => entry.status === 'saving' || entry.confirmation || entry.uncertain || entry.latest || Boolean(entry.error) || Object.keys(entry.draft).length > 0;
 /** @param {ReadonlyArray<CurationEntry>} entries @param {string} url */
 export const canRetainCuration = (entries, url) => Boolean(findCurationEntry(entries, url))
   || entries.length < CURATION_DRAFT_LIMIT || entries.some(entry => !protectedCuration(entry));
@@ -91,6 +102,8 @@ export const readCurationResult = (value, url) => {
   /** @param {unknown} token */
   const validToken = token => typeof token === 'string' && /^[a-f0-9]{64}$/.test(token);
   if (!isRecord(value) || value.url !== url || value.capability !== 'curated-fields-v1' || typeof value.editable !== 'boolean'
+    || (value.legacyEditable !== undefined && typeof value.legacyEditable !== 'boolean')
+    || (value.legacyEditable === true && (value.editable !== false || value.count !== 0))
     || typeof value.reason !== 'string' || value.reason.length > 300 || typeof value.count !== 'number' || !Number.isSafeInteger(value.count) || value.count < 0
     || !isRecord(value.expected) || !validToken(value.expected.revision) || !validToken(value.expected.owners)
     || !Array.isArray(value.occurrences) || value.occurrences.length !== Math.min(20, value.count)
@@ -101,7 +114,7 @@ export const readCurationResult = (value, url) => {
     throw new Error('Curation server response is not safe for this image. Refresh after upgrade.');
   }
   const confirmed=/** @type {CurationObservation} */(value);
-  return {url,capability:confirmed.capability,editable:confirmed.editable,reason:confirmed.reason,count:confirmed.count,
+  return {url,capability:confirmed.capability,editable:confirmed.editable,legacyEditable:confirmed.legacyEditable===true,reason:confirmed.reason,count:confirmed.count,
     expected:{revision:confirmed.expected.revision,owners:confirmed.expected.owners},occurrences:confirmed.occurrences.map(({pool,savedScore,scoreState,membership})=>({pool,savedScore,scoreState,membership}))};
 };
 /** @param {CurationObservation|undefined} observation @param {'rating'|'loved'} field */
@@ -115,21 +128,29 @@ export const curationSavedValue = (observation, field) => {
 /** @param {ReadonlyArray<CurationEntry>} entries @param {CurationAction} action @returns {ReadonlyArray<CurationEntry>} */
 export const updateCurationEntries = (entries, action) => {
   const previous = findCurationEntry(entries,action.url);
-  if (!previous && (action.type !== 'read' || !canRetainCuration(entries,action.url))) return entries;
+  if (!previous && (action.type !== 'read' || action.request === undefined || !canRetainCuration(entries,action.url))) return entries;
   /** @type {CurationEntry} */
   const entry = previous ?? {url:action.url,draft:{},status:'loading',error:'',expanded:false};
   let next = entry;
   const result = action.result;
-  if (action.type === 'read' && entry.status !== 'saving') next = {...entry,request:action.request,status:'loading',error:''};
-  if (action.type === 'loaded' && entry.request === action.request && entry.request !== undefined && result?.url === entry.url) {
+  if (action.type === 'invalidate' && entry.status === 'saving' && entry.saveRequest !== undefined) next = {...entry,refreshPending:true};
+  if (action.type === 'read' && ['ready','loading','error'].includes(entry.status) && entry.saveRequest === undefined && action.request !== undefined) next = {...entry,request:action.request,status:'loading',error:entry.uncertain?entry.error:''};
+  if (action.type === 'loaded' && entry.status === 'loading' && entry.saveRequest === undefined && entry.request === action.request && entry.request !== undefined && result?.url === entry.url) {
     const dirty = Object.keys(entry.draft).length > 0;
-    next = {...entry,request:undefined,status:'ready',error:'',...(dirty && entry.saved
-      ? {latest:entry.saved.expected.revision !== result.expected.revision || !result.editable ? result : undefined}
-      : {saved:result,draft:{},latest:undefined})};
+    const confirmed = entry.confirmation;
+    const matches = confirmed && result.editable && confirmed.expected.revision === result.expected.revision
+      && confirmed.expected.owners === result.expected.owners;
+    next = {...entry,request:undefined,status:'ready',confirmation:undefined,
+      ...(entry.uncertain ? {latest:result}
+        : confirmed ? matches ? {saved:result,draft:{},latest:undefined,error:''}
+          : {saved:confirmed,latest:result,error:'Curation changed after saving. Review latest; draft retained.'}
+        : {error:'',...(dirty && entry.saved
+          ? {latest:entry.saved.expected.revision !== result.expected.revision || !result.editable ? result : undefined}
+          : {saved:result,draft:{},latest:undefined})})};
   }
-  if (action.type === 'read-error' && entry.request === action.request && entry.request !== undefined) next = {...entry,status:'error',error:action.error??'Curation request failed.'};
+  if (action.type === 'read-error' && entry.status === 'loading' && entry.saveRequest === undefined && entry.request === action.request && entry.request !== undefined) next = {...entry,request:undefined,status:'error',error:action.error??'Curation request failed.'};
   if (action.type === 'edit' && action.field !== undefined && ['rating','loved'].includes(action.field) && action.value !== undefined
-    && (action.field === 'rating' ? ['unchanged','null',...Array.from({length:10},(_,i)=>String(i+1))].includes(action.value) : ['unchanged','true','false'].includes(action.value)) && entry.status === 'ready' && entry.saved?.editable && !entry.latest) {
+    && (action.field === 'rating' ? ['unchanged','null',...Array.from({length:10},(_,i)=>String(i+1))].includes(action.value) : ['unchanged','true','false'].includes(action.value)) && curationReady(entry) && entry.saved?.editable && !entry.latest && !entry.uncertain) {
     const draft = {...entry.draft};
     if (action.value === 'unchanged' || action.value === curationSavedValue(entry.saved,action.field)) delete draft[action.field];
     else if (action.field === 'rating') draft.rating = action.value === 'null' ? null : Number(action.value);
@@ -137,15 +158,20 @@ export const updateCurationEntries = (entries, action) => {
     next = {...entry,draft};
   }
   if (action.type === 'expanded') next = {...entry,expanded:action.expanded===true};
-  if (action.type === 'cancel' && entry.status !== 'saving') next = {...entry,draft:{},latest:undefined,error:'',status:'loading'};
-  if (action.type === 'reconcile' && entry.latest) next = {...entry,saved:entry.latest,latest:undefined,
-    draft:action.keep ? entry.draft : {},error:'',status:'ready'};
-  if (action.type === 'saving' && entry.status === 'ready' && entry.saved?.editable && !entry.latest && Object.keys(entry.draft).length) next = {...entry,status:'saving',saveRequest:action.request,error:''};
-  if (['saved','conflict','save-error'].includes(action.type) && entry.saveRequest !== undefined && entry.saveRequest === action.request) {
-    if (action.type === 'save-error') next = {...entry,status:'ready',saveRequest:undefined,error:action.error??'Curation request failed.'};
+  if (action.type === 'cancel' && canCancelCuration(entry)) next = {...entry,request:undefined,saveRequest:undefined,refreshPending:false,draft:{},latest:undefined,uncertain:false,confirmation:undefined,error:'',status:'loading'};
+  if (action.type === 'reconcile' && canReconcileCuration(entry,action.keep)) next = {...entry,request:undefined,saveRequest:undefined,saved:entry.latest,latest:undefined,
+    draft:action.keep ? entry.draft : {},uncertain:false,confirmation:undefined,error:'',status:'ready'};
+  if (action.type === 'saving' && action.request !== undefined && curationReady(entry) && entry.saved?.editable && (!entry.latest || entry.uncertain) && Object.keys(entry.draft).length) next = {...entry,status:'saving',saveRequest:action.request,error:''};
+  if (['saved','conflict','save-error'].includes(action.type) && entry.status === 'saving' && entry.request === undefined && entry.saveRequest !== undefined && entry.saveRequest === action.request) {
+    const pending = entry.refreshPending === true;
+    const settled = {...entry,saveRequest:undefined,refreshPending:false,
+      settlement:(entry.settlement??0)+(pending?1:0),status:pending?'loading':'ready'};
+    if (action.type === 'save-error') next = {...settled,confirmation:undefined,
+      uncertain:pending||entry.uncertain,error:action.error??'Curation request failed.'};
     else if (result?.url === entry.url) next = action.type === 'conflict'
-      ? {...entry,status:'ready',saveRequest:undefined,latest:result,error:'Curation changed elsewhere. Review latest; draft retained.'}
-      : {...entry,status:'ready',saveRequest:undefined,saved:result,draft:{},latest:undefined,error:''};
+      ? {...settled,uncertain:false,confirmation:undefined,latest:result,error:'Curation changed elsewhere. Review latest; draft retained.'}
+      : pending ? {...settled,uncertain:false,confirmation:result,latest:undefined,error:''}
+        : {...settled,uncertain:false,confirmation:undefined,saved:result,draft:{},latest:undefined,error:''};
   }
   if (next === entry && previous) return entries;
   const retained = previous ? entries : entries.filter((_,index) => entries.length < CURATION_DRAFT_LIMIT

@@ -301,3 +301,141 @@ test('curation session transitions are immutable, bounded, URL/request isolated 
   assert.equal(draft.length,16);assert.equal(canRetainCuration(draft,'extra'),false);
   assert.equal(step(draft,{url:'extra',type:'read',request:Symbol()}),draft);
 });
+
+
+test('Direct curation legacy entry is an explicit known external-only classification, never local/conflict fallback',async()=>{
+  const {projectPhotoCuration:project}=require('./photoCuration.js');
+  const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/permanentGallery.js'),'utf8');
+  const {readCurationResult:read}=await import('data:text/javascript,'+encodeURIComponent(source));
+  const local={A:[{url:'same',rating:4,loved:true}]},external={Google:[{url:'same',rating:7,loved:false}]};
+  const rows=[
+    [{collections:local,persisted:local},true,false],
+    [{collections:local,persisted:local,externalCollections:external},false,false],
+    [{collections:local,persisted:{},externalCollections:external},false,false],
+    [{collections:{},persisted:local,externalCollections:external},false,false],
+    [{collections:local,persisted:{A:[{url:'same',rating:5}]}},false,false],
+    [{collections:{},persisted:{}},false,false],
+    [{collections:{},persisted:{},googleProxy:true},false,false],
+    [{collections:{},persisted:{},externalCollections:external},false,true],
+    [{collections:{},persisted:{},externalCollections:external,googleProxy:true},false,true]
+  ];
+  for(const [context,editable,legacyEditable]of rows){
+    const before=JSON.stringify(context),value=project({url:'same',...context});
+    assert.equal(value.editable,editable);assert.equal(value.legacyEditable,legacyEditable);
+    assert.equal(read(value,'same').legacyEditable,legacyEditable);assert.equal(JSON.stringify(context),before);
+  }
+  const current=project({url:'same',collections:local,persisted:local});
+  assert.equal(read({...current,legacyEditable:undefined},'same').legacyEditable,false,'old server cannot enable legacy');
+  assert.throws(()=>read({...current,legacyEditable:true},'same'));
+  assert.throws(()=>read({...current,legacyEditable:'true'},'same'));
+  assert.throws(()=>read({...current,editable:false,legacyEditable:true},'same'),'local saved rows cannot enable legacy');
+});
+
+
+test('deferred curation invalidation settles once before confirmation and preserves uncertain original requests',async()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/permanentGallery.js'),'utf8');
+  const {updateCurationEntries:step,findCurationEntry:find}=await import('data:text/javascript,'+encodeURIComponent(source));
+  const {projectPhotoCuration:project}=require('./photoCuration.js');
+  const observation=rating=>project({url:'a',collections:{A:[{url:'a',rating,loved:true}]},persisted:{A:[{url:'a',rating,loved:true}]}});
+  const original=observation(10),ack=observation(8),newer=observation(9),read=Symbol(),save=Symbol();
+  let state=step([],{url:'a',type:'read',request:read});
+  state=step(state,{url:'a',type:'loaded',request:read,result:original});
+  state=step(state,{url:'a',type:'edit',field:'rating',value:'8'});
+  state=step(state,{url:'a',type:'saving',request:save});const saving=state;
+  const deferred=step(state,{url:'a',type:'invalidate'});assert.equal(find(saving,'a').refreshPending,undefined);
+  assert.equal(find(deferred,'a').refreshPending,true);
+  assert.equal(step(deferred,{url:'a',type:'saved',request:Symbol(),result:ack}),deferred);
+  assert.equal(step(deferred,{url:'b',type:'saved',request:save,result:{...ack,url:'b'}}),deferred);
+  let settled=step(deferred,{url:'a',type:'saved',request:save,result:ack});
+  assert.equal(find(settled,'a').status,'loading');assert.equal(find(settled,'a').settlement,1);
+  assert.equal(find(settled,'a').saved,original);assert.deepEqual(find(settled,'a').draft,{rating:8});
+  assert.equal(step(settled,{url:'a',type:'saved',request:save,result:ack}),settled,'duplicate ack cannot start another epoch');
+  assert.equal(step(settled,{url:'a',type:'edit',field:'rating',value:'7'}),settled);
+  const refresh=Symbol();settled=step(settled,{url:'a',type:'read',request:refresh});
+  const confirmed=step(settled,{url:'a',type:'loaded',request:refresh,result:ack});
+  assert.equal(find(confirmed,'a').status,'ready');assert.deepEqual(find(confirmed,'a').draft,{});
+  assert.equal(find(confirmed,'a').settlement,1);assert.equal(find(confirmed,'a').confirmation,undefined);
+  const conflict=step(settled,{url:'a',type:'loaded',request:refresh,result:newer});
+  assert.equal(find(conflict,'a').latest,newer);assert.deepEqual(find(conflict,'a').draft,{rating:8});
+  const failedRead=step(settled,{url:'a',type:'read-error',request:refresh,error:'Offline'});
+  assert.equal(find(failedRead,'a').status,'error');assert.equal(find(failedRead,'a').confirmation,ack);
+  assert.equal(step(failedRead,{url:'a',type:'edit',field:'rating',value:'7'}),failedRead);
+  let uncertain=step(deferred,{url:'a',type:'save-error',request:save,error:'Lost ack'});
+  assert.equal(find(uncertain,'a').status,'loading');assert.equal(find(uncertain,'a').uncertain,true);
+  uncertain=step(uncertain,{url:'a',type:'read',request:refresh});
+  uncertain=step(uncertain,{url:'a',type:'loaded',request:refresh,result:newer});
+  assert.equal(find(uncertain,'a').saved,original);assert.equal(find(uncertain,'a').error,'Lost ack');
+  assert.deepEqual(find(uncertain,'a').draft,{rating:8});assert.equal(find(uncertain,'a').latest,newer);
+  assert.equal(step(uncertain,{url:'a',type:'edit',field:'rating',value:'7'}),uncertain,'uncertain original draft stays locked until reconciliation');
+  // UI fields are locked, while an explicit identical conditional retry remains possible.
+  const retry=Symbol();const retried=step(uncertain,{url:'a',type:'saving',request:retry});
+  assert.equal(find(retried,'a').status,'saving');assert.equal(find(retried,'a').saved.expected,original.expected);
+  const retryDeferred=step(retried,{url:'a',type:'invalidate'});
+  let retryAck=step(retryDeferred,{url:'a',type:'saved',request:retry,result:ack});
+  assert.equal(find(retryAck,'a').latest,undefined,'successful retry cannot retain a stale conflict under a failed refresh');
+  retryAck=step(retryAck,{url:'a',type:'read',request:refresh});
+  const retryReadFailed=step(retryAck,{url:'a',type:'read-error',request:refresh,error:'Fresh read offline'});
+  assert.equal(find(retryReadFailed,'a').status,'error');assert.equal(find(retryReadFailed,'a').confirmation,ack);
+  assert.equal(find(retryReadFailed,'a').latest,undefined);
+  const cancelled=step(uncertain,{url:'a',type:'cancel'});assert.equal(find(cancelled,'a').status,'loading');
+  assert.equal(find(cancelled,'a').uncertain,false);assert.deepEqual(find(cancelled,'a').draft,{});
+  const reconciled=step(uncertain,{url:'a',type:'reconcile',keep:true});
+  assert.equal(find(reconciled,'a').saved,newer);assert.equal(find(reconciled,'a').uncertain,false);
+  assert.deepEqual(find(reconciled,'a').draft,{rating:8});
+});
+
+
+test('curation user transitions require settled phases with no outstanding tokens; completions consume phase-bound tokens',async()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/permanentGallery.js'),'utf8');
+  const {updateCurationEntries:step}=await import('data:text/javascript,'+encodeURIComponent(source));
+  const {projectPhotoCuration:project}=require('./photoCuration.js');
+  const observe=rating=>project({url:'a',collections:{A:[{url:'a',rating,loved:true}]},persisted:{A:[{url:'a',rating,loved:true}]}});
+  const saved=observe(10),latest=observe(8),read=Symbol(),write=Symbol();
+  const entry={url:'a',status:'ready',draft:{rating:8},saved,latest,uncertain:true,error:'Lost acknowledgement',expanded:true};
+  for(const phase of ['loading','saving','error','ready'])for(const readActive of [false,true])for(const saveActive of [false,true]){
+    const row=Object.freeze({...entry,status:phase,request:readActive?read:undefined,saveRequest:saveActive?write:undefined});
+    const state=Object.freeze([row]),legal=phase==='ready'&&!readActive&&!saveActive;
+    for(const keep of [false,true]){
+      const next=step(state,{url:'a',type:'reconcile',keep});
+      if(!legal)assert.equal(next,state,'reconciliation cannot escape '+phase+' / outstanding tokens');
+      else {assert.equal(next[0].saved,latest);assert.equal(next[0].request,undefined);assert.equal(next[0].saveRequest,undefined);}
+    }
+    if(readActive||saveActive||phase==='loading'||phase==='saving'){
+      assert.equal(step(state,{url:'a',type:'cancel'}),state,'cancel cannot escape busy state');
+      assert.equal(step(state,{url:'a',type:'edit',field:'rating',value:'7'}),state);
+      assert.equal(step(state,{url:'a',type:'saving',request:Symbol()}),state);
+    }
+  }
+  const ready=[entry];
+  assert.equal(step([{...entry,latest:{...latest,editable:false}}],{url:'a',type:'reconcile',keep:true})[0].saved,saved,'Keep requires editable latest');
+  const use=step([{...entry,latest:{...latest,editable:false}}],{url:'a',type:'reconcile'});
+  assert.equal(use[0].saved.editable,false);assert.deepEqual(use[0].draft,{});
+  for(const editable of [undefined,0,'true','false']){
+    const invalid=[{...entry,latest:{...latest,editable}}];
+    assert.equal(step(invalid,{url:'a',type:'reconcile',keep:true}),invalid,'Keep needs strict editable true');
+  }
+  for(const field of ['confirmation','refreshPending']){
+    const bad=[{...entry,[field]:field==='confirmation'?latest:true}];assert.equal(step(bad,{url:'a',type:'reconcile'}),bad);
+  }
+  const reading=step(ready,{url:'a',type:'read',request:read});
+  const failed=step(reading,{url:'a',type:'read-error',request:read,error:'Offline'});
+  assert.equal(failed[0].request,undefined,'failed read consumes request token');
+  assert.equal(step(failed,{url:'a',type:'loaded',request:read,result:latest}),failed,'late success after failure cannot revive token');
+  const retryRead=step(failed,{url:'a',type:'read',request:write});
+  const loaded=step(retryRead,{url:'a',type:'loaded',request:write,result:latest});
+  const reconciled=step(loaded,{url:'a',type:'reconcile',keep:true});
+  assert.equal(step(reconciled,{url:'a',type:'saved',request:write,result:saved}),reconciled);
+  assert.equal(step(reconciled,{url:'a',type:'loaded',request:read,result:saved}),reconciled);
+  const fakeRead=[{...entry,request:read}],fakeSave=[{...entry,saveRequest:write}];
+  assert.equal(step(fakeRead,{url:'a',type:'loaded',request:read,result:latest}),fakeRead,'completion needs loading phase');
+  assert.equal(step(fakeSave,{url:'a',type:'saved',request:write,result:latest}),fakeSave,'completion needs saving phase');
+  assert.equal(step(ready,{url:'a',type:'read'}),ready);
+  const empty=Object.freeze([]);
+  assert.equal(step(empty,{url:'a',type:'read'}),empty,'tokenless first read cannot create a stuck loading entry');
+  assert.equal(step(empty,{url:'a',type:'saving',request:write}),empty);
+  assert.equal(step(ready,{url:'a',type:'saving'}),ready);
+  const saving=step(ready,{url:'a',type:'saving',request:write});
+  assert.equal(step(saving,{url:'a',type:'read',request:read}),saving);
+  const superseded=step(reading,{url:'a',type:'read',request:write});
+  assert.equal(step(superseded,{url:'a',type:'loaded',request:read,result:latest}),superseded);
+});
