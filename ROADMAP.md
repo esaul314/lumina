@@ -2584,6 +2584,19 @@ is released in 1.1.43; it does not repair or establish provider
 availability, actual settings durability, physical touch or assistive technology.
 Evidence: `.agents/instruction-archives/vision-discovery-20261130/`.
 
+### Rating Deck curation hierarchy — source accepted, 2026-11-30
+
+The deck's expanded curation editor keeps its save scope, score-1 playback
+warning, selected photo and existing save/conflict status visible, while a
+keyboard-accessible disclosure groups draft details and saved occurrences.
+Same-fixture measurements show a shorter editor at narrow and wide widths;
+selection, persistence, conflicts and Direct/Gallery presentation are unchanged.
+Independent review and isolated desktop/mobile, 200%-text, draft and failure
+journeys passed. Source-only until qualified release; actual touch, assistive
+technology and production persistence remain unverified. This is one bounded
+step, not a claim that the entire Image Feeds tab is redesigned. Evidence:
+`.agents/instruction-archives/deck-hierarchy-20261130/`.
+
 ### Product feedback — Vision and Image Feeds (Alex, 2026-11-30)
 
 - **Vision analysis setup and recovery.** Investigate why analysis is failing
