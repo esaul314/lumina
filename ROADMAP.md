@@ -2,7 +2,19 @@
 
 Last updated: 2026-11-30
 
-## Current release — 1.1.43, discoverable Vision settings
+## Current release — 1.1.44, compact Rating Deck curation
+
+The Rating Deck's expanded curation editor keeps its save scope and score-1
+consequence visible while grouping details in a keyboard-accessible disclosure.
+Paired fixtures measure a shorter editor at narrow and wide widths; saved
+selection, draft, conflict and Direct/Gallery behavior remain unchanged. The
+single promotion preserved photos, comments, history and prior manual-active
+intent; guarded served-bundle checks delivered no application mutations. Actual
+provider/durability, physical TV, touch, assistive technology and live downgrade
+remain unverified. Evidence:
+`.agents/instruction-archives/deck-hierarchy-release-20261130/`.
+
+## Previous release — 1.1.43, discoverable Vision settings
 
 Vision API settings remain visible in System > General when News & Weather
 Mood is off, with labelled inputs, a keyboard-accessible fallback switch and
@@ -2584,7 +2596,7 @@ is released in 1.1.43; it does not repair or establish provider
 availability, actual settings durability, physical touch or assistive technology.
 Evidence: `.agents/instruction-archives/vision-discovery-20261130/`.
 
-### Rating Deck curation hierarchy — source accepted, 2026-11-30
+### Rating Deck curation hierarchy — released in 1.1.44, 2026-11-30
 
 The deck's expanded curation editor keeps its save scope, score-1 playback
 warning, selected photo and existing save/conflict status visible, while a
@@ -2592,7 +2604,7 @@ keyboard-accessible disclosure groups draft details and saved occurrences.
 Same-fixture measurements show a shorter editor at narrow and wide widths;
 selection, persistence, conflicts and Direct/Gallery presentation are unchanged.
 Independent review and isolated desktop/mobile, 200%-text, draft and failure
-journeys passed. Source-only until qualified release; actual touch, assistive
+journeys passed. Released in 1.1.44; actual touch, assistive
 technology and production persistence remain unverified. This is one bounded
 step, not a claim that the entire Image Feeds tab is redesigned. Evidence:
 `.agents/instruction-archives/deck-hierarchy-20261130/`.
