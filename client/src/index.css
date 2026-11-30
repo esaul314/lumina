@@ -2672,3 +2672,18 @@ summary.remote-section-title::-webkit-details-marker {
 .news-mood-note, .news-mood-status { font-size: .8rem; color: #cbd5e1; }
 
 .news-mood-signal { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+
+/* Keyword-driven scenic-pool creation: one scoped, recoverable setup form. */
+.scenic-pool-create { margin-top:16px; padding-top:16px; border-top:1px solid rgba(255,255,255,.08); display:flex; flex-direction:column; gap:10px; min-width:0; }
+.scenic-pool-create h3, .scenic-pool-create p { margin:0; }
+.scenic-pool-create p { font-size:.85rem; line-height:1.5; overflow-wrap:anywhere; }
+.scenic-pool-create [role="status"]:empty { display:none; }
+.scenic-pool-create input, .scenic-pool-create textarea { min-height:44px; min-width:0; box-sizing:border-box; }
+.scenic-pool-create button { min-width:44px; min-height:44px; max-width:100%; box-sizing:border-box; white-space:normal; }
+.scenic-pool-create > button { align-self:flex-start; }
+.scenic-pool-create button:focus-visible, .scenic-pool-create input:focus-visible, .scenic-pool-create textarea:focus-visible { outline:2px solid #7dd3fc !important; outline-offset:2px; }
+.scenic-pool-create-error { color:#fca5a5; }
+
+.scenic-pool-chip { min-width:0; max-width:100%; box-sizing:border-box; }
+.scenic-pool-chip > span { min-width:0; overflow-wrap:anywhere; }
+.scenic-pool-chip > button { flex-shrink:0; }

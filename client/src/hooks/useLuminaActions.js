@@ -26,6 +26,8 @@ import {
   applyCategorySelection,
   applyFeedSourceConfigPatch,
   applyObservedFeedSource,
+  applyPoolObservation,
+  readPoolObservation,
   readFeedSourceReceipt,
   readFeedSourceSnapshot,
   serializeCategorySelection
@@ -156,11 +158,13 @@ export function useLuminaActions(socket, setState) {
         }
       }, refreshState);
     },
-    addCategory: (category, keyword) => {
-      void runAction(async () => {
-        await createPool({ name: category, keywords: keyword });
-        await refreshState();
-      });
+    // Never replace unrelated/newer canonical state with a creation envelope.
+    addCategory: async (category, keywords, expected) => {
+      const response = await createPool({ name: category, keywords });
+      const pool = readPoolObservation(response?.pool);
+      if (pool.name !== category || JSON.stringify(pool.keywords) !== JSON.stringify(keywords)) throw new Error('Requested pool not confirmed');
+      applySnapshotPatch(current => applyPoolObservation(current, expected, pool));
+      return pool;
     },
     deleteCategory: (category) => {
       void runAction(async () => {

@@ -19,7 +19,7 @@ import {
   GOOGLE_PHOTOS_PICKER_COPY,
   getGooglePhotosPickerStatus
 } from './googlePhotosPicker';
-import { parseFeedParameterInput, splitKeywordInput } from '../../state/keywordInput';
+import { parseFeedParameterInput, splitKeywordInput, prepareScenicPool } from '../../state/keywordInput';
 import { getPoolLifecycleRows } from '../../state/poolLifecycleView';
 import {
   buildUsablePhotoCounts,
@@ -159,11 +159,11 @@ function ImageFeedsTab({
   selectedCategories,
   handleCategoryChange,
   handleDeleteCategory,
-  newCategoryName,
-  setNewCategoryName,
-  newCategoryKeyword,
-  setNewCategoryKeyword,
+  poolCreation,
+  setPoolCreation,
   handleCreateCategory,
+  handleCheckCreatedPool,
+  handleResetPoolCreation,
   galleryIndex,
   setGalleryIndex,
   imageStatus,
@@ -183,7 +183,29 @@ function ImageFeedsTab({
   setGoogleClientSecret,
   saveGoogleCredentials
 }) {
-  const [keywordInput, setKeywordInput] = useState('');
+  const { name: newCategoryName, keywords: newCategoryKeyword, input: keywordInput } = poolCreation;
+  const setCreationField = (field, value) => setPoolCreation(current => ({ ...current, [field]: value, validation: '' }));
+  const setNewCategoryName = value => setCreationField('name', value);
+  const setNewCategoryKeyword = value => setCreationField('keywords', value);
+  const setKeywordInput = value => setCreationField('input', value);
+  const creationSpec = prepareScenicPool(poolCreation);
+  const creationResult = poolCreation.result, creationBusy = poolCreation.pending || poolCreation.checking;
+  const forDraftName = creationResult?.spec?.name === creationSpec.name;
+  const unresolvedCreation = forDraftName && ['uncertain', 'read-error'].includes(creationResult.kind);
+  const repeatedCreation = forDraftName && ['reported', 'observed', 'different'].includes(creationResult.kind);
+  const knownPoolName = categories.includes(creationSpec.name);
+  const creationBlocked = creationBusy || unresolvedCreation || repeatedCreation || knownPoolName;
+  const submittedPool = creationResult?.spec?.name;
+  const creationMessages = {
+    pending: `Creating “${submittedPool}”… Draft kept. The existing crawl may still be running.`,
+    reported: `Server reported pool “${submittedPool}” with requested keywords. Draft kept. Disk storage is not verified.`,
+    uncertain: `Creation of “${submittedPool}” is not confirmed. Draft kept; it may already exist. Check pool status before retrying.`,
+    'read-error': `Read not confirmed for “${submittedPool}”. Draft kept; check again.`,
+    absent: `No pool named “${submittedPool}” observed on server. Draft kept; you may explicitly retry. Disk storage is not verified.`,
+    observed: `Observed pool “${submittedPool}” with requested keywords. Draft kept. Disk storage is not verified.`,
+    different: `Observed pool “${submittedPool}” with different keywords. It was not changed. Draft kept. Disk storage is not verified.`
+  };
+  const creationNotice = poolCreation.checking ? `Checking pool “${submittedPool}”… Draft kept.` : creationMessages[creationResult?.kind] || '';
   const [sourceEdits, setSourceEdits] = sourceSetupSession;
   const sourceEditsRef = useRef(sourceEdits), sourceMounted = useRef(true);
   const sourceContext = useRef({ state, categories, pool: keywordCategory });
@@ -586,15 +608,19 @@ function ImageFeedsTab({
         </section>
 
         {/* Create New Scenic Pool Form */}
-        <div style={{
-          marginTop: '16px',
-          paddingTop: '16px',
-          borderTop: '1px solid rgba(255, 255, 255, 0.08)',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '10px'
-        }}>
-          <span className="image-feeds-form-title">Create New Scenic Pool</span>
+        <form className="scenic-pool-create" aria-label="Create scenic pool" aria-busy={creationBusy} aria-describedby="scenic-pool-create-help"
+          onSubmit={event => {
+            event.preventDefault();
+            if (creationBlocked) return;
+            if (creationSpec.error) {
+              setPoolCreation(current => ({ ...current, validation: creationSpec.error }));
+              event.currentTarget.querySelector(!creationSpec.name || creationSpec.name.toLowerCase() === 'google photos' ? '#new-scenic-pool-name' : '#new-scenic-pool-keywords')?.focus();
+              return;
+            }
+            void handleCreateCategory({ name: creationSpec.name, keywords: creationSpec.keywords });
+          }}>
+          <h3 className="image-feeds-form-title">Create New Scenic Pool</h3>
+          <p id="scenic-pool-create-help">Keyword-driven scenic pool, not a manual image selection. Creating it starts its existing crawl; provider availability is not verified.</p>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
             <label className="image-feeds-form-label" htmlFor="new-scenic-pool-name">Pool name</label>
             <input
@@ -634,6 +660,7 @@ function ImageFeedsTab({
                   {activeChips.map((chip, idx) => (
                     <div
                       key={idx}
+                      className="scenic-pool-chip"
                       style={{
                         display: 'inline-flex',
                         alignItems: 'center',
@@ -728,48 +755,13 @@ function ImageFeedsTab({
               </div>
             </div>
           </div>
-          <button
-            onClick={() => {
-              if (keywordInput.trim()) {
-                const clean = keywordInput.trim();
-                const words = splitKeywordInput(clean);
-                const uniqueNewWords = words.filter(w => !activeChips.some(existing => existing.toLowerCase() === w.toLowerCase()));
-                const nextChips = [...activeChips, ...uniqueNewWords];
-                const nextKeywordStr = nextChips.join(', ');
-                
-                const name = newCategoryName.trim();
-                if (!name || nextChips.length === 0) {
-                  alert('Please fill out both pool name and initial keyword(s).');
-                  return;
-                }
-                const cleanName = name.replace(/,/g, ' ');
-                if (cleanName.toLowerCase() === 'google photos') {
-                  alert('Reserved name. Please choose a different name.');
-                  return;
-                }
-                actions.addCategory(cleanName, nextKeywordStr);
-                setNewCategoryName('');
-                setNewCategoryKeyword('');
-                setKeywordInput('');
-              } else {
-                handleCreateCategory();
-              }
-            }}
-            style={{
-              background: 'var(--accent-color)',
-              color: '#fff',
-              border: 'none',
-              borderRadius: '6px',
-              padding: '8px 16px',
-              fontSize: '0.85rem',
-              fontWeight: '500',
-              cursor: 'pointer',
-              width: 'fit-content'
-            }}
-          >
-            Create Pool
-          </button>
-        </div>
+          {poolCreation.validation && <p className="scenic-pool-create-error" role="alert">{poolCreation.validation}</p>}
+          {knownPoolName && !forDraftName && <p>A pool named “{creationSpec.name}” already exists. Choose another name; its settings have not changed.</p>}
+          <button type="submit" className="remote-btn" disabled={creationBlocked}>Create Pool</button>
+          <p id="scenic-pool-create-status" role="status">{creationNotice}</p>
+          {creationResult && <button type="button" className="remote-btn" disabled={creationBusy} onClick={handleCheckCreatedPool}>Check pool status</button>}
+          <button type="button" className="remote-btn" disabled={creationBusy} onClick={handleResetPoolCreation}>{creationResult ? 'Start another pool' : 'Clear form'}</button>
+        </form>
       </ImageFeedsPanel>
 
       <ImageFeedsPanel

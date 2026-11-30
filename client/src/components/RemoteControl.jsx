@@ -13,6 +13,7 @@ import { useCropDrag } from '../hooks/useCropDrag';
 import { useActivePhotoSync } from '../hooks/useActivePhotoSync';
 import { useImagePreloader } from '../hooks/useImagePreloader';
 import { postJson } from '../api/jsonClient.js';
+import { getPools } from '../api/luminaClient.js';
 import {
   DEFAULT_TV_PREVIEW_DIMENSIONS,
   fitTvPreviewFrame,
@@ -33,11 +34,15 @@ import {
 import { toCssImageUrl } from '../state/cssImage.js';
 import {
   getSelectedCategories,
+  applyPoolObservation,
+  readPoolCatalogue,
   serializeCategorySelection,
   toggleCategorySelection
 } from '../state/feedMutations';
 import { projectJobEvent } from '../state/jobStatus';
 import { projectCredentialSaveStatus } from '../state/credentialStatus';
+
+const emptyPoolCreation = () => ({ name: '', keywords: '', input: '', validation: '', pending: false, checking: false, result: null });
 
 const SPLIT_PREVIEW_PADDING = 6;
 const SPLIT_PREVIEW_GAP = 6;
@@ -209,8 +214,8 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
 
   // Tab Panel Helpers mapping local variables to abstracted actions
   const [keywordCategory, setKeywordCategory] = useState('Scenic Nature');
-  const [newCategoryName, setNewCategoryName] = useState('');
-  const [newCategoryKeyword, setNewCategoryKeyword] = useState('');
+  const [poolCreation, setPoolCreation] = useState(emptyPoolCreation);
+  const poolCreationBusy = useRef(false);
 
   useEffect(() => {
     const validKeys = Object.keys(state.searchKeywords || {});
@@ -442,21 +447,40 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
     }
   };
 
-  const handleCreateCategory = () => {
-    const name = newCategoryName.trim();
-    const kw = newCategoryKeyword.trim();
-    if (!name || !kw) {
-      alert('Please fill out both pool name and initial keyword(s).');
-      return;
+  const handleCreateCategory = async (spec) => {
+    if (poolCreationBusy.current) return;
+    poolCreationBusy.current = true;
+    setPoolCreation(current => ({ ...current, pending: true, validation: '', result: { kind: 'pending', spec } }));
+    try {
+      await actions.addCategory(spec.name, spec.keywords, state);
+      setPoolCreation(current => ({ ...current, pending: false, result: { kind: 'reported', spec } }));
+    } catch {
+      setPoolCreation(current => ({ ...current, pending: false, result: { kind: 'uncertain', spec } }));
+    } finally {
+      poolCreationBusy.current = false;
     }
-    const cleanName = name.replace(/,/g, ' ');
-    if (cleanName.toLowerCase() === 'google photos') {
-      alert('Reserved name. Please choose a different name.');
-      return;
+  };
+
+  const handleCheckCreatedPool = async () => {
+    const spec = poolCreation.result?.spec;
+    if (!spec || poolCreationBusy.current) return;
+    poolCreationBusy.current = true;
+    setPoolCreation(current => ({ ...current, checking: true }));
+    try {
+      const pools = readPoolCatalogue(await getPools());
+      const pool = pools.find(row => row.name === spec.name);
+      if (pool) setClientState(current => applyPoolObservation(current, state, pool));
+      const kind = !pool ? 'absent' : JSON.stringify(pool.keywords) === JSON.stringify(spec.keywords) ? 'observed' : 'different';
+      setPoolCreation(current => ({ ...current, checking: false, result: { kind, spec } }));
+    } catch {
+      setPoolCreation(current => ({ ...current, checking: false, result: { kind: 'read-error', spec } }));
+    } finally {
+      poolCreationBusy.current = false;
     }
-    actions.addCategory(cleanName, kw);
-    setNewCategoryName('');
-    setNewCategoryKeyword('');
+  };
+
+  const handleResetPoolCreation = () => {
+    if (!poolCreationBusy.current) setPoolCreation(emptyPoolCreation());
   };
 
   const handleDeleteCategory = (catToDelete) => {
@@ -704,11 +728,11 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
           selectedCategories={selectedCategories}
           handleCategoryChange={handleCategoryChange}
           handleDeleteCategory={handleDeleteCategory}
-          newCategoryName={newCategoryName}
-          setNewCategoryName={setNewCategoryName}
-          newCategoryKeyword={newCategoryKeyword}
-          setNewCategoryKeyword={setNewCategoryKeyword}
+          poolCreation={poolCreation}
+          setPoolCreation={setPoolCreation}
           handleCreateCategory={handleCreateCategory}
+          handleCheckCreatedPool={handleCheckCreatedPool}
+          handleResetPoolCreation={handleResetPoolCreation}
           galleryIndex={galleryIndex}
           setGalleryIndex={setGalleryIndex}
           imageStatus={imageStatus}
