@@ -47,6 +47,8 @@ import { projectCredentialSaveStatus } from '../state/credentialStatus';
 
 const emptyPoolCreation = () => ({ name: '', keywords: '', input: '', validation: '', pending: false, checking: false, result: null });
 
+const GOOGLE_CREDENTIAL_TIMEOUT_MS = 15000;
+
 const SPLIT_PREVIEW_PADDING = 6;
 const SPLIT_PREVIEW_GAP = 6;
 
@@ -93,6 +95,11 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
   const [googleClientId, setGoogleClientId] = useState('');
   const [googleClientSecret, setGoogleClientSecret] = useState('');
   const [isSavedEnv, setIsSavedEnv] = useState(false);
+  const [googleSaveStatus, setGoogleSaveStatus] = useState({ phase: 'idle', message: '' });
+  const googleSaveInFlight = useRef(false);
+  const googleNavigationOwner = useRef(0), googleOwnerMounted = useRef(true);
+  useEffect(() => { googleOwnerMounted.current = true; return () => { googleOwnerMounted.current = false; googleNavigationOwner.current += 1; }; }, []);
+  const selectActiveTab = tab => { if (activeTab === 'photos' && tab !== 'photos') googleNavigationOwner.current += 1; setActiveTab(tab); };
 
   // Caches for orientation and dimensions
   const remoteOrientationCache = useRef({});
@@ -425,22 +432,38 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
 
   const saveGoogleCredentials = async (e) => {
     e.preventDefault();
-    if (googleClientId && googleClientSecret) {
-      try {
-        const data = await postJson('/api/auth/google/credentials', {
-          clientId: googleClientId,
-          clientSecret: googleClientSecret
-        });
-        if (data.success) {
-          setIsSavedEnv(true);
-          window.location.href = '/api/auth/google/login';
-        } else {
-          alert('Failed to register Google Photos credentials on server.');
-        }
-      } catch (err) {
-        console.error('Failed to post credentials:', err);
-        alert('Network error connecting to Google Auth Endpoint.');
+    if (googleSaveInFlight.current) return;
+    if (!googleClientId.trim() || !googleClientSecret.trim()) {
+      setGoogleSaveStatus({ phase: 'invalid', message: 'Enter both the client ID and client secret.' });
+      return;
+    }
+    googleSaveInFlight.current = true;
+    const navigationOwner = googleNavigationOwner.current;
+    const controller = new AbortController();
+    let deadline;
+    const timeout = new Promise((_, reject) => {
+      deadline = setTimeout(() => { controller.abort(); reject(new Error('Credential save timed out')); }, GOOGLE_CREDENTIAL_TIMEOUT_MS);
+    });
+    setGoogleSaveStatus({ phase: 'pending', message: 'Saving credentials…' });
+    try {
+      const data = await Promise.race([postJson('/api/auth/google/credentials', {
+        clientId: googleClientId,
+        clientSecret: googleClientSecret
+      }, { signal: controller.signal }), timeout]);
+      if (!googleOwnerMounted.current) return;
+      if (data?.success === true && googleNavigationOwner.current === navigationOwner) {
+        setGoogleSaveStatus({ phase: 'redirecting', message: 'Credentials saved; opening Google authorization…' });
+        window.location.href = '/api/auth/google/login';
+      } else if (data?.success === true) {
+        setGoogleSaveStatus({ phase: 'saved', message: 'Credentials saved. Continue to Google authorization when ready.' });
+      } else {
+        setGoogleSaveStatus({ phase: 'error', message: 'Credential save was not confirmed. Your entries are kept; check before retrying.' });
       }
+    } catch {
+      if (googleOwnerMounted.current) setGoogleSaveStatus({ phase: 'error', message: 'Credential save was not confirmed; it may have been saved. Your entries are kept; check before retrying.' });
+    } finally {
+      clearTimeout(deadline);
+      googleSaveInFlight.current = false;
     }
   };
 
@@ -649,7 +672,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
       {/* 2. Navigation Tabs */}
       <div style={{ display: 'flex', flexWrap: 'wrap', width: '100%', maxWidth: '480px', gap: '8px', marginBottom: '16px' }}>
         <button 
-          onClick={() => setActiveTab('controls')}
+          onClick={() => selectActiveTab('controls')}
           aria-pressed={activeTab === 'controls'}
           className="remote-btn" 
           style={{ 
@@ -661,7 +684,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
           <Smartphone size={16} /> Direct Control
         </button>
         <button 
-          onClick={() => setActiveTab('photos')}
+          onClick={() => selectActiveTab('photos')}
           aria-pressed={activeTab === 'photos'}
           className="remote-btn" 
           style={{ 
@@ -673,7 +696,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
           <ImageIcon size={16} /> Image Feeds
         </button>
         <button 
-          onClick={() => setActiveTab('settings')}
+          onClick={() => selectActiveTab('settings')}
           aria-pressed={activeTab === 'settings'}
           className="remote-btn" 
           style={{ 
@@ -750,9 +773,10 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
           setKeywordCategory={setKeywordCategory}
           isSavedEnv={isSavedEnv}
           googleClientId={googleClientId}
-          setGoogleClientId={setGoogleClientId}
+          setGoogleClientId={value => { setGoogleClientId(value); setGoogleSaveStatus(status => ['invalid', 'saved'].includes(status.phase) ? { phase: 'idle', message: '' } : status); }}
           googleClientSecret={googleClientSecret}
-          setGoogleClientSecret={setGoogleClientSecret}
+          setGoogleClientSecret={value => { setGoogleClientSecret(value); setGoogleSaveStatus(status => ['invalid', 'saved'].includes(status.phase) ? { phase: 'idle', message: '' } : status); }}
+          googleSaveStatus={googleSaveStatus}
           saveGoogleCredentials={saveGoogleCredentials}
         />
       )}

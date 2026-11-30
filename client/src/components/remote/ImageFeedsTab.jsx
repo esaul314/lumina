@@ -181,6 +181,7 @@ function ImageFeedsTab({
   setGoogleClientId,
   googleClientSecret,
   setGoogleClientSecret,
+  googleSaveStatus,
   saveGoogleCredentials
 }) {
   const { name: newCategoryName, keywords: newCategoryKeyword, input: keywordInput } = poolCreation;
@@ -1139,10 +1140,13 @@ function ImageFeedsTab({
                 ✓ {googlePhotosPickerStatus.heading}.
               </div>
             ) : (
-              <form onSubmit={saveGoogleCredentials} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <form onSubmit={saveGoogleCredentials} noValidate className="google-picker-form" aria-busy={googleSaveStatus.phase === 'pending'}>
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)', marginBottom: '4px' }}>CLIENT ID</label>
+                  <label htmlFor="google-picker-client-id">Client ID</label>
                   <input
+                    id="google-picker-client-id" className="google-picker-input" required
+                    aria-invalid={googleSaveStatus.phase === 'invalid' && !googleClientId.trim()}
+                    aria-describedby="google-picker-save-status" disabled={googleSaveStatus.phase === 'pending'}
                     type="password"
                     placeholder="Enter Google Client ID"
                     value={googleClientId}
@@ -1151,8 +1155,11 @@ function ImageFeedsTab({
                   />
                 </div>
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)', marginBottom: '4px' }}>CLIENT SECRET</label>
+                  <label htmlFor="google-picker-client-secret">Client secret</label>
                   <input
+                    id="google-picker-client-secret" className="google-picker-input" required
+                    aria-invalid={googleSaveStatus.phase === 'invalid' && !googleClientSecret.trim()}
+                    aria-describedby="google-picker-save-status" disabled={googleSaveStatus.phase === 'pending'}
                     type="password"
                     placeholder="Enter Google Client Secret"
                     value={googleClientSecret}
@@ -1160,9 +1167,11 @@ function ImageFeedsTab({
                     style={{ width: '100%', padding: '10px', background: 'rgba(0,0,0,0.4)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', color: '#fff', fontSize: '0.85rem' }}
                   />
                 </div>
-                <button type="submit" className="remote-btn" style={{ background: '#4285f4', borderColor: '#4285f4', fontWeight: 600 }}>
-                  {googlePhotosPickerStatus.actionLabel}
+                <p id="google-picker-save-status" role={googleSaveStatus.phase === 'invalid' || googleSaveStatus.phase === 'error' ? 'alert' : 'status'}>{googleSaveStatus.message}</p>
+                <button type="submit" className="remote-btn" disabled={googleSaveStatus.phase === 'pending' || googleSaveStatus.phase === 'redirecting'} style={{ background: '#4285f4', borderColor: '#4285f4', fontWeight: 600 }}>
+                  {googleSaveStatus.phase === 'pending' ? 'Saving…' : googlePhotosPickerStatus.actionLabel}
                 </button>
+                {googleSaveStatus.phase === 'saved' && <a className="remote-btn google-picker-continue" href="/api/auth/google/login">Continue to Google authorization</a>}
               </form>
             )}
           </div>

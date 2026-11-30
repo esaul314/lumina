@@ -2470,6 +2470,66 @@ async function runFeedSourceSettlementRaces(browser) {
   console.log('PASS: source receipt settlement follows queued projection, preserves ambiguous drafts and permits fresh idle toggles without reads');
 }
 
+async function runGooglePickerSetupUX(browser) {
+  await withFixture(browser,async({page,fixture})=>{
+    const remote=await page.context().newPage();let held,mode='hold',writes=0,login=0;
+    await remote.route('**/api/auth/google/credentials',route=>{
+      if(route.request().method()!=='POST')return route.continue();writes++;
+      if(mode==='hold'){held=route;return;}
+      return route.fulfill({status:200,json:{success:mode==='success'}});
+    });
+    await remote.route('**/api/auth/google/login',route=>{login++;return route.fulfill({status:200,contentType:'text/html',body:'<h1>Fixture authorization boundary</h1>'});});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Focus Google Photos Picker',exact:true}).click();
+      const form=remote.locator('.image-feeds-google form'),id=form.getByLabel('Client ID',{exact:true}),secret=form.getByLabel('Client secret',{exact:true}),submit=form.getByRole('button',{name:'Set up Google Photos Picker'});
+      await expect(id).toBeVisible();await expect(secret).toBeVisible();await submit.click();
+      await expect(form.getByRole('alert')).toContainText('Enter both');assert.equal(writes,0);await expect(id).toHaveAttribute('aria-invalid','true');
+      await id.fill('fixture-id');await expect(form.getByText('Enter both',{exact:false})).toHaveCount(0);await secret.fill('fixture-secret');
+      for(const width of [320,1280]){await remote.setViewportSize({width,height:900});for(const input of [id,secret,submit]){const b=await input.boundingBox();assert(b.width>=44&&b.height>=44);}}
+      await remote.setViewportSize({width:320,height:900});await remote.addStyleTag({content:'html{font-size:200% !important}'});
+      await remote.keyboard.press('Tab');for(const input of [id,secret,submit]){await input.scrollIntoViewIfNeeded();await input.focus();const b=await input.boundingBox();assert(b.x>=0&&b.x+b.width<=320);assert(await input.evaluate(el=>getComputedStyle(el).outlineStyle!=='none'));}
+      assert(await form.evaluate(el=>el.scrollWidth<=el.clientWidth+1));await form.screenshot({path:path.join(captureDirectory,'google-setup-text200.png')});
+      await submit.click();await expect.poll(()=>writes).toBe(1);await expect(form).toHaveAttribute('aria-busy','true');await expect(id).toBeDisabled();
+      await form.evaluate(el=>el.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));assert.equal(writes,1,'pending submission cannot duplicate');
+      await held.fulfill({status:503,json:{error:'Fixture refusal'}});held=null;await expect(form.getByRole('alert')).toContainText('not confirmed');
+      await expect(id).toHaveValue('fixture-id');await expect(secret).toHaveValue('fixture-secret');await expect(id).toBeEnabled();assert.equal(login,0);
+      mode='false';await submit.click();await expect(form.getByRole('alert')).toContainText('not confirmed');assert.equal(writes,2);assert.equal(login,0);
+      for (const phase of ['headers','body']) {
+        await remote.evaluate(phase=>{
+          const original=window.fetch;window.__restoreCredentialFetch=()=>{window.fetch=original;};window.__credentialCalls=0;
+          window.fetch=(url,options)=>{
+            if(!String(url).endsWith('/api/auth/google/credentials'))return original(url,options);
+            window.__credentialCalls++;window.__credentialSignal=options.signal;
+            return phase==='headers' ? new Promise(resolve=>{window.__releaseCredential=()=>resolve(new Response('{"success":true}',{status:200,headers:{'content-type':'application/json'}}));})
+              : Promise.resolve({ok:true,status:200,headers:new Headers({'content-type':'application/json'}),json:()=>new Promise(resolve=>{window.__releaseCredential=()=>resolve({success:true});})});
+          };
+        },phase);
+        await submit.click();await expect.poll(()=>remote.evaluate(()=>typeof window.__releaseCredential)).toBe('function');
+        await remote.clock.fastForward(15001);await expect(form.getByRole('alert')).toContainText('not confirmed');await expect(id).toBeEnabled();
+        assert.equal(await remote.evaluate(()=>window.__credentialSignal.aborted),true);assert.equal(await remote.evaluate(()=>window.__credentialCalls),1);
+        await remote.evaluate(()=>{window.__releaseCredential();delete window.__releaseCredential;window.__restoreCredentialFetch();});await remote.clock.runFor(32);
+        assert.equal(login,0,'late '+phase+' completion must not navigate or retry');
+      }
+      mode='hold';await submit.click();await expect.poll(()=>writes).toBe(3);
+      await remote.getByRole('button',{name:'Direct Control',exact:true}).click();
+      await held.fulfill({status:200,json:{success:true}});held=null;await remote.clock.runFor(32);assert.equal(login,0,'late success must not navigate after leaving Image Feeds');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await expect(form.getByRole('status')).toContainText('Credentials saved');
+      await form.getByRole('link',{name:'Continue to Google authorization'}).click();await expect.poll(()=>login).toBe(1);
+      await expect(remote.getByRole('heading',{name:'Fixture authorization boundary'})).toBeVisible();
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await id.fill('fixture-id');await secret.fill('fixture-secret');mode='success';await submit.click();
+      await expect.poll(()=>login).toBe(2);assert.equal(writes,4,'active successful submission opens login once');await expect(remote.getByRole('heading',{name:'Fixture authorization boundary'})).toBeVisible();
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await id.fill('fixture-id');await secret.fill('fixture-secret');mode='hold';await submit.click();await expect.poll(()=>writes).toBe(5);
+      await remote.getByRole('button',{name:'Switch to TV View'}).click();await held.fulfill({status:200,json:{success:true}});held=null;await remote.clock.runFor(32);
+      assert.equal(login,2,'late success after owner unmount must not navigate');
+    } finally {if(held)await held.abort().catch(()=>{});await remote.close();}
+  });
+  console.log('PASS: Google Picker setup validation, labels, pending lock and isolated authorization boundary');
+}
+
 async function runCompactSourceEditors(browser) {
   await withFixture(browser,async({page,fixture})=>{
     fixture.state.searchKeywords={Fixture:['fixture']};
@@ -4624,6 +4684,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_WIDGET_SWITCHES==='1'){await runWidgetSwitchAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_WIDGET_ADJACENT==='1'){for(const [name,run,options] of weatherCases){await withFixture(browser,run,landscapePhotos(),options);console.log(`PASS: ${name}`);}for(const [name,run,photos] of blueLightCases){await withFixture(browser,run,photos);console.log(`PASS: ${name}`);}await runNewsMoodSettings(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_NEWS_MOOD==='1'){await runNewsMoodSettings(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GOOGLE_SETUP==='1'){await runGooglePickerSetupUX(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SOURCE_COMPACT==='1'){await runCompactSourceEditors(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SOURCE_SETUP==='1'){await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_INSPECTOR==='1'){await runGalleryInspector(browser);return;}
