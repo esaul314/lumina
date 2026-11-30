@@ -54,3 +54,18 @@ export function parseFeedParameterInput(value, timeRangePattern) {
     return splitKeywordInput(inputLine);
   });
 }
+
+/** Prepare the existing keyword-driven scenic-pool payload without changing its draft.
+ * Keep phrase order and existing chip de-duplication; no manual-feed semantics.
+ * @param {{name?: unknown, keywords?: unknown, input?: unknown}} draft
+ * @returns {{name: string, keywords: string[], error: string}}
+ */
+export function prepareScenicPool(draft) {
+  const name = typeof draft.name === 'string' ? draft.name.trim().replace(/,/g, ' ').trim() : '';
+  const chips = splitKeywordInput(draft.keywords);
+  const added = splitKeywordInput(draft.input).filter(word => !chips.some(chip => chip.toLowerCase() === word.toLowerCase()));
+  const keywords = [...chips, ...added];
+  const error = !name ? 'Enter a pool name.' : name.toLowerCase() === 'google photos'
+    ? 'Google Photos is reserved. Choose a different pool name.' : !keywords.length ? 'Enter at least one initial keyword.' : '';
+  return { name, keywords, error };
+}

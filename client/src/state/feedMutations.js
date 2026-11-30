@@ -234,3 +234,62 @@ export const settleFeedSourceEntry = (snapshot, category, source, entry) => {
     ...(clear ? { text: '', revision: entry.revision + 1 } : {})
   };
 };
+
+/** @typedef {{name: string, keywords: string[], feedConfigs: Record<string, Record<string, unknown>>}} PoolObservation */
+
+/** Read only the existing narrow pool projection, never its accompanying state.
+ * @param {unknown} value @returns {PoolObservation}
+ */
+export function readPoolObservation(value) {
+  if (!sourceRecord(value) || typeof value.name !== 'string' || !value.name
+    || !Array.isArray(value.keywords) || !value.keywords.every(word => typeof word === 'string')
+    || !sourceRecord(value.feedConfigs) || !Object.values(value.feedConfigs).every(sourceRecord)) {
+    throw new Error('Pool observation unavailable.');
+  }
+  return { name: value.name, keywords: [...value.keywords], feedConfigs: /** @type {Record<string, Record<string, unknown>>} */ ({ ...value.feedConfigs }) };
+}
+
+/** Decode the whole existing catalogue before using a missing match as absence.
+ * Unknown rows or duplicate identities make even an apparent match ambiguous.
+ * @param {unknown} value @returns {PoolObservation[]}
+ */
+export function readPoolCatalogue(value) {
+  if (!Array.isArray(value)) throw new Error('Pool catalogue unavailable.');
+  const pools = Array.from(value, readPoolObservation);
+  const names = pools.map(pool => pool.name);
+  if (names.some(name => !name.trim()) || new Set(names).size !== names.length) {
+    throw new Error('Pool catalogue identities unavailable.');
+  }
+  return pools;
+}
+
+/** Admit a missing pool only against the unchanged observed catalogue.
+ * Newer canonical observations (including deletion) refuse an obsolete receipt.
+ * This is a local observation guard, not server CAS or disk verification.
+ * @param {ClientMutationSnapshot|null|undefined} snapshot
+ * @param {ClientMutationSnapshot|null|undefined} expected
+ * @param {PoolObservation} pool
+ * @returns {ClientMutationSnapshot|null|undefined}
+ */
+export function applyPoolObservation(snapshot, expected, pool) {
+  if (!snapshot || !expected || snapshot.searchKeywords !== expected.searchKeywords
+    || snapshot.config?.searchKeywords !== expected.config?.searchKeywords) return snapshot;
+  if (snapshot.config != null && !sourceRecord(snapshot.config)) return snapshot;
+  const maps = [snapshot.searchKeywords, snapshot.config?.searchKeywords, snapshot.feedConfigs, snapshot.config?.feedConfigs];
+  if (maps.some(value => value != null && !sourceRecord(value))) return snapshot;
+  const keywords = snapshot.config?.searchKeywords ?? snapshot.searchKeywords;
+  if (!sourceRecord(keywords) || Object.hasOwn(keywords, pool.name)
+    || (sourceRecord(snapshot.searchKeywords) && Object.hasOwn(snapshot.searchKeywords, pool.name))
+    || Object.hasOwn(snapshot.feedConfigs ?? {}, pool.name)
+    || Object.hasOwn(snapshot.config?.feedConfigs ?? {}, pool.name)) return snapshot;
+  return {
+    ...snapshot,
+    searchKeywords: { ...(sourceRecord(snapshot.searchKeywords) ? snapshot.searchKeywords : keywords), [pool.name]: [...pool.keywords] },
+    feedConfigs: { ...(snapshot.feedConfigs ?? snapshot.config?.feedConfigs ?? {}), [pool.name]: pool.feedConfigs },
+    config: snapshot.config ? {
+      ...snapshot.config,
+      searchKeywords: { ...(sourceRecord(snapshot.config.searchKeywords) ? snapshot.config.searchKeywords : keywords), [pool.name]: [...pool.keywords] },
+      feedConfigs: { ...(snapshot.config.feedConfigs ?? snapshot.feedConfigs ?? {}), [pool.name]: pool.feedConfigs }
+    } : snapshot.config
+  };
+}
