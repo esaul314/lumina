@@ -2587,7 +2587,10 @@ design work, not claims that the current behavior has already been changed.
   80MB total footprint or a particular CPU reduction. Measure renderer and
   server RSS, GPU allocation where observable, idle/active CPU, and image-swap
   behavior on the reference device; then set a reproducible budget and update
-  the existing sub-80MB aspiration from that evidence.
+  the existing sub-80MB aspiration from that evidence. An initial passive backend-active
+  owner attribution is recorded in [development evidence](./docs/DEVELOPMENT_EVIDENCE.md#reference-display-resource-attribution).
+  It demonstrates that the daemon unit and browser ownership can span distinct
+  cgroups; it does not close the idle, GPU, physical-swap or budget requirements.
 - **Automatic IP geolocation — accepted 2026-11-25; released in 1.1.0.**
   `fix(weather): bound and validate automatic location lookup` replaces insecure,
   unbounded lookup with one HTTPS request, a three-second fetch-plus-body deadline,

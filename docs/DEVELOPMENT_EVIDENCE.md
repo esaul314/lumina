@@ -75,3 +75,69 @@ external providers and physical devices are not. Include their qualified evidenc
 separately when relevant. This helper cannot decide which tests a change needs,
 whether an artifact set is complete, whether UX is appropriate or whether a
 review/deployment is authorized. Never turn it into a permanent runtime ledger.
+
+
+## Reference display resource attribution
+
+Before setting a TV resource budget, distinguish the service scope from the
+actual kiosk browser. On the reference host, `lumina.service` contained Node
+and Chromium renderer, zygote, GPU/utility and other processes, while the owned
+TV-mode Chromium main process was moved by the desktop into a sibling application
+scope. A service-only number is therefore neither daemon-only nor necessarily
+whole-display accounting. Recheck this on each run; it is not a fixed topology.
+
+A passive 2026-11-30 observation of 1.1.35 ran for about 141 s while the backend
+reported active/manual state and a configured 120 s interval. It sampled cgroup memory at roughly 15 s
+intervals: the mixed service scope was about 617–770 MiB and the kiosk-main scope
+about 129–140 MiB. Approximate CPU over the observation was 3.76% and 0.07% of
+one core respectively. One backend primary-photo state change was observed;
+this does not establish a painted frame change, its cause, or actual cadence.
+Sampled maxima are not peaks. The scope counters include all members and cgroup
+memory includes non-process memory; do not add the values as unique browser RSS.
+PSS was readable for all processes at both endpoints, but endpoint PSS is not a
+peak. Observer overhead, sequential reads, membership churn and unobserved
+between-sample spikes limit precision. No image URL or metadata is retained.
+
+A second, roughly 20 s passive observation discovered the current service and
+owned TV-mode browser, checked that their cgroups were siblings and their PID
+start identities remained stable, and timed each scope's CPU counter separately. Owner identity was checked before,
+not after, the final counter reads; process churn inside that gap remains possible.
+The observer's kernel `cpu.max` was `4000 10000` and the separate OpenClaw node
+quota was 400 ms/s; those limits applied to the observer/node, not to the live
+Lumina display. This is not evidence of an idle, peak, whole-host or GPU-memory
+budget, physical-TV behavior, or provider health. The integrated GPU allocation
+was not measured. Repeat across comparable idle, active and transition workloads
+before choosing a ceiling; do not infer one from this preliminary sample.
+
+For a future passive measurement, discover `MainPID` and `ControlGroup` with
+`systemctl --user show lumina.service`; verify the browser is an owned TV-mode
+child without logging its command-line URL, then inspect `/proc/<pid>/cgroup`
+and process start times. Reject overlapping/nested scopes and discard a sample
+if owner, start identity or cgroup changes. Record `cpu.stat` `usage_usec` and a
+monotonic timestamp separately for each scope at both ends; divide the delta by
+that scope's elapsed time for percentage of one core. Record `memory.current`
+as cgroup accounting, and read `smaps_rollup` PSS only where allowed, reporting
+how many members were measured. Measure samples and workload durations rather
+than claiming unsampled peaks. Use a bounded low-priority, CPU-limited observer;
+never force activation, change settings, issue provider writes or expose photo
+URLs to make a measurement. Record absent permissions/counters explicitly. A third short observation checked owner identity again after the final reads and
+recorded both the observer and node kernel quotas. Its isolated guard checks
+rejected nested scopes, zero-length/reset counters and PID-start changes. It is
+another TV-mode-owner snapshot, not a replacement for representative workload
+measurements.
+
+Useful starting points, without printing browser arguments or photo URLs:
+
+```sh
+systemctl --user show lumina.service -p MainPID -p ControlGroup -p ActiveState
+ps -o pid=,ppid=,comm= --ppid "$(systemctl --user show lumina.service -p MainPID --value)"
+systemctl --user show openclaw-node.service -p MainPID -p CPUQuotaPerSecUSec
+```
+
+Verify the TV-mode marker privately in the candidate child's `/proc/<pid>/cmdline`;
+do not log that command line. Read each confirmed scope's `cpu.stat` and
+`memory.current` under `/sys/fs/cgroup`, and its members' `/proc/<pid>/smaps_rollup`
+only when readable. The private, one-off observations and independent review are
+retained in the native `tv-resource-attribution-20261130` evidence directory; the
+sampling scripts are historical probes, not a daemon or a supported automatic
+collector.
