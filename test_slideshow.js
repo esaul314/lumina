@@ -165,6 +165,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
   app.use(express.static(process.env.LUMINA_TEST_DIST || path.join(__dirname, 'client/dist')));
   io.on('connection', socket => {
     socket.on('report-tv-viewport', payload => { reportedViewport = payload; });
+    socket.on('trigger-recrawl', payload => events.push({ event: 'trigger-recrawl', payload }));
     const supported = new Set(['next-photo', 'mark-photo-broken', 'report-photo-metadata']);
     SOCKET_DURABLE_COMMAND_SPECS.filter(spec => supported.has(spec.event)).forEach(spec => {
       socket.on(spec.event, payload => {
@@ -178,6 +179,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   return {
     state, collections, weather, events, errors, logs, persistence, dispatch, commentStore, environmentControl, sensorHistory, curationExternal,
+    emitJob: (event, payload) => io.emit(event, payload),
     get reportedViewport() { return reportedViewport; },
     saveLegacy: () => writerModule.exports.saveCuratedCollections(collections, state), readPersisted: () => JSON.parse(fs.readFileSync(commentPath, 'utf8')),
     readPersistedWidgets: () => fixtureCodec.loadCollectionsSnapshot({ jsonPath: commentPath,
@@ -1513,6 +1515,210 @@ async function runPoolCatalogueRecovery(browser) {
     } finally { await remote.close(); }
   }, landscapePhotos(), { actualPoolReads: true });
   console.log('PASS: whole-catalogue recovery rejects malformed or ambiguous rows after real lost success; valid reads and duplicate guard preserved');
+}
+
+async function runRecrawlFeedback(browser) {
+  const record = process.env.LUMINA_RECRAWL_RECORD === '1';
+  const warningNegative = process.env.LUMINA_RECRAWL_NEGATIVE === 'warning';
+  await withFixture(browser, async ({ page, fixture }) => {
+    const admin = await page.context().newPage(); admin.setDefaultTimeout(15000);
+    await admin.clock.install();
+    let mode = 'refuse', writes = 0, held;
+    const job = (status, extra = {}) => ({ id: 'recrawl-fixture-1', type: 'recrawl', status,
+      requestedAt: '2026-11-30T03:00:00.000Z', progress: { message: status === 'succeeded'
+        ? 'Feed recrawl completed with warnings: Fixture provider unavailable.' : 'Fixture recrawl ' + status },
+      result: status === 'succeeded' ? { visibleCount: 7, providerFailures: [{ provider: 'Fixture' }] } : null, ...extra });
+    await admin.route('**/api/jobs/recrawl', route => {
+      writes++;
+      if (mode === 'hold') { held = route; return; }
+      if (mode === 'lost') return route.abort();
+      if (mode === 'legacy') return route.fulfill({ status: 404, json: { error: 'Legacy fixture' } });
+      if (mode === 'malformed') return route.fulfill({ status: 202, json: { job: { status: 'succeeded' } } });
+      return mode === 'refuse' ? route.fulfill({ status: 503, json: { error: 'Fixture dispatcher unavailable' } })
+        : route.fulfill({ status: 202, json: { job: job('succeeded'), reused: false } });
+    });
+    const emit = (event, payload) => fixture.emitJob(event, payload);
+    try {
+      await admin.goto(fixture.url + '/?mode=remote');
+      await admin.getByRole('button', { name: 'System', exact: true }).click();
+      const card = admin.locator('.remote-card').filter({ has: admin.getByText('Database & Feed Management', { exact: true }) });
+      const status = card.getByRole('status'), action = card.getByRole('button');
+      await Promise.all([admin.waitForResponse(response => response.url().endsWith('/api/jobs/recrawl')),
+        action.click()]);
+      await expect.poll(() => writes).toBe(1);
+      if (!record && !warningNegative) await expect(status).toContainText('not confirmed');
+      const observations = { refused: await card.innerText() };
+      await admin.setViewportSize({ width: 320, height: 800 });
+      await card.scrollIntoViewIfNeeded(); await admin.screenshot({ path: path.join(captureDirectory, 'recrawl-refused-320.png') });
+      if (record || warningNegative) {
+        await admin.reload(); await admin.getByRole('button', { name: 'System', exact: true }).click();
+      }
+      mode = 'warning';
+      await action.click(); await expect.poll(() => writes).toBe(2);
+      await expect(card).toContainText('7');
+      observations.warning = await card.innerText();
+      await card.scrollIntoViewIfNeeded(); await admin.screenshot({ path: path.join(captureDirectory, 'recrawl-warning-320.png') });
+      fs.writeFileSync(path.join(captureDirectory, 'recrawl-baseline.json'), JSON.stringify(observations, null, 2));
+      if (!record) await expect(status).toContainText('Fixture provider unavailable');
+      if (record || warningNegative) return;
+      // Replayed old terminal status is not confirmation of another explicit request.
+      mode = 'hold'; await action.click(); await expect.poll(() => held).toBeTruthy();
+      emit('job-status', job('succeeded'));
+      await held.abort(); held = null;
+      await expect(status).toContainText('not confirmed');
+      // A genuinely newer completion restores a useful observation without any new request.
+      emit('job-status', job('succeeded', { id: 'recrawl-fixture-1b', requestedAt: '2026-11-30T03:30:00.000Z' }));
+      await admin.clock.fastForward(5000); await expect(status).toContainText('Fixture provider unavailable');
+      await expect(status).toContainText('Reported visible images at completion: 7');
+      // Adjacent modern Vision status/reset retains its original independent behavior.
+      emit('job-status', { type: 'vision-analysis', status: 'running', progress: { message: 'Fixture vision running' } });
+      await expect(admin.getByText('Fixture vision running', { exact: true })).toBeVisible();
+      emit('job-status', { type: 'vision-analysis', status: 'succeeded', result: { taggedCount: 2 } });
+      await expect(admin.getByText('✓ Vision Analysis Completed! Tagged 2 photos.', { exact: true })).toBeVisible();
+      await admin.clock.fastForward(5000); await expect(admin.getByRole('button', { name: 'Run Vision Analysis', exact: true })).toBeVisible();
+      await expect(status).toContainText('Fixture provider unavailable');
+
+      // Real narrow/wide layout and keyboard target, with text-only200% expansion.
+      const geometry = [];
+      for (const width of [320, 1280]) {
+        await admin.setViewportSize({ width, height: 800 }); await card.scrollIntoViewIfNeeded();
+        geometry.push(await card.evaluate(el => ({ viewport: innerWidth, width: el.clientWidth, scroll: el.scrollWidth,
+          target: el.querySelector('button').getBoundingClientRect().toJSON(), text: el.innerText })));
+        assert(geometry.at(-1).scroll <= geometry.at(-1).width + 1); assert(geometry.at(-1).target.height >= 44);
+        await admin.screenshot({ path: path.join(captureDirectory, `recrawl-warning-${width}.png`) });
+      }
+      await admin.setViewportSize({ width: 320, height: 800 });
+      const zoom = await card.locator('h2, p, button').evaluateAll(nodes => {
+        const original = nodes.map(node => ({ style: node.getAttribute('style'), before: parseFloat(getComputedStyle(node).fontSize) }));
+        nodes.forEach((node, i) => {
+          node.style.setProperty('transition', 'none', 'important');
+          node.style.setProperty('font-size', `${original[i].before * 2}px`, 'important');
+        });
+        return original.map((saved, i) => ({ ...saved, after: parseFloat(getComputedStyle(nodes[i]).fontSize) }));
+      });
+      fs.writeFileSync(path.join(captureDirectory, 'recrawl-text200.json'), JSON.stringify(zoom, null, 2));
+      assert(zoom.every(({ before, after }) => Math.abs(after - before * 2) < 0.1), 'every visible text target really doubles: ' + JSON.stringify(zoom));
+      assert(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      await card.screenshot({ path: path.join(captureDirectory, 'recrawl-text200.png') });
+      fs.writeFileSync(path.join(captureDirectory, 'recrawl-text200.json'), JSON.stringify(zoom, null, 2));
+      await card.locator('h2, p, button').evaluateAll((nodes, original) => nodes.forEach((node, i) => {
+        if (original[i].style === null) node.removeAttribute('style'); else node.setAttribute('style', original[i].style);
+      }), zoom);
+      // A real held POST, duplicate keyboard activation, tab changes and terminal-before-HTTP.
+      mode = 'hold'; await action.focus(); await action.press('Enter'); await expect.poll(() => held).toBeTruthy();
+      await expect(action).toHaveAttribute('aria-disabled', 'true'); await expect(action).toBeFocused();
+      const beforeDuplicate = writes; await action.press('Enter'); await action.press('Space'); assert.equal(writes, beforeDuplicate);
+      await admin.getByRole('textbox', { name: 'Enter UseAPI.net Token' }).fill('fixture-unsent-draft');
+      await admin.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+      await admin.getByRole('button', { name: 'System', exact: true }).click();
+      const second = job('succeeded', { id: 'recrawl-fixture-2', requestedAt: '2026-11-30T04:00:00.000Z', result: { visibleCount: 0 }, progress: { message: 'Fixture second completed' } });
+      emit('job-status', second); await expect(status).toContainText('Fixture second completed');
+      await held.fulfill({ status: 202, json: { job: { ...second, status: 'queued', result: null, progress: { message: 'Obsolete queued receipt' } }, reused: true } }); held = null;
+      await expect(action).toHaveAttribute('aria-disabled', 'false'); await expect(status).toContainText('Fixture second completed');
+      await expect(status).toContainText('completion: 0');
+      // The token draft lives in RemoteControl across General view unmount, never saved.
+      await expect(admin.getByRole('textbox', { name: 'Enter UseAPI.net Token' })).toHaveValue('fixture-unsent-draft');
+      emit('recrawl-complete', { success: true, count: 999 }); emit('job-status', job('running'));
+      await admin.clock.fastForward(5000); await expect(status).toContainText('Fixture second completed');
+      // Fresh later job errors remain actionable and cannot be erased by old resets/receipts.
+      const third = job('failed', { id: 'recrawl-fixture-3', requestedAt: '2026-11-30T05:00:00.000Z', error: 'Fixture crawler refused' });
+      emit('job-status', third); await expect(status).toContainText('Fixture crawler refused');
+      for (const failure of ['lost', 'malformed', 'refuse']) {
+        mode = failure; const before = writes; await action.click(); await expect.poll(() => writes).toBe(before + 1);
+        await expect(status).toContainText('not confirmed'); await expect(action).toHaveAttribute('aria-disabled', 'false');
+        await admin.clock.fastForward(5000); assert.equal(writes, before + 1, 'no automatic request retry');
+      }
+      // Modern live terminal wins over a late lost receipt as well.
+      mode = 'hold'; await action.click(); await expect.poll(() => held).toBeTruthy();
+      const fourth = job('failed', { id: 'recrawl-fixture-4', requestedAt: '2026-11-30T06:00:00.000Z', error: 'Fixture latest failure' });
+      emit('job-status', fourth); await expect(status).toContainText('Fixture latest failure');
+      await held.abort(); held = null; await expect(action).toHaveAttribute('aria-disabled', 'false'); await expect(status).toContainText('Fixture latest failure');
+      // Cold mixed-version404 fallback uses the existing socket operation exactly once.
+      mode = 'legacy'; await admin.reload(); await admin.getByRole('button', { name: 'System', exact: true }).click();
+      await action.click(); await expect.poll(() => fixture.count('trigger-recrawl')).toBe(1);
+      await expect(status).toContainText('not confirmed');
+      emit('recrawl-complete', { success: true, count: 3, message: 'Legacy completed with fixture warnings' });
+      await expect(status).toContainText('Legacy completed with fixture warnings'); await expect(status).toContainText('completion: 3');
+      mode = 'hold'; await action.click(); await expect.poll(() => held).toBeTruthy();
+      await admin.getByRole('button', { name: 'Switch to TV View' }).click();
+      await held.fulfill({ status: 202, json: { job: job('succeeded', { id: 'disposed-owner', requestedAt: '2026-11-30T08:00:00.000Z' }) } }); held = null;
+      await admin.getByRole('button', { name: 'Switch to Remote' }).click();
+      await admin.getByRole('button', { name: 'System', exact: true }).click();
+      await expect(status).toContainText('No recrawl observed'); await expect(status).not.toContainText('7');
+      fs.writeFileSync(path.join(captureDirectory, 'recrawl-journey.json'), JSON.stringify({ geometry, requests: writes,
+        legacySocketRequests: fixture.count('trigger-recrawl'), noProviderTraffic: true, actualEffects: fixture.persistence.collections.length,
+        warningsVisible: true, receiptAndEventOrdering: true, noAutomaticRetry: true, retainedDraft: true }, null, 2));
+      assert.equal(fixture.persistence.collections.length, 0);
+    } finally { if (held) await held.abort().catch(() => {}); await admin.close(); }
+  });
+  console.log('PASS: recrawl feedback covers refusal, lost receipt, warnings, held and obsolete receipts, legacy fallback, drafts and keyboard');
+}
+
+async function runRecrawlReceiptOrdering(browser) {
+  await withFixture(browser, async ({ fixture, page }) => {
+    const admin = await page.context().newPage(); admin.setDefaultTimeout(15000);
+    let held, requests = 0, releaseExecute;
+    const emitted = [];
+    // Use a genuine existing-service submit receipt, with no provider or storage execution.
+    const { createAsyncJobService } = require('./server/jobs/jobService.js');
+    const service = createAsyncJobService({ type: 'recrawl', collections: { Fixture: [] },
+      io: { emit: (event, job) => emitted.push({ event, job }) }, getActiveCategories: () => ['Fixture'],
+      execute: () => new Promise(resolve => { releaseExecute = resolve; }),
+      now: () => new Date('2026-11-30T02:00:00Z'), createJobId: () => 'newer-requested',
+      queuedMessage: 'Newer crawl queued', startingMessage: 'Newer crawl running',
+      completeMessage: 'Newer crawl finished', failureMessage: 'Newer crawl failed' });
+    await admin.route('**/api/jobs/recrawl', route => { requests++; held = route; });
+    try {
+      await admin.goto(fixture.url + '/?mode=remote');
+      await admin.getByRole('button', { name: 'System', exact: true }).click();
+      const card = admin.getByRole('region', { name: 'Database & Feed Management', exact: true });
+      const status = card.getByRole('status'), action = card.getByRole('button');
+      await action.focus(); await action.press('Enter'); await expect.poll(() => Boolean(held)).toBe(true);
+      await action.press('Enter'); assert.equal(requests, 1);
+      const prior = { id: 'older-observed', type: 'recrawl', status: 'succeeded',
+        requestedAt: '2026-11-30T01:00:00Z', progress: { message: 'Earlier crawl completed with warnings: prior provider' }, result: { visibleCount: 7 } };
+      fixture.emitJob('job-status', prior); await expect(status).toContainText('Earlier crawl completed');
+      const receipt = await service.submit();
+      assert.equal(receipt.job.id, 'newer-requested'); assert.equal(receipt.job.status, 'queued');
+      assert(emitted.some(({ job }) => job.status === 'running'));
+      // B socket events deliberately withheld. Its newer HTTP receipt must suffice.
+      await held.fulfill({ status: 202, json: receipt }); held = null;
+      await expect(action).toHaveAttribute('aria-disabled', 'false');
+      fs.writeFileSync(path.join(captureDirectory, 'recrawl-newer-receipt-text.json'), JSON.stringify({ text: await card.innerText(), receipt, requests }, null, 2));
+      await card.screenshot({ path: path.join(captureDirectory, 'recrawl-newer-receipt.png') });
+      await expect(status).toContainText('Newer crawl queued'); await expect(status).not.toContainText('completion: 7');
+      assert.equal(requests, 1, 'no extra request or socket event needed to display B');
+      fixture.emitJob('job-status', service.getLatestJob()); await expect(status).toContainText('Newer crawl running');
+      releaseExecute({ visibleCount: 9 }); await service.waitForIdle();
+      fixture.emitJob('job-status', service.getLatestJob()); await expect(status).toContainText('Newer crawl finished');
+      // Opposite direction: newest terminal event stays against an older queued HTTP job.
+      await action.click(); await expect.poll(() => Boolean(held)).toBe(true);
+      const newest = { ...prior, id: 'latest-terminal', requestedAt: '2026-11-30T03:00:00Z', progress: { message: 'Latest completion retained' } };
+      fixture.emitJob('job-status', newest); await expect(status).toContainText('Latest completion retained');
+      await held.fulfill({ status: 202, json: receipt }); held = null;
+      await expect(action).toHaveAttribute('aria-disabled', 'false'); await expect(status).toContainText('Latest completion retained');
+      // Same job lifecycle: running progress outranks queued or same-phase HTTP data.
+      await action.click(); await expect.poll(() => Boolean(held)).toBe(true);
+      const running = { ...newest, id: 'same-job', requestedAt: '2026-11-30T04:00:00Z', status: 'running', result: null, progress: { message: 'Current running progress' } };
+      fixture.emitJob('job-status', running); await expect(status).toContainText('Current running progress');
+      await held.fulfill({ status: 202, json: { job: { ...running, status: 'queued', progress: { message: 'Old queued receipt' } }, reused: true } }); held = null;
+      await expect(action).toHaveAttribute('aria-disabled', 'false'); await expect(status).toContainText('Current running progress');
+      await action.click(); await expect.poll(() => Boolean(held)).toBe(true);
+      fixture.emitJob('job-status', { ...running, progress: { message: 'New running progress' } });
+      await expect(status).toContainText('New running progress');
+      await held.fulfill({ status: 202, json: { job: running, reused: true } }); held = null;
+      await expect(action).toHaveAttribute('aria-disabled', 'false'); await expect(status).toContainText('New running progress');
+      assert.equal(fixture.persistence.collections.length, 0); assert.equal(fixture.persistence.env.length, 0);
+      fs.writeFileSync(path.join(captureDirectory, 'recrawl-ordering.json'), JSON.stringify({ newerRealQueuedReceiptAdmittedWithoutSocket: true,
+        oppositeOrderRetained: true, sameJobRunningAndSamePhaseProgressRetained: true, requests,
+        providerCalls: 0, fixturePersistenceEffects: 0, realServiceReceipt: receipt }, null, 2));
+    } finally {
+      if (held) await held.abort().catch(() => {});
+      if (releaseExecute) { releaseExecute({ visibleCount: 9 }); await service.waitForIdle(); }
+      await admin.close();
+    }
+  });
+  console.log('PASS: recrawl real newer HTTP receipt outranks older replay while newer events and same-job progress stay protected');
 }
 
 async function runEnvironmentAdminRecovery(browser) {
@@ -3815,6 +4021,8 @@ async function main() {
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if(process.env.LUMINA_TEST_ONLY_RECRAWL_ORDERING==='1'){await runRecrawlReceiptOrdering(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_RECRAWL==='1'){await runRecrawlFeedback(browser);await runRecrawlReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_ENV_ADMIN_ADJACENT==='1'){await runEnvironmentAdminRecovery(browser);await runNewsMoodSettings(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_ENV_ADMIN==='1'){await runEnvironmentAdminRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_CATALOGUE==='1'){await runPoolCatalogueRecovery(browser);return;}
@@ -3914,6 +4122,8 @@ async function main() {
     await runScenicPoolCreation(browser);
     await runPoolCatalogueRecovery(browser);
     await runEnvironmentAdminRecovery(browser);
+    await runRecrawlFeedback(browser);
+    await runRecrawlReceiptOrdering(browser);
     await runNewsMoodSettings(browser);
     await runFeedSourceSettlementRaces(browser);
     await runFeedSourceSetup(browser);
