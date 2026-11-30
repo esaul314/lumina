@@ -2476,6 +2476,17 @@ requests only, not socket writes; physical assistive-technology and TV use
 remain unverified. Source was separately promoted in 1.1.39. Evidence:
 `.agents/instruction-archives/admin-navigation-accessibility-20261130/`.
 
+### Direct photo controls accessibility — source accepted, 2026-11-30
+
+The selected photo crop slider now has a side-aware accessible name, 44px
+Direct-only target and visible keyboard focus; pairing is a native, labelled
+switch with the existing selected-photo action and persistence behavior.
+Isolated browser tests cover both sides, keyboard and fixture persistence;
+independent review accepted the source. Existing cross-side crop debounce
+behavior is unchanged, not a general concurrency guarantee. Physical AT/TV
+and real provider behavior remain unverified; not yet released. Evidence:
+`.agents/instruction-archives/direct-photo-control-accessibility-20261130/`.
+
 ### Future product idea — simple admin mode (Alex, 2026-11-30)
 
 Consider a **simple mode** for the admin section that shows only the most
