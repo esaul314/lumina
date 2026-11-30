@@ -951,6 +951,17 @@ No next milestone is selected by this release.
   remains open. Next observe the physical TV and live pointer events before
   choosing a fix; a passing isolated browser test is not proof of resolution.
 
+## TV widget switchboard accessibility — source accepted, unreleased
+
+Seven existing click-only widget controls now use labelled native switches with
+keyboard focus and 44px targets; the existing weather-location switch gains the
+same target. Track size stays compact. Existing action, state, default and
+persistence semantics are unchanged, including the separate blue-light retry
+path. Independent review accepted the exact candidate after isolated keyboard,
+patch-parity, focus, narrow/wide and 200%-text checks; physical touch, assistive
+technology and production persistence remain unverified. No new storage, API,
+provider or C4 boundary was introduced. Source acceptance is not deployment.
+
 ## Implementation Companion
 
 For the code-shaping program that supports this roadmap, see [FUNCTIONAL_REFACTOR_ROADMAP.md](./FUNCTIONAL_REFACTOR_ROADMAP.md).
