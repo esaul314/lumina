@@ -1986,6 +1986,48 @@ async function runGeneralSwitchAccessibility(browser) {
   console.log('PASS: General settings native switches, conditional panels, drafts and intercepted patch parity');
 }
 
+async function runManualLocationAccessibility(browser) {
+  await withFixture(browser, async ({page,fixture}) => {
+    Object.assign(fixture.state,{autoLocation:false,manualLocation:{city:'Fixture',regionName:'Fixture',country:'CA',lat:12,lon:34}});
+    const remote=await page.context().newPage(), writes=[], dialogs=[];
+    let snapshot=await (await remote.request.get(fixture.url+'/api/state')).json();
+    await remote.route('**/api/state',route=>{
+      if(route.request().method()!=='PATCH')return route.continue();
+      const patch=route.request().postDataJSON();writes.push(patch);snapshot={...snapshot,...patch};return route.fulfill({status:200,json:snapshot});
+    });
+    remote.on('dialog',async dialog=>{dialogs.push(dialog.message());await dialog.accept();});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'System',exact:true}).click();
+      const labels=['LATITUDE','LONGITUDE','CITY NAME','PROVINCE / STATE','COUNTRY'];
+      const fields=labels.map(label=>remote.getByLabel(label,{exact:true}));
+      for(const field of fields)await expect(field).toHaveCount(1);
+      await expect(fields[0]).toHaveAccessibleDescription(/-90.*90/);await expect(fields[1]).toHaveAccessibleDescription(/-180.*180/);
+      await remote.getByRole('switch',{name:'Auto IP Geolocation',exact:true}).focus();await remote.keyboard.press('Tab');await expect(fields[0]).toBeFocused();
+      assert(await fields[0].evaluate(el=>parseFloat(getComputedStyle(el).outlineWidth)>=2 && getComputedStyle(el).outlineStyle!=='none'),'visible keyboard focus');
+      for(const field of fields.slice(1)){await remote.keyboard.press('Tab');await expect(field).toBeFocused();}
+      const button=remote.getByRole('button',{name:'Update Coordinates & Refresh Weather',exact:true});
+      await remote.keyboard.press('Tab');await expect(button).toBeFocused();
+      const saveBox=await button.boundingBox();assert(saveBox.width>=44&&saveBox.height>=44,'44px save target');
+      await fields[0].fill('-91');await button.click();await expect.poll(()=>dialogs.length).toBe(1);assert.equal(writes.length,0);
+      await fields[0].fill('42.25');await fields[1].fill('181');await button.click();await expect.poll(()=>dialogs.length).toBe(2);assert.equal(writes.length,0);
+      await fields[1].fill('-72.5');await fields[2].fill('   ');await button.click();await expect.poll(()=>dialogs.length).toBe(3);assert.equal(writes.length,0);
+      await fields[2].fill(' Sample City ');await fields[3].fill(' Sample Region ');await fields[4].fill(' CA ');
+      for(const width of [320,1280]){
+        await remote.setViewportSize({width,height:900});
+        for(const field of fields){await field.evaluate(el=>el.scrollIntoView({block:'center'}));const box=await field.boundingBox();assert(box.width>=44&&box.height>=44,'44px input');assert(await field.evaluate(el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth && el.scrollWidth<=el.clientWidth+1;}),'input fits viewport');}
+      }
+      await remote.setViewportSize({width:320,height:900});await remote.addStyleTag({content:'html {font-size:200% !important;}'});
+      for(const field of fields){await field.evaluate(el=>el.scrollIntoView({block:'center'}));assert(await field.evaluate(el=>{const card=el.closest('.remote-card'),r=el.getBoundingClientRect();return card.scrollWidth<=card.clientWidth+1&&r.left>=0&&r.right<=innerWidth;}),'200% form reflows');}
+      await fields[0].focus();await remote.screenshot({path:path.join(captureDirectory,'manual-location-320-text200.png')});
+      const before=fixture.events.filter(event=>event.event==='patch-state').length;
+      await button.click();await expect.poll(()=>writes.length).toBe(1);
+      assert.deepEqual(writes[0],{manualLocation:{lat:42.25,lon:-72.5,city:'Sample City',regionName:'Sample Region',country:'CA'}});
+      assert.equal(fixture.events.filter(event=>event.event==='patch-state').length,before,'synthetic patch never reaches fixture backend');
+    } finally {await remote.close();}
+  });
+  console.log('PASS: manual location labels, focus, responsive layout and intercepted validation');
+}
+
 async function runNewsMoodSettings(browser) {
   await withFixture(browser, async ({ page, fixture }) => {
     fixture.state.newsSentiment = { status: 'unobserved', score: 0, label: 'Overcast / Calm', weatherMatch: 'Cloudy', headlinesCount: 0 };
@@ -4189,6 +4231,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_POOL_CREATE==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_SETUP_JOURNEYS==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);for(const [name,run] of imageFeedsCases){await withFixture(browser,run);console.log(`PASS: ${name}`);}await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_LOCATION_DRAFT==='1'){await runManualLocationDraftControl(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_MANUAL_LOCATION==='1'){await runManualLocationAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GENERAL_SWITCHES==='1'){await runGeneralSwitchAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_WIDGET_SWITCHES==='1'){await runWidgetSwitchAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_WIDGET_ADJACENT==='1'){for(const [name,run,options] of weatherCases){await withFixture(browser,run,landscapePhotos(),options);console.log(`PASS: ${name}`);}for(const [name,run,photos] of blueLightCases){await withFixture(browser,run,photos);console.log(`PASS: ${name}`);}await runNewsMoodSettings(browser);return;}
