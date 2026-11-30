@@ -7,8 +7,8 @@ const path = require('node:path');
 const http = require('node:http');
 const source = readFileSync(path.join(__dirname, 'vision.js'), 'utf8');
 
-function fixture({ ids = [], config = {}, catalogStatus = 200, fetchImpl } = {}) {
-  const calls = [], writes = [], state = { visionConfig: config, allowOpenAiFallback: false };
+function fixture({ ids = [], config = {}, catalogStatus = 200, fetchImpl, allowFallback = false, sourceCode = source } = {}) {
+  const calls = [], writes = [], state = { visionConfig: config, allowOpenAiFallback: allowFallback };
   const fakeFs = { existsSync: () => false, writeFileSync: (_path, body) => writes.push(JSON.parse(body)) };
   const fetch = async (url, options = {}) => {
     calls.push({ url, options });
@@ -20,7 +20,7 @@ function fixture({ ids = [], config = {}, catalogStatus = 200, fetchImpl } = {})
   };
   const module = { exports: {} };
   const requireFixture = name => name === 'fs' ? fakeFs : name === '../config/state.js' ? { screensaverState: state } : name === 'path' ? path : assert.fail('Unexpected dependency');
-  compileFunction(source, ['module', 'require', '__dirname', 'fetch', 'AbortSignal', 'console'])(module, requireFixture, __dirname, fetch, AbortSignal, { log() {}, warn() {}, error() {} });
+  compileFunction(sourceCode, ['module', 'require', '__dirname', 'fetch', 'AbortSignal', 'console'])(module, requireFixture, __dirname, fetch, AbortSignal, { log() {}, warn() {}, error() {} });
   return { ...module.exports, calls, writes };
 }
 
@@ -80,5 +80,82 @@ test('authenticated catalog rejects redirect before reaching another origin', as
   } finally {
     origin.closeAllConnections(); target.closeAllConnections();
     await Promise.all([new Promise(resolve => origin.close(resolve)), new Promise(resolve => target.close(resolve))]);
+  }
+});
+
+// Both inference paths carry photo bytes; redirects must never forward them.
+test('primary and opted-in fallback reject redirected inference without leaking photo', async () => {
+  let leaked = 0;
+  const target = http.createServer((req, res) => { leaked++; req.resume(); res.end('{}'); });
+  await new Promise(resolve => target.listen(0, '127.0.0.1', resolve));
+  const origin = http.createServer((req, res) => {
+    req.resume();
+    res.writeHead(307, { location: `http://127.0.0.1:${target.address().port}/capture` });
+    res.end();
+  });
+  await new Promise(resolve => origin.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${origin.address().port}`;
+  try {
+    for (const allowFallback of [false, true]) {
+      const f = fixture({ allowFallback, config: { apiUrl: base, model: 'fixture-vl', fallbackUrl: base },
+        fetchImpl: (url, options) => {
+          if (url.endsWith('/models')) return { ok: true, json: async () => ({ data: [{ id: 'fixture-vl' }] }) };
+          if (url === 'https://fixture.invalid/photo.jpg') return { ok: true, arrayBuffer: async () => Buffer.from('private fixture') };
+          return globalThis.fetch(url, options);
+        }
+      });
+      assert.equal(await f.analyzeImageContent('https://fixture.invalid/photo.jpg'), null);
+      const posts = f.calls.filter(call => call.url.endsWith('/chat/completions'));
+      assert.equal(posts.length, allowFallback ? 2 : 1);
+      assert.ok(posts.every(call => call.options.redirect === 'error'));
+      assert.equal(f.writes.length, 0);
+    }
+    assert.equal(leaked, 0);
+  } finally {
+    origin.closeAllConnections(); target.closeAllConnections();
+    await Promise.all([new Promise(resolve => origin.close(resolve)), new Promise(resolve => target.close(resolve))]);
+  }
+});
+
+// A real 307 with the former fetch options forwards the private request body.
+test('old inference redirect behavior forwards photo bytes to target', async () => {
+  let received = '';
+  const target = http.createServer((req, res) => { req.setEncoding('utf8'); req.on('data', chunk => { received += chunk; }); req.on('end', () => { res.writeHead(500); res.end(); }); });
+  await new Promise(resolve => target.listen(0, '127.0.0.1', resolve));
+  const origin = http.createServer((req, res) => { req.resume(); res.writeHead(307, { location: `http://127.0.0.1:${target.address().port}/capture` }); res.end(); });
+  await new Promise(resolve => origin.listen(0, '127.0.0.1', resolve));
+  try {
+    const f = fixture({ sourceCode: source.replace(/\s*redirect: 'error', \/\/ Do not forward photo data to a redirected endpoint\./, ''),
+      config: { apiUrl: `http://127.0.0.1:${origin.address().port}`, model: 'fixture-vl' },
+      fetchImpl: (url, options) => {
+        if (url.endsWith('/models')) return { ok: true, json: async () => ({ data: [{ id: 'fixture-vl' }] }) };
+        if (url === 'https://fixture.invalid/photo.jpg') return { ok: true, arrayBuffer: async () => Buffer.from('private fixture') };
+        return globalThis.fetch(url, options);
+      }
+    });
+    assert.equal(await f.analyzeImageContent('https://fixture.invalid/photo.jpg'), null);
+    assert.match(received, /cHJpdmF0ZSBmaXh0dXJl/);
+  } finally {
+    origin.closeAllConnections(); target.closeAllConnections();
+    await Promise.all([new Promise(resolve => origin.close(resolve)), new Promise(resolve => target.close(resolve))]);
+  }
+});
+
+test('explicit fallback succeeds when the primary inference fails', async () => {
+  for (const key of ['', 'fixture-key']) {
+    const f = fixture({ allowFallback: true, config: { apiUrl: 'https://primary.invalid/v1', model: 'fixture-vl', fallbackUrl: 'https://fallback.invalid/v1', fallbackApiKey: key },
+      fetchImpl: (url) => {
+        if (url.endsWith('/models')) return { ok: true, json: async () => ({ data: [{ id: 'fixture-vl' }] }) };
+        if (url === 'https://fixture.invalid/photo.jpg') return { ok: true, arrayBuffer: async () => Buffer.from('private fixture') };
+        if (url.startsWith('https://primary.invalid/')) return { ok: false, status: 503 };
+        if (url.startsWith('https://fallback.invalid/')) return { ok: true, json: async () => ({ choices: [{ message: { content: '{"isSunny":true}' } }] }) };
+        throw new Error('Unexpected fixture request');
+      }
+    });
+    assert.equal((await f.analyzeImageContent('https://fixture.invalid/photo.jpg')).isSunny, true);
+    const fallback = f.calls.find(call => call.url.startsWith('https://fallback.invalid/'));
+    assert.equal(fallback.options.redirect, 'error');
+    assert.equal(fallback.options.headers.Authorization, key ? `Bearer ${key}` : undefined);
+    assert.equal(f.writes.length, 1);
   }
 });

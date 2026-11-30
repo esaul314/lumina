@@ -172,6 +172,7 @@ async function analyzeImageContent(imageUrl, title = '') {
       method: 'POST',
       headers: headers,
       body: JSON.stringify(payload),
+      redirect: 'error', // Do not forward photo data to a redirected endpoint.
       signal: AbortSignal.timeout(45000)
     });
 
@@ -217,6 +218,7 @@ async function analyzeImageContent(imageUrl, title = '') {
         method: 'POST',
         headers: headers,
         body: JSON.stringify(payload),
+        redirect: 'error', // Preserve the configured fallback's privacy boundary.
         signal: AbortSignal.timeout(30000)
       });
 
