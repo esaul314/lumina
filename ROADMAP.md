@@ -2562,6 +2562,32 @@ initial mode, how users discover and switch modes, and how mode preference is
 remembered as part of the design. This is a future roadmap idea, not selected
 implementation work or a change to current priorities.
 
+### Product feedback — Vision and Image Feeds (Alex, 2026-11-30)
+
+- **Vision analysis setup and recovery.** Investigate why analysis is failing
+  and make its provider/model setup discoverable and configurable in the admin
+  experience. Existing primary and fallback fields are nested under News &
+  Weather Mood and hidden while that toggle is off; they are not hardcoded.
+  Trace runtime/provider availability before deciding the recovery repair. Preserve credentials securely, existing
+  settings and user data; provide honest actionable status for unavailable
+  providers/models, test configuration persistence and failure/recovery, and
+  do not assume live provider availability from a fixture. Address the known
+  narrow-screen Vision settings overflow as part of the relevant UX review.
+- **Independent Rating Deck ergonomics.** Review the whole rating journey and
+  make its layout more intuitive, ergonomic and compact while retaining photo
+  context, existing selection/actions and accessibility. Evaluate narrow and
+  wide screens, enlarged text, keyboard, touch targets and failure states; do
+  not trade clarity or image visibility for density.
+- **Image Feeds menus and forms.** Review all or most journeys in this tab,
+  not only the Rating Deck, and improve them for compact, intuitive and
+  ergonomic use. Preserve in-progress drafts, saved preferences and existing
+  effects, and test realistic mobile/desktop and enlarged-text layouts. Sequence
+  changes as bounded independently reviewed milestones rather than declaring the
+  whole tab finished after a single control fix.
+
+These are open product requests, not claims of delivery. The Vision runtime
+failure already observed may have more than one cause and needs fresh diagnosis.
+
 ### High priority
 
 - **Remember QR & IP Badge visibility; default off — Alex, 2026-11-27.**
