@@ -7878,3 +7878,38 @@ give only non-expiry fixtures a sufficient budget, and retain dedicated expiry
 oracles unchanged. Supported test-file concurrency can avoid cold loopback
 admission contention; never change the provider's production deadline to make a
 resource-constrained fixture pass.
+
+
+## Keep occasional setup drafts separate from request receipts — 2026-11-30
+
+A fire-and-forget creation action must not erase a form before its request settles.
+Keep name/chips/unchipped text and the serialization lock in the existing mounted
+owner across panel/tab changes; derive one payload without mutating that draft.
+For occasional setup, retaining the draft even after success with an explicit
+next-form reset is simpler than coupling asynchronous acknowledgement to automatic
+clearing. Newer edits remain editable, and a historical receipt names the submitted
+target rather than pretending it describes current global state.
+
+Use the existing narrow receipt/read model, not an unconditional full-state
+refetch. A missing-entry projection can preserve disconnected-socket operation,
+but admit it only against the observed unchanged catalogue; newer references,
+observed deletion, existing targets or unknown shapes must refuse stale insertion.
+Preserve legacy aliases independently instead of declaring divergent raw maps
+canonical. No admission result is permission to clear another draft.
+
+After a lost/refused receipt, an explicit read-only status check avoids blindly
+repeating creation/crawl. A matching observation is not proof of who created it or
+that disk persistence succeeded; test runtime/file disagreement with the existing
+writer disabled. Reuse actual routes in the private fixture: an old hardcoded empty
+list cannot qualify recovery of a pool already created by the real POST. Keep that
+fixture refinement opt-in so unrelated journeys retain exact defaults. Existing
+local React state, keyword projection, transport and fixtures suffice; no new
+settings/request framework, store, scheduler or provider probe is warranted.
+
+Validate every catalogue row before concluding that a missing lookup proves
+absence. Skipping malformed or unknown identities can unlock a duplicate setup
+request after a lost success. Decode the existing narrow projections and refuse
+ambiguous duplicate names before lookup, even when the malformed/duplicate row
+is unrelated or follows a valid match. Preserve valid empty/matching/different
+controls, draft retention and explicit read recovery; a sound server duplicate
+guard does not turn an unusable client observation into evidence of absence.

@@ -1277,6 +1277,61 @@ new dependency/store/backend/schema/provider or arrangement redesign. Source
 acceptance did not deploy, write live settings, push or change Spotlight.
 Evidence owner: `.agents/instruction-archives/image-feeds-source-setup-20261129/repair-r2/`.
 
+### Recoverable scenic-pool creation — independently accepted R2 source, unreleased, 2026-11-30
+
+Selected as the original batch's final source milestone (2/3 accepted at intake),
+following the Image Feeds assessment's unassessed setup journey. The actual1.1.31
+private build clears the name/chips/unchipped text before a held POST settles,
+leaves Create enabled and has31pxCreate/22pxAdd/8×14pxremove targets. The two submit
+paths swallow failure and refetch whole state; unchipped text is lost on tab exit.
+
+The accepted source consolidates the existing creation draft/request facts in the
+mounted remote owner and uses one awaited accessible form. Name, chips and newer
+unchipped text survive pending/refused/lost/wrong receipts and panel/tab/order/focus
+changes. Drafts remain after success too; explicit Start another pool clears the
+form, not server work. A different deliberate name can be entered directly.
+Inline validation,44px controls and narrow/200percent text retain supported plain
+keyword separators/phrase order, comma-name normalization and reserved-name rules.
+These are keyword-driven scenic pools: creation still starts the existing crawl,
+not a G5 manual image feed. No provider-availability or disk-persistence claim.
+
+Only the narrow pool receipt is consumed. A missing-pool observation is admitted
+into unchanged catalogue aliases to preserve disconnected-socket creation; newer
+canonical catalogue references (including observed deletion), existing entries and
+unsupported shapes refuse stale insertion. Other settings, current pool, photos
+and frame are untouched; no full response/refetch replaces newer state. Receipt
+wording is historical server-reported fact, not a claim of current admission.
+Recovery validates the entire catalogue before matching or declaring absence:
+malformed rows or duplicate identities, including unrelated rows after a valid
+match, leave the read unconfirmed and same-name retry blocked. A genuinely valid
+empty list remains a point-in-time absence control; no automatic retry is added.
+After uncertainty the unchanged form requires an explicit read-only Check pool
+status, distinguishing missing, matching, different and unavailable runtime facts.
+No automatic POST retry or list replacement; explicit reset abandons local draft
+only, never cancels a server operation or proves absence. Existing duplicate guards
+still protect later deliberate creation. Network deadlines/cancel/global CAS and
+durable drafts are not introduced. The best-effort writer can differ from runtime;
+fixture disabled-writer checks prevent falsely claiming disk success.
+
+Real existing POST/GET routes, conditional observations, isolated codec/disk reads
+and built before/after fixtures cover held/newer/unmount, read failures, lost
+success, differing/removed pools and late receipt after observed deletion. Existing
+Image Feeds arrangement/source setup and settlement coverage remains required.
+Backend/transport/codec/crawler/runtime/storage and modeled C4 responsibilities
+are unchanged; no new store/dependency/controller/model redraw. Vision overflow,
+G4/G5 identity/durability prerequisites, deletion/policy redesign, Spotlight and
+the two later cycles remain excluded. Physical touch/AT/native zoom/provider health
+remain unverified. Parent binding and independent R2 review ACCEPT resolve the
+R1 malformed-catalogue blocker; the actual lost-success replay and46independent
+pure checks preserve valid controls and the separate server duplicate guard.
+Bound967shared/6affectedbrowser checks, fresh sourceSetup strict/no-added and exact
+retained478native/13sensor/3compiler/eightotherstrict graphs remain valid; only
+acceptance prose differs from the frozen candidate, no heavy checks repeated.
+Source accepted and committed only; current release remains1.1.31. No version,
+deployment, restart, push, live/provider writes or next-source work is authorized
+by source acceptance. Parent owns batch closeout and any later release decision.
+Evidence owner: `.agents/instruction-archives/scenic-pool-create-20261130/repair-r2/acceptance.json`.
+
 ### Responsive remote header — independently reviewed and released in1.1.14
 
 Built baseline320/375px logo and floating mode switch collide; switch height35px.
