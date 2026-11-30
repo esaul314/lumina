@@ -1018,7 +1018,7 @@ provider behavior, production persistence, physical touch and assistive technolo
 remain unverified. No new storage, API or C4 boundary was introduced. Source
 acceptance was followed by the separately authorized 1.1.38 release.
 
-## Manual location form accessibility — source accepted, unreleased
+## Manual location form accessibility — released in 1.1.39
 
 Five existing manual-location fields now have associated labels, visible keyboard
 focus and 44px targets. Existing coordinate ranges are described nonvisually and
@@ -1026,8 +1026,8 @@ paired fields reflow at enlarged text sizes. Existing validation, alerts, payloa
 provider and persistence behavior are unchanged. Independent review accepted the
 exact candidate after isolated keyboard, validation, reflow and intercepted PATCH
 checks. Real provider/persistence behavior, physical touch, assistive technology
-and exact coordinate boundary values remain unverified. Source only; no release,
-push, new API, storage or C4 boundary is implied.
+and exact coordinate boundary values remain unverified. Released in 1.1.39;
+no new API, storage or C4 boundary is implied.
 
 ## Implementation Companion
 
@@ -2497,6 +2497,17 @@ independent review accepted the source. Existing cross-side crop debounce
 behavior is unchanged, not a general concurrency guarantee. Physical AT/TV
 and real provider behavior remain unverified; released in 1.1.40. Evidence:
 `.agents/instruction-archives/direct-photo-control-accessibility-20261130/`.
+
+### TV mood choices accessibility — source accepted, 2026-11-30
+
+Four Direct Control mood choices now use native keyboard-accessible buttons
+with selected state, preserving the existing theme action. At narrow widths
+and enlarged text, the mood grid and adjacent manual controls reflow. Empty
+state follows the existing displayed Zen default; unknown themes are not
+invented as a selection. Independent source review and fixture keyboard,
+state, patch and responsive checks passed; physical TV/AT and live persistence
+remain unverified. Not yet released. Evidence:
+`.agents/instruction-archives/mood-choice-accessibility-20261130/`.
 
 ### Future product idea — simple admin mode (Alex, 2026-11-30)
 
