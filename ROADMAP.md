@@ -2633,6 +2633,19 @@ actual providers, storage durability, physical touch and assistive technology
 remain unverified. This is one bounded part of the wider Image Feeds UX request.
 Evidence: `.agents/instruction-archives/source-compact-20261130/`.
 
+### Google Photos Picker setup — source accepted, 2026-11-30
+
+The setup fields have associated labels, keyboard focus and useful missing-field
+and unconfirmed-save feedback. A bounded request prevents indefinite UI locking;
+no retry is automatic, and a late success cannot navigate after leaving the
+Image Feeds view. A confirmed save after departure offers an explicit continue
+link. Credential save and Google authorization remain distinct. A timed-out
+server write may still have succeeded; manual retry can overlap a late write,
+since the endpoint has no conditional-write contract. Independent review and
+isolated fake-credential/browser tests passed. Source-only until qualified
+release; real credentials, storage and Google authorization were not tested.
+Evidence: `.agents/instruction-archives/google-picker-setup-20261130/`.
+
 ### Product feedback — Vision and Image Feeds (Alex, 2026-11-30)
 
 - **Vision analysis setup and recovery.** Investigate why analysis is failing
