@@ -2,7 +2,19 @@
 
 Last updated: 2026-11-30
 
-## Current release — 1.1.45, compact Scenic Feed Source Manager
+## Current release — 1.1.46, recoverable Google Picker setup
+
+The Image Feeds setup has labelled fields, inline validation and uncertain-save
+feedback, a bounded wait and no automatic retry. A delayed success cannot
+redirect after leaving the view; users can explicitly continue authorization.
+The single promotion preserved photos, comments, history and prior manual-active
+intent; guarded served-bundle checks delivered no application mutations. Actual
+Google authorization, credential durability, physical TV, touch, assistive
+technology and live downgrade remain unverified. A manual retry after timeout
+can overlap a late server write; the endpoint has no conditional-write contract.
+Evidence: `.agents/instruction-archives/google-picker-release-20261130/`.
+
+## Previous release — 1.1.45, compact Scenic Feed Source Manager
 
 Source names, on/off controls and request status remain visible while parameter
 editors open on demand. Per-pool drafts and open state survive panel navigation;
@@ -2633,7 +2645,7 @@ actual providers, storage durability, physical touch and assistive technology
 remain unverified. This is one bounded part of the wider Image Feeds UX request.
 Evidence: `.agents/instruction-archives/source-compact-20261130/`.
 
-### Google Photos Picker setup — source accepted, 2026-11-30
+### Google Photos Picker setup — released in 1.1.46, 2026-11-30
 
 The setup fields have associated labels, keyboard focus and useful missing-field
 and unconfirmed-save feedback. A bounded request prevents indefinite UI locking;
@@ -2642,8 +2654,8 @@ Image Feeds view. A confirmed save after departure offers an explicit continue
 link. Credential save and Google authorization remain distinct. A timed-out
 server write may still have succeeded; manual retry can overlap a late write,
 since the endpoint has no conditional-write contract. Independent review and
-isolated fake-credential/browser tests passed. Source-only until qualified
-release; real credentials, storage and Google authorization were not tested.
+isolated fake-credential/browser tests passed. Released in 1.1.46; real
+credentials, storage and Google authorization were not tested.
 Evidence: `.agents/instruction-archives/google-picker-setup-20261130/`.
 
 ### Product feedback — Vision and Image Feeds (Alex, 2026-11-30)
