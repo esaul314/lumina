@@ -2,7 +2,18 @@
 
 Last updated: 2026-11-30
 
-## Current release — 1.1.41, accessible TV mood choices
+## Current release — 1.1.42, accessible Rating Deck photo controls
+
+Rating Deck crop and portrait-pairing controls now have accessible names,
+visible focus and 44px targets; the pairing switch has stable checked semantics.
+Deck navigation and photo controls reflow at enlarged text. Existing selected
+photo, action and storage behavior are unchanged. The single promotion preserved
+photos, comments, history and prior manual-active intent; guarded served-bundle
+checks delivered no application mutations. Actual provider/durability, physical
+TV, touch, assistive technology and live downgrade remain unverified. Evidence:
+`.agents/instruction-archives/deck-photo-control-release-20261130/`.
+
+## Previous release — 1.1.41, accessible TV mood choices
 
 TV mood choices now use native keyboard-accessible buttons exposing selection;
 the mood grid and adjacent manual controls reflow at enlarged text. Existing
@@ -2519,14 +2530,14 @@ state, patch and responsive checks passed; physical TV/AT and live persistence
 remain unverified. Released in 1.1.41. Evidence:
 `.agents/instruction-archives/mood-choice-accessibility-20261130/`.
 
-### Rating Deck photo controls accessibility — source accepted, 2026-11-30
+### Rating Deck photo controls accessibility — released in 1.1.42, 2026-11-30
 
 The independent Rating Deck crop slider has an accessible name, visible focus
 and 44px target; portrait pairing is a stable labelled native switch. Selected
 photo actions and storage are unchanged. Narrow enlarged-text navigation, crop
 and pairing rows reflow. Independent review and isolated keyboard/pointer,
 selected-photo persistence and adjacent Deck checks passed. This is not a
-physical TV/AT, provider or live-data guarantee; source is not yet released.
+physical TV/AT, provider or live-data guarantee; released in 1.1.42.
 Evidence: `.agents/instruction-archives/deck-photo-control-accessibility-20261130/`.
 
 ### Future product idea — simple admin mode (Alex, 2026-11-30)
