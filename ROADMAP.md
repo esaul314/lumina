@@ -2609,6 +2609,18 @@ technology and production persistence remain unverified. This is one bounded
 step, not a claim that the entire Image Feeds tab is redesigned. Evidence:
 `.agents/instruction-archives/deck-hierarchy-20261130/`.
 
+### Compact Scenic Feed Source Manager — source accepted, 2026-11-30
+
+Each source keeps its name, on/off state and request status visible. Parameter
+editors open on demand with configured counts; per-pool drafts and expansion
+survive panel navigation, and failures keep visible recovery actions. Keyboard
+focus stays on an open editor or visible status. Paired fixtures show a shorter
+source grid at narrow and wide sizes; source settlement, pool and arrangement
+journeys and independent review passed. Source-only until qualified release;
+actual providers, storage durability, physical touch and assistive technology
+remain unverified. This is one bounded part of the wider Image Feeds UX request.
+Evidence: `.agents/instruction-archives/source-compact-20261130/`.
+
 ### Product feedback — Vision and Image Feeds (Alex, 2026-11-30)
 
 - **Vision analysis setup and recovery.** Investigate why analysis is failing
