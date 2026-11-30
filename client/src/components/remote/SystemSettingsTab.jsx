@@ -393,158 +393,57 @@ function GeneralSettingsTab({
                   ? state.physicalWeather.weatherMatch : news?.weatherMatch || 'Cloudy'}</strong></div>
               <p className="news-mood-note">Matching photos are preferred when available, not guaranteed. Snow or rain takes priority; otherwise the news mood or Cloudy fallback is used.</p>
               </section>
-              <div style={{
-                marginTop: '12px',
-                borderTop: '1px solid rgba(255,255,255,0.05)',
-                paddingTop: '12px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '8px'
-              }}>
-                <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--accent-color)', opacity: 0.9 }}>Vision API Settings</span>
-                
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                  <span style={{ fontSize: '0.7rem', opacity: 0.5 }}>Primary API URL</span>
-                  <input
-                    type="text"
-                    placeholder="http://localhost:8100/v1"
-                    value={state.visionConfig?.apiUrl || ''}
-                    onChange={(e) => actions.updateVisionConfig({ ...state.visionConfig, apiUrl: e.target.value })}
-                    style={{
-                      background: 'rgba(0,0,0,0.3)',
-                      border: '1px solid rgba(255,255,255,0.1)',
-                      borderRadius: '6px',
-                      color: '#fff',
-                      padding: '6px 8px',
-                      fontSize: '0.75rem',
-                      outline: 'none'
-                    }}
-                  />
-                </div>
-
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', flex: 1 }}>
-                    <span style={{ fontSize: '0.7rem', opacity: 0.5 }}>Model ID</span>
-                    <input
-                      type="text"
-                      placeholder="qwen-vl"
-                      value={state.visionConfig?.model || ''}
-                      onChange={(e) => actions.updateVisionConfig({ ...state.visionConfig, model: e.target.value })}
-                      style={{
-                        background: 'rgba(0,0,0,0.3)',
-                        border: '1px solid rgba(255,255,255,0.1)',
-                        borderRadius: '6px',
-                        color: '#fff',
-                        padding: '6px 8px',
-                        fontSize: '0.75rem',
-                        outline: 'none'
-                      }}
-                    />
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', flex: 1 }}>
-                    <span style={{ fontSize: '0.7rem', opacity: 0.5 }}>API Key (Optional)</span>
-                    <input
-                      type="password"
-                      placeholder="None"
-                      value={state.visionConfig?.apiKey || ''}
-                      onChange={(e) => actions.updateVisionConfig({ ...state.visionConfig, apiKey: e.target.value })}
-                      style={{
-                        background: 'rgba(0,0,0,0.3)',
-                        border: '1px solid rgba(255,255,255,0.1)',
-                        borderRadius: '6px',
-                        color: '#fff',
-                        padding: '6px 8px',
-                        fontSize: '0.75rem',
-                        outline: 'none'
-                      }}
-                    />
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.8rem', paddingTop: '6px' }}>
-                  <span style={{ opacity: 0.6 }}>Allow Fallback API</span>
-                  <div
-                    className='switch-wrapper'
-                    style={{ transform: 'scale(0.85)', transformOrigin: 'right center' }}
-                    onClick={() => actions.toggleAllowOpenAiFallback(!state.allowOpenAiFallback)}
-                  >
-                    <span className={`switch-slider ${state.allowOpenAiFallback ? 'checked' : ''}`}></span>
-                  </div>
-                </div>
-
-                {state.allowOpenAiFallback && (
-                  <div style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '8px',
-                    background: 'rgba(0,0,0,0.15)',
-                    padding: '10px',
-                    borderRadius: '8px',
-                    border: '1px solid rgba(255,255,255,0.03)',
-                    marginTop: '4px'
-                  }}>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                      <span style={{ fontSize: '0.65rem', opacity: 0.5 }}>Fallback API URL</span>
-                      <input
-                        type="text"
-                        placeholder="https://api.openai.com/v1"
-                        value={state.visionConfig?.fallbackUrl || ''}
-                        onChange={(e) => actions.updateVisionConfig({ ...state.visionConfig, fallbackUrl: e.target.value })}
-                        style={{
-                          background: 'rgba(0,0,0,0.3)',
-                          border: '1px solid rgba(255,255,255,0.1)',
-                          borderRadius: '6px',
-                          color: '#fff',
-                          padding: '4px 6px',
-                          fontSize: '0.7rem',
-                          outline: 'none'
-                        }}
-                      />
-                    </div>
-
-                    <div style={{ display: 'flex', gap: '6px' }}>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', flex: 1 }}>
-                        <span style={{ fontSize: '0.65rem', opacity: 0.5 }}>Fallback Model</span>
-                        <input
-                          type="text"
-                          placeholder="gpt-4o"
-                          value={state.visionConfig?.fallbackModel || ''}
-                          onChange={(e) => actions.updateVisionConfig({ ...state.visionConfig, fallbackModel: e.target.value })}
-                          style={{
-                            background: 'rgba(0,0,0,0.3)',
-                            border: '1px solid rgba(255,255,255,0.1)',
-                            borderRadius: '6px',
-                            color: '#fff',
-                            padding: '4px 6px',
-                            fontSize: '0.7rem',
-                            outline: 'none'
-                          }}
-                        />
-                      </div>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', flex: 1 }}>
-                        <span style={{ fontSize: '0.65rem', opacity: 0.5 }}>Fallback Key</span>
-                        <input
-                          type="password"
-                          placeholder="sk-..."
-                          value={state.visionConfig?.fallbackApiKey || ''}
-                          onChange={(e) => actions.updateVisionConfig({ ...state.visionConfig, fallbackApiKey: e.target.value })}
-                          style={{
-                            background: 'rgba(0,0,0,0.3)',
-                            border: '1px solid rgba(255,255,255,0.1)',
-                            borderRadius: '6px',
-                            color: '#fff',
-                            padding: '4px 6px',
-                            fontSize: '0.7rem',
-                            outline: 'none'
-                          }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
             </div>
           )}
+          <section className="vision-api-settings" aria-label="Vision API settings">
+            <span className="vision-api-heading">Vision API Settings</span>
+            <label>Primary API URL
+              <input className="vision-api-input" type="text" placeholder="http://localhost:8100/v1"
+                value={state.visionConfig?.apiUrl || ''}
+                onChange={(e) => actions.updateVisionConfig({ ...state.visionConfig, apiUrl: e.target.value })} />
+            </label>
+            <div className="vision-api-fields">
+              <label>Model ID
+                <input className="vision-api-input" type="text" placeholder="qwen-vl"
+                  value={state.visionConfig?.model || ''}
+                  onChange={(e) => actions.updateVisionConfig({ ...state.visionConfig, model: e.target.value })} />
+              </label>
+              <label>API Key (Optional)
+                <input className="vision-api-input" type="password" placeholder="None"
+                  value={state.visionConfig?.apiKey || ''}
+                  onChange={(e) => actions.updateVisionConfig({ ...state.visionConfig, apiKey: e.target.value })} />
+              </label>
+            </div>
+            <div className="vision-api-fallback-toggle">
+              <span>Allow Fallback API</span>
+              <button type="button" role="switch" aria-label="Allow Fallback API"
+                aria-checked={Boolean(state.allowOpenAiFallback)} className="switch-wrapper tv-widget-switch"
+                onClick={() => actions.toggleAllowOpenAiFallback(!state.allowOpenAiFallback)}>
+                <span className={`switch-slider ${state.allowOpenAiFallback ? 'checked' : ''}`}></span>
+              </button>
+            </div>
+            {state.allowOpenAiFallback && (
+              <div className="vision-api-fallback">
+                <label>Fallback API URL
+                  <input className="vision-api-input" type="text" placeholder="https://api.openai.com/v1"
+                    value={state.visionConfig?.fallbackUrl || ''}
+                    onChange={(e) => actions.updateVisionConfig({ ...state.visionConfig, fallbackUrl: e.target.value })} />
+                </label>
+                <div className="vision-api-fields">
+                  <label>Fallback Model
+                    <input className="vision-api-input" type="text" placeholder="gpt-4o"
+                      value={state.visionConfig?.fallbackModel || ''}
+                      onChange={(e) => actions.updateVisionConfig({ ...state.visionConfig, fallbackModel: e.target.value })} />
+                  </label>
+                  <label>Fallback Key
+                    <input className="vision-api-input" type="password" placeholder="sk-..."
+                      value={state.visionConfig?.fallbackApiKey || ''}
+                      onChange={(e) => actions.updateVisionConfig({ ...state.visionConfig, fallbackApiKey: e.target.value })} />
+                  </label>
+                </div>
+              </div>
+            )}
+          </section>
         </div>
       </div>
 

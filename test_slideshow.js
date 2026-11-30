@@ -1986,6 +1986,52 @@ async function runGeneralSwitchAccessibility(browser) {
   console.log('PASS: General settings native switches, conditional panels, drafts and intercepted patch parity');
 }
 
+async function runVisionSettingsAccessibility(browser) {
+  await withFixture(browser, async ({page,fixture}) => {
+    fixture.state.alignWeather=false;
+    fixture.state.allowOpenAiFallback=false;
+    fixture.state.visionConfig={apiUrl:'http://fixture.invalid/v1',model:'old-vl',apiKey:'',fallbackUrl:'',fallbackModel:'',fallbackApiKey:''};
+    const remote=await page.context().newPage(), writes=[];
+    let simulated={...fixture.state};
+    await remote.route('**/api/state', route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      const patch=route.request().postDataJSON(); writes.push(patch); simulated={...simulated,...patch};
+      return route.fulfill({status:200,json:simulated});
+    });
+    try {
+      await remote.goto(fixture.url+'/?mode=remote'); await remote.getByRole('button',{name:'System',exact:true}).click();
+      const section=remote.getByRole('region',{name:'Vision API settings'});
+      await expect(section).toBeVisible(); assert.equal(writes.length,0,'opening settings does not write');
+      const url=section.getByLabel('Primary API URL',{exact:true}); await expect(url).toHaveValue('http://fixture.invalid/v1');
+      const fallback=section.getByRole('switch',{name:'Allow Fallback API'});
+      await expect(fallback).toHaveAttribute('aria-checked','false');
+      await expect(section.getByLabel('Fallback Model',{exact:true})).toHaveCount(0);
+      await fallback.focus(); await remote.keyboard.press('Space'); await expect(fallback).toHaveAttribute('aria-checked','true');
+      assert.deepEqual(writes.at(-1),{allowOpenAiFallback:true});
+      for (const label of ['Primary API URL','Model ID','API Key (Optional)','Fallback API URL','Fallback Model','Fallback Key']) {
+        const input=section.getByLabel(label,{exact:true}); await expect(input).toBeVisible(); await input.focus();
+        assert(await input.evaluate(el=>{const s=getComputedStyle(el),r=el.getBoundingClientRect();return s.outlineStyle!=='none'&&parseFloat(s.outlineWidth)>=2&&r.width>=44&&r.height>=44;}),label+' focus and target');
+      }
+      await section.getByLabel('Model ID',{exact:true}).fill('new-vl');
+      await expect.poll(()=>writes.at(-1)?.visionConfig?.model).toBe('new-vl');
+      assert.equal(writes.at(-1).visionConfig.apiUrl,'http://fixture.invalid/v1');
+      await remote.getByRole('switch',{name:'News & weather mood'}).click(); await expect(section).toBeVisible();
+      await remote.getByRole('switch',{name:'News & weather mood'}).click(); await expect(section).toBeVisible();
+      await remote.setViewportSize({width:320,height:900}); await remote.addStyleTag({content:'html {font-size:200% !important}'});
+      for (const label of ['Primary API URL','Model ID','API Key (Optional)','Fallback API URL','Fallback Model','Fallback Key']) {
+        const input=section.getByLabel(label,{exact:true}); await input.scrollIntoViewIfNeeded();
+        assert(await input.evaluate(el=>{const r=el.getBoundingClientRect(),card=el.closest('.remote-card');return r.left>=0&&r.right<=innerWidth&&r.width>=44&&r.height>=44&&card.scrollWidth<=card.clientWidth+1;}),label+' fits');
+      }
+      assert(await section.evaluate(el=>{const label=el.querySelector(':scope > label'), input=label.querySelector('input');return label.getBoundingClientRect().bottom-input.getBoundingClientRect().bottom<=2;}),'primary label does not create empty vertical space');
+      await section.screenshot({path:path.join(captureDirectory,'vision-settings-320-text200.png')});
+      await fallback.focus(); await remote.keyboard.press('Enter'); await expect(fallback).toHaveAttribute('aria-checked','false');
+      assert.deepEqual(writes.at(-1),{allowOpenAiFallback:false});
+      assert.equal(fixture.events.filter(e=>e.event==='patch-state').length,0,'no fixture backend writes delivered');
+    } finally {await remote.close();}
+  });
+  console.log('PASS: Vision settings discoverability, keyboard, isolated patch parity and responsive layout');
+}
+
 async function runGeneralRangeAccessibility(browser) {
   await withFixture(browser, async ({page,fixture}) => {
     fixture.state.alignTimeOfDay=true;
@@ -4487,6 +4533,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_POOL_CREATE==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_SETUP_JOURNEYS==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);for(const [name,run] of imageFeedsCases){await withFixture(browser,run);console.log(`PASS: ${name}`);}await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_LOCATION_DRAFT==='1'){await runManualLocationDraftControl(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_VISION_SETTINGS==='1'){await runVisionSettingsAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GENERAL_RANGE==='1'){await runGeneralRangeAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DECK_PHOTO_ACCESS==='1'){await runDeckPhotoControlAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MOOD_CHOICE==='1'){await runMoodChoiceAccessibility(browser);return;}
