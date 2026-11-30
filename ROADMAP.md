@@ -2453,6 +2453,18 @@ Goal: expand Lumina from a static-photo ambient display into a broader media eng
 These items came from a source-and-documentation consistency sweep. They are
 design work, not claims that the current behavior has already been changed.
 
+### Future product idea — simple admin mode (Alex, 2026-11-30)
+
+Consider a **simple mode** for the admin section that shows only the most
+important controls. Other settings should start with reasonable defaults and
+remain available to change in normal mode. Define which controls are essential
+and what the defaults should be through a UI/UX review before implementation.
+Switching modes must not silently reset existing settings or overwrite changes
+made in normal mode; hidden controls retain their actual values. Decide the
+initial mode, how users discover and switch modes, and how mode preference is
+remembered as part of the design. This is a future roadmap idea, not selected
+implementation work or a change to current priorities.
+
 ### High priority
 
 - **Remember QR & IP Badge visibility; default off — Alex, 2026-11-27.**
