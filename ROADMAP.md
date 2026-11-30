@@ -515,7 +515,7 @@ consideration: plan nonvisual descriptions and an honest way to convey gaps,
 stale/unavailable states without reintroducing visible chart labels. No weather
 implementation is included in the recrawl-feedback milestone.
 
-Source accepted (unreleased): chart text and numbers removed, retaining the
+Released in 1.1.35: chart text and numbers removed, retaining the
 nonvisual chart summary and a separate conditional history-status cue for
 partial, gapped, retained and unavailable observations. Existing series and
 refresh continuity remain; candidate checks and independent review are recorded
