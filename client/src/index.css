@@ -2613,12 +2613,8 @@ summary.remote-section-title::-webkit-details-marker {
 }
 
 /* Two independent numeric scales share an elapsed axis, never an outdoor timestamp. */
-.indoor-sparkline { display: grid; grid-template-rows: 14px 28px 14px; gap: 1px; height: 58px; min-width: 0; max-width: 100%; margin: 0; font-size: 12px; line-height: 14px; letter-spacing: 0; white-space: normal; color: #f0f6ff; text-shadow: 0 1px 2px #000c; }
-.indoor-sparkline figcaption, .sparkline-time-axis { display: flex; justify-content: space-between; gap: 4px; min-width: 0; }
-.indoor-sparkline span { color: inherit; margin: 0; white-space: nowrap; }
-.sparkline-legend { display: inline-flex; align-items: center; gap: 3px; }
-.sparkline-legend i { display: inline-block; width: 12px; border-top: 1px solid #eddbc6; }
-.sparkline-legend.humidity i { border-color: #c8e1ee; border-top-style: dashed; }
+.indoor-history-status { min-height: 1.167em; line-height: 1.167; font-size: 12px; overflow-wrap: anywhere; color: #f0f6ff; text-shadow: 0 1px 2px #000c; }
+.indoor-sparkline { height: 28px; min-width: 0; max-width: 100%; margin: 0; }
 .indoor-sparkline svg { display: block; width: 100%; height: 28px; overflow: hidden; filter: drop-shadow(0 1px 1px #000b); }
 .indoor-sparkline path { fill: none; stroke-width: 1.2; }
 .indoor-sparkline .temperature path, .indoor-sparkline .temperature circle { stroke: #eddbc6; }

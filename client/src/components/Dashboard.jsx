@@ -65,18 +65,12 @@ const loadImageMeta = (url, timeoutMs = 8000) => new Promise((resolve, reject) =
 
 function IndoorSparkline({ chart }) {
   return <figure className="indoor-sparkline" role="img" aria-label={chart.summary}>
-    <figcaption aria-label="Independent vertical scales" title="Independent vertical scales">
-      {chart.series.map(series => <span key={series.key} className={`sparkline-legend ${series.key}`}>
-        <i aria-hidden="true" />{series.label} {series.scale}{series.unit}
-      </span>)}
-    </figcaption>
     <svg viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
       {chart.series.map(series => <g key={series.key} className={series.key}>
         {series.path && <path d={series.path} vectorEffect="non-scaling-stroke" />}
         {series.singletons.map((point, index) => <circle key={index} cx={point.x} cy={point.y} r="1.5" vectorEffect="non-scaling-stroke" />)}
       </g>)}
     </svg>
-    <div className="sparkline-time-axis" aria-hidden="true"><span>−24h</span><span>{chart.compactText}</span><span>{chart.endLabel}</span></div>
   </figure>;
 }
 
@@ -980,6 +974,12 @@ function Dashboard({ state, socket, connectionInfo, allowScreensaverDismissal = 
                         {' · '}<abbr title="Relative humidity">{formatEnvironmentMetric(environment.indoor.humidityPercent)}% RH</abbr>
                         {indoorPressure !== null && ` · ${Math.round(indoorPressure)} ${environment.units?.pressure || 'hPa'}`}
                       </> : 'Current reading unavailable'}
+                    </div>
+                    <div className="indoor-history-status" aria-hidden="true">
+                      {indoorSparkline.retained ? `History: ${indoorSparkline.compactText}`
+                        : indoorSparkline.status === 'sparse' ? `History partial${indoorSparkline.compactText.includes('gaps') ? ' · gaps' : ''}`
+                          : indoorSparkline.status !== 'observed' ? `History ${indoorSparkline.status}`
+                          : indoorSparkline.compactText.includes('gaps') ? 'History has gaps' : ''}
                     </div>
                     <IndoorSparkline chart={indoorSparkline} />
                   </div>
