@@ -2114,6 +2114,39 @@ Goal: make Lumina socially extensible and context-aware without mixing public an
 - Done: each hourly history row preserves the complete Ecowitt `get_livedata_info` payload under `gateway_metrics`, so optional rain, wind, UV/light, lightning, air-quality, soil, leaf, leak, distance, and multichannel sensor blocks are retained without schema changes.
 - Done: introduced a general capability-aware sensor adapter platform; Ecowitt GW1200 is now the first registered adapter rather than the platform contract itself, with adapter discovery at `GET /api/environment/adapters`.
 - Have widgets consume normalized sensor records plus source/device capability metadata.
+- **Environment admin partial-read recovery — independently accepted source, unreleased,2026-11-30.**
+  Selected follow-on milestone1 repairs a demonstrated admin availability gap:
+  on the exact1.1.32 build, history503 discards valid current/settings/adapter
+  replies, falsely showing Backend unavailable, No devices and0history. Initial
+  settings/adapter failure also lacks a recovery action without remounting.
+  The existing Environment view now admits independent resource successes and
+  offers scoped keyboard/44px retries. Failed refreshes retain previously loaded
+  readings/snapshots with an unconfirmed cue and original timestamps; unknown
+  settings/history are not known empty catalogues. Genuine empty responses stay
+  distinct. History copy describes the recent loaded rows, not total storage.
+  Retrying reads never reloads known settings or erases device/units/JSON drafts;
+  the existing save reconciliation remains separate. Per-resource mounted tickets
+  prevent duplicate/obsolete read admission, including old owners and pre-save
+  observations after an accepted explicit settings save. Pending Retry stays
+  focusable with aria-disabled and moves focus only when the user remains on it.
+  The existing60second current/history cadence and24row request stay unchanged;
+  no new timer/store/controller/API/dependency/backend/provider/schema or C4 redraw.
+  The environment GET can poll a device, so every source fixture intercepts it:
+  no live/private/provider probes, actual settings writes or physical-health claim.
+  Existing best-effort settings persistence, whole-settings save/conflict semantics,
+  history storage, TV/weather plots and source/location policies are unchanged.
+  Vision overflow, G4/G5/manual feeds, outdoor provenance, weatherTTL/ABA,
+  Spotlight and further milestones remain excluded. Parent exact binding and
+  independent R1 review ACCEPT qualify the frozen source; focused actual built
+  probes cover partial/malformed/retained/empty history, pending Retry focus and
+  duplicate suppression, preserved drafts and disposed settings replies.
+  Bound967shared/lint/privatebuild/2affectedbrowser evidence and exact retained
+  478native/13sensor/3compiler/9strictzero-added mapping remain valid; acceptance
+  changes only this status prose, without redundant heavy reruns.
+  Source accepted and committed only; current release remains1.1.32. No version,
+  deployment, restart, push, live/provider operation or next-source authority is
+  implied by source acceptance. Parent owns batch closeout and any later scope.
+  Evidence: `.agents/instruction-archives/environment-admin-recovery-20261130/acceptance.json`.
 - **RELEASED in1.1.7 — compact timestamp-aware indoor temperature/humidity trends.**
   Initial scope is indoor only: outdoor history stamps cached weather with indoor
   poll time, so outdoor observation freshness cannot be proven. Historical device

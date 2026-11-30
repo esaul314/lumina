@@ -7913,3 +7913,27 @@ ambiguous duplicate names before lookup, even when the malformed/duplicate row
 is unrelated or follows a valid match. Preserve valid empty/matching/different
 controls, draft retention and explicit read recovery; a sound server duplicate
 guard does not turn an unusable client observation into evidence of absence.
+
+
+## Independent admin reads must fail independently —2026-11-30
+
+An optional history failure must not discard successful current/configuration
+responses or masquerade as a known empty catalogue. Admit each read within its
+existing mounted owner; distinguish loading, unavailable, retained and known empty.
+Retry only the failed resource, preserving unrelated drafts and errors. Keep the
+existing poll cadence rather than adding retries, a store or another controller.
+
+One transient ticket per resource serializes pending reads and refuses disposed
+owners or observations predating accepted configuration changes. Clear those
+observations before the existing post-save refresh; this does not provide write
+CAS, cancellation, persistence guarantees or a settings-save reconciliation rewrite.
+Validate consumed response containers/identities before enabling edits, retaining
+opaque adapter metadata and existing backend contracts.
+
+A natively disabled pending Retry can drop keyboard focus before its response.
+Use aria-disabled with the same action guard to preserve focus, then move it to
+its stable section heading only if the user has not moved elsewhere. Test actual
+built partial/held/error/malformed/empty replies and draft/focus behavior. Fully
+intercept effectful sensor GETs and fixture settings POSTs; no live hardware probe
+or actual durable save is established by that UI test. Keep input-bound failures
+and qualify the final revision rather than relabelling intermediate outcomes.
