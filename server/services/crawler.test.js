@@ -206,13 +206,14 @@ for (const [label, failure, kind] of [
 }
 
 for (const stage of ['headers', 'body']) {
-  test(`Wallhaven stalled ${stage} respects the existing request deadline and stops later work`, async () => {
+  test(`Wallhaven stalled ${stage} respects a configured request deadline and stops later work`, { timeout: 15000 }, async () => {
     let hits = 0;
-    const server = http.createServer((_req, res) => { hits++; if (stage === 'body') res.writeHead(200, { 'content-type': 'application/json' }).write('{'); });
+    const server = http.createServer((req, res) => { if (req.url === '/warmup') return res.end('ready'); hits++; if (stage === 'body') res.writeHead(200, { 'content-type': 'application/json' }).write('{'); });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     try {
       const url = `http://127.0.0.1:${server.address().port}/`;
-      const result = await wallhavenCrawl((_url, options) => fetch(url, options), cached(), { requestTimeoutMs: 80 });
+      await (await fetch(url + 'warmup')).text();
+      const result = await wallhavenCrawl((_url, options) => fetch(url, options), cached(), { requestTimeoutMs: 1000 });
       assert.equal(hits, 1); assert.equal(result.providerFailures[0].kind, 'timeout');
       assert.deepEqual(result.updatedCollections, cached());
     } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
@@ -324,13 +325,15 @@ for (const [label, failure, kind] of [
 }
 
 for (const stage of ['headers', 'body']) {
-  test('Art Institute stalled ' + stage + ' observes the existing deadline and stops later queries', async () => {
+  test('Art Institute stalled ' + stage + ' observes a configured deadline and stops later queries', { timeout: 15000 }, async () => {
     let hits = 0;
-    const server = http.createServer((_req, res) => { hits++; if (stage === 'body') res.writeHead(200, { 'content-type': 'application/json' }).write('{'); });
+    const server = http.createServer((req, res) => { if (req.url === '/warmup') return res.end('ready'); hits++; if (stage === 'body') res.writeHead(200, { 'content-type': 'application/json' }).write('{'); });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     try {
       const url = 'http://127.0.0.1:' + server.address().port + '/';
-      const result = await aicCrawl((_url, options) => fetch(url, options), cached(), { requestTimeoutMs: 80 });
+      // Warm Node's lazy HTTP client outside the measured provider deadline.
+      await (await fetch(url + 'warmup')).text();
+      const result = await aicCrawl((_url, options) => fetch(url, options), cached(), { requestTimeoutMs: 1000 });
       assert.equal(hits, 1); assert.equal(result.providerFailures[0].kind, 'timeout');
       assert.deepEqual(result.updatedCollections, cached());
     } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
@@ -388,14 +391,15 @@ for (const [label, failure, kind] of [
 }
 
 for (const stage of ['headers', 'body']) {
-  test('accepted Unsplash variant survives a later stalled ' + stage + ' deadline without repeating source work', async () => {
+  test('accepted Unsplash variant survives a later stalled ' + stage + ' deadline without repeating source work', { timeout: 15000 }, async () => {
     let hits = 0, calls = 0;
-    const server = http.createServer((_req, res) => { hits++; if (stage === 'body') res.writeHead(200, { 'content-type': 'application/json' }).write('{'); });
+    const server = http.createServer((req, res) => { if (req.url === '/warmup') return res.end('ready'); hits++; if (stage === 'body') res.writeHead(200, { 'content-type': 'application/json' }).write('{'); });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     try {
       const local = 'http://127.0.0.1:' + server.address().port + '/';
+      await (await fetch(local + 'warmup')).text();
       const result = await partialUnsplashCrawl((_url, options) => ++calls === 1
-        ? Promise.resolve(unsplash('before-timeout')) : fetch(local, options), cached(), { requestTimeoutMs: 80 });
+        ? Promise.resolve(unsplash('before-timeout')) : fetch(local, options), cached(), { requestTimeoutMs: 1000 });
       assert.equal(calls, 2); assert.equal(hits, 1);
       assert.deepEqual(result.providerFailures, [{ provider: 'unsplash', kind: 'timeout' }]);
       assert.ok(result.updatedCollections.A.some(photo => photo.url.includes('before-timeout')));
