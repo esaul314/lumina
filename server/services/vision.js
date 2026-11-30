@@ -41,12 +41,13 @@ const isVisionModelId = (modelId) => {
 };
 
 /**
- * Resolve only a model that is present in the live OpenAI-compatible catalog.
- * A persisted model id is a preference, not proof that the single-card host
- * currently serves that capability.
+ * Resolve only a model present in the live OpenAI-compatible catalog. An
+ * explicitly configured ID is the operator's choice, not proof of image
+ * capability. Automatic discovery remains conservative about model names.
  */
-async function discoverVisionModel(apiBaseUrl, configuredModel = '') {
-  const response = await fetch(`${apiBaseUrl}/models`, { signal: AbortSignal.timeout(5000) });
+async function discoverVisionModel(apiBaseUrl, configuredModel = '', apiKey = '') {
+  const auth = apiKey ? { headers: { Authorization: `Bearer ${apiKey}` }, redirect: 'error' } : {};
+  const response = await fetch(`${apiBaseUrl}/models`, { signal: AbortSignal.timeout(5000), ...auth });
   if (!response.ok) return null;
   const data = await response.json();
   const models = Array.isArray(data.data) ? data.data : [];
@@ -54,7 +55,7 @@ async function discoverVisionModel(apiBaseUrl, configuredModel = '') {
     .map((model) => String(model?.id || '').trim())
     .filter(Boolean);
   const preferred = String(configuredModel || '').trim();
-  if (preferred && liveIds.includes(preferred) && isVisionModelId(preferred)) {
+  if (preferred && liveIds.includes(preferred)) {
     return preferred;
   }
   if (preferred && !liveIds.includes(preferred)) {
@@ -108,7 +109,7 @@ async function analyzeImageContent(imageUrl, title = '') {
 
   let activeModel;
   try {
-    activeModel = await discoverVisionModel(primaryUrl, primaryModel);
+    activeModel = await discoverVisionModel(primaryUrl, primaryModel, primaryKey);
   } catch (err) {
     console.warn('[Vision Service] Failed to discover a live vision model:', err.message);
     return null;
