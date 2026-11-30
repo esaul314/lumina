@@ -2,7 +2,38 @@
 
 Last updated: 2026-11-30
 
-## Current release — 1.1.32, recoverable scenic-pool creation
+## Current release — 1.1.33, independent Environment admin recovery
+
+Independently accepted source now ships: current readings, recent history, sensor
+settings and connection types load independently. A failed optional history request
+no longer hides valid readings/settings or invents an empty device catalogue.
+Scoped44px keyboard Retry preserves mounted device/unit/JSON drafts; retained
+values carry an unconfirmed cue and original timestamps. Unknown source, units,
+raw payload and history remain distinct from valid empty responses. Pending reads
+serialize within the existing view and obsolete owners/pre-save observations are
+ignored; existing60second/24row cadence, backend, providers and storage stay unchanged.
+
+Fresh967shared/478native/lint/privatebuild and six actual1.1.32codec/latest-data/
+protected-preference/comment/history rollback cases pass. The three rebuilt assets
+are byte-identical to accepted source; exact version-only/config/dependency mapping
+retains13sensor/3compiler/9strictzero-new and2affectedbrowser checks, not a fresh
+broad full matrix. Heavy work is serialnice10 under40percent CPU quota.
+
+One native restart preserves fresh photos/allpriorfields/privatecomments/settings
+and history with automatic intent and no forcing. Guarded served Environment
+partial/held/error/unknown/recovery/draft/keyboard/narrow/wide/200percent and
+Direct/Deck/TV/API/socket checks attempt and deliver zero application mutations;
+all effectful sensor/weather, settings/history/adapter and private/provider/image
+reads are substituted. Actual artifact/source/unit/exe/cwd/servedassets/state,
+preservation and ordinary-main-push remote readback are bound in the receipt:
+`.agents/instruction-archives/environment-admin-recovery-release-20261130/handoff.json`.
+Named1.1.32 rollback is retained. Actual settings durability, provider/sensor health,
+physicalTV/touch/AT/nativezoom/GPU/RSS and live downgrade remain separate. Existing
+whole-settings save/conflict/reconciliation and follow-up-read wait are not rewritten.
+No next-source, C4/model, Spotlight or scheduler work; parent verifies release and
+owns any later admission.
+
+## Previous release — 1.1.32, recoverable scenic-pool creation
 
 Independently accepted R2 source now ships. Image Feeds keyword-driven pool setup
 uses one awaited accessible form with44px controls. Mounted name/chips/unchipped
@@ -2114,7 +2145,7 @@ Goal: make Lumina socially extensible and context-aware without mixing public an
 - Done: each hourly history row preserves the complete Ecowitt `get_livedata_info` payload under `gateway_metrics`, so optional rain, wind, UV/light, lightning, air-quality, soil, leaf, leak, distance, and multichannel sensor blocks are retained without schema changes.
 - Done: introduced a general capability-aware sensor adapter platform; Ecowitt GW1200 is now the first registered adapter rather than the platform contract itself, with adapter discovery at `GET /api/environment/adapters`.
 - Have widgets consume normalized sensor records plus source/device capability metadata.
-- **Environment admin partial-read recovery — independently accepted source, unreleased,2026-11-30.**
+- **Environment admin partial-read recovery — independently accepted, released in1.1.33,2026-11-30.**
   Selected follow-on milestone1 repairs a demonstrated admin availability gap:
   on the exact1.1.32 build, history503 discards valid current/settings/adapter
   replies, falsely showing Backend unavailable, No devices and0history. Initial
@@ -2143,10 +2174,12 @@ Goal: make Lumina socially extensible and context-aware without mixing public an
   Bound967shared/lint/privatebuild/2affectedbrowser evidence and exact retained
   478native/13sensor/3compiler/9strictzero-added mapping remain valid; acceptance
   changes only this status prose, without redundant heavy reruns.
-  Source accepted and committed only; current release remains1.1.32. No version,
-  deployment, restart, push, live/provider operation or next-source authority is
-  implied by source acceptance. Parent owns batch closeout and any later scope.
-  Evidence: `.agents/instruction-archives/environment-admin-recovery-20261130/acceptance.json`.
+  Separately authorized release1.1.33 now ships this source with fresh native/core,
+  actual1.1.32 rollback, preservation and guarded zero-mutation served-UI checks.
+  Source acceptance remains separate from rollout authority; no next-source work
+  follows without parent admission. Source evidence:
+  `.agents/instruction-archives/environment-admin-recovery-20261130/acceptance.json`;
+  release: `.agents/instruction-archives/environment-admin-recovery-release-20261130/handoff.json`.
 - **RELEASED in1.1.7 — compact timestamp-aware indoor temperature/humidity trends.**
   Initial scope is indoor only: outdoor history stamps cached weather with indoor
   poll time, so outdoor observation freshness cannot be proven. Historical device

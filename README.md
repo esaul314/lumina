@@ -758,6 +758,30 @@ writes; explicit saves and races are qualified in disposable fixtures. Named
 text first. Physical touch/AT/native zoom/provider/GPU/RSS acceptance remains
 separate. No API, persistence, provider or architecture-model change is included.
 
+### Environment admin recovery — released in1.1.33
+
+System → Environment loads current readings, recent history, sensor settings and
+connection types independently. A history failure no longer hides working sensor
+state or device settings. Scoped Retry actions retain mounted device/unit/JSON
+drafts, support keyboard focus, and distinguish unavailable data from a genuinely
+empty result. Failed refreshes keep prior values with an unconfirmed cue and their
+original timestamps. Recent snapshot counts describe loaded rows, not total storage.
+
+The existing60-second current/history cadence and24-row query stay unchanged.
+Old replies from a disposed editor or before an accepted settings save cannot
+replace the newer view. Existing whole-settings save/reconciliation, best-effort
+persistence and follow-up-read wait remain unchanged: this is not durable draft
+storage, write CAS, a new deadline or physical sensor-health verification. Copy
+unsent work before leaving/reloading the editor; read-retry retention does not
+make drafts durable across remounts.
+
+Fresh qualification, named1.1.32 offline rollback and guarded actual served-UI
+checks pass. Sensor/settings/history/adapter replies and private/provider/image
+reads are locally substituted; zero application mutations are attempted or
+delivered. These checks do not prove an actual settings disk save, provider health,
+physical touch/AT/native zoom or live downgrade. No backend/schema, C4/model or
+schedule change is included. Refresh existing admin tabs to load the new assets.
+
 ### Scenic-pool creation — released in1.1.32
 
 Use **Create New Scenic Pool** in Image Feeds for a keyword-driven pool, not a
