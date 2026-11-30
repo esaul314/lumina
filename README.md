@@ -758,6 +758,31 @@ writes; explicit saves and races are qualified in disposable fixtures. Named
 text first. Physical touch/AT/native zoom/provider/GPU/RSS acceptance remains
 separate. No API, persistence, provider or architecture-model change is included.
 
+### Scenic-pool creation — released in1.1.32
+
+Use **Create New Scenic Pool** in Image Feeds for a keyword-driven pool, not a
+manual image selection. Creation starts its existing crawl; provider availability
+is not verified. Name, keyword chips and unsent text survive pending responses,
+errors and panel/tab changes. Newer input is never cleared by a late reply.
+Drafts remain after success too: **Start another pool** clears only the local
+form, not server work. Copy unsent text before refreshing an existing admin tab.
+
+After an uncertain receipt, **Check pool status** reads the current catalogue
+before a deliberate retry. Unknown or duplicate row identities leave the read
+unconfirmed; a matching observation does not prove who created it or that disk
+persistence succeeded. Known local names remain conservatively duplicate-blocked
+until canonical updates. No automatic retry or whole-state replacement is added.
+Existing keyword grammar, server duplicate guards, best-effort persistence and
+crawl behavior remain unchanged; no durable draft, global CAS or manual-feed
+prerequisites are introduced.
+
+Fresh qualification, named1.1.31 offline rollback and guarded actual served-UI
+checks pass. The live checks intercept synthetic creation/recovery and telemetry,
+substitute private/provider/effectful climate reads, and deliver zero application
+mutations. They do not establish provider health, physical touch/AT/native zoom,
+live downgrade or durable disk commitment. No architecture-model or schedule
+change is included.
+
 ### News and Weather mood — released in1.1.31
 
 The immediate native On/Off switch is keyboard-accessible. Its status distinguishes

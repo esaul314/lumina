@@ -2,7 +2,36 @@
 
 Last updated: 2026-11-30
 
-## Current release — 1.1.31, honest News and Weather mood
+## Current release — 1.1.32, recoverable scenic-pool creation
+
+Independently accepted R2 source now ships. Image Feeds keyword-driven pool setup
+uses one awaited accessible form with44px controls. Mounted name/chips/unchipped
+and newer drafts survive pending/refused/lost replies, tabs and panel changes;
+explicit reset alone clears the form. Historical server/runtime receipts never
+claim current-state admission or durable disk commitment. Whole-catalogue recovery
+refuses malformed/ambiguous rows before absence or matching, without blind retry,
+full-state replacement or changed server duplicate/crawl behavior. This is not a
+G5 manual feed or a provider-availability verification.
+
+Fresh967shared/478native/lint/privatebuild and six actual1.1.31codec/latest-data/
+private-preference/history rollback cases pass. The three rebuilt assets match
+the accepted source byte-for-byte; exact product/config/version-scalar mapping
+retains13sensor/3compiler/9strictzero-new and6affectedbrowser checks, not a fresh
+broad full matrix. Heavy work is serialnice10 under40percent CPU quota.
+
+One native restart preserves fresh photos/allpriorfields/privatecomments/settings
+and history, with automatic intent and no forced activation. Guarded served
+creation/recovery/draft/keyboard/narrow/wide/200percent, Direct/Deck/TV/API/socket
+checks deliver zero application mutations; private/provider/image/effectfulclimate
+reads are substituted. Actual artifact/source/unit/exe/cwd/servedassets/state and
+ordinary-main-push remote readback are bound in the native release receipt:
+`.agents/instruction-archives/scenic-pool-create-release-20261130/handoff.json`.
+Named1.1.31 rollback is retained; live downgrade/providerhealth/physicalTV/touch/AT/
+nativezoom/GPU/RSS acceptance remains separate. Refresh old admin tabs normally,
+copying unsent text first. No next-source, C4/model, Spotlight or schedule changes;
+parent independently verifies release and selects any later scope.
+
+## Previous release — 1.1.31, honest News and Weather mood
 
 Independently accepted R3 source now ships: Canadian English Google News edition
 labelling, immediate native keyboard On/Off and distinct cold/usable/unavailable/
@@ -1277,7 +1306,7 @@ new dependency/store/backend/schema/provider or arrangement redesign. Source
 acceptance did not deploy, write live settings, push or change Spotlight.
 Evidence owner: `.agents/instruction-archives/image-feeds-source-setup-20261129/repair-r2/`.
 
-### Recoverable scenic-pool creation — independently accepted R2 source, unreleased, 2026-11-30
+### Recoverable scenic-pool creation — independently accepted R2, released in1.1.32, 2026-11-30
 
 Selected as the original batch's final source milestone (2/3 accepted at intake),
 following the Image Feeds assessment's unassessed setup journey. The actual1.1.31
@@ -1327,10 +1356,12 @@ pure checks preserve valid controls and the separate server duplicate guard.
 Bound967shared/6affectedbrowser checks, fresh sourceSetup strict/no-added and exact
 retained478native/13sensor/3compiler/eightotherstrict graphs remain valid; only
 acceptance prose differs from the frozen candidate, no heavy checks repeated.
-Source accepted and committed only; current release remains1.1.31. No version,
-deployment, restart, push, live/provider writes or next-source work is authorized
-by source acceptance. Parent owns batch closeout and any later release decision.
-Evidence owner: `.agents/instruction-archives/scenic-pool-create-20261130/repair-r2/acceptance.json`.
+Separate release authority now ships this source in1.1.32 with named1.1.31
+rollback and fresh preservation/guarded zero-mutation served-UI checks. Source
+acceptance remains distinct from rollout authority; no next-source work follows
+without parent admission. Source evidence:
+`.agents/instruction-archives/scenic-pool-create-20261130/repair-r2/acceptance.json`;
+release evidence: `.agents/instruction-archives/scenic-pool-create-release-20261130/handoff.json`.
 
 ### Responsive remote header — independently reviewed and released in1.1.14
 
