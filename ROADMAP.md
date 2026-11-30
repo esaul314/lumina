@@ -2,7 +2,17 @@
 
 Last updated: 2026-11-30
 
-## Current release — 1.1.33, independent Environment admin recovery
+## Current release — 1.1.34, recrawl feedback recovery
+
+The independently reviewed recrawl source is deployed and pushed. A newer queued
+receipt is not suppressed by an older completion; unclear or failed requests
+remain visible with explicit recovery. Fresh 976 shared and 478 native checks,
+private build, guarded served browser checks and six offline 1.1.33 rollback
+cases passed. The single promotion preserved current data and automatic intent;
+physical TV, assistive technology and live downgrade are not established by these
+checks. Native release evidence: `.agents/instruction-archives/recrawl-release-resumption-20261130/`.
+
+## Previous release — 1.1.33, independent Environment admin recovery
 
 Independently accepted source now ships: current readings, recent history, sensor
 settings and connection types load independently. A failed optional history request
