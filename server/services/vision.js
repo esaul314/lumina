@@ -40,6 +40,22 @@ const isVisionModelId = (modelId) => {
   return normalized.includes('vision') || normalized.includes('vl') || normalized.includes('multimodal');
 };
 
+// Snapshot a usable destination before asynchronous work; callers recheck it before sending.
+const configuredFallback = (config) => {
+  if (['fallbackUrl', 'fallbackModel', 'fallbackApiKey'].some(field => config[field] != null && typeof config[field] !== 'string')) return null;
+  const url = config.fallbackUrl ? config.fallbackUrl.trim() : 'https://api.openai.com/v1';
+  const model = config.fallbackModel ? config.fallbackModel.trim() : 'gpt-4o';
+  const key = config.fallbackApiKey ? config.fallbackApiKey.trim() : '';
+  try {
+    const parsed = new URL(url);
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+    const hostname = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    const isOpenAi = hostname === 'openai.com' || hostname.endsWith('.openai.com');
+    if (!model || (isOpenAi && !key)) return null;
+    return { url, model, key };
+  } catch { return null; }
+};
+
 /**
  * Resolve only a model present in the live OpenAI-compatible catalog. An
  * explicitly configured ID is the operator's choice, not proof of image
@@ -101,6 +117,8 @@ async function analyzeImageContent(imageUrl, title = '') {
   const primaryUrl = normalizeApiBaseUrl(config.apiUrl);
   const primaryModel = String(config.model || '').trim();
   const primaryKey = config.apiKey ? config.apiKey.trim() : '';
+  const fallbackAllowedInitially = Boolean(screensaverState.allowOpenAiFallback);
+  const fallbackSnapshot = configuredFallback(config);
 
   if (!primaryUrl) {
     console.warn('[Vision Service] Vision API is not configured. Skipping background content analysis.');
@@ -112,12 +130,13 @@ async function analyzeImageContent(imageUrl, title = '') {
     activeModel = await discoverVisionModel(primaryUrl, primaryModel, primaryKey);
   } catch (err) {
     console.warn('[Vision Service] Failed to discover a live vision model:', err.message);
-    return null;
   }
 
   if (!activeModel) {
     console.warn('[Vision Service] No live vision-capable model is exposed by the primary API.');
-    return null;
+    const currentFallback = configuredFallback(screensaverState.visionConfig || {});
+    if (!fallbackAllowedInitially || !screensaverState.allowOpenAiFallback || !fallbackSnapshot || !currentFallback ||
+        screensaverState.visionConfig !== config || ['url', 'model', 'key'].some(field => currentFallback[field] !== fallbackSnapshot[field])) return null;
   }
 
   console.log(`[Vision Service] Analyzing content for: "${title || imageUrl}"...`);
@@ -160,8 +179,8 @@ async function analyzeImageContent(imageUrl, title = '') {
   let analysisSuccess = false;
   let rawContent = '';
 
-  // --- Step 4. Try primary API inference ---
-  try {
+  // --- Step 4. Try primary API inference only when a model is available ---
+  if (activeModel) try {
     const headers = { 'Content-Type': 'application/json' };
     if (primaryKey) {
       headers['Authorization'] = `Bearer ${primaryKey}`;
@@ -192,19 +211,14 @@ async function analyzeImageContent(imageUrl, title = '') {
 
   // --- Step 5. Fallback to secondary/OpenAI if primary failed ---
   if (!analysisSuccess) {
-    if (!screensaverState.allowOpenAiFallback) {
-      console.warn('[Vision Service] Primary inference failed and OpenAI fallback is disabled. Skipping content analysis.');
+    const currentFallback = configuredFallback(screensaverState.visionConfig || {});
+    if (!fallbackAllowedInitially || !screensaverState.allowOpenAiFallback || !fallbackSnapshot ||
+        screensaverState.visionConfig !== config || !currentFallback ||
+        ['url', 'model', 'key'].some(field => currentFallback[field] !== fallbackSnapshot[field])) {
+      console.warn('[Vision Service] Fallback disabled, invalid or changed during analysis. Skipping fallback.');
       return null;
     }
-
-    const fallbackUrl = config.fallbackUrl ? config.fallbackUrl.trim() : 'https://api.openai.com/v1';
-    const fallbackModel = config.fallbackModel ? config.fallbackModel.trim() : 'gpt-4o';
-    const fallbackKey = config.fallbackApiKey ? config.fallbackApiKey.trim() : '';
-
-    if (!fallbackKey && fallbackUrl.includes('openai.com')) {
-      console.warn('[Vision Service] Fallback API key is missing. Skipping content analysis fallback.');
-      return null;
-    }
+    const { url: fallbackUrl, model: fallbackModel, key: fallbackKey } = fallbackSnapshot;
 
     try {
       payload.model = fallbackModel;

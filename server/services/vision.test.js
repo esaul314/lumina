@@ -21,7 +21,7 @@ function fixture({ ids = [], config = {}, catalogStatus = 200, fetchImpl, allowF
   const module = { exports: {} };
   const requireFixture = name => name === 'fs' ? fakeFs : name === '../config/state.js' ? { screensaverState: state } : name === 'path' ? path : assert.fail('Unexpected dependency');
   compileFunction(sourceCode, ['module', 'require', '__dirname', 'fetch', 'AbortSignal', 'console'])(module, requireFixture, __dirname, fetch, AbortSignal, { log() {}, warn() {}, error() {} });
-  return { ...module.exports, calls, writes };
+  return { ...module.exports, calls, writes, state };
 }
 
 test('explicit live model ID is selected even without a vision naming convention', async () => {
@@ -157,5 +157,102 @@ test('explicit fallback succeeds when the primary inference fails', async () => 
     assert.equal(fallback.options.redirect, 'error');
     assert.equal(fallback.options.headers.Authorization, key ? `Bearer ${key}` : undefined);
     assert.equal(f.writes.length, 1);
+  }
+});
+
+test('unavailable primary discovery reaches only an explicitly enabled usable fallback', async () => {
+  for (const catalogMode of ['empty', 'error', 'denied']) {
+    for (const enabled of [false, true]) {
+      const f = fixture({ allowFallback: enabled, config: { apiUrl: 'https://primary.invalid/v1', model: 'missing', fallbackUrl: 'https://fallback.invalid/v1', fallbackApiKey: 'fixture-key' },
+        fetchImpl: (url, options) => {
+          if (url.endsWith('/models')) {
+            if (catalogMode === 'error') throw new Error('catalog unavailable');
+            return { ok: catalogMode !== 'denied', json: async () => ({ data: [] }) };
+          }
+          if (url === 'https://fixture.invalid/photo.jpg') return { ok: true, arrayBuffer: async () => Buffer.from('fixture photo') };
+          if (url.startsWith('https://fallback.invalid/')) {
+            assert.equal(options.headers.Authorization, 'Bearer fixture-key');
+            assert.equal(options.redirect, 'error');
+            return { ok: true, json: async () => ({ choices: [{ message: { content: '{"isSunny":true}' } }] }) };
+          }
+          throw new Error('Unexpected primary inference');
+        }
+      });
+      const result = await f.analyzeImageContent('https://fixture.invalid/photo.jpg');
+      assert.equal(result?.isSunny ?? null, enabled ? true : null);
+      assert.equal(f.calls.some(call => call.url === 'https://fixture.invalid/photo.jpg'), enabled);
+      assert.equal(f.calls.some(call => call.url.startsWith('https://fallback.invalid/')), enabled);
+      assert.equal(f.calls.some(call => call.url.startsWith('https://primary.invalid/') && call.url.endsWith('/chat/completions')), false);
+      assert.equal(f.writes.length, enabled ? 1 : 0);
+    }
+  }
+});
+
+test('unavailable primary with missing default fallback key does not fetch photo', async () => {
+  const f = fixture({ allowFallback: true, config: { apiUrl: 'https://primary.invalid/v1' } });
+  assert.equal(await f.analyzeImageContent('https://fixture.invalid/photo.jpg'), null);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.writes.length, 0);
+});
+
+test('fallback failure after unavailable discovery reports no analysis or cache write', async () => {
+  const f = fixture({ allowFallback: true, config: { apiUrl: 'https://primary.invalid/v1', fallbackUrl: 'https://fallback.invalid/v1' },
+    fetchImpl: url => {
+      if (url.endsWith('/models')) return { ok: true, json: async () => ({ data: [] }) };
+      if (url === 'https://fixture.invalid/photo.jpg') return { ok: true, arrayBuffer: async () => Buffer.from('fixture') };
+      return { ok: false, status: 503, text: async () => 'unavailable' };
+    }
+  });
+  assert.equal(await f.analyzeImageContent('https://fixture.invalid/photo.jpg'), null);
+  assert.equal(f.writes.length, 0);
+});
+
+test('invalid fallback URL never triggers photo fetch after discovery failure', async () => {
+  for (const fallbackUrl of ['not a URL', 'file:///tmp/photo', 'https://user:pass@example.test/v1', 'https://fallback.invalid/v1?x=1', 'https://fallback.invalid/v1#fragment']) {
+    const f = fixture({ allowFallback: true, config: { apiUrl: 'https://primary.invalid/v1', fallbackUrl } });
+    assert.equal(await f.analyzeImageContent('https://fixture.invalid/photo.jpg'), null);
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.writes.length, 0);
+  }
+});
+
+test('fallback is suppressed when settings or consent change during discovery or photo fetch', async () => {
+  for (const stage of ['discovery', 'photo']) for (const change of ['replace', 'mutate', 'disable']) {
+    let release, entered;
+    const reached = new Promise(resolve => { entered = resolve; });
+    const gate = new Promise(resolve => { release = resolve; });
+    const config = { apiUrl: 'https://primary.invalid/v1', fallbackUrl: 'https://fallback.invalid/v1', fallbackApiKey: 'fixture-key' };
+    const f = fixture({ allowFallback: true, config, fetchImpl: async url => {
+      if (url.endsWith('/models')) { if (stage === 'discovery') { entered(); await gate; } return { ok: true, json: async () => ({ data: [] }) }; }
+      if (url === 'https://fixture.invalid/photo.jpg') { if (stage === 'photo') { entered(); await gate; } return { ok: true, arrayBuffer: async () => Buffer.from('fixture') }; }
+      throw new Error('Unexpected fallback POST');
+    } });
+    const result = f.analyzeImageContent('https://fixture.invalid/photo.jpg');
+    await reached;
+    if (change === 'replace') f.state.visionConfig = { ...config, fallbackUrl: 'https://new.invalid/v1' };
+    if (change === 'mutate') config.fallbackApiKey = 'new-key';
+    if (change === 'disable') f.state.allowOpenAiFallback = false;
+    release();
+    assert.equal(await result, null);
+    assert.equal(f.calls.some(call => call.url.endsWith('/chat/completions')), false);
+    if (stage === 'discovery') assert.equal(f.calls.some(call => call.url === 'https://fixture.invalid/photo.jpg'), false);
+    assert.equal(f.writes.length, 0);
+  }
+});
+
+test('malformed fallback fields cannot break an available primary', async () => {
+  for (const field of ['fallbackUrl', 'fallbackModel', 'fallbackApiKey']) {
+    const f = fixture({ ids: ['fixture-vl'], config: { apiUrl: 'https://primary.invalid/v1', [field]: 7 } });
+    assert.equal((await f.analyzeImageContent('https://fixture.invalid/photo.jpg')).isSunny, true);
+    assert.equal(f.writes.length, 1);
+  }
+});
+
+test('blank fallback model and keyless dotted OpenAI hostname never fetch photo', async () => {
+  for (const fallback of [{ fallbackUrl: 'https://fallback.invalid/v1', fallbackModel: '   ' }, { fallbackUrl: 'https://api.openai.com./v1' }]) {
+    const f = fixture({ allowFallback: true, config: { apiUrl: 'https://primary.invalid/v1', ...fallback } });
+    assert.equal(await f.analyzeImageContent('https://fixture.invalid/photo.jpg'), null);
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.writes.length, 0);
   }
 });
