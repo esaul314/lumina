@@ -2016,6 +2016,8 @@ body {
   height: 26px;
 }
 
+.general-settings-title { display: block; max-width: 100%; overflow-wrap: anywhere; }
+
 /* Keep the compact track while giving native switches a full touch target. */
 .tv-widget-switch { width: 46px; height: 44px; flex: 0 0 46px; padding: 0; border: 0; background: transparent; }
 .tv-widget-switch .switch-slider { top: 9px; bottom: 9px; }

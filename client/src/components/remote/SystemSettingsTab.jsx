@@ -252,7 +252,7 @@ function GeneralSettingsTab({
       </div>
 
       <div className="remote-card">
-        <span className="remote-section-title">Display Layout & Scaling</span>
+        <span className="remote-section-title general-settings-title">Display Layout & Scaling</span>
         <div className="widget-toggle-list">
           <div className="widget-toggle-item">
             <div className="toggle-info">
@@ -262,12 +262,11 @@ function GeneralSettingsTab({
                 <div className="toggle-desc">Fit full image without cropping (Contain)</div>
               </div>
             </div>
-            <div 
-              className="switch-wrapper"
-              onClick={() => actions.changeScaleMode(state.scaleMode === 'contain' ? 'cover' : 'contain')}
-            >
+            <button type="button" role="switch" aria-label="Fit to Screen"
+              aria-checked={state.scaleMode === 'contain'} className="switch-wrapper tv-widget-switch"
+              onClick={() => actions.changeScaleMode(state.scaleMode === 'contain' ? 'cover' : 'contain')}>
               <span className={`switch-slider ${state.scaleMode === 'contain' ? 'checked' : ''}`}></span>
-            </div>
+            </button>
           </div>
 
           <div className="widget-toggle-item">
@@ -278,12 +277,11 @@ function GeneralSettingsTab({
                 <div className="toggle-desc">Display two portrait images side-by-side</div>
               </div>
             </div>
-            <div 
-              className="switch-wrapper"
-              onClick={() => actions.toggleSplitPortrait(!state.splitPortrait)}
-            >
+            <button type="button" role="switch" aria-label="Split Portrait Display"
+              aria-checked={Boolean(state.splitPortrait)} className="switch-wrapper tv-widget-switch"
+              onClick={() => actions.toggleSplitPortrait(!state.splitPortrait)}>
               <span className={`switch-slider ${state.splitPortrait ? 'checked' : ''}`}></span>
-            </div>
+            </button>
           </div>
 
           {state.splitPortrait && (
@@ -322,7 +320,7 @@ function GeneralSettingsTab({
       </div>
 
       <div className="remote-card">
-        <span className="remote-section-title">Environmental Smart Alignment</span>
+        <span className="remote-section-title general-settings-title">Environmental Smart Alignment</span>
         <div className="widget-toggle-list">
           <div className="widget-toggle-item">
             <div className="toggle-info">
@@ -332,12 +330,11 @@ function GeneralSettingsTab({
                 <div className="toggle-desc">Show dark/night pictures during evening & night</div>
               </div>
             </div>
-            <div 
-              className="switch-wrapper"
-              onClick={() => actions.toggleAlignTime(!state.alignTimeOfDay)}
-            >
+            <button type="button" role="switch" aria-label="Align with Time of Day"
+              aria-checked={Boolean(state.alignTimeOfDay)} className="switch-wrapper tv-widget-switch"
+              onClick={() => actions.toggleAlignTime(!state.alignTimeOfDay)}>
               <span className={`switch-slider ${state.alignTimeOfDay ? 'checked' : ''}`}></span>
-            </div>
+            </button>
           </div>
 
           {state.alignTimeOfDay && (
@@ -557,7 +554,7 @@ function GeneralSettingsTab({
       </div>
 
       <div className="remote-card">
-        <span className="remote-section-title">TV Geolocation Settings</span>
+        <span className="remote-section-title general-settings-title">TV Geolocation Settings</span>
         <div className="widget-toggle-list">
           <div className="widget-toggle-item">
             <div className="toggle-info">
@@ -567,12 +564,11 @@ function GeneralSettingsTab({
                 <div className="toggle-desc">Automatically detect location using IP address</div>
               </div>
             </div>
-            <div 
-              className="switch-wrapper"
-              onClick={() => actions.toggleAutoLocation(!state.autoLocation)}
-            >
+            <button type="button" role="switch" aria-label="Auto IP Geolocation"
+              aria-checked={Boolean(state.autoLocation)} className="switch-wrapper tv-widget-switch"
+              onClick={() => actions.toggleAutoLocation(!state.autoLocation)}>
               <span className={`switch-slider ${state.autoLocation ? 'checked' : ''}`}></span>
-            </div>
+            </button>
           </div>
 
           {!state.autoLocation && (

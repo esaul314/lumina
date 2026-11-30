@@ -255,7 +255,8 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
       setManualLat(state.manualLocation.lat !== undefined ? state.manualLocation.lat : '');
       setManualLon(state.manualLocation.lon !== undefined ? state.manualLocation.lon : '');
     }
-  }, [state.manualLocation]);
+  }, [Boolean(state.manualLocation), state.manualLocation?.city, state.manualLocation?.regionName, state.manualLocation?.country,
+    state.manualLocation?.lat, state.manualLocation?.lon]);
 
   useEffect(() => {
     if (!socket) return;
