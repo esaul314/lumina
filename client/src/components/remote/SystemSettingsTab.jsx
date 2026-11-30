@@ -131,12 +131,11 @@ function GeneralSettingsTab({
                 <div className="toggle-desc">Overlay current local time and date</div>
               </div>
             </div>
-            <div 
-              className="switch-wrapper"
-              onClick={() => handleToggleWidget('clock', state.widgets.clock)}
-            >
+            <button type="button" role="switch" aria-label="Cinematic Clock"
+              aria-checked={Boolean(state.widgets.clock)} className="switch-wrapper tv-widget-switch"
+              onClick={() => handleToggleWidget('clock', state.widgets.clock)}>
               <span className={`switch-slider ${state.widgets.clock ? 'checked' : ''}`}></span>
-            </div>
+            </button>
           </div>
 
           <div className="widget-toggle-item">
@@ -147,12 +146,11 @@ function GeneralSettingsTab({
                 <div className="toggle-desc">Quietly show temperature, humidity, and pressure</div>
               </div>
             </div>
-            <div
-              className="switch-wrapper"
-              onClick={() => handleToggleWidget('indoorEnvironment', state.widgets.indoorEnvironment)}
-            >
+            <button type="button" role="switch" aria-label="Indoor Environment"
+              aria-checked={Boolean(state.widgets.indoorEnvironment)} className="switch-wrapper tv-widget-switch"
+              onClick={() => handleToggleWidget('indoorEnvironment', state.widgets.indoorEnvironment)}>
               <span className={`switch-slider ${state.widgets.indoorEnvironment ? 'checked' : ''}`}></span>
-            </div>
+            </button>
           </div>
 
           <div className="widget-toggle-item">
@@ -163,12 +161,11 @@ function GeneralSettingsTab({
                 <div className="toggle-desc">Show temperature and 3-day forecast</div>
               </div>
             </div>
-            <div 
-              className="switch-wrapper"
-              onClick={() => handleToggleWidget('weather', state.widgets.weather)}
-            >
+            <button type="button" role="switch" aria-label="Live Weather Hub"
+              aria-checked={Boolean(state.widgets.weather)} className="switch-wrapper tv-widget-switch"
+              onClick={() => handleToggleWidget('weather', state.widgets.weather)}>
               <span className={`switch-slider ${state.widgets.weather ? 'checked' : ''}`}></span>
-            </div>
+            </button>
           </div>
 
 
@@ -185,8 +182,7 @@ function GeneralSettingsTab({
               role="switch"
               aria-label="Show weather location"
               aria-checked={state.widgets.weatherLocation !== false}
-              className="switch-wrapper"
-              style={{ padding: 0, border: 0, background: 'transparent' }}
+              className="switch-wrapper tv-widget-switch"
               onClick={() => handleToggleWidget('weatherLocation', state.widgets.weatherLocation !== false)}
             >
               <span className={`switch-slider ${state.widgets.weatherLocation !== false ? 'checked' : ''}`}></span>
@@ -201,12 +197,11 @@ function GeneralSettingsTab({
                 <div className="toggle-desc">Show QR code and connection IP for remote</div>
               </div>
             </div>
-            <div 
-              className="switch-wrapper"
-              onClick={() => handleToggleWidget('qrcode', state.widgets.qrcode)}
-            >
+            <button type="button" role="switch" aria-label="QR & IP Badge"
+              aria-checked={Boolean(state.widgets.qrcode)} className="switch-wrapper tv-widget-switch"
+              onClick={() => handleToggleWidget('qrcode', state.widgets.qrcode)}>
               <span className={`switch-slider ${state.widgets.qrcode ? 'checked' : ''}`}></span>
-            </div>
+            </button>
           </div>
 
           <div className="widget-toggle-item">
@@ -217,12 +212,11 @@ function GeneralSettingsTab({
                 <div className="toggle-desc">Floating glowing dust motes</div>
               </div>
             </div>
-            <div 
-              className="switch-wrapper"
-              onClick={() => handleToggleWidget('particles', state.widgets.particles)}
-            >
+            <button type="button" role="switch" aria-label="Bokeh Particle Glow"
+              aria-checked={Boolean(state.widgets.particles)} className="switch-wrapper tv-widget-switch"
+              onClick={() => handleToggleWidget('particles', state.widgets.particles)}>
               <span className={`switch-slider ${state.widgets.particles ? 'checked' : ''}`}></span>
-            </div>
+            </button>
           </div>
 
           <div className="widget-toggle-item">
@@ -233,12 +227,11 @@ function GeneralSettingsTab({
                 <div className="toggle-desc">Soft colors breathing on borders</div>
               </div>
             </div>
-            <div 
-              className="switch-wrapper"
-              onClick={() => handleToggleWidget('auraglow', state.widgets.auraglow)}
-            >
+            <button type="button" role="switch" aria-label="Dynamic Backlight Aura"
+              aria-checked={Boolean(state.widgets.auraglow)} className="switch-wrapper tv-widget-switch"
+              onClick={() => handleToggleWidget('auraglow', state.widgets.auraglow)}>
               <span className={`switch-slider ${state.widgets.auraglow ? 'checked' : ''}`}></span>
-            </div>
+            </button>
           </div>
 
           <div className="widget-toggle-item">
@@ -249,12 +242,11 @@ function GeneralSettingsTab({
                 <div className="toggle-desc">Ken Burns motion effect</div>
               </div>
             </div>
-            <div 
-              className="switch-wrapper"
-              onClick={() => handleToggleWidget('animations', state.widgets.animations)}
-            >
+            <button type="button" role="switch" aria-label="Cinematic Pan & Zoom"
+              aria-checked={Boolean(state.widgets.animations)} className="switch-wrapper tv-widget-switch"
+              onClick={() => handleToggleWidget('animations', state.widgets.animations)}>
               <span className={`switch-slider ${state.widgets.animations ? 'checked' : ''}`}></span>
-            </div>
+            </button>
           </div>
         </div>
       </div>

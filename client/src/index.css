@@ -2016,6 +2016,11 @@ body {
   height: 26px;
 }
 
+/* Keep the compact track while giving native switches a full touch target. */
+.tv-widget-switch { width: 46px; height: 44px; flex: 0 0 46px; padding: 0; border: 0; background: transparent; }
+.tv-widget-switch .switch-slider { top: 9px; bottom: 9px; }
+.tv-widget-switch:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; border-radius: 6px; }
+
 .switch-wrapper input {
   opacity: 0;
   width: 0;
