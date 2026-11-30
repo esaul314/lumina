@@ -237,7 +237,7 @@ async function withFixture(browser, run, photos = landscapePhotos(), options = {
     });
     await page.goto(`${fixture.url}/${options.preview ? '' : '?mode=tv'}`, { waitUntil: 'domcontentloaded' });
     await expect.poll(() => page.evaluate(activeBackground)).toContain(photos[0].url);
-    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 20));
+    await page.clock.pauseAt(await page.evaluate(lead => Date.now() + lead, Number(process.env.LUMINA_TEST_CLOCK_LEAD_MS || 20)));
     const shown = id => expect.poll(() => page.evaluate(activeBackground)).toContain(`/fixtures/${id}.svg`);
     const elapsed = async ms => {
       const remaining = await page.evaluate(ms => window.slideChanges.at(-1).at + ms - Date.now(), ms);
@@ -3259,7 +3259,7 @@ async function runWeatherPanelContinuity(browser) {
         },[normal.toString('base64'),hidden.toString('base64')]);
       }
       const row={phase,at:await page.evaluate(()=>Date.now()),pixels,summary:await chart.getAttribute('aria-label'),
-        marks:await chart.locator('path,circle').count(),axis:await chart.locator('.sparkline-time-axis').innerText()};
+        marks:await chart.locator('path,circle').count(),text:await chart.innerText()};
       frames.push(row);fs.writeFileSync(path.join(captureDirectory,'continuity-'+phase+'.png'),normal);
       return row;
     };
@@ -3373,7 +3373,7 @@ async function runWeatherPanelContinuity(browser) {
           return {card:box(el),main:box(main),forecast:box(forecast),padding:[style.paddingTop,style.paddingRight,style.paddingBottom,style.paddingLeft].map(parseFloat),
             interGroupGap:box(forecast).left>=box(main).right?box(forecast).left-box(main).right:box(forecast).top-box(main).bottom,
             indoor:reading?box(reading.parentElement):null,reading:reading?box(reading):null,chart:chart?box(chart):null,
-            labels:[...el.querySelectorAll('.weather-condition,.weather-humidity,.weather-city,.indoor-readings,.forecast-day,figcaption span,.sparkline-time-axis span')].map(e=>({text:e.textContent,font:parseFloat(getComputedStyle(e).fontSize),box:box(e),overflow:e.scrollWidth>e.clientWidth+1})),
+            labels:[...el.querySelectorAll('.weather-condition,.weather-humidity,.weather-city,.indoor-readings,.forecast-day,.indoor-history-status')].map(e=>({text:e.textContent,font:parseFloat(getComputedStyle(e).fontSize),box:box(e),overflow:e.scrollWidth>e.clientWidth+1})),
             forecasts:[...forecast.querySelectorAll('.forecast-day')].map(e=>e.textContent)};
         });
         const key=[width,height,indoor,long].join('-');measurements.push({key,background,width,height,indoorEnabled:indoor,longForecast:long,...geometry});
@@ -3442,7 +3442,8 @@ async function runIndoorPolish(browser) {
             const range = document.createRange(); range.selectNodeContents(reading);
             const textBottom = Math.max(...[...range.getClientRects()].map(r => r.bottom));
             return { card:box(card), indoor:box(card.querySelector('.indoor-environment')), reading:box(reading), chart:box(chart),
-              gap:chart.querySelector('figcaption').getBoundingClientRect().top - textBottom,
+              gap:card.querySelector('.indoor-history-status').getBoundingClientRect().top - textBottom,
+              statusGap:chart.getBoundingClientRect().top - card.querySelector('.indoor-history-status').getBoundingClientRect().bottom,
               summary:chart.getAttribute('aria-label'), readings:reading.textContent, overflow:reading.scrollHeight > reading.clientHeight + 1,
               labels:[...chart.querySelectorAll('span')].map(el => ({ text:el.textContent, width:el.clientWidth, scroll:el.scrollWidth, font:parseFloat(getComputedStyle(el).fontSize) })),
               background:getComputedStyle(chart.querySelector('svg')).backgroundColor,
@@ -3451,7 +3452,7 @@ async function runIndoorPolish(browser) {
           });
           const key = [image,width,height,unit,name].join('-'); measurements.push({ key, ...geometry });
           if (!record) {
-            assert(geometry.gap <= 6, 'actual reading-to-chart whitespace bounded: ' + key + ' ' + geometry.gap);
+            assert(geometry.gap <= 6 && Math.abs(geometry.statusGap) <= 1, 'reading/status/chart whitespace bounded: ' + key + ' ' + JSON.stringify({gap:geometry.gap,statusGap:geometry.statusGap}));
             assert.equal(geometry.overflow, false, 'wrapped readings stay contained');
             assert.equal(geometry.background, 'rgba(0, 0, 0, 0)', 'plot blends into existing panel');
             assert(Number(geometry.staleOpacity) >= .9, 'stale status must not dim chart or labels');
@@ -3531,12 +3532,12 @@ async function runIndoorRefresh(browser) {
             const el=document.querySelector('.weather-widget'),r=el.getBoundingClientRect();
             return {left:r.left,top:r.top,width:r.width,height:r.height,
               chart:el.querySelector('.indoor-sparkline')?.getAttribute('aria-label'),text:el.innerText,
-              labels:[...el.querySelectorAll('figcaption span,.sparkline-time-axis span')].map(label=>({text:label.textContent,
+              labels:[...el.querySelectorAll('.indoor-history-status')].map(label=>({text:label.textContent,
                 width:label.clientWidth,scroll:label.scrollWidth,height:label.getBoundingClientRect().height})),
               legacy:!!el.querySelector('.indoor-trend'),
               readingsOverflow:(()=>{const reading=el.querySelector('.indoor-readings');return reading?reading.scrollHeight>reading.clientHeight+1||reading.scrollWidth>reading.clientWidth+1:false;})(),
               collisions:(()=>{
-                const rows=[...el.querySelectorAll('.weather-temp-row,.weather-condition,.weather-humidity,.weather-city,.indoor-readings,.indoor-sparkline,.forecast-day')]
+                const rows=[...el.querySelectorAll('.weather-temp-row,.weather-condition,.weather-humidity,.weather-city,.indoor-readings,.indoor-history-status,.indoor-sparkline,.forecast-day')]
                   .map(row=>({name:row.className,box:row.getBoundingClientRect()}));
                 return rows.flatMap((a,i)=>rows.slice(i+1).filter(b=>Math.min(a.box.right,b.box.right)-Math.max(a.box.left,b.box.left)>1&&Math.min(a.box.bottom,b.box.bottom)-Math.max(a.box.top,b.box.top)>1).map(b=>[a.name,b.name]));
               })()};
@@ -3610,9 +3611,10 @@ async function runIndoorSparkline(browser) {
     seed(false);await page.clock.fastForward(60000);
     await expect(chart.locator('path')).toHaveCount(2);
     await expect(chart).toHaveAttribute('aria-label',/temperature observed range 68.0–71.6°F/);
-    await expect(chart.locator('figcaption')).toContainText('T 68.0–71.6°F');
-    await expect(chart.locator('figcaption')).toContainText('H 50.0–55.8%');
-    await expect(chart.locator('.sparkline-time-axis')).toContainText('partial');await expect(chart.locator('.sparkline-time-axis')).toContainText('gaps');
+    await expect(chart).toHaveText('');
+    await expect(chart).toHaveAttribute('aria-label',/humidity observed range 50.0–55.8%/);
+    await expect(chart).toHaveAttribute('aria-label',/partial/);await expect(chart).toHaveAttribute('aria-label',/gaps/);
+    await expect(page.locator('.indoor-history-status')).toContainText(/History partial · gaps/);
     await expect(page.locator('.indoor-trend')).toHaveCount(0);
     const temperaturePath=await chart.locator('.temperature path').getAttribute('d');
     assert((temperaturePath.match(/M/g)||[]).length>=2,'per-metric and incompatible/long gaps break segments');
@@ -3623,7 +3625,7 @@ async function runIndoorSparkline(browser) {
       await page.setViewportSize({width,height});
       const geometry=await page.evaluate(overlayGeometry);
       assert.deepEqual(geometry.overflow,[],'sparkline viewport edges');assert.deepEqual(geometry.overlaps,[],'sparkline overlay noncollision');
-      const box=await chart.boundingBox();assert.equal(box.height,58);assert(box.width>=200);
+      const box=await chart.boundingBox();assert.equal(box.height,28);assert(box.width>=200);
       assert(await chart.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'numeric scales/status fit');
       assert(await chart.locator('svg').evaluate(el=>el.querySelectorAll('*').length<=60),'bounded svg');
       for(const text of geometry.text)assert(text.right<=width+1&&text.bottom<=height+1&&text.top>=-1,'current/delta/forecast retained');
@@ -3633,7 +3635,7 @@ async function runIndoorSparkline(browser) {
     await page.locator('.clock-time').click();
     await page.evaluate(()=>document.documentElement.requestFullscreen());
     assert(await page.evaluate(()=>Boolean(document.fullscreenElement)),'actual headless fullscreen');
-    assert.equal((await chart.boundingBox()).height,58);
+    assert.equal((await chart.boundingBox()).height,28);
     assert.deepEqual((await page.evaluate(overlayGeometry)).overflow,[]);
     await page.evaluate(()=>document.exitFullscreen());
     for(const widgets of [{indoorEnvironment:false},{indoorEnvironment:true,weather:false},{weather:true,clock:false,qrcode:false},{clock:true,qrcode:true}]){
@@ -3641,7 +3643,7 @@ async function runIndoorSparkline(browser) {
       await expect(chart).toHaveCount(widgets.indoorEnvironment===false||widgets.weather===false?0:1);
     }
     control.current.units.temperature='C';await page.clock.fastForward(60000);
-    await expect(chart.locator('figcaption')).toContainText('T 20.0–22.0°C');
+    await expect(chart).toHaveAttribute('aria-label',/temperature observed range 20.0–22.0°C/);
     control.current.stale=true;await page.clock.fastForward(60000);await expect(chart).toHaveAttribute('aria-label',/stale refresh/);
     await expect(chart.locator('path')).toHaveCount(2); // Only the already-proven, still-age-valid plot is retained.
     await expect(reading).toContainText('22.0°C');
@@ -3649,14 +3651,24 @@ async function runIndoorSparkline(browser) {
     await page.clock.fastForward(60000);await expect(chart.locator('path')).toHaveCount(0);
     control.current.device=current.device;await page.clock.fastForward(60000);await expect(chart.locator('path')).toHaveCount(2);
     fixture.weather.location.lat=13;await page.clock.fastForward(60000);
-    await expect(chart).toHaveAttribute('aria-label',/history unavailable/);await expect(chart.locator('path')).toHaveCount(0);
+    await expect(chart).toHaveAttribute('aria-label',/history unavailable/);await expect(page.locator('.indoor-history-status')).toHaveText('History unavailable');await expect(chart.locator('path')).toHaveCount(0);
     fixture.weather.location.lat=12;seed(true);await page.clock.fastForward(60000);
     await expect(chart.locator('.temperature path')).toHaveCount(0);await expect(chart.locator('.humidity path')).toHaveCount(1);
-    await expect(chart.locator('figcaption')).toContainText('T —°C');await expect(page.locator('.indoor-trend')).toHaveCount(0);
+    await expect(chart).toHaveAttribute('aria-label',/temperature/);await expect(page.locator('.indoor-trend')).toHaveCount(0);
     seed(false);control.fail=true;await page.clock.fastForward(60000);
-    await expect(chart).toHaveAttribute('aria-label',/error refresh/);await expect(chart.locator('.humidity path')).toHaveCount(1);
+    await expect(chart).toHaveAttribute('aria-label',/error refresh/);await expect(page.locator('.indoor-history-status')).toContainText(/History: .*old.*error/);await expect(chart.locator('.humidity path')).toHaveCount(1);
     await expect(chart.locator('.temperature path')).toHaveCount(0); // Previously absent metric is not fabricated on a failed refresh.
     await expect(reading).toContainText('22.0°C');
+    // Test retained and longer unavailable cues with user-enlarged text at the narrow viewport.
+    await page.setViewportSize({width:320,height:568});
+    const enlarged = await page.addStyleTag({content:'.indoor-history-status { font-size: 24px !important; }'});
+    const status = page.locator('.indoor-history-status');
+    assert(await status.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1), 'enlarged retained status remains fully visible');
+    assert(await status.evaluate(el => el.getBoundingClientRect().bottom <= el.nextElementSibling.getBoundingClientRect().top + 1), 'enlarged status does not overlap plot');
+    await status.evaluate(el => { el.textContent = 'History: 10m old · unavailable'; });
+    assert(await status.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1 && el.getBoundingClientRect().bottom <= el.nextElementSibling.getBoundingClientRect().top + 1), 'longer enlarged cue stays visible without overlap');
+    await enlarged.evaluate(el => el.remove());
+    await page.setViewportSize({width:1280,height:720});
     control.fail=false;await page.clock.fastForward(60000);await expect(chart.locator('path')).toHaveCount(2);
     await page.clock.fastForward(120001);await expect(chart).toHaveAttribute('aria-label',/history stale/);await expect(chart.locator('path')).toHaveCount(0);
     assert(requests.every(path=>path==='/api/environment'),'no new history request/poll owner');
