@@ -53,7 +53,7 @@ function createFixtureCodec(directory, control = {}) {
   return module.exports;
 }
 
-async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null } = {}) {
+async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false } = {}) {
   const app = express();
   const server = http.createServer(app);
   // Clock jumps must not simulate Socket.IO heartbeat failure.
@@ -132,7 +132,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     }
   });
   app.get('/api/state', (_req, res) => res.json(dispatcher.refreshSnapshot()));
-  app.get('/api/pools', (_req, res) => res.json([]));
+  if (!actualPoolReads) app.get('/api/pools', (_req, res) => res.json([]));
   // Compile only the real route module with closed external-service adapters.
   const routesPath = path.join(__dirname, 'server/routes.js');
   const routeModule = { exports: {} }, nativeRequire = createRequire(routesPath);
@@ -1305,6 +1305,215 @@ const imageFeedsCases = [
     await remote.close();
   }]
 ];
+
+async function runScenicPoolCreation(browser) {
+  const record = process.env.LUMINA_POOL_CREATE_RECORD === '1';
+  await withFixture(browser, async ({ page, fixture }) => {
+    fixture.state.searchKeywords = { Fixture: ['fixture'] };
+    const remote = await page.context().newPage(); remote.setDefaultTimeout(15000);
+    const held = [], posts = []; let mode = 'hold', reads = 0, stateReads = 0, readMode = 'normal';
+    await remote.route('**/api/state', route => { if (route.request().method() === 'GET') stateReads++; return route.continue(); });
+    await remote.route('**/api/pools', async route => {
+      if (route.request().method() === 'GET') {
+        reads++;
+        if (readMode === 'fail') return route.fulfill({ status: 503, json: { error: 'Read fixture unavailable' } });
+        if (readMode === 'malformed') return route.fulfill({ status: 200, json: {} });
+        return route.continue();
+      }
+      if (route.request().method() !== 'POST') return route.continue();
+      posts.push(route.request().postDataJSON());
+      if (mode === 'hold') { held.push(route); return; }
+      if (mode === 'refuse') return route.fulfill({ status: 503, json: { error: 'Create fixture refused' } });
+      if (mode === 'wrong') return route.fulfill({ status: 201, json: { pool: { name: 'Other', keywords: ['wrong'], feedConfigs: {} }, state: { theme: 'WRONG' } } });
+      if (mode === 'wrong-keywords') return route.fulfill({ status: 201, json: { pool: { name: route.request().postDataJSON().name, keywords: ['wrong'], feedConfigs: {} } } });
+      const response = await route.fetch();
+      if (mode === 'lost') return route.fulfill({ status: 503, json: { error: 'Lost success fixture receipt' } });
+      return route.fulfill({ response });
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+      await remote.getByRole('button', { name: 'Focus Curated Scenic Categories', exact: true }).click();
+      const name = remote.getByLabel('Pool name', { exact: true });
+      const input = remote.getByRole('textbox', { name: 'Initial pool keywords', exact: true });
+      const create = remote.getByRole('button', { name: 'Create Pool', exact: true });
+      const form = create.locator('..');
+      await name.fill('Quiet Places'); await input.fill('forest,'); await input.fill('misty valleys; red wood');
+      const geometry = [];
+      for (const width of [320, 1280]) {
+        await remote.setViewportSize({ width, height: 900 });
+        geometry.push(await form.evaluate(el => ({ viewport: innerWidth, width: el.clientWidth, scroll: el.scrollWidth,
+          buttons: [...el.querySelectorAll('button')].map(b => ({ text: b.textContent.trim(), width: b.getBoundingClientRect().width, height: b.getBoundingClientRect().height })) })));
+        await form.screenshot({ path: path.join(captureDirectory, `pool-create-${record ? 'before' : 'after'}-${width}.png`) });
+      }
+      await create.click(); await expect.poll(() => held.length).toBe(1);
+      const pending = { name: await name.inputValue(), input: await input.inputValue(), disabled: await create.isDisabled() };
+      if (record) {
+        await remote.getByRole('button', { name: 'Direct Control', exact: true }).click();
+        await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+        fs.writeFileSync(path.join(captureDirectory, 'pool-create-baseline.json'), JSON.stringify({ geometry, pending, afterTab: { name: await name.inputValue(), input: await input.inputValue() }, posts }, null, 2));
+        return;
+      }
+      await expect(name).toHaveValue('Quiet Places'); await expect(input).toHaveValue('misty valleys; red wood');
+      await expect(create).toBeDisabled(); await expect(form).toHaveAttribute('aria-busy', 'true');
+      await create.evaluate(button => { button.disabled = false; button.click(); button.disabled = true; });
+      assert.equal(posts.length, 1, 'Forced duplicate action still serialized by mounted owner');
+      const status = form.getByRole('status'); await expect(status).toContainText('Quiet Places');
+      await name.fill('Newer draft'); await input.fill('newer unsubmitted phrase');
+      await remote.getByRole('button', { name: 'Direct Control', exact: true }).click();
+      await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+      await expect(name).toHaveValue('Newer draft'); await expect(input).toHaveValue('newer unsubmitted phrase'); await expect(create).toBeDisabled();
+      // Focus mode intentionally keeps its panel open; leave it before testing collapse.
+      await remote.getByRole('button', { name: 'Collapse Curated Scenic Categories', exact: true }).click();
+      await expect(name).toHaveCount(0); await remote.getByRole('button', { name: 'Expand Curated Scenic Categories', exact: true }).click();
+      await expect(name).toHaveValue('Newer draft'); await expect(input).toHaveValue('newer unsubmitted phrase');
+      await name.evaluate(el => { el.creationIdentity = true; });
+      await remote.locator('.image-feeds-arrangement summary').click();
+      await remote.getByRole('button', { name: 'Move Curated Scenic Categories later', exact: true }).click();
+      await remote.clock.runFor(32); assert(await name.evaluate(el => el.creationIdentity), 'Reorder retains the same creation input node');
+      await remote.getByRole('button', { name: 'Focus Curated Scenic Categories', exact: true }).click();
+      await input.focus(); await remote.keyboard.press('Escape'); await remote.clock.runFor(32);
+      await expect(remote.getByRole('button', { name: 'Focus Curated Scenic Categories', exact: true })).toBeFocused();
+      await expect(remote.getByRole('combobox', { name: 'Scenic pool', exact: true })).toHaveValue('Fixture');
+      const route = held.shift(), response = await route.fetch(), json = await response.json();
+      await route.fulfill({ response, json: { ...json, state: { theme: 'OBSOLETE', currentCategory: 'Other' } } });
+      await expect(status).toContainText('Server reported'); await expect(status).toContainText('Quiet Places');
+      await expect(name).toHaveValue('Newer draft'); await expect(input).toHaveValue('newer unsubmitted phrase');
+      assert.deepEqual(fixture.readPersisted().searchKeywords['Quiet Places'], ['forest', 'misty valleys', 'red wood']);
+      await expect(remote.getByRole('button', { name: /^Quiet Places Feed/ })).toHaveCount(1);
+      assert.equal(fixture.state.currentCategory, 'Fixture');
+      assert.equal(posts.length, 1); const stateReadsAfterCreate = stateReads;
+      const reset = form.getByRole('button', { name: 'Start another pool', exact: true }); await reset.click();
+      await expect(name).toHaveValue(''); await expect(input).toHaveValue('');
+      await name.fill('Refused Pool'); await input.fill('quiet forest'); mode = 'refuse'; await create.click();
+      await expect(status).toContainText('not confirmed'); await expect(name).toHaveValue('Refused Pool'); await expect(input).toHaveValue('quiet forest'); await expect(create).toBeDisabled();
+      const check = form.getByRole('button', { name: 'Check pool status', exact: true }); readMode = 'fail'; await check.click();
+      await expect(status).toContainText('Read not confirmed'); await expect(create).toBeDisabled();
+      readMode = 'malformed'; await check.click(); await expect(status).toContainText('Read not confirmed'); await expect(create).toBeDisabled();
+      readMode = 'normal'; await check.click(); await expect(status).toContainText('No pool named'); await expect(create).toBeEnabled();
+      mode = 'lost'; await create.click(); await expect(status).toContainText('not confirmed'); await expect(input).toHaveValue('quiet forest');
+      assert.deepEqual(fixture.readPersisted().searchKeywords['Refused Pool'], ['quiet forest']);
+      const beforeRead = posts.length; await check.click(); await expect(status).toContainText('Observed pool'); assert.equal(posts.length, beforeRead);
+      await expect(input).toHaveValue('quiet forest'); await expect(status).toContainText('Disk storage is not verified');
+      await fixture.dispatch({ type: 'set-pool-keywords', payload: { name: 'Refused Pool', keywords: ['external change'] } });
+      await check.click(); await expect(status).toContainText('different keywords');
+      await expect(input).toHaveValue('quiet forest'); assert.deepEqual(fixture.readPersisted().searchKeywords['Refused Pool'], ['external change']);
+      await fixture.dispatch({ type: 'delete-pool', payload: { name: 'Refused Pool' } });
+      await check.click(); await expect(status).toContainText('No pool named'); await expect(create).toBeEnabled();
+      await reset.click(); await name.fill('Wrong Receipt'); await input.fill('keep this phrase'); mode = 'wrong'; await create.click();
+      await expect(status).toContainText('not confirmed'); await expect(name).toHaveValue('Wrong Receipt'); await expect(input).toHaveValue('keep this phrase');
+      assert.equal(fixture.state.theme, 'Zen Retreat');
+      await check.click(); await expect(status).toContainText('No pool named');
+      mode = 'wrong-keywords'; await create.click(); await expect(status).toContainText('not confirmed'); await expect(input).toHaveValue('keep this phrase');
+      await reset.click(); await name.fill('Runtime Only'); await input.fill('runtime phrase'); mode = 'normal'; fixture.persistence.disabled = true;
+      await create.focus(); await remote.keyboard.press('Enter'); await expect(status).toContainText('Server reported');
+      assert.deepEqual(fixture.state.searchKeywords['Runtime Only'], ['runtime phrase']); assert.equal(fixture.readPersisted().searchKeywords['Runtime Only'], undefined);
+      await expect(status).toContainText('Disk storage is not verified'); await expect(input).toHaveValue('runtime phrase'); fixture.persistence.disabled = false;
+      await reset.click(); await name.fill('Removed Before Receipt'); await input.fill('keep removed draft'); mode = 'hold';
+      await create.click(); await expect.poll(() => held.length).toBe(1);
+      const removedRoute = held.shift(), removedResponse = await removedRoute.fetch();
+      await expect(remote.getByRole('button', { name: /^Removed Before Receipt Feed/ })).toHaveCount(1);
+      await fixture.dispatch({ type: 'delete-pool', payload: { name: 'Removed Before Receipt' } });
+      await expect(remote.getByRole('button', { name: /^Removed Before Receipt Feed/ })).toHaveCount(0);
+      await removedRoute.fulfill({ response: removedResponse }); await expect(status).toContainText('Server reported');
+      await expect(remote.getByRole('button', { name: /^Removed Before Receipt Feed/ })).toHaveCount(0);
+      await expect(input).toHaveValue('keep removed draft');
+      await reset.click(); await remote.evaluate(() => window.__socket.disconnect());
+      await name.fill('Disconnected Pool'); await input.fill('offline fixture'); mode = 'normal';
+      await create.click(); await expect(status).toContainText('Server reported');
+      await expect(remote.getByRole('button', { name: /^Disconnected Pool Feed/ })).toHaveCount(1);
+      await expect(input).toHaveValue('offline fixture');
+      await reset.click(); await name.fill('Fixture'); await input.fill('must not replace');
+      await expect(create).toBeDisabled(); await expect(form).toContainText('already exists');
+      await name.fill('google photos'); const beforeInvalid = posts.length; await create.click();
+      await expect(form.getByRole('alert')).toContainText('reserved'); await expect(name).toBeFocused(); assert.equal(posts.length, beforeInvalid);
+      await name.fill(''); await create.click(); await expect(form.getByRole('alert')).toContainText('Enter a pool name');
+      await name.fill('Empty Keywords'); await input.fill(''); await create.click(); await expect(form.getByRole('alert')).toContainText('at least one');
+      await expect(input).toBeFocused();
+      assert.equal(stateReads, stateReadsAfterCreate, 'Create/recovery never replace state with a full refetch');
+      assert(geometry.every(g => g.scroll <= g.width + 1 && g.buttons.every(b => b.width >= 44 && b.height >= 44)), 'Creation controls readable with44px targets');
+      await input.fill('extraordinarilylongunbrokenkeywordextraordinarilylongunbrokenkeyword,');
+      await remote.setViewportSize({ width: 320, height: 900 }); await remote.addStyleTag({ content: 'html{font-size:200% !important}' });
+      const text200 = await form.evaluate(el => ({ width: el.clientWidth, scroll: el.scrollWidth })); assert(text200.scroll <= text200.width + 1);
+      await form.screenshot({ path: path.join(captureDirectory, 'pool-create-text200.png') });
+      fs.writeFileSync(path.join(captureDirectory, 'pool-create-result.json'), JSON.stringify({ geometry, text200, posts, reads, pendingDraftKept: true, newerTabDraftKept: true, refusedAndLostReadRecovery: true, wrongReceiptKept: true, noFullStateRefetch: true, runtimeDiskDistinguished: true, existingCrawlSkippedOnlyByTestMode: true, selectedPoolUnchanged: true }, null, 2));
+    } finally { for (const route of held) await route.abort().catch(() => {}); await remote.close(); }
+  }, landscapePhotos(), { actualPoolReads: true });
+  console.log(record ? 'RECORDED: baseline scenic-pool creation' : 'PASS: scenic pool creation retains drafts, confirms scoped runtime receipts and recovers explicitly without stale state/refetch');
+}
+
+async function runPoolCatalogueRecovery(browser) {
+  await withFixture(browser, async ({ page, fixture }) => {
+    fixture.state.searchKeywords = { Fixture: ['fixture'] };
+    const remote = await page.context().newPage(); remote.setDefaultTimeout(15000);
+    let answer = null, posts = 0, reads = 0;
+    const results = [];
+    await remote.route('**/api/pools', async route => {
+      if (route.request().method() === 'GET') {
+        reads++;
+        return answer === null ? route.continue() : route.fulfill({ status: 200, json: answer });
+      }
+      if (route.request().method() !== 'POST') return route.continue();
+      posts++;
+      const response = await route.fetch();
+      return posts === 1 ? route.fulfill({ status: 503, json: { error: 'Lost actual creation receipt' } }) : route.fulfill({ response });
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+      await remote.getByRole('button', { name: 'Focus Curated Scenic Categories', exact: true }).click();
+      await remote.evaluate(() => window.__socket.disconnect());
+      const form = remote.getByRole('form', { name: 'Create scenic pool', exact: true });
+      const name = form.getByLabel('Pool name', { exact: true }), input = form.getByRole('textbox', { name: 'Initial pool keywords', exact: true });
+      const create = form.getByRole('button', { name: 'Create Pool', exact: true }), check = form.getByRole('button', { name: 'Check pool status', exact: true }), status = form.getByRole('status');
+      const target = 'Uncertain A', keywords = ['retained forest'];
+      await name.fill(target); await input.fill(keywords[0]); await create.click();
+      await expect(status).toContainText('not confirmed'); await expect(create).toBeDisabled();
+      assert.deepEqual(fixture.state.searchKeywords[target], keywords);
+      assert.deepEqual(fixture.readPersisted().searchKeywords[target], keywords);
+      const valid = { name: target, keywords, feedConfigs: {} }, unrelated = { name: 'Other', keywords: ['other'], feedConfigs: {} };
+      const invalidCatalogues = [
+        ['nonarray', {}], ['missing identity', [{}]], ['null row', [null]], ['string row', ['not a pool']],
+        ['blank identity', [{ ...unrelated, name: '  ' }]], ['number identity', [{ ...unrelated, name: 7 }]],
+        ['matching missing fields', [{ name: target }]], ['matching malformed keywords', [{ ...valid, keywords: [7] }]],
+        ['unrelated missing fields', [{ name: 'Other' }]], ['valid match plus malformed unrelated', [valid, { name: 'Other' }]],
+        ['valid unrelated plus unknown identity', [unrelated, {}]], ['malformed provider map', [{ ...unrelated, feedConfigs: [] }]],
+        ['duplicate target', [valid, { ...valid, keywords: ['different'] }]],
+        ['identical duplicate target', [valid, { ...valid }]], ['duplicate unrelated plus valid target', [unrelated, { ...unrelated }, valid]]
+      ];
+      for (const [label, value] of invalidCatalogues) {
+        answer = value; await check.click(); await expect(form).toHaveAttribute('aria-busy', 'false');
+        await expect(status, label).toContainText('Read not confirmed'); await expect(create, label).toBeDisabled();
+        await expect(name).toHaveValue(target); await expect(input).toHaveValue(keywords[0]);
+        assert.equal(posts, 1, label + ' must not send another POST');
+        assert.deepEqual(fixture.readPersisted().searchKeywords[target], keywords);
+        results.push({ label, unconfirmed: true, draftKept: true, posts });
+      }
+      await form.screenshot({ path: path.join(captureDirectory, 'pool-catalogue-invalid-keeps-draft.png') });
+      // Check absence before admitting a match into the known local catalogue.
+      // The existing known-name guard intentionally remains conservative.
+      for (const [label, value] of [['valid unrelated', [unrelated]], ['valid empty', []]]) {
+        answer = value; await check.click(); await expect(status).toContainText('No pool named'); await expect(create).toBeEnabled();
+        await expect(input).toHaveValue(keywords[0]); assert.equal(posts, 1); results.push({ label, validAbsenceOnly: true, noAutomaticPost: true, posts });
+      }
+      await form.screenshot({ path: path.join(captureDirectory, 'pool-catalogue-valid-absence.png') });
+      await create.click(); await expect(status).toContainText('not confirmed'); await expect(create).toBeDisabled();
+      assert.equal(posts, 2, 'Only deliberate retry after a valid absence sends another POST');
+      assert.deepEqual(fixture.state.searchKeywords[target], keywords);
+      assert.deepEqual(fixture.readPersisted().searchKeywords[target], keywords);
+      results.push({ label: 'actual duplicate-route guard', posts, originalPoolPreserved: true, noAutomaticRetry: true });
+      answer = null; await check.click(); await expect(status).toContainText('Observed pool'); await expect(create).toBeDisabled();
+      await expect(status).toContainText('Disk storage is not verified'); results.push({ label: 'actual matching read', confirmedRuntimeOnly: true, posts });
+      await fixture.dispatch({ type: 'set-pool-keywords', payload: { name: target, keywords: ['external change'] } });
+      await check.click(); await expect(status).toContainText('different keywords'); await expect(create).toBeDisabled();
+      assert.deepEqual(fixture.readPersisted().searchKeywords[target], ['external change']);
+      results.push({ label: 'actual different read', externalChangeKept: true, posts });
+      await expect(name).toHaveValue(target); await expect(input).toHaveValue(keywords[0]);
+      fs.writeFileSync(path.join(captureDirectory, 'pool-catalogue-recovery.json'), JSON.stringify({ results, reads, posts }, null, 2));
+    } finally { await remote.close(); }
+  }, landscapePhotos(), { actualPoolReads: true });
+  console.log('PASS: whole-catalogue recovery rejects malformed or ambiguous rows after real lost success; valid reads and duplicate guard preserved');
+}
 
 async function runNewsMoodSettings(browser) {
   await withFixture(browser, async ({ page, fixture }) => {
@@ -3489,6 +3698,9 @@ async function main() {
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if(process.env.LUMINA_TEST_ONLY_POOL_CATALOGUE==='1'){await runPoolCatalogueRecovery(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_POOL_CREATE==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_POOL_SETUP_JOURNEYS==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);for(const [name,run] of imageFeedsCases){await withFixture(browser,run);console.log(`PASS: ${name}`);}await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_NEWS_MOOD==='1'){await runNewsMoodSettings(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SOURCE_SETUP==='1'){await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_INSPECTOR==='1'){await runGalleryInspector(browser);return;}
@@ -3580,6 +3792,8 @@ async function main() {
     await runGalleryUx(browser);
     await runGalleryExperience(browser);
     await runGalleryInspector(browser);
+    await runScenicPoolCreation(browser);
+    await runPoolCatalogueRecovery(browser);
     await runNewsMoodSettings(browser);
     await runFeedSourceSettlementRaces(browser);
     await runFeedSourceSetup(browser);

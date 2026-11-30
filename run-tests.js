@@ -9952,6 +9952,58 @@ assertAsyncTest('createEnvironmentRefreshRuntime persists refreshed collections,
 // ============================================================================
 logSuite('Customizable Keyword Search Manager');
 
+assertAsyncTest('pool observations add only a missing catalogue entry and refuse newer or existing owners', async () => {
+  const { readPoolObservation, applyPoolObservation } = await importClientModule('./client/src/state/feedMutations.js');
+  const pool = readPoolObservation({ name: 'New', keywords: ['forest'], feedConfigs: { unsplash: { enabled: true, keywords: ['forest'] } }, state: { theme: 'obsolete' } });
+  const keywords = Object.freeze({ Fixture: ['fixture'] });
+  const current = Object.freeze({ searchKeywords: keywords, feedConfigs: { Fixture: { custom: { enabled: false } } }, config: { searchKeywords: keywords }, currentCategory: 'Fixture', theme: 'current' });
+  const next = applyPoolObservation(current, current, pool);
+  assert.deepStrictEqual(next.searchKeywords.New, ['forest']); assert.deepStrictEqual(next.config.searchKeywords.New, ['forest']);
+  assert.strictEqual(next.theme, 'current'); assert.strictEqual(next.currentCategory, 'Fixture'); assert.strictEqual(current.searchKeywords.New, undefined);
+  const newer = { ...current, searchKeywords: { ...keywords } };
+  assert.strictEqual(applyPoolObservation(newer, current, pool), newer, 'Newer even-equal catalogue refuses late insertion/deletion resurrection');
+  assert.strictEqual(applyPoolObservation(next, next, pool), next, 'Existing pool never overwritten');
+  const divergent = { searchKeywords: { RootOnly: ['root'] }, config: { searchKeywords: { ConfigOnly: ['config'] } } };
+  const aliases = applyPoolObservation(divergent, divergent, pool);
+  assert.deepStrictEqual(aliases.searchKeywords.RootOnly, ['root']); assert.deepStrictEqual(aliases.config.searchKeywords.ConfigOnly, ['config']);
+  const malformed = { ...current, searchKeywords: [] };
+  assert.strictEqual(applyPoolObservation(malformed, malformed, pool), malformed, 'Unknown catalogue shape not promoted to canonical');
+  assert.throws(() => readPoolObservation({ name: 'New', keywords: [7], feedConfigs: {} }), /unavailable/);
+  assert.throws(() => readPoolObservation({ name: 'New', keywords: ['forest'], feedConfigs: [] }), /unavailable/);
+});
+
+assertAsyncTest('pool catalogue observations require valid unique identities before matching or absence', async () => {
+  const { readPoolCatalogue } = await importClientModule('./client/src/state/feedMutations.js');
+  const valid = Object.freeze({ name: 'New', keywords: Object.freeze(['forest']), feedConfigs: Object.freeze({}) });
+  assert.deepStrictEqual(readPoolCatalogue([]), [], 'A genuine empty catalogue is usable absence');
+  const catalogue = readPoolCatalogue(Object.freeze([valid, { ...valid, name: 'new' }]));
+  assert.strictEqual(catalogue.length, 2, 'Existing exact case-sensitive pool identities stay distinct');
+  catalogue[0].keywords.push('not a source mutation');
+  assert.deepStrictEqual(valid.keywords, ['forest']);
+  const invalid = [null, {}, 'not a catalogue', [{}], [null], ['not a pool'], [[valid]], Array(1),
+    [{ ...valid, name: '  ' }], [{ ...valid, name: 7 }], [{ name: 'New' }],
+    [{ ...valid, keywords: [7] }], [{ ...valid, feedConfigs: [] }],
+    [valid, { name: 'Other' }], [{ ...valid, name: 'Other' }, {}],
+    [valid, { ...valid }], [valid, { ...valid, keywords: ['different'] }],
+    [valid, { ...valid, name: 'Other' }, { ...valid, name: 'Other' }]];
+  for (const value of invalid) assert.throws(() => readPoolCatalogue(value), /unavailable/, 'Whole catalogue must be usable, not just the first matching row');
+});
+
+assertAsyncTest('scenic-pool preparation preserves drafts, supported keyword order and reserved-name validation', async () => {
+  const { prepareScenicPool } = await importClientModule('./client/src/state/keywordInput.js');
+  const draft = Object.freeze({ name: '  Quiet, Places, ', keywords: 'forest, coastal cliffs', input: 'FOREST; misty valleys\nred wood, red wood' });
+  const result = prepareScenicPool(draft);
+  assert.deepStrictEqual(result, { name: 'Quiet  Places', keywords: ['forest', 'coastal cliffs', 'misty valleys', 'red wood', 'red wood'], error: '' });
+  result.keywords.push('not a draft edit');
+  assert.strictEqual(draft.input, 'FOREST; misty valleys\nred wood, red wood');
+  assert.strictEqual(prepareScenicPool({ name: ' Google Photos ', input: 'forest' }).error, 'Google Photos is reserved. Choose a different pool name.');
+  assert.strictEqual(prepareScenicPool({ name: ',,', input: 'forest' }).error, 'Enter a pool name.');
+  assert.strictEqual(prepareScenicPool({ name: 'Valid', keywords: null, input: 7 }).error, 'Enter at least one initial keyword.');
+  const { decodeAddPoolCommand } = require('./server/domain/commands.js');
+  const prepared = prepareScenicPool({ name: 'Pasted phrases', input: 'misty valleys;red wood\ncoastal cliffs' });
+  assert.deepStrictEqual(decodeAddPoolCommand(prepared).payload, { name: prepared.name, keywords: prepared.keywords });
+});
+
 assertAsyncTest('keyword entry accepts one phrase per line as well as comma-separated phrases', async () => {
   const {
     parseFeedParameterInput,
