@@ -2,7 +2,18 @@
 
 Last updated: 2026-11-30
 
-## Current release — 1.1.42, accessible Rating Deck photo controls
+## Current release — 1.1.43, discoverable Vision settings
+
+Vision API settings remain visible in System > General when News & Weather
+Mood is off, with labelled inputs, a keyboard-accessible fallback switch and
+narrow-screen reflow. The previously source-only General range accessibility
+changes also ship. The single promotion preserved photos, comments, history and
+prior manual-active intent; guarded served-bundle checks delivered no application
+mutations. This does not fix or verify provider availability, live settings
+durability, physical TV, touch, assistive technology or live downgrade. Evidence:
+`.agents/instruction-archives/vision-settings-release-20261130/`.
+
+## Previous release — 1.1.42, accessible Rating Deck photo controls
 
 Rating Deck crop and portrait-pairing controls now have accessible names,
 visible focus and 44px targets; the pairing switch has stable checked semantics.
@@ -2540,13 +2551,13 @@ selected-photo persistence and adjacent Deck checks passed. This is not a
 physical TV/AT, provider or live-data guarantee; released in 1.1.42.
 Evidence: `.agents/instruction-archives/deck-photo-control-accessibility-20261130/`.
 
-### General range controls accessibility — source accepted, 2026-11-30
+### General range controls accessibility — released in 1.1.43, 2026-11-30
 
 The split crop balance and evening/night ratio ranges have accessible names,
 visible focus, 44px targets and narrow enlarged-text reflow. Existing defaults,
 conditional display, bounds, steps and actions remain unchanged. Independent
 review and isolated keyboard/pointer, exact fixture PATCH, boundary and
-responsive checks passed. Source-only: no version bump, push or release.
+responsive checks passed. Released in 1.1.43.
 Production persistence, physical TV/touch and assistive technology remain
 unverified. Evidence: `.agents/instruction-archives/general-range-accessibility-20261130/`.
 
@@ -2562,14 +2573,14 @@ initial mode, how users discover and switch modes, and how mode preference is
 remembered as part of the design. This is a future roadmap idea, not selected
 implementation work or a change to current priorities.
 
-### Vision settings discoverability — source accepted, 2026-11-30
+### Vision settings discoverability — released in 1.1.43, 2026-11-30
 
 System > General exposes the existing primary and fallback Vision settings even
 when News & Weather Mood is off. The fields have associated labels and visible
 focus; the fallback consent switch supports keyboard interaction, and narrow
 layouts reflow. Existing configuration actions and fallback consent behavior are
 unchanged. Independent source review and isolated fixture checks passed. This
-is source-only until qualified release; it does not repair or establish provider
+is released in 1.1.43; it does not repair or establish provider
 availability, actual settings durability, physical touch or assistive technology.
 Evidence: `.agents/instruction-archives/vision-discovery-20261130/`.
 
