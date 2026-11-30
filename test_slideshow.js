@@ -1838,6 +1838,70 @@ async function runEnvironmentAdminRecovery(browser) {
   console.log(record ? 'RECORDED: environment admin partial-load baseline' : 'PASS: Environment admin independent partial-load recovery');
 }
 
+async function runWidgetSwitchAccessibility(browser) {
+  await withFixture(browser, async ({ page, fixture }) => {
+    const controls = [
+      ['Cinematic Clock', 'clock'], ['Indoor Environment', 'indoorEnvironment'],
+      ['Live Weather Hub', 'weather'], ['Show weather location', 'weatherLocation'],
+      ['QR & IP Badge', 'qrcode'], ['Bokeh Particle Glow', 'particles'],
+      ['Dynamic Backlight Aura', 'auraglow'], ['Cinematic Pan & Zoom', 'animations']
+    ];
+    fixture.state.widgets = { ...fixture.state.widgets, ...Object.fromEntries(controls.map(([, key]) => [key, false])) };
+    fixture.state.widgets.weatherLocation = true; // Normalized legacy default is visible.
+    const remote = await page.context().newPage(), writes = [];
+    remote.on('request', request => {
+      if (request.method() === 'PATCH' && new URL(request.url()).pathname === '/api/state') writes.push(request.postDataJSON());
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await remote.getByRole('button', { name: 'System', exact: true }).click();
+      const card = remote.locator('.widget-toggle-list').first();
+      assert.equal(writes.length, 0, 'opening switchboard makes no setting writes');
+      await card.getByRole('switch', {name:'Blue light filter',exact:true}).focus();
+      await remote.keyboard.press('Tab');
+      await expect(card.getByRole('switch', {name:'Cinematic Clock',exact:true})).toBeFocused();
+      for (const [label, key] of controls) {
+        const initial = key === 'weatherLocation';
+        const toggle = card.getByRole('switch', { name: label, exact: true });
+        await expect(toggle).toHaveAttribute('aria-checked', String(initial));
+        await toggle.focus(); await remote.keyboard.press('Space');
+        await expect(toggle).toHaveAttribute('aria-checked', String(!initial));
+        await expect.poll(() => writes.length).toBeGreaterThan(0);
+        assert.deepEqual(writes.at(-1), { widgets: { [key]: !initial } });
+        await expect(toggle).toBeFocused();
+        assert(await toggle.evaluate(el => parseFloat(getComputedStyle(el).outlineWidth) >= 2 && getComputedStyle(el).outlineStyle !== 'none'), 'visible keyboard focus ' + label);
+        await remote.keyboard.press('Enter'); await expect(toggle).toHaveAttribute('aria-checked', String(initial));
+        assert.deepEqual(writes.at(-1), { widgets: { [key]: initial } });
+      }
+      assert.equal(writes.length, controls.length * 2, 'one patch per explicit keyboard activation');
+      for (const width of [320, 1280]) {
+        await remote.setViewportSize({ width, height: 900 });
+        for (const [label] of controls) {
+          const toggle = card.getByRole('switch', { name: label, exact: true });
+          await toggle.evaluate(el => el.scrollIntoView({block:'center'})); const box = await toggle.boundingBox();
+          assert(box.width >= 44 && box.height >= 44, '44px target ' + label);
+          assert(await toggle.evaluate(el => {
+            const r=el.getBoundingClientRect();
+            return [[r.left+2,r.top+2],[r.right-2,r.bottom-2]].every(([x,y]) => {
+              const hit=document.elementFromPoint(x,y); return hit===el || el.contains(hit);
+            });
+          }), 'target edges receive pointer events ' + label);
+        }
+        assert(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'switchboard fits viewport');
+      }
+      await remote.setViewportSize({width:320,height:900});
+      await remote.addStyleTag({content:'html { font-size:200% !important; }'});
+      assert(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'switchboard fits 200% text');
+      const focused=card.getByRole('switch',{name:'Cinematic Clock',exact:true});
+      await focused.evaluate(el => el.scrollIntoView({block:'center'})); await focused.focus();
+      assert(await focused.evaluate(el => {const r=el.getBoundingClientRect();return r.left>=3 && r.right<=innerWidth-3 && r.top>=3 && r.bottom<=innerHeight-3;}), 'focus outline has viewport clearance');
+      await remote.screenshot({path:path.join(captureDirectory,'widget-switches-320-text200-viewport.png')});
+      await card.screenshot({path:path.join(captureDirectory,'widget-switches-320-text200.png')});
+    } finally { await remote.close(); }
+  });
+  console.log('PASS: accessible TV widget switches, keyboard patch parity and responsive targets');
+}
+
 async function runNewsMoodSettings(browser) {
   await withFixture(browser, async ({ page, fixture }) => {
     fixture.state.newsSentiment = { status: 'unobserved', score: 0, label: 'Overcast / Calm', weatherMatch: 'Cloudy', headlinesCount: 0 };
@@ -4040,6 +4104,8 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_POOL_CATALOGUE==='1'){await runPoolCatalogueRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_CREATE==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_SETUP_JOURNEYS==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);for(const [name,run] of imageFeedsCases){await withFixture(browser,run);console.log(`PASS: ${name}`);}await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_WIDGET_SWITCHES==='1'){await runWidgetSwitchAccessibility(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_WIDGET_ADJACENT==='1'){for(const [name,run,options] of weatherCases){await withFixture(browser,run,landscapePhotos(),options);console.log(`PASS: ${name}`);}for(const [name,run,photos] of blueLightCases){await withFixture(browser,run,photos);console.log(`PASS: ${name}`);}await runNewsMoodSettings(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_NEWS_MOOD==='1'){await runNewsMoodSettings(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SOURCE_SETUP==='1'){await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_INSPECTOR==='1'){await runGalleryInspector(browser);return;}
