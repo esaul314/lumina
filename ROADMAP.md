@@ -2658,6 +2658,19 @@ isolated fake-credential/browser tests passed. Released in 1.1.46; real
 credentials, storage and Google authorization were not tested.
 Evidence: `.agents/instruction-archives/google-picker-setup-20261130/`.
 
+### Vision configured-model discovery — source accepted, 2026-11-30
+
+An explicitly configured model is selected when the configured provider
+catalog lists its exact ID, even when its name lacks Vision keywords; automatic
+discovery retains the existing conservative name heuristic. The optional
+primary API key is supplied to the catalog, with authenticated redirects
+rejected. Independent review and isolated mock/loopback tests passed. A listed
+model is an operator choice, not proof that it accepts images. This milestone
+is source-only: no version bump, push or deployment. The currently configured
+model was absent from the live primary catalog; actual Vision inference and
+provider recovery remain open, as do existing fallback-consent semantics.
+Evidence: `.agents/instruction-archives/vision-model-selection-20261130/`.
+
 ### Product feedback — Vision and Image Feeds (Alex, 2026-11-30)
 
 - **Vision analysis setup and recovery.** Investigate why analysis is failing
