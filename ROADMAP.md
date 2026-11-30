@@ -2540,6 +2540,16 @@ selected-photo persistence and adjacent Deck checks passed. This is not a
 physical TV/AT, provider or live-data guarantee; released in 1.1.42.
 Evidence: `.agents/instruction-archives/deck-photo-control-accessibility-20261130/`.
 
+### General range controls accessibility — source accepted, 2026-11-30
+
+The split crop balance and evening/night ratio ranges have accessible names,
+visible focus, 44px targets and narrow enlarged-text reflow. Existing defaults,
+conditional display, bounds, steps and actions remain unchanged. Independent
+review and isolated keyboard/pointer, exact fixture PATCH, boundary and
+responsive checks passed. Source-only: no version bump, push or release.
+Production persistence, physical TV/touch and assistive technology remain
+unverified. Evidence: `.agents/instruction-archives/general-range-accessibility-20261130/`.
+
 ### Future product idea — simple admin mode (Alex, 2026-11-30)
 
 Consider a **simple mode** for the admin section that shows only the most
