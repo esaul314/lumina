@@ -22,17 +22,36 @@ const withCategory = curry((category, photo) => ({ ...photo, category }));
 function createNewsRssFetcher({
   fetchImpl = fetch,
   log = console,
-  url = NEWS_RSS_URL
+  url = NEWS_RSS_URL,
+  timeoutMs = 5_000
 } = {}) {
   return async () => {
-    log.log('News Sentiment: Fetching headlines from Google News RSS...');
-    const response = await fetchImpl(url);
-    if (!response.ok) {
-      log.warn('News Sentiment: Failed to fetch Google News RSS');
-      return null;
+    log.log('News Sentiment: Fetching Canadian English Google News edition RSS...');
+    const controller = new AbortController();
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let timer;
+    try {
+      /** @type {Promise<never>} */
+      const deadline = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('News RSS deadline exceeded'));
+          controller.abort();
+        }, Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 5_000);
+      });
+      const attempt = async () => {
+        const response = await fetchImpl(url, { signal: controller.signal });
+        if (!response.ok) {
+          log.warn('News Sentiment: Google News RSS unavailable');
+          return null;
+        }
+        return response.text();
+      };
+      return await Promise.race([attempt(), deadline]);
+    } finally {
+      clearTimeout(timer);
+      // ponytail: one bounded fetch+body attempt, not a retry/polling framework.
+      controller.abort();
     }
-
-    return response.text();
   };
 }
 
@@ -135,24 +154,39 @@ function createEnvironmentRefreshRuntime({
   readNewsRss = createNewsRssFetcher(),
   fsImpl = fs,
   now = () => Date.now(),
+  isActive = () => true,
   refreshIntervalMs = ONE_DAY_MS,
   log = console
 }) {
+  let newsAttempt = 0;
   const updateNewsSentiment = async () => {
+    if (!isActive()) return null;
+    const attempt = ++newsAttempt;
+    const current = () => isActive() && attempt === newsAttempt;
+    const unavailable = () => {
+      if (!current()) return null;
+      state.newsSentiment = { ...state.newsSentiment, status: 'unavailable' };
+      broadcastStateSync();
+      return null;
+    };
     try {
       const rssText = await readNewsRss();
-      if (!rssText) {
-        return null;
+      if (!current()) return null;
+      const sentiment = rssText ? analyzeSentiment(rssText) : null;
+      if (!sentiment || !Number.isFinite(sentiment.score) || Math.abs(sentiment.score) > 1
+        || !Number.isInteger(sentiment.headlinesCount) || sentiment.headlinesCount <= 0
+        || !['Sunny', 'Rainy', 'Cloudy'].includes(sentiment.weatherMatch) || typeof sentiment.label !== 'string') {
+        return unavailable();
       }
-
-      const nextSentiment = analyzeSentiment(rssText);
+      const nextSentiment = { ...sentiment, status: 'ready', observedAt: new Date(now()).toISOString() };
       state.newsSentiment = nextSentiment;
-      log.log(`News Sentiment: Success! Score=${nextSentiment.score.toFixed(3)} (${nextSentiment.label}) -> Correlated weather mood: ${nextSentiment.weatherMatch}`);
+      log.log(`News Sentiment: ${nextSentiment.headlinesCount} usable headlines, score=${nextSentiment.score.toFixed(3)} (${nextSentiment.label})`);
       broadcastStateSync();
       return nextSentiment;
     } catch (error) {
-      log.error('Failed to update news sentiment:', error.message);
-      return null;
+      if (!current()) return null;
+      log.error('Failed to update news sentiment:', error instanceof Error ? error.message : String(error));
+      return unavailable();
     }
   };
 

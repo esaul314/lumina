@@ -55,7 +55,7 @@ function createApplication() {
     fetchWeatherForecast
   } = require('./services/weather.js');
   const googlePhotos = require('./services/googlePhotos.js');
-  const { analyzeSentiment } = require('./services/sentiment.js');
+  const { analyzeNewsRss } = require('./services/sentiment.js');
   const { createEcowittRuntime } = require('./services/ecowitt.js');
   const { createSensorHistoryStore, environmentDeviceKey, indoorHistoryQuery, selectIndoorTrend, selectIndoorSparkline } = require('./services/sensorHistory.js');
   const { saveLocalConfigPatch } = require('./config/localSettings.js');
@@ -402,7 +402,8 @@ function createApplication() {
     resolveActiveLocation,
     fetchWeatherForecast,
     classifyWeatherCode,
-    analyzeSentiment,
+    analyzeSentiment: analyzeNewsRss,
+    isActive: () => lifecycle !== 'stopped',
     crawlCollections: crawlAllCollections,
     persistCollections: saveCuratedCollections,
     broadcastStateSync: emitStateSync,

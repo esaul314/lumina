@@ -3,7 +3,7 @@
 /**
  * 📰 News Sentiment Analysis Service
  * Uses pure functional mappings and declarative parsing to analyze real-time news headlines.
- * Fuses global sentiment scores directly to screensaver moods.
+ * Maps headline word scores to screensaver mood preferences.
  */
 
 /**
@@ -97,7 +97,11 @@ const classifyScore = (score) => {
  * @returns {SentimentResult}
  */
 function analyzeSentiment(rssXmlText) {
-  const headlines = getHeadlines(rssXmlText);
+  return scoreHeadlines(getHeadlines(rssXmlText));
+}
+
+/** @param {string[]} headlines @returns {SentimentResult} */
+function scoreHeadlines(headlines) {
   if (headlines.length === 0) {
     return { score: 0, label: 'Overcast / Calm', weatherMatch: 'Cloudy', headlinesCount: 0 };
   }
@@ -122,8 +126,105 @@ function analyzeSentiment(rssXmlText) {
   };
 }
 
+/** Read only direct rss/channel/item/title text in the supported RSS subset.
+ * Comments and CDATA are tokens, never markup to search again. The local stack
+ * validates matching tags and effective default namespaces without a tree.
+ * RSS2 ancestry must be unprefixed and unnamespaced; nesting is bounded.
+ * This is not a general XML parser or an entity-expanding reader.
+ * @param {string} xml @returns {string[] | null}
+ */
+function readNewsHeadlines(xml) {
+  const tokens = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<\/?[A-Za-z_][\w.:-]*(?:\s+[A-Za-z_][\w.:-]*\s*=\s*(?:"[^"<]*"|'[^'<]*'))*\s*\/?>|[^<]+/gy;
+  /** @type {{ name: string, namespace: string }[]} */
+  const stack = [];
+  /** @type {string[]} */
+  const headlines = [];
+  let offset = 0, rootSeen = false, channelSeen = false, titleSeen = false;
+  let titleText = '', titleIsText = true;
+  /** @type {string | null} */
+  let itemTitle = null;
+  const titlePath = 'rss/channel/item/title';
+  const currentPath = () => stack.every(frame => !frame.namespace) ? stack.map(frame => frame.name).join('/') : '';
+  /** @param {string} name */
+  const closeElement = name => {
+    if (stack.at(-1)?.name !== name) return false;
+    if (currentPath() === titlePath) itemTitle = titleIsText ? titleText.trim().toLowerCase() : null;
+    if (currentPath() === 'rss/channel/item' && itemTitle) headlines.push(itemTitle);
+    stack.pop();
+    return true;
+  };
+
+  // ponytail: a single lexical pass keeps literal metadata out of element ancestry.
+  for (const [token] of xml.matchAll(tokens)) {
+    offset += token.length;
+    if (token.startsWith('<!--')) {
+      if (token.slice(4, -3).includes('--')) return null;
+      continue;
+    }
+    if (token.startsWith('<![CDATA[')) {
+      if (!stack.length) return null;
+      if (currentPath() === titlePath) titleText += token.slice(9, -3);
+      continue;
+    }
+    if (token.startsWith('<?')) continue;
+    if (!token.startsWith('<')) {
+      if (!stack.length && token.trim()) return null;
+      if (currentPath() === titlePath) titleText += token;
+      continue;
+    }
+    if (token.startsWith('</')) {
+      const closing = token.match(/^<\/([A-Za-z_][\w.:-]*)\s*>$/);
+      if (!closing || !closeElement(closing[1])) return null;
+      continue;
+    }
+    const name = token.match(/^<([A-Za-z_][\w.:-]*)/)?.[1];
+    if (!name || stack.length >= 64) return null;
+    // Consume complete quoted attributes so xmlns-looking data is not a declaration.
+    const declarations = [...token.matchAll(/\s+([A-Za-z_][\w.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)]
+      .filter(([, attribute]) => attribute === 'xmlns');
+    if (declarations.length > 1) return null;
+    const declaration = declarations[0];
+    const namespace = declaration ? declaration[2] ?? declaration[3] : stack.at(-1)?.namespace ?? '';
+    const parent = currentPath();
+    if (!stack.length) {
+      if (name !== 'rss' || namespace || rootSeen) return null;
+      rootSeen = true;
+    }
+    if (parent === 'rss') {
+      if (name !== 'channel' || namespace || channelSeen) return null;
+      channelSeen = true;
+    }
+    if (parent === 'rss/channel' && name === 'item' && !namespace) {
+      itemTitle = null;
+      titleSeen = false;
+    }
+    if (parent === 'rss/channel/item' && name === 'title' && !namespace) {
+      if (titleSeen) return null;
+      titleSeen = true;
+      titleText = '';
+      titleIsText = true;
+    } else if (parent === titlePath || parent.startsWith(titlePath + '/')) {
+      titleIsText = false;
+    }
+    stack.push({ name, namespace });
+    if (token.endsWith('/>') && !closeElement(name)) return null;
+  }
+  return offset === xml.length && !stack.length && rootSeen && channelSeen ? headlines : null;
+}
+
+/** Accept supported RSS item titles only, never a channel/HTML title as news.
+ * The legacy raw analyzer remains compatible for its direct callers.
+ * @param {unknown} xml @returns {SentimentResult | null}
+ */
+function analyzeNewsRss(xml) {
+  if (typeof xml !== 'string' || /<!DOCTYPE|<!ENTITY/i.test(xml)) return null;
+  const headlines = readNewsHeadlines(xml);
+  return headlines?.length ? scoreHeadlines(headlines) : null;
+}
+
 module.exports = {
   positiveWords,
   negativeWords,
-  analyzeSentiment
+  analyzeSentiment,
+  analyzeNewsRss
 };

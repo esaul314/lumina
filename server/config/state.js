@@ -127,6 +127,7 @@ const screensaverState = {
     ...config.location
   },
   newsSentiment: {
+    status: 'unobserved',
     score: 0,
     label: 'Overcast / Calm',
     weatherMatch: 'Cloudy',
