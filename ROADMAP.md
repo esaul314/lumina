@@ -2,7 +2,17 @@
 
 Last updated: 2026-11-30
 
-## Current release — 1.1.35, quiet sparklines
+## Current release — 1.1.36, preliminary resource attribution
+
+The reviewed resource-attribution procedure and preliminary backend-active
+owner-scope baseline are published. This documentation-only milestone changes no
+application behavior. The single release promotion preserved current photos,
+private comments, history and pre-existing manual active intent. The broader
+TV budget, idle/peak and GPU allocation, physical paint and assistive-technology
+acceptance remain open. Native release evidence is retained under
+`.agents/instruction-archives/tv-resource-attribution-release-20261130/`.
+
+## Previous release — 1.1.35, quiet sparklines
 
 The independently reviewed sparkline source is deployed. The chart has no visible
 labels or numbers; a separate conditional status communicates retained, unavailable,
