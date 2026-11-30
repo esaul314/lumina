@@ -142,7 +142,7 @@ async function runClientStateTests({
     assert.deepStrictEqual(projectRatingDeck([a,b,b],{url:'b',index:2}),{index:2,photo:b});
     assert.deepStrictEqual(cursor,{url:'b',index:1});assert.deepStrictEqual(photos,[a,b,c]);
   });
-  const { projectJobEvent, projectJobStatus } = await importClientModule('./client/src/state/jobStatus.js');
+  const { projectJobEvent, projectJobStatus, createRecrawlFeedback, beginRecrawlRequest, finishRecrawlRequest, observeRecrawlEvent } = await importClientModule('./client/src/state/jobStatus.js');
   const { projectCredentialSaveStatus } = await importClientModule('./client/src/state/credentialStatus.js');
   const credentialStatusSource = fs.readFileSync(
     path.join(__dirname, 'client/src/state/credentialStatus.js'),
@@ -410,6 +410,104 @@ async function runClientStateTests({
       type: undefined,
       update: null
     });
+  });
+
+  assertTest('recrawl request uncertainty is recoverable without inventing an observed failure or count', () => {
+    for (const response of [null, {}, { job: {} }, { job: { id: 'bad', type: 'recrawl', status: 'succeeded' } }]) {
+      const request = {}, initial = createRecrawlFeedback();
+      const pending = beginRecrawlRequest(initial, request);
+      const settled = finishRecrawlRequest(pending, request, response);
+      assert.equal(settled.status, 'unconfirmed'); assert.equal(settled.count, null); assert.equal(settled.request, null);
+      assert.match(settled.message, /may already be running/); assert.equal(initial.request, null);
+    }
+  });
+
+  const recrawlJob = (status, fields = {}) => ({ id: 'recrawl-1', type: 'recrawl', status,
+    requestedAt: '2026-11-30T03:00:00.000Z', ...fields });
+  assertTest('recrawl REST and live events retain warnings and genuine zero without claiming a current playback count', () => {
+    for (const count of [0, 7]) {
+      const request = {}, job = recrawlJob('succeeded', { progress: { message: 'Completed with warnings: fixture unavailable' }, result: { visibleCount: count } });
+      const receipt = finishRecrawlRequest(beginRecrawlRequest(createRecrawlFeedback(), request), request, { job });
+      const event = observeRecrawlEvent(createRecrawlFeedback(), 'job-status', job);
+      assert.equal(receipt.count, count); assert.equal(receipt.message, event.message); assert.match(receipt.message, /warnings/);
+    }
+    const malformed = observeRecrawlEvent(createRecrawlFeedback(), 'job-status', recrawlJob('succeeded', { progress: { message: {} }, result: { visibleCount: '7' } }));
+    assert.equal(malformed.count, null); assert.equal(typeof malformed.message, 'string');
+  });
+
+  assertTest('recrawl latest event wins over lost, malformed or old queued HTTP delivery in the same state queue', () => {
+    for (const response of [null, {}, { job: recrawlJob('queued') }]) {
+      const request = {}, pending = beginRecrawlRequest(createRecrawlFeedback(), request);
+      const terminal = observeRecrawlEvent(pending, 'job-status', recrawlJob('succeeded', { result: { visibleCount: 9 } }));
+      const settled = finishRecrawlRequest(terminal, request, response);
+      assert.equal(settled.status, 'success'); assert.equal(settled.count, 9); assert.equal(settled.request, null);
+      const running = observeRecrawlEvent(terminal, 'job-status', recrawlJob('running'));
+      assert.strictEqual(running, terminal);
+    }
+  });
+
+  assertTest('recrawl old job, contradictory terminal and duplicate unscoped legacy completion cannot erase a newer observation', () => {
+    const newer = observeRecrawlEvent(createRecrawlFeedback(), 'job-status', recrawlJob('failed', { id: 'recrawl-2', requestedAt: '2026-11-30T04:00:00.000Z', error: 'New failure' }));
+    for (const job of [recrawlJob('succeeded'), recrawlJob('running'), recrawlJob('succeeded', { id: 'recrawl-2', requestedAt: '2026-11-30T04:00:00.000Z' })]) {
+      assert.strictEqual(observeRecrawlEvent(newer, 'job-status', job), newer);
+    }
+    assert.strictEqual(observeRecrawlEvent(newer, 'recrawl-complete', { success: true, count: 500 }), newer);
+    assert.strictEqual(observeRecrawlEvent(newer, 'job-status', { ...recrawlJob('running'), type: 'vision-analysis' }), newer);
+  });
+
+  assertTest('replaying the previous terminal job cannot confirm a new request whose receipt was lost', () => {
+    const job = recrawlJob('succeeded', { result: { visibleCount: 7 } });
+    const previous = observeRecrawlEvent(createRecrawlFeedback(), 'job-status', job);
+    const request = {}, pending = beginRecrawlRequest(previous, request);
+    const duplicate = observeRecrawlEvent(pending, 'job-status', job);
+    assert.strictEqual(duplicate, pending);
+    assert.equal(finishRecrawlRequest(duplicate, request, null).status, 'unconfirmed');
+  });
+
+  assertTest('a strictly newer queued recrawl receipt outranks an older job first observed during its request', () => {
+    for (const oldStatus of ['queued', 'running', 'succeeded', 'failed']) {
+      const token = {}, pending = beginRecrawlRequest(createRecrawlFeedback(), token);
+      const old = recrawlJob(oldStatus, { id: 'old', requestedAt: '2026-11-30T01:00:00Z', result: { visibleCount: 7 } });
+      const observed = observeRecrawlEvent(pending, 'job-status', old);
+      const newer = recrawlJob('queued', { id: 'requested', requestedAt: '2026-11-30T02:00:00Z', progress: { message: 'Newer queued' } });
+      const settled = finishRecrawlRequest(observed, token, { job: newer });
+      assert.equal(settled.job.id, 'requested'); assert.equal(settled.status, 'loading');
+      assert.equal(settled.message, 'Newer queued'); assert.equal(settled.count, null); assert.equal(settled.request, null);
+      assert.equal(observed.job.id, 'old', 'pure admission must not mutate the input');
+    }
+  });
+
+  assertTest('intervening same-job progress outranks equal or earlier receipt phase but accepts a later lifecycle phase', () => {
+    const token = {}, queued = recrawlJob('queued');
+    const pending = beginRecrawlRequest(createRecrawlFeedback(), token);
+    const running = observeRecrawlEvent(pending, 'job-status', { ...queued, status: 'running', progress: { message: 'Current progress' } });
+    for (const job of [queued, { ...queued, status: 'running', progress: { message: 'Earlier progress' } }]) {
+      const settled = finishRecrawlRequest(running, token, { job });
+      assert.equal(settled.message, 'Current progress'); assert.equal(settled.job.status, 'running'); assert.equal(settled.request, null);
+    }
+    const completed = finishRecrawlRequest(running, token, { job: { ...queued, status: 'succeeded', result: { visibleCount: 4 } } });
+    assert.equal(completed.job.status, 'succeeded'); assert.equal(completed.count, 4);
+    assert.strictEqual(observeRecrawlEvent(running, 'job-status', queued), running);
+  });
+
+  assertTest('unorderable tied modern identities and unscoped legacy events are not blindly overwritten by receipts', () => {
+    const token = {}, pending = beginRecrawlRequest(createRecrawlFeedback(), token);
+    const terminal = observeRecrawlEvent(pending, 'job-status', recrawlJob('succeeded', { result: { visibleCount: 9 } }));
+    const tied = finishRecrawlRequest(terminal, token, { job: recrawlJob('queued', { id: 'tied-other' }) });
+    assert.equal(tied.job.id, terminal.job.id); assert.equal(tied.count, 9);
+    const legacy = observeRecrawlEvent(pending, 'recrawl-complete', { success: true, count: 3 });
+    const unknownOrder = finishRecrawlRequest(legacy, token, { job: recrawlJob('queued') });
+    assert.equal(unknownOrder.job, null); assert.equal(unknownOrder.count, 3); assert.equal(unknownOrder.request, null);
+  });
+
+  assertTest('recrawl legacy-only completion and explicit next request remain compatible while obsolete request tokens are ignored', () => {
+    const request = {}, oldRequest = {}, legacy = observeRecrawlEvent(beginRecrawlRequest(createRecrawlFeedback(), request), 'recrawl-complete', { success: false, error: 'Legacy refused' });
+    const settled = finishRecrawlRequest(legacy, request, null);
+    assert.equal(settled.status, 'error'); assert.equal(settled.message, 'Legacy refused');
+    assert.strictEqual(finishRecrawlRequest(settled, oldRequest, { job: recrawlJob('succeeded') }), settled);
+    const next = {}, pending = beginRecrawlRequest(settled, next);
+    const done = finishRecrawlRequest(pending, next, { job: recrawlJob('queued') });
+    assert.equal(done.status, 'loading'); assert.equal(done.request, null);
   });
 
   assertTest('credential save acknowledgements share a pure status projection', () => {
