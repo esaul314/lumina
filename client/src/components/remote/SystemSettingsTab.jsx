@@ -574,69 +574,71 @@ function GeneralSettingsTab({
           {!state.autoLocation && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '4px', borderTop: '1px solid rgba(255, 255, 255, 0.05)', paddingTop: '12px' }}>
               <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--accent-color)', opacity: 0.9 }}>Manual Coordinates Override</span>
-              
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+
+              <div className="manual-location-grid">
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)', marginBottom: '4px' }}>LATITUDE</label>
-                  <input 
-                    type="number" 
+                  <label htmlFor="manual-location-latitude" style={{ display: 'block', fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)', marginBottom: '4px' }}>LATITUDE</label>
+                  <input
+                    type="number"
                     step="any"
-                    placeholder="e.g. 45.45" 
+                    id="manual-location-latitude" className="manual-location-input" placeholder="e.g. 45.45" aria-required="true" aria-describedby="manual-location-latitude-hint"
                     value={manualLat}
                     onChange={(e) => setManualLat(e.target.value)}
-                    style={{ width: '100%', padding: '10px', background: 'rgba(0,0,0,0.4)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', color: '#fff', fontSize: '0.85rem', outline: 'none' }} 
+
                   />
+                  <span id="manual-location-latitude-hint" className="manual-location-hint">Latitude must be between -90 and 90 degrees.</span>
                 </div>
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)', marginBottom: '4px' }}>LONGITUDE</label>
-                  <input 
-                    type="number" 
+                  <label htmlFor="manual-location-longitude" style={{ display: 'block', fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)', marginBottom: '4px' }}>LONGITUDE</label>
+                  <input
+                    type="number"
                     step="any"
-                    placeholder="e.g. -73.56" 
+                    id="manual-location-longitude" className="manual-location-input" placeholder="e.g. -73.56" aria-required="true" aria-describedby="manual-location-longitude-hint"
                     value={manualLon}
                     onChange={(e) => setManualLon(e.target.value)}
-                    style={{ width: '100%', padding: '10px', background: 'rgba(0,0,0,0.4)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', color: '#fff', fontSize: '0.85rem', outline: 'none' }} 
+
                   />
+                  <span id="manual-location-longitude-hint" className="manual-location-hint">Longitude must be between -180 and 180 degrees.</span>
                 </div>
               </div>
 
               <div>
-                <label style={{ display: 'block', fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)', marginBottom: '4px' }}>CITY NAME</label>
-                <input 
-                  type="text" 
-                  placeholder="e.g. Verdun" 
+                <label htmlFor="manual-location-city" style={{ display: 'block', fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)', marginBottom: '4px' }}>CITY NAME</label>
+                <input
+                  type="text"
+                  id="manual-location-city" className="manual-location-input" placeholder="e.g. Verdun" aria-required="true"
                   value={manualCity}
                   onChange={(e) => setManualCity(e.target.value)}
-                  style={{ width: '100%', padding: '10px', background: 'rgba(0,0,0,0.4)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', color: '#fff', fontSize: '0.85rem', outline: 'none' }} 
+
                 />
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+              <div className="manual-location-grid">
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)', marginBottom: '4px' }}>PROVINCE / STATE</label>
-                  <input 
-                    type="text" 
-                    placeholder="e.g. Quebec" 
+                  <label htmlFor="manual-location-region" style={{ display: 'block', fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)', marginBottom: '4px' }}>PROVINCE / STATE</label>
+                  <input
+                    type="text"
+                    id="manual-location-region" className="manual-location-input" placeholder="e.g. Quebec"
                     value={manualRegion}
                     onChange={(e) => setManualRegion(e.target.value)}
-                    style={{ width: '100%', padding: '10px', background: 'rgba(0,0,0,0.4)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', color: '#fff', fontSize: '0.85rem', outline: 'none' }} 
+
                   />
                 </div>
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)', marginBottom: '4px' }}>COUNTRY</label>
-                  <input 
-                    type="text" 
-                    placeholder="e.g. Canada" 
+                  <label htmlFor="manual-location-country" style={{ display: 'block', fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)', marginBottom: '4px' }}>COUNTRY</label>
+                  <input
+                    type="text"
+                    id="manual-location-country" className="manual-location-input" placeholder="e.g. Canada"
                     value={manualCountry}
                     onChange={(e) => setManualCountry(e.target.value)}
-                    style={{ width: '100%', padding: '10px', background: 'rgba(0,0,0,0.4)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', color: '#fff', fontSize: '0.85rem', outline: 'none' }} 
+
                   />
                 </div>
               </div>
 
-              <button 
-                type="button" 
-                className="remote-btn" 
+              <button
+                type="button"
+                className="remote-btn manual-location-save"
                 onClick={() => {
                   const latVal = parseFloat(manualLat);
                   const lonVal = parseFloat(manualLon);
