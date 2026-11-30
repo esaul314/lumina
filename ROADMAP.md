@@ -2562,6 +2562,17 @@ initial mode, how users discover and switch modes, and how mode preference is
 remembered as part of the design. This is a future roadmap idea, not selected
 implementation work or a change to current priorities.
 
+### Vision settings discoverability — source accepted, 2026-11-30
+
+System > General exposes the existing primary and fallback Vision settings even
+when News & Weather Mood is off. The fields have associated labels and visible
+focus; the fallback consent switch supports keyboard interaction, and narrow
+layouts reflow. Existing configuration actions and fallback consent behavior are
+unchanged. Independent source review and isolated fixture checks passed. This
+is source-only until qualified release; it does not repair or establish provider
+availability, actual settings durability, physical touch or assistive technology.
+Evidence: `.agents/instruction-archives/vision-discovery-20261130/`.
+
 ### Product feedback — Vision and Image Feeds (Alex, 2026-11-30)
 
 - **Vision analysis setup and recovery.** Investigate why analysis is failing
