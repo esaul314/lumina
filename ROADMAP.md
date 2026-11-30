@@ -2,7 +2,18 @@
 
 Last updated: 2026-11-30
 
-## Current release — 1.1.46, recoverable Google Picker setup
+## Current release — 1.1.47, safer Vision inference routing
+
+Vision inference rejects redirects rather than forwarding photo data to another
+endpoint. The existing explicit fallback opt-in remains unchanged. An explicitly
+configured model is accepted when its exact ID appears in the provider catalog,
+without requiring a keyword in its name. Provider image capability and model
+availability are not established by catalog listing; providers requiring a
+redirect need their canonical endpoint configured. Offline rollback compatibility
+and synthetic inference tests passed; actual provider operation and live downgrade
+remain unverified. The promotion preserved photo records, comments and history.
+
+## Previous release — 1.1.46, recoverable Google Picker setup
 
 The Image Feeds setup has labelled fields, inline validation and uncertain-save
 feedback, a bounded wait and no automatic retry. A delayed success cannot
