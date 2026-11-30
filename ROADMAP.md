@@ -2453,6 +2453,18 @@ Goal: expand Lumina from a static-photo ambient display into a broader media eng
 These items came from a source-and-documentation consistency sweep. They are
 design work, not claims that the current behavior has already been changed.
 
+### Admin navigation accessibility — source accepted, 2026-11-30
+
+Direct Control, Image Feeds and System buttons expose the active selection to
+assistive technology, retain native keyboard activation, have 44px minimum
+height, and wrap at enlarged text. Isolated browser checks cover selected
+panel, Tab/Enter/Space, target bounds and doubled text; old assets fail the
+selection oracle. Independent static and native-node evidence reviews found
+no remaining source blocker. Fixture HTTP interception covers non-read API
+requests only, not socket writes; physical assistive-technology and TV use
+remain unverified. Accepted source is not yet a live release. Evidence:
+`.agents/instruction-archives/admin-navigation-accessibility-20261130/`.
+
 ### Future product idea — simple admin mode (Alex, 2026-11-30)
 
 Consider a **simple mode** for the admin section that shows only the most
