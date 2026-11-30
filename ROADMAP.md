@@ -972,6 +972,19 @@ patch-parity, focus, narrow/wide and 200%-text checks; physical touch, assistive
 technology and production persistence remain unverified. No new storage, API,
 provider or C4 boundary was introduced. The separately authorized 1.1.37 release is recorded above.
 
+## General settings switch accessibility — source accepted, unreleased
+
+Fit to Screen, Split Portrait Display, Align with Time of Day and Auto IP
+Geolocation now use labelled native switches, keyboard focus and 44px targets
+without changing their existing action or policy. General section headings wrap
+at enlarged text sizes. Unrelated equivalent location snapshots no longer erase
+an unsent manual-coordinate draft; a genuine changed location can still replace
+all fields, so this is not stale-response or concurrent-edit protection.
+Independent review and isolated synthetic PATCH tests accepted the exact source;
+provider behavior, production persistence, physical touch and assistive technology
+remain unverified. No new storage, API or C4 boundary was introduced. Source
+acceptance is not deployment.
+
 ## Implementation Companion
 
 For the code-shaping program that supports this roadmap, see [FUNCTIONAL_REFACTOR_ROADMAP.md](./FUNCTIONAL_REFACTOR_ROADMAP.md).
