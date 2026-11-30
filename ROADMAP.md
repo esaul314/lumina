@@ -2,7 +2,18 @@
 
 Last updated: 2026-11-30
 
-## Current release — 1.1.37, accessible TV widget switches
+## Current release — 1.1.38, accessible General settings
+
+Four General settings switches now have native labels, keyboard operation and
+44px targets, with their existing actions and policy unchanged. Equivalent
+location snapshots no longer erase an unsent coordinate draft; genuinely changed
+location fields can still replace drafts and no general stale-response protection
+is claimed. The guarded release check did not exercise actual provider or durable
+writes. Physical touch, assistive technology and live downgrade remain unverified.
+Native release evidence is retained under
+`.agents/instruction-archives/general-switch-accessibility-release-20261130/`.
+
+## Previous release — 1.1.37, accessible TV widget switches
 
 The independently reviewed switchboard changes are live: seven formerly click-only
 controls now have labelled native switch semantics, keyboard focus and 44px targets;
@@ -972,7 +983,7 @@ patch-parity, focus, narrow/wide and 200%-text checks; physical touch, assistive
 technology and production persistence remain unverified. No new storage, API,
 provider or C4 boundary was introduced. The separately authorized 1.1.37 release is recorded above.
 
-## General settings switch accessibility — source accepted, unreleased
+## General settings switch accessibility — released in 1.1.38
 
 Fit to Screen, Split Portrait Display, Align with Time of Day and Auto IP
 Geolocation now use labelled native switches, keyboard focus and 44px targets
@@ -983,7 +994,7 @@ all fields, so this is not stale-response or concurrent-edit protection.
 Independent review and isolated synthetic PATCH tests accepted the exact source;
 provider behavior, production persistence, physical touch and assistive technology
 remain unverified. No new storage, API or C4 boundary was introduced. Source
-acceptance is not deployment.
+acceptance was followed by the separately authorized 1.1.38 release.
 
 ## Implementation Companion
 
