@@ -979,6 +979,54 @@ assertTest('sentiment projection keeps parsing, classification, and empty identi
   assert.deepStrictEqual(projectSentiment(rss), projectSentiment(rss));
 });
 
+assertTest('strict news RSS excludes non-news metadata while preserving valid headline scores and genuine neutral', () => {
+  const { analyzeNewsRss } = require('./server/services/sentiment.js');
+  const rss='<rss><channel><title>Google News</title><item><title>Peace and Innovation</title></item></channel></rss>';
+  assert.deepStrictEqual(analyzeNewsRss(rss),analyzeSentiment(rss));
+  for(const bad of [null,'','<html><title>Peace</title></html>','<rss><channel><title>Google News</title></channel></rss>',
+    '<rss><channel><item><title> </title></item></channel></rss>','<rss><channel><item><title>Peace</title></channel></rss>',
+    '<!DOCTYPE rss><rss><channel><item><title>Peace</title></item></channel></rss>'])assert.strictEqual(analyzeNewsRss(bad),null);
+  assert.deepStrictEqual(analyzeNewsRss('<rss><channel><title>War metadata</title><item><title>Municipal report published</title></item></channel></rss>'),{
+    score:0,headlinesCount:1,label:'Overcast / Calm',weatherMatch:'Cloudy'
+  });
+  assert.strictEqual(analyzeNewsRss('<?xml version="1.0"?><rss version="2.0"><channel><item><title><![CDATA[Peace and Innovation]]></title></item></channel></rss>').score,0.667);
+  const fake = '<item><title>Crisis and conflict</title></item>';
+  const feed = content => `<rss><channel>${content}</channel></rss>`;
+  for (const content of [`<!-- ${fake} -->`, `<description><![CDATA[${fake}]]></description>`,
+    '<item><description><title>Crisis</title></description></item>', `<metadata>${fake}</metadata>`]) {
+    assert.strictEqual(analyzeNewsRss(feed(content)), null);
+  }
+  assert.deepStrictEqual(analyzeNewsRss(feed(`<!-- ${fake} --><description><![CDATA[${fake}]]></description><item><title>Peace <![CDATA[and Innovation]]><!-- conflict --></title></item>`)), analyzeSentiment(rss));
+  for (const malformed of ['<rss><channel><item><title>Peace</title></item></channel>',
+    '<rss><channel><item><title>Peace</title></wrong></channel></rss>',
+    '<rss><channel><item><title>Peace</title></item><!-- unclosed</channel></rss>',
+    '<rss><channel><item><title>Peace</title><title>Conflict</title></item></channel></rss>',
+    '<!ENTITY x "Peace"><rss><channel><item><title>Peace</title></item></channel></rss>']) {
+    assert.strictEqual(analyzeNewsRss(malformed), null);
+  }
+  assert.strictEqual(analyzeNewsRss(feed('<item><title><metadata>Peace</metadata></title></item>')), null);
+  assert.strictEqual(analyzeNewsRss(feed(`${'<metadata>'.repeat(65)}${'</metadata>'.repeat(65)}<item><title>Peace</title></item>`)), null);
+  assert.strictEqual(analyzeNewsRss('<rss version="2.0"><channel><link href="https://fixture.example.test/?x=>"/><item><title><![CDATA[Peace <item> and Innovation]]></title></item></channel></rss>').score, 0.667);
+  const metadataNamespace = 'urn:fixture:metadata';
+  const namespacedFeed = content => `<rss xmlns:n="${metadataNamespace}" xmlns:media="http://search.yahoo.com/mrss/"><channel>${content}</channel></rss>`;
+  const prefixedItem = '<n:item><n:title>Crisis and conflict</n:title></n:item>';
+  const defaultItem = `<item xmlns="${metadataNamespace}"><title>Crisis and conflict</title></item>`;
+  for (const metadata of [prefixedItem, defaultItem, '<item><n:title>Conflict</n:title></item>',
+    `<item><title xmlns="${metadataNamespace}">Conflict</title></item>`,
+    `<item xmlns="${metadataNamespace}"><title xmlns="">Conflict</title></item>`]) {
+    assert.strictEqual(analyzeNewsRss(namespacedFeed(metadata)), null);
+  }
+  assert.deepStrictEqual(analyzeNewsRss(namespacedFeed(`${prefixedItem}${defaultItem}<item><title>Municipal report published</title></item>`)), {
+    score: 0, headlinesCount: 1, label: 'Overcast / Calm', weatherMatch: 'Cloudy'
+  });
+  assert.deepStrictEqual(analyzeNewsRss(namespacedFeed(`<item xmlns=""><n:title>Conflict</n:title><title xmlns="${metadataNamespace}">Conflict</title><title><![CDATA[Peace and Innovation]]></title><media:content/></item>`)), analyzeSentiment(rss));
+  assert.deepStrictEqual(analyzeNewsRss(`<rss data='xmlns="${metadataNamespace}"' xmlns:media="http://search.yahoo.com/mrss/"><channel><item><title><![CDATA[Peace and Innovation]]></title><media:content/></item></channel></rss>`), analyzeSentiment(rss));
+  assert.strictEqual(analyzeNewsRss(`<rss xmlns="${metadataNamespace}"><channel xmlns=""><item><title>Peace</title></item></channel></rss>`), null);
+  assert.strictEqual(analyzeNewsRss(`<rss><channel xmlns="${metadataNamespace}"><item xmlns=""><title>Peace</title></item></channel></rss>`), null);
+  assert.strictEqual(analyzeNewsRss(`<rss xmlns="${metadataNamespace}" xmlns=""><channel><item><title>Peace</title></item></channel></rss>`), null);
+  assert.strictEqual(analyzeSentiment('<html><title>Peace</title></html>').weatherMatch,'Sunny','Legacy raw analyzer contract retained');
+});
+
 assertTest('sentiment source exposes a checked pure contract', () => {
   const source = fs.readFileSync(require.resolve('./server/services/sentiment.js'), 'utf8');
 
@@ -1250,7 +1298,9 @@ const createGooglePhotosServiceFixture = ({
   now = Date.now,
   initialTokens = {},
   envValues = {},
-  persist = () => {}
+  persist = () => {},
+  setTimeoutImpl = setTimeout,
+  clearTimeoutImpl = clearTimeout
 } = {}) => {
   const filename = require.resolve('./server/services/googlePhotos.js');
   const serviceRequire = createRequire(filename);
@@ -1300,7 +1350,7 @@ const createGooglePhotosServiceFixture = ({
     __dirname: path.dirname(filename),
     process: { env: { NODE_ENV: nodeEnv } },
     Buffer,
-    AbortController, setTimeout, clearTimeout,
+    AbortController, setTimeout: setTimeoutImpl, clearTimeout: clearTimeoutImpl,
     URLSearchParams,
     initialTokens,
     Date: class extends Date {
@@ -3890,6 +3940,8 @@ const googlePhotosDownloadNoopCheck = assertAsyncTest('Google Photos pre-downloa
 
 const googlePhotosDownloadOrderCheck = assertAsyncTest('Google Photos pre-download skips cached files and completes each write before the next fetch', async () => {
   const events = [];
+  // This case proves order, not elapsed time; unrelated synchronous test work must not expire its media deadline.
+  const deadlines = new Set();
   let releaseBody;
   const firstBody = new Promise(resolve => { releaseBody = resolve; });
   const items = Object.freeze([
@@ -3904,12 +3956,15 @@ const googlePhotosDownloadOrderCheck = assertAsyncTest('Google Photos pre-downlo
       return { ok: true, arrayBuffer: () => url.includes('/first=') ? firstBody : Buffer.from('second') };
     },
     write: (_file, bytes) => events.push('stage:' + bytes.toString()),
-    rename: (_from, to) => events.push(path.basename(to))
+    rename: (_from, to) => events.push(path.basename(to)),
+    setTimeoutImpl: callback => { const handle = { callback }; deadlines.add(handle); return handle; },
+    clearTimeoutImpl: handle => deadlines.delete(handle)
   });
 
   const pending = fixture.download(items);
   await flushPromises();
   assert.deepStrictEqual(events, ['https://example.test/first=w2560-h1440']);
+  assert.strictEqual(deadlines.size, 1);
   releaseBody(Buffer.from('first'));
   assert.strictEqual(await pending, undefined);
   assert.deepStrictEqual(events, [
@@ -3919,6 +3974,7 @@ const googlePhotosDownloadOrderCheck = assertAsyncTest('Google Photos pre-downlo
   assert.deepStrictEqual(fixture.writes.map(({ bytes }) => bytes.toString()), ['first', 'second']);
   assert.ok(fixture.writes.every(({ bytes }) => Buffer.isBuffer(bytes)));
   assert.deepStrictEqual(fixture.warnings, []);
+  assert.strictEqual(deadlines.size, 0);
 });
 
 const googlePhotosDownloadFailureCheck = assertAsyncTest('Google Photos pre-download continues after rejected responses, fetches, body reads, and writes', async () => {

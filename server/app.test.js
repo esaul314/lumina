@@ -24,7 +24,7 @@ function loadIsolated(filename, dependencies, globals = {}, onImport = () => {},
 }
 // App is executed with closed fixture imports, fake timers and the actual vision
 // job module. No private config load, history DB, provider or service is touched.
-function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport = false, port, collectionWriter, weatherService = {}, environmentRefreshFactory, initialState, snapshotLoader, environmentSettings, environmentRead, historyStore, curationCodec = {} } = {}) {
+function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport = false, port, collectionWriter, weatherService = {}, sentimentService = {}, environmentRefreshFactory, initialState, snapshotLoader, environmentSettings, environmentRead, historyStore, curationCodec = {} } = {}) {
   const captured = {}, timers = [], intervals = [], effects = [], calls = [], imports = [], history = [];
   const hit = name => { calls.push(name); failAt[name]?.(); };
   const state = initialState ?? {};
@@ -87,7 +87,7 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
     './runtime/idleDaemon.js': { createIdleDaemonRuntime: () => ({ notifyActivity: noop, start: () => hit('idle.start'), stop: () => hit('idle.stop') }) },
     './runtime/kioskControl.js': { createKioskControlRuntime: () => ({ getRuntimeContext: () => ({}), killKioskBrowser: () => hit('kiosk.stop') }) },
     './services/system.js': {}, './services/weather.js': weatherService, './services/googlePhotos.js': { isGooglePhotoProxyUrl:value=>Boolean(require('./services/googlePhotosCache.js').getGooglePhotoMediaItemId(value)), getCachedMediaItems: options => { captured.googleReadOptions=options; return []; } },
-    './services/sentiment.js': {}, './services/ecowitt.js': { createEcowittRuntime: capture('ecowitt', {}) }, './services/sensorHistory.js': { ...require('./services/sensorHistory.js'), createSensorHistoryStore: options => { hit('history.open'); history.push(options); return historyStore ?? { close: () => hit('history.close'), record: () => hit('history.record') }; } },
+    './services/sentiment.js': sentimentService, './services/ecowitt.js': { createEcowittRuntime: capture('ecowitt', {}) }, './services/sensorHistory.js': { ...require('./services/sensorHistory.js'), createSensorHistoryStore: options => { hit('history.open'); history.push(options); return historyStore ?? { close: () => hit('history.close'), record: () => hit('history.record') }; } },
     './config/localSettings.js': {}, './services/sensorPlatform.js': { createSensorPlatform: () => ({ read: async () => environmentRead?.(), start: () => hit('sensor.start'), stop: () => hit('sensor.stop') }) },
     './domain/environmentSettings.js': { normalizeEnvironmentSettings: () => environmentSettings ?? ({}), toRuntimeSettings: () => ({}) },
     './services/crawler.js': {}, './utils/fn.js': require('./utils/fn.js'),
@@ -1199,3 +1199,17 @@ test('assembled curation composition wires current read-only ownership, actual f
   await assert.rejects(dispatcher.dispatchCommand({type:'set-photo-curation',payload:{...payload,expected:latest.expected,patch:{rating:3}}}),/disk unavailable/);
   assert.equal(f.h.captured.domain.collections.A[0].rating,9);assert.equal(f.disk().feeds.A[0].rating,9);
 },{raw:{feeds:{A:[{url:'curated-fixture',rating:6,loved:false,title:'Existing',cropPercent:20}]}}}));
+
+
+test('actual news composition publishes strict status in snapshots and refuses a held legacy completion after stop',async()=>{
+  const {createEnvironmentRefreshRuntime}=require('./runtime/environmentRefresh.js');let finish;
+  const held=new Promise(resolve=>finish=resolve);let next=Promise.resolve('<rss><channel><item><title>Peace and Innovation</title></item></channel></rss>');
+  const h=appFixture('test',{sentimentService:require('./services/sentiment.js'),environmentRefreshFactory:options=>createEnvironmentRefreshRuntime({...options,readNewsRss:()=>next})});
+  const app=h.exports.createApplication();await app.updateNewsSentiment();
+  assert.equal(h.state.newsSentiment.status,'ready');assert.equal(h.state.newsSentiment.headlinesCount,1);
+  const emissions=()=>h.effects.filter(([kind,event])=>kind==='emit'&&event==='state-sync');
+  assert.equal(emissions().at(-1)[2].newsSentiment.status,'ready');
+  next=held;const pending=app.updateNewsSentiment();await app.stopServer();const count=emissions().length;
+  finish('<rss><channel><item><title>Crisis</title></item></channel></rss>');assert.equal(await pending,null);assert.equal(emissions().length,count);
+  assert.equal(h.state.newsSentiment.weatherMatch,'Sunny');assert.equal(h.captured.daily.isActive(),false);
+});

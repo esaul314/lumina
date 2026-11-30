@@ -1,4 +1,4 @@
-// Closed service/composition fixtures: no private config, location lookup or I/O.
+// Closed service/composition fixtures: no private config or provider I/O; disposable loopback HTTP only.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
@@ -560,3 +560,152 @@ for (const consumer of ['route', 'periodic']) {
     assertReleased(h.f);
   });
 }
+
+
+// News shares this existing environment-refresh owner, not a provider-facing test.
+const newsQuiet = {log(){},warn(){},error(){}};
+const { analyzeNewsRss } = require('./sentiment.js');
+const newsXml = title => `<rss><channel><title>Google News</title><item><title>${title}</title></item></channel></rss>`;
+const newsDeferred = () => { let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject}; };
+
+test('news runtime distinguishes cold/neutral, retains actual last-good time through invalid data and recovers', async () => {
+  const state={newsSentiment:{status:'unobserved',score:0,label:'Overcast / Calm',weatherMatch:'Cloudy',headlinesCount:0}};
+  let value=null,clock=10000;const snapshots=[];
+  const runtime=createEnvironmentRefreshRuntime({state,collections:{},activeFeedRuntime:{},jsonPath:'unused',analyzeSentiment:analyzeNewsRss,
+    readNewsRss:async()=>{if(value instanceof Error)throw value;return value;},now:()=>clock,log:newsQuiet,
+    broadcastStateSync:()=>snapshots.push(structuredClone(state.newsSentiment))});
+  assert.equal(await runtime.updateNewsSentiment(),null);assert.equal(state.newsSentiment.status,'unavailable');assert.equal(state.newsSentiment.observedAt,undefined);
+  value=newsXml('Municipal report published');await runtime.updateNewsSentiment();
+  assert.equal(state.newsSentiment.score,0);assert.equal(state.newsSentiment.headlinesCount,1);assert.equal(state.newsSentiment.status,'ready');
+  clock=20000;await runtime.updateNewsSentiment();assert.equal(state.newsSentiment.observedAt,new Date(20000).toISOString());
+  const valid={...state.newsSentiment};
+  for(const bad of [null,'<html><title>Peace</title></html>','<rss><channel><title>Google News</title></channel></rss>',new Error('unavailable')]){
+    value=bad;clock+=10000;assert.equal(await runtime.updateNewsSentiment(),null);
+    assert.deepEqual(state.newsSentiment,{...valid,status:'unavailable'});
+  }
+  value=newsXml('Peace and Innovation');await runtime.updateNewsSentiment();assert.equal(state.newsSentiment.weatherMatch,'Sunny');assert.equal(state.newsSentiment.status,'ready');
+  const {buildDomainState,buildSnapshot}=require('../domain/snapshot.js');
+  const delivered=buildSnapshot(buildDomainState(state,{}));assert.deepEqual(delivered.newsSentiment,state.newsSentiment);
+  assert.equal(snapshots.length,8);
+});
+
+const newsFeed = content => `<rss version="2.0"><channel><title>Google News</title><link>https://fixture.example.test/news</link><description>Fixture feed</description>${content}</channel></rss>`;
+const fakeNewsItem = '<item><title>Crisis and conflict</title></item>';
+const metadataNamespace = 'urn:fixture:metadata';
+const namespaceNewsFeed = content => newsFeed(content).replace('<rss version="2.0">', `<rss version="2.0" xmlns:n="${metadataNamespace}" xmlns:media="http://search.yahoo.com/mrss/">`);
+const prefixedNewsMetadata = '<n:item><n:title>Crisis and conflict</n:title></n:item>';
+const defaultNewsMetadata = `<item xmlns="${metadataNamespace}"><title>Crisis and conflict</title></item>`;
+const nonHeadlineFeeds = [
+  newsFeed(`<!-- ${fakeNewsItem} -->`),
+  newsFeed(`<description><![CDATA[Documentation: ${fakeNewsItem}]]></description>`),
+  newsFeed('<item><description><title>Crisis and conflict</title></description></item>'),
+  newsFeed(`<metadata>${fakeNewsItem}</metadata>`),
+  newsFeed(`<item><description><![CDATA[${fakeNewsItem}]]></description></item>`),
+  namespaceNewsFeed(prefixedNewsMetadata),
+  namespaceNewsFeed(defaultNewsMetadata),
+  namespaceNewsFeed('<item><n:title>Crisis and conflict</n:title></item>'),
+  namespaceNewsFeed(`<item><title xmlns="${metadataNamespace}">Crisis and conflict</title></item>`),
+  `<rss xmlns="${metadataNamespace}"><channel>${fakeNewsItem}</channel></rss>`,
+  `<rss><channel xmlns="${metadataNamespace}">${fakeNewsItem}</channel></rss>`,
+  namespaceNewsFeed(`<item xmlns="${metadataNamespace}"><title xmlns="">Crisis and conflict</title></item>`),
+  namespaceNewsFeed(`<metadata xmlns="${metadataNamespace}"><item xmlns=""><title>Crisis and conflict</title></item></metadata>`)
+];
+
+for (const retained of [false, true]) test(`news RSS structure never promotes non-headline data in ${retained ? 'retained' : 'cold'} runtime`, async () => {
+  const { createNewsRssFetcher } = require('../runtime/environmentRefresh.js');
+  const state = { newsSentiment: { status: 'unobserved', score: 0, label: 'Overcast / Calm', weatherMatch: 'Cloudy', headlinesCount: 0 } };
+  let body = newsXml('<![CDATA[Peace and Innovation]]>'), clock = 1000;
+  const snapshots = [], signals = [];
+  const readNewsRss = createNewsRssFetcher({ log: newsQuiet, fetchImpl: async (_url, { signal }) => {
+    signals.push(signal);
+    return { ok: true, text: async () => body };
+  } });
+  const runtime = createEnvironmentRefreshRuntime({ state, collections: {}, activeFeedRuntime: {}, jsonPath: 'unused',
+    analyzeSentiment: analyzeNewsRss, readNewsRss, now: () => clock, log: newsQuiet,
+    broadcastStateSync: () => snapshots.push(structuredClone(state.newsSentiment)) });
+  if (retained) {
+    await runtime.updateNewsSentiment();
+    assert.equal(state.newsSentiment.weatherMatch, 'Sunny');
+    assert.equal(state.newsSentiment.score, 0.667);
+  }
+  const previous = { ...state.newsSentiment };
+  for (const invalid of nonHeadlineFeeds) {
+    body = invalid;
+    clock += 1000;
+    assert.equal(await runtime.updateNewsSentiment(), null, invalid);
+    assert.deepEqual(state.newsSentiment, { ...previous, status: 'unavailable' });
+    assert.deepEqual(snapshots.at(-1), state.newsSentiment);
+  }
+  // One real title among comments, description CDATA and nested metadata is one observation.
+  body = newsFeed(`<!-- ${fakeNewsItem} --><description><![CDATA[${fakeNewsItem}]]></description><metadata>${fakeNewsItem}</metadata><item><description><title>War</title></description><title>Peace <![CDATA[and Innovation]]><!-- conflict --></title></item>`);
+  clock += 1000;
+  await runtime.updateNewsSentiment();
+  assert.deepEqual(state.newsSentiment, { score: 0.667, headlinesCount: 1, label: 'Sunny / Hopeful', weatherMatch: 'Sunny', status: 'ready', observedAt: new Date(clock).toISOString() });
+  body = namespaceNewsFeed(`${prefixedNewsMetadata}${defaultNewsMetadata}<item><title>Municipal report published</title></item>`);
+  clock += 1000;
+  await runtime.updateNewsSentiment();
+  assert.deepEqual(state.newsSentiment, { score: 0, headlinesCount: 1, label: 'Overcast / Calm', weatherMatch: 'Cloudy', status: 'ready', observedAt: new Date(clock).toISOString() });
+  body = namespaceNewsFeed(`<item xmlns=""><n:title>Conflict</n:title><title xmlns="${metadataNamespace}">Conflict</title><title><![CDATA[Peace and Innovation]]></title><media:content url="https://fixture.example.test/media"/></item>`);
+  clock += 1000;
+  await runtime.updateNewsSentiment();
+  assert.deepEqual(state.newsSentiment, { score: 0.667, headlinesCount: 1, label: 'Sunny / Hopeful', weatherMatch: 'Sunny', status: 'ready', observedAt: new Date(clock).toISOString() });
+  body = newsXml('<![CDATA[Municipal report published]]>');
+  clock += 1000;
+  await runtime.updateNewsSentiment();
+  assert.equal(state.newsSentiment.score, 0);
+  assert.equal(state.newsSentiment.headlinesCount, 1);
+  assert.equal(state.newsSentiment.status, 'ready');
+  assert.equal(state.newsSentiment.observedAt, new Date(clock).toISOString());
+  assert(signals.every(signal => signal.aborted), 'Every fake fetch releases its controller');
+  assert.equal(snapshots.length, nonHeadlineFeeds.length + 4 + Number(retained));
+});
+
+test('newest news attempt owns publication, including newer failure and stopped/legacy calls', async () => {
+  let next=newsDeferred(),active=true,calls=0;const state={newsSentiment:{weatherMatch:'Cloudy'}};const events=[];
+  const runtime=createEnvironmentRefreshRuntime({state,collections:{},activeFeedRuntime:{},jsonPath:'unused',analyzeSentiment:analyzeNewsRss,
+    readNewsRss:()=>{calls++;return next.promise;},isActive:()=>active,log:newsQuiet,now:()=>1000,broadcastStateSync:()=>events.push(structuredClone(state.newsSentiment))});
+  const old=next,a=runtime.updateNewsSentiment();next=newsDeferred();const fresh=runtime.updateNewsSentiment();next.resolve(newsXml('Crisis and conflict'));await fresh;
+  old.resolve(newsXml('Peace and Innovation'));assert.equal(await a,null);assert.equal(state.newsSentiment.weatherMatch,'Rainy');assert.equal(events.length,1);
+  next=newsDeferred();const late=next,b=runtime.updateNewsSentiment();next=newsDeferred();const failure=runtime.updateNewsSentiment();next.resolve(null);await failure;
+  late.reject(new Error('obsolete failure'));await b;assert.equal(events.length,2);assert.equal(state.newsSentiment.weatherMatch,'Rainy');assert.equal(state.newsSentiment.status,'unavailable');
+  next=newsDeferred();const stopped=runtime.updateNewsSentiment();active=false;next.resolve(newsXml('Peace'));assert.equal(await stopped,null);assert.equal(events.length,2);
+  const before=calls;assert.equal(await runtime.updateNewsSentiment(),null);assert.equal(calls,before);
+});
+
+function newsFetchFixture(fetchImpl) {
+  const module={exports:{}},timers=new Map();
+  const file=require('node:path').join(__dirname,'../runtime/environmentRefresh.js');
+  const nativeRequire=require('node:module').createRequire(file);
+  compileFunction(readFileSync(file,'utf8'),['module','require','fetch','AbortController','setTimeout','clearTimeout'],{filename:file})(
+    module,nativeRequire,()=>{throw new Error('No external fetch permitted');},AbortController,
+    (callback,ms)=>{const handle={};timers.set(handle,{callback,ms});return handle;},handle=>timers.delete(handle));
+  return {timers,read:module.exports.createNewsRssFetcher({fetchImpl,log:newsQuiet})};
+}
+for(const stage of ['fetch','body'])test(`news whole fetch/body deadline settles abort-ignoring ${stage} and fresh recovery`,async()=>{
+  let blocked=newsDeferred(),signal;let good=false;
+  const f=newsFetchFixture(async(_url,options)=>{signal=options.signal;return good?{ok:true,text:async()=>newsXml('Peace')}
+    :stage==='fetch'?blocked.promise:{ok:true,text:()=>blocked.promise};});
+  const pending=f.read();await flush();assert.equal(f.timers.size,1);const timer=[...f.timers.values()][0];assert.equal(timer.ms,5000);
+  const rejected=assert.rejects(pending,/News RSS deadline/);timer.callback();await rejected;assert(signal.aborted);assert.equal(f.timers.size,0);
+  blocked.resolve(stage==='fetch'?{ok:true,text:async()=>newsXml('Conflict')}:newsXml('Conflict'));await flush();
+  good=true;assert.equal(await f.read(),newsXml('Peace'));assert.equal(f.timers.size,0);assert(signal.aborted);
+});
+test('news non-OK never consumes body; rejected fetch/body always releases its deadline',async()=>{
+  let mode='status';const f=newsFetchFixture(async()=>{
+    if(mode==='fetch')throw new Error('fetch refused');
+    return {ok:mode!=='status',text:async()=>{throw new Error('body refused');}};
+  });
+  assert.equal(await f.read(),null);assert.equal(f.timers.size,0);
+  for(const bad of ['fetch','body']){mode=bad;await assert.rejects(f.read(),/refused/);assert.equal(f.timers.size,0);}
+});
+for(const stage of ['headers','body'])test(`native news request bounds stalled ${stage} without provider traffic`,{timeout:3000},async t=>{
+  const {createNewsRssFetcher}=require('../runtime/environmentRefresh.js');let arrived;const requested=new Promise(resolve=>arrived=resolve);
+  const server=http.createServer((request,response)=>{
+    if(request.url==='/ready')return response.end('ready');
+    if(stage==='body'){response.writeHead(200,{'Content-Type':'application/rss+xml'});response.write('<rss>');}arrived();
+  });
+  t.after(async()=>{const closed=new Promise(resolve=>server.close(resolve));server.closeAllConnections();await closed;});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const url='http://127.0.0.1:'+server.address().port;
+  await(await fetch(url+'/ready')).text();const read=createNewsRssFetcher({url:url+'/fixture',timeoutMs:500,log:newsQuiet});
+  const pending=read();const rejected=assert.rejects(pending,/deadline/i);await Promise.race([requested,pending]);await rejected;
+});

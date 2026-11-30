@@ -5,13 +5,13 @@ const {compileFunction}=require('node:vm'),{createRequire}=require('node:module'
 const filename=path.join(__dirname,'googlePhotos.js');
 const source=fs.readFileSync(filename,'utf8');
 const bytes=Buffer.from('Fixture media bytes');
-function fixture(t,{serviceSource=source,onOpen=()=>{},disableDeadline=false,ioEffects={},fetchImpl=async()=>({ok:true,arrayBuffer:async()=>bytes,headers:{get:()=> 'image/jpeg'}})}={}){
+function fixture(t,{serviceSource=source,onOpen=()=>{},disableDeadline=false,deadlineMs=40,ioEffects={},fetchImpl=async()=>({ok:true,arrayBuffer:async()=>bytes,headers:{get:()=> 'image/jpeg'}})}={}){
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-media-containment-'));
   const media=path.join(directory,'google_photos_media'),cache=path.join(directory,'google_photos_cache.json');
   fs.mkdirSync(media);fs.writeFileSync(cache,'[]');
   const calls=[],io=[],warnings=[],descriptors=new Map(),timers=new Set();
   const schedule=(fn,delay)=>{
-    const timer=setTimeout(()=>{timers.delete(timer);fn();},delay===15000?(disableDeadline?10000:40):delay);
+    const timer=setTimeout(()=>{timers.delete(timer);fn();},delay===15000?(disableDeadline?10000:deadlineMs):delay);
     timers.add(timer);return timer;
   };
   const cancel=timer=>{clearTimeout(timer);timers.delete(timer);};
@@ -490,7 +490,8 @@ test('atomic overlapping proxy completions publish complete files with distinct 
  let releaseFirst,firstEntered;
  const firstBody=new Promise(resolve=>{releaseFirst=resolve;}),entered=new Promise(resolve=>{firstEntered=resolve;});
  const older=Buffer.from('Earlier request complete bytes'),newer=Buffer.from('Later request complete bytes');
- const f=fixture(t,{fetchImpl:async()=>{
+ // This case proves atomic overlap, not expiry; leave time for two requests under a hard CPU quota.
+ const f=fixture(t,{deadlineMs:1000,fetchImpl:async()=>{
   if(f.calls.length===1)return {...response(older),arrayBuffer:()=>{firstEntered();return firstBody;}};
   return response(newer);
  }});
