@@ -2,7 +2,18 @@
 
 Last updated: 2026-11-30
 
-## Current release — 1.1.38, accessible General settings
+## Current release — 1.1.39, accessible admin navigation and manual location
+
+Admin navigation now exposes its selected control, supports native keyboard
+operation, maintains 44px minimum targets and wraps at enlarged text. The
+manual-location form has associated labels, keyboard focus and improved reflow.
+The single promotion preserved prior photo fields, private comments and history
+and restored the pre-existing manual-active intent. A guarded served-bundle
+check delivered no application mutations; provider, durable-write, physical TV,
+touch and assistive-technology behavior and live downgrade remain unverified.
+Evidence: `.agents/instruction-archives/admin-navigation-release-20261130/`.
+
+## Previous release — 1.1.38, accessible General settings
 
 Four General settings switches now have native labels, keyboard operation and
 44px targets, with their existing actions and policy unchanged. Equivalent
@@ -2453,7 +2464,7 @@ Goal: expand Lumina from a static-photo ambient display into a broader media eng
 These items came from a source-and-documentation consistency sweep. They are
 design work, not claims that the current behavior has already been changed.
 
-### Admin navigation accessibility — source accepted, 2026-11-30
+### Admin navigation accessibility — released in 1.1.39, 2026-11-30
 
 Direct Control, Image Feeds and System buttons expose the active selection to
 assistive technology, retain native keyboard activation, have 44px minimum
@@ -2462,7 +2473,7 @@ panel, Tab/Enter/Space, target bounds and doubled text; old assets fail the
 selection oracle. Independent static and native-node evidence reviews found
 no remaining source blocker. Fixture HTTP interception covers non-read API
 requests only, not socket writes; physical assistive-technology and TV use
-remain unverified. Accepted source is not yet a live release. Evidence:
+remain unverified. Source was separately promoted in 1.1.39. Evidence:
 `.agents/instruction-archives/admin-navigation-accessibility-20261130/`.
 
 ### Future product idea — simple admin mode (Alex, 2026-11-30)
