@@ -2,7 +2,19 @@
 
 Last updated: 2026-11-30
 
-## Current release — 1.1.44, compact Rating Deck curation
+## Current release — 1.1.45, compact Scenic Feed Source Manager
+
+Source names, on/off controls and request status remain visible while parameter
+editors open on demand. Per-pool drafts and open state survive panel navigation;
+failures retain a visible recovery action. Same-fixture grid measurements show
+less idle vertical space at narrow and wide widths. The single promotion
+preserved photos, comments, history and prior manual-active intent; guarded
+served-bundle checks delivered no application mutations. Actual provider and
+storage durability, physical TV, touch, assistive technology and live downgrade
+remain unverified. Evidence:
+`.agents/instruction-archives/source-compact-release-20261130/`.
+
+## Previous release — 1.1.44, compact Rating Deck curation
 
 The Rating Deck's expanded curation editor keeps its save scope and score-1
 consequence visible while grouping details in a keyboard-accessible disclosure.
@@ -2609,14 +2621,14 @@ technology and production persistence remain unverified. This is one bounded
 step, not a claim that the entire Image Feeds tab is redesigned. Evidence:
 `.agents/instruction-archives/deck-hierarchy-20261130/`.
 
-### Compact Scenic Feed Source Manager — source accepted, 2026-11-30
+### Compact Scenic Feed Source Manager — released in 1.1.45, 2026-11-30
 
 Each source keeps its name, on/off state and request status visible. Parameter
 editors open on demand with configured counts; per-pool drafts and expansion
 survive panel navigation, and failures keep visible recovery actions. Keyboard
 focus stays on an open editor or visible status. Paired fixtures show a shorter
 source grid at narrow and wide sizes; source settlement, pool and arrangement
-journeys and independent review passed. Source-only until qualified release;
+journeys and independent review passed. Released in 1.1.45;
 actual providers, storage durability, physical touch and assistive technology
 remain unverified. This is one bounded part of the wider Image Feeds UX request.
 Evidence: `.agents/instruction-archives/source-compact-20261130/`.
