@@ -2519,6 +2519,16 @@ state, patch and responsive checks passed; physical TV/AT and live persistence
 remain unverified. Released in 1.1.41. Evidence:
 `.agents/instruction-archives/mood-choice-accessibility-20261130/`.
 
+### Rating Deck photo controls accessibility — source accepted, 2026-11-30
+
+The independent Rating Deck crop slider has an accessible name, visible focus
+and 44px target; portrait pairing is a stable labelled native switch. Selected
+photo actions and storage are unchanged. Narrow enlarged-text navigation, crop
+and pairing rows reflow. Independent review and isolated keyboard/pointer,
+selected-photo persistence and adjacent Deck checks passed. This is not a
+physical TV/AT, provider or live-data guarantee; source is not yet released.
+Evidence: `.agents/instruction-archives/deck-photo-control-accessibility-20261130/`.
+
 ### Future product idea — simple admin mode (Alex, 2026-11-30)
 
 Consider a **simple mode** for the admin section that shows only the most
