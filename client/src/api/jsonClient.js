@@ -9,7 +9,7 @@
  */
 
 /**
- * @typedef {{ method?: string, body?: unknown, requireJson?: boolean }} JsonRequestOptions
+ * @typedef {{ method?: string, body?: unknown, requireJson?: boolean, signal?: AbortSignal }} JsonRequestOptions
  */
 
 /**
@@ -73,12 +73,14 @@ export const getApiBaseUrl = () => (
 export async function requestJson(path, {
   method = 'GET',
   body,
-  requireJson = false
+  requireJson = false,
+  signal
 } = {}) {
   const response = await fetch(`${getApiBaseUrl()}${path}`, {
     method,
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body)
+    body: body === undefined ? undefined : JSON.stringify(body),
+    ...(signal ? { signal } : {})
   });
 
   if (requireJson && response.headers?.get && !isJsonContentType(response.headers.get('content-type'))) {
@@ -101,9 +103,11 @@ export const readJson = (path) => requestJson(path, { requireJson: true });
  * @template Payload
  * @param {string} path
  * @param {unknown} body
+ * @param {{signal?: AbortSignal}} [options]
  * @returns {Promise<Payload>}
  */
-export const postJson = (path, body) => requestJson(path, {
+export const postJson = (path, body, { signal } = {}) => requestJson(path, {
   method: 'POST',
-  body
+  body,
+  signal
 });

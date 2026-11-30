@@ -256,7 +256,7 @@ async function runClientStateTests({
     );
     assert.match(
       jsonClientSource,
-      /@typedef \{\{ method\?: string, body\?: unknown, requireJson\?: boolean \}\} JsonRequestOptions/
+      /@typedef \{\{ method\?: string, body\?: unknown, requireJson\?: boolean, signal\?: AbortSignal \}\} JsonRequestOptions/
     );
     assert.match(jsonClientSource, /@type \{ApiErrorPayload\}/);
     assert.match(jsonClientSource, /@template Payload/);
