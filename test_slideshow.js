@@ -1515,6 +1515,123 @@ async function runPoolCatalogueRecovery(browser) {
   console.log('PASS: whole-catalogue recovery rejects malformed or ambiguous rows after real lost success; valid reads and duplicate guard preserved');
 }
 
+async function runEnvironmentAdminRecovery(browser) {
+  const record = process.env.LUMINA_ENV_ADMIN_RECORD === '1';
+  await withFixture(browser, async ({ page, fixture }) => {
+    const remote = await page.context().newPage(); remote.setDefaultTimeout(15000);
+    const pageErrors = []; remote.on('pageerror', error => pageErrors.push(error.message));
+    const units = { temperature: 'C', pressure: 'hPa', wind: 'km/h', rain: 'mm', light: 'lux' };
+    const settings = { activeDeviceId: 'fixture-room', devices: [{ id: 'fixture-room', name: 'Fixture room', adapterId: 'ecowitt-local-http', baseUrl: 'http://sensor.fixture.test', pollIntervalMs: 60000, timeoutMs: 3000 }], units };
+    const payloads = {
+      readings: { enabled: true, stale: false, source: 'ecowitt-gw1200', device: 'fixture-device', observedAt: '2026-11-30T02:00:00.000Z', indoor: { temperatureC: 22, humidityPercent: 50, pressureRelativeHpa: 1013 }, units, metrics: {} },
+      history: { readings: [{ observed_at: '2026-11-30T01:00:00.000Z', indoor_temperature_c: 21 }] }, settings,
+      adapters: { adapters: [{ id: 'ecowitt-local-http', label: 'Fixture gateway', aliases: ['ecowitt-gw1200'], protocol: 'Local HTTP', endpoint: '/get_livedata_info', compatibility: { summary: 'Fixture compatible source' } }] }
+    };
+    const modes = { readings: 'ok', history: 'fail', settings: 'ok', adapters: 'ok' }, counts = { readings: 0, history: 0, settings: 0, adapters: 0 }, held = [], writes = [];
+    const paths = { '/api/environment': 'readings', '/api/environment/history': 'history', '/api/environment/settings': 'settings', '/api/environment/adapters': 'adapters' };
+    await remote.route('**/api/environment**', route => {
+      const key = paths[new URL(route.request().url()).pathname];
+      if (route.request().method() !== 'GET') {
+        const body = route.request().postDataJSON(); writes.push(body); payloads.settings = structuredClone(body); payloads.readings.units = body.units;
+        return route.fulfill({ status: 200, json: { settings: body } });
+      }
+      if (!key) return route.abort(); counts[key]++;
+      if (modes[key] === 'hold') { held.push({ key, route, payload: structuredClone(payloads[key]) }); return; }
+      return modes[key] === 'fail' ? route.fulfill({ status: 503, json: { error: 'Fixture ' + key + ' unavailable' } })
+        : route.fulfill({ status: 200, json: modes[key] === 'malformed' ? {} : payloads[key] });
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote'); await remote.getByRole('button', { name: 'System', exact: true }).click();
+      await remote.getByRole('tab', { name: 'Environment', exact: true }).click();
+      const admin = remote.getByRole('main', { name: 'Environment', exact: true }), summary = admin.locator('.environment-summary-card');
+      await expect.poll(() => Object.values(counts).every(n => n > 0)).toBe(true);
+      if (record) {
+        for (const width of [320, 1280]) { await remote.setViewportSize({ width, height: 900 }); await admin.screenshot({ path: path.join(captureDirectory, 'environment-before-' + width + '.png') }); }
+        fs.writeFileSync(path.join(captureDirectory, 'environment-baseline.json'), JSON.stringify({ counts, summary: await summary.innerText(), deviceFields: await admin.getByRole('textbox', { name: 'Device name', exact: true }).count(), noDevicesClaim: await admin.getByText('No sensor devices yet', { exact: true }).count(), history: await admin.locator('#environment-history-title').locator('..').innerText() }, null, 2));
+        return;
+      }
+      await expect(summary).toContainText('22.0°C');
+      await expect(admin.getByRole('textbox', { name: 'Device name', exact: true })).toHaveValue('Fixture room');
+      await expect(admin.getByRole('button', { name: 'Retry history', exact: true })).toBeVisible();
+      const deviceName = admin.getByRole('textbox', { name: 'Device name', exact: true });
+      const json = admin.getByRole('textbox', { name: 'Environment settings JSON', exact: true });
+      const unit = admin.getByRole('region', { name: 'Display units', exact: true }).getByRole('combobox', { name: 'Temperature', exact: true });
+      const historyCard = admin.getByRole('region', { name: 'History & diagnostics', exact: true });
+      const refresh = admin.getByRole('button', { name: 'Refresh', exact: true });
+      const retryHistory = admin.getByRole('button', { name: 'Retry history', exact: true });
+      const release = async (key, value, status = 200) => { const index = held.findIndex(item => item.key === key); assert(index >= 0, 'Held ' + key + ' request exists'); const item = held.splice(index, 1)[0]; await item.route.fulfill({ status, json: value ?? item.payload }); };
+      const resetModes = () => { for (const key of Object.keys(modes)) modes[key] = 'ok'; };
+      for (const width of [320, 1280]) {
+        await remote.setViewportSize({ width, height: 900 });
+        const alert = admin.getByRole('alert').filter({ hasText: 'Recent history unavailable' });
+        const box = await retryHistory.boundingBox(), g = await alert.evaluate(el => ({ width: el.clientWidth, scroll: el.scrollWidth }));
+        assert(box.width >= 44 && box.height >= 44 && g.scroll <= g.width + 1);
+        const lines = await retryHistory.evaluate(button => { const range = document.createRange(); range.selectNodeContents(button); return range.getClientRects().length; });
+        assert.equal(lines, 1, 'Ordinary Retry label must stay on one readable line, not shrink into character fragments');
+        await admin.screenshot({ path: path.join(captureDirectory, 'environment-after-' + width + '.png') });
+      }
+      await remote.setViewportSize({ width: 320, height: 900 }); await remote.addStyleTag({ content: 'html{font-size:200% !important}' });
+      const text200 = await admin.getByRole('alert').filter({ hasText: 'Recent history unavailable' }).evaluate(el => ({ width: el.clientWidth, scroll: el.scrollWidth })); assert(text200.scroll <= text200.width + 1);
+      const lines200 = await retryHistory.evaluate(button => { const range = document.createRange(); range.selectNodeContents(button); return range.getClientRects().length; }); assert(lines200 <= 2, '200percent Retry wraps by words, not character fragments');
+      await admin.getByRole('alert').screenshot({ path: path.join(captureDirectory, 'environment-retry-text200.png') });
+      await remote.addStyleTag({ content: 'html{font-size:100% !important}' }); await remote.setViewportSize({ width: 1280, height: 900 });
+      await expect(historyCard).not.toContainText('0 hourly snapshots available');
+      await deviceName.fill('Unsaved room'); await unit.selectOption('F');
+      await historyCard.locator('summary').filter({ hasText: 'Advanced settings JSON' }).click(); await json.fill('{"note":"unsaved local JSON"}');
+      const settingsReads = counts.settings, adapterReads = counts.adapters;
+      modes.history = 'hold'; await retryHistory.click(); await expect.poll(() => held.some(item => item.key === 'history')).toBe(true);
+      await expect(retryHistory).toBeDisabled(); const pendingHistory = counts.history;
+      await retryHistory.evaluate(button => { button.disabled = false; button.click(); button.disabled = true; });
+      payloads.readings.indoor.temperatureC = 24; await refresh.click(); await expect(summary).toContainText('24.0°C');
+      assert.equal(counts.history, pendingHistory, 'Pending history is not duplicated or allowed to block current readings');
+      await deviceName.focus(); await release('history'); await expect(historyCard).toContainText('1 recent snapshots loaded');
+      await expect(deviceName).toBeFocused(); await expect(deviceName).toHaveValue('Unsaved room'); await expect(unit).toHaveValue('F'); await expect(json).toHaveValue('{"note":"unsaved local JSON"}');
+      assert.equal(counts.settings, settingsReads); assert.equal(counts.adapters, adapterReads); assert.equal(writes.length, 0);
+      modes.readings = 'fail'; await refresh.click(); const retryReadings = admin.getByRole('button', { name: 'Retry readings', exact: true });
+      await expect(retryReadings).toBeVisible(); await expect(summary).toContainText('24.0°C'); await expect(summary).toContainText('Refresh unconfirmed'); await expect(summary).toContainText('Previously loaded sensor state');
+      await expect(admin.getByRole('button', { name: 'Retry settings', exact: true })).toHaveCount(0);
+      modes.readings = 'ok'; payloads.readings.indoor.temperatureC = 26; await retryReadings.focus(); await remote.keyboard.press('Enter');
+      await expect(summary).toContainText('26.0°C'); await expect(admin.locator('#indoor-summary-title')).toBeFocused(); await expect(json).toHaveValue('{"note":"unsaved local JSON"}');
+      // An explicit existing save invalidates older read-only replies, not the backend contract.
+      modes.readings = 'hold'; modes.history = 'hold'; await refresh.click(); await expect.poll(() => held.filter(item => ['readings', 'history'].includes(item.key)).length).toBe(2);
+      resetModes(); payloads.readings.indoor.temperatureC = 31;
+      await admin.getByRole('button', { name: 'Save display units', exact: true }).click(); await expect(summary).toContainText('87.8°F');
+      await release('readings'); await release('history', { error: 'Obsolete history failed' }, 503); await remote.clock.runFor(100); await expect(summary).toContainText('87.8°F'); assert.equal(writes.length, 1);
+      // Initial settings failure is not an empty device catalogue and has its own recovery.
+      resetModes(); modes.settings = 'fail'; await remote.reload(); await remote.getByRole('button', { name: 'System', exact: true }).click(); await remote.getByRole('tab', { name: 'Environment', exact: true }).click();
+      await expect(admin.getByRole('button', { name: 'Retry settings', exact: true })).toBeVisible(); await expect(summary).toContainText('87.8°F');
+      await expect(admin.getByText('No sensor devices yet', { exact: true })).toHaveCount(0); await expect(unit).toBeDisabled();
+      await expect(unit).toHaveValue(''); await expect(admin.locator('.environment-active-source')).toContainText('Source selection unavailable');
+      await admin.locator('summary').filter({ hasText: 'Advanced settings JSON' }).click(); await expect(json).toBeDisabled();
+      await admin.getByRole('button', { name: 'Save JSON changes', exact: true }).evaluate(button => { button.disabled = false; button.click(); }); assert.equal(writes.length, 1, 'Unknown settings cannot be force-saved');
+      modes.settings = 'ok'; await admin.getByRole('button', { name: 'Retry settings', exact: true }).click(); await expect(deviceName).toHaveValue('Fixture room'); await expect(unit).toHaveValue('F');
+      resetModes(); modes.adapters = 'fail'; await remote.reload(); await remote.getByRole('button', { name: 'System', exact: true }).click(); await remote.getByRole('tab', { name: 'Environment', exact: true }).click();
+      await expect(admin.getByRole('button', { name: 'Retry connection types', exact: true })).toBeVisible(); await expect(deviceName).toHaveValue('Fixture room'); await expect(admin.getByRole('button', { name: 'Add device', exact: true })).toBeDisabled();
+      await deviceName.fill('Keep adapter retry draft'); modes.adapters = 'ok'; await admin.getByRole('button', { name: 'Retry connection types', exact: true }).click(); await expect(admin.getByRole('button', { name: 'Add device', exact: true })).toBeEnabled(); await expect(deviceName).toHaveValue('Keep adapter retry draft');
+      // Each unsupported 200 payload stays unknown; valid empty results are distinct.
+      for (const key of Object.keys(modes)) modes[key] = 'malformed'; await remote.reload(); await remote.getByRole('button', { name: 'System', exact: true }).click(); await remote.getByRole('tab', { name: 'Environment', exact: true }).click();
+      for (const label of ['Retry readings', 'Retry history', 'Retry settings', 'Retry connection types']) await expect(admin.getByRole('button', { name: label, exact: true })).toBeVisible();
+      await expect(admin.locator('summary').filter({ hasText: 'Raw gateway payload' })).toContainText('not loaded');
+      await expect(admin.getByText('No sensor devices yet', { exact: true })).toHaveCount(0); await expect(admin.getByRole('button', { name: 'Add device', exact: true })).toBeDisabled();
+      resetModes(); payloads.history = { readings: [] }; await admin.getByRole('button', { name: 'Retry history', exact: true }).click(); await expect(historyCard).toContainText('0 recent snapshots loaded');
+      payloads.settings = { activeDeviceId: null, devices: [], units }; payloads.adapters = { adapters: [] };
+      await admin.getByRole('button', { name: 'Retry settings', exact: true }).click(); await admin.getByRole('button', { name: 'Retry connection types', exact: true }).click();
+      await expect(admin.getByText('No sensor devices yet', { exact: true })).toBeVisible(); await expect(admin.getByText('No connection types available. Device creation is unavailable.', { exact: true })).toBeVisible();
+      await expect(admin.getByRole('button', { name: 'Add device', exact: true })).toBeDisabled();
+      payloads.settings = settings; payloads.adapters = { adapters: [{ id: 'ecowitt-local-http', label: 'Fixture gateway', protocol: 'Local HTTP', endpoint: '/get_livedata_info' }] };
+      // Pending old owners cannot republish into a newly mounted editor.
+      modes.readings = 'hold'; modes.settings = 'hold'; await remote.reload(); await remote.getByRole('button', { name: 'System', exact: true }).click(); await remote.getByRole('tab', { name: 'Environment', exact: true }).click();
+      await expect.poll(() => held.filter(item => ['readings', 'settings'].includes(item.key)).length).toBe(2);
+      await remote.getByRole('tab', { name: 'General', exact: true }).click(); resetModes(); payloads.readings = { ...payloads.readings, units, indoor: { ...payloads.readings.indoor, temperatureC: 30 } }; payloads.settings = { ...settings, devices: settings.devices.map(row => ({ ...row, name: 'Fresh room' })) };
+      await remote.getByRole('tab', { name: 'Environment', exact: true }).click(); await expect(summary).toContainText('30.0°C'); await expect(deviceName).toHaveValue('Fresh room');
+      await release('readings'); await release('settings'); await remote.clock.runFor(100); await expect(summary).toContainText('30.0°C'); await expect(deviceName).toHaveValue('Fresh room');
+      assert.deepEqual(pageErrors, []); assert.equal(writes.length, 1);
+      fs.writeFileSync(path.join(captureDirectory, 'environment-recovery.json'), JSON.stringify({ counts, explicitFixtureWrites: writes.length, historyFailureDoesNotHideReadingsSettings: true, heldHistoryIndependent: true, scopedRetryAndKeyboardFocus: true, deviceUnitJsonDraftsKeptByReads: true, retainedReadFailureHonest: true, unknownNotEmpty: true, malformedResponsesUnconfirmed: true, oldUnmountedAndPreSaveReadRepliesIgnored: true, validEmptyHistory: true, text200, noProviderOrLiveCalls: true }, null, 2));
+    } finally { for (const item of held) await item.route.abort().catch(() => {}); await remote.close(); }
+  });
+  console.log(record ? 'RECORDED: environment admin partial-load baseline' : 'PASS: Environment admin independent partial-load recovery');
+}
+
 async function runNewsMoodSettings(browser) {
   await withFixture(browser, async ({ page, fixture }) => {
     fixture.state.newsSentiment = { status: 'unobserved', score: 0, label: 'Overcast / Calm', weatherMatch: 'Cloudy', headlinesCount: 0 };
@@ -3698,6 +3815,8 @@ async function main() {
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if(process.env.LUMINA_TEST_ONLY_ENV_ADMIN_ADJACENT==='1'){await runEnvironmentAdminRecovery(browser);await runNewsMoodSettings(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_ENV_ADMIN==='1'){await runEnvironmentAdminRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_CATALOGUE==='1'){await runPoolCatalogueRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_CREATE==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_SETUP_JOURNEYS==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);for(const [name,run] of imageFeedsCases){await withFixture(browser,run);console.log(`PASS: ${name}`);}await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
@@ -3794,6 +3913,7 @@ async function main() {
     await runGalleryInspector(browser);
     await runScenicPoolCreation(browser);
     await runPoolCatalogueRecovery(browser);
+    await runEnvironmentAdminRecovery(browser);
     await runNewsMoodSettings(browser);
     await runFeedSourceSettlementRaces(browser);
     await runFeedSourceSetup(browser);
