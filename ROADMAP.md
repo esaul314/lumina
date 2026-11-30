@@ -1,8 +1,37 @@
 # Lumina Product Roadmap
 
-Last updated: 2026-11-29
+Last updated: 2026-11-30
 
-## Current release — 1.1.30, recoverable Image Feeds source setup
+## Current release — 1.1.31, honest News and Weather mood
+
+Independently accepted R3 source now ships: Canadian English Google News edition
+labelling, immediate native keyboard On/Off and distinct cold/usable/unavailable/
+retained status with grounded last-check time. The supported RSS2 producer admits
+only real unnamespaced direct item/title text/CDATA; comments, nested metadata and
+prefix/default-namespace extensions cannot overwrite mood or check time. Existing
+lexicon, weather priority,80percent eligible-photo preference/fallback, provider,
+region, cadence and runtime-only alignWeather behavior remain unchanged. A single
+five-second whole-attempt deadline and owner-local stopped/older guards preserve
+last usable results without inventing a neutral observation.
+
+Fresh964shared/478native, lint/privatebuild and six actual1.1.30 codec/latest-data/
+private-preference/history rollback cases pass. Exact source/config/metadata
+mapping retains13sensor/3compiler/9strictgraphs (zero new diagnostics) and78browser
+cases; the rebuilt3assets are byte-identical to accepted source. Heavy steps are
+serial nice10 under40percent quota. One native restart preserves fresh data,
+private fields/comments/settings/history and inactive automatic intent without
+forcing. Guarded served News/System/Direct/Deck/TV checks intercept switch requests
+before production, verify keyboard/narrow/wide/200percent text and status against
+actual snapshots, and deliver zero application mutations. Effectful climate,
+private-editor/provider/image reads are substituted; local switch receipts do not
+prove live disk persistence. PhysicalTV/touch/AT/nativezoom/provider health/GPU/RSS
+and live downgrade remain unverified. Known adjacent Vision overflow stays deferred.
+Refresh old admin tabs normally; copy unsent text first. Native release receipt:
+`.agents/instruction-archives/news-mood-signal-release-20261130/handoff.json`.
+Parent independently verifies this release and owns subsequent batch admission.
+No next-source, extra release, C4/model, Spotlight or schedule changes.
+
+## Previous release — 1.1.30, recoverable Image Feeds source setup
 
 Independently accepted renewed milestone1 now ships: explicit pool/provider/On-Off
 cards, immediate44px switches and scoped pending/error/read recovery preserve
@@ -2289,7 +2318,7 @@ design work, not claims that the current behavior has already been changed.
   general Promise-aware assertion API, qualify live providers or alter crawler
   production behavior; rendering extraction remains preserved/accepted.
 
-- **News & Weather mood signal — source accepted, 2026-11-30; unreleased.**
+- **News & Weather mood signal — accepted 2026-11-30; released in1.1.31.**
   Renewed milestone2 accepted after parent binding and independent R3 review.
   Keep the Canadian English Google News edition (`en-CA` / `CA`), which can
   include stories outside Canada; do not call it a representative global sample.
@@ -2303,8 +2332,8 @@ design work, not claims that the current behavior has already been changed.
   default-namespace extension items/titles are not headlines. Normal `xmlns:media`
   declarations and genuine title CDATA remain compatible. Genuine neutral headlines
   and legacy raw-analysis callers remain valid. R1/R2 rejections remain retained
-  history; R3 namespace repair passed independent review. Source acceptance is not
-  deployment authority. One request-local5second fetch+body
+  history; R3 namespace repair passed independent review and the separately
+  authorized1.1.31 rollout. One request-local5second fetch+body
   deadline bounds the existing attempt, with no retry/new poll. Existing app
   lifecycle and owner-local ordering suppress stopped/older publication.
   Ephemeral status and successful-check time travel in existing newsSentiment
@@ -2317,8 +2346,9 @@ design work, not claims that the current behavior has already been changed.
   repaired or called durable here, and news metadata is not persisted. Weather
   forecast/location/history, snow/rain precedence,80percent eligible-photo
   preference/fallback, cadence/endpoints/provider/lexicon and other settings stay
-  unchanged. No live/provider probes, credentials, schema, version,
-  deployment/push, C4/model, Spotlight or schedule changes. Existing neighboring
+  unchanged. Guarded release checks deliver no user-data writes or explicit
+  provider probes. No credentials/schema, C4/model, Spotlight or schedule changes.
+  Existing neighboring
   Vision model/key columns overflow at320px; measured and deferred to separate
   settings UX, not clipped or redesigned here. Physical touch/AT/native zoom and
   live provider behavior remain unverified. Evidence owner:

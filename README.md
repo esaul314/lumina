@@ -174,7 +174,7 @@ an old whole snapshot over newer edits.
 - **Ambient TV view** — cross-faded wallpapers, clock and weather widgets, optional bokeh, atmospheric overlays, themes, crop controls, and portrait split-screen presentation.
 - **Remote control** — a responsive mobile UI for categories, pools, ratings, private photo comments, loved photos, feed sources, system settings, screensaver control, and Google Photos.
 - **Many image sources** — configurable combinations of Reddit, Tumblr, Unsplash, Wallhaven, Lorem Picsum, Bing, NASA APOD, the Metropolitan Museum of Art, the Art Institute of Chicago, and AI-oriented sources. Provider availability and credentials vary by feed.
-- **Mood-aware selection** — Open-Meteo weather and Google News RSS sentiment can influence the visual atmosphere. Manual location settings are supported, with an optional IP-geolocation fallback.
+- **Mood-aware selection** — Open-Meteo weather and the Canadian English Google News edition can influence the visual atmosphere. This edition can include stories outside Canada, not a representative global sample. Manual location settings are supported, with an optional IP-geolocation fallback.
 - **Local environment telemetry** — an Ecowitt-compatible LAN HTTP adapter reads indoor temperature, humidity, and pressure; hourly readings can be retained in SQLite and exported for analysis.
 - **Curation tools** — rate or ban images, keep loved images in the collection, edit crops, exclude keywords, configure pools and schedules, and optionally run background vision analysis.
 - **Desktop integration** — a GNOME/Mutter idle monitor launches the Chromium kiosk after inactivity, while PulseAudio/PipeWire activity prevents interruption during playback.
@@ -757,6 +757,30 @@ writes; explicit saves and races are qualified in disposable fixtures. Named
 1.1.28 rollback is retained. Refresh existing admin tabs normally; copy unsaved
 text first. Physical touch/AT/native zoom/provider/GPU/RSS acceptance remains
 separate. No API, persistence, provider or architecture-model change is included.
+
+### News and Weather mood — released in1.1.31
+
+The immediate native On/Off switch is keyboard-accessible. Its status distinguishes
+no usable observation yet, a genuine headline result, unavailable input and an
+older retained result. A neutral score from valid headlines is meaningful; cold
+zero-headline fallback or empty/error content is not a fresh neutral observation.
+The displayed last-usable-check time is not an article publication timestamp.
+
+Only supported unprefixed, unnamespaced RSS2 item/direct-title text or title CDATA
+is scored. Comment/description CDATA, nested titles and extension namespaces do
+not become headlines. Existing lexicon, thresholds, provider/edition and polling
+cadence stay unchanged. One five-second deadline bounds each fetch-plus-body
+attempt; failures retain the last usable score/mood/time, and older/stopped work
+cannot publish. This is not a general XML validator or response-byte ceiling.
+
+Mood is a preference among available photos, not a guarantee. Snow/rain still take
+priority; otherwise news mood or Cloudy fallback applies. Existing alignWeather
+runtime behavior remains: this release does not add disk persistence or claim
+storage verification. Guarded served UI checks block application writes and
+substitute effectful climate/private/provider reads. Physical TV/touch/AT,
+provider health and GPU/RSS remain separate. Adjacent legacy Vision overflow on
+narrow screens is deferred; only the mood region's narrow/200% text is qualified.
+Refresh existing admin tabs normally; copy unsent text first.
 
 ### Recoverable Image Feeds sources — released in1.1.30
 
