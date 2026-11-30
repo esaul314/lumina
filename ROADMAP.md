@@ -513,7 +513,17 @@ the older visible-label density preference above, not the continuity/provenance
 or refresh-stability contracts. Preserve accessibility as an implementation
 consideration: plan nonvisual descriptions and an honest way to convey gaps,
 stale/unavailable states without reintroducing visible chart labels. No weather
-implementation is included in the current recrawl-feedback milestone.
+implementation is included in the recrawl-feedback milestone.
+
+Source accepted (unreleased): chart text and numbers removed, retaining the
+nonvisual chart summary and a separate conditional history-status cue for
+partial, gapped, retained and unavailable observations. Existing series and
+refresh continuity remain; candidate checks and independent review are recorded
+in `.agents/instruction-archives/sparkline-quiet-20261130/`. Physical TV,
+assistive technology and provider behavior remain unverified. The 1.1.34
+rollback note's 1.1.32 codec label is corrected by the adjacent preserved
+`recrawl-release-resumption-20261130/rollback-correction.md`: qualification was
+against 1.1.33, offline only; no live rollback was exercised.
 
 #### Follow-up — remove the remaining weather-panel gap
 
