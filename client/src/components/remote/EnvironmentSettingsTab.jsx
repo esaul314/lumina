@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -36,6 +36,27 @@ const UNIT_FIELDS = [
   ['rain', 'Rain', ['mm', 'in']],
   ['light', 'Light', ['lux', 'W/m²']]
 ];
+
+const ENVIRONMENT_READS = {
+  readings: { path: '/api/environment', label: 'Current readings', retry: 'Retry readings', heading: 'indoor-summary-title' },
+  history: { path: '/api/environment/history?limit=24', label: 'Recent history', retry: 'Retry history', heading: 'environment-history-title' },
+  settings: { path: '/api/environment/settings', label: 'Sensor settings', retry: 'Retry settings', heading: 'sensor-devices-title' },
+  adapters: { path: '/api/environment/adapters', label: 'Connection types', retry: 'Retry connection types', heading: 'sensor-devices-title' }
+};
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const uniqueIds = rows => rows.every(row => record(row) && typeof row.id === 'string' && row.id.trim())
+  && new Set(rows.map(row => row.id)).size === rows.length;
+const validSettings = value => record(value) && Array.isArray(value.devices) && uniqueIds(value.devices)
+  && value.devices.every(row => ['name', 'adapterId', 'baseUrl'].every(key => typeof row[key] === 'string')
+    && ['pollIntervalMs', 'timeoutMs'].every(key => typeof row[key] === 'number' && Number.isFinite(row[key]) && row[key] > 0))
+  && record(value.units) && UNIT_FIELDS.every(([key]) => value.units[key] === undefined || typeof value.units[key] === 'string')
+  && (value.activeDeviceId === null || typeof value.activeDeviceId === 'string' && value.devices.some(row => row.id === value.activeDeviceId));
+const validAdapters = value => record(value) && Array.isArray(value.adapters) && uniqueIds(value.adapters)
+  && value.adapters.every(row => typeof row.label === 'string'
+    && ['protocol', 'endpoint'].every(key => row[key] === undefined || typeof row[key] === 'string')
+    && (row.aliases === undefined || Array.isArray(row.aliases) && row.aliases.every(alias => typeof alias === 'string'))
+    && (row.compatibility === undefined || record(row.compatibility)
+      && (row.compatibility.summary === undefined || typeof row.compatibility.summary === 'string')));
 
 const adapterFor = (adapters, adapterId) => adapters.find(adapter => (
   adapter.id === adapterId || adapter.aliases?.includes(adapterId)
@@ -78,19 +99,19 @@ const Metric = ({ label, value }) => (
 
 function EnvironmentSettingsTab({ state, handleToggleWidget }) {
   const [environment, setEnvironment] = useState(null);
-  const [history, setHistory] = useState([]);
+  const [history, setHistory] = useState(null);
   const [adapters, setAdapters] = useState([]);
   const [settings, setSettings] = useState(null);
   const [draft, setDraft] = useState(null);
   const [deviceDraft, setDeviceDraft] = useState(null);
   const [editingDeviceId, setEditingDeviceId] = useState(null);
   const [pendingRemovalId, setPendingRemovalId] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+  const [loads, setLoads] = useState(() => Object.fromEntries(Object.keys(ENVIRONMENT_READS).map(key => [key, { pending: true, error: false }])));
+  const readRequests = useRef({});
+  const mounted = useRef(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState(null);
   const [settingsJson, setSettingsJson] = useState('');
-  const [error, setError] = useState(null);
 
   const showDeviceEditor = useCallback((catalog, deviceId) => {
     const device = catalog.devices.find(({ id }) => id === deviceId) || null;
@@ -100,6 +121,7 @@ function EnvironmentSettingsTab({ state, handleToggleWidget }) {
   }, []);
 
   const applyServerSettings = useCallback((responseSettings, preferredDeviceId) => {
+    if (!validSettings(responseSettings)) throw new Error('Sensor settings response unavailable.');
     const normalized = normalizeEnvironmentSettingsDraft(responseSettings);
     const selectedId = preferredDeviceId && normalized.devices.some(({ id }) => id === preferredDeviceId)
       ? preferredDeviceId
@@ -110,58 +132,78 @@ function EnvironmentSettingsTab({ state, handleToggleWidget }) {
     showDeviceEditor(normalized, selectedId);
   }, [showDeviceEditor]);
 
-  const refreshReadings = useCallback(async ({ quiet = false } = {}) => {
-    if (!quiet) setRefreshing(true);
+  // ponytail: four local read tickets, not a request store or another poll owner.
+  const readSection = useCallback(async (key, receive, control) => {
+    if (!mounted.current || readRequests.current[key]) return false;
+    const ticket = {};
+    readRequests.current[key] = ticket;
+    setLoads(current => ({ ...current, [key]: { ...current[key], pending: true } }));
     try {
-      const [environmentResponse, historyResponse] = await Promise.all([
-        readJson('/api/environment'),
-        readJson('/api/environment/history?limit=24')
-      ]);
-      setEnvironment(environmentResponse);
-      setHistory(historyResponse.readings || []);
-      setError(null);
-    } catch (requestError) {
-      setError(requestError.message);
+      const value = await readJson(ENVIRONMENT_READS[key].path);
+      if (!mounted.current || readRequests.current[key] !== ticket) return false;
+      receive(value);
+      setLoads(current => ({ ...current, [key]: { pending: false, error: false } }));
+      if (control && document.activeElement === control) document.getElementById(ENVIRONMENT_READS[key].heading)?.focus();
+      return true;
+    } catch {
+      if (mounted.current && readRequests.current[key] === ticket) {
+        setLoads(current => ({ ...current, [key]: { pending: false, error: true } }));
+      }
+      return false;
     } finally {
-      if (!quiet) setRefreshing(false);
+      if (mounted.current && readRequests.current[key] === ticket) delete readRequests.current[key];
     }
   }, []);
 
-  const refreshAll = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [environmentResponse, historyResponse, settingsResponse, adaptersResponse] = await Promise.all([
-        readJson('/api/environment'),
-        readJson('/api/environment/history?limit=24'),
-        readJson('/api/environment/settings'),
-        readJson('/api/environment/adapters')
-      ]);
-      setEnvironment(environmentResponse);
-      setHistory(historyResponse.readings || []);
-      setAdapters(adaptersResponse.adapters || []);
-      applyServerSettings(settingsResponse);
-      setError(null);
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setLoading(false);
+  const loadReadings = useCallback(control => readSection('readings', value => {
+    if (!record(value) || typeof value.enabled !== 'boolean'
+      || value.indoor != null && !record(value.indoor) || value.units != null && !record(value.units)) {
+      throw new Error('Current readings response unavailable.');
     }
-  }, [applyServerSettings]);
+    setEnvironment(value);
+  }, control), [readSection]);
+  const loadHistory = useCallback(control => readSection('history', value => {
+    if (!record(value) || !Array.isArray(value.readings) || !value.readings.every(row => record(row)
+      && typeof row.observed_at === 'string' && Number.isFinite(Date.parse(row.observed_at))
+      && (row.indoor_temperature_c === null || typeof row.indoor_temperature_c === 'number' && Number.isFinite(row.indoor_temperature_c)))) {
+      throw new Error('Recent history response unavailable.');
+    }
+    setHistory(value.readings);
+  }, control), [readSection]);
+  const loadSettings = useCallback(control => readSection('settings', value => applyServerSettings(value), control), [readSection, applyServerSettings]);
+  const loadAdapters = useCallback(control => readSection('adapters', value => {
+    if (!validAdapters(value)) throw new Error('Connection types response unavailable.');
+    setAdapters(value.adapters);
+  }, control), [readSection]);
+  const refreshReadings = useCallback(() => Promise.all([loadReadings(), loadHistory()]), [loadReadings, loadHistory]);
+  const refreshAll = useCallback(() => Promise.all([refreshReadings(), loadSettings(), loadAdapters()]), [refreshReadings, loadSettings, loadAdapters]);
 
   useEffect(() => {
-    refreshAll();
-    const refreshTimer = setInterval(() => refreshReadings({ quiet: true }), 60_000);
-    return () => clearInterval(refreshTimer);
+    mounted.current = true;
+    void refreshAll();
+    const refreshTimer = setInterval(() => { void refreshReadings(); }, 60_000);
+    return () => {
+      mounted.current = false;
+      readRequests.current = {};
+      clearInterval(refreshTimer);
+    };
   }, [refreshAll, refreshReadings]);
 
   const persistSettings = async (nextSettings, { successMessage, preferredDeviceId } = {}) => {
+    if (!settings) return false;
     setSaving(true);
     setMessage(null);
     try {
       const body = await postJson('/api/environment/settings', nextSettings);
       applyServerSettings(body.settings, preferredDeviceId);
+      // A pre-save reading must not reappear under the newly accepted settings.
+      delete readRequests.current.readings;
+      delete readRequests.current.history;
+      setEnvironment(null);
+      setHistory(null);
+      setLoads(current => ({ ...current, readings: { pending: true, error: false }, history: { pending: true, error: false } }));
       setMessage({ tone: 'success', text: successMessage || 'Environment settings saved.' });
-      await refreshReadings({ quiet: true });
+      await refreshReadings();
       return true;
     } catch (saveError) {
       setMessage({ tone: 'error', text: saveError.message });
@@ -172,7 +214,7 @@ function EnvironmentSettingsTab({ state, handleToggleWidget }) {
   };
 
   const beginAddDevice = () => {
-    if (!draft) return;
+    if (!draft || !adapters.length) return;
     const device = createEnvironmentDevice(draft, {
       adapterId: adapters[0]?.id || 'ecowitt-local-http'
     });
@@ -234,12 +276,13 @@ function EnvironmentSettingsTab({ state, handleToggleWidget }) {
     });
   };
 
-  const updateUnit = (field, value) => setDraft(current => ({
+  const updateUnit = (field, value) => setDraft(current => current ? {
     ...current,
     units: { ...current.units, [field]: value }
-  }));
+  } : current);
 
   const applySettingsJson = () => {
+    if (!settings) return;
     const result = parseEnvironmentSettingsJson(settingsJson);
     if (!result.valid) {
       setMessage({ tone: 'error', text: result.error });
@@ -251,9 +294,10 @@ function EnvironmentSettingsTab({ state, handleToggleWidget }) {
     setMessage({ tone: 'info', text: 'JSON applied locally. Review the changes, then save.' });
   };
 
-  const status = getEnvironmentStatus(environment);
+  const status = loads.readings.error ? { label: 'Refresh unconfirmed', color: '#f59e0b' }
+    : !environment && loads.readings.pending ? { label: 'Loading', color: '#94a3b8' } : getEnvironmentStatus(environment);
   const indoor = environment?.indoor;
-  const latest = history[0];
+  const latest = history?.[0];
   const units = environment?.units || draft?.units || {};
   const activeDevice = draft ? getActiveEnvironmentDevice(draft) : null;
   const activeAdapter = useMemo(() => (
@@ -270,6 +314,7 @@ function EnvironmentSettingsTab({ state, handleToggleWidget }) {
   const isNewDevice = Boolean(deviceDraft) && !draft?.devices.some(({ id }) => id === deviceDraft.id);
   const selectedDevice = draft?.devices.find(({ id }) => id === editingDeviceId) || null;
   const tvVisible = Boolean(state.widgets?.indoorEnvironment);
+  const retryRead = { readings: loadReadings, history: loadHistory, settings: loadSettings, adapters: loadAdapters };
 
   return (
     <main className="environment-admin" aria-labelledby="environment-page-title">
@@ -283,14 +328,21 @@ function EnvironmentSettingsTab({ state, handleToggleWidget }) {
           type="button"
           className="remote-btn environment-compact-action"
           onClick={() => refreshReadings()}
-          disabled={refreshing || loading}
+          disabled={loads.readings.pending}
         >
-          <RefreshCw size={15} className={refreshing ? 'spin' : ''} />
+          <RefreshCw size={15} className={loads.readings.pending ? 'spin' : ''} />
           Refresh
         </button>
       </header>
 
-      {error && <div className="environment-message error" role="alert">{error}</div>}
+      {Object.entries(ENVIRONMENT_READS).map(([key, resource]) => loads[key].error && (
+        <div key={key} className="environment-message error environment-read-status" role="alert">
+          <span>{resource.label} unavailable. {key === 'readings' && environment ? 'Previously loaded sensor state kept; refresh unconfirmed.'
+            : key === 'history' && history !== null ? 'Previously loaded snapshots kept; refresh unconfirmed.' : 'Other sections remain independent.'}</span>
+          <button type="button" className="remote-btn" aria-label={resource.retry} aria-disabled={loads[key].pending} aria-busy={loads[key].pending}
+            onClick={event => retryRead[key](event.currentTarget)}>{loads[key].pending ? 'Retrying…' : resource.retry}</button>
+        </div>
+      ))}
       {message && <div className={`environment-message ${message.tone}`} role="status">{message.text}</div>}
 
       <div className="environment-overview-grid">
@@ -298,7 +350,7 @@ function EnvironmentSettingsTab({ state, handleToggleWidget }) {
           <div className="environment-card-heading">
             <div>
               <span className="remote-section-title">Current conditions</span>
-              <h3 id="indoor-summary-title">Indoor environment</h3>
+              <h3 id="indoor-summary-title" tabIndex={-1}>Indoor environment</h3>
             </div>
             <StatusBadge label={status.label} color={status.color} />
           </div>
@@ -316,10 +368,10 @@ function EnvironmentSettingsTab({ state, handleToggleWidget }) {
           </div>
 
           <div className="environment-reading-meta">
-            <span>{environment?.stale ? 'Last known good reading' : 'Last reading'}</span>
+            <span>{loads.readings.error && environment ? 'Previously loaded sensor state (refresh unconfirmed)' : environment?.stale ? 'Last known good reading' : 'Last reading'}</span>
             <span>{formatEnvironmentTimestamp(environment?.observedAt)}</span>
           </div>
-          {loading && <span className="environment-loading">Loading sensor state…</span>}
+          {loads.readings.pending && <span className="environment-loading">Loading sensor state…</span>}
         </section>
 
         <section className="remote-card environment-presentation-card" aria-labelledby="tv-presentation-title">
@@ -342,7 +394,7 @@ function EnvironmentSettingsTab({ state, handleToggleWidget }) {
             <RadioTower size={18} />
             <div>
               <span>Active data source</span>
-              <strong>{activeDevice?.name || 'None selected'}</strong>
+              <strong>{!draft ? loads.settings.pending ? 'Loading source…' : 'Source selection unavailable' : activeDevice?.name || 'None selected'}</strong>
             </div>
           </div>
         </section>
@@ -352,15 +404,15 @@ function EnvironmentSettingsTab({ state, handleToggleWidget }) {
         <div className="environment-card-heading environment-devices-heading">
           <div>
             <span className="remote-section-title">Connections</span>
-            <h3 id="sensor-devices-title">Sensor devices</h3>
+            <h3 id="sensor-devices-title" tabIndex={-1}>Sensor devices</h3>
             <p>Save several compatible sources. Lumina polls one active device at a time.</p>
           </div>
-          <button type="button" className="remote-btn environment-primary-action" onClick={beginAddDevice} disabled={!draft || saving}>
+          <button type="button" className="remote-btn environment-primary-action" onClick={beginAddDevice} disabled={!draft || !adapters.length || saving}>
             <Plus size={16} /> Add device
           </button>
         </div>
 
-        <div className="environment-device-manager">
+        {!draft ? <p role="status">{loads.settings.pending ? 'Loading sensor settings…' : 'Sensor settings unavailable. Retry settings to edit connections.'}</p> : <div className="environment-device-manager">
           <div className="environment-device-list" aria-label="Saved sensor devices">
             {draft?.devices.length > 0 ? draft.devices.map(device => {
               const adapter = adapterFor(adapters, device.adapterId);
@@ -397,7 +449,7 @@ function EnvironmentSettingsTab({ state, handleToggleWidget }) {
                 <RadioTower size={28} />
                 <strong>No sensor devices yet</strong>
                 <span>Add a gateway or compatible local source to begin.</span>
-                <button type="button" className="remote-btn" onClick={beginAddDevice} disabled={!draft}>
+                <button type="button" className="remote-btn" onClick={beginAddDevice} disabled={!draft || !adapters.length}>
                   <Plus size={15} /> Add your first device
                 </button>
               </div>
@@ -431,7 +483,8 @@ function EnvironmentSettingsTab({ state, handleToggleWidget }) {
 
                 <label className="environment-field">
                   <span>Connection type</span>
-                  <select value={deviceDraft.adapterId} onChange={event => updateDeviceDraft('adapterId', event.target.value)}>
+                  <select value={deviceDraft.adapterId} disabled={!adapters.length} onChange={event => updateDeviceDraft('adapterId', event.target.value)}>
+                    {!adapters.some(adapter => adapter.id === deviceDraft.adapterId) && <option value={deviceDraft.adapterId}>{editingAdapter?.label || `${deviceDraft.adapterId} (details unavailable)`}</option>}
                     {adapters.map(adapter => <option key={adapter.id} value={adapter.id}>{adapter.label}</option>)}
                   </select>
                 </label>
@@ -497,7 +550,7 @@ function EnvironmentSettingsTab({ state, handleToggleWidget }) {
                       <Trash2 size={14} /> Remove
                     </button>
                   )}
-                  <button type="submit" className="remote-btn environment-primary-action" disabled={saving || !settings}>
+                  <button type="submit" className="remote-btn environment-primary-action" disabled={saving || !settings || !adapters.length}>
                     {saving ? 'Saving…' : isNewDevice ? 'Add & use device' : 'Save device'}
                   </button>
                 </div>
@@ -521,7 +574,8 @@ function EnvironmentSettingsTab({ state, handleToggleWidget }) {
               </div>
             )}
           </div>
-        </div>
+        </div>}
+        {!loads.adapters.pending && !loads.adapters.error && !adapters.length && <p role="status">No connection types available. Device creation is unavailable.</p>}
       </section>
 
       <div className="environment-secondary-grid">
@@ -537,7 +591,8 @@ function EnvironmentSettingsTab({ state, handleToggleWidget }) {
             {UNIT_FIELDS.map(([key, label, options]) => (
               <label key={key} className="environment-field">
                 <span>{label}</span>
-                <select value={draft?.units?.[key] || options[0]} onChange={event => updateUnit(key, event.target.value)}>
+                <select value={draft ? draft.units?.[key] || options[0] : ''} disabled={!draft} onChange={event => updateUnit(key, event.target.value)}>
+                  {!draft && <option value="" disabled>Not loaded</option>}
                   {options.map(option => <option key={option} value={option}>{option}</option>)}
                 </select>
               </label>
@@ -557,8 +612,8 @@ function EnvironmentSettingsTab({ state, handleToggleWidget }) {
           <div className="environment-card-heading">
             <div>
               <span className="remote-section-title">Storage</span>
-              <h3 id="environment-history-title">History & diagnostics</h3>
-              <p><Database size={13} /> {history.length} hourly snapshots available</p>
+              <h3 id="environment-history-title" tabIndex={-1}>History & diagnostics</h3>
+              <p><Database size={13} /> {history === null ? loads.history.pending ? 'Loading recent history…' : 'Recent history unavailable' : `${history.length} recent snapshots loaded${loads.history.error ? ' · refresh unconfirmed' : ''}`} </p>
             </div>
           </div>
           {latest && (
@@ -573,7 +628,7 @@ function EnvironmentSettingsTab({ state, handleToggleWidget }) {
             <Download size={15} /> Export CSV
           </a>
           <details className="environment-disclosure">
-            <summary><ChevronDown size={14} /> Raw gateway payload <span>{metricCount} blocks</span></summary>
+            <summary><ChevronDown size={14} /> Raw gateway payload <span>{environment ? `${metricCount} blocks` : 'not loaded'}</span></summary>
             <pre>{JSON.stringify(environment?.metrics || {}, null, 2)}</pre>
           </details>
           <details className="environment-disclosure">
@@ -585,9 +640,10 @@ function EnvironmentSettingsTab({ state, handleToggleWidget }) {
                 spellCheck="false"
                 rows={10}
                 aria-label="Environment settings JSON"
+                disabled={!settings}
               />
               <div className="environment-form-actions">
-                <button type="button" className="remote-btn" onClick={applySettingsJson}>Apply to form</button>
+                <button type="button" className="remote-btn" disabled={!settings || saving} onClick={applySettingsJson}>Apply to form</button>
                 <button
                   type="button"
                   className="remote-btn environment-primary-action"

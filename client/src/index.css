@@ -2687,3 +2687,11 @@ summary.remote-section-title::-webkit-details-marker {
 .scenic-pool-chip { min-width:0; max-width:100%; box-sizing:border-box; }
 .scenic-pool-chip > span { min-width:0; overflow-wrap:anywhere; }
 .scenic-pool-chip > button { flex-shrink:0; }
+
+/* Independent Environment read recovery; no TV or generic settings layout changes. */
+.environment-read-status { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; overflow-wrap:anywhere; }
+.environment-read-status > span { flex:1 1 180px; min-width:0; }
+.environment-read-status > button { flex:0 0 auto; min-height:44px; min-width:44px; max-width:100%; white-space:normal; overflow-wrap:normal; }
+.environment-read-status > button:focus-visible, .environment-admin h3[tabindex="-1"]:focus { outline:2px solid #7dd3fc; outline-offset:3px; }
+
+.environment-read-status > button[aria-disabled="true"] { opacity:.6; cursor:wait; }
