@@ -996,6 +996,17 @@ provider behavior, production persistence, physical touch and assistive technolo
 remain unverified. No new storage, API or C4 boundary was introduced. Source
 acceptance was followed by the separately authorized 1.1.38 release.
 
+## Manual location form accessibility — source accepted, unreleased
+
+Five existing manual-location fields now have associated labels, visible keyboard
+focus and 44px targets. Existing coordinate ranges are described nonvisually and
+paired fields reflow at enlarged text sizes. Existing validation, alerts, payload,
+provider and persistence behavior are unchanged. Independent review accepted the
+exact candidate after isolated keyboard, validation, reflow and intercepted PATCH
+checks. Real provider/persistence behavior, physical touch, assistive technology
+and exact coordinate boundary values remain unverified. Source only; no release,
+push, new API, storage or C4 boundary is implied.
+
 ## Implementation Companion
 
 For the code-shaping program that supports this roadmap, see [FUNCTIONAL_REFACTOR_ROADMAP.md](./FUNCTIONAL_REFACTOR_ROADMAP.md).
