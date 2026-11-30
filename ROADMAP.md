@@ -2,7 +2,17 @@
 
 Last updated: 2026-11-30
 
-## Current release — 1.1.40, accessible Direct photo controls
+## Current release — 1.1.41, accessible TV mood choices
+
+TV mood choices now use native keyboard-accessible buttons exposing selection;
+the mood grid and adjacent manual controls reflow at enlarged text. Existing
+theme actions are unchanged. The single promotion preserved photos, comments,
+history and prior manual-active intent; guarded served-bundle checks delivered
+no application mutations. Actual provider/durability, physical TV, touch,
+assistive technology and live downgrade remain unverified. Evidence:
+`.agents/instruction-archives/mood-choice-release-20261130/`.
+
+## Previous release — 1.1.40, accessible Direct photo controls
 
 The selected photo crop slider has a side-aware accessible name, 44px Direct-only
 target and visible focus; pairing is a labelled native switch preserving the
@@ -2498,7 +2508,7 @@ behavior is unchanged, not a general concurrency guarantee. Physical AT/TV
 and real provider behavior remain unverified; released in 1.1.40. Evidence:
 `.agents/instruction-archives/direct-photo-control-accessibility-20261130/`.
 
-### TV mood choices accessibility — source accepted, 2026-11-30
+### TV mood choices accessibility — released in 1.1.41, 2026-11-30
 
 Four Direct Control mood choices now use native keyboard-accessible buttons
 with selected state, preserving the existing theme action. At narrow widths
@@ -2506,7 +2516,7 @@ and enlarged text, the mood grid and adjacent manual controls reflow. Empty
 state follows the existing displayed Zen default; unknown themes are not
 invented as a selection. Independent source review and fixture keyboard,
 state, patch and responsive checks passed; physical TV/AT and live persistence
-remain unverified. Not yet released. Evidence:
+remain unverified. Released in 1.1.41. Evidence:
 `.agents/instruction-archives/mood-choice-accessibility-20261130/`.
 
 ### Future product idea — simple admin mode (Alex, 2026-11-30)
