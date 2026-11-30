@@ -2695,3 +2695,12 @@ summary.remote-section-title::-webkit-details-marker {
 .environment-read-status > button:focus-visible, .environment-admin h3[tabindex="-1"]:focus { outline:2px solid #7dd3fc; outline-offset:3px; }
 
 .environment-read-status > button[aria-disabled="true"] { opacity:.6; cursor:wait; }
+
+/* Recrawl outcomes stay readable until the next explicit request or job observation. */
+.recrawl-feedback > p, .recrawl-feedback-status { font-size: 0.85rem; line-height: 1.5; overflow-wrap: anywhere; }
+.recrawl-feedback-status { margin: 12px 0; padding: 12px; border: 1px solid rgba(255,255,255,0.15); border-radius: 10px; }
+.recrawl-feedback-status p { margin: 0; }
+.recrawl-feedback-status p + p { margin-top: 8px; }
+.recrawl-feedback-status.is-error, .recrawl-feedback-status.is-unconfirmed { border-color: #eab308; }
+.recrawl-feedback .remote-btn { min-height: 44px; white-space: normal; }
+.recrawl-feedback .remote-btn[aria-disabled="true"] { opacity: 0.6; cursor: wait; }

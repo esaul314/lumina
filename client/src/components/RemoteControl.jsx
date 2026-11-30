@@ -39,7 +39,10 @@ import {
   serializeCategorySelection,
   toggleCategorySelection
 } from '../state/feedMutations';
-import { projectJobEvent } from '../state/jobStatus';
+import {
+  projectJobEvent, createRecrawlFeedback, beginRecrawlRequest,
+  finishRecrawlRequest, observeRecrawlEvent
+} from '../state/jobStatus';
 import { projectCredentialSaveStatus } from '../state/credentialStatus';
 
 const emptyPoolCreation = () => ({ name: '', keywords: '', input: '', validation: '', pending: false, checking: false, result: null });
@@ -232,12 +235,12 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
 
   const [useapiToken, setUseapiToken] = useState('');
   const [tumblrApiKey, setTumblrApiKey] = useState('');
-  const [recrawlStatus, setRecrawlStatus] = useState('idle'); // idle, loading, success, error
+  const [recrawl, setRecrawl] = useState(createRecrawlFeedback);
+  const recrawlRequestRef = useRef(null);
+  useEffect(() => () => { recrawlRequestRef.current = null; }, []);
   const [visionAnalysisStatus, setVisionAnalysisStatus] = useState('idle'); // idle, loading, success, error
   const [useapiStatus, setUseapiStatus] = useState('idle'); // idle, success, error
   const [tumblrApiStatus, setTumblrApiStatus] = useState('idle'); // idle, success, error
-  const [recrawlCount, setRecrawlCount] = useState(0);
-  const [recrawlMessage, setRecrawlMessage] = useState('');
   const [visionAnalysisCount, setVisionAnalysisCount] = useState(0);
   const [visionAnalysisMessage, setVisionAnalysisMessage] = useState('');
   const scheduleTokenStatusReset = (setStatus) => {
@@ -265,11 +268,6 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
     };
 
     const jobStatusTargets = {
-      recrawl: {
-        setStatus: setRecrawlStatus,
-        setMessage: setRecrawlMessage,
-        setCount: setRecrawlCount
-      },
       'vision-analysis': {
         setStatus: setVisionAnalysisStatus,
         setMessage: setVisionAnalysisMessage,
@@ -295,6 +293,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
 
     const jobEventHandlers = ['job-status', 'recrawl-complete'].map((event) => {
       const handleJobEvent = (payload) => {
+        setRecrawl(current => observeRecrawlEvent(current, event, payload));
         const projected = projectJobEvent(event, payload);
         applyJobUpdate(projected?.type, projected?.update);
       };
@@ -340,18 +339,15 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
   }, [socket]);
 
   const handleRecrawl = async () => {
-    setRecrawlStatus('loading');
-    setRecrawlMessage('Queueing feed recrawl...');
+    // ponytail: one explicit request, no automatic retry or extra status polling.
+    if (recrawlRequestRef.current) return;
+    const request = {};
+    recrawlRequestRef.current = request;
+    setRecrawl(current => beginRecrawlRequest(current, request));
     const response = await actions.triggerRecrawl();
-    if (response?.job?.status === 'succeeded') {
-      setRecrawlStatus('success');
-      setRecrawlCount(response.job.result?.visibleCount || 0);
-      setRecrawlMessage(response.job.progress?.message || 'Feed recrawl completed successfully.');
-      setTimeout(() => {
-        setRecrawlStatus('idle');
-        setRecrawlMessage('');
-      }, 4000);
-    }
+    if (recrawlRequestRef.current !== request) return;
+    recrawlRequestRef.current = null;
+    setRecrawl(current => finishRecrawlRequest(current, request, response));
   };
 
   const handleVisionAnalysis = async () => {
@@ -774,15 +770,13 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
           setUseapiToken={setUseapiToken}
           tumblrApiKey={tumblrApiKey}
           setTumblrApiKey={setTumblrApiKey}
-          recrawlStatus={recrawlStatus}
-          setRecrawlStatus={setRecrawlStatus}
-          recrawlMessage={recrawlMessage}
+          recrawl={recrawl}
+          recrawlConnected={Boolean(socket?.connected)}
           visionAnalysisStatus={visionAnalysisStatus}
           setVisionAnalysisStatus={setVisionAnalysisStatus}
           visionAnalysisMessage={visionAnalysisMessage}
           useapiStatus={useapiStatus}
           tumblrApiStatus={tumblrApiStatus}
-          recrawlCount={recrawlCount}
           visionAnalysisCount={visionAnalysisCount}
           handleRecrawl={handleRecrawl}
           handleVisionAnalysis={handleVisionAnalysis}

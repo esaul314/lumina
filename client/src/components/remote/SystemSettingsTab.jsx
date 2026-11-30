@@ -25,15 +25,13 @@ function GeneralSettingsTab({
   setUseapiToken,
   tumblrApiKey,
   setTumblrApiKey,
-  recrawlStatus,
-  setRecrawlStatus,
-  recrawlMessage,
+  recrawl,
+  recrawlConnected,
   visionAnalysisStatus,
   setVisionAnalysisStatus,
   visionAnalysisMessage,
   useapiStatus,
   tumblrApiStatus,
-  recrawlCount,
   visionAnalysisCount,
   handleRecrawl,
   handleVisionAnalysis,
@@ -846,39 +844,21 @@ function GeneralSettingsTab({
         )}
       </div>
 
-      <div className="remote-card">
-        <span className="remote-section-title">Database & Feed Management</span>
-        <p style={{ fontSize: '0.75rem', color: 'rgba(255, 255, 255, 0.4)', marginTop: '-8px', lineHeight: 1.3 }}>
-          Manually trigger the background crawler to query all active photography APIs (Reddit, Lexica, Unsplash, Wallhaven, NASA, Midjourney) and load fresh landscape images instantly.
-        </p>
-        {recrawlStatus === 'loading' ? (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', padding: '12px', background: 'rgba(255,255,255,0.03)', borderRadius: '12px', border: '1px solid rgba(255,255,255,0.08)' }}>
-            <RefreshCw size={18} className="animate-spin" style={{ color: 'var(--accent-color)' }} />
-            <span style={{ fontSize: '0.85rem', color: 'rgba(255,255,255,0.7)' }}>
-              {recrawlMessage || 'Crawling web feeds & self-healing links...'}
-            </span>
-          </div>
-        ) : recrawlStatus === 'success' ? (
-          <div style={{ background: 'rgba(16, 185, 129, 0.12)', border: '1px solid #10b981', padding: '12px', borderRadius: '12px', color: '#10b981', textAlign: 'center', fontSize: '0.85rem', fontWeight: 500 }}>
-            ✓ Feeds Recrawled Successfully! Now showing {recrawlCount} images.
-          </div>
-        ) : recrawlStatus === 'error' ? (
-          <div style={{ background: 'rgba(239, 68, 68, 0.12)', border: '1px solid #ef4444', padding: '12px', borderRadius: '12px', color: '#ef4444', textAlign: 'center', fontSize: '0.85rem', fontWeight: 500 }}>
-            ✗ {recrawlMessage || 'Recrawl failed. Check server logs for API boundaries.'}
-          </div>
-        ) : (
-          <button 
-            onClick={async () => {
-              setRecrawlStatus('loading');
-              await handleRecrawl();
-            }}
-            className="remote-btn" 
-            style={{ background: 'var(--accent-color)', borderColor: 'var(--accent-color)', fontWeight: 600 }}
-          >
-            <RefreshCw size={16} /> Force Dynamic Feed Recrawl
-          </button>
-        )}
-      </div>
+      <section className="remote-card recrawl-feedback" aria-labelledby="recrawl-title">
+        <h2 id="recrawl-title" className="remote-section-title">Database &amp; Feed Management</h2>
+        <p>Request the existing background feed crawl. Enabled sources and provider availability determine its results; fresh images are not guaranteed.</p>
+        <div className={`recrawl-feedback-status is-${recrawl.status}`} role="status" aria-live="polite">
+          <p>{recrawl.message}</p>
+          {recrawl.count !== null && <p>Reported visible images at completion: {recrawl.count}. This is not a new-image count or the current playback count.</p>}
+        </div>
+        <button type="button" className="remote-btn" aria-disabled={Boolean(recrawl.request)} aria-busy={Boolean(recrawl.request)}
+          onClick={() => { if (!recrawl.request) void handleRecrawl(); }}>
+          <RefreshCw size={16} aria-hidden="true" />
+          {recrawl.request ? 'Request pending…' : recrawl.status === 'idle' ? 'Force Dynamic Feed Recrawl' : 'Request recrawl again'}
+        </button>
+        {!recrawlConnected && <p>Live job updates disconnected; the displayed result may be older. Reconnection receives the server’s latest job.</p>}
+        <p className="recrawl-request-help">Requesting again reuses an active server job. If it has finished, it starts another crawl. No automatic retry is made.</p>
+      </section>
 
       <div className="remote-card">
         <span className="remote-section-title">Midjourney Integration</span>
