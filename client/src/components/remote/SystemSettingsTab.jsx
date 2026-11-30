@@ -40,6 +40,15 @@ function GeneralSettingsTab({
   handleSaveTumblrApiKey,
   handleSaveUseapiToken
 }) {
+  const news = state.newsSentiment;
+  const usableNews = ['ready', 'unavailable'].includes(news?.status) && Number.isFinite(news?.score)
+    && Number.isInteger(news?.headlinesCount) && news.headlinesCount > 0;
+  const newsUnavailable = news?.status === 'unavailable' || (news?.status === 'ready' && !usableNews);
+  const newsStatus = usableNews
+    ? newsUnavailable ? 'News unavailable; retaining the previous usable result.' : 'Usable headline result.'
+    : newsUnavailable ? 'News unavailable; no usable headline observation yet.' : 'No usable headline observation yet.';
+  const checkedAt = usableNews && typeof news.observedAt === 'string' && Number.isFinite(Date.parse(news.observedAt))
+    ? new Date(news.observedAt) : null;
   const [weightDraft, setWeightDraft] = useState(null);
   const weightDraftRef = useRef(null);
   const [weightSave, setWeightSave] = useState({ pending: false, error: false, saved: false, confirmed: state.unratedPlaybackWeight ?? 10 });
@@ -362,24 +371,23 @@ function GeneralSettingsTab({
             </div>
           )}
 
-          <div className="widget-toggle-item">
+          <div className="widget-toggle-item news-mood-toggle">
             <div className="toggle-info">
               <CloudRain size={18} style={{ color: '#60a5fa' }} />
               <div>
-                <div className="toggle-label">Atmospheric & News Sentiment Alignment</div>
-                <div className="toggle-desc">Fuse local weather and global news sentiment to set the room mood</div>
+                <div className="toggle-label">News & Weather Mood</div>
+                <div className="toggle-desc">Prefer photo moods using weather and the configured news edition</div>
               </div>
             </div>
-            <div 
-              className="switch-wrapper"
-              onClick={() => actions.toggleAlignWeather(!state.alignWeather)}
-            >
-              <span className={`switch-slider ${state.alignWeather ? 'checked' : ''}`}></span>
-            </div>
+            <button type="button" role="switch" aria-label="News & weather mood" aria-checked={Boolean(state.alignWeather)}
+              className="mood-alignment-switch" onClick={() => actions.toggleAlignWeather(!state.alignWeather)}>
+              <span className="switch-wrapper" aria-hidden="true"><span className={`switch-slider ${state.alignWeather ? 'checked' : ''}`}></span></span>
+              <span>{state.alignWeather ? 'On' : 'Off'}</span>
+            </button>
           </div>
 
           {state.alignWeather && (
-            <div style={{ 
+            <div className="news-mood-details" style={{
               padding: '12px 14px', 
               background: 'rgba(0, 0, 0, 0.25)', 
               borderRadius: '12px', 
@@ -390,26 +398,19 @@ function GeneralSettingsTab({
               marginTop: '4px',
               marginBottom: '10px'
             }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', borderBottom: '1px solid rgba(255,255,255,0.05)', paddingBottom: '6px' }}>
-                <span style={{ opacity: 0.6 }}>Local Physical Weather</span>
-                <span style={{ fontWeight: 600, color: '#fbbf24' }}>
-                  {state.physicalWeather ? `${state.physicalWeather.temp}°C, ${state.physicalWeather.condition}` : 'Loading...'}
-                </span>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', borderBottom: '1px solid rgba(255,255,255,0.05)', paddingBottom: '6px' }}>
-                <span style={{ opacity: 0.6 }}>Global News Sentiment</span>
-                <span style={{ fontWeight: 600, color: state.newsSentiment?.score < -0.1 ? '#ef4444' : state.newsSentiment?.score > 0.1 ? '#10b981' : '#a855f7' }}>
-                  {state.newsSentiment ? `${state.newsSentiment.label} (${state.newsSentiment.score})` : 'Calculating...'}
-                </span>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', borderBottom: '1px solid rgba(255,255,255,0.05)', paddingBottom: '6px' }}>
-                <span style={{ opacity: 0.6 }}>Active Wallpaper Mood</span>
-                <span style={{ fontWeight: 600, color: 'var(--accent-color)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                  {state.physicalWeather?.weatherMatch === 'Snowy' || state.physicalWeather?.weatherMatch === 'Rainy'
-                    ? state.physicalWeather.weatherMatch
-                    : state.newsSentiment?.weatherMatch || 'Cloudy'}
-                </span>
-              </div>
+              <section className="news-mood-signal" role="region" aria-label="Mood signal status">
+              <div className="news-mood-reading"><span>Weather mood preference</span>
+                <strong>{state.physicalWeather?.condition || 'Cloudy fallback'}</strong></div>
+              <p className="news-mood-source">Canadian English Google News edition</p>
+              <p className="news-mood-note">This edition can include stories from outside Canada; it is not a global sample.</p>
+              <p className="news-mood-status" role="status">{newsStatus}</p>
+              {usableNews && <p className="news-mood-result">{news.label} · score {news.score} · {news.headlinesCount} usable {news.headlinesCount === 1 ? 'headline' : 'headlines'}</p>}
+              {checkedAt && <p className="news-mood-note">Last usable check: <time dateTime={news.observedAt}>{checkedAt.toLocaleString()}</time>. This is check time, not headline publication time.</p>}
+              <div className="news-mood-reading"><span>Mood preference</span>
+                <strong>{state.physicalWeather?.weatherMatch === 'Snowy' || state.physicalWeather?.weatherMatch === 'Rainy'
+                  ? state.physicalWeather.weatherMatch : news?.weatherMatch || 'Cloudy'}</strong></div>
+              <p className="news-mood-note">Matching photos are preferred when available, not guaranteed. Snow or rain takes priority; otherwise the news mood or Cloudy fallback is used.</p>
+              </section>
               <div style={{
                 marginTop: '12px',
                 borderTop: '1px solid rgba(255,255,255,0.05)',

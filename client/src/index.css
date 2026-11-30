@@ -2657,3 +2657,18 @@ summary.remote-section-title::-webkit-details-marker {
 /* Frequent Direct actions stay immediately visible; no edit/save gate. */
 .direct-permanent-control { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: .82rem; }
 .direct-permanent-control .remote-btn { min-width: 108px; min-height: 44px; }
+
+/* News status describes observed input, not a new photo-selection policy. */
+.news-mood-toggle .toggle-info { flex: 1; min-width: 0; }
+.news-mood-toggle .toggle-label, .news-mood-toggle .toggle-desc { overflow-wrap: anywhere; }
+.mood-alignment-switch { flex: none; min-width: 60px; min-height: 44px; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px; border: 0; border-radius: 8px; background: transparent; color: inherit; cursor: pointer; font: inherit; font-size: .8rem; }
+.mood-alignment-switch:focus-visible { outline: 3px solid #8bd7ff; outline-offset: 2px; }
+.news-mood-details { min-width: 0; }
+.news-mood-reading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; border-bottom: 1px solid #ffffff14; padding-bottom: 6px; font-size: .85rem; }
+.news-mood-reading > *, .news-mood-details p { min-width: 0; overflow-wrap: anywhere; }
+.news-mood-details p { margin: 0; line-height: 1.5; }
+.news-mood-source, .news-mood-result { font-size: .9rem; }
+.news-mood-source { font-weight: 600; }
+.news-mood-note, .news-mood-status { font-size: .8rem; color: #cbd5e1; }
+
+.news-mood-signal { display: flex; flex-direction: column; gap: 8px; min-width: 0; }

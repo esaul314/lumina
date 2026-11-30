@@ -1306,6 +1306,61 @@ const imageFeedsCases = [
   }]
 ];
 
+async function runNewsMoodSettings(browser) {
+  await withFixture(browser, async ({ page, fixture }) => {
+    fixture.state.newsSentiment = { status: 'unobserved', score: 0, label: 'Overcast / Calm', weatherMatch: 'Cloudy', headlinesCount: 0 };
+    fixture.state.physicalWeather = { temp: 15, condition: 'Cloudy / Overcast', weatherMatch: 'Cloudy' };
+    const remote = await page.context().newPage(), writes = [];
+    remote.on('request', request => {
+      if (request.method() === 'PATCH' && new URL(request.url()).pathname === '/api/state') writes.push(request.postDataJSON());
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote'); await remote.getByRole('button', { name: 'System', exact: true }).click();
+      const toggle = remote.getByRole('switch', { name: 'News & weather mood', exact: true });
+      await expect(toggle).toHaveAttribute('aria-checked', 'false'); await toggle.focus(); await remote.keyboard.press('Space');
+      const panel = remote.getByRole('region', { name: 'Mood signal status', exact: true });
+      await expect(panel).toBeVisible(); await expect(toggle).toHaveAttribute('aria-checked', 'true');
+      assert.equal(fixture.state.alignWeather, true); assert.equal(fixture.readPersisted().alignWeather, undefined, 'Existing codec omission retained'); assert.deepEqual(writes.at(-1), { alignWeather: true });
+      await expect(panel.getByRole('status')).toHaveText('No usable headline observation yet.');
+      await expect(panel).not.toContainText('Overcast / Calm'); await expect(panel.locator('time')).toHaveCount(0);
+      await expect(panel).toContainText('Canadian English Google News edition'); await expect(panel).toContainText('outside Canada');
+      await expect(remote.getByText('Global News Sentiment', { exact: true })).toHaveCount(0);
+      const metrics = [];
+      for (const width of [320, 1280]) {
+        await remote.setViewportSize({ width, height: 900 }); await toggle.scrollIntoViewIfNeeded();
+        const g = await panel.evaluate(el => ({ viewport: innerWidth, width: el.clientWidth, scroll: el.scrollWidth }));
+        const box = await toggle.boundingBox(); assert(g.scroll <= g.width + 1); assert(box.width >= 44 && box.height >= 44); metrics.push({ ...g, target: box });
+        await panel.screenshot({ path: path.join(captureDirectory, `news-cold-${width}.png`) });
+      }
+      fixture.state.newsSentiment = { ...fixture.state.newsSentiment, status: 'unavailable' }; fixture.broadcastStateSync();
+      await expect(panel.getByRole('status')).toContainText('unavailable; no usable'); await expect(panel.locator('time')).toHaveCount(0);
+      const observedAt = '2026-11-29T12:34:00.000Z';
+      fixture.state.newsSentiment = { status: 'ready', score: 0, label: 'Overcast / Calm', weatherMatch: 'Cloudy', headlinesCount: 2, observedAt }; fixture.broadcastStateSync();
+      await expect(panel.getByRole('status')).toHaveText('Usable headline result.'); await expect(panel).toContainText('score 0 · 2 usable headlines');
+      await expect(panel.locator('time')).toHaveAttribute('datetime', observedAt); await expect(panel).toContainText('not headline publication time');
+      fixture.state.newsSentiment = { ...fixture.state.newsSentiment, status: 'unavailable' }; fixture.broadcastStateSync();
+      await expect(panel.getByRole('status')).toContainText('retaining the previous usable result');
+      await expect(panel).toContainText('score 0 · 2 usable headlines'); await expect(panel.locator('time')).toHaveAttribute('datetime', observedAt);
+      await panel.screenshot({ path: path.join(captureDirectory, 'news-retained.png') });
+      fixture.state.newsSentiment = { status: 'ready', score: .667, label: 'Sunny / Hopeful', weatherMatch: 'Sunny', headlinesCount: 1, observedAt: '2026-11-29T13:00:00.000Z' }; fixture.broadcastStateSync();
+      await expect(panel).toContainText('Sunny / Hopeful'); await expect(panel.locator('.news-mood-reading').last()).toContainText('Sunny');
+      fixture.state.physicalWeather = { ...fixture.state.physicalWeather, weatherMatch: 'Rainy', condition: 'Rainy / Stormy' }; fixture.broadcastStateSync();
+      await expect(panel.locator('.news-mood-reading').last()).toContainText('Rainy');
+      await expect(panel).toContainText('not guaranteed');
+      await remote.setViewportSize({ width: 320, height: 900 }); await remote.addStyleTag({ content: 'html { font-size: 200% !important; }' });
+      const scaled = await panel.evaluate(el => ({ width: el.clientWidth, scroll: el.scrollWidth })); assert(scaled.scroll <= scaled.width + 1);
+      await panel.screenshot({ path: path.join(captureDirectory, 'news-text200.png') });
+      await remote.addStyleTag({ content: 'html { font-size: 100% !important; }' });
+      await toggle.focus(); await remote.keyboard.press('Enter'); await expect(toggle).toHaveAttribute('aria-checked', 'false'); await expect(panel).toHaveCount(0);
+      assert.equal(fixture.state.alignWeather, false); assert.equal(fixture.readPersisted().alignWeather, undefined); assert.equal(fixture.readPersisted().newsSentiment, undefined, 'Runtime news metadata is not persisted schema');
+      assert.deepEqual(writes, [{ alignWeather: true }, { alignWeather: false }]);
+      const file = path.join(captureDirectory, 'news-mood-ui.json');
+      fs.writeFileSync(file, JSON.stringify({ coldNotObservation: true, genuineNeutralShown: true, unavailableAndRetainedDistinct: true, groundedCheckTime: true, recoveryShown: true, rainPriorityUnchanged: true, providerEditionAccurate: true, keyboardImmediateToggle: true, exactBooleanPatchAndRuntime: true, existingCodecOmissionPreserved: true, runtimeMetadataNotPersisted: true, noExtraSettingWrites: true, text200: scaled, metrics }, null, 2));
+    } finally { await remote.close(); }
+  });
+  console.log('PASS: honest news edition/cold/neutral/unavailable/retained statuses, grounded check time and direct keyboard mood switch without policy change');
+}
+
 async function runFeedSourceSettlementRaces(browser) {
   const results = [];
   for (const mode of ['queued-native', 'queued-fast', 'delayed', 'queued-read', 'idle-external']) {
@@ -3434,6 +3489,7 @@ async function main() {
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if(process.env.LUMINA_TEST_ONLY_NEWS_MOOD==='1'){await runNewsMoodSettings(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SOURCE_SETUP==='1'){await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_INSPECTOR==='1'){await runGalleryInspector(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_RECONCILE_GUARDS==='1'){await runCurationReconciliationGuards(browser);return;}
@@ -3524,6 +3580,7 @@ async function main() {
     await runGalleryUx(browser);
     await runGalleryExperience(browser);
     await runGalleryInspector(browser);
+    await runNewsMoodSettings(browser);
     await runFeedSourceSettlementRaces(browser);
     await runFeedSourceSetup(browser);
     await runScopedGallery(browser);
