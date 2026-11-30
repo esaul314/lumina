@@ -2289,10 +2289,40 @@ design work, not claims that the current behavior has already been changed.
   general Promise-aware assertion API, qualify live providers or alter crawler
   production behavior; rendering extraction remains preserved/accepted.
 
-- **Align news-sentiment scope with the product language.** The configured RSS
-  URL is Canada-specific (`en-CA` / `CA`), while the remote UI still describes
-  the signal as global. Either make the region a deliberate setting with a
-  deterministic default or describe the actual source accurately.
+- **News & Weather mood signal — source accepted, 2026-11-30; unreleased.**
+  Renewed milestone2 accepted after parent binding and independent R3 review.
+  Keep the Canadian English Google News edition (`en-CA` / `CA`), which can
+  include stories outside Canada; do not call it a representative global sample.
+  Baseline1.1.30 treats HTML titles and empty RSS as new neutral observations,
+  has unbounded fetch/body and displays cold zero-headline fallback as observed.
+  The accepted source admits only direct `rss/channel/item/title` text through the
+  existing lexical score/classification core. Structure-aware reading excludes
+  comment/description-CDATA/nested-metadata imitations, preserves real title CDATA
+  and refuses malformed/excessively nested markup and DTD/entity declarations.
+  Only unprefixed, effectively unnamespaced RSS ancestry is admitted; prefix or
+  default-namespace extension items/titles are not headlines. Normal `xmlns:media`
+  declarations and genuine title CDATA remain compatible. Genuine neutral headlines
+  and legacy raw-analysis callers remain valid. R1/R2 rejections remain retained
+  history; R3 namespace repair passed independent review. Source acceptance is not
+  deployment authority. One request-local5second fetch+body
+  deadline bounds the existing attempt, with no retry/new poll. Existing app
+  lifecycle and owner-local ordering suppress stopped/older publication.
+  Ephemeral status and successful-check time travel in existing newsSentiment
+  snapshots; invalid/unavailable replies retain last usable score/mood/time,
+  never manufacture a neutral observation. Cold, usable, unavailable and retained
+  results are distinct. Check time is not headline publication time.
+  A direct labelled native On/Off switch supports keyboard and44px targets; news
+  source/status/preference text fits320px/1280px and200percent text. Existing
+  alignWeather runtime behavior is unchanged: its disk-codec omission is not
+  repaired or called durable here, and news metadata is not persisted. Weather
+  forecast/location/history, snow/rain precedence,80percent eligible-photo
+  preference/fallback, cadence/endpoints/provider/lexicon and other settings stay
+  unchanged. No live/provider probes, credentials, schema, version,
+  deployment/push, C4/model, Spotlight or schedule changes. Existing neighboring
+  Vision model/key columns overflow at320px; measured and deferred to separate
+  settings UX, not clipped or redesigned here. Physical touch/AT/native zoom and
+  live provider behavior remain unverified. Evidence owner:
+  `.agents/instruction-archives/news-mood-signal-20261129/repair-r3/acceptance.json`.
 - **Establish measured TV resource budgets.** The two-slide DOM bound and
   `--max-old-space-size=256` are implementation controls, not evidence of an
   80MB total footprint or a particular CPU reduction. Measure renderer and

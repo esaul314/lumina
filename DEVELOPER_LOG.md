@@ -7834,3 +7834,47 @@ only the initiating control's focus to its input/status before disabling, withou
 scrolling. No acknowledgement may steal a user's later focus. Current source-setup
 evidence is linked from ROADMAP.
 Existing fixtures/pure helpers suffice; no new controller/store/helper extraction.
+
+
+## Keep an input observation separate from a neutral fallback — 2026-11-29
+
+A zero score is meaningful only after usable input was observed; an empty/error
+page or cold default is not new neutral news. Gate the provider-specific RSS
+item envelope before applying the existing lexical score core, retaining legacy
+raw helpers separately. Raw-text item/title matches cannot establish ancestry:
+comments and description CDATA may contain identical tag-looking text, and nested
+metadata titles are not direct item titles. Read lexical comments/CDATA as data
+and validate matched element ancestry before scoring. Element identity includes
+its effective namespace, not just tag spelling: default namespaces and prefixes
+must not give equivalent extension metadata different admission. Admit the
+supported unprefixed/unnamespaced RSS ancestry, inherit default namespaces per
+frame, and preserve each ancestor identity across child namespace resets. Read
+actual quoted namespace declarations, not xmlns-looking attribute data; normal
+prefixed extension declarations remain compatible. Preserve legitimate title
+CDATA, refuse DTD/entities and unsupported/malformed or excessively nested input.
+Test cold and retained runtime publication as well as mixed real/fake metadata,
+not just a parser helper's positive result. Publish status with existing runtime snapshots, preserve
+the last valid score/mood/check time on failure, and stamp only a successful usable
+check. Never present that timestamp as article publication or invented freshness.
+Name the configured edition, not an unsupported geographic coverage claim.
+
+Bound fetch and body as one attempt, even when a transport ignores abort, and
+clean up its one timer/controller on every outcome. Keep the existing cadence
+and app lifecycle; late older/stopped work cannot publish success or failure.
+Test real loopback stalls and delayed completions without public-provider calls.
+Make frequent switches native keyboard actions and describe a preference as a
+preference, not a guaranteed next photo. Read the actual codec before asserting
+durability: alignWeather's existing runtime-only behavior is preserved here.
+Measure the affected semantic component at narrow/200percent text, identify
+neighboring inherited overflow explicitly and defer excluded settings work rather
+than hiding it or quietly expanding the redesign. Existing tests/plan retain
+repeatable qualification; no separate request/settings framework is needed.
+
+A nice value changes priority, not CPU capacity. Use the existing native hard
+quota for quiet qualification and keep one browser at a time. Under a quota,
+order/overlap fixtures must not accidentally expire an artificial short deadline
+while waiting for an unrelated test or second request: control time for order,
+give only non-expiry fixtures a sufficient budget, and retain dedicated expiry
+oracles unchanged. Supported test-file concurrency can avoid cold loopback
+admission contention; never change the provider's production deadline to make a
+resource-constrained fixture pass.
