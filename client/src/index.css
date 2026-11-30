@@ -2450,6 +2450,15 @@ body.mode-remote {
   text-overflow: ellipsis;
 }
 
+/* Keep deck controls readable when their container or text size changes. */
+.deck-photo-navigation { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 4.5rem), 1fr)); gap: 8px; }
+.deck-photo-navigation .remote-btn { min-width: 0; min-height: 44px; }
+.deck-crop-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; }
+.deck-crop-heading > span:first-child { min-width: 0; flex: 1 1 8rem; }
+.deck-crop-heading > span:last-child { white-space: nowrap; }
+.deck-pairing-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.deck-pairing-row > div { min-width: 0; flex: 1 1 9rem; }
+
 /* --- SPLIT CROP RANGE SLIDER --- */
 .split-crop-slider {
   -webkit-appearance: none;
@@ -2459,12 +2468,12 @@ body.mode-remote {
   border-radius: 3px;
   outline: none;
 }
-.direct-photo-crop {
+.direct-photo-crop, .deck-photo-crop {
   height: 44px;
   min-width: 0;
   background: linear-gradient(rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.1)) center / 100% 6px no-repeat;
 }
-.direct-photo-crop:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
+.direct-photo-crop:focus-visible, .deck-photo-crop:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
 
 .split-crop-slider::-webkit-slider-thumb {
   -webkit-appearance: none;

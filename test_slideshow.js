@@ -1986,6 +1986,41 @@ async function runGeneralSwitchAccessibility(browser) {
   console.log('PASS: General settings native switches, conditional panels, drafts and intercepted patch parity');
 }
 
+async function runDeckPhotoControlAccessibility(browser) {
+  await withFixture(browser, async ({page,fixture}) => {
+    const remote=await page.context().newPage(), patches=[];
+    remote.on('request', request => { if (new URL(request.url()).pathname==='/api/photos' && request.method()==='PATCH') patches.push(request.postDataJSON()); });
+    try {
+      await remote.goto(fixture.url+'/?mode=remote'); await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      const deck=remote.locator('.image-feeds-rating'), preview=deck.locator('.image-feeds-rating-preview');
+      await expect(preview).toContainText('p1'); await deck.getByRole('button',{name:'Next',exact:true}).click(); await expect(preview).toContainText('p2');
+      const selected=fixture.state.photosList.find(photo=>photo.title==='p2').url, other=fixture.state.photosList.find(photo=>photo.title==='p1').url;
+      const crop=deck.getByRole('slider',{name:'Photo crop/zoom (Rating Deck)',exact:true}); await expect(crop).toBeVisible();
+      await crop.focus();await remote.keyboard.press('ArrowLeft');const value=Number(await crop.inputValue());await remote.clock.runFor(40);
+      await expect.poll(()=>fixture.readPersisted().feeds.Fixture.find(photo=>photo.url===selected).cropPercent).toBe(value);
+      assert(patches.some(p=>p.url===selected&&p.cropPercent===value));
+      const pairing=deck.getByRole('switch',{name:'Allow Side-by-Side Pairing (Rating Deck)',exact:true});await expect(pairing).toHaveAttribute('aria-checked','true');
+      await pairing.focus();await remote.keyboard.press('Space');await expect.poll(()=>fixture.readPersisted().feeds.Fixture.find(photo=>photo.url===selected).preventPairing).toBe(true);await expect(pairing).toHaveAttribute('aria-checked','false');
+      await pairing.focus();await remote.keyboard.press('Enter');await expect.poll(()=>fixture.readPersisted().feeds.Fixture.find(photo=>photo.url===selected).preventPairing).toBe(false);await expect(pairing).toHaveAttribute('aria-checked','true');
+      await pairing.click();await expect.poll(()=>fixture.readPersisted().feeds.Fixture.find(photo=>photo.url===selected).preventPairing).toBe(true);await expect(pairing).toHaveAttribute('aria-checked','false');
+      await pairing.click();await expect.poll(()=>fixture.readPersisted().feeds.Fixture.find(photo=>photo.url===selected).preventPairing).toBe(false);await expect(pairing).toHaveAttribute('aria-checked','true');
+      assert.notEqual(fixture.readPersisted().feeds.Fixture.find(photo=>photo.url===other).preventPairing,true);
+      for(const width of [320,1280]){await remote.setViewportSize({width,height:900});for(const control of [crop,pairing]){const box=await control.boundingBox();assert(box.width>=44&&box.height>=44);}}
+      await remote.setViewportSize({width:320,height:900});const initialText=await deck.locator('.deck-crop-heading').evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
+      await remote.addStyleTag({content:'html {font-size:200% !important}'});
+      await expect.poll(()=>deck.locator('.deck-crop-heading').evaluate(el=>parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThan(initialText*1.9);await remote.keyboard.press('Tab');
+      for(const control of [crop,pairing]){await control.focus();const g=await control.evaluate(el=>{const r=el.getBoundingClientRect(),s=getComputedStyle(el);return {left:r.left,right:r.right,width:r.width,height:r.height,outline:s.outlineStyle};});assert(g.left>=0&&g.right<=320&&g.width>=44&&g.height>=44&&g.outline!=='none',JSON.stringify(g));}
+      for(const selector of ['.deck-photo-navigation','.deck-crop-heading','.deck-pairing-row']) assert(await deck.locator(selector).evaluate(el=>el.scrollWidth<=el.clientWidth+1), `${selector} fits`);
+      const row=await pairing.evaluate(el=>{const parent=el.parentElement,label=parent.firstElementChild.getBoundingClientRect(),button=el.getBoundingClientRect();return {labelRight:label.right,buttonLeft:button.left,labelBottom:label.bottom,buttonTop:button.top};});
+      assert(row.labelRight<=row.buttonLeft+1||row.labelBottom<=row.buttonTop+1, 'pairing text does not overlap switch');
+      const nav=deck.locator('.deck-photo-navigation button');await expect(nav).toHaveCount(3);
+      for(const button of await nav.all()) assert(await button.evaluate(el=>{const b=el.getBoundingClientRect();const nodes=[...el.childNodes].filter(n=>n.nodeType===Node.TEXT_NODE&&n.textContent.trim());return b.width>=44&&b.height>=44&&el.scrollWidth<=el.clientWidth+1&&nodes.every(n=>{const r=document.createRange();r.selectNodeContents(n);return [...r.getClientRects()].every(x=>x.left>=b.left-1&&x.right<=b.right+1);});}), 'deck navigation label fits');
+      await remote.screenshot({path:path.join(captureDirectory,'deck-photo-200.png')});
+    } finally {await remote.close();}
+  },portraitPhotos().filter(photo=>!photo.url.includes('broken')));
+  console.log('PASS: Rating Deck crop and pairing are keyboard accessible and affect selected fixture photo');
+}
+
 async function runMoodChoiceAccessibility(browser) {
   await withFixture(browser, async ({page,fixture}) => {
     const remote = await page.context().newPage();
@@ -4082,7 +4117,7 @@ async function runDeckSelectionAndFailure(browser, probe=process.env.LUMINA_DECK
         await score.selectOption('1');fixture.persistence.fail=true;await editor.getByRole('button',{name:'Save curation',exact:true}).click();
         await expect(editor.getByRole('status')).toHaveText('Curation not confirmed');await expect(preview).toContainText('Preview Unavailable');assert.equal(fixture.readPersisted().feeds.Fixture.at(-1).rating,10);
         await remote.route('**/fixtures/broken.svg',route=>route.fulfill({status:200,contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="960"><rect width="640" height="960" fill="#345"/></svg>'}));
-        await deck.getByRole('button',{name:'Retry preview',exact:true}).click();await expect(preview).toContainText('brokenby');await expect(deck.getByRole('button',{name:'Disallow side-by-side pairing',exact:true})).toBeVisible();
+        await deck.getByRole('button',{name:'Retry preview',exact:true}).click();await expect(preview).toContainText('brokenby');await expect(deck.getByRole('switch',{name:'Allow Side-by-Side Pairing (Rating Deck)',exact:true})).toBeVisible();
         await remote.unroute('**/fixtures/broken.svg');
         fixture.persistence.fail=false;await editor.getByRole('button',{name:'Save curation',exact:true}).click();
         await expect.poll(()=>fixture.readPersisted().feeds.Fixture.at(-1).rating).toBe(1);
@@ -4168,7 +4203,7 @@ async function runRatingDeckCuration(browser) {
       // Independent preview actions remain their existing, separately scoped paths.
       await deck.getByRole('button',{name:'Cast to TV',exact:false}).click();await expect.poll(()=>fixture.state.activePhoto.url).toBe(third.url);await expect(deck.locator('.direct-curation-context')).toContainText(third.title);
       const crop=deck.locator('input[type="range"]');await crop.fill('65');await crop.dispatchEvent('input');await remote.clock.runFor(40);await expect.poll(()=>fixture.collections.Fixture[2].cropPercent).toBe(65);
-      const pairing=deck.getByRole('button',{name:'Disallow side-by-side pairing',exact:true});await pairing.click();await expect.poll(()=>fixture.collections.Fixture[2].preventPairing).toBe(true);
+      const pairing=deck.getByRole('switch',{name:'Allow Side-by-Side Pairing (Rating Deck)',exact:true});await pairing.click();await expect.poll(()=>fixture.collections.Fixture[2].preventPairing).toBe(true);
       for(const width of [320,375,1280]){
         await remote.setViewportSize({width,height:900});assert(await deck.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
         for(const target of await editor.locator('select,button,summary').all()){const box=await target.boundingBox();assert(box.width>=44&&box.height>=44);}
@@ -4403,6 +4438,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_POOL_CREATE==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_SETUP_JOURNEYS==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);for(const [name,run] of imageFeedsCases){await withFixture(browser,run);console.log(`PASS: ${name}`);}await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_LOCATION_DRAFT==='1'){await runManualLocationDraftControl(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_DECK_PHOTO_ACCESS==='1'){await runDeckPhotoControlAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MOOD_CHOICE==='1'){await runMoodChoiceAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DIRECT_PHOTO_ACCESS==='1'){await runDirectPhotoControlAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_ADMIN_NAV==='1'){await runAdminNavigationAccessibility(browser);return;}
@@ -4437,7 +4473,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_HEADER==='1'){await runHeaderCase(browser);return;}
     const otherFocused = ['OVERLAY','UNRATED','FEEDS','GALLERY','BLUE_LIGHT','TRENDS']
       .some(name => process.env[`LUMINA_TEST_ONLY_${name}`] === '1');
-    if (!otherFocused) { await runAdminNavigationAccessibility(browser); await runDirectPhotoControlAccessibility(browser); await runMoodChoiceAccessibility(browser); }
+    if (!otherFocused) { await runAdminNavigationAccessibility(browser); await runDirectPhotoControlAccessibility(browser); await runMoodChoiceAccessibility(browser); await runDeckPhotoControlAccessibility(browser); }
     if (!otherFocused || process.env.LUMINA_TEST_ONLY_FORECAST === '1') {
       for(const [name,run,options] of forecastCases){
         await withFixture(browser,run,landscapePhotos(),options());console.log(`PASS: ${name}`);

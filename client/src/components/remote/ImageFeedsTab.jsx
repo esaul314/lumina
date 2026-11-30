@@ -924,7 +924,7 @@ function ImageFeedsTab({
                 )}
 
                 {/* Navigation Row */}
-                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                <div className="deck-photo-navigation">
                   <button 
                     className="remote-btn" 
                     aria-label="Previous"
@@ -958,7 +958,7 @@ function ImageFeedsTab({
 
                 {/* Photo Crop/Zoom range slider */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '6px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', fontWeight: 600 }}>
+                  <div className="deck-crop-heading" style={{ fontSize: '0.78rem', fontWeight: 600 }}>
                     <span style={{ opacity: 0.6 }}>Photo Crop/Zoom (Rating Deck)</span>
                     <span style={{ color: 'var(--accent-color)' }}>
                       {localCrop}%
@@ -968,6 +968,7 @@ function ImageFeedsTab({
                     <span style={{ fontSize: '0.72rem', opacity: 0.5 }}>Contain</span>
                     <input
                       type="range"
+                      aria-label="Photo crop/zoom (Rating Deck)"
                       min="0"
                       max={MAX_PHOTO_CROP_PERCENT}
                       value={localCrop}
@@ -981,16 +982,8 @@ function ImageFeedsTab({
                           actions.setPhotoCrop(photo.url, val);
                         }, 30); // 30ms debounce for real-time TV zoom
                       }}
-                      className="split-crop-slider"
-                      style={{
-                        flex: 1,
-                        height: '6px',
-                        borderRadius: '3px',
-                        background: 'rgba(255,255,255,0.1)',
-                        outline: 'none',
-                        WebkitAppearance: 'none',
-                        cursor: 'pointer'
-                      }}
+                      className="split-crop-slider deck-photo-crop"
+                      style={{ flex: 1, cursor: 'pointer' }}
                     />
                     <span style={{ fontSize: '0.72rem', opacity: 0.5 }}>Zoom+</span>
                   </div>
@@ -1001,23 +994,18 @@ function ImageFeedsTab({
 
                 {/* Allow Side-by-Side Pairing toggle (slider) if photo is portrait */}
                 {remoteOrientationCache.current[photo.url] === 'portrait' && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px' }}>
+                  <div className="deck-pairing-row" style={{ marginTop: '6px' }}>
                     <div>
                       <div style={{ fontSize: '0.8rem', fontWeight: 600 }}>Allow Side-by-Side Pairing</div>
                       <div style={{ fontSize: '0.7rem', opacity: 0.5 }}>Pair this portrait with another side-by-side</div>
                     </div>
                     <button
                       type="button"
-                      className="switch-wrapper"
-                      aria-label={`${photo.preventPairing ? 'Allow' : 'Disallow'} side-by-side pairing`}
-                      aria-pressed={!photo.preventPairing}
+                      role="switch"
+                      className="switch-wrapper tv-widget-switch"
+                      aria-label="Allow Side-by-Side Pairing (Rating Deck)"
+                      aria-checked={!photo.preventPairing}
                       onClick={() => actions.setPreventPairing(photo.url, !photo.preventPairing)}
-                      style={{
-                        cursor: 'pointer',
-                        padding: 0,
-                        border: 0,
-                        background: 'transparent'
-                      }}
                     >
                       <span className={`switch-slider ${!photo.preventPairing ? 'checked' : ''}`}></span>
                     </button>
