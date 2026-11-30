@@ -496,6 +496,15 @@ accessible summaries and honest gap/stale states, and preserve card geometry
 across refresh. Check light and dark slideshow backgrounds and the existing
 narrow, short and wide layouts.
 
+Feedback intake — Alex, 2026-11-30 (future weather/sparkline work): remove all
+visible text and numbers from the sparklines; the current labels feel too dense
+and loud, and the visual trend should communicate without labels. This supersedes
+the older visible-label density preference above, not the continuity/provenance
+or refresh-stability contracts. Preserve accessibility as an implementation
+consideration: plan nonvisual descriptions and an honest way to convey gaps,
+stale/unavailable states without reintroducing visible chart labels. No weather
+implementation is included in the current recrawl-feedback milestone.
+
 #### Follow-up — remove the remaining weather-panel gap
 
 Alex still sees excess space above the indoor sparklines on Playwright after
@@ -2505,6 +2514,43 @@ design work, not claims that the current behavior has already been changed.
   settings UX, not clipped or redesigned here. Physical touch/AT/native zoom and
   live provider behavior remain unverified. Evidence owner:
   `.agents/instruction-archives/news-mood-signal-20261129/repair-r3/acceptance.json`.
+- **Recoverable manual recrawl feedback — independently accepted R2, source-only/unreleased, 2026-11-30.**
+  Final follow-on milestone2 repairs the existing System→General action, not the
+  crawler or a new job platform. The exact1.1.33 build leaves Queueing indefinitely
+  after a refused request and hides provider warnings behind a generic successful
+  image-count banner. Keep request pending distinct from an observed queued/running/
+  terminal job or unconfirmed receipt; retain meaningful warning/failure text and
+  describe reported counts as the completion snapshot, not new images or current
+  playback. Keep outcomes visible rather than resetting a newer job on an old timer.
+  Offer a44px keyboard-accessible explicit re-request, with the existing server's
+  semantics stated: active jobs are reused, but after completion a request starts
+  another crawl. No automatic retry, status poll, forced reconnect or new endpoint.
+  Modern identity/observation ordering must refuse obsolete HTTP receipts and old
+  job events, while legacy-only completion and404 Socket fallback remain usable.
+  Requests cannot erase other settings drafts or escape their mounted owner.
+  Qualify refused/lost/malformed/held/failed/success/reused and warning responses,
+  terminal-before-receipt, duplicate activation, tab changes, stale resets, mixed
+  events and narrow/wide/200percent text using isolated built fixtures. Real provider
+  availability, actual crawls/durable writes, physical touch/AT/native zoom and
+  resource budgets are not established. Existing REST/Socket/job service, active-job
+  reuse, providers/crawl policy, storage/runtime ownership and C4 boundaries stay
+  unchanged. Vision overflow, G4/G5/manual feeds, identity/deletion/policy redesign,
+  outdoor provenance, weatherTTL/ABA, Spotlight and schedules remain excluded.
+  R2 repairs the inverse response order found in independent review: an older job
+  replay during a request cannot suppress a strictly newer queued HTTP job. Compare
+  modern identity/time and same-job lifecycle progression, retaining newer live
+  progress over older or equal-phase receipts; tied identities and unscoped legacy
+  completion remain conservative. No new network action or owner is introduced.
+  Parent exact binding and independent R2 review ACCEPT close this source scope;
+  the original rejection and repair evidence remain preserved. Bound 976 shared
+  checks, two recrawl browser journeys, lint and unchanged strict debt qualify the
+  exact source; unaffected native/sensor/compiler/adjacent checks retain their
+  explicit reuse mapping. Acceptance changes only this status prose, with no
+  redundant heavy reruns. Source acceptance is not rollout: version 1.1.33 and
+  production assets stay unchanged, with no deploy/restart/push/live/provider work
+  or next-scope admission. Evidence:
+  `.agents/instruction-archives/recrawl-feedback-20261130/repair-r2/acceptance.json`.
+
 - **Establish measured TV resource budgets.** The two-slide DOM bound and
   `--max-old-space-size=256` are implementation controls, not evidence of an
   80MB total footprint or a particular CPU reduction. Measure renderer and

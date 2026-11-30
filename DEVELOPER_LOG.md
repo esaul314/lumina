@@ -7937,3 +7937,27 @@ built partial/held/error/malformed/empty replies and draft/focus behavior. Fully
 intercept effectful sensor GETs and fixture settings POSTs; no live hardware probe
 or actual durable save is established by that UI test. Keep input-bound failures
 and qualify the final revision rather than relabelling intermediate outcomes.
+
+## 2026-11-30 — Keep job receipts separate from live observations
+
+A queued HTTP receipt is not newer than a terminal event merely because it arrives
+last. Keep a request token and observation revision inside the existing transient
+view, then settle through a pure functional state update against job identity,
+request time and lifecycle progression. Arrival during a request does not make an
+event newer than its response: admit a strictly newer modern job from the receipt,
+or a later lifecycle phase of the same job. Keep live progress over an equal/older
+phase, and remain conservative when timestamps tie or identity is unscoped.
+A missing receipt, including a mixed-version Socket fallback, means unconfirmed—not
+proof that no work started. Offer deliberate recovery with the server's actual
+active-job reuse semantics; do not add automatic retries or another poller.
+
+Render warning/error messages already supplied by the job boundary, and label a
+reported visible count as its completion snapshot. A presentation-only four-second
+reset must not clear a later job; persistent feedback removes that timer and gives
+the user time to read it. Legacy events without identities cannot safely overrule
+a known modern observation. Keep their standalone compatibility path and explain
+its ordering limit rather than inventing a modern job identity.
+
+The recrawl leaf change preserves the REST/Socket/job/storage/provider/C4 owners.
+Native source-only candidate and exact checks live in the ignored
+`recrawl-feedback-20261130` evidence; source acceptance remains independent review.
