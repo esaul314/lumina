@@ -2,7 +2,18 @@
 
 Last updated: 2026-11-30
 
-## Current release — 1.1.34, recrawl feedback recovery
+## Current release — 1.1.35, quiet sparklines
+
+The independently reviewed sparkline source is deployed. The chart has no visible
+labels or numbers; a separate conditional status communicates retained, unavailable,
+partial and gapped history, and the chart retains its nonvisual summary. The live
+promotion preserved current photos, private comments and sensor history and restored
+the pre-existing manual active intent. Browser fixture, serial native, rollback and
+independent release checks are recorded in `.agents/instruction-archives/sparkline-quiet-release-20261130/`.
+Physical-TV, assistive technology, live-provider and live-downgrade acceptance are
+not established.
+
+## Previous release — 1.1.34, recrawl feedback recovery
 
 The independently reviewed recrawl source is deployed and pushed. A newer queued
 receipt is not suppressed by an older completion; unclear or failed requests
