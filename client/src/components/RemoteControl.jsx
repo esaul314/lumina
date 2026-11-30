@@ -647,11 +647,13 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
   return (
     <div className={`lumina-remote-container theme-${state.theme.toLowerCase().replace(' ', '-')}`}>
       {/* 2. Navigation Tabs */}
-      <div style={{ display: 'flex', width: '100%', maxWidth: '480px', gap: '8px', marginBottom: '16px' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', width: '100%', maxWidth: '480px', gap: '8px', marginBottom: '16px' }}>
         <button 
           onClick={() => setActiveTab('controls')}
+          aria-pressed={activeTab === 'controls'}
           className="remote-btn" 
           style={{ 
+            minHeight: '44px',
             background: activeTab === 'controls' ? 'var(--accent-color)' : 'rgba(255,255,255,0.03)',
             borderColor: activeTab === 'controls' ? 'var(--accent-color)' : 'rgba(255,255,255,0.08)'
           }}
@@ -660,8 +662,10 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
         </button>
         <button 
           onClick={() => setActiveTab('photos')}
+          aria-pressed={activeTab === 'photos'}
           className="remote-btn" 
           style={{ 
+            minHeight: '44px',
             background: activeTab === 'photos' ? 'var(--accent-color)' : 'rgba(255,255,255,0.03)',
             borderColor: activeTab === 'photos' ? 'var(--accent-color)' : 'rgba(255,255,255,0.08)'
           }}
@@ -670,8 +674,10 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
         </button>
         <button 
           onClick={() => setActiveTab('settings')}
+          aria-pressed={activeTab === 'settings'}
           className="remote-btn" 
           style={{ 
+            minHeight: '44px',
             background: activeTab === 'settings' ? 'var(--accent-color)' : 'rgba(255,255,255,0.03)',
             borderColor: activeTab === 'settings' ? 'var(--accent-color)' : 'rgba(255,255,255,0.08)'
           }}

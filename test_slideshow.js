@@ -1986,6 +1986,59 @@ async function runGeneralSwitchAccessibility(browser) {
   console.log('PASS: General settings native switches, conditional panels, drafts and intercepted patch parity');
 }
 
+async function runAdminNavigationAccessibility(browser) {
+  await withFixture(browser, async ({ page, fixture }) => {
+    const remote = await page.context().newPage();
+    let writes = 0;
+    await remote.route('**/api/**', route => {
+      if (['GET', 'HEAD'].includes(route.request().method())) return route.continue();
+      writes += 1;
+      return route.abort();
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      const labels = ['Direct Control', 'Image Feeds', 'System'];
+      const buttons = labels.map(name => remote.getByRole('button', { name, exact: true }));
+      const assertSelection = async index => {
+        for (const [i, button] of buttons.entries()) await expect(button).toHaveAttribute('aria-pressed', String(i === index));
+      };
+      const assertPanel = async index => {
+        const panels = [remote.getByText('TV Gesture Controller', {exact:true}), remote.locator('.image-feeds-page'), remote.getByRole('combobox', {name:'Unrated playback weight', exact:true})];
+        for (const [i, panel] of panels.entries()) {
+          if (i === index) await expect(panel).toBeVisible(); else await expect(panel).toHaveCount(0);
+        }
+      };
+      await assertSelection(0); await assertPanel(0);
+      await buttons[0].focus(); await remote.keyboard.press('Tab'); await expect(buttons[1]).toBeFocused();
+      await remote.keyboard.press('Enter'); await assertSelection(1); await assertPanel(1); await expect(buttons[1]).toBeFocused();
+      await remote.keyboard.press('Tab'); await expect(buttons[2]).toBeFocused();
+      await remote.keyboard.press('Space'); await assertSelection(2); await assertPanel(2); await expect(buttons[2]).toBeFocused();
+      await buttons[0].click(); await assertSelection(0); await assertPanel(0);
+      for (const width of [320, 1280]) {
+        await remote.setViewportSize({ width, height: 850 });
+        for (const button of buttons) {
+          const box = await button.boundingBox();
+          assert.ok(box && box.width >= 44 && box.height >= 44, `navigation target remains usable at ${width}: ${JSON.stringify(box)}`);
+        }
+      }
+      await remote.setViewportSize({ width: 320, height: 900 });
+      const initialFont = await buttons[0].evaluate(el => parseFloat(getComputedStyle(el).fontSize));
+      await remote.addStyleTag({ content: 'html { font-size: 200% !important; }' });
+      const enlargedFont = await buttons[0].evaluate(el => parseFloat(getComputedStyle(el).fontSize));
+      assert.ok(enlargedFont >= initialFont * 1.9, `navigation text actually enlarges: ${initialFont} -> ${enlargedFont}`);
+      await remote.keyboard.press('Tab');
+      for (const button of buttons) {
+        await button.focus();
+        const observed = await button.evaluate(el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el); return {left:r.left, right:r.right, width:r.width, height:r.height, viewport:innerWidth, outline:s.outlineStyle, outlineWidth:s.outlineWidth, scroll:el.scrollWidth, client:el.clientWidth}; });
+        assert.ok(observed.left >= 0 && observed.right <= observed.viewport && observed.width >= 44 && observed.height >= 44 && observed.outline !== 'none' && parseFloat(observed.outlineWidth) > 0 && observed.scroll <= observed.client + 1, `navigation focus and target at enlarged text: ${JSON.stringify(observed)}`);
+      }
+      await remote.screenshot({path:path.join(captureDirectory, 'admin-nav-200.png')});
+      assert.equal(writes, 0, 'navigation sends no non-read API requests');
+    } finally { await remote.close(); }
+  });
+  console.log('PASS: admin navigation exposes current selection and keyboard transitions');
+}
+
 async function runManualLocationAccessibility(browser) {
   await withFixture(browser, async ({page,fixture}) => {
     Object.assign(fixture.state,{autoLocation:false,manualLocation:{city:'Fixture',regionName:'Fixture',country:'CA',lat:12,lon:34}});
@@ -4231,6 +4284,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_POOL_CREATE==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_SETUP_JOURNEYS==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);for(const [name,run] of imageFeedsCases){await withFixture(browser,run);console.log(`PASS: ${name}`);}await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_LOCATION_DRAFT==='1'){await runManualLocationDraftControl(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_ADMIN_NAV==='1'){await runAdminNavigationAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MANUAL_LOCATION==='1'){await runManualLocationAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GENERAL_SWITCHES==='1'){await runGeneralSwitchAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_WIDGET_SWITCHES==='1'){await runWidgetSwitchAccessibility(browser);return;}
@@ -4262,6 +4316,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_HEADER==='1'){await runHeaderCase(browser);return;}
     const otherFocused = ['OVERLAY','UNRATED','FEEDS','GALLERY','BLUE_LIGHT','TRENDS']
       .some(name => process.env[`LUMINA_TEST_ONLY_${name}`] === '1');
+    if (!otherFocused) await runAdminNavigationAccessibility(browser);
     if (!otherFocused || process.env.LUMINA_TEST_ONLY_FORECAST === '1') {
       for(const [name,run,options] of forecastCases){
         await withFixture(browser,run,landscapePhotos(),options());console.log(`PASS: ${name}`);
