@@ -21,6 +21,21 @@ export function splitKeywordInput(value) {
     : [];
 }
 
+/** Append new phrases once, preserving existing entries and first spelling.
+ * @param {string[]} existing
+ * @param {unknown} value
+ * @returns {string[]}
+ */
+export function appendUniqueKeywords(existing, value) {
+  const seen = new Set(existing.map(word => word.toLowerCase()));
+  return [...existing, ...splitKeywordInput(value).filter(word => {
+    const key = word.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  })];
+}
+
 /**
  * Parse feed-editor lines into timed keyword records or untimed phrases.
  *
@@ -63,8 +78,7 @@ export function parseFeedParameterInput(value, timeRangePattern) {
 export function prepareScenicPool(draft) {
   const name = typeof draft.name === 'string' ? draft.name.trim().replace(/,/g, ' ').trim() : '';
   const chips = splitKeywordInput(draft.keywords);
-  const added = splitKeywordInput(draft.input).filter(word => !chips.some(chip => chip.toLowerCase() === word.toLowerCase()));
-  const keywords = [...chips, ...added];
+  const keywords = appendUniqueKeywords(chips, draft.input);
   const error = !name ? 'Enter a pool name.' : name.toLowerCase() === 'google photos'
     ? 'Google Photos is reserved. Choose a different pool name.' : !keywords.length ? 'Enter at least one initial keyword.' : '';
   return { name, keywords, error };

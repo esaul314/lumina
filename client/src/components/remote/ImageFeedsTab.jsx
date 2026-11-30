@@ -19,7 +19,7 @@ import {
   GOOGLE_PHOTOS_PICKER_COPY,
   getGooglePhotosPickerStatus
 } from './googlePhotosPicker';
-import { parseFeedParameterInput, splitKeywordInput, prepareScenicPool } from '../../state/keywordInput';
+import { appendUniqueKeywords, parseFeedParameterInput, splitKeywordInput, prepareScenicPool } from '../../state/keywordInput';
 import { getPoolLifecycleRows } from '../../state/poolLifecycleView';
 import {
   buildUsablePhotoCounts,
@@ -447,11 +447,8 @@ function ImageFeedsTab({
     const clean = text.trim();
     if (!clean) return;
 
-    const words = splitKeywordInput(clean);
-    const uniqueNewWords = words.filter(w => !activeChips.some(existing => existing.toLowerCase() === w.toLowerCase()));
-
-    if (uniqueNewWords.length > 0) {
-      const nextChips = [...activeChips, ...uniqueNewWords];
+    const nextChips = appendUniqueKeywords(activeChips, clean);
+    if (nextChips.length > activeChips.length) {
       setNewCategoryKeyword(nextChips.join(', '));
     }
   };

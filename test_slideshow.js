@@ -1341,7 +1341,10 @@ async function runScenicPoolCreation(browser) {
       const input = remote.getByRole('textbox', { name: 'Initial pool keywords', exact: true });
       const create = remote.getByRole('button', { name: 'Create Pool', exact: true });
       const form = create.locator('..');
-      await name.fill('Quiet Places'); await input.fill('forest,'); await input.fill('misty valleys; red wood');
+      await name.fill('Quiet Places'); await input.fill('forest,FOREST,');
+      await expect(form.getByRole('button', { name: 'Remove keyword forest', exact: true })).toHaveCount(1);
+      await expect(form.getByRole('button', { name: 'Remove keyword FOREST', exact: true })).toHaveCount(0);
+      await input.fill('misty valleys; MISTY VALLEYS; red wood');
       const geometry = [];
       for (const width of [320, 1280]) {
         await remote.setViewportSize({ width, height: 900 });
@@ -1357,7 +1360,7 @@ async function runScenicPoolCreation(browser) {
         fs.writeFileSync(path.join(captureDirectory, 'pool-create-baseline.json'), JSON.stringify({ geometry, pending, afterTab: { name: await name.inputValue(), input: await input.inputValue() }, posts }, null, 2));
         return;
       }
-      await expect(name).toHaveValue('Quiet Places'); await expect(input).toHaveValue('misty valleys; red wood');
+      await expect(name).toHaveValue('Quiet Places'); await expect(input).toHaveValue('misty valleys; MISTY VALLEYS; red wood');
       await expect(create).toBeDisabled(); await expect(form).toHaveAttribute('aria-busy', 'true');
       await create.evaluate(button => { button.disabled = false; button.click(); button.disabled = true; });
       assert.equal(posts.length, 1, 'Forced duplicate action still serialized by mounted owner');

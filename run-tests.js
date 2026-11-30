@@ -9993,9 +9993,10 @@ assertAsyncTest('scenic-pool preparation preserves drafts, supported keyword ord
   const { prepareScenicPool } = await importClientModule('./client/src/state/keywordInput.js');
   const draft = Object.freeze({ name: '  Quiet, Places, ', keywords: 'forest, coastal cliffs', input: 'FOREST; misty valleys\nred wood, red wood' });
   const result = prepareScenicPool(draft);
-  assert.deepStrictEqual(result, { name: 'Quiet  Places', keywords: ['forest', 'coastal cliffs', 'misty valleys', 'red wood', 'red wood'], error: '' });
+  assert.deepStrictEqual(result, { name: 'Quiet  Places', keywords: ['forest', 'coastal cliffs', 'misty valleys', 'red wood'], error: '' });
   result.keywords.push('not a draft edit');
   assert.strictEqual(draft.input, 'FOREST; misty valleys\nred wood, red wood');
+  assert.deepStrictEqual(prepareScenicPool({ name: 'Dedup', keywords: 'Forest', input: 'forest; mist, MIST; meadow' }).keywords, ['Forest', 'mist', 'meadow']);
   assert.strictEqual(prepareScenicPool({ name: ' Google Photos ', input: 'forest' }).error, 'Google Photos is reserved. Choose a different pool name.');
   assert.strictEqual(prepareScenicPool({ name: ',,', input: 'forest' }).error, 'Enter a pool name.');
   assert.strictEqual(prepareScenicPool({ name: 'Valid', keywords: null, input: 7 }).error, 'Enter at least one initial keyword.');
