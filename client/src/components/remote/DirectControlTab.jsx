@@ -344,7 +344,7 @@ function DirectControlTab({
       <div className="remote-card">
         <details style={{ width: '100%' }}>
           <summary 
-            className="remote-section-title"
+            className="remote-section-title mood-summary"
             style={{ margin: 0 }}
           >
             <span>TV Mood Aesthetics</span>
@@ -353,22 +353,23 @@ function DirectControlTab({
             </span>
           </summary>
           <div className="theme-selector-grid" style={{ marginTop: '16px' }}>
-            {themes.map((t, idx) => {
-              const isActive = state.theme === t;
+            {themes.map(t => {
+              const isActive = (state.theme || 'Zen Retreat') === t;
               return (
-                <div 
-                  key={idx} 
+                <button type="button"
+                  key={t}
                   className={`mood-chip ${isActive ? 'active' : ''}`}
+                  aria-pressed={isActive}
                   onClick={() => handleThemeChange(t)}
                 >
-                  <div className="mood-icon">
+                  <div className="mood-icon" aria-hidden="true">
                     {t === 'Zen Retreat' && '🌿'}
                     {t === 'Cosmic Night' && '🪐'}
                     {t === 'Art Museum' && '🏛️'}
                     {t === 'Cyberpunk Rain' && '🌧️'}
                   </div>
                   <span>{t}</span>
-                </div>
+                </button>
               );
             })}
           </div>

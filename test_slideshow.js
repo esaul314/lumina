@@ -1986,6 +1986,64 @@ async function runGeneralSwitchAccessibility(browser) {
   console.log('PASS: General settings native switches, conditional panels, drafts and intercepted patch parity');
 }
 
+async function runMoodChoiceAccessibility(browser) {
+  await withFixture(browser, async ({page,fixture}) => {
+    const remote = await page.context().newPage();
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      const disclosure = remote.locator('summary').filter({hasText:'TV Mood Aesthetics'});
+      await disclosure.focus(); await remote.keyboard.press('Enter');
+      const names = ['Zen Retreat','Cosmic Night','Art Museum','Cyberpunk Rain'];
+      const buttons = names.map(name => remote.getByRole('button',{name,exact:true}));
+      await remote.keyboard.press('Tab'); await expect(buttons[0]).toBeFocused();
+      for (const [i, button] of buttons.entries()) await expect(button).toHaveAttribute('aria-pressed', String(i === 0));
+      for (let i = 1; i < buttons.length; i++) {
+        await remote.keyboard.press('Tab'); await expect(buttons[i]).toBeFocused();
+        await remote.keyboard.press(i % 2 ? 'Enter' : 'Space');
+        await expect.poll(() => fixture.state.theme).toBe(names[i]);
+        await expect(disclosure).toContainText(names[i]);
+        for (const [j, button] of buttons.entries()) await expect(button).toHaveAttribute('aria-pressed', String(i === j));
+      }
+      assert.deepEqual(fixture.events.filter(e=>e.event==='patch-state').map(e=>e.payload), names.slice(1).map(theme=>({theme})));
+      fixture.state.theme=''; fixture.broadcastStateSync();
+      await expect(disclosure).toContainText('Zen Retreat'); await expect(buttons[0]).toHaveAttribute('aria-pressed','true');
+      fixture.state.theme='Unknown Fixture Theme'; fixture.broadcastStateSync();
+      await expect(disclosure).toContainText('Unknown Fixture Theme');
+      for (const button of buttons) await expect(button).toHaveAttribute('aria-pressed','false');
+
+      for (const width of [320,375,540,541,1280]) {
+        await remote.setViewportSize({width,height:900});
+        for (const button of buttons) { const box = await button.boundingBox(); assert(box.width>=44 && box.height>=44); }
+      }
+      await remote.setViewportSize({width:320,height:900});
+      const initial = await buttons[0].evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
+      await remote.addStyleTag({content:'html {font-size:200% !important}'});
+      await expect.poll(()=>buttons[0].evaluate(el=>parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThan(initial*1.9);
+      const grid = remote.locator('.theme-selector-grid');
+      assert.equal(await grid.evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length), 1, 'mood choices use one column when text is enlarged');
+      assert(await disclosure.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'mood disclosure text fits');
+      await remote.keyboard.press('Tab');
+      for (const button of buttons) {
+        await button.focus();
+        const g=await button.evaluate(el=>{const r=el.getBoundingClientRect(),s=getComputedStyle(el);return {left:r.left,right:r.right,width:r.width,height:r.height,scroll:el.scrollWidth,client:el.clientWidth,outline:s.outlineStyle};});
+        assert(g.left>=0 && g.right<=320 && g.width>=44 && g.height>=44 && g.scroll<=g.client+1 && g.outline!=='none',JSON.stringify(g));
+      }
+      const manualButtons = remote.locator('.manual-controls-row button');
+      await expect(manualButtons).toHaveCount(3);
+      for (const button of await manualButtons.all()) {
+        const fits = await button.evaluate(el => {
+          const box=el.getBoundingClientRect();
+          const ranges=[...el.childNodes].filter(node=>node.nodeType===Node.TEXT_NODE && node.textContent.trim()).flatMap(node=>{const range=document.createRange();range.selectNodeContents(node);return [...range.getClientRects()];});
+          return box.left>=0 && box.right<=innerWidth && box.width>=44 && box.height>=44 && el.scrollWidth<=el.clientWidth+1 && ranges.every(rect=>rect.left>=box.left-1 && rect.right<=box.right+1);
+        });
+        assert(fits, 'manual control text remains inside its target at enlarged text');
+      }
+      await remote.screenshot({path:path.join(captureDirectory,'mood-200.png')});
+    } finally { await remote.close(); }
+  });
+  console.log('PASS: mood choices expose selection, keyboard and fixture theme actions');
+}
+
 async function runDirectPhotoControlAccessibility(browser) {
   await withFixture(browser, async ({page, fixture}) => {
     const remote = await page.context().newPage(), patches = [];
@@ -4345,6 +4403,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_POOL_CREATE==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_SETUP_JOURNEYS==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);for(const [name,run] of imageFeedsCases){await withFixture(browser,run);console.log(`PASS: ${name}`);}await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_LOCATION_DRAFT==='1'){await runManualLocationDraftControl(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_MOOD_CHOICE==='1'){await runMoodChoiceAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DIRECT_PHOTO_ACCESS==='1'){await runDirectPhotoControlAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_ADMIN_NAV==='1'){await runAdminNavigationAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MANUAL_LOCATION==='1'){await runManualLocationAccessibility(browser);return;}
@@ -4378,7 +4437,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_HEADER==='1'){await runHeaderCase(browser);return;}
     const otherFocused = ['OVERLAY','UNRATED','FEEDS','GALLERY','BLUE_LIGHT','TRENDS']
       .some(name => process.env[`LUMINA_TEST_ONLY_${name}`] === '1');
-    if (!otherFocused) { await runAdminNavigationAccessibility(browser); await runDirectPhotoControlAccessibility(browser); }
+    if (!otherFocused) { await runAdminNavigationAccessibility(browser); await runDirectPhotoControlAccessibility(browser); await runMoodChoiceAccessibility(browser); }
     if (!otherFocused || process.env.LUMINA_TEST_ONLY_FORECAST === '1') {
       for(const [name,run,options] of forecastCases){
         await withFixture(browser,run,landscapePhotos(),options());console.log(`PASS: ${name}`);
