@@ -1268,6 +1268,7 @@ const imageFeedsCases = [
     await gallery.click();
     await expect(remote.locator('.permanent-gallery h3')).toBeVisible();
     const draft = remote.locator('textarea[name="unsplash_input"]');
+    await remote.locator('[data-source="unsplash"] > .source-parameter-editor > summary').click();
     await draft.fill('UNSAVED_SOURCE_DRAFT');
     await draft.evaluate(el => { el.draftIdentity = true; });
     await remote.locator('.image-feeds-arrangement summary').click();
@@ -2403,6 +2404,7 @@ async function runFeedSourceSettlementRaces(browser) {
         await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
         await remote.getByRole('button', { name: 'Focus Scenic Feed Source Manager', exact: true }).click();
         const card = remote.locator('[data-source="unsplash"]'), input = card.locator('textarea');
+        await card.locator('.source-parameter-editor > summary').click();
         const status = card.getByRole('status'), toggle = card.getByRole('switch');
         const add = card.getByRole('button', { name: 'Add', exact: true });
         if (mode === 'queued-read' || mode === 'idle-external') {
@@ -2468,6 +2470,48 @@ async function runFeedSourceSettlementRaces(browser) {
   console.log('PASS: source receipt settlement follows queued projection, preserves ambiguous drafts and permits fresh idle toggles without reads');
 }
 
+async function runCompactSourceEditors(browser) {
+  await withFixture(browser,async({page,fixture})=>{
+    fixture.state.searchKeywords={Fixture:['fixture']};
+    fixture.state.feedConfigs={Fixture:{unsplash:{enabled:true,keywords:['existing']},wallhaven:{enabled:false,keywords:[]}}};
+    fixture.saveLegacy();
+    const remote=await page.context().newPage(),baseline=process.env.LUMINA_SOURCE_COMPACT_BASELINE==='1';
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Focus Scenic Feed Source Manager',exact:true}).click();
+      const grid=remote.locator('.image-feed-source-grid'),card=grid.locator('[data-source="unsplash"]'),measurements={};
+      for(const width of [320,1280]) {
+        await remote.setViewportSize({width,height:900});measurements[width]=await grid.evaluate(el=>({height:el.getBoundingClientRect().height,width:el.clientWidth,scroll:el.scrollWidth}));
+        assert(measurements[width].scroll<=measurements[width].width+1);
+      }
+      fs.writeFileSync(path.join(captureDirectory,`source-compact-${baseline?'old':'new'}.json`),JSON.stringify(measurements,null,2));
+      if(baseline)return;
+      await expect(grid.locator('details.source-parameter-editor')).toHaveCount(7);
+      const disclosure=card.locator('details.source-parameter-editor'),summary=disclosure.locator('summary').first(),input=card.locator('textarea');
+      await expect(summary).toContainText('keywords');await expect(summary).toContainText('1');await expect(input).not.toBeVisible();
+      await expect(card.getByRole('switch',{name:/Use Unsplash/})).toHaveAttribute('aria-checked','true');
+      await summary.focus();await remote.keyboard.press('Enter');await expect(input).toBeVisible();await input.fill('unsent source draft');
+      await summary.focus();await remote.keyboard.press('Enter');await expect(input).not.toBeVisible();
+      await card.getByRole('switch',{name:/Use Unsplash/}).press('Space');await expect(card.getByRole('status')).toBeFocused();await expect(card.getByRole('status')).toContainText('Server accepted');
+      await remote.route('**/api/pools/*/feed-sources/*',route=>route.fulfill({status:503,json:{error:'Fixture source refused'}}));
+      await card.getByRole('switch',{name:/Use Unsplash/}).press('Space');await expect(card.getByRole('status')).toContainText('not confirmed');
+      await expect(card.getByRole('button',{name:'Reload current settings'})).toBeVisible();await expect(input).not.toBeVisible();
+      await remote.unroute('**/api/pools/*/feed-sources/*');await card.getByRole('button',{name:'Reload current settings'}).click();
+      await expect(card.getByRole('status')).toContainText('Current server settings');
+      await summary.click();await expect(input).toHaveValue('unsent source draft');
+      await remote.getByRole('button',{name:'Exit focus mode for Scenic Feed Source Manager',exact:true}).click();
+      await remote.getByRole('button',{name:'Collapse Scenic Feed Source Manager',exact:true}).click();
+      await remote.getByRole('button',{name:'Expand Scenic Feed Source Manager',exact:true}).click();await expect(input).toBeVisible();await expect(input).toHaveValue('unsent source draft');
+      await remote.setViewportSize({width:320,height:900});await remote.addStyleTag({content:'html{font-size:200% !important}'});
+      for(const item of await grid.locator('summary,button').all()) {if(!await item.isVisible())continue;await item.scrollIntoViewIfNeeded();const b=await item.boundingBox();assert(b.width>=44&&b.height>=44&&b.x>=0&&b.x+b.width<=320);}
+      assert(await grid.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+      assert(await card.getByRole('switch',{name:/Use Unsplash/}).evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);return r.getClientRects().length===1;}),'switch label must remain one line');
+      await card.screenshot({path:path.join(captureDirectory,'source-compact-200.png')});
+    } finally {await remote.close();}
+  });
+  console.log('PASS: compact source editors preserve switch, status and closed-draft behavior');
+}
+
 async function runFeedSourceSetup(browser) {
   await withFixture(browser, async ({ page, fixture }) => {
     fixture.collections.Other = [photo('other-source')];
@@ -2493,6 +2537,7 @@ async function runFeedSourceSetup(browser) {
       const panel=remote.locator('.image-feeds-sources'),pool=panel.locator('select').first();
       await expect(pool).toHaveValue('Fixture');
       const card=panel.locator('.image-feed-source-grid > *').first();
+      await card.locator('.source-parameter-editor > summary').click();
       const input=card.locator('textarea[name="unsplash_input"]'),add=card.locator('button[type="submit"]');
       const measurements=[];
       for(const width of [320,1280]){
@@ -2517,7 +2562,7 @@ async function runFeedSourceSetup(browser) {
       const pendingInput=await input.inputValue(),optimisticText=(await card.innerText()).includes('submitted phrase');
       await remote.screenshot({path:path.join(captureDirectory,'source-pending.png')});
       if(!baseline){await expect(input).toHaveValue('submitted phrase');assert(!optimisticText,'no optimistic parameter claim before receipt');}
-      await input.fill('newer Fixture draft');await pool.selectOption('Other');
+      await input.fill('newer Fixture draft');await pool.selectOption('Other');await card.locator('.source-parameter-editor > summary').click();
       const otherInput=await input.inputValue();
       if(!baseline)await expect(input).toHaveValue('');
       await input.fill('Other draft');await pool.selectOption('Fixture');
@@ -4579,6 +4624,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_WIDGET_SWITCHES==='1'){await runWidgetSwitchAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_WIDGET_ADJACENT==='1'){for(const [name,run,options] of weatherCases){await withFixture(browser,run,landscapePhotos(),options);console.log(`PASS: ${name}`);}for(const [name,run,photos] of blueLightCases){await withFixture(browser,run,photos);console.log(`PASS: ${name}`);}await runNewsMoodSettings(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_NEWS_MOOD==='1'){await runNewsMoodSettings(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_SOURCE_COMPACT==='1'){await runCompactSourceEditors(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SOURCE_SETUP==='1'){await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_INSPECTOR==='1'){await runGalleryInspector(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_RECONCILE_GUARDS==='1'){await runCurationReconciliationGuards(browser);return;}

@@ -1114,11 +1114,15 @@ body {
 .source-setup-context small { font-size: .8rem; line-height: 1.5; color: #cbd5e1; }
 .image-feed-source-card { min-width: 0; padding: 12px; border: 1px solid #ffffff22; border-radius: 12px; background: #ffffff05; color: #f8fafc; }
 .image-feed-source-card p, .image-feed-source-card span { overflow-wrap: anywhere; }
+.source-parameter-editor > summary { display: flex; align-items: center; min-height: 44px; gap: 6px; cursor: pointer; font-size: .85rem; }
+.source-parameter-editor > summary::before { content: '▸'; }
+.source-parameter-editor[open] > summary::before { content: '▾'; }
+
 .source-card-header { display: flex; align-items: start; justify-content: space-between; gap: 10px; }
 .source-card-header h3 { flex: 1; min-width: 0; font-size: 1rem; line-height: 1.4; margin: 8px 0; overflow-wrap: anywhere; }
 .image-feed-source-card button, .source-format-help summary { min-width: 44px; min-height: 44px; padding: 8px 12px; border: 1px solid #ffffff33; border-radius: 8px; color: inherit; background: #ffffff0a; font: inherit; font-size: .85rem; cursor: pointer; }
 .image-feed-source-card button:disabled { opacity: .5; cursor: default; }
-.image-feed-source-card .source-enable { flex: 0 0 64px; font-weight: 600; }
+.image-feed-source-card .source-enable { flex: 0 0 auto; min-width: 64px; white-space: nowrap; font-weight: 600; }
 .image-feed-source-card .source-enable.is-enabled { color: #061914; background: #6ee7b7; border-color: #6ee7b7; }
 .source-parameter-heading { margin: 12px 0 6px; font-size: .85rem; }
 .source-parameter-list { list-style: none; margin: 0 0 10px; padding: 0; }

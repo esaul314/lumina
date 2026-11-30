@@ -260,7 +260,7 @@ function ImageFeedsTab({
     // Move only the initiating focus before native disable can discard it; receipts never move focus.
     if (document.activeElement === control) {
       const card = control.closest('[data-source]');
-      (card?.querySelector('textarea,input') ?? card?.querySelector('.source-status'))?.focus({ preventScroll: true });
+      (card?.querySelector('.source-parameter-editor[open] textarea, .source-parameter-editor[open] input') ?? card?.querySelector('.source-status'))?.focus({ preventScroll: true });
     }
     setSourceEntry(key, { request, receipt: undefined, observation: undefined, outcome: '', reading: reload, error: '', notice: '' });
     try {
@@ -1083,7 +1083,10 @@ function ImageFeedsTab({
                 </button>
               </header>
               {src.key === 'tumblrTags' && <p className="source-availability">Requires TUMBLR_API_KEY in the server environment. Without it, recrawls skip Tumblr tag lookups safely.</p>}
-              {hasParams && <>
+              {hasParams && <details className="source-parameter-editor" open={Boolean(entry.expanded)}>
+                <summary onClick={event => { event.preventDefault(); setSourceEntry(key, { expanded: !sourceEntry(key).expanded }); }}>
+                  Edit {src.param} · {validParams ? params.length : 'unknown'}
+                </summary>
                 <p className="source-parameter-heading">Configured {src.param}{validParams ? ` (${params.length})` : ' · unknown'}</p>
                 {validParams && params.length > 0 && <ul className="source-parameter-list">
                   {params.map((value, index) => <li key={index}>
@@ -1106,7 +1109,7 @@ function ImageFeedsTab({
                 {src.param === 'keywords' && <details className="source-format-help"><summary>Parameter format</summary>
                   <p>One phrase per line, comma or semicolon. Timed keywords use <code>[06:00-12:00] morning, sunrise</code>.</p>
                 </details>}
-              </>}
+              </details>}
               <p className="source-status" role="status" tabIndex={-1}>{message}</p>
               {!busy && (blocked || entry.outcome) && <button type="button" className="source-reload"
                 onClick={event => editSource(src, config, null, event.currentTarget, { reload: true })}>Reload current settings</button>}
