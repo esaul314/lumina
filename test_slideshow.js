@@ -1902,6 +1902,90 @@ async function runWidgetSwitchAccessibility(browser) {
   console.log('PASS: accessible TV widget switches, keyboard patch parity and responsive targets');
 }
 
+async function runManualLocationDraftControl(browser) {
+  await withFixture(browser, async ({page,fixture}) => {
+    Object.assign(fixture.state,{scaleMode:'cover',autoLocation:false,manualLocation:{city:'Fixture',regionName:'Fixture',country:'CA',lat:12,lon:34}});
+    const remote=await page.context().newPage();let snapshot=await (await remote.request.get(fixture.url+'/api/state')).json();const writes=[];
+    await remote.route('**/api/state',route=>{
+      if(route.request().method()!=='PATCH')return route.continue();
+      const patch=route.request().postDataJSON();writes.push(patch);snapshot={...snapshot,...patch};return route.fulfill({status:200,json:snapshot});
+    });
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'System',exact:true}).click();
+      const latitude=remote.getByPlaceholder('e.g. 45.45');await latitude.fill('42.25');
+      const fit=remote.getByText('Fit to Screen',{exact:true}).locator('..').locator('..').locator('..').locator('.switch-wrapper');
+      await fit.click();await expect.poll(()=>writes.length).toBe(1);assert.deepEqual(writes[0],{scaleMode:'contain'});
+      await expect(fit.locator('.switch-slider')).toHaveClass(/checked/); // Response applied, not merely intercepted.
+      await expect(latitude).toHaveValue('42.25');
+    } finally {await remote.close();}
+  });
+  console.log('PASS: equivalent settings snapshot preserves manual-location draft');
+}
+
+async function runGeneralSwitchAccessibility(browser) {
+  await withFixture(browser, async ({ page, fixture }) => {
+    Object.assign(fixture.state, { scaleMode:'cover', splitPortrait:false, alignTimeOfDay:false, autoLocation:false });
+    const remote = await page.context().newPage(), writes = [];
+    let simulated = await (await remote.request.get(fixture.url + '/api/state')).json();
+    await remote.route('**/api/state', route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      const patch = route.request().postDataJSON(); writes.push(patch); simulated = { ...simulated, ...patch };
+      return route.fulfill({status:200,json:simulated});
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await remote.getByRole('button', {name:'System',exact:true}).click();
+      const controls = [
+        ['Fit to Screen','scaleMode','contain','cover'],
+        ['Split Portrait Display','splitPortrait',true,false],
+        ['Align with Time of Day','alignTimeOfDay',true,false],
+        ['Auto IP Geolocation','autoLocation',true,false]
+      ];
+      assert.equal(writes.length,0,'opening settings makes no writes');
+      const deliveredBefore=fixture.events.filter(event=>event.event==='patch-state').length;
+      const latitude=remote.getByPlaceholder('e.g. 45.45');
+      await latitude.fill('42.25');
+      await remote.getByRole('switch',{name:'Cinematic Pan & Zoom',exact:true}).focus();
+      await remote.keyboard.press('Tab');await expect(remote.getByRole('switch',{name:'Fit to Screen',exact:true})).toBeFocused();
+      for (const [label,key,on,off] of controls) {
+        const toggle=remote.getByRole('switch',{name:label,exact:true});
+        await expect(toggle).toHaveAttribute('aria-checked','false');
+        await toggle.focus(); await remote.keyboard.press('Space');
+        await expect(toggle).toHaveAttribute('aria-checked','true');
+        assert.deepEqual(writes.at(-1),{[key]:on});
+        await expect(toggle).toBeFocused();
+        assert(await toggle.evaluate(el=>parseFloat(getComputedStyle(el).outlineWidth)>=2 && getComputedStyle(el).outlineStyle!=='none'),'visible focus '+label);
+        if(key==='splitPortrait')await expect(remote.getByText('Split Crop/Zoom Balance',{exact:true})).toBeVisible();
+        if(key==='alignTimeOfDay')await expect(remote.getByText('Evening/Night Photo Ratio',{exact:true})).toBeVisible();
+        if(key==='autoLocation')await expect(latitude).toHaveCount(0);
+        await remote.keyboard.press('Enter');await expect(toggle).toHaveAttribute('aria-checked','false');
+        assert.deepEqual(writes.at(-1),{[key]:off});
+      }
+      assert.equal(writes.length,controls.length*2,'one intercepted patch per activation');
+      assert.equal(fixture.events.filter(event=>event.event==='patch-state').length,deliveredBefore,'intercepted patches never reach fixture backend');
+      await expect(latitude).toHaveValue('42.25');
+      fixture.state.manualLocation={...fixture.state.manualLocation,lat:43.75};fixture.broadcastStateSync();
+      await expect(latitude).toHaveValue('43.75'); // Real canonical field changes still synchronize.
+      for(const width of [320,1280]) {
+        await remote.setViewportSize({width,height:900});
+        for(const [label] of controls){
+          const toggle=remote.getByRole('switch',{name:label,exact:true});await toggle.evaluate(el=>el.scrollIntoView({block:'center'}));const box=await toggle.boundingBox();
+          assert(box.width>=44&&box.height>=44,'44px target '+label);
+          assert(await toggle.evaluate(el=>{const r=el.getBoundingClientRect();return [[r.left+2,r.top+2],[r.right-2,r.bottom-2]].every(([x,y])=>{const hit=document.elementFromPoint(x,y);return hit===el||el.contains(hit);});}),'target edge hit '+label);
+        }
+      }
+      await remote.setViewportSize({width:320,height:900});await remote.addStyleTag({content:'html {font-size:200% !important;}'});
+      for(const [label] of controls){
+        const toggle=remote.getByRole('switch',{name:label,exact:true});await toggle.evaluate(el=>el.scrollIntoView({block:'center'}));await toggle.focus();
+        assert(await toggle.evaluate(el=>{const row=el.closest('.widget-toggle-item'),r=el.getBoundingClientRect();const point=document.elementFromPoint(r.left+2,r.top+2);return row.scrollWidth<=row.clientWidth+1 && el.closest('.remote-card').scrollWidth<=el.closest('.remote-card').clientWidth+1 && r.left>=3 && r.right<=innerWidth-3 && r.width>=44 && r.height>=44 && (point===el||el.contains(point));}),'200% switch row, focus and hit fit '+label);
+      }
+      const control=remote.getByRole('switch',{name:'Fit to Screen',exact:true});await control.evaluate(el=>el.scrollIntoView({block:'center'}));await control.focus();
+      await remote.screenshot({path:path.join(captureDirectory,'general-switches-320-text200.png')});
+    } finally { await remote.close(); }
+  });
+  console.log('PASS: General settings native switches, conditional panels, drafts and intercepted patch parity');
+}
+
 async function runNewsMoodSettings(browser) {
   await withFixture(browser, async ({ page, fixture }) => {
     fixture.state.newsSentiment = { status: 'unobserved', score: 0, label: 'Overcast / Calm', weatherMatch: 'Cloudy', headlinesCount: 0 };
@@ -4104,6 +4188,8 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_POOL_CATALOGUE==='1'){await runPoolCatalogueRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_CREATE==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_SETUP_JOURNEYS==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);for(const [name,run] of imageFeedsCases){await withFixture(browser,run);console.log(`PASS: ${name}`);}await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_LOCATION_DRAFT==='1'){await runManualLocationDraftControl(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GENERAL_SWITCHES==='1'){await runGeneralSwitchAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_WIDGET_SWITCHES==='1'){await runWidgetSwitchAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_WIDGET_ADJACENT==='1'){for(const [name,run,options] of weatherCases){await withFixture(browser,run,landscapePhotos(),options);console.log(`PASS: ${name}`);}for(const [name,run,photos] of blueLightCases){await withFixture(browser,run,photos);console.log(`PASS: ${name}`);}await runNewsMoodSettings(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_NEWS_MOOD==='1'){await runNewsMoodSettings(browser);return;}
