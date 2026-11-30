@@ -1986,6 +1986,67 @@ async function runGeneralSwitchAccessibility(browser) {
   console.log('PASS: General settings native switches, conditional panels, drafts and intercepted patch parity');
 }
 
+async function runDirectPhotoControlAccessibility(browser) {
+  await withFixture(browser, async ({page, fixture}) => {
+    const remote = await page.context().newPage(), patches = [];
+    remote.on('request', request => {
+      if (new URL(request.url()).pathname === '/api/photos' && request.method() === 'PATCH') patches.push(request.postDataJSON());
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      const left = fixture.state.activePhoto.url, right = fixture.state.activeSecondPhoto.url;
+      const leftRange = remote.getByRole('slider', {name:'Photo crop/zoom (Left Photo)', exact:true});
+      await expect(leftRange).toBeVisible();
+      await leftRange.focus(); await remote.keyboard.press('ArrowLeft'); const leftValue = Number(await leftRange.inputValue()); await remote.clock.runFor(40);
+      await expect.poll(() => fixture.readPersisted().feeds.Fixture.find(photo => photo.url === left).cropPercent).toBe(leftValue);
+      assert(patches.some(p => p.url === left && p.cropPercent === leftValue));
+      await remote.getByRole('button', {name:'Select right photo', exact:true}).press('Enter');
+      const rightRange = remote.getByRole('slider', {name:'Photo crop/zoom (Right Photo)', exact:true});
+      await expect(rightRange).toBeVisible(); await rightRange.focus(); await remote.keyboard.press('ArrowLeft'); const rightValue = Number(await rightRange.inputValue()); await remote.clock.runFor(40);
+      await expect.poll(() => fixture.readPersisted().feeds.Fixture.find(photo => photo.url === right).cropPercent).toBe(rightValue);
+      assert(patches.some(p => p.url === right && p.cropPercent === rightValue));
+      const pairing = remote.getByRole('switch', {name:'Allow Side-by-Side Pairing (Right Photo)', exact:true});
+      await expect(pairing).toHaveAttribute('aria-checked', 'true');
+      for (const width of [320, 1280]) {
+        await remote.setViewportSize({width, height:900});
+        for (const control of [pairing, rightRange]) { const box = await control.boundingBox(); assert(box.width >= 44 && box.height >= 44); }
+      }
+      await remote.setViewportSize({width:320, height:900}); await remote.addStyleTag({content:'html {font-size:200% !important}'});
+      for (const control of [pairing, rightRange]) {
+        await control.focus(); const geometry = await control.evaluate(el => {const r=el.getBoundingClientRect(), s=getComputedStyle(el);return {left:r.left,right:r.right,width:r.width,height:r.height,outline:s.outlineStyle};});
+        assert(geometry.left >= 0 && geometry.right <= 320 && geometry.width >= 44 && geometry.height >= 44 && geometry.outline !== 'none', JSON.stringify(geometry));
+      }
+      const rowGeometry = await pairing.evaluate(el => {
+        const row=el.parentElement, label=row.firstElementChild.getBoundingClientRect(), button=el.getBoundingClientRect();
+        return {scroll:row.scrollWidth, client:row.clientWidth, labelRight:label.right, buttonLeft:button.left, labelBottom:label.bottom, buttonTop:button.top};
+      });
+      assert(rowGeometry.scroll <= rowGeometry.client + 1 && (rowGeometry.labelRight <= rowGeometry.buttonLeft + 1 || rowGeometry.labelBottom <= rowGeometry.buttonTop + 1), `pairing row fits without overlap: ${JSON.stringify(rowGeometry)}`);
+      await remote.screenshot({path:path.join(captureDirectory,'direct-photo-200.png')});
+      await pairing.focus(); await remote.keyboard.press('Space');
+      await expect.poll(() => fixture.readPersisted().feeds.Fixture.find(photo => photo.url === right).preventPairing).toBe(true);
+      assert(patches.some(p => p.url === right && p.preventPairing === true), 'pairing acts on selected photo');
+      assert.notEqual(fixture.readPersisted().feeds.Fixture.find(photo => photo.url === left).preventPairing, true);
+      const after = remote.getByRole('switch', {name:/^Allow Side-by-Side Pairing/});
+      await expect(after).toHaveAttribute('aria-checked', 'false');
+      await after.focus(); await remote.keyboard.press('Enter');
+      await expect.poll(() => fixture.readPersisted().feeds.Fixture.find(photo => photo.url === right).preventPairing).toBe(false);
+      await expect(remote.getByRole('switch', {name:/^Allow Side-by-Side Pairing/})).toHaveAttribute('aria-checked', 'true');
+    } finally { await remote.close(); }
+  }, portraitPhotos().filter(photo => !photo.url.includes('broken')));
+  await withFixture(browser, async ({page, fixture}) => {
+    const remote = await page.context().newPage();
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      const left = fixture.state.activePhoto.url, right = fixture.state.activeSecondPhoto.url;
+      const pairing = remote.getByRole('switch', {name:'Allow Side-by-Side Pairing (Left Photo)', exact:true});
+      await pairing.focus(); await remote.keyboard.press('Enter');
+      await expect.poll(() => fixture.readPersisted().feeds.Fixture.find(photo => photo.url === left).preventPairing).toBe(true);
+      assert.notEqual(fixture.readPersisted().feeds.Fixture.find(photo => photo.url === right).preventPairing, true);
+    } finally { await remote.close(); }
+  }, portraitPhotos().filter(photo => !photo.url.includes('broken')));
+  console.log('PASS: Direct photo crop and pairing controls expose side and preserve selected-photo effects');
+}
+
 async function runAdminNavigationAccessibility(browser) {
   await withFixture(browser, async ({ page, fixture }) => {
     const remote = await page.context().newPage();
@@ -4114,7 +4175,7 @@ async function runDirectQuickRating(browser) {
       await remote.getByRole('button',{name:'Select left photo',exact:true}).press('Space');
       const crop=remote.locator('input[type="range"]').first();await crop.fill('65');await crop.dispatchEvent('input');await remote.clock.runFor(40);
       await expect.poll(()=>fixture.readPersisted().feeds.Fixture.find(p=>p.url===left).cropPercent).toBe(65);
-      const pairing=remote.getByText(/^Allow Side-by-Side Pairing/).locator('..').locator('..').locator('.switch-wrapper');
+      const pairing=remote.getByRole('switch',{name:/^Allow Side-by-Side Pairing/});
       await pairing.click();await expect.poll(()=>fixture.readPersisted().feeds.Fixture.find(p=>p.url===left).preventPairing).toBe(true);assert.equal(fixture.state.activePhoto.url,left);
       await action(left,{rating:1},()=>rating.getByRole('button',{name:/^Set rating 1 for /}).press('Enter'));
       await expect.poll(()=>fixture.state.photosList.some(p=>p.url===left)).toBe(false);
@@ -4284,6 +4345,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_POOL_CREATE==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_SETUP_JOURNEYS==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);for(const [name,run] of imageFeedsCases){await withFixture(browser,run);console.log(`PASS: ${name}`);}await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_LOCATION_DRAFT==='1'){await runManualLocationDraftControl(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_DIRECT_PHOTO_ACCESS==='1'){await runDirectPhotoControlAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_ADMIN_NAV==='1'){await runAdminNavigationAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MANUAL_LOCATION==='1'){await runManualLocationAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GENERAL_SWITCHES==='1'){await runGeneralSwitchAccessibility(browser);return;}
@@ -4316,7 +4378,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_HEADER==='1'){await runHeaderCase(browser);return;}
     const otherFocused = ['OVERLAY','UNRATED','FEEDS','GALLERY','BLUE_LIGHT','TRENDS']
       .some(name => process.env[`LUMINA_TEST_ONLY_${name}`] === '1');
-    if (!otherFocused) await runAdminNavigationAccessibility(browser);
+    if (!otherFocused) { await runAdminNavigationAccessibility(browser); await runDirectPhotoControlAccessibility(browser); }
     if (!otherFocused || process.env.LUMINA_TEST_ONLY_FORECAST === '1') {
       for(const [name,run,options] of forecastCases){
         await withFixture(browser,run,landscapePhotos(),options());console.log(`PASS: ${name}`);

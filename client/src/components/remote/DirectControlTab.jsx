@@ -265,11 +265,12 @@ function DirectControlTab({
               <span style={{ fontSize: '0.72rem', opacity: 0.5 }}>Contain</span>
               <input
                 type="range"
+                aria-label={`Photo crop/zoom${sideLabel}`}
                 min="0"
                 max={MAX_PHOTO_CROP_PERCENT}
                 value={activePhotoCrop}
                 onChange={(e) => handlePhotoCropChange(e.target.value)}
-                className="split-crop-slider"
+                className="split-crop-slider direct-photo-crop"
                 style={{ flex: 1 }}
               />
               <span style={{ fontSize: '0.72rem', opacity: 0.5 }}>Zoom+</span>
@@ -288,13 +289,13 @@ function DirectControlTab({
               </div>
               <div style={{ fontSize: '0.72rem', opacity: 0.5 }}>Pair this portrait with another side-by-side</div>
             </div>
-            <div 
-              className="switch-wrapper"
-              onClick={handlePairingToggle}
-              style={{ cursor: 'pointer' }}
-            >
+            <button type="button" role="switch"
+              aria-label={`Allow Side-by-Side Pairing${sideLabel}`}
+              aria-checked={!selectedPhoto.preventPairing}
+              className="switch-wrapper tv-widget-switch"
+              onClick={handlePairingToggle}>
               <span className={`switch-slider ${!selectedPhoto.preventPairing ? 'checked' : ''}`}></span>
-            </div>
+            </button>
           </div>
         )}
 
