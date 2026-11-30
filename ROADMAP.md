@@ -2,7 +2,18 @@
 
 Last updated: 2026-11-30
 
-## Current release — 1.1.39, accessible admin navigation and manual location
+## Current release — 1.1.40, accessible Direct photo controls
+
+The selected photo crop slider has a side-aware accessible name, 44px Direct-only
+target and visible focus; pairing is a labelled native switch preserving the
+existing photo action. The single promotion preserved photos, comments, history
+and prior manual-active intent. Guarded served-bundle checks delivered no
+application mutations; fixture tests cover selected sides and persistence.
+Existing cross-side debounce behavior is unchanged. Physical TV, touch, assistive
+technology, actual providers/durable writes and live downgrade remain unverified.
+Evidence: `.agents/instruction-archives/direct-photo-control-release-20261130/`.
+
+## Previous release — 1.1.39, accessible admin navigation and manual location
 
 Admin navigation now exposes its selected control, supports native keyboard
 operation, maintains 44px minimum targets and wraps at enlarged text. The
@@ -2476,7 +2487,7 @@ requests only, not socket writes; physical assistive-technology and TV use
 remain unverified. Source was separately promoted in 1.1.39. Evidence:
 `.agents/instruction-archives/admin-navigation-accessibility-20261130/`.
 
-### Direct photo controls accessibility — source accepted, 2026-11-30
+### Direct photo controls accessibility — released in 1.1.40, 2026-11-30
 
 The selected photo crop slider now has a side-aware accessible name, 44px
 Direct-only target and visible keyboard focus; pairing is a native, labelled
@@ -2484,7 +2495,7 @@ switch with the existing selected-photo action and persistence behavior.
 Isolated browser tests cover both sides, keyboard and fixture persistence;
 independent review accepted the source. Existing cross-side crop debounce
 behavior is unchanged, not a general concurrency guarantee. Physical AT/TV
-and real provider behavior remain unverified; not yet released. Evidence:
+and real provider behavior remain unverified; released in 1.1.40. Evidence:
 `.agents/instruction-archives/direct-photo-control-accessibility-20261130/`.
 
 ### Future product idea — simple admin mode (Alex, 2026-11-30)
