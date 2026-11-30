@@ -2,7 +2,17 @@
 
 Last updated: 2026-11-30
 
-## Current release — 1.1.47, safer Vision inference routing
+## Current release — 1.1.48, clearer scenic-pool keyword entry
+
+Newly entered or pasted scenic-pool keywords are deduplicated without regard to
+case, keeping the first spelling and order. Existing draft chips are not silently
+rewritten. The isolated create/recovery journey retains drafts and confirms the
+resulting fixture payload; the guarded served-bundle check delivered no application
+mutations. The promotion preserved photo records, comments and history. Live
+provider behavior, physical touch and assistive technology, and live downgrade
+remain unverified.
+
+## Previous release — 1.1.47, safer Vision inference routing
 
 Vision inference rejects redirects rather than forwarding photo data to another
 endpoint. The existing explicit fallback opt-in remains unchanged. An explicitly
