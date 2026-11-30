@@ -19,7 +19,7 @@ export function LegacyExternalCuration({photo, actions}) {
   </details>;
 }
 
-export default function PhotoCurationEditor({url, session, onSaved = () => {}, refreshKey, legacyControls}) {
+export default function PhotoCurationEditor({url, session, onSaved = () => {}, refreshKey, legacyControls, compactDeck = false}) {
   const id=useId(), [retry,setRetry]=useState(0), [entries,setEntries]=session;
   const entry=findCurationEntry(entries,url), blocked=!canRetainCuration(entries,url);
   const update=action=>setEntries(current=>updateCurationEntries(current,{url,...action}));
@@ -63,9 +63,9 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
       onToggle={event=>update({type:'expanded',expanded:event.currentTarget.open})}>
       <summary aria-expanded={Boolean(entry?.expanded)} aria-controls={`${id}-fields`}>Edit score / permanent membership</summary>
       <div id={`${id}-fields`}>
-        <p>Explicit saves affect all matching curated-local occurrences of this exact URL. External/Google or mixed rows are read-only. Up to 16 session drafts survive gallery, Direct Control and Rating Deck navigation, including closing the gallery; reload clears them.</p>
+        {compactDeck ? <p>Saving updates all local copies with this URL. External or mixed sources are read-only.</p> : <p>Explicit saves affect all matching curated-local occurrences of this exact URL. External/Google or mixed rows are read-only. Up to 16 session drafts survive gallery, Direct Control and Rating Deck navigation, including closing the gallery; reload clears them.</p>}
         {saved&&!saved.editable&&<p role="alert">{saved.reason}</p>}
-        {saved&&<p>{saved.count} matching saved local occurrences · showing {saved.occurrences.length}. No URL merging or deletion.</p>}
+        {saved&&!compactDeck&&<p>{saved.count} matching saved local occurrences · showing {saved.occurrences.length}. No URL merging or deletion.</p>}
         <label htmlFor={`${id}-rating`}>Saved score</label>
         <select id={`${id}-rating`} value={value('rating')} disabled={!editable||saving}
           onChange={event=>update({type:'edit',field:'rating',value:event.target.value})}>
@@ -77,8 +77,17 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
           onChange={event=>update({type:'edit',field:'loved',value:event.target.value})}>
           <option value="unchanged">Unknown / mixed · leave unchanged</option><option value="true">Included</option><option value="false">Not included</option>
         </select>
-        <small>Score 1 bans playback and may advance the active image. Unrating does not repair a broken image or change global playback weight. Membership removal does not delete the photo. Provider facts and exclusions stay read-only.</small>
-        {saved&&<ul aria-label="Saved curation occurrences">{saved.occurrences.map((row,index)=><li key={index}>{row.pool}: score {row.scoreState==='scored'?row.savedScore:row.scoreState}, membership {row.membership}</li>)}</ul>}
+        {compactDeck ? <>
+          <small>Score 1 bans playback and may advance the active image. Removing membership does not delete the photo.</small>
+          <details className="deck-curation-help"><summary>Save details{saved ? ` · ${saved.count} local copies` : ''}</summary>
+            <p>Up to 16 session drafts survive Gallery, Direct Control and Rating Deck navigation, including closing the gallery. Reloading the page clears them. Saves do not merge URLs or delete photos.</p>
+            <small>Unrating does not repair a broken image or change global playback weight. Provider facts and exclusions stay read-only.</small>
+            {saved&&<ul aria-label="Saved curation occurrences">{saved.occurrences.map((row,index)=><li key={index}>{row.pool}: score {row.scoreState==='scored'?row.savedScore:row.scoreState}, membership {row.membership}</li>)}</ul>}
+          </details>
+        </> : <>
+          <small>Score 1 bans playback and may advance the active image. Unrating does not repair a broken image or change global playback weight. Membership removal does not delete the photo. Provider facts and exclusions stay read-only.</small>
+          {saved&&<ul aria-label="Saved curation occurrences">{saved.occurrences.map((row,index)=><li key={index}>{row.pool}: score {row.scoreState==='scored'?row.savedScore:row.scoreState}, membership {row.membership}</li>)}</ul>}
+        </>}
         <div className="photo-comment-actions">
           <button className="remote-btn" disabled={(!editable&&!retryOriginal)||busy||!dirty} onClick={save}>Save curation</button>
           <button className="remote-btn" disabled={!canCancelCuration(entry)||(!dirty&&!entry?.error&&!entry?.latest)} onClick={cancel}>Cancel curation edits</button>

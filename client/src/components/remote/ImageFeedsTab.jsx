@@ -951,7 +951,7 @@ function ImageFeedsTab({
 
                 <div className="photo-curation-controls">
                   <p className="direct-curation-context">Editing deck photo: {photo.title || 'Untitled photo'}</p>
-                  {galleryOpen ? <small>Close the gallery to edit this deck photo; session drafts are kept.</small> : <PhotoCurationEditor url={photo.url} session={curationSession}
+                  {galleryOpen ? <small>Close the gallery to edit this deck photo; session drafts are kept.</small> : <PhotoCurationEditor url={photo.url} session={curationSession} compactDeck
                     refreshKey={JSON.stringify([photo.rating,photo.loved])}
                     legacyControls={<LegacyExternalCuration key={photo.url} photo={photo} actions={actions} />} />}
                 </div>

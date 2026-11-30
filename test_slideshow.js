@@ -4231,6 +4231,41 @@ async function runDeckSelectionAndFailure(browser, probe=process.env.LUMINA_DECK
   console.log('PASS: Rating Deck preserves URL on unrelated list changes and preview failure is read-only');
 }
 
+async function runDeckCompactHierarchy(browser) {
+  await withFixture(browser,async({page,fixture})=>{
+    const remote=await page.context().newPage(), baseline=process.env.LUMINA_DECK_COMPACT_BASELINE==='1';
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      const deck=remote.locator('.image-feeds-rating'), editor=deck.getByRole('region',{name:'Single-image curation',exact:true});
+      await expect(editor.getByRole('status')).toHaveText('Curation saved locally');
+      await editor.locator('summary').first().press('Enter');await expect(editor.getByLabel('Saved score')).toBeEnabled();
+      const metrics={};
+      for(const width of [320,375,1280]) {
+        await remote.setViewportSize({width,height:900});
+        metrics[width]=await editor.evaluate(el=>({height:el.getBoundingClientRect().height,width:el.clientWidth,scroll:el.scrollWidth}));
+        assert(metrics[width].scroll<=metrics[width].width+1);
+        await editor.screenshot({path:path.join(captureDirectory,`compact-editor-${baseline?'old':'new'}-${width}.png`)});
+      }
+      fs.writeFileSync(path.join(captureDirectory,`compact-metrics-${baseline?'old':'new'}.json`),JSON.stringify(metrics,null,2));
+      if(baseline)return;
+      await expect(editor.getByText('Score 1 bans playback',{exact:false})).toBeVisible();
+      await expect(editor.getByText('Saving updates all local copies with this URL.',{exact:false})).toBeVisible();
+      const help=editor.getByText(/Save details/);await help.focus();await remote.keyboard.press('Enter');
+      await expect(editor.getByText('Up to 16 session drafts survive',{exact:false})).toBeVisible();
+      await expect(editor.getByRole('list',{name:'Saved curation occurrences'})).toBeVisible();await remote.keyboard.press('Enter');
+      for(const label of ['Saved score','Permanent membership'])await expect(editor.getByLabel(label,{exact:true})).toBeVisible();
+      await editor.getByLabel('Saved score',{exact:true}).selectOption('8');await editor.getByRole('button',{name:'Save curation'}).click();
+      await expect(editor.getByRole('status')).toHaveText('Curation saved locally');assert.equal(fixture.readPersisted().feeds.Fixture[0].rating,8);
+      await remote.setViewportSize({width:320,height:900});await remote.addStyleTag({content:'html{font-size:200% !important}'});
+      for(const target of await editor.locator('select,button,summary').all()) {
+        if(!await target.isVisible())continue;await target.scrollIntoViewIfNeeded();const box=await target.boundingBox();assert(box.width>=44&&box.height>=44&&box.x>=0&&box.x+box.width<=320);
+      }
+      assert(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth+1));await editor.screenshot({path:path.join(captureDirectory,'compact-editor-new-200.png')});
+    } finally {await remote.close();}
+  });
+  console.log('PASS: compact deck hierarchy, disclosure, selected-photo save and responsive controls');
+}
+
 async function runRatingDeckCuration(browser) {
   await withFixture(browser,async({page,fixture})=>{
     const remote=await page.context().newPage(),generic=[];
@@ -4554,6 +4589,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_COMMENTS==='1'){
       for(const [name,run,photos] of commentCases){await withFixture(browser,run,photos||landscapePhotos());console.log(`PASS: ${name}`);}return;
     }
+    if(process.env.LUMINA_TEST_ONLY_DECK_COMPACT==='1'){await runDeckCompactHierarchy(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DECK==='1'){await runRatingDeckCuration(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DECK_BASELINE==='1'){await runDeckSelectionAndFailure(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_WEATHER_RACES==='1'){await runWeatherReceiptRaces(browser);return;}

@@ -2691,6 +2691,11 @@ summary.remote-section-title::-webkit-details-marker {
 .photo-comment-conflict small { display: block; }
 
 .direct-curation-context { font-size: .82rem; overflow-wrap: anywhere; }
+.deck-curation-help { margin: 6px 0; font-size: .8rem; }
+.deck-curation-help summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
+.deck-curation-help summary::before { content: "▸"; margin-right: 6px; }
+.deck-curation-help[open] > summary::before { content: "▾"; }
+.deck-curation-help summary:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
 
 /* Deck navigation and explicit actions remain full keyboard/touch targets. */
 .image-feeds-rating .remote-btn { min-width: 44px; min-height: 44px; }
