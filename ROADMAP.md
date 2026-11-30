@@ -2,7 +2,17 @@
 
 Last updated: 2026-11-30
 
-## Current release — 1.1.48, clearer scenic-pool keyword entry
+## Current release — 1.1.49, guarded Vision discovery fallback
+
+When the configured primary Vision catalog is unavailable, a valid fallback may
+be used only if already explicitly enabled. Changed or disabled settings abort
+an in-flight fallback; malformed destinations are rejected before photo fetch.
+A primary URL is still required. This does not enable a fallback, make a missing
+model available, or establish real provider health. Synthetic privacy and failure
+checks passed; the promotion preserved photos, comments and history. Live
+provider behavior and live downgrade remain unverified.
+
+## Previous release — 1.1.48, clearer scenic-pool keyword entry
 
 Newly entered or pasted scenic-pool keywords are deduplicated without regard to
 case, keeping the first spelling and order. Existing draft chips are not silently
