@@ -286,28 +286,21 @@ function GeneralSettingsTab({
 
           {state.splitPortrait && (
             <div style={{ marginTop: '12px', borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: '12px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', marginBottom: '6px' }}>
+              <div className="settings-range-heading" style={{ fontSize: '0.85rem', marginBottom: '6px' }}>
                 <span style={{ opacity: 0.7 }}>Split Crop/Zoom Balance</span>
                 <span style={{ color: 'var(--accent-color)', fontWeight: 600 }}>{state.splitCropPercent !== undefined ? state.splitCropPercent : 50}%</span>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <div className="settings-split-range-row">
                 <span style={{ fontSize: '0.75rem', opacity: 0.5 }}>Fit (0%)</span>
                 <input 
-                  type="range" 
-                  min="0" 
-                  max="100" 
+                  type="range"
+                  aria-label="Split Crop/Zoom Balance"
+                  min="0"
+                  max="100"
                   value={state.splitCropPercent !== undefined ? state.splitCropPercent : 50}
                   onChange={(e) => actions.changeSplitCrop(parseInt(e.target.value, 10))}
-                  style={{
-                    flex: 1,
-                    height: '6px',
-                    borderRadius: '3px',
-                    background: 'rgba(255,255,255,0.1)',
-                    outline: 'none',
-                    WebkitAppearance: 'none',
-                    cursor: 'pointer'
-                  }}
-                  className="split-crop-slider"
+                  style={{ flex: '1 1 6rem', cursor: 'pointer' }}
+                  className="split-crop-slider settings-range"
                 />
                 <span style={{ fontSize: '0.75rem', opacity: 0.5 }}>Fill (100%)</span>
               </div>
@@ -339,18 +332,20 @@ function GeneralSettingsTab({
 
           {state.alignTimeOfDay && (
             <div style={{ padding: '10px 14px', background: 'rgba(0, 0, 0, 0.25)', borderRadius: '12px', marginBottom: '12px', border: '1px solid rgba(255,255,255,0.05)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '6px' }}>
+              <div className="settings-range-heading" style={{ fontSize: '0.8rem', marginBottom: '6px' }}>
                 <span style={{ opacity: 0.6 }}>Evening/Night Photo Ratio</span>
                 <span style={{ fontWeight: 600, color: 'var(--accent-color)' }}>{state.nightPercentage ?? 50}%</span>
               </div>
               <input 
-                type="range" 
-                min="0" 
-                max="100" 
+                type="range"
+                aria-label="Evening/Night Photo Ratio"
+                min="0"
+                max="100"
                 step="5"
                 value={state.nightPercentage ?? 50} 
                 onChange={(e) => actions.changeNightPercentage(parseInt(e.target.value, 10))}
-                style={{ width: '100%', height: '6px', background: 'rgba(255,255,255,0.1)', borderRadius: '3px', outline: 'none', accentColor: 'var(--accent-color)', cursor: 'pointer' }}
+                className="settings-range"
+                style={{ width: '100%', accentColor: 'var(--accent-color)', cursor: 'pointer' }}
               />
               <div style={{ fontSize: '0.7rem', opacity: 0.4, marginTop: '6px', textAlign: 'center' }}>
                 Determines what % of images served at night will be dark/night-themed

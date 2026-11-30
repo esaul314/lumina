@@ -1986,6 +1986,55 @@ async function runGeneralSwitchAccessibility(browser) {
   console.log('PASS: General settings native switches, conditional panels, drafts and intercepted patch parity');
 }
 
+async function runGeneralRangeAccessibility(browser) {
+  await withFixture(browser, async ({page,fixture}) => {
+    fixture.state.alignTimeOfDay=true;
+    delete fixture.state.splitCropPercent; delete fixture.state.nightPercentage;
+    const remote=await page.context().newPage();
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'System',exact:true}).click();
+      const split=remote.getByRole('slider',{name:'Split Crop/Zoom Balance',exact:true});
+      const night=remote.getByRole('slider',{name:'Evening/Night Photo Ratio',exact:true});
+      await expect(split).toBeVisible();await expect(night).toBeVisible();
+      await expect(split).toHaveValue('50');await expect(night).toHaveValue('50');
+      await remote.getByRole('switch',{name:'Split Portrait Display',exact:true}).focus();await remote.keyboard.press('Tab');await expect(split).toBeFocused();
+      await remote.getByRole('switch',{name:'Align with Time of Day',exact:true}).focus();await remote.keyboard.press('Tab');await expect(night).toBeFocused();
+      await expect(split).toHaveAttribute('min','0');await expect(split).toHaveAttribute('max','100');
+      await expect(night).toHaveAttribute('min','0');await expect(night).toHaveAttribute('max','100');await expect(night).toHaveAttribute('step','5');
+      await split.focus();await remote.keyboard.press('ArrowRight');await expect.poll(()=>fixture.state.splitCropPercent).toBe(51);
+      await night.focus();await remote.keyboard.press('ArrowRight');await expect.poll(()=>fixture.state.nightPercentage).toBe(55);
+      assert.deepEqual(fixture.events.filter(e=>e.event==='patch-state').slice(-2).map(e=>e.payload),[{splitCropPercent:51},{nightPercentage:55}]);
+      await split.focus();await remote.keyboard.press('ArrowLeft');await expect.poll(()=>fixture.state.splitCropPercent).toBe(50);
+      await night.focus();await remote.keyboard.press('ArrowLeft');await expect.poll(()=>fixture.state.nightPercentage).toBe(50);
+      assert.deepEqual(fixture.events.filter(e=>e.event==='patch-state').slice(-2).map(e=>e.payload),[{splitCropPercent:50},{nightPercentage:50}]);
+      await split.focus();await remote.keyboard.press('Home');await expect.poll(()=>fixture.state.splitCropPercent).toBe(0);
+      await split.focus();await remote.keyboard.press('End');await expect.poll(()=>fixture.state.splitCropPercent).toBe(100);
+      await night.focus();await remote.keyboard.press('Home');await expect.poll(()=>fixture.state.nightPercentage).toBe(0);
+      await night.focus();await remote.keyboard.press('End');await expect.poll(()=>fixture.state.nightPercentage).toBe(100);
+      for(const [slider,field] of [[split,'splitCropPercent'],[night,'nightPercentage']]){
+        const box=await slider.boundingBox();await slider.click({position:{x:Math.max(2,box.width*0.15),y:box.height/2}});
+        await expect.poll(()=>fixture.state[field]).toBeLessThan(100);
+        assert.deepEqual(fixture.events.filter(e=>e.event==='patch-state').at(-1).payload,{[field]:fixture.state[field]});
+      }
+      assert.deepEqual(fixture.events.filter(e=>e.event==='patch-state').slice(-6,-2).map(e=>e.payload),[{splitCropPercent:0},{splitCropPercent:100},{nightPercentage:0},{nightPercentage:100}]);
+      for(const width of [320,1280]){await remote.setViewportSize({width,height:900});for(const slider of [split,night]){const box=await slider.boundingBox();assert(box.width>=44&&box.height>=44);}}
+      await remote.setViewportSize({width:320,height:900});await remote.addStyleTag({content:'html {font-size:200% !important}'});await remote.keyboard.press('Tab');
+      for(const slider of [split,night]){await slider.focus();const g=await slider.evaluate(el=>{const r=el.getBoundingClientRect(),s=getComputedStyle(el),card=el.closest('.remote-card');return {left:r.left,right:r.right,width:r.width,height:r.height,outline:s.outlineStyle,scroll:card.scrollWidth,client:card.clientWidth};});assert(g.left>=0&&g.right<=320&&g.width>=44&&g.height>=44&&g.outline!=='none'&&g.scroll<=g.client+1,JSON.stringify(g));}
+      for(const heading of await remote.locator('.settings-range-heading').all()){
+        const g=await heading.evaluate(el=>{const a=el.children[0].getBoundingClientRect(),b=el.children[1].getBoundingClientRect();return {scroll:el.scrollWidth,client:el.clientWidth,aRight:a.right,aBottom:a.bottom,bLeft:b.left,bTop:b.top};});
+        assert(g.scroll<=g.client+1&&(g.aRight<=g.bLeft+1||g.aBottom<=g.bTop+1),`range heading fits: ${JSON.stringify(g)}`);
+      }
+      await split.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));await split.locator('xpath=../..').screenshot({path:path.join(captureDirectory,'general-split-200.png')});
+      await night.scrollIntoViewIfNeeded();await remote.screenshot({path:path.join(captureDirectory,'general-range-200.png')});
+      await remote.getByRole('switch',{name:'Split Portrait Display',exact:true}).click();await expect(split).toHaveCount(0);
+      await remote.getByRole('switch',{name:'Align with Time of Day',exact:true}).click();await expect(night).toHaveCount(0);
+      await remote.getByRole('switch',{name:'Split Portrait Display',exact:true}).click();await expect(split).toBeVisible();await expect(split).toHaveValue(String(fixture.state.splitCropPercent));
+      await remote.getByRole('switch',{name:'Align with Time of Day',exact:true}).click();await expect(night).toBeVisible();await expect(night).toHaveValue(String(fixture.state.nightPercentage));
+    } finally {await remote.close();}
+  });
+  console.log('PASS: General range controls preserve exact bounds, actions and conditional visibility');
+}
+
 async function runDeckPhotoControlAccessibility(browser) {
   await withFixture(browser, async ({page,fixture}) => {
     const remote=await page.context().newPage(), patches=[];
@@ -4438,6 +4487,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_POOL_CREATE==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_SETUP_JOURNEYS==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);for(const [name,run] of imageFeedsCases){await withFixture(browser,run);console.log(`PASS: ${name}`);}await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_LOCATION_DRAFT==='1'){await runManualLocationDraftControl(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GENERAL_RANGE==='1'){await runGeneralRangeAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DECK_PHOTO_ACCESS==='1'){await runDeckPhotoControlAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MOOD_CHOICE==='1'){await runMoodChoiceAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DIRECT_PHOTO_ACCESS==='1'){await runDirectPhotoControlAccessibility(browser);return;}
@@ -4473,7 +4523,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_HEADER==='1'){await runHeaderCase(browser);return;}
     const otherFocused = ['OVERLAY','UNRATED','FEEDS','GALLERY','BLUE_LIGHT','TRENDS']
       .some(name => process.env[`LUMINA_TEST_ONLY_${name}`] === '1');
-    if (!otherFocused) { await runAdminNavigationAccessibility(browser); await runDirectPhotoControlAccessibility(browser); await runMoodChoiceAccessibility(browser); await runDeckPhotoControlAccessibility(browser); }
+    if (!otherFocused) { await runAdminNavigationAccessibility(browser); await runDirectPhotoControlAccessibility(browser); await runMoodChoiceAccessibility(browser); await runDeckPhotoControlAccessibility(browser); await runGeneralRangeAccessibility(browser); }
     if (!otherFocused || process.env.LUMINA_TEST_ONLY_FORECAST === '1') {
       for(const [name,run,options] of forecastCases){
         await withFixture(browser,run,landscapePhotos(),options());console.log(`PASS: ${name}`);

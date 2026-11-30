@@ -2468,12 +2468,17 @@ body.mode-remote {
   border-radius: 3px;
   outline: none;
 }
-.direct-photo-crop, .deck-photo-crop {
+.direct-photo-crop, .deck-photo-crop, .settings-range.split-crop-slider {
   height: 44px;
   min-width: 0;
   background: linear-gradient(rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.1)) center / 100% 6px no-repeat;
 }
-.direct-photo-crop:focus-visible, .deck-photo-crop:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
+.direct-photo-crop:focus-visible, .deck-photo-crop:focus-visible, .settings-range:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
+.settings-range { min-width: 0; min-height: 44px; }
+.settings-split-range-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.settings-range-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; }
+.settings-range-heading > span:first-child { min-width: 0; flex: 1 1 8rem; }
+.settings-range-heading > span:last-child { white-space: nowrap; }
 
 .split-crop-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
