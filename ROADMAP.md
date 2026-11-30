@@ -2,7 +2,17 @@
 
 Last updated: 2026-11-30
 
-## Current release — 1.1.36, preliminary resource attribution
+## Current release — 1.1.37, accessible TV widget switches
+
+The independently reviewed switchboard changes are live: seven formerly click-only
+controls now have labelled native switch semantics, keyboard focus and 44px targets;
+weather-location also has a 44px target. Existing actions and persistence semantics
+are unchanged. Guarded served-bundle checks and the release receipt are retained in
+`.agents/instruction-archives/widget-switch-accessibility-release-20261130/`.
+Physical touch, assistive technology, production persistence and live downgrade
+remain separate from fixture checks.
+
+## Previous release — 1.1.36, preliminary resource attribution
 
 The reviewed resource-attribution procedure and preliminary backend-active
 owner-scope baseline are published. This documentation-only milestone changes no
@@ -951,7 +961,7 @@ No next milestone is selected by this release.
   remains open. Next observe the physical TV and live pointer events before
   choosing a fix; a passing isolated browser test is not proof of resolution.
 
-## TV widget switchboard accessibility — source accepted, unreleased
+## TV widget switchboard accessibility — released in 1.1.37
 
 Seven existing click-only widget controls now use labelled native switches with
 keyboard focus and 44px targets; the existing weather-location switch gains the
@@ -960,7 +970,7 @@ persistence semantics are unchanged, including the separate blue-light retry
 path. Independent review accepted the exact candidate after isolated keyboard,
 patch-parity, focus, narrow/wide and 200%-text checks; physical touch, assistive
 technology and production persistence remain unverified. No new storage, API,
-provider or C4 boundary was introduced. Source acceptance is not deployment.
+provider or C4 boundary was introduced. The separately authorized 1.1.37 release is recorded above.
 
 ## Implementation Companion
 
