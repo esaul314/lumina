@@ -35,6 +35,12 @@ historical: this reorganization neither reopens it nor claims planned work is do
   [resource follow-up](#resource-pressure-follow-up-2026-10-25) and
   [minimal display mode](#minimal-display-mode). Physical-TV verification remains open.
 
+
+- **Epic M1-E4 - Readable functional code.** Stories R1-S1-S4: reassess the
+  highlighted indoor-history projection, inventory evidence-backed readability
+  hotspots, simplify selected seams without weakening behavior, and recalibrate
+  the code spotlight. See [readability stories](#readable-functional-code---epic-m1-e4).
+
 ### M2 — Discover and curate the image library (Phase 1)
 
 **Outcome:** find and inspect images across real, honestly described scopes.
@@ -1495,6 +1501,67 @@ Comparison (independently reviewed at source/documentation boundary):
    transports, compatibility, durable effects and negative controls.
 
 The guarded consent source slice is locally committed in `9bd455b`, with applied-response-loss coverage in `38add88`; neither commit is deployed. The architecture review is accepted at the source/documentation boundary; the performance/physical-TV outcomes and full M1 remain open.
+
+### Readable functional code - Epic M1-E4
+
+**Origin:** Alex reviewed [CODE_SPOTLIGHT.md](CODE_SPOTLIGHT.md) and asked us
+to consider readability, starting with `projectObservedIndoorSparkline` and
+other concrete examples. Functional boundaries are not enough if a reader must
+decode dense predicates, numeric constants and rendering details at once. Build
+on the accepted [architecture review](#architecture-review--epic-m1-e2-detail)
+and [engineering checkpoint](FUNCTIONAL_REFACTOR_ROADMAP.md#step-6-prepare-the-codebase-for-typescript-without-a-premature-rewrite);
+do not create a competing refactor roadmap.
+
+**Outcome:** selected code communicates its domain story more clearly while
+preserving behavior and reducing or justifying complexity. Small pure helpers
+are welcome when they name real decisions; needless indirection, new frameworks
+and a repository-wide rewrite are not.
+
+- **R1-S1 - Characterize the spotlight projection.** Inspect
+  [environmentHistory.js](client/src/state/environmentHistory.js), especially
+  `projectObservedIndoorSparkline` and public `projectIndoorSparkline`.
+  Map response/context validation, freshness, sample gaps, independent scales,
+  geometry and accessible summary; capture input/output and edge-case contracts.
+  The public wrapper also retains compatible previous history, so the inner
+  function alone is not the complete behavior. Investigate the open indoor
+  refresh browser-test failure before attributing it to readability.
+- **R1-S2 - Inventory and prioritize concrete hotspots.** Examine domain,
+  transport and effect code with source anchors, reader friction, risks and
+  existing tests; compare no-change against expected clarity, removed complexity,
+  helper count and churn. Initial independently inspected leads:
+  `updateIndoorEnvironment` in the same module (frontier and retained-history
+  precedence); [photoCuration.js](server/domain/photoCuration.js) (ownership,
+  conflict and idempotent retry); [collectionsCodec.js](server/config/collectionsCodec.js)
+  `commitPhotoCuration` (commit-before-memory and uncertain-rename recovery);
+  and [sentiment.js](server/services/sentiment.js) RSS title parsing (lexical
+  and namespace guards). These are investigation candidates, not established
+  defects. High-risk persistence and parser changes require separate selection;
+  never rewrite for line length or style alone.
+- **R1-S3 - Improve selected seams incrementally.** Select independently
+  justified bounded changes. Preserve stale/error/missing precedence, finite
+  numbers and timestamps, device/source/location fencing, sample order and gaps,
+  scale bounds, geometry, units, input immutability and accessible summaries.
+  Preserve evaluation order, failures and transport/effect contracts elsewhere:
+  e.g. curation ownership, conflict and identical retry, preservation of unrelated
+  fields/private metadata, and exact file bytes only on existing no-write paths; RSS
+  namespace, CDATA, DTD rejection, depth and cold/retained behavior. Use existing
+  and new characterization, malformed-input, parity and browser tests as
+  appropriate; independently review the exact candidate. No dependency,
+  production change or deployment is implied merely by this roadmap entry.
+- **R1-S4 - Calibrate the spotlight.** Reassess
+  [CODE_SPOTLIGHT.md](CODE_SPOTLIGHT.md) against current source and tests:
+  explain what merits praise and what hinders comprehension. The named public
+  chart function and browser test line links currently point to different code;
+  repair references with source evidence. Keep existing monthly ownership; add
+  no new tracker, recurring job or artificial model to enforce style.
+
+**Readiness:** verify active source and test baseline, understand the open
+browser failure, and select a bounded seam with a before/after oracle.
+**Acceptance:** source-linked inventory and trade-offs; for each chosen change,
+behavior-parity and failure-path evidence, measured removal/addition and exact
+independent review. Update spotlight and roadmap status without claiming all
+code is clean or M1 complete. Physical display, assistive technology and live
+persistence require separate evidence.
 
 ### Cross-client fallback consent — M4-E1
 
@@ -3102,6 +3169,10 @@ Evidence: `.agents/instruction-archives/vision-model-selection-20261130/`.
   providers/models, test configuration persistence and failure/recovery, and
   do not assume live provider availability from a fixture. Address the known
   narrow-screen Vision settings overflow as part of the relevant UX review.
+  The earlier 320px overflow was addressed by the released 1.1.43 reflow; a
+  later isolated 320px/1280px and simulated enlarged-root-font check found these
+  fields within the viewport. This does not close the broader Vision recovery
+  request or establish physical touch, assistive technology or native zoom.
 - **Independent Rating Deck ergonomics.** Review the whole rating journey and
   make its layout more intuitive, ergonomic and compact while retaining photo
   context, existing selection/actions and accessibility. Evaluate narrow and
