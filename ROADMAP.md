@@ -2,6 +2,14 @@
 
 Last updated: 2026-11-30
 
+## Accepted source only — disambiguate duplicate source parameters
+
+When two source parameters have the same displayed label, their Remove controls
+include list positions in their accessible names. Keyboard fixture tests verify
+that the chosen occurrence is removed even when differently shaped parameters
+look identical. Unique labels keep their shorter names. This source-only change
+has not been pushed or deployed; physical assistive technology is unverified.
+
 ## Current release — 1.1.50, clearer source editor controls
 
 Scenic Feed Source Manager edit, input, add and remove controls now identify
