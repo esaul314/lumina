@@ -2,16 +2,16 @@
 
 Last updated: 2026-12-01
 
-## Accepted source only — Dashboard display and alignment switches
+## Current release — 1.1.53, Dashboard display and alignment switches
 
 Fit to Screen, Split Portrait Display, Align with Time of Day and Weather & News
 Alignment are named native switches with keyboard operation and 44px targets.
 Existing socket events, payloads and conditional panels remain unchanged. The
 isolated fixture verifies interaction parity, not live server mutation; inherited
 offline behavior and physical/assistive-technology use remain unverified. This
-source is committed but not yet released or pushed.
+source is released and pushed as 1.1.53. A guarded served-bundle check delivered no application writes; the previous 1.1.52 rollback was tested offline, not live.
 
-## Current release — 1.1.52, guarded Dashboard Vision consent
+## Previous release — 1.1.52, guarded Dashboard Vision consent
 
 The Dashboard describes potential photo sharing and uses a guarded consent
 protocol that rejects stale updated-client intents. Unknown outcomes remain
