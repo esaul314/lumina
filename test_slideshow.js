@@ -168,6 +168,9 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     socket.on('report-tv-viewport', payload => { reportedViewport = payload; });
     socket.on('trigger-recrawl', payload => events.push({ event: 'trigger-recrawl', payload }));
     socket.on('toggle-allow-openai-fallback', payload => events.push({ event: 'toggle-allow-openai-fallback', payload }));
+    for (const event of ['change-scale-mode', 'toggle-split-portrait', 'toggle-align-time', 'toggle-align-weather']) {
+      socket.on(event, payload => events.push({ event, payload }));
+    }
     const supported = new Set(['next-photo', 'mark-photo-broken', 'report-photo-metadata']);
     SOCKET_DURABLE_COMMAND_SPECS.filter(spec => supported.has(spec.event)).forEach(spec => {
       socket.on(spec.event, payload => {
@@ -5148,6 +5151,66 @@ async function runDashboardFallbackAccess(browser) {
   console.log('PASS: Dashboard fallback keyboard, real HTTP mutation and uncertain response');
 }
 
+async function runDashboardControlsAccessibility(browser) {
+  await withFixture(browser, async ({ fixture, page }) => {
+    Object.assign(fixture.state, { scaleMode: 'cover', splitPortrait: false, alignTimeOfDay: false, alignWeather: false });
+    fixture.broadcastStateSync();
+    const drawer = page.locator('.desktop-settings-drawer');
+    const cases = [
+      { name: 'Fit to Screen (Contain)', event: 'change-scale-mode', field: 'scaleMode', on: 'contain', off: 'cover' },
+      { name: 'Split Portrait Display', event: 'toggle-split-portrait', field: 'splitPortrait', on: true, off: false },
+      { name: 'Align with Time of Day', event: 'toggle-align-time', field: 'alignTimeOfDay', on: true, off: false },
+      { name: 'Weather & News Alignment', event: 'toggle-align-weather', field: 'alignWeather', on: true, off: false }
+    ];
+    await expect(drawer).toHaveAttribute('inert', '');
+    for (const item of cases) {
+      const hidden = drawer.locator('button[role=switch]').filter({ hasText: item.name });
+      await expect(hidden).toHaveCount(1);
+      await hidden.focus();
+      assert.equal(await hidden.evaluate(el => document.activeElement === el), false, item.name + ' must not focus in closed drawer');
+    }
+    await page.locator('.desktop-settings-btn').evaluate(button => button.click());
+    await expect(drawer).not.toHaveAttribute('inert', '');
+    for (const item of cases) {
+      const control = page.getByRole('switch', { name: item.name, exact: true });
+      await expect(control).toHaveAttribute('aria-checked', 'false');
+      await control.focus();
+      await page.keyboard.press('Space');
+      await expect.poll(() => fixture.events.filter(entry => entry.event === item.event).length).toBe(1);
+      assert.equal(fixture.events.filter(entry => entry.event === item.event)[0].payload, item.on);
+      fixture.state[item.field] = item.on;
+      fixture.broadcastStateSync();
+      await expect(control).toHaveAttribute('aria-checked', 'true');
+      if (item.field === 'splitPortrait') await expect(drawer.getByText('Split Crop/Zoom Balance')).toBeVisible();
+      if (item.field === 'alignTimeOfDay') await expect(drawer.getByText('Night/Evening Photo ratio')).toBeVisible();
+      await control.focus();
+      await page.keyboard.press('Enter');
+      await expect.poll(() => fixture.events.filter(entry => entry.event === item.event).length).toBe(2);
+      assert.equal(fixture.events.filter(entry => entry.event === item.event)[1].payload, item.off);
+      fixture.state[item.field] = item.off;
+      fixture.broadcastStateSync();
+      await expect(control).toHaveAttribute('aria-checked', 'false');
+      if (item.field === 'splitPortrait') await expect(drawer.getByText('Split Crop/Zoom Balance')).toHaveCount(0);
+      if (item.field === 'alignTimeOfDay') await expect(drawer.getByText('Night/Evening Photo ratio')).toHaveCount(0);
+    }
+    await drawer.evaluate(el => { el.style.transition = 'none'; });
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.clock.runFor(1000);
+    for (const item of cases) {
+      const control = page.getByRole('switch', { name: item.name, exact: true });
+      await control.scrollIntoViewIfNeeded();
+      const box = await control.boundingBox();
+      assert.ok(box && box.x >= 0 && box.x + box.width <= 320, item.name + ' must fit the narrow viewport');
+      assert.ok(box.width >= 44 && box.height >= 44, item.name + ' must meet the 44px target size');
+      await control.screenshot({ path: path.join(captureDirectory, `dashboard-control-${item.event}-320.png`) });
+    }
+    await page.getByRole('button', { name: 'Close Quick Settings', exact: true }).click();
+    await expect(drawer).toHaveAttribute('inert', '');
+    await expect(page.locator('.desktop-settings-btn')).toBeFocused();
+  });
+  console.log('PASS: Dashboard controls keyboard, state, event parity and narrow layout');
+}
+
 async function main() {
   const browser = await chromium.launch({
     executablePath: process.env.LUMINA_CHROMIUM_PATH || '/usr/bin/chromium-browser',
@@ -5155,6 +5218,7 @@ async function main() {
   });
   try {
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_FALLBACK==='1'){await runDashboardFallbackAccess(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_DASHBOARD_CONTROLS==='1'){await runDashboardControlsAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_RECRAWL_ORDERING==='1'){await runRecrawlReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_RECRAWL==='1'){await runRecrawlFeedback(browser);await runRecrawlReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_ENV_ADMIN_ADJACENT==='1'){await runEnvironmentAdminRecovery(browser);await runNewsMoodSettings(browser);return;}
@@ -5273,6 +5337,7 @@ async function main() {
     await runEnvironmentAdminRecovery(browser);
     await runRecrawlFeedback(browser);
     await runDashboardFallbackAccess(browser);
+    await runDashboardControlsAccessibility(browser);
     await runRecrawlReceiptOrdering(browser);
     await runNewsMoodSettings(browser);
     await runFeedSourceSettlementRaces(browser);

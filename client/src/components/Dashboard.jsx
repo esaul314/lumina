@@ -1273,20 +1273,22 @@ function Dashboard({ state, socket, connectionInfo, fallbackAvailable = false, o
             <div className="desktop-settings-section">
               <span className="desktop-settings-section-title">Display & Layout</span>
               <div className="desktop-settings-list">
-                <div
+                <button
+                  type="button" role="switch" aria-label="Fit to Screen (Contain)" aria-checked={Boolean(state.scaleMode === 'contain')}
                   onClick={() => socket.emit('change-scale-mode', state.scaleMode === 'contain' ? 'cover' : 'contain')}
-                  className={`desktop-settings-item ${state.scaleMode === 'contain' ? 'active' : ''}`}
+                  className={`desktop-settings-item dashboard-setting-switch ${state.scaleMode === 'contain' ? 'active' : ''}`}
                 >
                   <span>Fit to Screen (Contain)</span>
-                  <span style={{ fontSize: '0.8rem', opacity: 0.6 }}>{state.scaleMode === 'contain' ? 'ON' : 'OFF'}</span>
-                </div>
-                <div
+                  <span aria-hidden="true" style={{ fontSize: '0.8rem', opacity: 0.6 }}>{state.scaleMode === 'contain' ? 'ON' : 'OFF'}</span>
+                </button>
+                <button
+                  type="button" role="switch" aria-label="Split Portrait Display" aria-checked={Boolean(state.splitPortrait)}
                   onClick={() => socket.emit('toggle-split-portrait', !state.splitPortrait)}
-                  className={`desktop-settings-item ${state.splitPortrait ? 'active' : ''}`}
+                  className={`desktop-settings-item dashboard-setting-switch ${state.splitPortrait ? 'active' : ''}`}
                 >
                   <span>Split Portrait Display</span>
-                  <span style={{ fontSize: '0.8rem', opacity: 0.6 }}>{state.splitPortrait ? 'ON' : 'OFF'}</span>
-                </div>
+                  <span aria-hidden="true" style={{ fontSize: '0.8rem', opacity: 0.6 }}>{state.splitPortrait ? 'ON' : 'OFF'}</span>
+                </button>
                 {state.splitPortrait && (
                   <div style={{ padding: '10px 14px', background: 'rgba(0, 0, 0, 0.25)', borderRadius: '8px', margin: '4px 0', border: '1px solid rgba(255,255,255,0.05)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', opacity: 0.7, marginBottom: '6px' }}>
@@ -1315,13 +1317,14 @@ function Dashboard({ state, socket, connectionInfo, fallbackAvailable = false, o
             <div className="desktop-settings-section">
               <span className="desktop-settings-section-title">Atmospheric Alignment</span>
               <div className="desktop-settings-list">
-                <div
+                <button
+                  type="button" role="switch" aria-label="Align with Time of Day" aria-checked={Boolean(state.alignTimeOfDay)}
                   onClick={() => socket.emit('toggle-align-time', !state.alignTimeOfDay)}
-                  className={`desktop-settings-item ${state.alignTimeOfDay ? 'active' : ''}`}
+                  className={`desktop-settings-item dashboard-setting-switch ${state.alignTimeOfDay ? 'active' : ''}`}
                 >
                   <span>Align with Time of Day</span>
-                  <span style={{ fontSize: '0.8rem', opacity: 0.6 }}>{state.alignTimeOfDay ? 'ON' : 'OFF'}</span>
-                </div>
+                  <span aria-hidden="true" style={{ fontSize: '0.8rem', opacity: 0.6 }}>{state.alignTimeOfDay ? 'ON' : 'OFF'}</span>
+                </button>
 
                 {state.alignTimeOfDay && (
                   <div style={{ padding: '10px 14px', background: 'rgba(0, 0, 0, 0.25)', borderRadius: '8px', margin: '4px 0', border: '1px solid rgba(255,255,255,0.05)' }}>
@@ -1341,13 +1344,14 @@ function Dashboard({ state, socket, connectionInfo, fallbackAvailable = false, o
                   </div>
                 )}
 
-                <div
+                <button
+                  type="button" role="switch" aria-label="Weather & News Alignment" aria-checked={Boolean(state.alignWeather)}
                   onClick={() => socket.emit('toggle-align-weather', !state.alignWeather)}
-                  className={`desktop-settings-item ${state.alignWeather ? 'active' : ''}`}
+                  className={`desktop-settings-item dashboard-setting-switch ${state.alignWeather ? 'active' : ''}`}
                 >
                   <span>Weather & News Alignment</span>
-                  <span style={{ fontSize: '0.8rem', opacity: 0.6 }}>{state.alignWeather ? 'ON' : 'OFF'}</span>
-                </div>
+                  <span aria-hidden="true" style={{ fontSize: '0.8rem', opacity: 0.6 }}>{state.alignWeather ? 'ON' : 'OFF'}</span>
+                </button>
 
                     <button
                       type="button"
