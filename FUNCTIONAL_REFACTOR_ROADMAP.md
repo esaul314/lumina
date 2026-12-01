@@ -16,6 +16,8 @@ The target end state is:
 - side effects are explicit, isolated, and observable
 - the code reads as composition of small, purposeful functions rather than a sequence of ad hoc mutations
 
+For the current release, use [the product roadmap](./ROADMAP.md#current-release--1154-dashboard-slider-accuracy-and-accessibility); historical release notes below do not track later releases.
+
 The [current Step6 checkpoint](#step-6-prepare-the-codebase-for-typescript-without-a-premature-rewrite)
 owns engineering status/next work. Product direction remains in [ROADMAP.md](./ROADMAP.md).
 Historical per-helper notes are in the developer journal, not repeated here.
@@ -236,7 +238,7 @@ Existing compiler/runtime owners preserve coercive ratings, inherited/accessor/n
 The bounded roadmap-to-queue pilot populated two outcomes once, amended the existing consumer brief from real findings, and resumed the same IDs without duplicate tasks or repeated accepted work. Both outcomes are independently accepted and atomically committed. [Retained pilot acceptance](./.agents/instruction-archives/roadmap-pilot-20261125/implementation_plan.md) owns exact tests/reviews/diagnostic deltas, rejected candidates, queue/backup evidence and coordination costs. The [developer journal](./DEVELOPER_LOG.md#2026-11-25--preserve-consumer-semantics-and-freeze-passing-candidates) retains reusable design/process lessons, not a second queue. Previous navigation, clone/crawler and five-boundary outcomes remain accepted history.
 
 The transport-contract pilot above was accepted source-only against 1.0.3,
-preserving its executable AST/exports. **Current live baseline is now 1.1.0/b1a2c30**,
+preserving its executable AST/exports. **The then-current live baseline was 1.1.0/b1a2c30**,
 promoted separately with the [private-comments milestone](./ROADMAP.md#selected-milestone-private-photo-comments--2026-11-25)
 and earlier accepted work. Its release qualifies native restart, served assets,
 read-only admin/Socket/local APIs, retained data and isolated legacy-data handoff;

@@ -71,6 +71,8 @@ historical: this reorganization neither reopens it nor claims planned work is do
 - **Epic M4-E1 — Vision configuration and recovery.** Stories: diagnose actual
   provider/model failures, expose honest actionable status and configuration, and
   resolve relevant narrow-screen overflow; preserve credentials and consent.
+  Prioritize [cross-client fallback consent](#cross-client-fallback-consent--m4-e1)
+  before considering its safety outcome complete.
 - **Epic M4-E2 — Image Feeds and Rating Deck usability.** Stories: review whole
   journeys across sizes, improve ergonomics incrementally and preserve drafts,
   selection and effects. Existing shipped improvements are partial, not completion
@@ -1343,9 +1345,7 @@ and changeable without adding accidental complexity. Use DDD and hexagonal ideas
 selectively: preserve the functional core/effect shell and modular monolith, and
 build on the accepted AR-1–AR-5 bridge and existing C4 model, not a new framework.
 
-**Epic outcome:** Planned, not selected for implementation. Deliver an evidence-backed current-boundary map,
-a short prioritized set of simplification candidates (including a justified no-change
-option), and a decision-ready sequence. No refactor, release or deployment is implied.
+**Epic outcome: A1-S1 -S4 accepted at the source/documentation boundary.** Independent review verified the source-grounded boundary map, bounded comparisons, and decision sequence. This does not authorize a release or establish production persistence, restart, network, or provider behavior. M1's other epics and physical-TV evidence remain open.
 
 - **A1-S1 — Current reality:** As a maintainer, I can trace actual ownership,
   dependencies and effects across UI, domain, transport and persistence, including
@@ -1372,6 +1372,156 @@ not permission to modify application behavior or publish a release.
 comparison, prioritized candidates with removal/cost/risk and test evidence, and
 roadmap reconciliation. Existing state, service, contracts and behavior remain
 unchanged; update modeled views only if an actual boundary change warrants it.
+
+#### Source-grounded architecture review — in progress
+
+At source baseline `247123d`, the existing C4 record remains the starting map:
+`App.jsx` projects socket snapshots, client selectors calculate category choices,
+API helpers interpret requests, routes/socket adapters decode, and the dispatcher
+applies state and interprets effects. The dispatcher is an effectful shell, not a
+pure domain merely because of its path. A category change uses REST with socket
+fallback only for 404; HTTP and socket decoders have deliberately different input
+rules. Consent has a boot-scoped revision advanced for guarded and unconditional
+intents; it fences stale *conditional* requests, not old unconditional clients.
+Neither file names nor a static import graph establish purity or transactionality.
+
+**Trace and checkpoint reconciliation (local source `9bd455b`):**
+- Category UI intent is normalized by [`categorySelection.js`](client/src/state/categorySelection.js), passed through [`luminaClient.js`](client/src/api/luminaClient.js), then decoded by the server route/command and reduced by [`reducer.js`](server/domain/reducer.js). REST 404-only fallback is not a blanket transport equivalence claim.
+- Consent is coordinated by [`useFallbackConsent.js`](client/src/hooks/useFallbackConsent.js), owned and merged in [`App.jsx`](client/src/App.jsx), guarded by [`routes.js`](server/routes.js), and revisioned by the effectful [`dispatch.js`](server/domain/dispatch.js). The actual-server guarded and legacy-intent checks live in [`app.test.js`](server/app.test.js); real browser scenarios live in [`test_slideshow.js`](test_slideshow.js). The guard fences stale conditional intents, not future unconditional legacy writes.
+- [`docs/architecture/README.md`](docs/architecture/README.md) describes the existing AR bridge and curation's special commit-before-memory behavior; the [engineering checkpoint](FUNCTIONAL_REFACTOR_ROADMAP.md#architecture-bridge--2026-11-24) owns its detailed implementation sequence. This review does not supersede that checkpoint, close its open work, or imply all dispatcher effects share curation's guarantees.
+- A broader protocol rejecting unconditional legacy writes could strengthen consent ordering, but breaks old-client compatibility and requires an explicit migration decision; the narrow shared guarded workflow avoids a new abstraction while retaining that limitation. A no-change choice has the least migration cost but leaves the previously observed current-remote asymmetry. Any future protocol change needs old/new client and delayed-write tests, a rollout/rollback plan, and explicit compatibility acceptance.
+
+**Effect and ordering trace, inspected at local HEAD `38add88`:**
+- **Feed selection:** Dashboard computes a serialized canonical selection with
+  [feed mutations](client/src/state/feedMutations.js) and
+  [category selection](client/src/state/categorySelection.js);
+  [the HTTP adapter](client/src/api/luminaClient.js) POSTs to
+  [the category route](server/routes.js), falling back to `change-category`
+  **only** after an HTTP 404. [HTTP and socket decoders](server/domain/commands.js)
+  differ: HTTP accepts string or joined array, while the socket accepts a
+  nonblank string. Both dispatch `select-categories`; the
+  [reducer](server/domain/reducer.js) normalizes against known collections,
+  updates playback and cursors, and requests photo reselection and events.
+  Selection does not request a reducer persistence effect. However, the
+  [application composition](server/app.js) injects the
+  [active-category dispatcher](server/config/activeCategories.js) into REST and
+  Socket paths: after successful manual dispatch it saves `active_categories.json`
+  by same-directory rename; startup loads and normalizes it against available
+  collections. The scheduler uses the unwrapped dispatcher, so its activations
+  do not replace the saved manual baseline. The application catches and logs save
+  failures, so a successful broadcast or response is not proof of durable save.
+  [run-tests.js](run-tests.js) covers normalization, fake-filesystem persistence
+  and the dispatcher wrapper; app fixture tests stub that wrapper. [Snapshot projection](server/domain/snapshot.js)
+  maps selection back to the legacy `currentCategory` string. The browser fixture
+  in [test_slideshow.js](test_slideshow.js) checks keyboard/selection payload,
+  404 socket fallback and no socket fallback on 500; [test_client_state.js](test_client_state.js)
+  exercises the adapter and dispatch harness. Those checks do not establish
+  global ordering across clients, server restart persistence, or safe retry after
+  a response is lost. A 404 invokes socket fallback, while a 500 or ambiguous
+  network failure propagates: no fallback is evidence of avoiding a duplicate,
+  not proof the server did not already apply a request.
+- **Fallback consent:** [App](client/src/App.jsx) owns socket freshness and
+  revision-aware merging; [the shared hook](client/src/hooks/useFallbackConsent.js)
+  records pending/uncertain state in tab session storage and sends a revision-
+  guarded HTTP intent. [The route](server/routes.js) checks revision before
+  starting the dispatcher without an intervening await; [dispatch](server/domain/dispatch.js)
+  advances the boot-scoped revision synchronously for all consent patch intents,
+  including legacy no-op revokes. A stale guarded enable following such a revoke
+  returns 409; an unconditional later legacy enable remains permitted.
+  [The reducer](server/domain/reducer.js) describes persistence and state-sync
+  for a changed generic patch; the dispatcher applies memory before awaiting
+  effects, then emits events. [The writer](server/config/collections.js) normally
+  catches write errors unless strict mode is selected. The
+  [collections codec](server/config/collectionsCodec.js) projects selected
+  persisted fields but does not explicitly encode consent or current category;
+  inspect preservation behavior before inferring restart semantics. A 200 or a
+  fixture's in-memory observation is not proof of durable consent across restart.
+  [Actual-server tests](server/app.test.js) cover 409, boot epochs, concurrent
+  conditional intent and guard-disabled negative control; the browser suite
+  covers a server-applied response dropped before delivery, reload and explicit
+  revoke. It does not establish real network loss or provider transfers.
+- **Ordering is not a universal transaction:** [dispatch](server/domain/dispatch.js)
+  documents apply-memory, await effects, emit events, without rollback on effect
+  failure. Curation's synchronous commit-first exception is separate; do not
+  generalize it to feed or consent. Independent current-source confirmation of
+  exact persistence and real-world rollout remains a prerequisite for stronger
+  claims.
+
+**Comparable option: legacy consent protocol migration, deferred.** Benefit:
+if all writers must provide revisions, a delayed unconditional legacy enable can
+no longer override a newer revoke. Removal: eliminate the unconditional consent
+write path *after* compatible clients have migrated, not merely wrap it in a new
+interface. Added cost: capability/version negotiation, inventory of socket and
+REST clients, staged rollout, observable compatibility and documented rollback;
+old clients otherwise lose consent control. Risks: mixed-version rejection,
+offline intents and rollback reintroducing unsafe writes; no universal atomicity
+or durable-revocation claim follows automatically. Dependency: the current
+source-only guarded seam is accepted and a separate explicit compatibility and
+deployment decision is made. Qualification: real HTTP/socket old/new client
+matrix, concurrent and delayed intents, lost acknowledgements, restart/epoch and
+rollback checks with negative controls, then independent exact-change review.
+Unlike doing nothing it changes the wire contract; unlike the shared current-client
+seam it addresses legacy writers but incurs a potentially breaking migration.
+This is an uncommissioned follow-on, not permission to reject existing clients.
+
+**Sequence and ownership:** first finish source/test review of the current guarded
+client seam; next trace and measure a concrete failing category parity case before
+considering unification; consider legacy protocol migration only after compatibility
+inventory and an explicit rollout choice. Retain the engineering companion's
+[Step 6 checkpoint](FUNCTIONAL_REFACTOR_ROADMAP.md#step-6-prepare-the-codebase-for-typescript-without-a-premature-rewrite)
+as owner of its existing technical sequence, and keep product outcomes in this
+roadmap. A1-S1 -S4 received independent source/documentation review; this does not accept M1, whose other epic outcomes remain open.
+
+Comparison (independently reviewed at source/documentation boundary):
+
+1. **Keep the current boundaries (no change).** Lowest migration and compatibility
+   cost; retains well-tested C4/AR bridge. At baseline 247123d/live 1.1.54 this would leave the remote consent asymmetry; local source 38add88 contains the guarded-client change but is not deployed.
+2. **First, share the existing guarded consent workflow with the remote control.**
+   Candidate: extract only the already-needed Dashboard consent coordination into
+   a small shared client seam, remove duplicate control logic rather than introduce
+   a generic port framework, and preserve revision-aware state merging and explicit
+   revoke. Costs include lifecycle/storage/focus handling and a longer-lived legacy
+   protocol boundary. Tests must cover real server ordering and actual remote UI,
+   including late/lost responses; old unconditional clients remain a limitation.
+   Design is provisional, not a claim that extraction alone is safe.
+3. **Defer category or dispatcher unification until a demonstrated mismatch.**
+   Existing category helpers and transport adapters are useful seams; a common
+   domain package could eliminate duplicate logic only if a representative failing
+   parity case proves the benefit. It could also erase intentional HTTP/socket
+   differences. Likewise, forcing curation's commit-before-memory semantics onto
+   generic dispatcher effects would change established failure behavior. Retain
+   tests and compare no-change rather than adding ports, a DI container or universal
+   transaction/repository machinery. Qualify any later proposal against original
+   transports, compatibility, durable effects and negative controls.
+
+The guarded consent source slice is locally committed in `9bd455b`, with applied-response-loss coverage in `38add88`; neither commit is deployed. The architecture review is accepted at the source/documentation boundary; the performance/physical-TV outcomes and full M1 remain open.
+
+### Cross-client fallback consent — M4-E1
+
+**Story:** As an operator changing permission to send photos to a fallback
+provider, I need the current remote Settings control to reject a stale change and
+make an uncertain result recoverable, so a delayed enable cannot silently undo
+my later revoke. The deployed 1.1.54 Dashboard uses revision-guarded consent; the deployed remote
+Settings control uses an unconditional state patch. Local source 9bd455b changes
+the remote to the guarded flow; it is not deployed. An isolated actual-server
+fixture confirmed that an unconditional late enable after a revoke is applied;
+the remote UI race and any actual provider transfer have not been demonstrated.
+Existing unconditional old-client compatibility remains a separately stated limit.
+
+**Ready:** trace current remote UI, fresh snapshot ordering, actual server guard,
+legacy clients and failure/recovery behavior; agree a bounded design preserving
+explicit revoke and no unsafe automatic retry. **Acceptance:** exercise current
+remote UI and actual guarded server under delayed request, stale revision, offline,
+lost response and cross-client revoke/enable orderings with meaningful negative
+controls; preserve explicit uncertainty, keyboard/accessibility and compatibility
+contracts. Test isolated fixtures without real provider/photo writes; document
+remaining old-client limits. Independently review the exact candidate. Source,
+live deployment and real provider behavior are separate acceptance boundaries.
+Source/test status: implemented locally in `9bd455b`, with independent source
+review and the isolated test evidence above. Full story acceptance remains subject
+to checking the exact contract against the fixture and review evidence. It is
+neither pushed nor deployed; legacy unconditional clients retain their ordering
+limitation. No generic consent framework or migration is implied.
 
 **Living roadmap rule:** This file is the canonical product roadmap. Continually
 incorporate Alex’s ad hoc suggestions and material development insights as epics
