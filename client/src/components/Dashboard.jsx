@@ -1,6 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Sun, Cloud, CloudRain, CloudSnow, MapPin, Settings, X, Check, RefreshCw, Droplets } from 'lucide-react';
-import { readJson } from '../api/jsonClient.js';
+import { readJson, requestJson } from '../api/jsonClient.js';
+import { parseConsentRevision, compareConsentRevisions } from '../state/consentRevision.js';
 import { patchState, selectCategories, setScreensaverActive as requestScreensaverState } from '../api/luminaClient';
 import {
   isCategorySelected,
@@ -74,15 +75,103 @@ function IndoorSparkline({ chart }) {
   </figure>;
 }
 
-function Dashboard({ state, socket, connectionInfo, allowScreensaverDismissal = false }) {
+function Dashboard({ state, socket, connectionInfo, fallbackAvailable = false, onFallbackRefresh, allowScreensaverDismissal = false }) {
   const [currentTime, setCurrentTime] = useState(new Date());
   const [weather, setWeather] = useState(null);
   const [environment, setEnvironment] = useState(/** @type {import('../state/environmentHistory.js').EnvironmentStatusSnapshot|null} */ (null));
   const [activeSlides, setActiveSlides] = useState([]);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  // A request can outlive this component or a page reload; retain uncertainty
+  // in this tab until an acknowledged response and matching snapshot arrive.
+  const consentStorageKey = 'lumina.dashboard.fallback-consent.pending';
+  const [consentChange, setConsentChange] = useState(() => {
+    try {
+      return { phase: sessionStorage.getItem(consentStorageKey) ? 'uncertain' : 'ready', expected: null };
+    } catch {
+      return { phase: 'uncertain', expected: null };
+    }
+  });
+  const [consentNotice, setConsentNotice] = useState('');
+  const consentLocked = useRef(consentChange.phase !== 'ready');
+  const consentGeneration = useRef(0);
+
+  useEffect(() => {
+    if (consentChange.phase === 'confirmed' && state.allowOpenAiFallback === consentChange.expected) {
+      try {
+        sessionStorage.removeItem(consentStorageKey);
+        consentLocked.current = false;
+        setConsentChange({ phase: 'ready', expected: null });
+      } catch {
+        setConsentChange({ phase: 'uncertain', expected: null });
+      }
+    }
+  }, [consentChange, state.allowOpenAiFallback]);
+
+  const changeFallbackConsent = async () => {
+    if (consentLocked.current || !fallbackAvailable || !socket.connected || !parseConsentRevision(state.fallbackConsentRevision)) return;
+    const expected = !state.allowOpenAiFallback;
+    const generation = ++consentGeneration.current;
+    setConsentNotice('');
+    consentLocked.current = true;
+    try {
+      sessionStorage.setItem(consentStorageKey, '1');
+    } catch {
+      setConsentChange({ phase: 'uncertain', expected });
+      return;
+    }
+    setConsentChange({ phase: 'pending', expected });
+    try {
+      const result = await requestJson('/api/vision/fallback-consent', { method: 'PATCH', body: { enabled: expected, expectedRevision: state.fallbackConsentRevision } });
+      if (generation !== consentGeneration.current) return;
+      if (result.allowOpenAiFallback !== expected || compareConsentRevisions(result.fallbackConsentRevision, state.fallbackConsentRevision) !== 1) throw new Error('Unexpected consent state');
+      setConsentChange({ phase: 'confirmed', expected });
+    } catch (error) {
+      if (generation !== consentGeneration.current) return;
+      const snapshot = error?.payload?.state;
+      if (error?.status === 409 && error?.payload?.code === 'STALE_CONSENT_REVISION'
+          && typeof snapshot?.allowOpenAiFallback === 'boolean' && compareConsentRevisions(snapshot?.fallbackConsentRevision, state.fallbackConsentRevision) === 1) {
+        try {
+          onFallbackRefresh(snapshot);
+          sessionStorage.removeItem(consentStorageKey);
+          consentLocked.current = false;
+          setConsentNotice('Settings changed; review the current setting and try again.');
+          setConsentChange({ phase: 'ready', expected: null });
+          return;
+        } catch {
+          // Fail closed if the snapshot or local marker cannot be applied.
+        }
+      }
+      setConsentChange({ phase: 'uncertain', expected });
+    }
+  };
+
   const [showCursor, setShowCursor] = useState(true);
+  const settingsTriggerRef = useRef(null);
   const cursorTimeoutRef = useRef(null);
 
+
+  const recoveryPending = useRef(false);
+  const revokeFallbackAndUnlock = async () => {
+    if (recoveryPending.current || !fallbackAvailable || !socket.connected) return;
+    recoveryPending.current = true;
+    // Ignore any late response from the original request after the revoke.
+    consentGeneration.current++;
+    setConsentChange(current => ({ ...current, phase: 'recovering' }));
+    try {
+      // An acknowledged revoke invalidates any earlier conditional Dashboard
+      // request, even if that request has not reached the server yet.
+      const snapshot = await patchState({ allowOpenAiFallback: false });
+      if (snapshot.allowOpenAiFallback !== false || compareConsentRevisions(snapshot.fallbackConsentRevision, state.fallbackConsentRevision) !== 1) throw new Error('Revoke not confirmed');
+      onFallbackRefresh(snapshot);
+      sessionStorage.removeItem(consentStorageKey);
+      consentLocked.current = false;
+      setConsentChange({ phase: 'ready', expected: null });
+    } catch {
+      setConsentChange({ phase: 'uncertain', expected: null });
+    } finally {
+      recoveryPending.current = false;
+    }
+  };
 
   const dismissalPendingRef = useRef(false);
   const particleCanvasRef = useRef(null);
@@ -1040,6 +1129,7 @@ function Dashboard({ state, socket, connectionInfo, allowScreensaverDismissal = 
       {/* 7. Floating Settings Button & Drawer (only pointer-events allowed on hover/click) */}
       <>
           <button 
+            ref={settingsTriggerRef}
             className="desktop-settings-btn"
             onClick={() => setIsSettingsOpen(!isSettingsOpen)}
             title="Quick Settings"
@@ -1047,10 +1137,10 @@ function Dashboard({ state, socket, connectionInfo, allowScreensaverDismissal = 
             {isSettingsOpen ? <X size={20} /> : <Settings size={20} />}
           </button>
 
-          <div className={`desktop-settings-drawer ${isSettingsOpen ? 'open' : ''}`}>
+          <div className={`desktop-settings-drawer ${isSettingsOpen ? 'open' : ''}`} inert={isSettingsOpen ? undefined : ''}>
             <div className="desktop-settings-header">
               <span className="desktop-settings-title">Lumina Settings</span>
-              <button className="desktop-settings-close" onClick={() => setIsSettingsOpen(false)}>
+              <button className="desktop-settings-close" aria-label="Close Quick Settings" onClick={() => { setIsSettingsOpen(false); settingsTriggerRef.current?.focus(); }}>
                 <X size={18} />
               </button>
             </div>
@@ -1259,23 +1349,32 @@ function Dashboard({ state, socket, connectionInfo, allowScreensaverDismissal = 
                   <span style={{ fontSize: '0.8rem', opacity: 0.6 }}>{state.alignWeather ? 'ON' : 'OFF'}</span>
                 </div>
 
-                {state.alignWeather && (
-                  <>
-                    <div
-                      onClick={() => socket.emit('toggle-allow-openai-fallback', !state.allowOpenAiFallback)}
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label="Allow Vision Fallback"
+                      aria-checked={!!state.allowOpenAiFallback}
+                      aria-describedby="dashboard-fallback-description"
+                      disabled={!fallbackAvailable || !parseConsentRevision(state.fallbackConsentRevision) || consentChange.phase !== 'ready'}
+                      onClick={changeFallbackConsent}
                       className={`desktop-settings-item ${state.allowOpenAiFallback ? 'active' : ''}`}
-                      style={{ marginLeft: '12px', opacity: 0.95, borderLeft: '2px solid rgba(255,255,255,0.1)' }}
+                      style={{ marginLeft: '12px', opacity: 0.95, borderLeft: '2px solid rgba(255,255,255,0.1)', width: 'calc(100% - 12px)', textAlign: 'left' }}
                     >
                       <span style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                        <span style={{ fontSize: '0.8rem' }}>Allow OpenAI Fallback</span>
-                        <span style={{ fontSize: '0.65rem', opacity: 0.4, color: '#f87171', lineHeight: '1.2', maxWidth: '300px' }}>
-                          ⚠️ Warning: Will query OpenAI API if Poochy vision fails
+                        <span style={{ fontSize: '0.8rem' }}>Allow Vision Fallback</span>
+                        <span id="dashboard-fallback-description" style={{ fontSize: '0.8rem', color: '#fca5a5', lineHeight: '1.2', maxWidth: '300px' }}>
+                          If enabled, photos may be sent to the fallback provider (OpenAI by default) when the primary API cannot analyze them. {!fallbackAvailable && 'Unavailable until connected and settings are refreshed. The displayed setting may be out of date.'} {fallbackAvailable && !parseConsentRevision(state.fallbackConsentRevision) && 'Unavailable: this server does not support protected consent changes.'} {consentChange.phase === 'uncertain' && 'Change not confirmed; it may still apply. This switch remains locked in this tab, including after reload.'} {['pending', 'confirmed'].includes(consentChange.phase) && 'Waiting for confirmation and synchronized settings.'} {consentNotice}
                         </span>
                       </span>
-                      <span style={{ fontSize: '0.8rem', opacity: 0.6 }}>{state.allowOpenAiFallback ? 'ON' : 'OFF'}</span>
-                    </div>
-                  </>
-                )}
+                      <span aria-hidden="true" style={{ fontSize: '0.8rem', opacity: 0.6 }}>{state.allowOpenAiFallback ? 'ON' : 'OFF'}</span>
+                    </button>
+                    {['pending', 'confirmed', 'uncertain'].includes(consentChange.phase) && (
+                      <button type="button" className="desktop-settings-item" disabled={!fallbackAvailable}
+                        onClick={revokeFallbackAndUnlock}>
+                        Turn off fallback and unlock this switch
+                      </button>
+                    )}
+                    {consentChange.phase === 'recovering' && <p role="status">Turning off fallback…</p>}
               </div>
             </div>
           </div>

@@ -8,6 +8,22 @@ import {
   projectPhotoEvent
 } from './state/frameSelectors';
 
+import { parseConsentRevision, compareConsentRevisions } from './state/consentRevision.js';
+
+const mergeSocketConsent = (previous, next, firstSnapshot) => {
+  if (!previous || !next) return next;
+  const before = parseConsentRevision(previous.fallbackConsentRevision);
+  const incoming = parseConsentRevision(next.fallbackConsentRevision);
+  if (!before || (firstSnapshot && (!incoming || before.epoch !== incoming.epoch))) return next;
+  if (incoming && incoming.epoch === before.epoch && incoming.sequence >= before.sequence) return next;
+  return {
+    ...next,
+    allowOpenAiFallback: previous.allowOpenAiFallback,
+    fallbackConsentRevision: previous.fallbackConsentRevision,
+    config: next.config ? { ...next.config, allowOpenAiFallback: previous.allowOpenAiFallback } : next.config
+  };
+};
+
 // Create a single socket connection to the server
 const socketUrl = window.location.port === '5173'
   ? `${window.location.protocol}//${window.location.hostname}:5000`
@@ -21,6 +37,7 @@ function App() {
   const [state, setState] = useState(null);
   const [connectionInfo, setConnectionInfo] = useState({ localIps: [], port: 5000 });
   const [connected, setConnected] = useState(false);
+  const [freshSnapshot, setFreshSnapshot] = useState(false);
   const [isKioskSession] = useState(() => new URLSearchParams(window.location.search).get('mode') === 'tv');
 
   useEffect(() => {
@@ -43,18 +60,40 @@ function App() {
     }
 
     // 2. Setup Socket Connection Listeners
+    let firstSnapshot = true, supportsConsentRevision = false, socketEpoch = null, epochConflict = false;
     socket.on('connect', () => {
+      firstSnapshot = true;
+      supportsConsentRevision = false;
+      socketEpoch = null;
+      epochConflict = false;
       setConnected(true);
       console.log('Connected to Lumina Sync Server');
     });
 
     socket.on('disconnect', () => {
+      setFreshSnapshot(false);
       setConnected(false);
       console.log('Disconnected from Lumina Sync Server');
     });
 
     socket.on('state-sync', (syncedState) => {
-      setState(normalizeSnapshotResponse(syncedState));
+      const next = normalizeSnapshotResponse(syncedState);
+      if (!next || typeof next !== 'object' || typeof next.allowOpenAiFallback !== 'boolean' || epochConflict) {
+        setFreshSnapshot(false);
+        return;
+      }
+      const first = firstSnapshot, parsed = parseConsentRevision(next.fallbackConsentRevision);
+      const validRevision = Boolean(parsed);
+      firstSnapshot = false;
+      if (!first && socketEpoch && parsed && parsed.epoch !== socketEpoch) {
+        epochConflict = true;
+        setFreshSnapshot(false);
+        return;
+      }
+      if (first || validRevision) supportsConsentRevision = validRevision;
+      if (first || (!socketEpoch && parsed)) socketEpoch = parsed?.epoch || null;
+      setState(previous => mergeSocketConsent(previous, next, first));
+      setFreshSnapshot(!supportsConsentRevision || validRevision);
     });
 
     const photoEventHandlers = ['photo-update', 'second-photo-update'].map((event) => {
@@ -177,6 +216,20 @@ function App() {
         <Dashboard 
           state={state} 
           socket={socket} 
+          fallbackAvailable={connected && freshSnapshot}
+          onFallbackRefresh={snapshot => setState(previous => {
+            if (!previous) return previous;
+            // A socket update received during the HTTP request owns the newer
+            // state unless it is the same revision as this acknowledgement.
+            const ordering = compareConsentRevisions(snapshot.fallbackConsentRevision, previous.fallbackConsentRevision);
+            if (ordering === null || ordering < 0) return previous;
+            return {
+              ...previous,
+              allowOpenAiFallback: snapshot.allowOpenAiFallback,
+              fallbackConsentRevision: snapshot.fallbackConsentRevision,
+              config: previous.config ? { ...previous.config, allowOpenAiFallback: snapshot.allowOpenAiFallback } : previous.config
+            };
+          })}
           connectionInfo={connectionInfo}
           allowScreensaverDismissal={isKioskSession}
         />

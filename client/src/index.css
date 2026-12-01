@@ -2214,6 +2214,8 @@ input:checked + .switch-slider:before {
   top: 80px;
   right: 20px;
   width: 350px;
+  max-width: calc(100vw - 40px);
+  box-sizing: border-box;
   max-height: calc(100vh - 120px);
   background: rgba(10, 8, 18, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.15);
