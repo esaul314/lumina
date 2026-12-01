@@ -2,6 +2,139 @@
 
 Last updated: 2026-12-01
 
+## Milestone → epic → story portfolio
+
+This is the organizing view of this **one living roadmap**. The linked sections
+below are the detailed story contracts, history and evidence in this same file;
+they are not a second backlog. Milestones group epics by an integrated outcome,
+not an automatic execution sequence. A milestone may contain one epic when that
+is coherent; prefer multiple related epics when they contribute to one outcome.
+Existing phase dependencies, explicit priorities, deferrals, accepted/released
+status and readiness gates remain authoritative. IDs here identify outcomes, not
+new implementation commissions. At selection, refine stories, owner, readiness,
+acceptance and dependencies in their existing detail; do not duplicate tracker state.
+Cross-cutting privacy, accessibility, reliability and tests are acceptance gates,
+not standalone services or automatically ready work. Accepted evidence below is
+historical: this reorganization neither reopens it nor claims planned work is done.
+
+### M1 — Coherent local control and maintainable boundaries (Phase 1)
+
+**Outcome:** reliable local control and a demonstrably simpler, testable codebase.
+- **Epic M1-E1 — Transport and domain contracts.** Stories: finish the remaining
+  REST-first boundary and frontend transport work; reconcile socket/live-sync
+  compatibility; complete only the outstanding Step 6 contract seams. Existing
+  accepted steps and remaining readiness: [REST-first core](#rest-first-core),
+  [shared domain flow](#shared-domain-flow) and the linked engineering checkpoint.
+- **Epic M1-E2 — Architecture review.** Stories A1-S1–S4: map current reality,
+  inspect invariants/seams, compare candidate improvements and no-change, and
+  sequence only evidence-supported follow-ons. See [architecture review detail](#architecture-review--epic-m1-e2-detail).
+- **Epic M1-E3 — Operationally honest performance.** Stories: establish real
+  reference-TV CPU/RSS/GPU and image-swap budgets; gather ordinary-use memory
+  pressure evidence; assess optional minimal display mode only with a measured
+  presenter spike. See [resource budgets](#medium-priority),
+  [resource follow-up](#resource-pressure-follow-up-2026-10-25) and
+  [minimal display mode](#minimal-display-mode). Physical-TV verification remains open.
+
+### M2 — Discover and curate the image library (Phase 1)
+
+**Outcome:** find and inspect images across real, honestly described scopes.
+- **Epic M2-E1 — Gallery contracts and identity (G0).** Stories G0.1–G0.3 cover
+  actual owners/scopes, durable image identity and manual-feed semantics; identity
+  and membership decisions remain prerequisites, not assumed solutions. See
+  [G0](#g0--trustworthy-gallery-and-feed-contracts-p0-prerequisite) and
+  [high-priority identity](#high-priority).
+- **Epic M2-E2 — Gallery experience and findability (G1–G3).** Stories G1.1–G1.2,
+  G2.1–G2.2 and G3.1–G3.2 cover image-first browse/inspect, real feed scopes and
+  honest search/sort. Some slices are already released; retain their exact status
+  and limits in [gallery epics](#gallery-experience--planned-epics-and-sequenced-user-stories).
+- **Epic M2-E3 — Source investigation.** Story: evaluate Unsplash collection
+  subscriptions, API/authorization/attribution and lifecycle before selecting a
+  design; see [photo source investigation](#photo-source-investigation).
+  G9 accessibility, privacy and reliability criteria apply throughout.
+
+### M3 — Deliberate selection and safe curation (Phase 1)
+
+**Outcome:** select images, create or maintain feeds, and edit without losing human work.
+- **Epic M3-E1 — Selection and manual feeds (G4–G5).** Stories G4.1–G4.2 and
+  G5.1–G5.3 cover selection scope, create/maintain and preview; depend on accepted
+  identity, membership and durability decisions, not just read-only gallery work.
+- **Epic M3-E2 — Editing and recovery (G6–G7).** Stories G6.1–G6.3 and
+  G7.1–G7.2 cover comments, supported attributes, context-aware crops if justified,
+  and safe bulk actions/undo; preserve already-released slices and their limitations.
+- **Epic M3-E3 — Evidence-led extensions (G8).** Stories G8.1–G8.4 consider views,
+  smart feeds, richer discovery and portability only when warranted. See the
+  [gallery story contracts, sequencing and G9](#gallery-experience--planned-epics-and-sequenced-user-stories).
+
+### M4 — Understandable and recoverable administration (Phase 1)
+
+**Outcome:** operators can configure and recover real workflows without losing drafts.
+- **Epic M4-E1 — Vision configuration and recovery.** Stories: diagnose actual
+  provider/model failures, expose honest actionable status and configuration, and
+  resolve relevant narrow-screen overflow; preserve credentials and consent.
+- **Epic M4-E2 — Image Feeds and Rating Deck usability.** Stories: review whole
+  journeys across sizes, improve ergonomics incrementally and preserve drafts,
+  selection and effects. Existing shipped improvements are partial, not completion
+  of the broad request. See [product feedback](#product-feedback--vision-and-image-feeds-alex-2026-11-30).
+- **Epic M4-E3 — Progressive admin disclosure.** Story: evaluate a simple admin
+  mode, essential controls and defaults, discoverability and preference persistence,
+  without overwriting hidden values; see [simple admin mode](#future-product-idea--simple-admin-mode-alex-2026-11-30).
+- **Epic M4-E4 — Provider and job resilience.** Stories: assess remaining
+  degraded provider paths and preserve cached data; distinguish job outcomes and
+  recovery, preserving accepted/released work and provider limits. See
+  [high-priority provider findings](#high-priority), [medium-priority findings](#medium-priority)
+  and [local platform work](#local-platform-work).
+
+### M5 — Trustworthy metadata and context (Phase 1 and sensor foundation)
+
+**Outcome:** useful metadata and environmental context without invented certainty.
+- **Epic M5-E1 — Human and advisory metadata.** Stories: preserve human ratings,
+  private comments and exclusions; define remaining source/provenance and advisory
+  AI metadata without silently overriding human choices. See [metadata foundation](#metadata-foundation)
+  and [advisory AI](#advisory-ai-metadata); accepted portions stay accepted.
+- **Epic M5-E2 — Sensor and weather context.** Stories: extend capability-aware
+  device adapters and widget consumption; retain honest freshness/history and
+  investigate deferred outdoor provenance or weather freshness only when selected.
+  See [local sensor platform](#local-sensor-platform), [medium-priority findings](#medium-priority)
+  and their existing acceptance and deferrals. Ecowitt/history and released UI
+  slices are not new work.
+
+### M6 — Typed transition and platform readiness (between Phases 1 and 2)
+
+**Outcome:** justified type and runtime boundaries, without a premature rewrite.
+- **Epic M6-E1 — Contracts and migration decisions.** Stories: use the existing
+  Step 6 checkpoint to close actual contract gaps; verify native type stripping
+  versus transpilation and current tooling/runtime compatibility.
+- **Epic M6-E2 — Incremental typed surfaces.** Stories: qualify frontend,
+  backend domain and service/test migration with existing behavior, compile and
+  regression gates and measured TV budgets. See [TypeScript transition](#typescript-migration-transition-bridge)
+  and [acceptance](#typescript-migration-transition-bridge-1). Node qualification
+  is accepted; no new runtime switch is implied.
+
+### M7 — Privacy-preserving sharing and local context (Phase 2)
+
+**Outcome:** share eligible content safely and integrate local context on proven contracts.
+- **Epic M7-E1 — Public sharing and privacy.** Stories: define and implement
+  compatible import/export and sharing contracts; exclude Google Photos, secrets
+  and private assets; use stable eligible identity. See [sharing](#public-sharing-service)
+  and [privacy boundary](#privacy-boundary).
+- **Epic M7-E2 — Review and sensor interoperability.** Stories: provide advisory
+  publish review and public-safe metadata; extend normalized device data and
+  capability-aware consumers. See [review workflows](#review-workflows) and
+  [local sensor platform](#local-sensor-platform). Existing sensor deliveries remain done.
+
+### M8 — Rich media and optional generation (Phase 3)
+
+**Outcome:** a broader ambient media engine that retains source and user trust.
+- **Epic M8-E1 — Rich playback.** Stories: model video as a first-class media type
+  and qualify ambient playback with the existing state model.
+- **Epic M8-E2 — Generative media and shared platform.** Stories: only after
+  playback stability, evaluate on-demand generation, moderation/provenance and
+  observable jobs; reuse existing platform boundaries where they fit. See
+  [Phase 3](#phase-3) and its acceptance. This order does not commission execution.
+
+**Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
+[continuous guardrails](#continuous-guardrails) retain their existing ownership.
+
 ## Accepted source-only — Dashboard feed and theme choices
 
 Visual Feed and Mood Theme use named keyboard-operable buttons with pressed state,
@@ -1202,7 +1335,7 @@ Apply [roadmap and complexity discipline](./CONVENTIONS.md#roadmap-and-complexit
 
 The five additional Step6 contract boundaries are accepted at source/test level; the companion owns the current counts and remaining seam. Review sharpened the raw-versus-canonical data and effect/spread contracts without changing runtime behavior. Phase1 remains open. The real dependency queue now avoids routine execution-note mirroring, but lease gaps and unmeasured net savings keep unattended/concurrent orchestration unqualified; no new controller or product scope is authorized.
 
-### Architecture review — planned epic and milestone (2026-12-01)
+### Architecture review — Epic M1-E2 detail
 
 **Epic A1: simplify boundaries without architectural ceremony.** As Lumina evolves,
 Alex and maintainers need domain rules and effects to be understandable, testable
@@ -1210,8 +1343,7 @@ and changeable without adding accidental complexity. Use DDD and hexagonal ideas
 selectively: preserve the functional core/effect shell and modular monolith, and
 build on the accepted AR-1–AR-5 bridge and existing C4 model, not a new framework.
 
-**Milestone A1-M1: source-grounded architecture review and decision.** Planned,
-not selected for implementation. Deliver an evidence-backed current-boundary map,
+**Epic outcome:** Planned, not selected for implementation. Deliver an evidence-backed current-boundary map,
 a short prioritized set of simplification candidates (including a justified no-change
 option), and a decision-ready sequence. No refactor, release or deployment is implied.
 
@@ -1234,7 +1366,7 @@ option), and a decision-ready sequence. No refactor, release or deployment is im
 
 **Definition of ready:** current project rules, roadmap, existing architecture/C4
 and engineering checkpoint inspected; authoritative checkout and applicable scope
-verified; examples and evaluation criteria identified. A1-M1 is an investigation,
+verified; examples and evaluation criteria identified. This epic is an investigation,
 not permission to modify application behavior or publish a release.
 **Acceptance:** source-backed observations and limitations, explicit no-change
 comparison, prioritized candidates with removal/cost/risk and test evidence, and
@@ -2675,10 +2807,11 @@ Goal: expand Lumina from a static-photo ambient display into a broader media eng
   data under ordinary kiosk use. Revisit the ceiling only from those measurements;
   investigate host-wide pressure separately from Node.js heap growth.
 
-## Backlog & Audit Findings (2026-10-04)
+## Detailed findings and acceptance history (2026-10-04 onward)
 
-These items came from a source-and-documentation consistency sweep. They are
-design work, not claims that the current behavior has already been changed.
+These detailed findings and historical acceptance records support the milestone
+portfolio above; they are not a separate backlog. Individual status and deferrals
+remain as stated; proposals do not imply current behavior has changed.
 
 ### Admin navigation accessibility — released in 1.1.39, 2026-11-30
 
