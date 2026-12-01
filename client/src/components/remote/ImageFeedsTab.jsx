@@ -1082,14 +1082,14 @@ function ImageFeedsTab({
               </header>
               {src.key === 'tumblrTags' && <p className="source-availability">Requires TUMBLR_API_KEY in the server environment. Without it, recrawls skip Tumblr tag lookups safely.</p>}
               {hasParams && <details className="source-parameter-editor" open={Boolean(entry.expanded)}>
-                <summary onClick={event => { event.preventDefault(); setSourceEntry(key, { expanded: !sourceEntry(key).expanded }); }}>
+                <summary aria-label={`Edit ${src.param} · ${validParams ? params.length : 'unknown'} for ${src.name}`} onClick={event => { event.preventDefault(); setSourceEntry(key, { expanded: !sourceEntry(key).expanded }); }}>
                   Edit {src.param} · {validParams ? params.length : 'unknown'}
                 </summary>
                 <p className="source-parameter-heading">Configured {src.param}{validParams ? ` (${params.length})` : ' · unknown'}</p>
                 {validParams && params.length > 0 && <ul className="source-parameter-list">
                   {params.map((value, index) => <li key={index}>
                     <span>{sourceParameterLabel(value)}</span>
-                    <button type="button" aria-label={`Remove ${sourceParameterLabel(value)}`} disabled={busy || blocked}
+                    <button type="button" aria-label={`Remove ${sourceParameterLabel(value)} from ${src.name}`} disabled={busy || blocked}
                       onClick={event => editSource(src, config, current => ({ [src.param]: current[src.param].filter((_, i) => i !== index) }), event.currentTarget)}>Remove</button>
                   </li>)}
                 </ul>}
@@ -1097,12 +1097,12 @@ function ImageFeedsTab({
                   event.preventDefault(); if (validParams) addSourceParameters(src, config, event.currentTarget.querySelector('button[type="submit"]'));
                 }}>
                   <label htmlFor={`source-${src.key}-input`}>Add {src.param}</label>
-                  {src.param === 'keywords' ? <textarea id={`source-${src.key}-input`} rows="2" name={src.key + '_input'}
+                  {src.param === 'keywords' ? <textarea id={`source-${src.key}-input`} aria-label={`Add ${src.param} for ${src.name}`} rows="2" name={src.key + '_input'}
                     placeholder={`${src.placeholder} One phrase per line or separated by commas.`} value={entry.text}
                     onChange={event => setSourceEntry(key, { text: event.target.value, revision: sourceEntry(key).revision + 1, notice: '' })} />
-                    : <input id={`source-${src.key}-input`} type="text" name={src.key + '_input'} placeholder={src.placeholder} value={entry.text}
+                    : <input id={`source-${src.key}-input`} aria-label={`Add ${src.param} for ${src.name}`} type="text" name={src.key + '_input'} placeholder={src.placeholder} value={entry.text}
                       onChange={event => setSourceEntry(key, { text: event.target.value, revision: sourceEntry(key).revision + 1, notice: '' })} />}
-                  <button type="submit" disabled={busy || blocked || !validParams}>Add</button>
+                  <button type="submit" aria-label={`Add ${src.param} to ${src.name}`} disabled={busy || blocked || !validParams}>Add</button>
                 </form>
                 {src.param === 'keywords' && <details className="source-format-help"><summary>Parameter format</summary>
                   <p>One phrase per line, comma or semicolon. Timed keywords use <code>[06:00-12:00] morning, sunrise</code>.</p>

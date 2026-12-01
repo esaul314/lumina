@@ -2409,7 +2409,7 @@ async function runFeedSourceSettlementRaces(browser) {
         const card = remote.locator('[data-source="unsplash"]'), input = card.locator('textarea');
         await card.locator('.source-parameter-editor > summary').click();
         const status = card.getByRole('status'), toggle = card.getByRole('switch');
-        const add = card.getByRole('button', { name: 'Add', exact: true });
+        const add = card.getByRole('button', { name: 'Add keywords to Unsplash Scenic', exact: true });
         if (mode === 'queued-read' || mode === 'idle-external') {
           await input.fill('submitted phrase'); await add.click();
           await expect(status).toContainText('Server accepted'); await expect(input).toHaveValue('');
@@ -2580,7 +2580,7 @@ async function runFeedSourceSetup(browser) {
     fixture.collections.Other = [photo('other-source')];
     fixture.state.searchKeywords = { Fixture:['fixture'], Other:['other'] };
     fixture.state.feedConfigs = {
-      Fixture:{ unsplash:{enabled:true,keywords:['existing'],custom:'preserve'}, wallhaven:{enabled:false,keywords:['wall']} },
+      Fixture:{ unsplash:{enabled:true,keywords:['existing'],custom:'preserve'}, wallhaven:{enabled:false,keywords:['wall']}, reddit:{enabled:false,subreddits:['EarthPorn']} },
       Other:{ unsplash:{enabled:true,keywords:['other original']} }
     };
     fixture.saveLegacy();
@@ -2602,6 +2602,22 @@ async function runFeedSourceSetup(browser) {
       const card=panel.locator('.image-feed-source-grid > *').first();
       await card.locator('.source-parameter-editor > summary').click();
       const input=card.locator('textarea[name="unsplash_input"]'),add=card.locator('button[type="submit"]');
+      await expect(card.getByRole('button',{name:'Add keywords to Unsplash Scenic',exact:true})).toHaveCount(1);
+      await expect(card.getByRole('textbox',{name:'Add keywords for Unsplash Scenic',exact:true})).toHaveCount(1);
+      await expect(card.getByRole('button',{name:'Remove existing from Unsplash Scenic',exact:true})).toHaveCount(1);
+      const wallLabels=panel.locator('[data-source="wallhaven"]');
+      await expect(wallLabels.locator('summary').first()).toHaveAttribute('aria-label','Edit keywords · 1 for Wallhaven SFW');
+      await wallLabels.locator('summary').first().click();
+      await expect(wallLabels.getByRole('button',{name:'Add keywords to Wallhaven SFW',exact:true})).toHaveCount(1);
+      await expect(wallLabels.getByRole('button',{name:'Remove wall from Wallhaven SFW',exact:true})).toHaveCount(1);
+      await wallLabels.locator('summary').first().click();
+      const redditLabels=panel.locator('[data-source="reddit"]');
+      await expect(redditLabels.locator('summary').first()).toHaveAttribute('aria-label','Edit subreddits · 1 for Reddit Subreddits');
+      await redditLabels.locator('summary').first().click();
+      await expect(redditLabels.getByRole('textbox',{name:'Add subreddits for Reddit Subreddits',exact:true})).toHaveCount(1);
+      await expect(redditLabels.getByRole('button',{name:'Add subreddits to Reddit Subreddits',exact:true})).toHaveCount(1);
+      await expect(redditLabels.getByRole('button',{name:'Remove EarthPorn from Reddit Subreddits',exact:true})).toHaveCount(1);
+      await redditLabels.locator('summary').first().click();
       const measurements=[];
       for(const width of [320,1280]){
         await remote.setViewportSize({width,height:900});await panel.scrollIntoViewIfNeeded();
@@ -2682,7 +2698,7 @@ async function runFeedSourceSetup(browser) {
       await input.fill('red wood; quiet\n[06:00-12:00] morning, sunrise');await add.click();await expect(status).toContainText('Server accepted');
       const current=fixture.readPersisted().feedConfigs.Fixture.unsplash.keywords;
       assert(current.includes('red wood')&&current.includes('quiet'));assert.deepEqual(current.at(-1),{timeStart:'06:00',timeEnd:'12:00',keywords:['morning','sunrise']});
-      const remove=card.getByRole('button',{name:'Remove red wood',exact:true});
+      const remove=card.getByRole('button',{name:'Remove red wood from Unsplash Scenic',exact:true});
       mode='hold';await remove.focus();await remote.keyboard.press('Enter');await expect.poll(()=>held.length).toBe(1);
       await expect(card).toContainText('red wood');await held.shift().fulfill({status:503,json:{error:'Fixture remove refused'}});
       await expect(status).toContainText('not confirmed');assert(fixture.readPersisted().feedConfigs.Fixture.unsplash.keywords.includes('red wood'));
