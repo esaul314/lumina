@@ -5430,6 +5430,39 @@ async function runRemoteConsentGuardProbe(browser) {
     assert.equal(fixture.state.allowOpenAiFallback, false);
     assert.equal(requests, 1, 'uncertain request is not replayed');
   }, landscapePhotos(), {actualStateRoute:true});
+  // The server applies the guarded write, but its HTTP response is lost in transit.
+  await withFixture(browser, async ({fixture, page}) => {
+    fixture.state.allowOpenAiFallback = false;
+    await page.goto(fixture.url + '/?mode=remote');
+    await page.getByRole('button', {name:'System', exact:true}).click();
+    let requests = 0, originalRevision;
+    page.on('request', req => { if (req.method() === 'PATCH' && new URL(req.url()).pathname === '/api/vision/fallback-consent') requests++; });
+    await page.route('**/api/vision/fallback-consent', async route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      originalRevision = route.request().postDataJSON().expectedRevision;
+      const response = await route.fetch();
+      assert.equal(response.status(), 200, 'server must apply before response is dropped');
+      assert.equal(fixture.state.allowOpenAiFallback, true);
+      await route.abort();
+    });
+    let control = page.getByRole('switch', {name:'Allow Fallback API', exact:true});
+    await expect(control).toBeEnabled();
+    await control.click();
+    await expect(control).toBeDisabled();
+    await expect(page.getByRole('button', {name:'Turn off fallback and unlock this switch'})).toBeVisible();
+    assert.equal(requests, 1, 'lost response must not trigger an automatic retry');
+    await page.unroute('**/api/vision/fallback-consent');
+    await page.reload();
+    await page.getByRole('button', {name:'System', exact:true}).click();
+    control = page.getByRole('switch', {name:'Allow Fallback API', exact:true});
+    await expect(control).toBeDisabled();
+    await page.getByRole('button', {name:'Turn off fallback and unlock this switch'}).click();
+    await expect(control).toBeEnabled();
+    assert.equal(fixture.state.allowOpenAiFallback, false);
+    assert.equal((await page.request.patch(fixture.url + '/api/vision/fallback-consent', {data:{enabled:true,expectedRevision:originalRevision}})).status(), 409);
+    assert.equal(fixture.state.allowOpenAiFallback, false, 'stale enable must not undo recovery');
+    assert.equal(requests, 1);
+  }, landscapePhotos(), {actualStateRoute:true});
   // Legacy snapshots and disconnected/reconnecting clients must fail closed.
   await withFixture(browser, async ({fixture, page}) => {
     let writes = 0;
