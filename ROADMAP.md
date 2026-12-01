@@ -2,7 +2,18 @@
 
 Last updated: 2026-11-30
 
-## Current release — 1.1.49, guarded Vision discovery fallback
+## Current release — 1.1.50, clearer source editor controls
+
+Scenic Feed Source Manager edit, input, add and remove controls now identify
+which source they affect to assistive technology, while disclosure names retain
+their visible text for speech input. Existing request, draft and focus behavior
+is unchanged. Same-source identical parameters can still have indistinguishable
+remove names. Synthetic keyboard and responsive checks passed; the guarded served
+check delivered no application writes. The promotion preserved photos, comments
+and history. Real assistive technology, provider health and live downgrade remain
+unverified.
+
+## Previous release — 1.1.49, guarded Vision discovery fallback
 
 When the configured primary Vision catalog is unavailable, a valid fallback may
 be used only if already explicitly enabled. Changed or disabled settings abort
