@@ -54,6 +54,9 @@ input/diff inspection. Record that mapping instead of silently editing history.
   `node --test tools/candidate-evidence.test.js`.
 - Build in an ignored activity directory with Vite's explicit `--outDir`; run
   `test_slideshow.js` using `LUMINA_TEST_DIST` for that exact absolute directory.
+  The standard `npm run test:slideshow` also builds in a unique temporary
+  directory and removes it on normal exit or ordinary failure, rather than
+  replacing the live `client/dist`. A SIGKILL may leave temporary files behind.
   Set `LUMINA_TEST_ARTIFACTS` to a fresh ignored evidence directory for screenshots;
   the default is ignored `.agents/instruction-archives/browser`. Do not overwrite
   prior review captures. Do not replace the live index, open a GUI or install

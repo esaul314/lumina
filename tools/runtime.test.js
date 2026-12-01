@@ -75,3 +75,46 @@ test('manual launch retains its occupied-port duplicate guard', t => {
   assert.match(result.stdout, /already listening on port 5000/);
   assert.equal(fs.existsSync(f.controlLog), false);
 });
+
+test('slideshow entrypoint builds in a private disposable directory and cleans failures', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-slideshow-entry-test-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const bin = path.join(directory, 'bin'), tmp = path.join(directory, 'tmp');
+  fs.mkdirSync(bin); fs.mkdirSync(tmp);
+  const executable = (name, body) => fs.writeFileSync(path.join(bin, name), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
+  executable('npm', 'mkdir -p "$7"; touch "$7/fixture-marker"; exit "${BUILD_EXIT:-0}"');
+  executable('node', '[ -f "$LUMINA_TEST_DIST/fixture-marker" ] || exit 33; exit "${TEST_EXIT:-0}"');
+  executable('rm', '[ "${FAIL_CLEANUP:-0}" = 1 ] && exit 23; exec /usr/bin/rm "$@"');
+  const command = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts['test:slideshow'];
+  for (const [buildExit, testExit, failCleanup, expected] of
+    [[0, 0, 0, 0], [21, 0, 0, 21], [0, 22, 0, 22], [0, 0, 1, 1], [21, 0, 1, 21], [0, 22, 1, 22]]) {
+    const result = spawnSync('sh', ['-c', command], { cwd: root, env: { ...process.env,
+      PATH: bin + ':/usr/bin:/bin', TMPDIR: tmp, BUILD_EXIT: String(buildExit),
+      TEST_EXIT: String(testExit), FAIL_CLEANUP: String(failCleanup) } });
+    assert.equal(result.status, expected, result.stderr.toString());
+    const remaining = fs.readdirSync(tmp);
+    if (failCleanup) {
+      assert.match(result.stderr.toString(), /Failed to remove temporary slideshow build/);
+      assert.equal(remaining.length, 1, 'cleanup failure is visible and leaves its owned directory');
+      fs.rmSync(path.join(tmp, remaining[0]), { recursive: true, force: true });
+    } else assert.deepEqual(remaining, [], 'only the created temporary build is cleaned');
+  }
+});
+
+test('consent revision parser orders only bounded revisions within one epoch', async () => {
+  const { pathToFileURL } = require('node:url');
+  const { parseConsentRevision, compareConsentRevisions } = await import(pathToFileURL(
+    path.join(root, 'client/src/state/consentRevision.js')
+  ).href);
+  const a = '00000000-0000-4000-8000-000000000000';
+  const b = '11111111-1111-4111-8111-111111111111';
+  assert.equal(parseConsentRevision(a + ':1').sequence, 1n);
+  assert.equal(compareConsentRevisions(a + ':9', a + ':10'), -1);
+  assert.equal(compareConsentRevisions(a + ':10', a + ':9'), 1);
+  assert.equal(compareConsentRevisions(a + ':10', a + ':10'), 0);
+  assert.equal(compareConsentRevisions(a + ':10', b + ':10'), null);
+  for (const invalid of [null, 123, '', 'opaque', a + ':0', a + ':01', a + ':-1', a + ':' + '9'.repeat(32)]) {
+    assert.equal(parseConsentRevision(invalid), null);
+    assert.equal(compareConsentRevisions(invalid, a + ':1'), null);
+  }
+});
