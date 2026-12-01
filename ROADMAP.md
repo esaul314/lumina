@@ -2,7 +2,22 @@
 
 Last updated: 2026-12-01
 
-## Current release — 1.1.53, Dashboard display and alignment switches
+## Accepted source-only — Dashboard feed and theme choices
+
+Visual Feed and Mood Theme use named keyboard-operable buttons with pressed state,
+preserving existing category selection, REST/404 fallback, and theme socket behavior.
+Isolated keyboard and transport fixtures pass; physical display, assistive technology,
+visible focus and real persistence remain unverified. This candidate is committed
+locally only; it has not been pushed or deployed.
+
+## Current release — 1.1.54, Dashboard slider accuracy and accessibility
+
+Dashboard split and night-ratio sliders are named and keyboard operable; valid zero
+no longer displays as 50. Existing events and ranges are unchanged. The guarded served
+check delivered no application writes; the conditional night slider was not visible in
+that live check. The previous 1.1.53 rollback was tested offline, not as a live downgrade.
+
+## Previous release — 1.1.53, Dashboard display and alignment switches
 
 Fit to Screen, Split Portrait Display, Align with Time of Day and Weather & News
 Alignment are named native switches with keyboard operation and 44px targets.
