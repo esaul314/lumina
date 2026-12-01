@@ -1,16 +1,42 @@
 # Lumina Product Roadmap
 
-Last updated: 2026-11-30
+Last updated: 2026-12-01
 
-## Accepted source only — disambiguate duplicate source parameters
+## Accepted source only — Dashboard display and alignment switches
+
+Fit to Screen, Split Portrait Display, Align with Time of Day and Weather & News
+Alignment are named native switches with keyboard operation and 44px targets.
+Existing socket events, payloads and conditional panels remain unchanged. The
+isolated fixture verifies interaction parity, not live server mutation; inherited
+offline behavior and physical/assistive-technology use remain unverified. This
+source is committed but not yet released or pushed.
+
+## Current release — 1.1.52, guarded Dashboard Vision consent
+
+The Dashboard describes potential photo sharing and uses a guarded consent
+protocol that rejects stale updated-client intents. Unknown outcomes remain
+explicit and support a deliberate revoke; old unconditional clients retain
+their existing ordering limitation. The isolated slideshow test entrypoint no
+longer builds into the live asset directory. Guarded served UI checks delivered
+no application writes; the promotion preserved photos, comments and history.
+The 1.1.51 rollback was exercised offline, not live. Provider health, physical
+display and assistive-technology behavior remain unverified.
+
+## Previous release — 1.1.51, transparent Vision fallback
+
+Vision settings disclose photo sharing and identify OpenAI as the default
+fallback before consent. The prior duplicate-parameter naming change shipped
+with this release. The guarded served UI check delivered no application writes;
+physical and assistive-technology use remain unverified.
+
+## Included in 1.1.51 — disambiguate duplicate source parameters
 
 When two source parameters have the same displayed label, their Remove controls
 include list positions in their accessible names. Keyboard fixture tests verify
 that the chosen occurrence is removed even when differently shaped parameters
-look identical. Unique labels keep their shorter names. This source-only change
-has not been pushed or deployed; physical assistive technology is unverified.
+look identical. Unique labels keep their shorter names. This change shipped in 1.1.51 and is included in 1.1.52; physical assistive technology is unverified.
 
-## Current release — 1.1.50, clearer source editor controls
+## Earlier release — 1.1.50, clearer source editor controls
 
 Scenic Feed Source Manager edit, input, add and remove controls now identify
 which source they affect to assistive technology, while disclosure names retain
