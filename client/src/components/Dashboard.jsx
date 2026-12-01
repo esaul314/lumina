@@ -1176,7 +1176,9 @@ function Dashboard({ state, socket, connectionInfo, fallbackAvailable = false, o
                 {([...Object.keys(state.searchKeywords || {}), 'Google Photos']).map((cat) => {
                   const isActive = isCategorySelected(state, cat);
                   return (
-                    <div
+                    <button
+                      type="button"
+                      aria-pressed={isActive}
                       key={cat}
                       onClick={() => {
                         void selectCategories(
@@ -1186,10 +1188,10 @@ function Dashboard({ state, socket, connectionInfo, fallbackAvailable = false, o
                           console.error('[Dashboard] Failed to change categories:', error);
                         });
                       }}
-                      className={`desktop-settings-item ${isActive ? 'active' : ''}`}
+                      className={`desktop-settings-item dashboard-setting-choice ${isActive ? 'active' : ''}`}
                     >
                       <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span>
+                        <span aria-hidden="true">
                           {cat === 'Scenic Nature' ? '⛰️' :
                            cat === 'Cosmic Space' ? '✨' :
                            cat === 'Abstract Art' ? '🎨' :
@@ -1199,8 +1201,8 @@ function Dashboard({ state, socket, connectionInfo, fallbackAvailable = false, o
                         </span>
                         <span>{cat} Feed</span>
                       </span>
-                      {isActive && <Check size={14} style={{ color: 'var(--accent-color)' }} />}
-                    </div>
+                      {isActive && <Check aria-hidden="true" size={14} style={{ color: 'var(--accent-color)' }} />}
+                    </button>
                   );
                 })}
               </div>
@@ -1213,13 +1215,15 @@ function Dashboard({ state, socket, connectionInfo, fallbackAvailable = false, o
                 {['Zen Retreat', 'Cosmic Night', 'Art Museum', 'Cyberpunk Rain'].map((t) => {
                   const isActive = state.theme === t;
                   return (
-                    <div
+                    <button
+                      type="button"
+                      aria-pressed={isActive}
                       key={t}
                       onClick={() => socket.emit('change-theme', t)}
-                      className={`desktop-settings-item ${isActive ? 'active' : ''}`}
+                      className={`desktop-settings-item dashboard-setting-choice ${isActive ? 'active' : ''}`}
                     >
                       <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span>
+                        <span aria-hidden="true">
                           {t === 'Zen Retreat' && '🌿'}
                           {t === 'Cosmic Night' && '🪐'}
                           {t === 'Art Museum' && '🏛️'}
@@ -1227,8 +1231,8 @@ function Dashboard({ state, socket, connectionInfo, fallbackAvailable = false, o
                         </span>
                         <span>{t}</span>
                       </span>
-                      {isActive && <Check size={14} style={{ color: 'var(--accent-color)' }} />}
-                    </div>
+                      {isActive && <Check aria-hidden="true" size={14} style={{ color: 'var(--accent-color)' }} />}
+                    </button>
                   );
                 })}
               </div>

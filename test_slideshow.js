@@ -168,7 +168,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     socket.on('report-tv-viewport', payload => { reportedViewport = payload; });
     socket.on('trigger-recrawl', payload => events.push({ event: 'trigger-recrawl', payload }));
     socket.on('toggle-allow-openai-fallback', payload => events.push({ event: 'toggle-allow-openai-fallback', payload }));
-    for (const event of ['change-scale-mode', 'toggle-split-portrait', 'toggle-align-time', 'toggle-align-weather', 'change-split-crop', 'change-night-percentage']) {
+    for (const event of ['change-scale-mode', 'toggle-split-portrait', 'toggle-align-time', 'toggle-align-weather', 'change-split-crop', 'change-night-percentage', 'change-theme', 'change-category']) {
       socket.on(event, payload => events.push({ event, payload }));
     }
     const supported = new Set(['next-photo', 'mark-photo-broken', 'report-photo-metadata']);
@@ -5246,12 +5246,77 @@ async function runDashboardControlsAccessibility(browser) {
   console.log('PASS: Dashboard controls keyboard, state, event parity and narrow layout');
 }
 
+async function runDashboardFeedThemeAccessibility(browser) {
+  await withFixture(browser, async ({ fixture, page }) => {
+    fixture.state.searchKeywords = { Fixture: ['fixture'], Other: ['other'], 'Liminal Space': ['alias'] };
+    fixture.collections.Other = []; fixture.collections['Liminal Spaces'] = [];
+    fixture.broadcastStateSync();
+    const drawer = page.locator('.desktop-settings-drawer');
+    const requests = [];
+    let status = 200;
+    await page.route('**/api/state/categories', async route => {
+      requests.push(route.request().postDataJSON());
+      await route.fulfill({ status, contentType: 'application/json', body: '{}' });
+    });
+    await expect(drawer).toHaveAttribute('inert', '');
+    const hidden = drawer.locator('button').filter({ hasText: 'Fixture Feed' });
+    await hidden.focus();
+    assert.equal(await hidden.evaluate(el => document.activeElement === el), false);
+    await page.locator('.desktop-settings-btn').evaluate(button => button.click());
+    await expect(drawer).not.toHaveAttribute('inert', '');
+    const feed = name => drawer.getByRole('button', { name: name + ' Feed', exact: true });
+    const theme = name => drawer.getByRole('button', { name, exact: true });
+    await expect(feed('Fixture')).toHaveAttribute('aria-pressed', 'true');
+    await expect(feed('Other')).toHaveAttribute('aria-pressed', 'false');
+    await expect(theme('Zen Retreat')).toHaveAttribute('aria-pressed', 'true');
+    await feed('Fixture').focus(); await page.keyboard.press('Space');
+    await expect.poll(() => requests.length).toBe(1);
+    assert.deepEqual(requests[0], { categories: 'Fixture' });
+    await feed('Other').focus(); await page.keyboard.press('Enter');
+    await expect.poll(() => requests.length).toBe(2);
+    assert.deepEqual(requests[1], { categories: 'Fixture,Other' });
+    fixture.state.currentCategory = 'Fixture,Other'; fixture.broadcastStateSync();
+    await expect(feed('Other')).toHaveAttribute('aria-pressed', 'true');
+    await feed('Fixture').focus(); await page.keyboard.press('Space');
+    await expect.poll(() => requests.length).toBe(3);
+    assert.deepEqual(requests[2], { categories: 'Other' });
+    status = 404;
+    await feed('Liminal Space').focus(); await page.keyboard.press('Enter');
+    await expect.poll(() => fixture.events.filter(e => e.event === 'change-category').length).toBe(1);
+    assert.equal(fixture.events.filter(e => e.event === 'change-category')[0].payload, 'Fixture,Other,Liminal Spaces');
+    status = 500;
+    await feed('Other').focus(); await page.keyboard.press('Space');
+    await expect.poll(() => requests.length).toBe(5);
+    await page.waitForTimeout(200);
+    assert.equal(fixture.events.filter(e => e.event === 'change-category').length, 1);
+    await theme('Cosmic Night').focus(); await page.keyboard.press('Enter');
+    await expect.poll(() => fixture.events.filter(e => e.event === 'change-theme').length).toBe(1);
+    assert.equal(fixture.events.filter(e => e.event === 'change-theme')[0].payload, 'Cosmic Night');
+    fixture.state.theme = 'Cosmic Night'; fixture.broadcastStateSync();
+    await expect(theme('Cosmic Night')).toHaveAttribute('aria-pressed', 'true');
+    await expect(theme('Zen Retreat')).toHaveAttribute('aria-pressed', 'false');
+    await drawer.evaluate(el => { el.style.transition = 'none'; });
+    await page.setViewportSize({ width: 320, height: 700 });
+    for (const control of [feed('Fixture'), feed('Other'), feed('Liminal Space'), theme('Cosmic Night')]) {
+      await control.scrollIntoViewIfNeeded();
+      const box = await control.boundingBox();
+      assert.ok(box && box.x >= 0 && box.x + box.width <= 320 && box.width >= 44 && box.height >= 44);
+    }
+    await page.getByRole('button', { name: 'Close Quick Settings', exact: true }).click();
+    await expect(drawer).toHaveAttribute('inert', '');
+    await hidden.focus();
+    assert.equal(await hidden.evaluate(el => document.activeElement === el), false);
+  });
+  console.log('PASS: Dashboard feed/theme accessibility and transport');
+}
+
 async function main() {
   const browser = await chromium.launch({
     executablePath: process.env.LUMINA_CHROMIUM_PATH || '/usr/bin/chromium-browser',
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if(process.env.LUMINA_TEST_ONLY_DASHBOARD_FEEDS==='1'){await runDashboardFeedThemeAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_FALLBACK==='1'){await runDashboardFallbackAccess(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_CONTROLS==='1'){await runDashboardControlsAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_RECRAWL_ORDERING==='1'){await runRecrawlReceiptOrdering(browser);return;}
@@ -5373,6 +5438,7 @@ async function main() {
     await runRecrawlFeedback(browser);
     await runDashboardFallbackAccess(browser);
     await runDashboardControlsAccessibility(browser);
+    await runDashboardFeedThemeAccessibility(browser);
     await runRecrawlReceiptOrdering(browser);
     await runNewsMoodSettings(browser);
     await runFeedSourceSettlementRaces(browser);

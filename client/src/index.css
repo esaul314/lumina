@@ -2340,7 +2340,8 @@ input:checked + .switch-slider:before {
   font-size: 0.9rem;
 }
 
-.dashboard-setting-switch {
+.dashboard-setting-switch,
+.dashboard-setting-choice {
   min-height: 44px;
   text-align: left;
 }
