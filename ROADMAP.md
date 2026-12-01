@@ -1202,6 +1202,52 @@ Apply [roadmap and complexity discipline](./CONVENTIONS.md#roadmap-and-complexit
 
 The five additional Step6 contract boundaries are accepted at source/test level; the companion owns the current counts and remaining seam. Review sharpened the raw-versus-canonical data and effect/spread contracts without changing runtime behavior. Phase1 remains open. The real dependency queue now avoids routine execution-note mirroring, but lease gaps and unmeasured net savings keep unattended/concurrent orchestration unqualified; no new controller or product scope is authorized.
 
+### Architecture review — planned epic and milestone (2026-12-01)
+
+**Epic A1: simplify boundaries without architectural ceremony.** As Lumina evolves,
+Alex and maintainers need domain rules and effects to be understandable, testable
+and changeable without adding accidental complexity. Use DDD and hexagonal ideas
+selectively: preserve the functional core/effect shell and modular monolith, and
+build on the accepted AR-1–AR-5 bridge and existing C4 model, not a new framework.
+
+**Milestone A1-M1: source-grounded architecture review and decision.** Planned,
+not selected for implementation. Deliver an evidence-backed current-boundary map,
+a short prioritized set of simplification candidates (including a justified no-change
+option), and a decision-ready sequence. No refactor, release or deployment is implied.
+
+- **A1-S1 — Current reality:** As a maintainer, I can trace actual ownership,
+  dependencies and effects across UI, domain, transport and persistence, including
+  the existing architecture model and engineering checkpoint, so the review does
+  not rediscover or mislabel accepted work. Distinguish observed source from target.
+- **A1-S2 — Invariants and seams:** As a maintainer, I can locate rules and assess
+  responsibility boundaries using recent feed-selection and consent-revision work
+  as examples, including cross-transport ordering and failure behavior. Identify
+  duplication or coupling only where source evidence demonstrates it.
+- **A1-S3 — Evaluate trade-offs:** As Alex, I can compare two or three bounded
+  candidate improvements and a no-change option, with benefits, costs, dependencies,
+  behavior/compatibility risks, tests and what each removes as well as adds. Reject
+  speculative ports, services, wrappers, trackers and abstractions without payoff.
+- **A1-S4 — Sequence and reconcile:** As roadmap owner, I can group justified
+  follow-on stories into coherent milestones with readiness, acceptance and real
+  dependencies, update existing roadmap/engineering references without duplication,
+  and explicitly defer anything not supported by evidence or selected authority.
+
+**Definition of ready:** current project rules, roadmap, existing architecture/C4
+and engineering checkpoint inspected; authoritative checkout and applicable scope
+verified; examples and evaluation criteria identified. A1-M1 is an investigation,
+not permission to modify application behavior or publish a release.
+**Acceptance:** source-backed observations and limitations, explicit no-change
+comparison, prioritized candidates with removal/cost/risk and test evidence, and
+roadmap reconciliation. Existing state, service, contracts and behavior remain
+unchanged; update modeled views only if an actual boundary change warrants it.
+
+**Living roadmap rule:** This file is the canonical product roadmap. Continually
+incorporate Alex’s ad hoc suggestions and material development insights as epics
+and outcome-oriented stories, group related stories into meaningful milestones,
+and revise readiness, sequencing and acceptance as evidence changes. Avoid duplicate
+stories; link supporting engineering evidence and keep execution trackers limited to
+selected work. Roadmap capture alone does not commission implementation.
+
 ### Concrete complexity-reduction actions — 2026-11-23
 
 These are bounded maintenance outcomes, not a new platform phase or a mandate to
