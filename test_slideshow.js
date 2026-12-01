@@ -2536,7 +2536,7 @@ async function runGooglePickerSetupUX(browser) {
 async function runCompactSourceEditors(browser) {
   await withFixture(browser,async({page,fixture})=>{
     fixture.state.searchKeywords={Fixture:['fixture']};
-    fixture.state.feedConfigs={Fixture:{unsplash:{enabled:true,keywords:['existing']},wallhaven:{enabled:false,keywords:[]}}};
+    fixture.state.feedConfigs={Fixture:{unsplash:{enabled:true,keywords:['existing']},wallhaven:{enabled:false,keywords:['unique','[06:00-12:00] a, b',{timeStart:'06:00',timeEnd:'12:00',keywords:['a','b']}]}}};
     fixture.saveLegacy();
     const remote=await page.context().newPage(),baseline=process.env.LUMINA_SOURCE_COMPACT_BASELINE==='1';
     try {
@@ -2550,6 +2550,15 @@ async function runCompactSourceEditors(browser) {
       fs.writeFileSync(path.join(captureDirectory,`source-compact-${baseline?'old':'new'}.json`),JSON.stringify(measurements,null,2));
       if(baseline)return;
       await expect(grid.locator('details.source-parameter-editor')).toHaveCount(7);
+      const duplicateCard=grid.locator('[data-source="wallhaven"]');
+      await duplicateCard.locator('.source-parameter-editor > summary').click();
+      const firstDuplicate=duplicateCard.getByRole('button',{name:'Remove [06:00-12:00] a, b from Wallhaven SFW, item 2 of 3',exact:true});
+      const secondDuplicate=duplicateCard.getByRole('button',{name:'Remove [06:00-12:00] a, b from Wallhaven SFW, item 3 of 3',exact:true});
+      await expect(firstDuplicate).toHaveCount(1);await expect(secondDuplicate).toHaveCount(1);
+      await secondDuplicate.focus();await remote.keyboard.press('Enter');await expect(duplicateCard.getByRole('status')).toContainText('Server accepted');
+      assert.deepEqual(fixture.readPersisted().feedConfigs.Fixture.wallhaven.keywords,['unique','[06:00-12:00] a, b']);
+      await expect(duplicateCard.getByRole('button',{name:'Remove [06:00-12:00] a, b from Wallhaven SFW',exact:true})).toHaveCount(1);
+      await duplicateCard.locator('.source-parameter-editor > summary').click();
       const disclosure=card.locator('details.source-parameter-editor'),summary=disclosure.locator('summary').first(),input=card.locator('textarea');
       await expect(summary).toContainText('keywords');await expect(summary).toContainText('1');await expect(input).not.toBeVisible();
       await expect(card.getByRole('switch',{name:/Use Unsplash/})).toHaveAttribute('aria-checked','true');

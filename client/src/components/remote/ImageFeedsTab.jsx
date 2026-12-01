@@ -1061,6 +1061,8 @@ function ImageFeedsTab({
             const isEnabled = Boolean(config?.enabled), hasParams = src.param !== null;
             const params = hasParams ? config?.[src.param] ?? [] : [];
             const validParams = Array.isArray(params) && params.every(sourceParameterValid);
+            const parameterLabels = validParams ? params.map(sourceParameterLabel) : [];
+            const repeatedLabels = new Set(parameterLabels.filter((label, index) => parameterLabels.indexOf(label) !== index));
             const blocked = Boolean(entry.error || config === null), busy = Boolean(entry.request);
             const message = busy ? !entry.request.valid ? 'Earlier request still pending. Input kept; wait before reloading.'
               : entry.reading ? 'Reading current server settings…' : 'Updating source…'
@@ -1088,8 +1090,8 @@ function ImageFeedsTab({
                 <p className="source-parameter-heading">Configured {src.param}{validParams ? ` (${params.length})` : ' · unknown'}</p>
                 {validParams && params.length > 0 && <ul className="source-parameter-list">
                   {params.map((value, index) => <li key={index}>
-                    <span>{sourceParameterLabel(value)}</span>
-                    <button type="button" aria-label={`Remove ${sourceParameterLabel(value)} from ${src.name}`} disabled={busy || blocked}
+                    <span>{parameterLabels[index]}</span>
+                    <button type="button" aria-label={`Remove ${parameterLabels[index]} from ${src.name}${repeatedLabels.has(parameterLabels[index]) ? `, item ${index + 1} of ${params.length}` : ''}`} disabled={busy || blocked}
                       onClick={event => editSource(src, config, current => ({ [src.param]: current[src.param].filter((_, i) => i !== index) }), event.currentTarget)}>Remove</button>
                   </li>)}
                 </ul>}
