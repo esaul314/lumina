@@ -623,7 +623,7 @@ test('actual weather composition retains periodic cache, cold HTTP fails/retries
 
 // Badge contract: actual app adapters, REST/socket registration and codec, with
 // only task-owned paths. No daemon, private configuration or provider is opened.
-async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = false, oldDefault = false, oldWeight = false } = {}) {
+async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = false, oldDefault = false, oldWeight = false, disableConsentGuard = false } = {}) {
   const os = require('node:os'), http = require('node:http');
   const { createRequire } = require('node:module');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-badge-'));
@@ -672,7 +672,12 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
   const dispatcher = require('./domain/dispatch.js').createDomainDispatcher(h.captured.domain);
   const express = require('express'), app = express(); app.use(express.json());
   const routesFile = path.join(__dirname, 'routes.js'), routes = { exports: {} };
-  compileFunction(fs.readFileSync(routesFile, 'utf8'), ['module', 'require'], { filename: routesFile })(routes,
+  const routeSource = fs.readFileSync(routesFile, 'utf8');
+  const fixtureRouteSource = disableConsentGuard
+    ? routeSource.replace('if (expectedRevision !== state.fallbackConsentRevision) {', 'if (false) {')
+    : routeSource;
+  if (disableConsentGuard) assert.notEqual(fixtureRouteSource, routeSource, 'negative control must disable the consent guard');
+  compileFunction(fixtureRouteSource, ['module', 'require'], { filename: routesFile })(routes,
     name => name === './services/googlePhotos.js' ? { getCachedMediaItems: () => [] }
       : name === './services/weather.js' ? {} : createRequire(routesFile)(name));
   routes.exports({ ...h.captured.routes, app, dispatchCommand: dispatcher.dispatchCommand, broadcastStateSync: dispatcher.broadcastStateSync });
@@ -692,7 +697,13 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
       });
       return { status: response.status, body: await response.json() };
     };
-    await run({ h, patch, reconstruct, jsonPath, listeners, socketEvents, defaultState, dir,
+    const consent = async body => {
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/api/vision/fallback-consent`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      });
+      return { status: response.status, body: await response.json() };
+    };
+    await run({ h, patch, consent, reconstruct, jsonPath, listeners, socketEvents, defaultState, dir,
       disk: () => JSON.parse(fs.readFileSync(jsonPath, 'utf8')), writes: () => writes,
       fail: value => { failWrite = value; } });
   } finally {
@@ -712,6 +723,84 @@ for (const value of [undefined, false, true]) {
     assert.equal(f.reconstruct().state.widgets.qrcode, value === true);
   }, value === undefined ? {} : { raw: { widgets: { qrcode: value, weatherLocation: false, clock: false } } }));
 }
+
+test('fallback consent PATCH applies enable and revoke through real server dispatcher', () => withBadgeFixture(async f => {
+  for (const desired of [true, false]) {
+    const result = await f.patch({ allowOpenAiFallback: desired });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.allowOpenAiFallback, desired);
+    assert.equal(f.h.state.allowOpenAiFallback, desired);
+  }
+}));
+
+test('conditional fallback consent fences delayed requests after a legacy no-op revoke', () => withBadgeFixture(async f => {
+  const oldRevision = f.h.state.fallbackConsentRevision;
+  assert.equal(typeof oldRevision, 'string');
+  assert.equal((await f.patch({ allowOpenAiFallback: false })).status, 200);
+  const currentRevision = f.h.state.fallbackConsentRevision;
+  const [oldEpoch, oldSequence] = oldRevision.split(':');
+  const [currentEpoch, currentSequence] = currentRevision.split(':');
+  assert.equal(currentEpoch, oldEpoch);
+  assert.ok(BigInt(currentSequence) > BigInt(oldSequence), 'no-op consent intents advance ordering');
+  assert.notEqual(currentRevision, oldRevision);
+  const stale = await f.consent({ enabled: true, expectedRevision: oldRevision });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.code, 'STALE_CONSENT_REVISION');
+  assert.equal(stale.body.state.allowOpenAiFallback, false);
+  assert.equal(stale.body.state.fallbackConsentRevision, currentRevision);
+  assert.equal(f.h.state.allowOpenAiFallback, false);
+  assert.equal((await f.consent({ enabled: true })).status, 400);
+  assert.equal((await f.consent({ enabled: 'true', expectedRevision: currentRevision })).status, 400);
+  assert.equal(f.h.state.fallbackConsentRevision, currentRevision);
+  const accepted = await f.consent({ enabled: true, expectedRevision: currentRevision });
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.body.allowOpenAiFallback, true);
+  assert.notEqual(accepted.body.fallbackConsentRevision, currentRevision);
+  assert.equal((await f.consent({ enabled: false, expectedRevision: currentRevision })).status, 409);
+}));
+
+test('disabled consent guard exposes the delayed enable negative control', () => withBadgeFixture(async f => {
+  const stale = f.h.state.fallbackConsentRevision;
+  assert.equal((await f.patch({ allowOpenAiFallback: false })).status, 200);
+  const late = await f.consent({ enabled: true, expectedRevision: stale });
+  assert.equal(late.status, 200);
+  assert.equal(f.h.state.allowOpenAiFallback, true, 'the safety oracle detects a missing guard');
+}, { disableConsentGuard: true }));
+
+test('legacy socket no-op revoke invalidates a delayed conditional enable', () => withBadgeFixture(async f => {
+  const stale = f.h.state.fallbackConsentRevision;
+  assert.equal(f.h.state.allowOpenAiFallback, false);
+  f.listeners.get('toggle-allow-openai-fallback')(false);
+  await new Promise(setImmediate);
+  assert.notEqual(f.h.state.fallbackConsentRevision, stale);
+  const result = await f.consent({ enabled: true, expectedRevision: stale });
+  assert.equal(result.status, 409);
+  assert.equal(f.h.state.allowOpenAiFallback, false);
+}));
+
+test('consent revisions change on dispatcher restart', () => withBadgeFixture(async f => {
+  const previousBoot = f.h.state.fallbackConsentRevision;
+  require('./domain/dispatch.js').createDomainDispatcher(f.h.captured.domain);
+  assert.notEqual(f.h.state.fallbackConsentRevision, previousBoot);
+  assert.notEqual(f.h.state.fallbackConsentRevision.split(':')[0], previousBoot.split(':')[0]);
+  const stale = await f.consent({ enabled: true, expectedRevision: previousBoot });
+  assert.equal(stale.status, 409);
+  assert.equal(f.h.state.allowOpenAiFallback, false);
+}));
+
+test('concurrent guarded consent writes admit only one revision owner', () => withBadgeFixture(async f => {
+  const revision = f.h.state.fallbackConsentRevision;
+  const responses = await Promise.all([
+    f.consent({ enabled: true, expectedRevision: revision }),
+    f.consent({ enabled: false, expectedRevision: revision })
+  ]);
+  assert.deepEqual(responses.map(response => response.status).sort(), [200, 409]);
+  const winner = responses.find(response => response.status === 200);
+  const rejected = responses.find(response => response.status === 409);
+  assert.equal(rejected.body.code, 'STALE_CONSENT_REVISION');
+  assert.equal(rejected.body.state.fallbackConsentRevision, winner.body.fallbackConsentRevision);
+  assert.equal(rejected.body.state.allowOpenAiFallback, winner.body.allowOpenAiFallback);
+}));
 
 const badgeRoundtrip = async f => {
   for (const desired of [true, false]) {

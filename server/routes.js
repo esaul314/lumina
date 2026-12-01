@@ -914,6 +914,22 @@ module.exports = function configureRoutes({
     res.json(buildStateResponse());
   });
 
+  // The comparison and dispatch initiation occur without an await between
+  // them; the dispatcher changes the revision synchronously on every consent
+  // intent, including legacy no-op revocations.
+  app.patch('/api/vision/fallback-consent', createAsyncRoute(async (req, res) => {
+    if (!requireDispatcher(res)) return;
+    const { enabled, expectedRevision } = req.body || {};
+    if (typeof enabled !== 'boolean' || typeof expectedRevision !== 'string' || !expectedRevision) {
+      return res.status(400).json({ error: 'A boolean and consent revision are required.' });
+    }
+    if (expectedRevision !== state.fallbackConsentRevision) {
+      return res.status(409).json({ code: 'STALE_CONSENT_REVISION', error: 'Consent state changed; review before trying again.', state: buildStateResponse() });
+    }
+    await dispatchCommand(decodeStatePatchCommand({ allowOpenAiFallback: enabled }));
+    return res.json(buildStateResponse());
+  }));
+
   const createAdminSecretRoute = ({ decode, secretName, unavailableMessage = 'Admin secret dispatcher unavailable.' }) => createCommandRoute({
     decode: (req) => decode(req.body),
     invalidMessage: 'Invalid admin secret payload.',

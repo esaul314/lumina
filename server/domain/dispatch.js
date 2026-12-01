@@ -1,5 +1,6 @@
 // @ts-check
 
+const { randomUUID } = require('node:crypto');
 const { hasDurableDisplayPreference, hasDurablePlaybackPreference } = require('./statePatch.js');
 const { reduceDomainCommand } = require('./reducer.js');
 const { applyDomainState, buildDomainState, buildSnapshot, syncLegacySnapshot } = require('./snapshot.js');
@@ -270,6 +271,14 @@ function createDomainDispatcher({
   startVisionAnalysisJob,
   triggerWeatherUpdate
 }) {
+  // The boot epoch rejects requests from older processes; the monotonic
+  // sequence lets clients order snapshots across HTTP and socket transports.
+  const consentEpoch = randomUUID();
+  let consentSequence = 0n;
+  const advanceConsentRevision = () => {
+    state.fallbackConsentRevision = `${consentEpoch}:${++consentSequence}`;
+  };
+  advanceConsentRevision();
   function refreshSnapshot() {
     return syncLegacySnapshot(state, collections, getRuntimeContext());
   }
@@ -341,6 +350,10 @@ function createDomainDispatcher({
   async function dispatchCommand(command, env = {}) {
     if (!command) {
       return null;
+    }
+
+    if (command.type === 'patch-state' && Object.prototype.hasOwnProperty.call(command.payload || {}, 'allowOpenAiFallback')) {
+      advanceConsentRevision();
     }
 
     /** @type {ReducerResult} */
