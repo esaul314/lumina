@@ -414,9 +414,10 @@ function GeneralSettingsTab({
                   onChange={(e) => actions.updateVisionConfig({ ...state.visionConfig, apiKey: e.target.value })} />
               </label>
             </div>
+            <p id="vision-fallback-privacy" className="vision-fallback-privacy">If enabled, photos may be sent to the fallback provider (OpenAI by default) when the primary API cannot analyze them.</p>
             <div className="vision-api-fallback-toggle">
               <span>Allow Fallback API</span>
-              <button type="button" role="switch" aria-label="Allow Fallback API"
+              <button type="button" role="switch" aria-label="Allow Fallback API" aria-describedby="vision-fallback-privacy"
                 aria-checked={Boolean(state.allowOpenAiFallback)} className="switch-wrapper tv-widget-switch"
                 onClick={() => actions.toggleAllowOpenAiFallback(!state.allowOpenAiFallback)}>
                 <span className={`switch-slider ${state.allowOpenAiFallback ? 'checked' : ''}`}></span>

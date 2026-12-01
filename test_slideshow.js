@@ -2009,6 +2009,9 @@ async function runVisionSettingsAccessibility(browser) {
       const url=section.getByLabel('Primary API URL',{exact:true}); await expect(url).toHaveValue('http://fixture.invalid/v1');
       const fallback=section.getByRole('switch',{name:'Allow Fallback API'});
       await expect(fallback).toHaveAttribute('aria-checked','false');
+      await expect(fallback).toHaveAccessibleDescription('If enabled, photos may be sent to the fallback provider (OpenAI by default) when the primary API cannot analyze them.');
+      await expect(section.locator('#vision-fallback-privacy')).toBeVisible();
+      await expect(remote.locator('#vision-fallback-privacy')).toHaveCount(1);
       await expect(section.getByLabel('Fallback Model',{exact:true})).toHaveCount(0);
       await fallback.focus(); await remote.keyboard.press('Space'); await expect(fallback).toHaveAttribute('aria-checked','true');
       assert.deepEqual(writes.at(-1),{allowOpenAiFallback:true});

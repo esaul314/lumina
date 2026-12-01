@@ -2728,6 +2728,7 @@ summary.remote-section-title::-webkit-details-marker {
 .vision-api-fields { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .vision-api-input { width: 100%; min-width: 0; min-height: 44px; box-sizing: border-box; background: rgba(0,0,0,.3); border: 1px solid rgba(255,255,255,.1); border-radius: 6px; color: #fff; padding: 6px 8px; font-size: .8rem; }
 .vision-api-input:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
+.vision-fallback-privacy { margin: 0; font-size: .8rem; line-height: 1.4; color: rgba(255,255,255,.75); }
 .vision-api-fallback-toggle { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: .8rem; }
 .vision-api-fallback { background: rgba(0,0,0,.15); padding: 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.03); }
 .news-mood-details { min-width: 0; }
