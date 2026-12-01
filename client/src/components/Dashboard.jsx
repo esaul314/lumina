@@ -1297,12 +1297,13 @@ function Dashboard({ state, socket, connectionInfo, fallbackAvailable = false, o
                     </div>
                     <input
                       type="range"
+                      aria-label="Split Crop/Zoom Balance"
                       min="0"
                       max="100"
                       value={state.splitCropPercent !== undefined ? state.splitCropPercent : 50}
                       onChange={(e) => socket.emit('change-split-crop', parseInt(e.target.value))}
                       style={{ width: '100%' }}
-                      className="split-crop-slider"
+                      className="split-crop-slider settings-range"
                     />
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.65rem', opacity: 0.4, marginTop: '4px' }}>
                       <span>Fit (0%)</span>
@@ -1330,16 +1331,18 @@ function Dashboard({ state, socket, connectionInfo, fallbackAvailable = false, o
                   <div style={{ padding: '10px 14px', background: 'rgba(0, 0, 0, 0.25)', borderRadius: '8px', margin: '4px 0', border: '1px solid rgba(255,255,255,0.05)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', opacity: 0.7, marginBottom: '6px' }}>
                       <span>Night/Evening Photo ratio</span>
-                      <span style={{ fontWeight: 600, color: 'var(--accent-color)' }}>{state.nightPercentage || 50}%</span>
+                      <span style={{ fontWeight: 600, color: 'var(--accent-color)' }}>{state.nightPercentage ?? 50}%</span>
                     </div>
                     <input
                       type="range"
+                      aria-label="Night/Evening Photo ratio"
                       min="0"
                       max="100"
                       step="5"
-                      value={state.nightPercentage || 50}
+                      value={state.nightPercentage ?? 50}
                       onChange={(e) => socket.emit('change-night-percentage', parseInt(e.target.value))}
-                      style={{ width: '100%', accentColor: 'var(--accent-color)', cursor: 'pointer', height: '4px', border: 'none', background: 'rgba(255,255,255,0.1)', borderRadius: '2px' }}
+                      className="split-crop-slider settings-range"
+                      style={{ width: '100%' }}
                     />
                   </div>
                 )}

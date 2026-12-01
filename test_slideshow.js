@@ -168,7 +168,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     socket.on('report-tv-viewport', payload => { reportedViewport = payload; });
     socket.on('trigger-recrawl', payload => events.push({ event: 'trigger-recrawl', payload }));
     socket.on('toggle-allow-openai-fallback', payload => events.push({ event: 'toggle-allow-openai-fallback', payload }));
-    for (const event of ['change-scale-mode', 'toggle-split-portrait', 'toggle-align-time', 'toggle-align-weather']) {
+    for (const event of ['change-scale-mode', 'toggle-split-portrait', 'toggle-align-time', 'toggle-align-weather', 'change-split-crop', 'change-night-percentage']) {
       socket.on(event, payload => events.push({ event, payload }));
     }
     const supported = new Set(['next-photo', 'mark-photo-broken', 'report-photo-metadata']);
@@ -5193,9 +5193,43 @@ async function runDashboardControlsAccessibility(browser) {
       if (item.field === 'splitPortrait') await expect(drawer.getByText('Split Crop/Zoom Balance')).toHaveCount(0);
       if (item.field === 'alignTimeOfDay') await expect(drawer.getByText('Night/Evening Photo ratio')).toHaveCount(0);
     }
+    // Slider state is server-owned; exercise endpoints and actual socket intents.
+    Object.assign(fixture.state, { splitPortrait: true, alignTimeOfDay: true, splitCropPercent: 0, nightPercentage: 0 });
+    fixture.broadcastStateSync();
+    const sliders = [
+      { name: 'Split Crop/Zoom Balance', event: 'change-split-crop', field: 'splitCropPercent' },
+      { name: 'Night/Evening Photo ratio', event: 'change-night-percentage', field: 'nightPercentage' }
+    ];
+    for (const item of sliders) {
+      const control = drawer.getByRole('slider', { name: item.name, exact: true });
+      await expect(control).toHaveValue('0');
+      await expect(control.locator('..')).toContainText('0%');
+      const prior = fixture.events.filter(entry => entry.event === item.event).length;
+      await control.focus(); await page.keyboard.press('End');
+      await expect.poll(() => fixture.events.filter(entry => entry.event === item.event).length).toBe(prior + 1);
+      assert.equal(fixture.events.filter(entry => entry.event === item.event).at(-1).payload, 100);
+      fixture.state[item.field] = 100; fixture.broadcastStateSync();
+      await expect(control).toHaveValue('100');
+      await expect(control.locator('..')).toContainText('100%');
+      await control.focus(); await page.keyboard.press('Home');
+      await expect.poll(() => fixture.events.filter(entry => entry.event === item.event).length).toBe(prior + 2);
+      assert.equal(fixture.events.filter(entry => entry.event === item.event).at(-1).payload, 0);
+      fixture.state[item.field] = 0; fixture.broadcastStateSync();
+      await expect(control).toHaveValue('0');
+    }
+    // Bypass fixture snapshot defaults to exercise browser fallback itself.
+    fixture.emitJob('state-sync', { ...fixture.state, nightPercentage: null, splitCropPercent: undefined });
+    for (const item of sliders) await expect(drawer.getByRole('slider', { name: item.name, exact: true })).toHaveValue('50');
+    fixture.state.nightPercentage = 0; fixture.broadcastStateSync();
+    await expect(drawer.getByRole('slider', { name: 'Night/Evening Photo ratio', exact: true })).toHaveValue('0');
     await drawer.evaluate(el => { el.style.transition = 'none'; });
     await page.setViewportSize({ width: 320, height: 700 });
     await page.clock.runFor(1000);
+    for (const item of sliders) {
+      const control = drawer.getByRole('slider', { name: item.name, exact: true });
+      await control.scrollIntoViewIfNeeded(); const box = await control.boundingBox();
+      assert.ok(box && box.x >= 0 && box.x + box.width <= 320 && box.width >= 44 && box.height >= 44, item.name + ' narrow 44px target');
+    }
     for (const item of cases) {
       const control = page.getByRole('switch', { name: item.name, exact: true });
       await control.scrollIntoViewIfNeeded();
@@ -5207,6 +5241,7 @@ async function runDashboardControlsAccessibility(browser) {
     await page.getByRole('button', { name: 'Close Quick Settings', exact: true }).click();
     await expect(drawer).toHaveAttribute('inert', '');
     await expect(page.locator('.desktop-settings-btn')).toBeFocused();
+    for (const item of sliders) { const control = drawer.getByRole('slider', { name: item.name, exact: true, includeHidden: true }); await control.focus(); assert.equal(await control.evaluate(el => document.activeElement === el), false); }
   });
   console.log('PASS: Dashboard controls keyboard, state, event parity and narrow layout');
 }
