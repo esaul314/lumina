@@ -1,7 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Sun, Cloud, CloudRain, CloudSnow, MapPin, Settings, X, Check, RefreshCw, Droplets } from 'lucide-react';
-import { readJson, requestJson } from '../api/jsonClient.js';
-import { parseConsentRevision, compareConsentRevisions } from '../state/consentRevision.js';
+import { readJson } from '../api/jsonClient.js';
+import { parseConsentRevision } from '../state/consentRevision.js';
 import { patchState, selectCategories, setScreensaverActive as requestScreensaverState } from '../api/luminaClient';
 import {
   isCategorySelected,
@@ -75,103 +75,17 @@ function IndoorSparkline({ chart }) {
   </figure>;
 }
 
-function Dashboard({ state, socket, connectionInfo, fallbackAvailable = false, onFallbackRefresh, allowScreensaverDismissal = false }) {
+function Dashboard({ state, socket, connectionInfo, fallbackAvailable = false, fallbackConsent, allowScreensaverDismissal = false }) {
+  const { consentChange, consentNotice, changeFallbackConsent, revokeFallbackAndUnlock } = fallbackConsent;
   const [currentTime, setCurrentTime] = useState(new Date());
   const [weather, setWeather] = useState(null);
   const [environment, setEnvironment] = useState(/** @type {import('../state/environmentHistory.js').EnvironmentStatusSnapshot|null} */ (null));
   const [activeSlides, setActiveSlides] = useState([]);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  // A request can outlive this component or a page reload; retain uncertainty
-  // in this tab until an acknowledged response and matching snapshot arrive.
-  const consentStorageKey = 'lumina.dashboard.fallback-consent.pending';
-  const [consentChange, setConsentChange] = useState(() => {
-    try {
-      return { phase: sessionStorage.getItem(consentStorageKey) ? 'uncertain' : 'ready', expected: null };
-    } catch {
-      return { phase: 'uncertain', expected: null };
-    }
-  });
-  const [consentNotice, setConsentNotice] = useState('');
-  const consentLocked = useRef(consentChange.phase !== 'ready');
-  const consentGeneration = useRef(0);
-
-  useEffect(() => {
-    if (consentChange.phase === 'confirmed' && state.allowOpenAiFallback === consentChange.expected) {
-      try {
-        sessionStorage.removeItem(consentStorageKey);
-        consentLocked.current = false;
-        setConsentChange({ phase: 'ready', expected: null });
-      } catch {
-        setConsentChange({ phase: 'uncertain', expected: null });
-      }
-    }
-  }, [consentChange, state.allowOpenAiFallback]);
-
-  const changeFallbackConsent = async () => {
-    if (consentLocked.current || !fallbackAvailable || !socket.connected || !parseConsentRevision(state.fallbackConsentRevision)) return;
-    const expected = !state.allowOpenAiFallback;
-    const generation = ++consentGeneration.current;
-    setConsentNotice('');
-    consentLocked.current = true;
-    try {
-      sessionStorage.setItem(consentStorageKey, '1');
-    } catch {
-      setConsentChange({ phase: 'uncertain', expected });
-      return;
-    }
-    setConsentChange({ phase: 'pending', expected });
-    try {
-      const result = await requestJson('/api/vision/fallback-consent', { method: 'PATCH', body: { enabled: expected, expectedRevision: state.fallbackConsentRevision } });
-      if (generation !== consentGeneration.current) return;
-      if (result.allowOpenAiFallback !== expected || compareConsentRevisions(result.fallbackConsentRevision, state.fallbackConsentRevision) !== 1) throw new Error('Unexpected consent state');
-      setConsentChange({ phase: 'confirmed', expected });
-    } catch (error) {
-      if (generation !== consentGeneration.current) return;
-      const snapshot = error?.payload?.state;
-      if (error?.status === 409 && error?.payload?.code === 'STALE_CONSENT_REVISION'
-          && typeof snapshot?.allowOpenAiFallback === 'boolean' && compareConsentRevisions(snapshot?.fallbackConsentRevision, state.fallbackConsentRevision) === 1) {
-        try {
-          onFallbackRefresh(snapshot);
-          sessionStorage.removeItem(consentStorageKey);
-          consentLocked.current = false;
-          setConsentNotice('Settings changed; review the current setting and try again.');
-          setConsentChange({ phase: 'ready', expected: null });
-          return;
-        } catch {
-          // Fail closed if the snapshot or local marker cannot be applied.
-        }
-      }
-      setConsentChange({ phase: 'uncertain', expected });
-    }
-  };
-
   const [showCursor, setShowCursor] = useState(true);
   const settingsTriggerRef = useRef(null);
   const cursorTimeoutRef = useRef(null);
 
-
-  const recoveryPending = useRef(false);
-  const revokeFallbackAndUnlock = async () => {
-    if (recoveryPending.current || !fallbackAvailable || !socket.connected) return;
-    recoveryPending.current = true;
-    // Ignore any late response from the original request after the revoke.
-    consentGeneration.current++;
-    setConsentChange(current => ({ ...current, phase: 'recovering' }));
-    try {
-      // An acknowledged revoke invalidates any earlier conditional Dashboard
-      // request, even if that request has not reached the server yet.
-      const snapshot = await patchState({ allowOpenAiFallback: false });
-      if (snapshot.allowOpenAiFallback !== false || compareConsentRevisions(snapshot.fallbackConsentRevision, state.fallbackConsentRevision) !== 1) throw new Error('Revoke not confirmed');
-      onFallbackRefresh(snapshot);
-      sessionStorage.removeItem(consentStorageKey);
-      consentLocked.current = false;
-      setConsentChange({ phase: 'ready', expected: null });
-    } catch {
-      setConsentChange({ phase: 'uncertain', expected: null });
-    } finally {
-      recoveryPending.current = false;
-    }
-  };
 
   const dismissalPendingRef = useRef(false);
   const particleCanvasRef = useRef(null);

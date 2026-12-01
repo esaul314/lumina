@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { io } from 'socket.io-client';
 import Dashboard from './components/Dashboard';
 import RemoteControl from './components/RemoteControl';
+import { useFallbackConsent } from './hooks/useFallbackConsent';
 import {
   applyPhotoEvent,
   normalizeSnapshotResponse,
@@ -145,6 +146,17 @@ function App() {
     setDeviceMode(prev => prev === 'tv' ? 'remote' : 'tv');
   };
 
+  const fallbackAvailable = connected && freshSnapshot;
+  const onFallbackRefresh = snapshot => setState(previous => {
+    if (!previous) return previous;
+    const ordering = compareConsentRevisions(snapshot.fallbackConsentRevision, previous.fallbackConsentRevision);
+    if (ordering === null || ordering < 0) return previous;
+    return { ...previous, allowOpenAiFallback: snapshot.allowOpenAiFallback,
+      fallbackConsentRevision: snapshot.fallbackConsentRevision,
+      config: previous.config ? { ...previous.config, allowOpenAiFallback: snapshot.allowOpenAiFallback } : previous.config };
+  });
+  const fallbackConsent = useFallbackConsent(state, socket, fallbackAvailable, onFallbackRefresh);
+
   // Show a premium glassmorphic loader while initial state syncing happens
   if (!state) {
     return (
@@ -209,27 +221,20 @@ function App() {
         <RemoteControl 
           state={state} 
           socket={socket} 
-          setClientState={setState}
+          setClientState={update => setState(previous => {
+            const next = typeof update === 'function' ? update(previous) : update;
+            return mergeSocketConsent(previous, next, false);
+          })}
+          fallbackAvailable={fallbackAvailable}
+          fallbackConsent={fallbackConsent}
           connectionInfo={connectionInfo}
         />
       ) : (
         <Dashboard 
           state={state} 
           socket={socket} 
-          fallbackAvailable={connected && freshSnapshot}
-          onFallbackRefresh={snapshot => setState(previous => {
-            if (!previous) return previous;
-            // A socket update received during the HTTP request owns the newer
-            // state unless it is the same revision as this acknowledgement.
-            const ordering = compareConsentRevisions(snapshot.fallbackConsentRevision, previous.fallbackConsentRevision);
-            if (ordering === null || ordering < 0) return previous;
-            return {
-              ...previous,
-              allowOpenAiFallback: snapshot.allowOpenAiFallback,
-              fallbackConsentRevision: snapshot.fallbackConsentRevision,
-              config: previous.config ? { ...previous.config, allowOpenAiFallback: snapshot.allowOpenAiFallback } : previous.config
-            };
-          })}
+          fallbackAvailable={fallbackAvailable}
+          fallbackConsent={fallbackConsent}
           connectionInfo={connectionInfo}
           allowScreensaverDismissal={isKioskSession}
         />

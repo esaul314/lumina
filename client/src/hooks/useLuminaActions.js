@@ -218,7 +218,6 @@ export function useLuminaActions(socket, setState) {
     updateVisionConfig: (config) => {
       patchStateField('visionConfig')(config);
     },
-    toggleAllowOpenAiFallback: patchStateField('allowOpenAiFallback'),
     toggleAutoLocation: patchStateField('autoLocation'),
     updateManualLocation: patchStateField('manualLocation'),
     updateExcludedKeywords: patchStateField('excludedKeywords'),

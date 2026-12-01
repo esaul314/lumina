@@ -5310,12 +5310,189 @@ async function runDashboardFeedThemeAccessibility(browser) {
   console.log('PASS: Dashboard feed/theme accessibility and transport');
 }
 
+async function runRemoteConsentGuardProbe(browser) {
+  await withFixture(browser, async ({page,fixture}) => {
+    fixture.state.allowOpenAiFallback = false;
+    const writes = [];
+    page.on('request', req => {
+      const url = new URL(req.url());
+      if (req.method() === 'PATCH' && (url.pathname === '/api/state' || url.pathname === '/api/vision/fallback-consent'))
+        writes.push({path: url.pathname, body: req.postDataJSON()});
+    });
+    await page.goto(fixture.url + '/?mode=remote');
+    await page.getByRole('button', {name:'System',exact:true}).click();
+    const initialRevision = fixture.state.fallbackConsentRevision;
+    assert.equal(typeof initialRevision, 'string');
+    const control = page.getByRole('switch',{name:'Allow Fallback API',exact:true});
+    await control.focus(); await page.keyboard.press('Space');
+    await expect.poll(() => writes.length).toBe(1);
+    assert.deepEqual(writes[0], {path:'/api/vision/fallback-consent',body:{enabled:true,expectedRevision:initialRevision}},
+      'current remote consent must be revision guarded, not unconditional');
+  });
+  // Matching older socket state cannot confirm a newer HTTP acknowledgement.
+  for (const finalOffset of [2n, 3n]) {
+    await withFixture(browser, async ({page, fixture}) => {
+      fixture.state.allowOpenAiFallback = false;
+      await page.goto(fixture.url + '/?mode=remote');
+      await page.getByRole('button', {name:'System', exact:true}).click();
+      const control = page.getByRole('switch', {name:'Allow Fallback API', exact:true});
+      await expect(control).toBeEnabled();
+      const initial = fixture.state.fallbackConsentRevision;
+      const [epoch, sequence] = initial.split(':');
+      const revision = offset => `${epoch}:${BigInt(sequence) + offset}`;
+      let releaseResponse;
+      let requestCount = 0;
+      await page.route('**/api/vision/fallback-consent', async route => {
+        if (route.request().method() !== 'PATCH') return route.continue();
+        requestCount++;
+        assert.deepEqual(route.request().postDataJSON(), {enabled:true, expectedRevision:initial});
+        await new Promise(resolve => { releaseResponse = resolve; });
+        await route.fulfill({status:200, contentType:'application/json', body:JSON.stringify({
+          allowOpenAiFallback:true, fallbackConsentRevision:revision(2n)
+        })});
+      });
+      await control.click();
+      await expect.poll(() => typeof releaseResponse).toBe('function');
+      await expect(control).toBeDisabled();
+      fixture.state.allowOpenAiFallback = true;
+      fixture.state.fallbackConsentRevision = revision(1n);
+      fixture.broadcastStateSync();
+      await expect(control).toHaveAttribute('aria-checked', 'true');
+      await expect(control).toBeDisabled();
+      const response = page.waitForResponse(r => r.url().endsWith('/api/vision/fallback-consent') && r.request().method() === 'PATCH');
+      releaseResponse();
+      assert.equal((await response).status(), 200);
+      // Allow the delivered response and React effects to run before checking the lock.
+      await page.clock.runFor(100);
+      await expect(control).toBeDisabled();
+      assert.equal(await page.evaluate(() => sessionStorage.getItem('lumina.dashboard.fallback-consent.pending')), '1');
+      await control.evaluate(button => button.click());
+      assert.equal(requestCount, 1, 'older matching snapshot must not admit another write');
+      fixture.state.fallbackConsentRevision = revision(finalOffset);
+      fixture.broadcastStateSync();
+      await expect(control).toBeEnabled();
+      await expect(control).toHaveAttribute('aria-checked', 'true');
+      assert.equal(await page.evaluate(() => sessionStorage.getItem('lumina.dashboard.fallback-consent.pending')), null);
+      assert.equal(requestCount, 1);
+    });
+  }
+  // A legacy no-op revoke fences a delayed guarded remote enable.
+  await withFixture(browser, async ({fixture, page}) => {
+    fixture.state.allowOpenAiFallback = false;
+    await page.goto(fixture.url + '/?mode=remote');
+    await page.getByRole('button', {name:'System', exact:true}).click();
+    const control = page.getByRole('switch', {name:'Allow Fallback API', exact:true});
+    await expect(control).toBeEnabled();
+    let release, status, requests = 0;
+    await page.route('**/api/vision/fallback-consent', async route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      requests++;
+      await new Promise(resolve => { release = resolve; });
+      const response = await route.fetch();
+      status = response.status();
+      await route.fulfill({response});
+    });
+    await control.click();
+    await expect.poll(() => typeof release).toBe('function');
+    assert.equal((await page.request.patch(fixture.url + '/api/state', {data:{allowOpenAiFallback:false}})).status(), 200);
+    release();
+    await expect.poll(() => status).toBe(409);
+    await expect(control).toBeEnabled();
+    await expect(page.getByText('Settings changed; review the current setting and try again.')).toBeVisible();
+    assert.equal(requests, 1);
+    assert.equal(fixture.state.allowOpenAiFallback, false);
+  }, landscapePhotos(), {actualStateRoute:true});
+  // Lost response remains locked across reload; explicit revoke fences delayed enable.
+  await withFixture(browser, async ({fixture, page}) => {
+    fixture.state.allowOpenAiFallback = false;
+    await page.goto(fixture.url + '/?mode=remote');
+    await page.getByRole('button', {name:'System', exact:true}).click();
+    let requests = 0, expectedRevision;
+    await page.route('**/api/vision/fallback-consent', route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      requests++;
+      expectedRevision = route.request().postDataJSON().expectedRevision;
+      return route.abort();
+    });
+    let control = page.getByRole('switch', {name:'Allow Fallback API', exact:true});
+    await expect(control).toBeEnabled();
+    await control.click();
+    await expect(page.getByText(/Change not confirmed; it may still apply/)).toBeVisible();
+    await expect(control).toBeDisabled();
+    await page.reload();
+    await page.getByRole('button', {name:'System', exact:true}).click();
+    control = page.getByRole('switch', {name:'Allow Fallback API', exact:true});
+    await expect(control).toBeDisabled();
+    await page.getByRole('button', {name:'Turn off fallback and unlock this switch'}).click();
+    await expect(control).toBeEnabled();
+    assert.equal(fixture.state.allowOpenAiFallback, false);
+    assert.equal((await page.request.patch(fixture.url + '/api/vision/fallback-consent', {data:{enabled:true,expectedRevision}})).status(), 409);
+    assert.equal(fixture.state.allowOpenAiFallback, false);
+    assert.equal(requests, 1, 'uncertain request is not replayed');
+  }, landscapePhotos(), {actualStateRoute:true});
+  // Legacy snapshots and disconnected/reconnecting clients must fail closed.
+  await withFixture(browser, async ({fixture, page}) => {
+    let writes = 0;
+    page.on('request', req => { if (req.method() === 'PATCH' && new URL(req.url()).pathname === '/api/vision/fallback-consent') writes++; });
+    const revision = fixture.state.fallbackConsentRevision;
+    fixture.state.fallbackConsentRevision = undefined;
+    await page.goto(fixture.url + '/?mode=remote');
+    await page.getByRole('button', {name:'System', exact:true}).click();
+    const control = page.getByRole('switch', {name:'Allow Fallback API', exact:true});
+    await expect(control).toBeDisabled();
+    await expect(page.getByText(/server does not support protected consent changes/)).toBeVisible();
+    fixture.state.fallbackConsentRevision = revision;
+    fixture.broadcastStateSync();
+    await expect(control).toBeEnabled();
+    await page.evaluate(() => window.__socket.disconnect());
+    await expect(control).toBeDisabled();
+    await control.evaluate(button => button.click());
+    assert.equal(await page.evaluate(() => window.__socket.sendBuffer.length), 0);
+    fixture.holdInitialSync(true);
+    await page.evaluate(() => window.__socket.connect());
+    await expect.poll(() => page.evaluate(() => window.__socket.connected)).toBe(true);
+    await expect(control).toBeDisabled();
+    fixture.holdInitialSync(false);
+    fixture.broadcastStateSync();
+    await expect(control).toBeEnabled();
+    assert.equal(writes, 0, 'offline and legacy states must not trigger writes');
+  }, landscapePhotos(), {actualStateRoute:true});
+  // The shared owner keeps uncertainty across an in-app Remote-to-Dashboard mode switch.
+  await withFixture(browser, async ({fixture, page}) => {
+    fixture.state.allowOpenAiFallback = false;
+    await page.goto(fixture.url + '/?mode=remote');
+    await page.getByRole('button', {name:'System', exact:true}).click();
+    let requests = 0;
+    await page.route('**/api/vision/fallback-consent', route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      requests++;
+      return route.abort();
+    });
+    const remote = page.getByRole('switch', {name:'Allow Fallback API', exact:true});
+    await expect(remote).toBeEnabled();
+    await remote.click();
+    await expect(page.getByText(/Change not confirmed; it may still apply/)).toBeVisible();
+    await page.locator('.device-mode-switch').click();
+    await page.locator('.desktop-settings-btn').evaluate(button => button.click());
+    const dashboard = page.getByRole('switch', {name:'Allow Vision Fallback'});
+    await expect(dashboard).toBeDisabled();
+    await page.getByRole('button', {name:'Turn off fallback and unlock this switch'}).click();
+    await expect(dashboard).toBeEnabled();
+    await expect(dashboard).toHaveAttribute('aria-checked', 'false');
+    assert.equal(fixture.state.allowOpenAiFallback, false);
+    assert.equal(requests, 1);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('lumina.dashboard.fallback-consent.pending')), null);
+  }, landscapePhotos(), {actualStateRoute:true});
+  console.log('PASS: remote consent request is revision guarded and waits for the acknowledged snapshot');
+}
+
 async function main() {
   const browser = await chromium.launch({
     executablePath: process.env.LUMINA_CHROMIUM_PATH || '/usr/bin/chromium-browser',
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if(process.env.LUMINA_TEST_ONLY_REMOTE_CONSENT==='1'){await runRemoteConsentGuardProbe(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_FEEDS==='1'){await runDashboardFeedThemeAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_FALLBACK==='1'){await runDashboardFallbackAccess(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_CONTROLS==='1'){await runDashboardControlsAccessibility(browser);return;}
@@ -5436,6 +5613,7 @@ async function main() {
     await runPoolCatalogueRecovery(browser);
     await runEnvironmentAdminRecovery(browser);
     await runRecrawlFeedback(browser);
+    await runRemoteConsentGuardProbe(browser);
     await runDashboardFallbackAccess(browser);
     await runDashboardControlsAccessibility(browser);
     await runDashboardFeedThemeAccessibility(browser);

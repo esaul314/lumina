@@ -86,7 +86,7 @@ function formatTvPreviewMetaLabel(displayInfo, viewport) {
   return displayName;
 }
 
-function RemoteControl({ state, socket, setClientState, connectionInfo }) {
+function RemoteControl({ state, socket, setClientState, connectionInfo, fallbackAvailable, fallbackConsent }) {
   // One bounded private session survives panel/inspector unmounts, never browser storage.
   const commentSession = useState([]);
   const curationSession = useState([]);
@@ -783,6 +783,8 @@ function RemoteControl({ state, socket, setClientState, connectionInfo }) {
 
       {activeTab === 'settings' && (
         <SystemSettingsTab
+          fallbackAvailable={fallbackAvailable}
+          fallbackConsent={fallbackConsent}
           state={state}
           actions={actions}
           connectionInfo={connectionInfo}
