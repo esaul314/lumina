@@ -952,3 +952,25 @@ transitions and focused built-headless probes passed. Bound958shared/424native/
 60browser journeys, lint/private build pass. Strict203/17/43 and four lint warnings
 remain inherited; physical/AT/provider/performance acceptance unverified. Initial
 source-only acceptance was followed by the separately authorized1.1.18 release above.
+
+
+## Dashboard fallback consent protocol
+
+The Dashboard explains the potential photo transfer before enabling Vision
+fallback. Its guarded consent request sends the last observed server revision.
+The single server process generates a fresh epoch at startup and advances a
+monotonic revision for every consent intent, including an explicit no-op revoke
+through a legacy path. The Dashboard can order same-epoch socket and HTTP state. An obsolete guarded request receives a 409 with the current state; it is
+not retried automatically.
+
+A network failure can leave the outcome unknown. The Dashboard retains that
+uncertainty for the tab, including reloads, and offers an explicit **Turn off
+fallback and unlock** action. A confirmed revoke invalidates earlier guarded
+Dashboard requests; if the revoke itself cannot be confirmed, the switch remains
+locked. Browser storage failure also fails closed.
+
+This is not a global ordering guarantee: older unconditional REST or socket
+clients remain supported and a delayed legacy enable can still follow a newer
+revoke. Refresh older Dashboard tabs to use the guarded path. A current client
+connected to an older server without the revision disables the guarded switch
+rather than falling back to an unprotected write.
