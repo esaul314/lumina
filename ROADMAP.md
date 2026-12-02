@@ -143,7 +143,24 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.68, guarded feed-source saves
+## Current release — 1.1.69, Google image cache integrity
+
+Release source `194401d` prevents newly fetched non-default-size or cropped
+Google image responses from replacing the shared per-photo playback cache.
+Only responses requested as the default 2560×1440 uncropped render are eligible
+for that cache. Isolated real-route/service/file tests cover smaller, larger,
+cropped, Picker-refresh and overlapping requests. Existing files are left
+untouched and have unknown provenance; this does not repair a file previously
+cached at the wrong size. A cache hit may still return the same full cached bytes
+for a smaller request. Uncached variants are not stored and can require repeated
+provider requests.
+
+No actual Google provider, physical display or live rollback was exercised.
+A downgrade to 1.1.68 or earlier restores the shared-cache overwrite risk.
+Other generic and no-dispatch legacy collection writers remain unguarded; the
+three commissioned milestones remain open.
+
+## Previous release — 1.1.68, guarded feed-source saves
 
 Release source `51e5c8a` extends duplicate refusal to source configuration
 saves and each snapshot write in an HTTP pool-settings batch. An isolated
@@ -2786,6 +2803,14 @@ bounded payload/DOM/image loads, lazy thumbnails, visible progress, cancelled/ig
 obsolete responses, honest partial/unknown counts and context-preserving retry. Do
 not reuse full-pool endpoints as unbounded gallery payloads or add an index/database
 without measured need.
+
+**Google cache integrity increment (1.1.69):** a small or cropped request used
+to populate the single per-photo playback cache, so a later full-screen request
+could receive those bytes. The service now caches only default-size uncropped
+requests; isolated HTTP/file tests cover the original failure and concurrent
+ordering. Existing files are not classified or repaired, cache hits need not
+honor requested dimensions, and uncached variants can refetch. This is not a
+thumbnail delivery solution or acceptance of G2.2.
 
 #### G3 — Find the right images (P0; scoped browsing contracts)
 
