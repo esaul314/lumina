@@ -4167,7 +4167,14 @@ async function runIndoorPolish(browser) {
         ]) {
           fixture.environmentControl.current = { ...current, units: { temperature: unit } }; project = change;
           await page.clock.setSystemTime(new Date(current.observedAt)); const before = replies;
-          await page.clock.fastForward(60000); await expect.poll(() => replies).toBeGreaterThan(before); await page.clock.runFor(50);
+          await page.clock.fastForward(60000); await expect.poll(() => replies).toBeGreaterThan(before);
+          // ponytail: a fulfilled response is not a React commit; measure only the rendered case.
+          const indoor = page.locator('.indoor-environment');
+          await expect(indoor).toHaveClass(name === 'stale' ? /\bstale\b/ : /^(?!.*\bstale\b).*$/);
+          const expectedReading = name === 'missing' ? 'Current reading unavailable'
+            : name === 'wrapped' ? '100.0% RH' : '50.0% RH';
+          await expect(indoor.locator('.indoor-readings')).toContainText(expectedReading);
+          if (name !== 'missing') await expect(indoor.locator('.indoor-readings')).toContainText('°' + unit);
           const geometry = await page.evaluate(() => {
             const box = el => { const r = el.getBoundingClientRect(); return { left:r.left, top:r.top, width:r.width, height:r.height, bottom:r.bottom }; };
             const card = document.querySelector('.weather-widget'), reading = card.querySelector('.indoor-readings'), chart = card.querySelector('.indoor-sparkline');
