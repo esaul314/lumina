@@ -1,6 +1,6 @@
 # Lumina Product Roadmap
 
-Last updated: 2026-12-01
+Last updated: 2026-12-02
 
 ## Milestone → epic → story portfolio
 
@@ -143,7 +143,24 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.71, faster gallery sorting
+## Current release — 1.1.72, safer global exclusions
+
+Release source `fc42419` protects exclusion-containing HTTP settings saves with
+the existing strict duplicate-refusing snapshot writer. A failure may already
+have changed memory; the System panel retains the draft, reports an unconfirmed
+save, and offers an explicit retry of the same list with a warning that it may
+replace newer changes. Requests time out without automatic replay. Isolated real
+HTTP/file and mounted-browser fixtures cover duplicate disk and memory, failed
+writes, identical retry, reconstruction, bad acknowledgement and a stalled
+request. Existing display-preference browser checks passed.
+
+Legacy socket exclusion updates and other generic or no-dispatch collection
+writers remain unguarded; this is not a global duplicate guarantee or identity
+migration. Offline previous-codec rollback fixtures passed; a live rollback,
+physical display and actual providers were not tested. The three commissioned
+milestones remain open.
+
+## Previous release — 1.1.71, faster gallery sorting
 
 Release source `d7e3c80` normalizes each filtered gallery sort key once rather
 than during every comparison. In a controlled 10,000-row synthetic test on
@@ -2698,6 +2715,12 @@ provider behavior, general retry semantics, or the whole job-service lifecycle.
 A duplicate guard must protect startup and all snapshot writers and make each
 affected transport and job report the outcome truthfully before it can be called
 safe.
+
+**Global exclusion snapshot guard (deployed in 1.1.72):** the modern HTTP
+exclusion patch refuses duplicate-containing disk or proposed memory and
+reports a failed write. The explicit identical retry performs a real save.
+Legacy socket exclusion commands retain the older unguarded writer; this is
+not a cross-process lock, rollback or automatic recovery.
 
 **Policy-only snapshot guard (deployed in 1.1.64):** the existing strict
 pool-policy writer uses the same duplicate refusal; the real policy-only HTTP
