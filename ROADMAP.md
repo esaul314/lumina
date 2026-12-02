@@ -2442,6 +2442,22 @@ fence, and forward reconciliation against latest data—not restoration of a sta
 whole snapshot. No automatic URL canonicalization, silent conflict choice or
 production data rewrite is approved by this analysis.
 
+**Guard integration constraint:** the ordinary collection writer logs and
+swallows errors unless its caller opts into strict mode; crawler and vision paths
+therefore cannot be assumed to report a blocked save. Strict display/policy paths
+propagate failure after applying memory, so failure is not rollback. One isolated
+actual-HTTP/dispatcher fixture injects a display-write failure: the first PATCH
+returns 500 with memory changed and disk unchanged; an identical retry after the
+writer recovers calls it again and updates the fixture file. A disabled-writer
+control fails that disk assertion. In a separate isolated fixture, the actual
+recrawl pass using the composed best-effort writer continues and broadcasts its
+in-memory update even when an injected writer failure leaves the file unchanged;
+a strict-throw control rejects instead. These tests do not establish real disk or
+provider behavior, general retry semantics, or the whole job-service lifecycle.
+A duplicate guard must protect startup and all snapshot writers and make each
+affected transport and job report the outcome truthfully before it can be called
+safe.
+
 **G0.3 — Define manual-feed semantics and ownership.** As a curator, know whether
 membership is an explicit saved selection or a dynamic rule. Decide snapshot order,
 append/replace/remove, rename/duplicate/delete, missing placeholders, source retention
