@@ -847,6 +847,46 @@ test('consent writer failure characterizes best-effort and mixed patch behavior'
   assert.equal(f.writes(), 2);
 }));
 
+// Isolated writer failure/retry characterization; not a real disk failure.
+test('identical display retry after an injected failure persists the acknowledged value', () => withBadgeFixture(async f => {
+  assert.equal(f.disk().widgets.qrcode, false);
+  f.fail(true);
+  const failed = await f.patch({ widgets: { qrcode: true } });
+  assert.equal(failed.status, 500);
+  assert.equal(f.h.state.widgets.qrcode, true);
+  assert.equal(f.disk().widgets.qrcode, false);
+  assert.equal(f.writes(), 1);
+  f.fail(false);
+  const retry = await f.patch({ widgets: { qrcode: true } });
+  assert.equal(retry.status, 200);
+  assert.equal(retry.body.widgets.qrcode, true);
+  assert.equal(f.disk().widgets.qrcode, true, 'retry must durably update the snapshot');
+  assert.equal(f.writes(), 2, 'identical retry invokes the file writer again');
+}, { raw: { feeds: { A: [{ url: 'fixture' }] }, widgets: { qrcode: false } } }));
+
+// Real recrawl pass with the composed best-effort writer and isolated I/O only.
+test('recrawl pass can report completion after a swallowed collection write failure', () => withBadgeFixture(async f => {
+  const { executeRecrawlPass } = require('./jobs/recrawl.js');
+  const collections = f.h.captured.domain.collections;
+  const prior = f.disk();
+  let broadcasts = 0;
+  f.fail(true);
+  const result = await executeRecrawlPass({
+    state:f.h.state, collections,
+    crawlCollections:async () => ({updatedCollections:{A:[{url:'fresh-fixture'}]},updatedAny:true}),
+    persistCollections:f.h.captured.domain.persistCollections,
+    buildActiveFeed:(_categories, rows) => rows.A,
+    getActiveCategories:() => ['A'],
+    broadcastStateSync:() => { broadcasts += 1; },
+    triggerImageAnalysisBackground:async () => {}, categories:['A']
+  });
+  assert.equal(f.writes(), 1);
+  assert.equal(result.updatedAny, true);
+  assert.equal(collections.A[0].url, 'fresh-fixture');
+  assert.equal(broadcasts, 1);
+  assert.deepEqual(f.disk(), prior, 'isolated file did not receive the recrawl update');
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
+
 test('concurrent guarded consent writes admit only one revision owner', () => withBadgeFixture(async f => {
   const revision = f.h.state.fallbackConsentRevision;
   const responses = await Promise.all([
