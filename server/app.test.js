@@ -934,6 +934,37 @@ test('identical display retry after an injected failure persists the acknowledge
   assert.equal(f.writes(), 2, 'identical retry invokes the file writer again');
 }, { raw: { feeds: { A: [{ url: 'fixture' }] }, widgets: { qrcode: false } } }));
 
+for (const setting of ['qrcode', 'blueLightFilter', 'unratedPlaybackWeight']) {
+  test(`strict ${setting} save refuses duplicates and retries honestly after fixture repair`, () => withBadgeFixture(async f => {
+    const clean = f.disk(), duplicate = structuredClone(clean);
+    duplicate.feeds.B = [{ ...duplicate.feeds.A[0], title:'Other occurrence' }];
+    const original = JSON.stringify(duplicate, null, 2) + '\n';
+    fs.writeFileSync(f.jsonPath, original);
+    const patch = setting === 'unratedPlaybackWeight' ? { unratedPlaybackWeight:4 } : { widgets:{ [setting]:true } };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await f.patch(patch);
+      assert.equal(result.status, 500);
+      assert.match(result.body.error, /duplicate photo urls.*memory/i);
+      assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), original);
+    }
+    fs.writeFileSync(f.jsonPath, JSON.stringify(clean)); // Fixture-only conflict resolution.
+    assert.equal((await f.patch(patch)).status, 200);
+    const stored = f.disk();
+    assert.equal(setting === 'unratedPlaybackWeight' ? stored.unratedPlaybackWeight : stored.widgets[setting],
+      setting === 'unratedPlaybackWeight' ? 4 : true);
+    assert.equal(f.writes(), 3, 'identical retry invokes the writer');
+  }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode:false, blueLightFilter:false }, unratedPlaybackWeight:10 } }));
+}
+
+test('strict display save refuses proposed in-memory duplicates with clean disk', () => withBadgeFixture(async f => {
+  const before = fs.readFileSync(f.jsonPath), collections = f.h.captured.domain.collections;
+  collections.B = [{ ...collections.A[0] }];
+  const result = await f.patch({ widgets:{ qrcode:true } });
+  assert.equal(result.status, 500);
+  assert.match(result.body.error, /duplicate photo urls/i);
+  assert.deepEqual(fs.readFileSync(f.jsonPath), before);
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode:false } } }));
+
 test('strict pool-policy save refuses disk duplicates and retries honestly after fixture repair', () => withBadgeFixture(async f => {
   const clean = f.disk(), duplicate = structuredClone(clean);
   duplicate.feeds.B = [{ ...duplicate.feeds.A[0], title:'Other occurrence' }];

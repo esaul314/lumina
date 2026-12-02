@@ -508,7 +508,7 @@ function createApplication() {
     // Policy and explicit display preference saves have narrow strict persistence/retry boundaries.
     persistCollections: saveCuratedCollections,
     persistPoolPolicy: (collections, state) => saveCuratedCollections(collections, state, { throwOnError: true, rejectDuplicateUrls: true }),
-    persistDisplayPreference: (collections, state) => saveCuratedCollections(collections, state, { throwOnError: true }),
+    persistDisplayPreference: (collections, state) => saveCuratedCollections(collections, state, { throwOnError: true, rejectDuplicateUrls: true }),
     persistEnvVars,
     io,
     getRuntimeContext,

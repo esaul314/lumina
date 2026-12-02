@@ -99,7 +99,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     commitPhotoCuration: payload => fixtureCodec.commitPhotoCuration(curationOptions(payload.url),payload),
     savePhotoComment: ({ url, comment, expected }) => commentStore.write({ url }, comment, expected),
     persistCollections: persistFixtureCollections,
-    persistDisplayPreference: (savedCollections, savedState) => persistFixtureCollections(savedCollections, savedState, { throwOnError: true }),
+    persistDisplayPreference: (savedCollections, savedState) => persistFixtureCollections(savedCollections, savedState, { throwOnError: true, rejectDuplicateUrls: true }),
     persistPoolPolicy: (savedCollections, savedState) => persistFixtureCollections(savedCollections, savedState, { throwOnError: true }),
     persistEnvVars: entries => persistence.env.push(structuredClone(entries))
   });
@@ -188,6 +188,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     holdInitialSync: value => { holdInitialSync = value; },
     get reportedViewport() { return reportedViewport; },
     saveLegacy: () => writerModule.exports.saveCuratedCollections(collections, state), readPersisted: () => JSON.parse(fs.readFileSync(commentPath, 'utf8')),
+    writePersistedFixture: value => fs.writeFileSync(commentPath, JSON.stringify(value)),
     readPersistedWidgets: () => fixtureCodec.loadCollectionsSnapshot({ jsonPath: commentPath,
       defaultCollections: {}, defaultState: {}, buildFeedConfigsFromKeywords: () => ({}) }).persistedState.widgets,
     readPersistedPolicy: () => fixtureCodec.loadCollectionsSnapshot({ jsonPath: commentPath,
@@ -1928,6 +1929,105 @@ async function runEnvironmentAdminRecovery(browser) {
     } finally { for (const item of held) await item.route.abort().catch(() => {}); await remote.close(); }
   });
   console.log(record ? 'RECORDED: environment admin partial-load baseline' : 'PASS: Environment admin independent partial-load recovery');
+}
+
+async function runBadgeDuplicateSafety(browser) {
+  for (const mode of ['remote', 'dashboard']) {
+    await withFixture(browser, async ({ page, fixture }) => {
+      fixture.state.widgets.qrcode = false;
+      fixture.broadcastStateSync();
+      const stored = fixture.readPersisted();
+      stored.feeds.Other = [{ ...stored.feeds.Fixture[0], title:'Other occurrence' }];
+      fixture.writePersistedFixture(stored);
+      const before = fixture.readPersisted();
+      const view = mode === 'remote' ? await page.context().newPage() : page;
+      await view.setViewportSize({ width:320, height:900 });
+      let release, requests = 0, closing = false;
+      const held = new Promise(resolve => { release = resolve; });
+      try {
+        await view.route('**/api/state', async route => {
+          if (route.request().method() !== 'PATCH') return route.continue();
+          requests++;
+          if (requests === 1) await held;
+          try { await route.continue(); } catch (error) { if (!closing) throw error; }
+        });
+        if (mode === 'remote') {
+          await view.goto(fixture.url + '/?mode=remote');
+          await view.getByRole('button', { name:'System', exact:true }).click();
+        } else {
+          await view.locator('.desktop-settings-btn').evaluate(button => button.click());
+        }
+        const toggle = view.getByRole('switch', { name:'QR & IP Badge', exact:true });
+        await toggle.focus(); await view.keyboard.press('Space');
+        await expect(toggle).toHaveAttribute('aria-disabled', 'true', { timeout:5000 });
+        await expect(toggle).toBeFocused();
+        await expect.poll(() => requests).toBe(1);
+        await view.keyboard.press('Enter');
+        assert.equal(requests, 1, 'pending QR request is not duplicated');
+        release();
+        const status = view.getByRole('status').filter({hasText:'Save not confirmed'});
+        await expect(status).toBeVisible();
+        await expect(status).toContainText('may replace newer changes');
+        assert.deepEqual(fixture.readPersisted(), before, 'duplicate fixture stays unchanged');
+        await view.unroute('**/api/state');
+        const retry = view.getByRole('button', {name:'Retry QR badge save',exact:true});
+        const retryBox = await retry.boundingBox();
+        assert.ok(retryBox && retryBox.width >= 44 && retryBox.height >= 44, 'retry target is at least 44px');
+        const attempts = fixture.persistence.collections.length;
+        await retry.click();
+        await expect.poll(() => fixture.persistence.collections.length).toBe(attempts + 1);
+        await expect(status).toBeVisible();
+        assert.deepEqual(fixture.readPersisted(), before);
+        const repaired = fixture.readPersisted(); delete repaired.feeds.Other;
+        fixture.writePersistedFixture(repaired); // Fixture-only resolution.
+        await retry.click();
+        await expect.poll(() => fixture.readPersisted().widgets?.qrcode ?? false).toBe(true);
+        await expect(status).toHaveCount(0);
+        await expect(toggle).toHaveAttribute('aria-checked', 'true');
+        await view.route('**/api/state', route => route.request().method() === 'PATCH'
+          ? route.fulfill({ json:{ widgets:{ qrcode:true } } }) : route.continue());
+        await toggle.click();
+        await expect(status).toBeVisible();
+        assert.equal(fixture.readPersisted().widgets.qrcode, true, 'an incorrect acknowledgement is not accepted');
+        await view.unroute('**/api/state');
+        await retry.click();
+        await expect.poll(() => fixture.readPersisted().widgets?.qrcode).toBe(false);
+        await expect(status).toHaveCount(0);
+      } finally {
+        closing = true;
+        release();
+        await view.unroute('**/api/state').catch(() => {});
+        if (mode === 'remote') await view.close();
+      }
+    });
+  }
+  await withFixture(browser, async ({ page, fixture }) => {
+    const remote = await page.context().newPage();
+    let release, closing = false, requests = 0;
+    const held = new Promise(resolve => { release = resolve; });
+    try {
+      await remote.route('**/api/state', async route => {
+        if (route.request().method() !== 'PATCH') return route.continue();
+        requests++; await held;
+        try { await route.continue(); } catch (error) { if (!closing) throw error; }
+      });
+      await remote.goto(fixture.url + '/?mode=remote');
+      await remote.getByRole('button', {name:'System',exact:true}).click();
+      const toggle = remote.getByRole('switch', {name:'QR & IP Badge',exact:true});
+      await toggle.click();
+      await expect.poll(() => requests).toBe(1);
+      await remote.clock.runFor(15_100);
+      await expect(remote.getByRole('status').filter({hasText:'Save not confirmed'})).toBeVisible({timeout:7000});
+      await expect(toggle).toHaveAttribute('aria-disabled', 'false');
+      assert.equal(requests, 1, 'timeout never automatically retries');
+      await expect(remote.getByRole('button', {name:'Retry QR badge save',exact:true})).toBeVisible();
+    } finally {
+      closing = true; release();
+      await remote.unroute('**/api/state').catch(() => {});
+      await remote.close();
+    }
+  });
+  console.log('PASS: QR badge duplicate refusal, pending focus, timeout and explicit retry in remote and Dashboard');
 }
 
 async function runWidgetSwitchAccessibility(browser) {
@@ -5861,7 +5961,9 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_ADMIN_NAV==='1'){await runAdminNavigationAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MANUAL_LOCATION==='1'){await runManualLocationAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GENERAL_SWITCHES==='1'){await runGeneralSwitchAccessibility(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_BADGE_DUPLICATES==='1'){await runBadgeDuplicateSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_WIDGET_SWITCHES==='1'){await runWidgetSwitchAccessibility(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_DISPLAY_PREFERENCES==='1'){for(const [name,run] of unratedPlaybackCases){await withFixture(browser,run);console.log(`PASS: ${name}`);}for(const [name,run,photos] of blueLightCases){await withFixture(browser,run,photos);console.log(`PASS: ${name}`);}return;}
     if(process.env.LUMINA_TEST_ONLY_WIDGET_ADJACENT==='1'){for(const [name,run,options] of weatherCases){await withFixture(browser,run,landscapePhotos(),options);console.log(`PASS: ${name}`);}for(const [name,run,photos] of blueLightCases){await withFixture(browser,run,photos);console.log(`PASS: ${name}`);}await runNewsMoodSettings(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_NEWS_MOOD==='1'){await runNewsMoodSettings(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GOOGLE_SETUP==='1'){await runGooglePickerSetupUX(browser);return;}
@@ -5967,6 +6069,7 @@ async function main() {
     await runDashboardFallbackAccess(browser);
     await runDashboardControlsAccessibility(browser);
     await runDashboardFeedThemeAccessibility(browser);
+    await runBadgeDuplicateSafety(browser);
     await runRecrawlReceiptOrdering(browser);
     await runNewsMoodSettings(browser);
     await runFeedSourceSettlementRaces(browser);
