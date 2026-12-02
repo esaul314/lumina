@@ -2458,6 +2458,15 @@ A duplicate guard must protect startup and all snapshot writers and make each
 affected transport and job report the outcome truthfully before it can be called
 safe.
 
+**Job-only candidate (local, not yet deployed):** `7333026` makes explicit
+recrawl and Vision analysis use the existing strict writer and report an
+unconfirmed save as a failed job. Their in-memory changes may already exist; this
+is not rollback or a guarantee that rerunning a job will save them. Isolated job
+and client-projection checks cover failure, success and the visible warning;
+the daily scheduler and generic writers retain their prior contracts. Full
+non-browser checks passed; actual browser qualification and release review remain.
+This does not guard startup or ordinary snapshots and does not close G0.2/G0.3.
+
 **G0.3 — Define manual-feed semantics and ownership.** As a curator, know whether
 membership is an explicit saved selection or a dynamic rule. Decide snapshot order,
 append/replace/remove, rename/duplicate/delete, missing placeholders, source retention
