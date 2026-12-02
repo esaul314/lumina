@@ -36,7 +36,7 @@ test('actual gallery HTTP route reads Google explicitly read-only and never disp
       googleCalls.push(options); return [{ url: 'g', loved: true, googleBaseUrl: 'secret' }];
     } } : name === './services/weather.js' ? {} : nativeRequire(name));
   const app = require('express')(), state = { currentCategory: 'Other', photosList: [], excludedKeywords: [] };
-  const collections = { A: [{ url: 'a', loved: true, rating: 1, comment: 'private', isBroken: true }] };
+  const collections = { A: [{ url: 'a', loved: true, rating: 1, comment: 'private', source: 'fixture_provider', isBroken: true }] };
   module.exports({ app, state, collections, getWeatherData: () => null, setWeatherData: () => assert.fail(),
     io: { emit: () => assert.fail('emit') }, port: 0, dispatchCommand: () => assert.fail('dispatch') });
   const server = app.listen(0, '127.0.0.1');
@@ -51,6 +51,13 @@ test('actual gallery HTTP route reads Google explicitly read-only and never disp
     assert.deepEqual(googleCalls, [{ readOnly: true, includeUnavailable: true, preserveMembership: true }]);
     const scoped = await fetch(origin + '/api/admin/permanent-gallery?scope=local%3AA&q=a&sort=title-desc');
     assert.equal(scoped.status,200);assert.equal((await scoped.json()).matching,1);
+    const sourceResponse = await fetch(origin + '/api/admin/permanent-gallery?scope=local%3AA&q=fixture_provider');
+    assert.equal(sourceResponse.status,200);
+    const sourceBody = await sourceResponse.json();
+    assert.equal(sourceBody.matching,1);
+    assert.equal(sourceBody.photos[0].url,'a');
+    assert.equal(Object.hasOwn(sourceBody.photos[0],'source'),false);
+    assert(!JSON.stringify(sourceBody).includes('private'));
     const filterResponse = await fetch(origin + '/api/admin/permanent-gallery?scope=local%3AA&score=1&membership=true&exclusion=broken&sort=score-desc');
     const filtered = await filterResponse.json(); assert.equal(filterResponse.status,200);
     assert.equal(filtered.total,1);assert.equal(filtered.matching,1);assert.equal(filtered.photos[0].savedScore,1);
@@ -63,7 +70,7 @@ test('actual gallery HTTP route reads Google explicitly read-only and never disp
     const removed = await fetch(origin + '/api/admin/permanent-gallery?scope=local%3AA');
     assert.equal((await removed.json()).status,'unavailable');
     const invalid = await fetch(origin + '/api/admin/permanent-gallery?pageSize=2000'); assert.equal(invalid.status, 400);
-    assert.equal(googleCalls.length, 4); assert.deepEqual(state, JSON.parse(before).state);
+    assert.equal(googleCalls.length, 5); assert.deepEqual(state, JSON.parse(before).state);
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 });
 
@@ -121,6 +128,30 @@ test('query is bounded literal normalized AND text, never comments or invented m
   assert.equal(projectPermanentGallery({...base,q:'[literal].*'}).matching,1);
   for(const q of ['hidden','10','Untitled']) assert.equal(projectPermanentGallery({...base,q}).matching,0);
   assert.equal(projectPermanentGallery({...base,q:'someone A'}).matching,1);
+});
+
+test('gallery searches only the selected observation recorded source before paging', () => {
+  const rows = Array.from({length: 27}, (_, i) => ({url: 'row-' + i, title: 'Image', source: i < 25 ? 'unsplash' : null}));
+  rows.push({url:'https://reddit.example.test/not-proof', title:'Unknown', source: 42, comment:'PRIVATE_SENTINEL'});
+  rows.push({url:'malformed', source:{provider:'leak-object'}, description:'PRIVATE_SENTINEL'});
+  const collections = { A: rows, B: [{url:'row-0', title:'Second owner', source:'reddit'}] };
+  const before = structuredClone(collections);
+  const base = {collections, page:1, pageSize:24, scope:'local:A'};
+  const first = projectPermanentGallery({...base, q:'ＵＮＳＰＬＡＳＨ'});
+  assert.equal(first.total,29);
+  assert.equal(first.matching,25);
+  assert.equal(first.photos.length,24);
+  const last = projectPermanentGallery({...base, q:'unsplash',page:2});
+  assert.equal(last.photos.length,1);
+  assert.equal(last.photos[0].url,'row-24');
+  for(const q of ['reddit','PRIVATE_SENTINEL','leak-object']) assert.equal(projectPermanentGallery({...base,q}).matching,0);
+  assert(!JSON.stringify(first).includes('source'));
+  assert(!JSON.stringify(first).includes('PRIVATE_SENTINEL'));
+  const aggregate = projectPermanentGallery({...base,scope:'permanent',collections:{
+    A:[{url:'same',loved:true,source:'unsplash'}], B:[{url:'same',loved:true,source:'reddit'}]
+  },q:'reddit'});
+  assert.equal(aggregate.matching,0,'later duplicate cannot contribute source');
+  assert.deepEqual(collections,before);
 });
 
 test('sort/filter precede paging at1500/10000, deterministic missing-last ties and nonmutation', () => {

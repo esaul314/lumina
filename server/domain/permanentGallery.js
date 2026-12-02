@@ -69,12 +69,13 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], excludedKeywo
     .map(photo => ({
       url: photo.url, title: savedText(photo.title) ?? 'Untitled image', pool: String(pool),
       author: savedText(photo.author), savedScore: savedScore(photo.rating), scoreState: scoreState(photo.rating), membership: membershipState(photo.loved), sortTitle: savedText(photo.title),
+      searchSource: savedText(photo.source),
       exclusions: [photo.rating === 1 && 'Banned rating', photo.isBroken && 'Marked broken',
         matchesExcludedKeywords(excludedKeywords, photo) && 'Excluded keyword'].filter(Boolean)
     })) : []);
   const tokens = normalize(q).split(' ').filter(Boolean);
   const filtered = rows.filter(row => {
-    const text = normalize([row.sortTitle, row.author, row.pool].filter(Boolean).join(' '));
+    const text = normalize([row.sortTitle, row.author, row.pool, row.searchSource].filter(Boolean).join(' '));
     return tokens.every(token => text.includes(token))
       && (score === 'any' || score === row.scoreState || score === String(row.savedScore))
       && (membership === 'any' || membership === row.membership)
@@ -97,7 +98,7 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], excludedKeywo
   return {
     scope, status, scopes, q, sort, score, membership, exclusion, page: currentPage, pageSize, total, matching, pages,
     photos: sorted.slice((currentPage - 1) * pageSize, currentPage * pageSize)
-      .map(({ sortTitle: _sortTitle, ...photo }) => photo)
+      .map(({ sortTitle: _sortTitle, searchSource: _searchSource, ...photo }) => photo)
   };
 };
 

@@ -3452,7 +3452,7 @@ async function runScopedGallery(browser) {
   await withFixture(browser, async ({page,fixture}) => {
     fixture.collections['Google Photos'] = Array.from({length:1500},(_,i)=>({
       ...photo('scope-'+i),title:'Scoped '+String(1500-i).padStart(4,'0'),author:i%2?'Artist':null,
-      comment:'PRIVATE_NOT_SEARCHABLE'
+      source:i%50===0?'fixture_source':null, comment:'PRIVATE_NOT_SEARCHABLE'
     }));
     fixture.collections.Empty=[];fixture.collections.Invalid=[];
     const before=JSON.stringify(fixture.collections);
@@ -3467,6 +3467,11 @@ async function runScopedGallery(browser) {
       await scope.selectOption('local:Google Photos');
       await expect(gallery.locator('p[role="status"]')).toContainText('1500 images');
       await expect(gallery.locator('li')).toHaveCount(24);
+      await query.fill('fixture_source');await gallery.getByRole('button',{name:'Search images',exact:true}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('30 matching · Page 1');
+      await expect(gallery.locator('li')).toHaveCount(24);
+      await query.fill('');await gallery.getByRole('button',{name:'Search images',exact:true}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('1500 images');
       await openGalleryFilters(gallery);await gallery.getByLabel('Sort images').selectOption('title');
       await expect(gallery.getByRole('button',{name:'Open Scoped 0001',exact:true})).toBeVisible();
       await gallery.getByRole('button',{name:'Next page',exact:true}).click();

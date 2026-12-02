@@ -193,7 +193,7 @@ function GalleryBrowser({ commentSession, curationSession }) {
         {page?.scopes && !page.scopes.some(scope => scope.id === request.scope) && <option value={request.scope}>Unavailable library</option>}
       </select></label>
       <form onSubmit={event => { event.preventDefault(); changeContext({ q: draftQuery }); }}>
-        <label>Search images<input type="search" placeholder="Title, author or pool" maxLength={200} value={draftQuery} onChange={event => setDraftQuery(event.target.value)} /></label>
+        <label>Search images<input type="search" placeholder="Title, author, pool or source" maxLength={200} value={draftQuery} onChange={event => setDraftQuery(event.target.value)} /></label>
         <button type="submit" aria-label="Search images">Search</button>
       </form>
     </div>
@@ -225,7 +225,7 @@ function GalleryBrowser({ commentSession, curationSession }) {
         <details className="gallery-help">
           <summary>About this library</summary>
           <p>Browsing and selection never change playback or saved images. Explicit inspector saves can edit supported local curation.</p>
-          <p>Search matches saved title, author and pool name; all words must match (up to 12). No private comment/date search or inferred provider metadata. Missing sort values appear last.</p>
+          <p>Search matches saved title, author, pool and recorded source; all words must match (up to 12). Source may be missing or unverified, and is never inferred from URLs. No private comment/date search. Missing sort values appear last.</p>
           <p>Saved scores do not establish human provenance. Unknown values are not coerced; membership uses strict booleans. Known exclusions are not complete playback eligibility. Google cache presence is not connectivity.</p>
           <p>Selection lasts while Gallery is open. Closing it or reloading clears selection. Exact URLs are temporary keys, not durable identities; no feed is created.</p>
         </details>
