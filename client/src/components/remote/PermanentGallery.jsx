@@ -6,11 +6,12 @@ import PhotoCurationEditor from './PhotoCurationEditor';
 
 // Image failure is presentation state, never the slideshow's broken-photo effect.
 function GalleryImage({ photo, expanded = false }) {
-  const [failed, setFailed] = useState(false);
+  // ponytail: a fresh gallery observation retries a failed image without a counter or timer.
+  const [failedPhoto, setFailedPhoto] = useState(null);
   return <div className={`gallery-media${expanded ? ' gallery-media-expanded' : ''}`}>
-    {failed ? <span role="status">Image unavailable · collection unchanged</span>
+    {failedPhoto === photo ? <span role="status">Image unavailable · collection unchanged</span>
       : <img src={photo.url} alt={photo.title} loading={expanded ? 'eager' : 'lazy'}
-        referrerPolicy="no-referrer" onError={() => setFailed(true)} />}
+        referrerPolicy="no-referrer" onError={() => setFailedPhoto(photo)} />}
   </div>;
 }
 

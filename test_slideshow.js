@@ -3365,6 +3365,55 @@ async function runGalleryUx(browser) {
   console.log('PASS: image-first Gallery compact defaults, explicit library/search/filter reset, inspector return and selection review/clear keyboard journey');
 }
 
+async function runGalleryImageRetry(browser) {
+  await withFixture(browser, async ({page, fixture}) => {
+    fixture.collections.Fixture = [{...photo('recover'), loved:true, title:'Recoverable'}];
+    const before=JSON.stringify(fixture.collections), active=fixture.state.activePhoto.url;
+    const writes=fixture.persistence.collections.length, events=fixture.events.length;
+    const remote=await page.context().newPage();
+    let imageRequests=0, imageMode='fail', galleryMode='normal';
+    try {
+      await remote.setViewportSize({width:320,height:720});
+      await remote.route('**/fixtures/recover.svg',route=>{
+        imageRequests++;
+        return imageMode==='fail'
+          ? route.fulfill({status:503,headers:{'cache-control':'no-store'},body:'unavailable'})
+          : route.fulfill({status:200,contentType:'image/svg+xml',headers:{'cache-control':'no-store'},body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#357"/></svg>'});
+      });
+      await remote.route('**/api/admin/permanent-gallery?*',route=>galleryMode==='fail'
+        ? route.fulfill({status:503,json:{error:'fixture unavailable'}}) : route.continue());
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      const card=gallery.getByRole('button',{name:'Open Recoverable',exact:true});
+      await expect(card.getByRole('status')).toContainText('Image unavailable');
+      assert.equal(imageRequests,1);
+      await gallery.getByRole('checkbox',{name:'Select Recoverable',exact:true}).check();
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      assert.equal(imageRequests,1,'unrelated selection does not retry the image');
+      imageMode='ok'; galleryMode='fail';
+      await openGalleryOptions(gallery);
+      await gallery.getByRole('button',{name:'Refresh collection',exact:true}).click();
+      await expect(gallery.getByRole('alert')).toContainText('could not be loaded');
+      await expect(card.getByRole('status')).toContainText('Image unavailable');
+      assert.equal(imageRequests,1,'failed collection refresh does not retry stale image');
+      galleryMode='normal';
+      await gallery.getByRole('button',{name:'Retry collection',exact:true}).click();
+      const image=card.locator('img');
+      await expect(image).toBeVisible();
+      await expect.poll(()=>image.evaluate(el=>el.complete && el.naturalWidth>0)).toBe(true);
+      assert.equal(imageRequests,2,'successful explicit refresh retries the image once');
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      assert.equal(JSON.stringify(fixture.collections),before);
+      assert.equal(fixture.state.activePhoto.url,active);
+      assert.equal(fixture.persistence.collections.length,writes);
+      assert.equal(fixture.events.slice(events).filter(row=>['mark-photo-broken','next-photo','patch-state'].includes(row.event)).length,0);
+    } finally { await remote.close(); }
+  });
+  console.log('PASS: failed gallery image recovers only after a successful explicit refresh');
+}
+
 async function runGalleryInspector(browser) {
   await withFixture(browser, async ({ page, fixture }) => {
     fixture.collections.Inspector = Array.from({ length: 49 }, (_, i) => ({
@@ -6026,6 +6075,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_SOURCE_COMPACT==='1'){await runCompactSourceEditors(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SOURCE_DUPLICATES==='1'){await runSourceDuplicateSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SOURCE_SETUP==='1'){await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_IMAGE_RETRY==='1'){await runGalleryImageRetry(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_INSPECTOR==='1'){await runGalleryInspector(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_RECONCILE_GUARDS==='1'){await runCurationReconciliationGuards(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_PENDING_CURATION==='1'){await runPendingCurationRefresh(browser);return;}
@@ -6116,6 +6166,7 @@ async function main() {
     await runHeaderCase(browser);
     await runGalleryUx(browser);
     await runGalleryExperience(browser);
+    await runGalleryImageRetry(browser);
     await runGalleryInspector(browser);
     await runScenicPoolCreation(browser);
     await runPoolCatalogueRecovery(browser);
