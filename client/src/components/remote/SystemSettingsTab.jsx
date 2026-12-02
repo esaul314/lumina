@@ -75,8 +75,11 @@ function GeneralSettingsTab({
     }
   };
   const exclusionForm = useRef(null);
+  const exclusionPending = useRef(false);
   const [exclusionSave, setExclusionSave] = useState({ pending: false, retry: null });
   const saveExclusions = async (keywords, added = null) => {
+    if (exclusionPending.current) return;
+    exclusionPending.current = true;
     setExclusionSave({ pending: true, retry: null });
     try {
       await actions.updateExcludedKeywords(keywords);
@@ -86,6 +89,24 @@ function GeneralSettingsTab({
       setExclusionSave({ pending: false, retry: null });
     } catch {
       setExclusionSave({ pending: false, retry: { keywords, added } });
+    } finally {
+      exclusionPending.current = false;
+    }
+  };
+  const [layoutSave, setLayoutSave] = useState({ pending: false, retry: null });
+  const layoutPending = useRef(false);
+  const saveLayout = async (field, value) => {
+    if (layoutPending.current) return;
+    layoutPending.current = true;
+    setLayoutSave({ pending: true, retry: null });
+    try {
+      if (field === 'scaleMode') await actions.changeScaleMode(value);
+      else await actions.toggleSplitPortrait(value);
+      setLayoutSave({ pending: false, retry: null });
+    } catch {
+      setLayoutSave({ pending: false, retry: { field, value } });
+    } finally {
+      layoutPending.current = false;
     }
   };
   const badgeSave = useBadgeSave();
@@ -277,6 +298,11 @@ function GeneralSettingsTab({
 
       <div className="remote-card">
         <span className="remote-section-title general-settings-title">Display Layout & Scaling</span>
+        {layoutSave.pending && <p role="status">Saving display setting…</p>}
+        {layoutSave.retry && <div role="alert">
+          <p>Save not confirmed. The setting may have changed in memory. Retrying may replace a newer change.</p>
+          <button type="button" className="remote-btn" style={{ minHeight: 44, minWidth: 44 }} onClick={() => void saveLayout(layoutSave.retry.field, layoutSave.retry.value)}>Retry display save</button>
+        </div>}
         <div className="widget-toggle-list">
           <div className="widget-toggle-item">
             <div className="toggle-info">
@@ -288,7 +314,8 @@ function GeneralSettingsTab({
             </div>
             <button type="button" role="switch" aria-label="Fit to Screen"
               aria-checked={state.scaleMode === 'contain'} className="switch-wrapper tv-widget-switch"
-              onClick={() => actions.changeScaleMode(state.scaleMode === 'contain' ? 'cover' : 'contain')}>
+              disabled={layoutSave.pending}
+              onClick={() => void saveLayout('scaleMode', state.scaleMode === 'contain' ? 'cover' : 'contain')}>
               <span className={`switch-slider ${state.scaleMode === 'contain' ? 'checked' : ''}`}></span>
             </button>
           </div>
@@ -303,7 +330,8 @@ function GeneralSettingsTab({
             </div>
             <button type="button" role="switch" aria-label="Split Portrait Display"
               aria-checked={Boolean(state.splitPortrait)} className="switch-wrapper tv-widget-switch"
-              onClick={() => actions.toggleSplitPortrait(!state.splitPortrait)}>
+              disabled={layoutSave.pending}
+              onClick={() => void saveLayout('splitPortrait', !state.splitPortrait)}>
               <span className={`switch-slider ${state.splitPortrait ? 'checked' : ''}`}></span>
             </button>
           </div>
@@ -725,7 +753,7 @@ function GeneralSettingsTab({
         {exclusionSave.pending && <p role="status">Saving exclusions…</p>}
         {exclusionSave.retry && <div role="alert">
           <p>Save not confirmed. The exclusions may have changed in memory. Retrying this list may replace newer changes.</p>
-          <button type="button" onClick={() => void saveExclusions(exclusionSave.retry.keywords, exclusionSave.retry.added)}>
+          <button type="button" className="remote-btn" style={{ minHeight: 44, minWidth: 44 }} onClick={() => void saveExclusions(exclusionSave.retry.keywords, exclusionSave.retry.added)}>
             Retry exclusion save
           </button>
         </div>}

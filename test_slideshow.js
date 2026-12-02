@@ -1182,6 +1182,101 @@ const unratedPlaybackCases = [
     assert.equal(fixture.readPersisted().unratedPlaybackWeight,5);
     await remote.close();
   }],
+  ['display layout failures stay visible and retry the exact setting without deleting duplicate rows', async ({page,fixture}) => {
+    const remote=await page.context().newPage();
+    await remote.setViewportSize({width:320,height:900});
+    await remote.goto(fixture.url+'/?mode=remote');
+    await remote.getByRole('button',{name:'System',exact:true}).click();
+    const card=remote.locator('.remote-card').filter({has:remote.getByText('Display Layout & Scaling',{exact:true})});
+    const fit=card.getByRole('switch',{name:'Fit to Screen',exact:true});
+    const split=card.getByRole('switch',{name:'Split Portrait Display',exact:true});
+    fixture.persistence.fail=true;
+    const before=fixture.readPersisted();
+    await fit.click();
+    await expect(card.getByRole('alert')).toContainText('Save not confirmed');
+    await expect(card.getByRole('alert')).toContainText('may have changed in memory');
+    assert.deepEqual(fixture.readPersisted(),before);
+    assert.equal(fixture.state.scaleMode,'contain');
+    fixture.persistence.fail=false;
+    const retry=card.getByRole('button',{name:'Retry display save',exact:true});
+    const bounds=await retry.boundingBox();assert(bounds.width>=44 && bounds.height>=44);
+    await retry.focus();await expect(retry).toBeFocused();await retry.press('Enter');
+    await expect(card.getByRole('alert')).toHaveCount(0);
+    assert.equal(fixture.readPersisted().scaleMode,'contain');
+    await expect(fit).toHaveAttribute('aria-checked','true');
+
+    const clean=fixture.readPersisted(), duplicate=structuredClone(clean);
+    duplicate.feeds.Other=[{...duplicate.feeds.Fixture[0]}];
+    fixture.writePersistedFixture(duplicate);
+    await split.click();
+    await expect(card.getByRole('alert')).toContainText('Save not confirmed');
+    assert.deepEqual(fixture.readPersisted(),duplicate,'duplicate occurrence is not discarded');
+    assert.equal(fixture.state.splitPortrait,false);
+    fixture.writePersistedFixture(clean); // Fixture-only conflict resolution.
+    await card.getByRole('button',{name:'Retry display save',exact:true}).click();
+    await expect(card.getByRole('alert')).toHaveCount(0);
+    assert.equal(fixture.readPersisted().splitPortrait,false);
+    await expect(split).toHaveAttribute('aria-checked','false');
+
+    await remote.route('**/api/state',async route=>{
+      if(route.request().method()!=='PATCH') return route.continue();
+      await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({scaleMode:'contain'})});
+    });
+    await fit.click();
+    await expect(card.getByRole('alert')).toContainText('Save not confirmed');
+    assert.equal(fixture.readPersisted().scaleMode,'contain');
+    await remote.unroute('**/api/state');
+    await card.getByRole('button',{name:'Retry display save',exact:true}).click();
+    await expect(card.getByRole('alert')).toHaveCount(0);
+    assert.equal(fixture.readPersisted().scaleMode,'cover');
+    await remote.close();
+  }],
+  ['display layout switches do not overlap writes before pending state renders', async ({page,fixture}) => {
+    const remote=await page.context().newPage();let release,entered,attempts=0;
+    const held=new Promise(resolve=>{release=resolve;}),started=new Promise(resolve=>{entered=resolve;});
+    try {
+      await remote.route('**/api/state',async route=>{
+        if(route.request().method()!=='PATCH') return route.continue();
+        attempts++;entered();await held;await route.continue();
+      });
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'System',exact:true}).click();
+      await remote.evaluate(()=>{
+        document.querySelector('[role="switch"][aria-label="Fit to Screen"]').click();
+        document.querySelector('[role="switch"][aria-label="Split Portrait Display"]').click();
+      });
+      await started;
+      await new Promise(resolve=>setTimeout(resolve,500));
+      assert.equal(attempts,1,'only one setting write may be in flight');
+      release();
+      await expect(remote.getByRole('switch',{name:'Fit to Screen',exact:true})).toHaveAttribute('aria-checked','true');
+    } finally {release();await remote.close();}
+  }],
+  ['display layout stalled request becomes uncertain without replay', async ({page,fixture}) => {
+    const remote=await page.context().newPage();
+    await remote.addInitScript(()=>{
+      const native=AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout=ms=>native(Math.min(ms,300));
+    });
+    let attempts=0;
+    await remote.route('**/api/state',async route=>{
+      if(route.request().method()!=='PATCH') return route.continue();
+      attempts++;
+      await new Promise(resolve=>setTimeout(resolve,1000));
+      await route.abort().catch(()=>{});
+    });
+    await remote.goto(fixture.url+'/?mode=remote');
+    await remote.getByRole('button',{name:'System',exact:true}).click();
+    const card=remote.locator('.remote-card').filter({has:remote.getByText('Display Layout & Scaling',{exact:true})});
+    await card.getByRole('switch',{name:'Fit to Screen',exact:true}).click();
+    await expect(card.getByRole('alert')).toContainText('Save not confirmed');
+    assert.equal(attempts,1,'no automatic retry');
+    await remote.unroute('**/api/state');
+    await card.getByRole('button',{name:'Retry display save',exact:true}).click();
+    await expect(card.getByRole('alert')).toHaveCount(0);
+    assert.equal(fixture.readPersisted().scaleMode,'contain');
+    await remote.close();
+  }],
   ['global exclusion save shows an unconfirmed outcome and explicitly retries the same list', async ({page,fixture}) => {
     const remote=await page.context().newPage();
     await remote.setViewportSize({width:320,height:900});
@@ -1198,7 +1293,9 @@ const unratedPlaybackCases = [
     await expect(input).toHaveValue('fixture-exclusion');
     assert.deepEqual(fixture.readPersisted().excludedKeywords || [],before);
     fixture.persistence.fail=false;
-    await card.getByRole('button',{name:'Retry exclusion save',exact:true}).click();
+    const retry=card.getByRole('button',{name:'Retry exclusion save',exact:true});
+    const bounds=await retry.boundingBox();assert(bounds.width>=44 && bounds.height>=44);
+    await retry.focus();await expect(retry).toBeFocused();await retry.press('Enter');
     await expect(card.getByRole('alert')).toHaveCount(0);
     await expect(input).toHaveValue('');
     assert.deepEqual(fixture.readPersisted().excludedKeywords,[...before,'fixture-exclusion']);
@@ -1229,6 +1326,26 @@ const unratedPlaybackCases = [
     await expect(card.getByRole('alert')).toHaveCount(0);
     assert.deepEqual(fixture.readPersisted().excludedKeywords,[...before,'not-yet-confirmed']);
     await remote.close();
+  }],
+  ['global exclusion submits do not overlap before pending state renders', async ({page,fixture}) => {
+    const remote=await page.context().newPage();let release,entered,attempts=0;
+    const held=new Promise(resolve=>{release=resolve;}),started=new Promise(resolve=>{entered=resolve;});
+    try {
+      await remote.route('**/api/state',async route=>{
+        if(route.request().method()!=='PATCH') return route.continue();
+        attempts++;entered();await held;await route.continue();
+      });
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'System',exact:true}).click();
+      const input=remote.getByPlaceholder('Add exclusion keyword...');
+      await input.fill('single-flight-fixture');
+      await input.evaluate(el=>{el.form.requestSubmit();el.form.requestSubmit();});
+      await started;
+      await new Promise(resolve=>setTimeout(resolve,500));
+      assert.equal(attempts,1,'only one exclusion write may be in flight');
+      release();
+      await expect(input).toHaveValue('');
+    } finally {release();await remote.close();}
   }],
   ['global exclusion stalled request becomes uncertain without replay', async ({page,fixture}) => {
     const remote=await page.context().newPage();

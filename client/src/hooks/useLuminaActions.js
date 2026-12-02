@@ -78,6 +78,13 @@ export function useLuminaActions(socket, setState) {
 
   const patchStateField = (field) => applyStatePatch(buildFieldPatch(field));
 
+  const saveLayoutPreference = async (field, value) => {
+    const nextState = await patchState({ [field]: value }, { signal: AbortSignal.timeout(15_000) });
+    if (nextState?.[field] !== value) throw new Error('Display preference not confirmed');
+    applyStateResponse(nextState);
+    return nextState;
+  };
+
   return useMemo(() => ({
     setPhotoCrop: (url, cropPercent, cropPositionY) => {
       void runAction(async () => {
@@ -209,8 +216,8 @@ export function useLuminaActions(socket, setState) {
         await refreshState();
       });
     },
-    changeScaleMode: patchStateField('scaleMode'),
-    toggleSplitPortrait: patchStateField('splitPortrait'),
+    changeScaleMode: value => saveLayoutPreference('scaleMode', value),
+    toggleSplitPortrait: value => saveLayoutPreference('splitPortrait', value),
     changeSplitCrop: patchStateField('splitCropPercent'),
     toggleAlignTime: patchStateField('alignTimeOfDay'),
     changeNightPercentage: patchStateField('nightPercentage'),
