@@ -193,6 +193,61 @@ const isIndoorSparkSample = value => {
     && (row.humidityPercent === null || finiteHistoryMetric(row.humidityPercent) && row.humidityPercent >= 0 && row.humidityPercent <= 100);
 };
 
+/** @param {any} series @param {IndoorSparkSample[]} samples @param {string} unit @param {number} start */
+const projectIndoorSeries = (series, samples, unit, start) => {
+  const finite = finiteHistoryMetric;
+  const values = samples.map(row => {
+    if (series.key !== 'temperature') return row.humidityPercent;
+    return finite(row.temperatureC) ? convertTemperature(row.temperatureC, unit) : null;
+  });
+  const present = values.filter(finite);
+  if (!present.length) return series;
+  const minimum = Math.min(...present), maximum = Math.max(...present);
+  const padding = minimum === maximum ? Math.max(0.5, Math.abs(minimum) * 0.01) : 0;
+  const low = series.key === 'humidity' ? Math.max(0, minimum - padding) : minimum - padding;
+  const high = series.key === 'humidity' ? Math.min(100, maximum + padding) : maximum + padding;
+  const span = high - low;
+  if (!finite(span) || span <= 0) return series;
+  const segments = /** @type {Array<Array<{x:number,y:number}>>} */ ([]);
+  let interrupted = true;
+  samples.forEach((row, index) => {
+    const value = values[index];
+    const at = Date.parse(row.observedAt);
+    if (!finite(value)) {
+      interrupted = true;
+      return;
+    }
+    const elapsed = index > 0 ? at - Date.parse(samples[index - 1].observedAt) : 0;
+    const startsNewSegment = interrupted || row.gapBefore || elapsed > 5_400_000;
+    if (startsNewSegment) segments.push([]);
+    segments[segments.length - 1].push({
+      x: 2 + (at - start) / 86_400_000 * 96,
+      y: 26 - (value - low) / span * 24
+    });
+    interrupted = false;
+  });
+  const path = segments
+    .filter(points => points.length > 1)
+    .map(points => points.map((point, index) =>
+      (index ? 'L' : 'M') + point.x.toFixed(2) + ',' + point.y.toFixed(2)
+    ).join(' '))
+    .join(' ');
+  const singletons = segments.filter(points => points.length === 1).map(points => points[0]);
+  const firstIndex = values.findIndex(finite);
+  const lastIndex = values.length - 1 - [...values].reverse().findIndex(finite);
+
+  return {
+    ...series,
+    scale: low.toFixed(1) + '–' + high.toFixed(1),
+    count: present.length,
+    path,
+    singletons,
+    observedRange: minimum.toFixed(1) + '–' + maximum.toFixed(1),
+    firstAt: samples[firstIndex].observedAt,
+    lastAt: samples[lastIndex].observedAt
+  };
+};
+
 /** Strict bounded history presentation, separate from current-reading coercions.
  * Revalidate the existing UI clock/profile/location so an old response cannot
  * continue plotting after it becomes stale or its context changes.
@@ -219,39 +274,11 @@ const projectObservedIndoorSparkline = (environment, weather, now) => {
     || typeof history.latitude !== 'number' || !Number.isFinite(history.latitude) || history.latitude !== weather?.location?.lat
     || typeof history.longitude !== 'number' || !Number.isFinite(history.longitude) || history.longitude !== weather?.location?.lon
     || !Array.isArray(history.samples) || history.samples.length > 26) return unavailable('unavailable');
-  const finite = finiteHistoryMetric;
   const samples = /** @type {unknown[]} */ (history.samples);
   if (!samples.every(isIndoorSparkSample) || !samples.every((row, index) =>
     Date.parse(row.observedAt) >= start && Date.parse(row.observedAt) <= observed
     && (!index || Date.parse(row.observedAt) > Date.parse(samples[index - 1].observedAt)))) return unavailable('unavailable');
-  const series = blankSeries.map(series => {
-    const values = samples.map(row => series.key === 'temperature'
-      ? (finite(row.temperatureC) ? convertTemperature(row.temperatureC, unit) : null) : row.humidityPercent);
-    const present = values.filter(finite);
-    if (!present.length) return series;
-    const minimum = Math.min(...present), maximum = Math.max(...present);
-    const padding = minimum === maximum ? Math.max(0.5, Math.abs(minimum) * 0.01) : 0;
-    const low = series.key === 'humidity' ? Math.max(0, minimum - padding) : minimum - padding;
-    const high = series.key === 'humidity' ? Math.min(100, maximum + padding) : maximum + padding;
-    const span = high - low;
-    if (!finite(span) || span <= 0) return series;
-    const segments = /** @type {Array<Array<{x:number,y:number}>>} */ ([]);
-    let interrupted = true;
-    samples.forEach((row, index) => {
-      const value = values[index], at = Date.parse(row.observedAt);
-      if (!finite(value)) { interrupted = true; return; }
-      const gap = row.gapBefore || index > 0 && at - Date.parse(samples[index - 1].observedAt) > 5_400_000;
-      if (interrupted || gap) segments.push([]);
-      segments[segments.length - 1].push({ x: 2 + (at - start) / 86_400_000 * 96, y: 26 - (value - low) / span * 24 });
-      interrupted = false;
-    });
-    return { ...series, scale: low.toFixed(1) + '–' + high.toFixed(1), count: present.length,
-      path: segments.filter(points => points.length > 1).map(points => points.map((point, i) => (i ? 'L' : 'M') + point.x.toFixed(2) + ',' + point.y.toFixed(2)).join(' ')).join(' '),
-      singletons: segments.filter(points => points.length === 1).map(points => points[0]),
-      observedRange: minimum.toFixed(1) + '–' + maximum.toFixed(1),
-      firstAt: samples[values.findIndex(finite)].observedAt,
-      lastAt: samples[values.length - 1 - [...values].reverse().findIndex(finite)].observedAt };
-  });
+  const series = blankSeries.map(series => projectIndoorSeries(series, samples, unit, start));
   const plotted = series.filter(row => row.count > 0);
   const gaps = samples.some((row, index) => row.gapBefore && index > 0 || row.temperatureC === null || row.humidityPercent === null);
   const partial = samples.length < 24 || !samples.length || Date.parse(samples[0].observedAt) > start + 3_600_000;
