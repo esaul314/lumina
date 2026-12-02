@@ -185,8 +185,8 @@ async function proxyServer(t,f){
   const server=http.createServer(app);
   t.after(async()=>{const stopped=new Promise(resolve=>server.close(resolve));server.closeAllConnections();await stopped;});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  return id=>new Promise((resolve,reject)=>{
-    const request=http.get({hostname:'127.0.0.1',port:server.address().port,path:'/api/google-photos/media/'+encodeURIComponent(id)},response=>{
+  return (id,query='')=>new Promise((resolve,reject)=>{
+    const request=http.get({hostname:'127.0.0.1',port:server.address().port,path:'/api/google-photos/media/'+encodeURIComponent(id)+query},response=>{
       const chunks=[];response.on('data',chunk=>chunks.push(chunk));response.on('end',()=>resolve({status:response.statusCode,headers:response.headers,body:Buffer.concat(chunks)}));
     });request.once('error',reject);
   });
@@ -225,6 +225,81 @@ test('boundary-disabled negative controls demonstrably leak HTTP bytes and creat
 // Actual public entrypoints, with only the owned15s content timer shortened.
 const remoteItem=(f,id)=>fs.writeFileSync(f.cache,JSON.stringify([{id,googleBaseUrl:'https://fixture.test/content'}]));
 const response=body=>({ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>body});
+for(const [label,query] of [['small','?w=320&h=180'],['crop','?w=2560&h=1440&c=1'],['large','?w=3000&h=2000']]){
+  test(`render cache: ${label} first cannot replace later canonical playback`,async t=>{
+    const variant=Buffer.from('variant fixture'), canonical=Buffer.from('canonical fixture');
+    const f=fixture(t,{fetchImpl:async url=>response(url.includes('=w2560-h1440')&&!url.includes('-c')?canonical:variant)});
+    remoteItem(f,'quality');const request=await proxyServer(t,f),file=path.join(f.media,'quality.jpg');
+    const first=await request('quality',query);assert.equal(first.status,200);assert.deepEqual(first.body,variant);
+    assert.equal(fs.existsSync(file),false,'noncanonical response must not become the shared cache');
+    const next=await request('quality');assert.equal(next.status,200);assert.deepEqual(next.body,canonical);
+    assert.deepEqual(fs.readFileSync(file),canonical);
+    const cached=await request('quality',query);assert.deepEqual(cached.body,canonical,'existing canonical cache may satisfy variants');
+    assert.equal(f.calls.length,2);
+  });
+}
+
+test('render cache: fallback Picker refresh cannot cache a noncanonical response',async t=>{
+  const variant=Buffer.from('variant fixture'),canonical=Buffer.from('canonical fixture');
+  const f=fixture(t,{fetchImpl:async url=>{
+    if(url.startsWith('https://photospicker.googleapis.com/'))return {ok:true,json:async()=>({mediaItems:[{id:'fallback',baseUrl:'https://fixture.test/new',mimeType:'image/jpeg'}]})};
+    if(url.startsWith('https://fixture.test/old'))return {ok:false,status:403};
+    return response(url.includes('=w2560-h1440')?canonical:variant);
+  }});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'fallback',googleBaseUrl:'https://fixture.test/old',googleBaseUrlFetchedAt:Date.now(),googlePickerSessionId:'fixture-session'}]));
+  const request=await proxyServer(t,f),file=path.join(f.media,'fallback.jpg');
+  const first=await request('fallback','?w=320&h=180');
+  assert.equal(first.status,200);assert.deepEqual(first.body,variant);
+  assert.equal(fs.existsSync(file),false,'refreshed variant must not occupy canonical cache');
+  const next=await request('fallback');assert.equal(next.status,200);assert.deepEqual(next.body,canonical);
+  assert.deepEqual(fs.readFileSync(file),canonical);
+});
+
+test('render cache: eligibility follows the successful fallback URL, not earlier options',async t=>{
+  let reads=0;
+  const variant=Buffer.from('variant fixture');
+  const f=fixture(t,{fetchImpl:async url=>{
+    if(url.startsWith('https://photospicker.googleapis.com/'))return {ok:true,json:async()=>({mediaItems:[{id:'changing',baseUrl:'https://fixture.test/new',mimeType:'image/jpeg'}]})};
+    if(url.startsWith('https://fixture.test/old'))return {ok:false,status:403};
+    assert.match(url,/=w320-h1440$/);
+    return response(variant);
+  }});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'changing',googleBaseUrl:'https://fixture.test/old',googleBaseUrlFetchedAt:Date.now(),googlePickerSessionId:'fixture-session'}]));
+  const options={get width(){return ++reads===1?2560:320;}};
+  assert.deepEqual((await f.fetchMediaItemBytes('changing',options)).buffer,variant);
+  assert.equal(reads,2);
+  assert.equal(fs.existsSync(path.join(f.media,'changing.jpg')),false,'successful variant is never cached as canonical');
+});
+
+test('render cache: late variant cannot replace an already cached canonical response',async t=>{
+  let entered,release;
+  const started=new Promise(resolve=>{entered=resolve;}),held=new Promise(resolve=>{release=resolve;});
+  const variant=Buffer.from('variant fixture'),canonical=Buffer.from('canonical fixture');
+  const f=fixture(t,{disableDeadline:true,fetchImpl:async url=>{
+    if(url.includes('=w320-h180')){entered();await held;return response(variant);}
+    return response(canonical);
+  }});
+  remoteItem(f,'race');const request=await proxyServer(t,f),file=path.join(f.media,'race.jpg');
+  const first=request('race','?w=320&h=180');
+  try {
+    await started;
+    const next=await request('race');assert.equal(next.status,200);assert.deepEqual(next.body,canonical);
+  } finally { release(); }
+  assert.deepEqual((await first).body,variant);
+  assert.deepEqual(fs.readFileSync(file),canonical,'late variant cannot replace playback bytes');
+});
+
+test('render cache: variant misses stay transient and render options are read once',async t=>{
+  const variant=Buffer.from('variant fixture'),f=fixture(t,{fetchImpl:async()=>response(variant)});
+  remoteItem(f,'transient');let reads=0;
+  const options={get width(){assert.equal(++reads,1);return 320;},height:180,crop:false};
+  assert.deepEqual((await f.fetchMediaItemBytes('transient',options)).buffer,variant);
+  assert.equal(reads,1);
+  assert.deepEqual((await f.fetchMediaItemBytes('transient',{width:320,height:180})).buffer,variant);
+  assert.equal(f.calls.length,2,'uncached variants are fetched again, not silently retained');
+  assert.equal(fs.existsSync(path.join(f.media,'transient.jpg')),false);
+});
+
 for(const stage of ['headers','body']){
   test(`proxy HTTP bounds stalled ${stage}, ignores late success and recovers next request`,{timeout:5000},async t=>{
     let release,signal,attempts=0,lateBodyReads=0;

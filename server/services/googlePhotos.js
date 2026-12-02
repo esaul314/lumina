@@ -1132,8 +1132,11 @@ async function refreshMediaItemUrl(mediaItemId, renderOptions = {}) {
  * next candidate; their bodies are not read. Thrown fetch, arrayBuffer,
  * Buffer conversion, write, and header-access failures reject immediately,
  * without another candidate or final refresh. Successful responses decode via
- * Buffer.from, reject empty bytes, write real-item bytes, then read the content-type
- * header. Each content attempt owns a15s headers-plus-body deadline. MIME selection uses truthiness without
+ * Buffer.from and reject empty bytes. Real-item bytes are cached only for the
+ * default 2560x1440 non-cropped render, before reading the content-type header;
+ * other renders are returned without a new cache file. Existing files are
+ * returned regardless of requested dimensions or their unknown provenance.
+ * Each content attempt owns a15s headers-plus-body deadline. MIME selection uses truthiness without
  * validation: response header, original cached MIME, then image/jpeg.
  *
  * After all HTTP failures, a truthy cached Picker session permits one final
@@ -1212,11 +1215,13 @@ async function fetchMediaItemBytes(mediaItemIdInput, renderOptions = {}) {
   }
 
   let lastError = null;
+  // ponytail: infer cache eligibility from the rendered URL, without rereading options.
+  const canonical = url => url.endsWith(`=w${DEFAULT_RENDER_WIDTH}-h${DEFAULT_RENDER_HEIGHT}`);
 
   for (const candidateUrl of candidates) {
     const media = await fetchMediaContent(candidateUrl, requiresAuth ? { Authorization: `Bearer ${token}` } : {});
     if (media.ok) {
-      if (requiresAuth) writeLocalMediaFile(localFilePath, media.buffer);
+      if (requiresAuth && canonical(candidateUrl)) writeLocalMediaFile(localFilePath, media.buffer);
       return { buffer: media.buffer, contentType: media.response.headers.get('content-type') || contentTypeHint };
     }
     lastError = new Error(`Google Photos media fetch failed (${media.status})`);
@@ -1229,7 +1234,7 @@ async function fetchMediaItemBytes(mediaItemIdInput, renderOptions = {}) {
       if (refreshedUrl && !seenCandidates.has(refreshedUrl)) {
         const media = await fetchMediaContent(refreshedUrl, requiresAuth ? { Authorization: `Bearer ${token}` } : {});
         if (media.ok) {
-          if (requiresAuth) writeLocalMediaFile(localFilePath, media.buffer);
+          if (requiresAuth && canonical(refreshedUrl)) writeLocalMediaFile(localFilePath, media.buffer);
           return { buffer: media.buffer, contentType: media.response.headers.get('content-type') || contentTypeHint };
         }
         lastError = new Error(`Google Photos media fetch failed after picker refresh (${media.status})`);

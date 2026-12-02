@@ -1242,7 +1242,7 @@ assertTest('Google Photos media-byte fetch documents its result and effect bound
   assert.match(source, /deduplicated content-URL candidates[\s\S]*one final\s+\* refresh and one retry/);
   assert.match(source, /Authentication, requests, file access, persistence, and logging remain in\s+\* this effectful service boundary/);
   [/Only HTTP non-ok responses advance/, /their bodies are not read/, /reject immediately/,
-    /reject empty bytes, write real-item bytes/, /original cached MIME, then image\/jpeg/,
+    /reject empty bytes[\s\S]*cached only for the/, /original cached MIME, then image\/jpeg/,
     /exact URL not already tried/, /initially resolved token and original MIME hint/,
     /Both attempts reject empty/, /truthy last error verbatim/,
     /falsy caught values/, /no rollback/, /no additional logging/
@@ -1493,9 +1493,8 @@ assertAsyncTest('Google Photos local-byte misses and handled file failures conti
       missing: [], empty: ['read', 'warn'],
       'read failure': ['read', 'warn']
     }[mode];
-    assert.deepStrictEqual(events, ['exists', ...localEffects, 'authenticate', 'fetch', 'write']);
-    assert.strictEqual(fixture.writes.length, 1);
-    assert.match(fixture.writes[0].file, /\.lumina-media-[a-f0-9-]+\.tmp$/);
+    assert.deepStrictEqual(events, ['exists', ...localEffects, 'authenticate', 'fetch']);
+    assert.strictEqual(fixture.writes.length, 0, 'noncanonical renders are transient');
     if (mode === 'read failure') assert.strictEqual(fixture.warnings.at(-1)[1], failure.message);
   }));
 });
@@ -1612,7 +1611,7 @@ assertAsyncTest('Google Photos candidate preparation awaits OAuth completion bef
   assert.deepStrictEqual(events, ['oauth']);
   releaseToken({ ok: true, json: async () => { events.push('token-json'); return { access_token: 'refreshed-token', expires_in: 3600 }; } });
   await result;
-  assert.deepStrictEqual(events, ['oauth', 'token-json', 'picker', 'cache', 'project', 'content', 'bytes']);
+  assert.deepStrictEqual(events, ['oauth', 'token-json', 'picker', 'cache', 'project', 'content']);
   assert.strictEqual(fixture.readTokens().accessToken, 'refreshed-token');
 });
 
@@ -1649,7 +1648,7 @@ assertAsyncTest('Google Photos candidate preparation refreshes only missing or s
     });
     await fixture.fetchBytes('photo', Object.freeze({ width: 640, height: 480, crop: true }));
     assert.strictEqual(events[0], 'clock');
-    assert.deepStrictEqual(events.filter(event => event !== 'clock'), refresh ? ['picker', 'cache', 'content', 'bytes'] : ['content', 'bytes']);
+    assert.deepStrictEqual(events.filter(event => event !== 'clock'), refresh ? ['picker', 'cache', 'content'] : ['content']);
     assert.deepStrictEqual([fixture.warnings, fixture.errors], [[], []]);
   }));
 });
@@ -1732,7 +1731,7 @@ assertAsyncTest('Google Photos candidate preparation resolves on demand only wit
     const urls = requests.filter(request => request !== 'authenticate');
     assert.strictEqual(urls.length, mode === 'synthetic' ? 1 : mode === 'missing' ? 2 : 3);
     assert.strictEqual(fixture.warnings.length, mode === 'picker miss' ? 1 : 0);
-    assert.strictEqual(fixture.writes.length, mode === 'synthetic' ? 0 : 1);
+    assert.strictEqual(fixture.writes.length, 0, 'noncanonical or synthetic renders do not write bytes');
   }));
 });
 
@@ -1897,10 +1896,10 @@ assertAsyncTest('Google Photos final retry retains token/MIME compatibility but 
     const result = await fixture.fetchBytes('photo', Object.freeze({ width: 640, height: 480, crop: true }));
     assert.strictEqual(result.buffer.length, length);
     assert.strictEqual(result.contentType, 'image/webp');
-    assert.deepStrictEqual(events, ['initial', 'oauth', 'picker', 'cache', 'retry', 'decode', 'write', 'header']);
+    assert.deepStrictEqual(events, ['initial', 'oauth', 'picker', 'cache', 'retry', 'decode', 'header']);
     assert.strictEqual(fixture.readTokens().accessToken, 'new-token');
     assert.strictEqual(JSON.parse(fixture.writes[0].bytes)[0].mimeType, 'image/png');
-    assert.strictEqual(fixture.writes[1].bytes, result.buffer);
+    assert.strictEqual(fixture.writes.length, 1, 'only Picker metadata is persisted');
   }));
 });
 
@@ -1968,7 +1967,7 @@ assertAsyncTest('Google Photos final retry propagates failures after preserving 
         }, headers: { get: () => { events.push('header'); throw failure; } } };
       }
     });
-    const options = Object.freeze({ get width() { if (++projections === 2 && stage === 'projection') throw failure; return 640; } });
+    const options = Object.freeze({ get width() { if (++projections === 2 && stage === 'projection') throw failure; return 2560; } });
     await assert.rejects(fixture.fetchBytes('photo', options), error => stage === 'convert' ? error.name === 'TypeError' : error === failure);
     const order = ['picker', 'cache', 'projection', 'fetch', 'decode', 'convert', 'write', 'header'];
     assert.deepStrictEqual(events, order.slice(0, order.indexOf(stage) + 1).filter(event => !['projection', 'convert'].includes(event)));
