@@ -609,8 +609,14 @@ async function fetchUnsplashImages(query, count = 20, request = fetch) {
 
       const data = await res.json();
       const results = data.results || [];
+      let malformedRow = false;
 
       for (const item of results) {
+        // ponytail: keep good rows without expanding requests after malformed provider data.
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+          malformedRow = true;
+          continue;
+        }
         const width = item.width;
         const height = item.height;
         const isLandscape = width && height ? width > height : true;
@@ -627,6 +633,10 @@ async function fetchUnsplashImages(query, count = 20, request = fetch) {
           is_premium: item.is_premium,
           is_plus: item.is_plus
         })) continue;
+        if (typeof photoUrl !== 'string' || !photoUrl.trim()) {
+          malformedRow = true;
+          continue;
+        }
 
         const finalUrl = photoUrl.includes('?') ? `${photoUrl.split('?')[0]}?q=80&w=2560&auto=format&fit=crop` : photoUrl;
 
@@ -652,6 +662,7 @@ async function fetchUnsplashImages(query, count = 20, request = fetch) {
           existingUrls.add(finalUrl);
         }
       }
+      if (malformedRow) break;
     }
     
     console.log(`Unsplash Crawler: Successfully loaded ${photos.length} photos.`);

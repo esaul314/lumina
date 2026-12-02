@@ -78,6 +78,32 @@ test('a query-local404 does not disable the whole source', async () => {
   assert.ok(result.updatedCollections.A.some(photo => photo.url.endsWith('after-miss.jpg')));
 });
 
+test('malformed Unsplash image rows do not discard later valid results', async () => {
+  let calls = 0;
+  const valid = id => ({ width: 1200, height: 800, urls: { raw: `https://images.unsplash.com/${id}` }, description: 'Fixture' });
+  const photos = await fetchUnsplashImages('fixture', 20, async () => {
+    calls++;
+    if (calls === 1) return ok({ results: [null, {}, { urls: {} }, { urls: { raw: 42 } },
+      { ...valid('excluded'), premium: true }, valid('same-page')] });
+    return ok({ results: [valid('must-not-fetch')] });
+  });
+  assert.equal(calls, 1, 'malformed input must not increase provider requests');
+  assert.deepEqual(photos.map(photo => photo.url), ['https://images.unsplash.com/same-page']);
+});
+
+test('excluded premium rows without image URLs do not stop later Unsplash variants', async () => {
+  let calls = 0;
+  const photos = await fetchUnsplashImages('fixture', 20, async () => {
+    calls++;
+    if (calls === 1) return ok({ results: [{ premium: true }] });
+    if (calls === 2) return unsplash('after-premium');
+    return ok({ results: [] });
+  });
+  assert.equal(calls, 3);
+  assert.equal(photos.length, 1);
+  assert.ok(photos[0].url.includes('after-premium'));
+});
+
 test('successful Unsplash results survive a later HTTP rejection in the same query', async () => {
   let calls = 0;
   const photos = await fetchUnsplashImages('fixture', 20, async () => ++calls === 1 ? unsplash('first-good') : denied(401));
