@@ -1596,6 +1596,14 @@ unexplained and this pass does not establish that it is fixed. The source change
 are deployed, but the epic, its milestone, and physical-display behavior are not
 accepted by these checks.
 
+A bounded pure-function comparison against the actual pre-refactor Git parents
+matched complete chart output and preserved inputs in 256 fictional cases covering
+unit, gaps, missing metrics, stale/future time and location. An altered gap
+threshold differed in 16 cases. The curation decision matched its actual
+pre-refactor parent in 72 fictional editable/owner/revision/row/patch combinations;
+a disabled editable guard differed in 12. These are sampled parity checks, not a
+proof over all inputs, real persistence, provider behavior or an independent review.
+
 **Readiness:** verify active source and test baseline, understand the open
 browser failure, and select a bounded seam with a before/after oracle.
 **Acceptance:** source-linked inventory and trade-offs; for each chosen change,
