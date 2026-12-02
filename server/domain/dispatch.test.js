@@ -124,3 +124,17 @@ test('curation uses an explicit read-only context and direct announcement, never
   assert.equal(reads,1);assert.equal(result.curation.url,'fixture');
   await assert.rejects(harness().dispatcher.dispatchCommand({type:'set-photo-curation',payload:{}}),/Curation writer unavailable/);
 });
+
+test('identical keyword persistence reads the command payload only once', async () => {
+  let reads = 0, writes = 0;
+  const h = harness({ persistPoolPolicy: () => { writes++; } });
+  const payload = { name: 'A', get keywords() {
+    if (++reads !== 1) throw new Error('keyword payload was read again');
+    return ['forest'];
+  } };
+  const result = await h.dispatcher.dispatchCommand({ type: 'set-pool-keywords', payload });
+  assert.equal(reads, 1);
+  assert.equal(writes, 1);
+  assert.deepEqual(result.reducerResult.events, []);
+  assert.deepEqual(result.reducerResult.effects.map(effect => effect.type), ['persist']);
+});

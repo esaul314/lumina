@@ -718,9 +718,15 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
       });
       return { status: response.status, body: await response.json() };
     };
-    const policy = async body => {
-      const response = await fetch(`http://127.0.0.1:${server.address().port}/api/pools/A`, {
+    const policy = async (body, name = 'A') => {
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/api/pools/${encodeURIComponent(name)}`, {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      });
+      return { status: response.status, body: await response.json() };
+    };
+    const keyword = async body => {
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/api/config/keywords`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
       });
       return { status: response.status, body: await response.json() };
     };
@@ -730,7 +736,7 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
       });
       return { status: response.status, body: await response.json() };
     };
-    await run({ h, patch, policy, consent, reconstruct, jsonPath, listeners, socketEvents, defaultState, dir,
+    await run({ h, patch, policy, keyword, consent, reconstruct, jsonPath, listeners, socketEvents, defaultState, dir,
       disk: () => JSON.parse(fs.readFileSync(jsonPath, 'utf8')), writes: () => writes,
       fail: value => { failWrite = value; }, onWrite: callback => { afterWrite = callback; } });
   } finally {
@@ -1053,14 +1059,61 @@ test('clean mixed pool batch still persists keywords, policy and source configur
   assert.equal(f.disk().feedConfigs.A.unsplash.enabled, true);
 }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
 
-// Characterization only: a keyword-only legacy command remains unguarded.
-test('keyword-only pool request remains outside policy-batch protection', () => withBadgeFixture(async f => {
-  const seeded = f.disk();
-  seeded.feeds.B = [{ ...seeded.feeds.A[0], title:'Other occurrence' }];
-  fs.writeFileSync(f.jsonPath, JSON.stringify(seeded));
-  assert.equal((await f.policy({ keywords:['changed-fixture'] })).status, 200);
-  assert.equal(f.disk().feeds.B?.some(row => row.url === 'old-fixture') ?? false, false);
-}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
+for (const endpoint of ['pool', 'config']) {
+  test(`keyword guard: ${endpoint} rejects duplicates and identical retry really writes`, () => withBadgeFixture(async f => {
+    const clean = f.disk(), duplicate = structuredClone(clean);
+    duplicate.feeds.B = [{ ...duplicate.feeds.A[0], title:'Other occurrence' }];
+    const before = JSON.stringify(duplicate, null, 2) + '\n';
+    fs.writeFileSync(f.jsonPath, before);
+    const submit = () => endpoint === 'pool' ? f.policy({keywords:['changed-fixture']})
+      : f.keyword({category:'A', keywords:['changed-fixture']});
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await submit();
+      assert.equal(result.status, 500);
+      assert.match(result.body.error, /duplicate photo urls.*memory/i);
+      assert.deepEqual(f.h.state.searchKeywords.A, ['changed-fixture'], 'failed save may already have changed memory');
+      assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), before);
+    }
+    fs.writeFileSync(f.jsonPath, JSON.stringify(clean)); // Fixture-only resolution.
+    assert.equal((await submit()).status, 200);
+    assert.deepEqual(f.disk().searchKeywords.A, ['changed-fixture'], 'identical retry really persisted');
+    assert.equal(f.writes(), 3);
+  }, { raw:{feeds:{A:[{url:'old-fixture'}]}, searchKeywords:{A:['before-fixture']}} }));
+}
+
+test('keyword guard: proposed in-memory duplicate cannot overwrite clean disk', () => withBadgeFixture(async f => {
+  const before = fs.readFileSync(f.jsonPath), collections = f.h.captured.domain.collections;
+  collections.B = [{ ...collections.A[0] }];
+  const result = await f.policy({ keywords:['changed-fixture'] });
+  assert.equal(result.status, 500);
+  assert.deepEqual(fs.readFileSync(f.jsonPath), before);
+}, { raw:{feeds:{A:[{url:'old-fixture'}]}} }));
+
+test('keyword guard: later source write is protected after earlier successful keyword write', () => withBadgeFixture(async f => {
+  f.onWrite(count => {
+    if (count !== 1) return;
+    const document = f.disk(); document.feeds.B = [{ ...document.feeds.A[0] }];
+    fs.writeFileSync(f.jsonPath, JSON.stringify(document));
+  });
+  const result = await f.policy({keywords:['changed-fixture'], feedConfigs:{unsplash:{enabled:true}}});
+  assert.equal(result.status, 500);
+  assert.match(result.body.error, /duplicate photo urls/i);
+  assert.deepEqual(f.disk().searchKeywords.A, ['changed-fixture'], 'earlier write remains committed');
+  assert.equal(f.disk().feeds.B[0].url, 'old-fixture', 'later write did not delete the duplicate');
+  assert.equal(f.writes(), 2);
+}, { raw:{feeds:{A:[{url:'old-fixture'}]}} }));
+
+test('keyword guard: identical clean submission persists; missing pool does not write', () => withBadgeFixture(async f => {
+  const input = {keywords:['changed-fixture']};
+  assert.equal((await f.policy(input)).status, 200);
+  assert.equal((await f.policy(input)).status, 200);
+  assert.equal(f.writes(), 2, 'explicit identical submission re-persists');
+  assert.deepEqual(f.disk().searchKeywords.A, ['changed-fixture']);
+  const before = f.writes();
+  assert.equal((await f.keyword({category:'missing', keywords:['fixture']})).status, 404);
+  assert.equal((await f.policy({keywords:['fixture']}, 'missing')).status, 404);
+  assert.equal(f.writes(), before);
+}, { raw:{feeds:{A:[{url:'old-fixture'}]}} }));
 
 // Job-only guard: do not let a strict snapshot discard duplicate occurrences.
 for (const kind of ['recrawl', 'vision', 'daily']) {

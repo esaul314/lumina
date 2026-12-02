@@ -6509,7 +6509,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     assert.deepStrictEqual(result.effects.map((effect) => effect.type), ['persist']);
   });
 
-  assertTest('reducer pool keyword updates stay silent when the normalized keyword list is unchanged', () => {
+  assertTest('reducer pool keyword updates re-persist an unchanged explicit submission', () => {
     const state = createState({
       config: {
         ...createState().config,
@@ -6526,10 +6526,10 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
 
     assert.strictEqual(result.nextState, state);
     assert.deepStrictEqual(result.events, []);
-    assert.deepStrictEqual(result.effects, []);
+    assert.deepStrictEqual(result.effects.map(effect => effect.type), ['persist']);
   });
 
-  assertTest('reducer pool keyword updates treat normalized time-scoped keyword specs as equality-aware no-ops', () => {
+  assertTest('reducer pool keyword updates re-persist equal normalized time-scoped specs', () => {
     const state = createState({
       config: {
         ...createState().config,
@@ -6553,7 +6553,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
 
     assert.strictEqual(result.nextState, state);
     assert.deepStrictEqual(result.events, []);
-    assert.deepStrictEqual(result.effects, []);
+    assert.deepStrictEqual(result.effects.map(effect => effect.type), ['persist']);
   });
 
   assertTest('reducer pool feed config updates merge a source patch instead of replacing sibling fields', () => {
