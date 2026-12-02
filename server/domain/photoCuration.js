@@ -54,10 +54,13 @@ const projectPhotoCuration = ({url, collections, persisted, externalCollections 
 };
 /** CAS decision protects owner changes; identical retry confirms actual current disk, not a prior echo.
  * @param {ReturnType<typeof projectPhotoCuration>} current @param {Record<string,unknown>} persisted @param {CurationPayload} payload */
-const decidePhotoCuration = (current, persisted, {url, expected, patch}) => !current.editable
-  || current.expected.owners !== expected.owners ? 'conflict'
-  : current.expected.revision === expected.revision ? 'write'
-    : curationRows(persisted, url).every(({row}) => Object.entries(patch).every(([key, value]) => row[key] === value)) ? 'confirmed' : 'conflict';
+const decidePhotoCuration = (current, persisted, {url, expected, patch}) => {
+  if (!current.editable || current.expected.owners !== expected.owners) return 'conflict';
+  if (current.expected.revision === expected.revision) return 'write';
+  const persistedMatches = curationRows(persisted, url)
+    .every(({row}) => Object.entries(patch).every(([key, value]) => row[key] === value));
+  return persistedMatches ? 'confirmed' : 'conflict';
+};
 /** @param {Record<string,unknown>} collections @param {string} url @param {CurationPatch} patch */
 const patchCuratedRows = (collections, url, patch) => Object.fromEntries(Object.entries(collections)
   .map(([pool, rows]) => [pool, Array.isArray(rows) ? rows.map(row => row?.url === url ? {...row, ...patch} : row) : rows]));
