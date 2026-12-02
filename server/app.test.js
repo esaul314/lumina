@@ -885,6 +885,11 @@ for (const fail of [true, false]) {
     assert.equal(f.writes(), 1);
     if (fail) {
       assert.match(job.error, /memory.*not be confirmed/i);
+      const source = fs.readFileSync(path.join(__dirname, '../client/src/state/jobStatus.js'), 'utf8');
+      const { createRecrawlFeedback, observeRecrawlEvent } = await import('data:text/javascript,' + encodeURIComponent(source));
+      const visible = observeRecrawlEvent(createRecrawlFeedback(), 'job-status', job);
+      assert.equal(visible.status, 'error');
+      assert.equal(visible.message, job.error, 'client retains partial-application warning');
       assert.deepEqual(f.disk(), prior);
       assert.equal(broadcasts, 0);
       assert(events.some(({event,payload}) => event === 'recrawl-complete' && payload.success === false));
@@ -913,6 +918,11 @@ for (const fail of [true, false]) {
     assert.equal(f.writes(), 1);
     if (fail) {
       assert.match(job.error, /memory.*not be confirmed/i);
+      const source = fs.readFileSync(path.join(__dirname, '../client/src/state/jobStatus.js'), 'utf8');
+      const { projectJobStatus } = await import('data:text/javascript,' + encodeURIComponent(source));
+      const visible = projectJobStatus(job);
+      assert.equal(visible.status, 'error');
+      assert.equal(visible.message, job.error, 'client retains partial-application warning');
       assert.deepEqual(f.disk(), prior);
       assert.equal(broadcasts, 0);
       assert(!events.some(({event,payload}) => event === 'job-status' && payload.status === 'succeeded'));
