@@ -3225,6 +3225,16 @@ Goal: expand Lumina from a static-photo ambient display into a broader media eng
 - Next: collect several days of `MemoryCurrent`, `MemoryPeak`, and `memory.events`
   data under ordinary kiosk use. Revisit the ceiling only from those measurements;
   investigate host-wide pressure separately from Node.js heap growth.
+- **Existing-counter snapshot, 2026-12-02 18:21 UTC:** the active 1.1.58
+  `lumina.service` cgroup reported approximately 890 MiB current, 1,135 MiB peak,
+  and zero `high`, `max`, `oom` or `oom_kill` events since its 18:19 restart.
+  Systemd journal summaries for 31 completed lifetimes in the preceding three-day
+  window reported per-lifetime peaks of approximately 260–1,331 MiB and swap
+  peaks of 44–456 MiB; this window includes frequent maintenance restarts, not
+  continuous ordinary-use sampling. The owned TV browser can span a sibling
+  cgroup, so service counters are not whole-display or host pressure. These
+  existing counters need no new collector, but do not establish GPU, physical
+  image-swap, several-days continuous use or a safe revised budget.
 
 ## Detailed findings and acceptance history (2026-10-04 onward)
 
