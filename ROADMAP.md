@@ -143,7 +143,25 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.74, smaller Wallhaven gallery cards
+## Current release — 1.1.75, safer display-layout saves
+
+Release source `655c96c` protects the supported Fit to Screen and Split
+Portrait switch saves with the existing strict duplicate-refusing snapshot
+writer. Failed saves can already have changed memory; the System panel shows
+an unconfirmed outcome and offers an explicit retry, warning it may replace
+a newer change. Requests have a bounded wait and are not replayed automatically.
+The switches retain keyboard focus while a save is pending, and rapid same-turn
+actions cannot start overlapping writes. The exclusion control receives the
+same tested overlap protection and a keyboard-sized retry target.
+
+Real HTTP/file, registered-socket and mounted-browser fixtures cover duplicate
+data, write failures, identical retry, reconstruction, timeout, acknowledgement,
+focus and overlap. Legacy no-dispatch paths, generic saves and the split-crop
+slider remain unguarded; this is not a global duplicate guarantee, rollback or
+identity migration. Offline previous-codec fixtures passed; live rollback and
+physical-display behavior remain unverified. The three milestones remain open.
+
+## Previous release — 1.1.74, smaller Wallhaven gallery cards
 
 Release source `0eb6eab` extends the gallery-only thumbnail projection to exact
 Wallhaven jpg/png full-image paths with matching ID and shard. It retains the
@@ -2746,6 +2764,12 @@ provider behavior, general retry semantics, or the whole job-service lifecycle.
 A duplicate guard must protect startup and all snapshot writers and make each
 affected transport and job report the outcome truthfully before it can be called
 safe.
+
+**Layout-switch snapshot guard (deployed in 1.1.75):** valid scale-mode
+and split-portrait state patches use the strict writer, with explicit no-op
+retry and visible unconfirmed-save feedback. The split-crop slider, unrelated
+generic writes and no-dispatch fallback remain outside this guard. Memory may
+change before a refused save; legacy socket clients receive no new acknowledgement.
 
 **Global exclusion snapshot guard (deployed in 1.1.72):** the modern HTTP
 exclusion patch refuses duplicate-containing disk or proposed memory and
