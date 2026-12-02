@@ -2494,6 +2494,15 @@ passed before the last two focused UI changes; actual provider and physical disp
 behavior remain unverified. This does not guard startup or ordinary snapshots and
 does not close G0.2/G0.3.
 
+**Daily-feed candidate (pushed, not deployed):** `f9e62a1` extends the existing
+strict collection-save adapter to the daily changed-feed path, forwarding its
+feed timestamp. On a save exception the daily operation rejects before its
+success refresh, broadcast and detached Vision run; the startup/scheduler callers
+log the rejection. The changed feed may already be in memory, and neither rollback
+nor recovery on a later no-update pass is implied. Fixture failure/success/no-update
+tests exercise the composed writer and real daily runtime; generic and legacy
+writers remain unchanged. This is not a duplicate guard or identity decision.
+
 **G0.3 — Define manual-feed semantics and ownership.** As a curator, know whether
 membership is an explicit saved selection or a dynamic rule. Decide snapshot order,
 append/replace/remove, rename/duplicate/delete, missing placeholders, source retention
