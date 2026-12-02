@@ -417,7 +417,7 @@ function saveCollectionsSnapshot({ jsonPath, collections, state, lastFeedUpdated
   // ponytail: strict jobs refuse snapshots that would discard exact-URL occurrences.
   if (rejectDuplicateUrls && (dedupeCollections(current.feeds ?? {}).duplicatesRemoved
     || dedupeCollections(collections ?? {}).duplicatesRemoved)) {
-    throw Object.assign(new Error('Duplicate photo URLs prevent this collection save.'), { code: 'DUPLICATE_COLLECTION_URLS' });
+    throw Object.assign(new Error('Duplicate photo URLs prevent this collection save. Changes may already be in memory.'), { code: 'DUPLICATE_COLLECTION_URLS' });
   }
   const persistedFeedTimestamp = lastFeedUpdated ?? current.lastFeedUpdated ?? 0;
   const privateMetadata = Object.hasOwn(current, 'privatePhotoComments')

@@ -650,7 +650,7 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
   const jsonPath = path.join(dir, 'collections.json');
   const codecFile = path.join(__dirname, 'config/collectionsCodec.js');
   const codecModule = { exports: {} }, writerModule = { exports: {} };
-  let failWrite = false, writes = 0;
+  let failWrite = false, writes = 0, afterWrite = null;
   const source = fs.readFileSync(codecFile, 'utf8');
   // Disable only the badge serialization seam to reproduce the old weather-only writer.
   // No Git history/HEAD dependency: the negative control must survive candidate commits.
@@ -667,7 +667,10 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
     writerModule, name => name === './collectionsCodec.js' ? { saveCollectionsSnapshot: options => {
       writes += 1;
       if (failWrite) throw new Error('Fixture disk unavailable');
-      if (!disabledWriter) codec.saveCollectionsSnapshot({ ...options, jsonPath });
+      if (!disabledWriter) {
+        codec.saveCollectionsSnapshot({ ...options, jsonPath });
+        afterWrite?.(writes);
+      }
     } } : createRequire(writerFile)(name), { env: { NODE_ENV: 'isolated-fixture' } }, path.dirname(writerFile), quiet
   );
   const defaultState = () => {
@@ -729,7 +732,7 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
     };
     await run({ h, patch, policy, consent, reconstruct, jsonPath, listeners, socketEvents, defaultState, dir,
       disk: () => JSON.parse(fs.readFileSync(jsonPath, 'utf8')), writes: () => writes,
-      fail: value => { failWrite = value; } });
+      fail: value => { failWrite = value; }, onWrite: callback => { afterWrite = callback; } });
   } finally {
     try {
       server?.closeAllConnections();
@@ -960,14 +963,72 @@ test('strict pool-policy save refuses proposed memory duplicates with clean disk
   assert.deepEqual(fs.readFileSync(f.jsonPath), before);
 }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
 
-// Characterization only: mixed legacy pool commands are not covered by the policy guard.
-test('mixed keyword and policy request remains outside policy-only duplicate protection', () => withBadgeFixture(async f => {
+test('mixed policy batch protects disk duplicates and retries honestly after fixture repair', () => withBadgeFixture(async f => {
+  const clean = f.disk(), seeded = structuredClone(clean);
+  seeded.feeds.B = [{ ...seeded.feeds.A[0], title:'Other occurrence' }];
+  const before = JSON.stringify(seeded, null, 2) + '\n';
+  fs.writeFileSync(f.jsonPath, before);
+  const input = { keywords:['changed-fixture'], policy:{ maxPhotos:500 } };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await f.policy(input);
+    assert.equal(result.status, 500);
+    assert.match(result.body.error, /duplicate photo urls.*memory/i);
+    assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), before);
+  }
+  fs.writeFileSync(f.jsonPath, JSON.stringify(clean)); // Fixture-only conflict resolution.
+  assert.equal((await f.policy(input)).status, 200);
+  assert.deepEqual(f.disk().searchKeywords.A, ['changed-fixture']);
+  assert.equal(f.disk().poolPolicies.A.maxPhotos, 500);
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
+
+test('mixed policy batch protects new in-memory duplicates on a clean disk', () => withBadgeFixture(async f => {
+  const before = fs.readFileSync(f.jsonPath), collections = f.h.captured.domain.collections;
+  collections.B = [{ ...collections.A[0] }];
+  const result = await f.policy({ keywords:['changed-fixture'], policy:{ maxPhotos:500 } });
+  assert.equal(result.status, 500);
+  assert.match(result.body.error, /duplicate photo urls/i);
+  assert.deepEqual(fs.readFileSync(f.jsonPath), before);
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
+
+test('mixed policy batch rechecks every save and reports earlier completed effects', () => withBadgeFixture(async f => {
+  const input = { keywords:['changed-fixture'], policy:{ maxPhotos:500 },
+    feedConfigs:{ unsplash:{ enabled:true, keywords:['fixture'] } } };
+  f.onWrite(count => {
+    if (count !== 2) return;
+    const document = f.disk();
+    document.feeds.B = [{ ...document.feeds.A[0], title:'Concurrent fixture occurrence' }];
+    fs.writeFileSync(f.jsonPath, JSON.stringify(document));
+  });
+  const failed = await f.policy(input);
+  assert.equal(failed.status, 500);
+  assert.match(failed.body.error, /duplicate photo urls/i);
+  assert.equal(f.writes(), 3, 'last feed-config write was attempted and refused');
+  assert.equal(f.disk().feeds.B[0].url, 'old-fixture', 'later write did not erase the duplicate');
+  assert.deepEqual(f.disk().searchKeywords.A, ['changed-fixture'], 'earlier write remains committed');
+  assert.equal(f.disk().poolPolicies.A.maxPhotos, 500, 'completed policy write is not rolled back');
+  f.onWrite(null);
+  const repaired = f.disk(); delete repaired.feeds.B; // Fixture-only conflict resolution.
+  fs.writeFileSync(f.jsonPath, JSON.stringify(repaired));
+  assert.equal((await f.policy(input)).status, 200);
+  assert.equal(f.disk().feedConfigs.A.unsplash.enabled, true);
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
+
+test('clean mixed pool batch still persists keywords, policy and source configuration', () => withBadgeFixture(async f => {
+  const result = await f.policy({ keywords:['changed-fixture'], policy:{ maxPhotos:500 },
+    feedConfigs:{ unsplash:{ enabled:true, keywords:['fixture'] } } });
+  assert.equal(result.status, 200);
+  assert.deepEqual(f.disk().searchKeywords.A, ['changed-fixture']);
+  assert.equal(f.disk().poolPolicies.A.maxPhotos, 500);
+  assert.equal(f.disk().feedConfigs.A.unsplash.enabled, true);
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
+
+// Characterization only: a keyword-only legacy command remains unguarded.
+test('keyword-only pool request remains outside policy-batch protection', () => withBadgeFixture(async f => {
   const seeded = f.disk();
   seeded.feeds.B = [{ ...seeded.feeds.A[0], title:'Other occurrence' }];
   fs.writeFileSync(f.jsonPath, JSON.stringify(seeded));
-  const result = await f.policy({ keywords:['changed-fixture'], policy:{ maxPhotos:500 } });
-  assert.equal(result.status, 200);
-  assert.equal(f.disk().feeds.B?.some(row => row.url === 'old-fixture') ?? false, false, 'the earlier unguarded keyword save can discard the duplicate');
+  assert.equal((await f.policy({ keywords:['changed-fixture'] })).status, 200);
+  assert.equal(f.disk().feeds.B?.some(row => row.url === 'old-fixture') ?? false, false);
 }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
 
 // Job-only guard: do not let a strict snapshot discard duplicate occurrences.

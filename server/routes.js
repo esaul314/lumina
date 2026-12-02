@@ -124,7 +124,7 @@ const buildWeatherResponse = buildWeatherDataSnapshot;
  *   getEnvironmentAdapters?: () => Array<Record<string, unknown>>,
  *   io: { emit: (event: string, payload: any) => void },
  *   port: number,
- *   dispatchCommand?: (command: Record<string, any>) => Promise<DispatchResult | null>,
+ *   dispatchCommand?: (command: Record<string, any>, env?: {protectPoolBatch?: boolean}) => Promise<DispatchResult | null>,
  *   readPhotoCuration?: (url: string) => Record<string, unknown>,
  *   readPhotoComment?: (photo: Record<string, unknown>) => {key: string, comment: string},
  *   broadcastStateSync?: () => void
@@ -344,9 +344,11 @@ module.exports = function configureRoutes({
     ...body,
     state: buildStateResponse()
   });
-  const dispatchAll = reduceAsyncSequentially(
+  const dispatchAll = (commands, protectPoolBatch = false) => reduceAsyncSequentially(
     async ({ results, changed }, command) => {
-      const result = await dispatchCommand(command);
+      const result = await (protectPoolBatch
+        ? dispatchCommand(command, { protectPoolBatch: true })
+        : dispatchCommand(command));
 
       return {
         results: [...results, result],
@@ -354,7 +356,7 @@ module.exports = function configureRoutes({
       };
     },
     { results: [], changed: false }
-  );
+  )(commands);
   const getEffectValue = (result, effectType) => result?.effectResults?.find((entry) => entry.effect?.type === effectType)?.value;
   const resolveWeatherData = async () => {
     const cached = getWeatherData();
@@ -513,7 +515,8 @@ module.exports = function configureRoutes({
     emptyStatus = 400,
     emptyMessage = invalidMessage,
     unavailableMessage = 'Dispatcher unavailable.',
-    guards = []
+    guards = [],
+    protectPolicyBatch = false
   }) => createDispatchRoute({
     decode,
     present,
@@ -529,7 +532,7 @@ module.exports = function configureRoutes({
           : null
       ),
       run: async ({ decoded }) => {
-        const batchResult = await dispatchAll(decoded.commands);
+        const batchResult = await dispatchAll(decoded.commands, protectPolicyBatch && decoded.commands.some(command => command.type === 'set-pool-policy'));
         return {
           batchResult,
           results: batchResult.results,
@@ -1015,6 +1018,7 @@ module.exports = function configureRoutes({
     invalidMessage: 'Invalid pool patch payload.',
     notFoundMessage: 'Pool patch did not modify any existing state.',
     allowNoop: true,
+    protectPolicyBatch: true,
     unavailableMessage: 'Pool dispatcher unavailable.',
     guards: [
       ({ decoded }) => ensurePoolPolicyTarget(decoded.name)

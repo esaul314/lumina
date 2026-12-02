@@ -12,6 +12,7 @@ const { createClosedInterpreter } = require('../utils/fn.js');
 /** @typedef {import('./types').Event} Event */
 /** @typedef {import('./types').ReducerResult} ReducerResult */
 /** @typedef {import('./types').ReducerEnvironment} ReducerEnvironment */
+/** @typedef {ReducerEnvironment & {protectPoolBatch?: boolean}} DispatchEnvironment */
 /** @typedef {import('./snapshot').Snapshot} Snapshot */
 /** @typedef {import('./snapshot').LegacyState} LegacyState */
 /** @typedef {import('./snapshot').RuntimeOverrides} RuntimeOverrides */
@@ -70,7 +71,7 @@ const { createClosedInterpreter } = require('../utils/fn.js');
  * @typedef {{
  *   refreshSnapshot: () => Snapshot,
  *   broadcastStateSync: () => void,
- *   dispatchCommand: (command: Command | null | undefined, env?: ReducerEnvironment) => Promise<DispatchResult | null>
+ *   dispatchCommand: (command: Command | null | undefined, env?: DispatchEnvironment) => Promise<DispatchResult | null>
  * }} DomainDispatcher
  */
 
@@ -343,7 +344,7 @@ function createDomainDispatcher({
    * and pending events are not emitted after an effect failure.
    *
    * @param {Command | null | undefined} command
-   * @param {ReducerEnvironment} [env={}]
+   * @param {DispatchEnvironment} [env={}]
    * @returns {Promise<DispatchResult | null>}
    * @throws {unknown} Reduction, snapshot, effect, or event failures reject the promise.
    */
@@ -373,7 +374,7 @@ function createDomainDispatcher({
       return {reducerResult, snapshot, effectResults:[], curation:confirmation};
     }
     const snapshot = applyReducerResult(reducerResult);
-    const interpret = command.type === 'set-pool-policy' ? interpretPolicyEffects
+    const interpret = command.type === 'set-pool-policy' || env.protectPoolBatch === true ? interpretPolicyEffects
       : command.type === 'patch-state' && (hasDurableDisplayPreference(command.payload) || hasDurablePlaybackPreference(command.payload)) ? interpretDisplayEffects
         : interpretEffects;
     const effectResults = await interpret(reducerResult.effects);
