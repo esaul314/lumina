@@ -1903,12 +1903,15 @@ const reduceFeedCommand = {
   })
 };
 
-const reducePoolKeywords = withCommandPayload(readPoolKeywordsPayload, (state, _command, { name, keywords }) => {
-  if (!hasPool(state, name)) return unchangedResult(state);
-  const result = reduceStateMutation(state, {
-    apply: nextState => assignPoolKeywords(nextState, name, keywords),
-    persist: true
-  });
+/**
+ * @template C
+ * @template {{name: string}} P
+ * @param {(command: C, state: DomainState) => P | null} readPayload
+ * @param {(nextState: DomainState, payload: P) => unknown} apply
+ */
+const buildRetryablePoolReducer = (readPayload, apply) => withCommandPayload(readPayload, (state, _command, payload) => {
+  if (!hasPool(state, payload.name)) return unchangedResult(state);
+  const result = reduceStateMutation(state, { apply: nextState => apply(nextState, payload), persist: true });
   // ponytail: retry a valid identical save without manufacturing a state change.
   return result.nextState === state
     ? buildMutationResult(state, { events: [], persist: true }) : result;
@@ -1925,12 +1928,10 @@ const reducePoolCommand = {
     }],
     apply: (nextState, { name, keywords }) => addPoolState(nextState, name, keywords)
   }),
-  'set-pool-keywords': reducePoolKeywords,
-  'merge-pool-feed-config': buildPoolCommandReducer({
-    readPayload: readPoolFeedConfigPayload,
-    persist: true,
-    apply: (nextState, { name, source, config }) => mergePoolSourceConfig(nextState, name, source, config)
-  }),
+  'set-pool-keywords': buildRetryablePoolReducer(readPoolKeywordsPayload,
+    (state, { name, keywords }) => assignPoolKeywords(state, name, keywords)),
+  'merge-pool-feed-config': buildRetryablePoolReducer(readPoolFeedConfigPayload,
+    (state, { name, source, config }) => mergePoolSourceConfig(state, name, source, config)),
   'set-pool-policy': buildPoolCommandReducer({
     readPayload: readPoolPolicyPayload,
     persist: true,

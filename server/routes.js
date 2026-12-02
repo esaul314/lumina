@@ -516,7 +516,7 @@ module.exports = function configureRoutes({
     emptyMessage = invalidMessage,
     unavailableMessage = 'Dispatcher unavailable.',
     guards = [],
-    protectPolicyBatch = false
+    protectPoolBatch = false
   }) => createDispatchRoute({
     decode,
     present,
@@ -532,7 +532,7 @@ module.exports = function configureRoutes({
           : null
       ),
       run: async ({ decoded }) => {
-        const batchResult = await dispatchAll(decoded.commands, protectPolicyBatch && decoded.commands.some(command => command.type === 'set-pool-policy' || command.type === 'set-pool-keywords'));
+        const batchResult = await dispatchAll(decoded.commands, protectPoolBatch);
         return {
           batchResult,
           results: batchResult.results,
@@ -1018,7 +1018,7 @@ module.exports = function configureRoutes({
     invalidMessage: 'Invalid pool patch payload.',
     notFoundMessage: 'Pool patch did not modify any existing state.',
     allowNoop: true,
-    protectPolicyBatch: true,
+    protectPoolBatch: true,
     unavailableMessage: 'Pool dispatcher unavailable.',
     guards: [
       ({ decoded }) => ensurePoolPolicyTarget(decoded.name)
