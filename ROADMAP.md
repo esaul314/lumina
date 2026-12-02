@@ -143,7 +143,21 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.62, no duplicate cleanup write during loading
+## Current release — 1.1.63, duplicate protection for strict job saves
+
+Release source `b696571` refuses a recrawl, Vision or daily-feed snapshot if
+the existing disk feeds or proposed in-memory collections contain repeated exact
+URLs. The strict path reports that saving was prevented and memory may already
+have changed; explicit job results surface the warning and daily callbacks log
+the failure. Tests exercise the real composed writer, job lifecycles, unchanged
+file bytes, no success broadcast and clean success. This is deliberately **not**
+a global guard: generic/legacy, policy and display saves still use their existing
+paths and may discard occurrences. The check is not an inter-process lock.
+No identity migration, automatic retry or conflict resolution is implied.
+Six old-codec rollback fixtures passed offline, not a live downgrade; older
+writers remain unsafe for duplicate-containing files.
+
+## Previous release — 1.1.62, no duplicate cleanup write during loading
 
 Release source `6dbc2d5` removes the loader's automatic rewrite of an existing
 duplicate-containing collections file. It retains the existing first-URL
@@ -2548,6 +2562,15 @@ provider behavior, general retry semantics, or the whole job-service lifecycle.
 A duplicate guard must protect startup and all snapshot writers and make each
 affected transport and job report the outcome truthfully before it can be called
 safe.
+
+**Strict job snapshot guard (deployed in 1.1.63):** the actual composed
+recrawl, Vision and daily-feed writer refuses to replace a snapshot if either the
+current disk feed or proposed collection has repeated exact URLs. The explicit
+jobs report failure rather than success, and daily refresh stops before success
+effects; memory may already have changed. Duplicate-containing fixture bytes
+remain unchanged. This is not recovery or global protection: ordinary/legacy and
+strict policy/display saves still need their own honest guard and retry behavior.
+It does not protect concurrent external writers or close G0.2/G0.3.
 
 **Consent-only write reduction (deployed in 1.1.61):** consent is runtime-only,
 so a changed exact consent-only patch no longer asks the collection writer to
