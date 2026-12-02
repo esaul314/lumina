@@ -143,7 +143,20 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.59, recorded-source gallery search
+## Current release — 1.1.60, browse a named feed
+
+Release source `c50f0c3` adds a read-only Browse action to scenic catalogue
+cards. It opens the existing bounded local-pool Gallery scope, or the distinct
+Google cache for Google Photos, without changing playback. Switching scopes
+keeps temporary selection, filters and unsaved feed drafts; focused panel mode
+exits so the Gallery can be shown. Missing and renamed scopes remain unavailable,
+and an empty Google cache remains unknown. Browser fixtures cover keyboard
+entry, narrow targets, draft/selection preservation, stale reads and no writes.
+The actual 1.1.59 codec passed offline rollback fixtures, not a live downgrade.
+This is a G2 slice, not stable image identity, a manual feed or milestone acceptance.
+Physical TV, assistive technology and provider behavior remain unverified.
+
+## Previous release — 1.1.59, recorded-source gallery search
 
 Release source `5ec7a7d` lets the existing Gallery search match the selected
 observation's recorded source as well as title, author and pool. Source may be
@@ -2599,7 +2612,10 @@ Spotlight work. Evidence owner:
 
 #### G2 — The same gallery for every feed (P0; after G0/G1)
 
-**G2.1 — Open any feed's gallery.** As a curator, enter from a named card/catalogue
+**G2.1 — Open any feed's gallery.** Release 1.1.60 adds read-only entry from
+scenic catalogue cards to the existing name-based local pool scopes and from
+Google Photos to the retained cache; it does not establish durable feed identity.
+As a curator, enter from a named card/catalogue
 and switch to permanent images without losing context. Ready: G0 membership table
 and stable scope IDs. Test every supported scope, rename/deletion during viewing,
 selected-but-hidden playback feeds, exclusions and unavailable-source retry. Preserve

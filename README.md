@@ -891,6 +891,11 @@ Filter/sort precede pagination. Invalid query/paging/sort returns400; unavailabl
 scope is a200 envelope with no rows. Read-only metadata discovery never contacts
 providers or repairs caches.
 
+The Image Feeds catalogue's Browse action opens the existing Gallery for a
+named scenic pool; Google Photos opens the distinct retained Google cache.
+Browsing does not select a playback feed. Focused panel mode exits to reveal
+the Gallery; temporary Gallery selections and feed drafts are retained.
+
 Use the scope/search/sort controls inside the existing gallery and Refresh
 collection to rediscover current keys. Search applies explicitly; changing applied
 query/sort/scope resets page. Inspector return preserves that context; labelled
