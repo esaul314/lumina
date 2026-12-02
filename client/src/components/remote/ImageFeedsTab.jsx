@@ -1074,12 +1074,13 @@ function ImageFeedsTab({
             const parameterLabels = validParams ? params.map(sourceParameterLabel) : [];
             const repeatedLabels = new Set(parameterLabels.filter((label, index) => parameterLabels.indexOf(label) !== index));
             const blocked = Boolean(entry.error || config === null), busy = Boolean(entry.request);
+            const canSaveCurrent = config !== null && Object.keys(config).length > 0;
             const message = busy ? !entry.request.valid ? 'Earlier request still pending. Input kept; wait before reloading.'
               : entry.reading ? 'Reading current server settings…' : 'Updating source…'
               : entry.error === 'request' ? 'Request not confirmed. It may already have applied. Reload current settings before another change. Input kept.'
                 : entry.error ? 'Settings changed while the request was pending. Reload current settings before another change. Input kept.'
                   : entry.notice || (entry.outcome === 'accepted' ? 'Server accepted request; storage not verified.'
-                    : entry.outcome === 'observed' ? 'Current server settings reloaded; storage not verified.'
+                    : entry.outcome === 'observed' ? `Current server settings reloaded; storage not verified.${canSaveCurrent ? ' Saving current values may replace newer changes.' : ''}`
                       : hasParams ? validParams ? params.length ? 'Configured parameters below.' : `No ${src.param} yet. Add parameters below.`
                         : 'Parameter data unavailable; no replacement will be sent.' : 'No parameters required.');
             return <section key={src.key} className="image-feed-source-card" data-source={src.key}
@@ -1123,6 +1124,8 @@ function ImageFeedsTab({
               <p className="source-status" role="status" tabIndex={-1}>{message}</p>
               {!busy && (blocked || entry.outcome) && <button type="button" className="source-reload"
                 onClick={event => editSource(src, config, null, event.currentTarget, { reload: true })}>Reload current settings</button>}
+              {!busy && entry.outcome === 'observed' && canSaveCurrent && <button type="button" className="source-reload"
+                onClick={event => editSource(src, config, current => ({ ...current }), event.currentTarget)}>Save current settings</button>}
             </section>;
           })}
         </div>}

@@ -100,7 +100,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     savePhotoComment: ({ url, comment, expected }) => commentStore.write({ url }, comment, expected),
     persistCollections: persistFixtureCollections,
     persistDisplayPreference: (savedCollections, savedState) => persistFixtureCollections(savedCollections, savedState, { throwOnError: true, rejectDuplicateUrls: true }),
-    persistPoolPolicy: (savedCollections, savedState) => persistFixtureCollections(savedCollections, savedState, { throwOnError: true }),
+    persistPoolPolicy: (savedCollections, savedState) => persistFixtureCollections(savedCollections, savedState, { throwOnError: true, rejectDuplicateUrls: true }),
     persistEnvVars: entries => persistence.env.push(structuredClone(entries))
   });
   const dispatch = command => dispatcher.dispatchCommand(command, { rng: () => 0.5 });
@@ -2596,6 +2596,60 @@ async function runNewsMoodSettings(browser) {
   console.log('PASS: honest news edition/cold/neutral/unavailable/retained statuses, grounded check time and direct keyboard mood switch without policy change');
 }
 
+async function runSourceDuplicateSafety(browser) {
+  await withFixture(browser, async ({ page, fixture }) => {
+    fixture.state.searchKeywords = { Fixture: ['fixture'] };
+    fixture.state.feedConfigs = { Fixture: { unsplash: { enabled: false, keywords: ['existing'] } } };
+    fixture.saveLegacy();
+    const clean = fixture.readPersisted(), duplicate = structuredClone(clean);
+    duplicate.feeds.Other = [{ ...duplicate.feeds.Fixture[0], title:'Other occurrence' }];
+    fixture.writePersistedFixture(duplicate);
+    const before = fixture.readPersisted();
+    const remote = await page.context().newPage(), patches = [];
+    try {
+      await remote.setViewportSize({width:320,height:900});
+      remote.on('request', request => {
+        if (request.method() === 'PATCH' && new URL(request.url()).pathname.includes('/feed-sources/')) patches.push(request.postDataJSON());
+      });
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Focus Scenic Feed Source Manager',exact:true}).click();
+      const card = remote.locator('[data-source="unsplash"]');
+      const toggle = card.getByRole('switch',{name:'Use Unsplash Scenic for Fixture',exact:true});
+      const status = card.getByRole('status');
+      await card.locator('.source-parameter-editor > summary').click();
+      const draft = card.getByRole('textbox',{name:'Add keywords for Unsplash Scenic',exact:true});
+      await draft.fill('unsent draft');
+      await toggle.focus(); await remote.keyboard.press('Space');
+      await expect(status).toContainText('not confirmed');
+      assert.equal(patches.length, 1);
+      assert.deepEqual(fixture.readPersisted(), before, 'refusal preserves duplicate file');
+      assert.equal(fixture.state.feedConfigs.Fixture.unsplash.enabled, true, 'memory may already have changed');
+      await card.getByRole('button',{name:'Reload current settings',exact:true}).click();
+      await expect(status).toContainText('storage not verified');
+      await expect(status).toContainText('may replace newer changes');
+      await expect(toggle).toHaveAttribute('aria-checked','true');
+      assert.deepEqual(fixture.readPersisted(), before, 'reload does not save');
+      const save = card.getByRole('button',{name:'Save current settings',exact:true});
+      const box=await save.boundingBox(); assert(box && box.width>=44 && box.height>=44);
+      await save.focus(); await remote.keyboard.press('Enter');
+      await expect(status).toContainText('not confirmed');
+      assert.equal(patches.length,2,'only explicit save resubmits');
+      assert.deepEqual(fixture.readPersisted(), before);
+      await card.getByRole('button',{name:'Reload current settings',exact:true}).click();
+      await expect(status).toContainText('storage not verified');
+      const repaired=fixture.readPersisted(); delete repaired.feeds.Other; // Fixture-only repair.
+      fixture.writePersistedFixture(repaired);
+      await save.click();
+      await expect(status).toContainText('Server accepted');
+      assert.equal(fixture.readPersisted().feedConfigs.Fixture.unsplash.enabled,true);
+      await expect(draft).toHaveValue('unsent draft');
+      assert.equal(patches.length,3);
+    } finally { await remote.close(); }
+  });
+  console.log('PASS: source duplicate refusal, honest reload and explicit current-value save');
+}
+
 async function runFeedSourceSettlementRaces(browser) {
   const results = [];
   for (const mode of ['queued-native', 'queued-fast', 'delayed', 'queued-read', 'idle-external']) {
@@ -2877,11 +2931,13 @@ async function runFeedSourceSetup(browser) {
       await expect(input).toHaveValue('');assert.equal(stateReads.length,beforeSuccessRead,'success consumes narrow receipt without full refetch');
       assert.deepEqual(fixture.readPersisted().feedConfigs.Fixture.unsplash.keywords,['existing','newer Fixture draft']);
       assert.equal(fixture.readPersisted().feedConfigs.Fixture.unsplash.custom,'preserve');
-      // Existing best-effort writer swallows disk failure: HTTP/runtime receipt must not claim storage.
-      fixture.persistence.fail=true;await toggle.focus();await remote.keyboard.press('Space');await expect(status).toContainText('Server accepted');
-      await expect(status).toContainText('storage not verified');await expect(toggle).toHaveAttribute('aria-checked','false');
+      // Strict source writer exposes disk failure; reload is read-only and explicit save persists memory.
+      fixture.persistence.fail=true;await toggle.focus();await remote.keyboard.press('Space');await expect(status).toContainText('not confirmed');
       assert.equal(fixture.state.feedConfigs.Fixture.unsplash.enabled,false);assert.equal(fixture.readPersisted().feedConfigs.Fixture.unsplash.enabled,true);
-      fixture.persistence.fail=false;
+      fixture.persistence.fail=false;await reload.click();await expect(status).toContainText('storage not verified');
+      await expect(toggle).toHaveAttribute('aria-checked','false');
+      await card.getByRole('button',{name:'Save current settings',exact:true}).click();await expect(status).toContainText('Server accepted');
+      assert.equal(fixture.readPersisted().feedConfigs.Fixture.unsplash.enabled,false);
       // A lost successful append is not retried as an obsolete whole-list replacement.
       mode='lost';await input.fill('lost phrase');await add.click();await expect(status).toContainText('not confirmed');
       assert(fixture.readPersisted().feedConfigs.Fixture.unsplash.keywords.includes('lost phrase'));await expect(input).toHaveValue('lost phrase');
@@ -5968,6 +6024,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_NEWS_MOOD==='1'){await runNewsMoodSettings(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GOOGLE_SETUP==='1'){await runGooglePickerSetupUX(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SOURCE_COMPACT==='1'){await runCompactSourceEditors(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_SOURCE_DUPLICATES==='1'){await runSourceDuplicateSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SOURCE_SETUP==='1'){await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_INSPECTOR==='1'){await runGalleryInspector(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_RECONCILE_GUARDS==='1'){await runCurationReconciliationGuards(browser);return;}
@@ -6072,6 +6129,7 @@ async function main() {
     await runBadgeDuplicateSafety(browser);
     await runRecrawlReceiptOrdering(browser);
     await runNewsMoodSettings(browser);
+    await runSourceDuplicateSafety(browser);
     await runFeedSourceSettlementRaces(browser);
     await runFeedSourceSetup(browser);
     await runImageFeedsBlockedStorage(browser);
