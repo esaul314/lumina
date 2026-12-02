@@ -2892,6 +2892,48 @@ full DoR-ready story, not a falsely ready commitment.
   failures, and existing pool lifecycle and metadata-preservation rules. Record
   feasibility and tradeoffs before committing to a subscription design.
 
+**Feasibility checkpoint (2026-12-02; no integration commissioned):**
+- Unsplash's [official API documentation](https://unsplash.com/documentation#get-a-collections-photos)
+  describes `GET /collections/:id/photos`, paginated `page`/`per_page` and
+  optional orientation/order. Public requests use an application access key;
+  private/user-specific collections require user authorization. Pagination defaults
+  to 10 and max 30. The same documentation says demo 50 requests/hour and
+  approved production 1,000/hour; actual account headers and terms must govern,
+  not a hardcoded entitlement.
+- Official [API guidelines](https://help.unsplash.com/en/articles/2511245-unsplash-api-guidelines)
+  require API photo URLs to be hotlinked, photographer/Unsplash attribution and
+  profile links, confidential keys and download-event tracking for applicable
+  user selections. Their [image URL guidance](https://unsplash.com/documentation#dynamically-resizable-images)
+  requires retaining `ixid`; [download guidance](https://help.unsplash.com/en/articles/2511258-guideline-triggering-a-download)
+  says use the returned `download_location` with its parameters and authorization.
+  The guidelines also prohibit replicating core Unsplash experiences including
+  wallpaper applications and describe the API as non-automated; applicability to
+  Lumina's use and any permission or exception are **not established**. Do not
+  assume a personal project or a demo key overrides those restrictions.
+- Current [crawler](server/services/crawler.js) uses undocumented
+  `unsplash.com/napi/search/photos`, not the documented API collection endpoint;
+  it strips the original URL query before adding image transforms and stores
+  author name rather than the official API's profile/download fields. Dashboard
+  and Gallery display author text; a source search found no `download_location`
+  or Unsplash UTM implementation in server/client source. This is a compatibility
+  and provider-policy risk for any official API adoption, not proof that an
+  `ixid` existed in current NAPI results or a legal determination about existing
+  private use. The undocumented path can change without the documented API's
+  deprecation notice. Existing Unsplash behavior was not changed by this review.
+- **Decision:** do not implement an automated collection subscription on the
+  official API until the applicable wallpaper/automation policy and credentials
+  are resolved. No permission has been obtained or provider contacted. A viable
+  authorized design would need source-qualified collection/photo IDs separate
+  from expiring image URLs, retained attribution/profile and tracking metadata,
+  preserved `ixid`, bounded paging/quota, conditional user-action tracking,
+  safe URL allowlists and explicit unavailable/rate-limited states. A partial or
+  failed page must never imply deletion; reconcile removals only after an
+  authoritative complete observation, preserve human edits and other-pool
+  membership, and qualify old writers/rollback under G0.2/G0.3. Compare that
+  against retaining the current behavior unchanged; neither alternative approves
+  a migration, a provider request or a background sync. Reassess official terms
+  when selected and do not contact a person without Alex's explicit authorization.
+
 ### TypeScript Migration (Transition Bridge)
 
 **Runtime upgrade candidate — Alex, 2026-11-23.** Evaluate a newer supported
