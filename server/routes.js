@@ -532,7 +532,7 @@ module.exports = function configureRoutes({
           : null
       ),
       run: async ({ decoded }) => {
-        const batchResult = await dispatchAll(decoded.commands, protectPolicyBatch && decoded.commands.some(command => command.type === 'set-pool-policy'));
+        const batchResult = await dispatchAll(decoded.commands, protectPolicyBatch && decoded.commands.some(command => command.type === 'set-pool-policy' || command.type === 'set-pool-keywords'));
         return {
           batchResult,
           results: batchResult.results,

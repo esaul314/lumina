@@ -1903,6 +1903,17 @@ const reduceFeedCommand = {
   })
 };
 
+const reducePoolKeywords = withCommandPayload(readPoolKeywordsPayload, (state, _command, { name, keywords }) => {
+  if (!hasPool(state, name)) return unchangedResult(state);
+  const result = reduceStateMutation(state, {
+    apply: nextState => assignPoolKeywords(nextState, name, keywords),
+    persist: true
+  });
+  // ponytail: retry a valid identical save without manufacturing a state change.
+  return result.nextState === state
+    ? buildMutationResult(state, { events: [], persist: true }) : result;
+});
+
 const reducePoolCommand = {
   'add-pool': buildPoolCommandReducer({
     readPayload: readAddPoolPayload,
@@ -1914,11 +1925,7 @@ const reducePoolCommand = {
     }],
     apply: (nextState, { name, keywords }) => addPoolState(nextState, name, keywords)
   }),
-  'set-pool-keywords': buildPoolCommandReducer({
-    readPayload: readPoolKeywordsPayload,
-    persist: true,
-    apply: (nextState, { name, keywords }) => assignPoolKeywords(nextState, name, keywords)
-  }),
+  'set-pool-keywords': reducePoolKeywords,
   'merge-pool-feed-config': buildPoolCommandReducer({
     readPayload: readPoolFeedConfigPayload,
     persist: true,

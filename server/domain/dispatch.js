@@ -324,7 +324,7 @@ function createDomainDispatcher({
   });
   const eventHandlers = createEventHandlers({ state, io, broadcastStateSync });
   const interpretEffects = createEffectInterpreter(effectHandlers);
-  // ponytail: strict persistence is limited to policy and explicit display/playback preference saves.
+  // ponytail: strict persistence is limited to pool policy/keywords and explicit display/playback preference saves.
   const interpretPolicyEffects = createEffectInterpreter({
     ...effectHandlers,
     persist: async () => { await persistPoolPolicy(collections, state); }
@@ -374,7 +374,7 @@ function createDomainDispatcher({
       return {reducerResult, snapshot, effectResults:[], curation:confirmation};
     }
     const snapshot = applyReducerResult(reducerResult);
-    const interpret = command.type === 'set-pool-policy' || env.protectPoolBatch === true ? interpretPolicyEffects
+    const interpret = (command.type === 'set-pool-policy' || command.type === 'set-pool-keywords' || env.protectPoolBatch === true) ? interpretPolicyEffects
       : command.type === 'patch-state' && (hasDurableDisplayPreference(command.payload) || hasDurablePlaybackPreference(command.payload)) ? interpretDisplayEffects
         : interpretEffects;
     const effectResults = await interpret(reducerResult.effects);

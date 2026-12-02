@@ -262,7 +262,8 @@
 
 /**
  * Ordered descriptions, not executed effects. A no-op retains the input state
- * identity with fresh empty event/effect arrays; changed states are projections.
+ * identity with fresh empty event/effect arrays, except an explicit identical
+ * keyword save can still request persistence. Changed states are projections.
  * Playback retains the same unvalidated active URL as the shared domain state.
  * This envelope is neither an atomic transaction nor a result-combining Monoid.
  *
