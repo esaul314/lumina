@@ -2463,8 +2463,11 @@ recrawl and Vision analysis use the existing strict writer and report an
 unconfirmed save as a failed job. Their in-memory changes may already exist; this
 is not rollback or a guarantee that rerunning a job will save them. A later
 no-update recrawl explicitly says that it did not save the in-memory feed; it
-does not add a write or silently retry the earlier save. Isolated job and
-client-projection checks cover failure, success and the visible warning;
+does not add a write or silently retry the earlier save. Vision reports zero or
+partial analyzer results without claiming all photos were analyzed; when it
+receives no tags, it explicitly says the pass did not save metadata. This does
+not diagnose provider health. Isolated job and client-projection checks cover
+failure, success and the visible warning;
 the daily scheduler and generic writers retain their prior contracts. Full
 non-browser checks passed; actual browser qualification and release review remain.
 This does not guard startup or ordinary snapshots and does not close G0.2/G0.3.
