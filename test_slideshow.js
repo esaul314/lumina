@@ -1182,6 +1182,83 @@ const unratedPlaybackCases = [
     assert.equal(fixture.readPersisted().unratedPlaybackWeight,5);
     await remote.close();
   }],
+  ['global exclusion save shows an unconfirmed outcome and explicitly retries the same list', async ({page,fixture}) => {
+    const remote=await page.context().newPage();
+    await remote.setViewportSize({width:320,height:900});
+    await remote.goto(fixture.url+'/?mode=remote');
+    await remote.getByRole('button',{name:'System',exact:true}).click();
+    const input=remote.getByPlaceholder('Add exclusion keyword...');
+    const card=remote.locator('.remote-card').filter({has:input});
+    await input.fill('fixture-exclusion');
+    const before=fixture.readPersisted().excludedKeywords || [];
+    fixture.persistence.fail=true;
+    await card.getByRole('button',{name:'Add',exact:true}).click();
+    await expect(card.getByRole('alert')).toContainText('Save not confirmed');
+    await expect(card.getByRole('alert')).toContainText('may have changed in memory');
+    await expect(input).toHaveValue('fixture-exclusion');
+    assert.deepEqual(fixture.readPersisted().excludedKeywords || [],before);
+    fixture.persistence.fail=false;
+    await card.getByRole('button',{name:'Retry exclusion save',exact:true}).click();
+    await expect(card.getByRole('alert')).toHaveCount(0);
+    await expect(input).toHaveValue('');
+    assert.deepEqual(fixture.readPersisted().excludedKeywords,[...before,'fixture-exclusion']);
+    const remove=card.getByRole('button',{name:'Remove exclusion fixture-exclusion'});
+    await expect(remove).toBeVisible();
+    const clean=fixture.readPersisted(), duplicate=structuredClone(clean);
+    duplicate.feeds.Other=[{...duplicate.feeds.Fixture[0]}];
+    fixture.writePersistedFixture(duplicate);
+    await remove.click();
+    await expect(card.getByRole('alert')).toContainText('Save not confirmed');
+    assert.deepEqual(fixture.readPersisted(),duplicate,'the duplicate occurrence is not removed');
+    fixture.writePersistedFixture(clean); // Fixture-only conflict resolution.
+    await card.getByRole('button',{name:'Retry exclusion save',exact:true}).click();
+    await expect(card.getByRole('alert')).toHaveCount(0);
+    assert.deepEqual(fixture.readPersisted().excludedKeywords,before);
+    await expect(card.getByRole('button',{name:'Remove exclusion fixture-exclusion'})).toHaveCount(0);
+    await remote.route('**/api/state', async route => {
+      if(route.request().method()!=='PATCH') return route.continue();
+      await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({excludedKeywords:['wrong']})});
+    });
+    await input.fill('not-yet-confirmed');
+    await card.getByRole('button',{name:'Add',exact:true}).click();
+    await expect(card.getByRole('alert')).toContainText('Save not confirmed');
+    await expect(input).toHaveValue('not-yet-confirmed');
+    assert.deepEqual(fixture.readPersisted().excludedKeywords,before);
+    await remote.unroute('**/api/state');
+    await card.getByRole('button',{name:'Retry exclusion save',exact:true}).click();
+    await expect(card.getByRole('alert')).toHaveCount(0);
+    assert.deepEqual(fixture.readPersisted().excludedKeywords,[...before,'not-yet-confirmed']);
+    await remote.close();
+  }],
+  ['global exclusion stalled request becomes uncertain without replay', async ({page,fixture}) => {
+    const remote=await page.context().newPage();
+    await remote.addInitScript(() => {
+      const native=AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout=ms=>native(Math.min(ms,300));
+    });
+    let attempts=0;
+    await remote.route('**/api/state',async route=>{
+      if(route.request().method()!=='PATCH') return route.continue();
+      attempts++;
+      await new Promise(resolve=>setTimeout(resolve,1000));
+      await route.abort().catch(()=>{});
+    });
+    await remote.goto(fixture.url+'/?mode=remote');
+    await remote.getByRole('button',{name:'System',exact:true}).click();
+    const input=remote.getByPlaceholder('Add exclusion keyword...');
+    const card=remote.locator('.remote-card').filter({has:input});
+    await input.fill('timeout-fixture');
+    await card.getByRole('button',{name:'Add',exact:true}).click();
+    await expect(card.getByRole('alert')).toContainText('Save not confirmed');
+    await expect(input).toHaveValue('timeout-fixture');
+    assert.equal(attempts,1,'no automatic retry');
+    assert.notDeepEqual(fixture.readPersisted().excludedKeywords,['timeout-fixture']);
+    await remote.unroute('**/api/state');
+    await card.getByRole('button',{name:'Retry exclusion save',exact:true}).click();
+    await expect(card.getByRole('alert')).toHaveCount(0);
+    assert.deepEqual(fixture.readPersisted().excludedKeywords,['timeout-fixture']);
+    await remote.close();
+  }],
   ['delayed unrated save acknowledgement cannot clear a newer draft or claim it saved', async ({page,fixture}) => {
     const remote=await page.context().newPage();let release,entered;
     const started=new Promise(resolve=>{entered=resolve;}),held=new Promise(resolve=>{release=resolve;});

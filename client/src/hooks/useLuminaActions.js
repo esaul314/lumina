@@ -220,7 +220,14 @@ export function useLuminaActions(socket, setState) {
     },
     toggleAutoLocation: patchStateField('autoLocation'),
     updateManualLocation: patchStateField('manualLocation'),
-    updateExcludedKeywords: patchStateField('excludedKeywords'),
+    updateExcludedKeywords: async (keywords) => {
+      const nextState = await patchState({ excludedKeywords: keywords }, { signal: AbortSignal.timeout(15_000) });
+      if (JSON.stringify(nextState?.excludedKeywords) !== JSON.stringify(keywords)) {
+        throw new Error('Exclusions not confirmed');
+      }
+      applyStateResponse(nextState);
+      return nextState;
+    },
     triggerRecrawl: () => runAction(() => startRecrawlJob({}, { socket })),
     triggerVisionAnalysis: () => runAction(() => startVisionAnalysisJob({}, { socket })),
     saveUseapiToken: async (token) => {

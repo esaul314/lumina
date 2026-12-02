@@ -74,6 +74,20 @@ function GeneralSettingsTab({
       setWeightSave(current => ({ ...current, pending: false, error: true, saved: false }));
     }
   };
+  const exclusionForm = useRef(null);
+  const [exclusionSave, setExclusionSave] = useState({ pending: false, retry: null });
+  const saveExclusions = async (keywords, added = null) => {
+    setExclusionSave({ pending: true, retry: null });
+    try {
+      await actions.updateExcludedKeywords(keywords);
+      // ponytail: don't erase a draft typed after a failed request.
+      const input = exclusionForm.current?.elements.exKey;
+      if (added && input?.value.trim() === added) input.value = '';
+      setExclusionSave({ pending: false, retry: null });
+    } catch {
+      setExclusionSave({ pending: false, retry: { keywords, added } });
+    }
+  };
   const badgeSave = useBadgeSave();
   const [filterSave, setFilterSave] = useState({ pending: false, retry: null });
   const saveFilter = async (enabled) => {
@@ -642,9 +656,11 @@ function GeneralSettingsTab({
                 {kw}
                 <button
                   type="button"
+                  disabled={exclusionSave.pending}
+                  aria-label={`Remove exclusion ${kw}`}
                   onClick={() => {
                     const updated = state.excludedKeywords.filter(k => k !== kw);
-                    actions.updateExcludedKeywords(updated);
+                    void saveExclusions(updated);
                   }}
                   style={{
                     background: 'none',
@@ -663,16 +679,13 @@ function GeneralSettingsTab({
           )}
         </div>
         <form
+          ref={exclusionForm}
           onSubmit={(e) => {
             e.preventDefault();
-            const form = e.target;
-            const kw = form.elements.exKey.value.trim();
-            if (kw) {
-              const current = state.excludedKeywords || [];
-              if (!current.includes(kw)) {
-                actions.updateExcludedKeywords([...current, kw]);
-              }
-              form.reset();
+            const kw = e.currentTarget.elements.exKey.value.trim();
+            const current = state.excludedKeywords || [];
+            if (kw && !current.includes(kw) && !exclusionSave.pending) {
+              void saveExclusions([...current, kw], kw);
             }
           }}
           style={{ display: 'flex', gap: '8px' }}
@@ -680,6 +693,7 @@ function GeneralSettingsTab({
           <input
             type="text"
             name="exKey"
+            disabled={exclusionSave.pending}
             placeholder="Add exclusion keyword..."
             style={{
               flex: 1,
@@ -694,6 +708,7 @@ function GeneralSettingsTab({
           />
           <button
             type="submit"
+            disabled={exclusionSave.pending}
             className="remote-btn"
             style={{
               background: 'rgba(239, 68, 68, 0.1)',
@@ -707,6 +722,13 @@ function GeneralSettingsTab({
             Add
           </button>
         </form>
+        {exclusionSave.pending && <p role="status">Saving exclusions…</p>}
+        {exclusionSave.retry && <div role="alert">
+          <p>Save not confirmed. The exclusions may have changed in memory. Retrying this list may replace newer changes.</p>
+          <button type="button" onClick={() => void saveExclusions(exclusionSave.retry.keywords, exclusionSave.retry.added)}>
+            Retry exclusion save
+          </button>
+        </div>}
       </div>
 
       <div className="remote-card">
