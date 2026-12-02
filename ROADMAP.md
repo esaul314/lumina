@@ -143,7 +143,23 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.75, safer display-layout saves
+## Current release — 1.1.76, Dashboard layout-save parity
+
+Release source `366d257` corrects the 1.1.75 Dashboard gap: its two layout
+switches now use the same acknowledged HTTP save, unconfirmed warning and
+explicit retry as the Remote panel instead of unacknowledged socket writes.
+A shared single-flight control retains keyboard focus. An old HTTP receipt is
+not applied over a newer observed client snapshot; this is not a global
+revision, ABA guarantee or cross-client transaction.
+
+Mounted tests cover actual write refusal, duplicate data, retry, disconnected
+HTTP success without socket replay, rapid controls and delayed responses.
+Offline previous-codec fixtures passed; live rollback and physical-display
+behavior remain unverified. The split-crop slider, other generic writers and
+legacy no-dispatch paths remain outside this correction. The three commissioned
+milestones remain open.
+
+## Previous release — 1.1.75, safer display-layout saves
 
 Release source `655c96c` protects the supported Fit to Screen and Split
 Portrait switch saves with the existing strict duplicate-refusing snapshot
@@ -2764,6 +2780,11 @@ provider behavior, general retry semantics, or the whole job-service lifecycle.
 A duplicate guard must protect startup and all snapshot writers and make each
 affected transport and job report the outcome truthfully before it can be called
 safe.
+
+**Dashboard layout parity (deployed in 1.1.76):** the Dashboard now uses the
+same confirmed save and explicit retry as Remote. An older HTTP acknowledgement
+cannot overwrite a client snapshot already advanced by another observation;
+this does not establish a global write revision or protect the crop slider.
 
 **Layout-switch snapshot guard (deployed in 1.1.75):** valid scale-mode
 and split-portrait state patches use the strict writer, with explicit no-op
