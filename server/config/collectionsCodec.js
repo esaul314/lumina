@@ -407,13 +407,18 @@ function loadCollectionsSnapshot({ jsonPath, defaultCollections, defaultState, b
   }
 }
 
-function saveCollectionsSnapshot({ jsonPath, collections, state, lastFeedUpdated }) {
+function saveCollectionsSnapshot({ jsonPath, collections, state, lastFeedUpdated, rejectDuplicateUrls = false }) {
   if (process.env.NODE_ENV === 'test') {
     return;
   }
 
   // ponytail: retain private annotations in this existing store, not state/rows.
   const current = fs.existsSync(jsonPath) ? JSON.parse(fs.readFileSync(jsonPath, 'utf8')) : {};
+  // ponytail: strict jobs refuse snapshots that would discard exact-URL occurrences.
+  if (rejectDuplicateUrls && (dedupeCollections(current.feeds ?? {}).duplicatesRemoved
+    || dedupeCollections(collections ?? {}).duplicatesRemoved)) {
+    throw Object.assign(new Error('Duplicate photo URLs prevent this collection save.'), { code: 'DUPLICATE_COLLECTION_URLS' });
+  }
   const persistedFeedTimestamp = lastFeedUpdated ?? current.lastFeedUpdated ?? 0;
   const privateMetadata = Object.hasOwn(current, 'privatePhotoComments')
     ? { privatePhotoComments: current.privatePhotoComments } : {};

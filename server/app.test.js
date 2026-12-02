@@ -925,6 +925,73 @@ test('identical display retry after an injected failure persists the acknowledge
   assert.equal(f.writes(), 2, 'identical retry invokes the file writer again');
 }, { raw: { feeds: { A: [{ url: 'fixture' }] }, widgets: { qrcode: false } } }));
 
+// Job-only guard: do not let a strict snapshot discard duplicate occurrences.
+for (const kind of ['recrawl', 'vision', 'daily']) {
+  test(`strict ${kind} save refuses duplicate-containing disk without false success`, () => withBadgeFixture(async f => {
+    const collections = f.h.captured.domain.collections, seeded = f.disk();
+    seeded.feeds.B = [{ ...seeded.feeds.A[0], title: 'Other occurrence' }];
+    fs.writeFileSync(f.jsonPath, JSON.stringify(seeded, null, 2) + '\n');
+    const before = fs.readFileSync(f.jsonPath);
+    let broadcasts = 0;
+    if (kind === 'recrawl') {
+      const { createRecrawlJobService } = require('./jobs/recrawl.js');
+      const service = createRecrawlJobService({ ...f.h.captured.recrawl, io:{emit() {}},
+        crawlCollections:async () => ({updatedCollections:{A:[{url:'new-fixture'}]},updatedAny:true}),
+        buildActiveFeed:(_categories, rows) => rows.A, getActiveCategories:() => ['A'],
+        broadcastStateSync:() => { broadcasts++; }, triggerImageAnalysisBackground:async () => {},
+        createJobId:() => 'duplicate-recrawl'
+      });
+      await service.submit({categories:['A']}); await service.waitForIdle();
+      const job = service.getLatestJob();
+      assert.equal(job.status, 'failed');
+      assert.match(job.error, /duplicate.*memory|memory.*duplicate/i);
+      const { createRecrawlFeedback, observeRecrawlEvent } = await loadJobStatus();
+      assert.equal(observeRecrawlEvent(createRecrawlFeedback(), 'job-status', job).message, job.error);
+      assert.equal(collections.A[0].url, 'new-fixture');
+    } else if (kind === 'vision') {
+      const { createImageAnalysisRunner, createVisionAnalysisJobService } = require('./jobs/visionAnalysis.js');
+      f.h.state.visionConfig = {apiUrl:'http://fixture.invalid'};
+      const runner = createImageAnalysisRunner({ ...f.h.captured.runnerOptions,
+        isTestMode:() => false, log:quiet, analyzeImageContent:async () => tags,
+        broadcastStateSync:() => { broadcasts++; } });
+      const service = createVisionAnalysisJobService({state:f.h.state, collections, io:{emit() {}},
+        getActiveCategories:() => ['A'], triggerImageAnalysisBackground:runner,
+        createJobId:() => 'duplicate-vision'});
+      await service.submit({categories:['A']}); await service.waitForIdle();
+      const job = service.getLatestJob();
+      assert.equal(job.status, 'failed');
+      assert.match(job.error, /duplicate.*memory|memory.*duplicate/i);
+      const { projectJobStatus } = await loadJobStatus();
+      assert.equal(projectJobStatus(job).message, job.error);
+      assert.equal(collections.A[0].isRain, true);
+    } else {
+      const { createEnvironmentRefreshRuntime } = require('./runtime/environmentRefresh.js');
+      const runtime = createEnvironmentRefreshRuntime({ ...f.h.captured.daily,
+        fsImpl: { existsSync: () => false }, now: () => 123456, log:quiet,
+        crawlCollections:async () => ({updatedAny:true,updatedCollections:{A:[{url:'new-fixture'}]}}),
+        activeFeedRuntime:{refreshActiveFeed:() => { broadcasts++; }},
+        broadcastStateSync:() => { broadcasts++; }, triggerImageAnalysisBackground:async () => { broadcasts++; }
+      });
+      await assert.rejects(runtime.updateFeedsDaily(), /duplicate.*memory|memory.*duplicate/i);
+      assert.equal(collections.A[0].url, 'new-fixture');
+    }
+    assert.equal(broadcasts, 0, 'no success refresh/broadcast after refusal');
+    assert.deepEqual(fs.readFileSync(f.jsonPath), before, 'the original file stays unchanged');
+    assert.equal(f.writes(), 1, 'the actual composed writer is reached');
+    assert(collections.A.length > 0, 'failure does not claim to roll memory back');
+  }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
+}
+
+test('strict job save refuses new duplicate occurrences before replacing a clean file', () => withBadgeFixture(async f => {
+  const before = fs.readFileSync(f.jsonPath);
+  const duplicate = { A:[{url:'same-fixture'}], B:[{url:'same-fixture'}] };
+  for (const candidate of [duplicate, { A:[{url:'same-fixture'},{url:'same-fixture'}] }]) {
+    assert.throws(() => f.h.captured.daily.persistCollections(candidate, f.h.state, { rejectDuplicateUrls:false }),
+      /duplicate.*memory|memory.*duplicate/i, 'job caller cannot disable the guard');
+    assert.deepEqual(fs.readFileSync(f.jsonPath), before);
+  }
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
+
 // Isolated actual job lifecycles and composed writer: failure can leave memory changed.
 for (const fail of [true, false]) {
   test(`recrawl job reports ${fail ? 'failed save' : 'persisted success'} through composed writer`, () => withBadgeFixture(async f => {

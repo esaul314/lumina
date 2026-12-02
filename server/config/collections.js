@@ -19,7 +19,7 @@ const {
  *   activeSecondPhoto?: PhotoValue;
  * }} PhotoState */
 /** @typedef {(photo: PhotoRecord) => PhotoRecord} PhotoUpdater */
-/** @typedef {{lastFeedUpdated?: number, throwOnError?: boolean}} CollectionSaveOptions */
+/** @typedef {{lastFeedUpdated?: number, throwOnError?: boolean, rejectDuplicateUrls?: boolean}} CollectionSaveOptions */
 
 /**
  * 🖼️ defaultCuratedCollections

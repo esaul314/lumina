@@ -379,8 +379,11 @@ function createApplication() {
   // ponytail: strict persistence is scoped to feed/analysis callers; other legacy effects keep their contract.
   const persistJobCollections = (collections, state, options = {}) => {
     try {
-      return saveCuratedCollections(collections, state, { ...options, throwOnError: true });
-    } catch {
+      return saveCuratedCollections(collections, state, { ...options, throwOnError: true, rejectDuplicateUrls: true });
+    } catch (error) {
+      if (error?.code === 'DUPLICATE_COLLECTION_URLS') {
+        throw new Error('Duplicate photo URLs prevented saving. Changes may be in memory and were not saved.');
+      }
       throw new Error('Collection changes may be in memory; saving could not be confirmed.');
     }
   };
