@@ -462,7 +462,7 @@ function ImageFeedsTab({
   return (
     <div className="image-feeds-page">
       <PermanentGallery commentSession={commentSession} curationSession={curationSession}>
-      {galleryOpen => <>
+      {(galleryOpen, openGalleryScope) => <>
       <details className="image-feeds-arrangement">
         <summary>Arrange panels</summary>
         <p>Move panels earlier or later below. This browser may remember panel order and open panels.</p>
@@ -513,6 +513,15 @@ function ImageFeedsTab({
                   </span>
                   {isActive && <Check size={18} style={{ color: 'var(--accent-color)' }} aria-hidden="true" />}
                 </button>
+                <button
+                  type="button"
+                  className="image-feed-category-browse"
+                  aria-label={`Browse ${cat} gallery`}
+                  onClick={() => {
+                    setPanelState(exitImageFeedsPanelFocus);
+                    openGalleryScope(cat === 'Google Photos' ? 'google-cache' : `local:${cat}`);
+                  }}
+                >Browse</button>
                 {cat !== 'Google Photos' && !['Scenic Nature', 'Cosmic Space', 'Abstract Art', 'Liminal Spaces', 'AI Creations'].includes(cat) && (
                   <button
                     type="button"

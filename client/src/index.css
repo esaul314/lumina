@@ -1061,6 +1061,7 @@ body {
 }
 
 .image-feed-category-select:focus-visible,
+.image-feed-category-browse:focus-visible,
 .image-feed-category-delete:focus-visible {
   outline: 2px solid var(--accent-color);
   outline-offset: -2px;
@@ -1081,18 +1082,29 @@ body {
   font-weight: 400;
 }
 
+.image-feed-category-browse,
 .image-feed-category-delete {
   flex: none;
-  width: 44px;
+  min-width: 44px;
   height: 44px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border: 0;
   border-radius: 7px;
-  color: rgba(255, 255, 255, 0.4);
   background: transparent;
   cursor: pointer;
+}
+
+.image-feed-category-browse {
+  padding: 0 8px;
+  color: var(--accent-color);
+  font: inherit;
+}
+
+.image-feed-category-delete {
+  width: 44px;
+  color: rgba(255, 255, 255, 0.4);
 }
 
 .image-feed-category-delete:hover {

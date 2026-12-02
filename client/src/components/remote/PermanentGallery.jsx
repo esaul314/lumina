@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { permanentGalleryRequest, readPermanentGallery, emptyGallerySelection, updateGallerySelection, GALLERY_SELECTION_LIMIT } from '../../state/permanentGallery.js';
 import './permanentGallery.css';
 import PhotoCommentEditor from './PhotoCommentEditor';
@@ -20,8 +20,9 @@ const scoreOptions = [['any','Any score state'],['scored','Scored'],['unrated','
 const membershipOptions = [['any','Any membership'],['true','Permanent'],['false','Not permanent'],['unknown','Unknown membership']];
 const exclusionOptions = [['all','Any exclusion state'],['any','Any known exclusion'],['none','No known exclusions'],['banned','Banned rating'],['broken','Marked broken'],['keyword','Excluded keyword']];
 
-function GalleryBrowser({ commentSession, curationSession }) {
-  const [request, setRequest] = useState({ page: 1, focus: false, scope: 'permanent', ...defaultQuery });
+function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
+  const [request, setRequest] = useState({ page: 1, focus: Boolean(scopeRequest), scope: scopeRequest?.scope ?? 'permanent', ...defaultQuery });
+  const lastScopeRequest = useRef(scopeRequest);
   const [result, setResult] = useState({ status: 'loading' });
   const [draftQuery, setDraftQuery] = useState('');
   const [selected, setSelected] = useState(null);
@@ -94,6 +95,13 @@ function GalleryBrowser({ commentSession, curationSession }) {
     setResult(previous => ({ status: 'loading', data: previous.data }));
     setRequest(previous => ({ ...previous, inspectUrl:undefined, ...(typeof patch === 'function' ? patch(previous) : patch), focus: true }));
   };
+  // ponytail: direct entry reuses the existing gallery transition before paint.
+  useLayoutEffect(() => {
+    if (lastScopeRequest.current === scopeRequest) return;
+    lastScopeRequest.current = scopeRequest;
+    if (scopeRequest) loadGallery({ scope: scopeRequest.scope, page: 1, expand: undefined });
+  }, [scopeRequest]);
+
   const changePage = (next, expand) => loadGallery({ page: next, expand }, expand !== undefined);
   const restoreGrid = () => {
     const thumbnail = thumbnails.current[returnIndex.current];
@@ -351,9 +359,11 @@ function GalleryBrowser({ commentSession, curationSession }) {
 
 export default function PermanentGallery({ commentSession, curationSession, children }) {
   const [open, setOpen] = useState(false);
+  const [scopeRequest, setScopeRequest] = useState(null);
+  const openScope = scope => { setScopeRequest({ scope }); setOpen(true); };
   return <><section className="permanent-gallery">
     <button className="permanent-gallery-toggle" aria-expanded={open} aria-controls="permanent-gallery-content"
-      aria-label="Gallery" onClick={() => setOpen(value => !value)}><strong>Gallery</strong><span>{open ? 'Hide' : 'Browse libraries'}</span></button>
-    {open && <div id="permanent-gallery-content"><GalleryBrowser commentSession={commentSession} curationSession={curationSession} /></div>}
-  </section>{children?.(open)}</>;
+      aria-label="Gallery" onClick={() => { if (open) setScopeRequest(null); setOpen(!open); }}><strong>Gallery</strong><span>{open ? 'Hide' : 'Browse libraries'}</span></button>
+    {open && <div id="permanent-gallery-content"><GalleryBrowser commentSession={commentSession} curationSession={curationSession} scopeRequest={scopeRequest} /></div>}
+  </section>{children?.(open, openScope)}</>;
 }

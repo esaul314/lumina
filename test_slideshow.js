@@ -3450,6 +3450,76 @@ async function runGalleryExperience(browser){
 
 async function runScopedGallery(browser) {
   await withFixture(browser, async ({page,fixture}) => {
+    fixture.state.searchKeywords = { Fixture: ['fixture'], 'Empty & More': ['empty'] };
+    fixture.collections['Empty & More'] = [];
+    fixture.collections['Google Photos'] = [photo('local-google')];
+    const before = structuredClone(fixture.collections);
+    const remote = await page.context().newPage();
+    const apiWrites = [];
+    remote.on('request', request => {
+      if (new URL(request.url()).pathname.startsWith('/api/') && !['GET', 'HEAD'].includes(request.method())) apiWrites.push(request.method());
+    });
+    try {
+      await remote.setViewportSize({ width: 320, height: 900 });
+      await remote.goto(fixture.url + '/?mode=remote');
+      await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+      const draft = remote.getByLabel('Pool name', { exact: true });
+      await draft.fill('UNSAVED_DRAFT');
+      const fixtureEntry = remote.getByRole('button', { name: 'Browse Fixture gallery', exact: true });
+      await fixtureEntry.focus(); await remote.keyboard.press('Enter');
+      const gallery = remote.locator('.permanent-gallery'), scope = gallery.getByLabel('Library');
+      await expect(scope).toHaveValue('local:Fixture');
+      await expect(gallery.getByRole('checkbox', { name: 'Select a' })).toBeVisible();
+      await expect(gallery.getByRole('heading', { name: 'Gallery results' })).toBeFocused();
+      await gallery.getByRole('checkbox', { name: 'Select a' }).check();
+      await remote.getByRole('button', { name: 'Browse Empty & More gallery', exact: true }).click();
+      await expect(scope).toHaveValue('local:Empty & More');
+      await expect(gallery).toContainText('This stored collection is empty');
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      await expect(draft).toHaveValue('UNSAVED_DRAFT');
+      await scope.selectOption('permanent');
+      await fixtureEntry.click();
+      await expect(scope).toHaveValue('local:Fixture');
+      await expect(gallery.getByRole('checkbox', { name: 'Select a' })).toBeChecked();
+      await remote.getByRole('button', { name: 'Browse Google Photos gallery', exact: true }).click();
+      await expect(scope).toHaveValue('google-cache');
+      await expect(gallery).toContainText('Google cache availability unknown');
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      await remote.getByRole('button', { name: 'Focus Curated Scenic Categories', exact: true }).click();
+      await expect(gallery).not.toBeVisible();
+      await fixtureEntry.click();
+      await expect(scope).toHaveValue('local:Fixture');
+      await expect(gallery.getByRole('heading', { name: 'Gallery results' })).toBeFocused();
+      await expect(gallery.getByRole('checkbox', { name: 'Select a' })).toBeChecked();
+      await expect(draft).toHaveValue('UNSAVED_DRAFT');
+      const box = await fixtureEntry.boundingBox();
+      assert.ok(box.width >= 44 && box.height >= 44, 'Browse target is usable at narrow width');
+      let held;
+      await remote.route('**/api/admin/permanent-gallery?*', route => {
+        if (new URL(route.request().url()).searchParams.get('scope') === 'local:Empty & More') held = route;
+        else return route.continue();
+      });
+      await remote.getByRole('button', { name: 'Browse Empty & More gallery', exact: true }).click();
+      await expect.poll(() => Boolean(held)).toBe(true);
+      await expect(gallery.getByRole('checkbox', { name: 'Select a' })).toBeDisabled();
+      await fixtureEntry.click();
+      await expect(scope).toHaveValue('local:Fixture');
+      await expect(gallery.getByRole('checkbox', { name: 'Select a' })).toBeChecked();
+      await held.fulfill({ status: 500, body: 'obsolete error' }).catch(() => {});
+      await remote.unroute('**/api/admin/permanent-gallery?*');
+      await expect(gallery.getByRole('alert')).toHaveCount(0);
+      delete fixture.collections['Empty & More'];
+      await remote.getByRole('button', { name: 'Browse Empty & More gallery', exact: true }).click();
+      await expect(scope).toHaveValue('local:Empty & More');
+      await expect(gallery).toContainText('Collection unavailable');
+      fixture.collections['Empty & More'] = [];
+      assert.deepEqual(fixture.collections, before);
+      assert.deepEqual(apiWrites, [], 'Browsing never requests an API mutation');
+      assert.equal(fixture.persistence.collections.length, 0);
+      assert.equal(fixture.events.filter(e => ['next-photo', 'mark-photo-broken', 'patch-state'].includes(e.event)).length, 0);
+    } finally { await remote.close(); }
+  });
+  await withFixture(browser, async ({page,fixture}) => {
     fixture.collections['Google Photos'] = Array.from({length:1500},(_,i)=>({
       ...photo('scope-'+i),title:'Scoped '+String(1500-i).padStart(4,'0'),author:i%2?'Artist':null,
       source:i%50===0?'fixture_source':null, comment:'PRIVATE_NOT_SEARCHABLE'
