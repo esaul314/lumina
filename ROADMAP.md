@@ -143,7 +143,20 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.60, browse a named feed
+## Current release — 1.1.61, session-only consent without incidental saves
+
+Release source `3532d39` stops an exact, changed fallback-consent-only patch
+from rewriting the collection snapshot. Consent remains boot-scoped; restarting
+defaults it off. Guarded HTTP, generic HTTP and dispatcher-backed legacy socket
+fixtures show the consent action preserves an unrelated duplicate-containing
+file byte-for-byte. Mixed settings still follow their previous persistence and
+failure behavior; uninspectable or non-plain patches conservatively keep the
+old path. The current no-dispatch legacy fallback has not been changed.
+The actual 1.1.60 codec passed offline rollback fixtures, not a live downgrade.
+This prevents one incidental write, not startup or ordinary-save duplicate loss,
+a new membership model, or acceptance of a commissioned milestone.
+
+## Previous release — 1.1.60, browse a named feed
 
 Release source `c50f0c3` adds a read-only Browse action to scenic catalogue
 cards. It opens the existing bounded local-pool Gallery scope, or the distinct
@@ -2521,6 +2534,14 @@ provider behavior, general retry semantics, or the whole job-service lifecycle.
 A duplicate guard must protect startup and all snapshot writers and make each
 affected transport and job report the outcome truthfully before it can be called
 safe.
+
+**Consent-only write reduction (deployed in 1.1.61):** consent is runtime-only,
+so a changed exact consent-only patch no longer asks the collection writer to
+rewrite unrelated photos. An isolated actual-route/dispatcher/codec fixture showed
+the old writer could remove a later duplicate occurrence; the new path leaves the
+fixture bytes untouched. Mixed settings still persist under their existing rules.
+This does not protect duplicate-containing data from startup cleanup or other
+saves, and no-dispatch legacy fallback remains unchanged.
 
 **Job-only safety increment (deployed in 1.1.56):** `7333026` makes explicit
 recrawl and Vision analysis use the existing strict writer and report an
