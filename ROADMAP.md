@@ -143,7 +143,20 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.69, Google image cache integrity
+## Current release — 1.1.70, gallery image recovery
+
+Release source `0464ccf` lets a failed gallery image load again when an
+explicit collection refresh successfully returns a fresh observation, even if
+its URL is unchanged. A failed refresh or unrelated selection does not retry
+the stale image. Isolated mounted-browser tests cover failure, successful and
+failed refresh, selection retention, and absence of collection/playback writes.
+The change adds no timer, retry loop, server state or durable identity.
+
+Actual provider availability, physical display and live rollback were not
+tested. Other generic and no-dispatch legacy collection writers remain
+unguarded; the three commissioned milestones remain open.
+
+## Previous release — 1.1.69, Google image cache integrity
 
 Release source `194401d` prevents newly fetched non-default-size or cropped
 Google image responses from replacing the shared per-photo playback cache.
@@ -2770,7 +2783,9 @@ Original URL-keyed selection and shared bounded comment/curation draft owners
 remain unchanged. A late save refresh follows the latest navigation intent;
 obsolete reads and receipts settling before Back traversal cannot mount stale
 interactive media. Missing media is presentation-only, never broken-photo or
-playback mutation. Keyboard shortcuts exclude form/button/disclosure controls;
+playback mutation. Since 1.1.70, a successful explicit collection refresh also
+retries a previously failed same-URL gallery image; a failed refresh does not.
+Keyboard shortcuts exclude form/button/disclosure controls;
 native modal focus, reduced motion and 44px pointer targets remain required.
 
 Built before/after private fixtures cover narrow/short/wide, first/last and both
