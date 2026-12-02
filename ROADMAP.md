@@ -1555,6 +1555,24 @@ and a repository-wide rewrite are not.
   repair references with source evidence. Keep existing monthly ownership; add
   no new tracker, recurring job or artificial model to enforce style.
 
+**Work in progress (2026-12-02):** Local commits characterize chart boundaries
+and gap labels and simplify the chart series projection and curation decision.
+Independent source reviews found no concrete defect in those scoped changes; focused tests passed against both baseline and
+candidate. The chart source diff adds 56 lines and removes 29; the curation source
+adds 7 and removes 4. These counts describe churn, not proof of reduced overall
+complexity: chart geometry moved into a helper and warrants careful
+readability assessment. RSS parser changes were not justified by the available
+evidence. The spotlight was corrected and independently source-reviewed (reviewed SHA-256
+`5bc34a28f8fe5e200118c79108d59e1b775448338a32e35356f3b78f3a376975`;
+review receipt: `.agents/instruction-archives/refresh-oracle-repair/implementation_plan.md`).
+The review was source-only, not browser qualification. Its documentation diff
+adds 11 lines and removes 9. The combined non-browser suite
+passed 508 tests with one skipped on the then-current candidate. The full browser
+suite passed once on the current candidate with a 200 ms test-clock lead, during Alex's temporary noise exception. The prior intermittent indoor-polish
+failure passed in that run but its cause remains unexplained; one pass does not
+establish that the intermittence is fixed. None of this accepts the epic, a milestone,
+a release, or physical-display behavior.
+
 **Readiness:** verify active source and test baseline, understand the open
 browser failure, and select a bounded seam with a before/after oracle.
 **Acceptance:** source-linked inventory and trade-offs; for each chosen change,
