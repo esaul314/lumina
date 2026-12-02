@@ -2458,7 +2458,7 @@ A duplicate guard must protect startup and all snapshot writers and make each
 affected transport and job report the outcome truthfully before it can be called
 safe.
 
-**Job-only candidate (local, not yet deployed):** `7333026` makes explicit
+**Job-only candidate (pushed, not yet deployed):** `7333026` makes explicit
 recrawl and Vision analysis use the existing strict writer and report an
 unconfirmed save as a failed job. Their in-memory changes may already exist; this
 is not rollback or a guarantee that rerunning a job will save them. Isolated job
