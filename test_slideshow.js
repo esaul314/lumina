@@ -2001,12 +2001,18 @@ async function runVisionSettingsAccessibility(browser) {
     fixture.state.alignWeather=false;
     fixture.state.allowOpenAiFallback=false;
     fixture.state.visionConfig={apiUrl:'http://fixture.invalid/v1',model:'old-vl',apiKey:'',fallbackUrl:'',fallbackModel:'',fallbackApiKey:''};
-    const remote=await page.context().newPage(), writes=[];
+    const remote=await page.context().newPage(), writes=[], consentWrites=[], consentStatuses=[];
     let simulated={...fixture.state};
     await remote.route('**/api/state', route => {
       if (route.request().method() !== 'PATCH') return route.continue();
       const patch=route.request().postDataJSON(); writes.push(patch); simulated={...simulated,...patch};
       return route.fulfill({status:200,json:simulated});
+    });
+    await remote.route('**/api/vision/fallback-consent', async route => {
+      consentWrites.push(route.request().postDataJSON());
+      const response=await route.fetch();
+      consentStatuses.push(response.status());
+      await route.fulfill({response});
     });
     try {
       await remote.goto(fixture.url+'/?mode=remote'); await remote.getByRole('button',{name:'System',exact:true}).click();
@@ -2020,7 +2026,12 @@ async function runVisionSettingsAccessibility(browser) {
       await expect(remote.locator('#vision-fallback-privacy')).toHaveCount(1);
       await expect(section.getByLabel('Fallback Model',{exact:true})).toHaveCount(0);
       await fallback.focus(); await remote.keyboard.press('Space'); await expect(fallback).toHaveAttribute('aria-checked','true');
-      assert.deepEqual(writes.at(-1),{allowOpenAiFallback:true});
+      assert.equal(consentWrites.length,1);
+      assert.equal(consentWrites[0].enabled,true);
+      await expect.poll(()=>consentStatuses[0]).toBe(200);
+      assert.equal(fixture.state.allowOpenAiFallback,true);
+      assert.equal(typeof consentWrites[0].expectedRevision,'string');
+      assert(!writes.some(value=>Object.hasOwn(value,'allowOpenAiFallback')),'consent does not use generic state patch');
       for (const label of ['Primary API URL','Model ID','API Key (Optional)','Fallback API URL','Fallback Model','Fallback Key']) {
         const input=section.getByLabel(label,{exact:true}); await expect(input).toBeVisible(); await input.focus();
         assert(await input.evaluate(el=>{const s=getComputedStyle(el),r=el.getBoundingClientRect();return s.outlineStyle!=='none'&&parseFloat(s.outlineWidth)>=2&&r.width>=44&&r.height>=44;}),label+' focus and target');
@@ -2038,8 +2049,13 @@ async function runVisionSettingsAccessibility(browser) {
       assert(await section.evaluate(el=>{const label=el.querySelector(':scope > label'), input=label.querySelector('input');return label.getBoundingClientRect().bottom-input.getBoundingClientRect().bottom<=2;}),'primary label does not create empty vertical space');
       await section.screenshot({path:path.join(captureDirectory,'vision-settings-320-text200.png')});
       await fallback.focus(); await remote.keyboard.press('Enter'); await expect(fallback).toHaveAttribute('aria-checked','false');
-      assert.deepEqual(writes.at(-1),{allowOpenAiFallback:false});
-      assert.equal(fixture.events.filter(e=>e.event==='patch-state').length,0,'no fixture backend writes delivered');
+      assert.equal(consentWrites.length,2);
+      assert.equal(consentWrites[1].enabled,false);
+      await expect.poll(()=>consentStatuses[1]).toBe(200);
+      assert.equal(fixture.state.allowOpenAiFallback,false);
+      assert.notEqual(consentWrites[1].expectedRevision,consentWrites[0].expectedRevision);
+      assert(!writes.some(value=>Object.hasOwn(value,'allowOpenAiFallback')),'consent remains revision guarded');
+      assert.equal(fixture.events.filter(e=>e.event==='patch-state').length,0,'no generic fixture state-patch writes delivered');
     } finally {await remote.close();}
   });
   console.log('PASS: Vision settings discoverability, keyboard, isolated patch parity and responsive layout');
@@ -4112,17 +4128,59 @@ async function runIndoorPolish(browser) {
 }
 
 // Whole-card refresh oracle is independent of the legacy-text absence check.
+// The receive/commit oracle is test-only and must never use or overwrite live assets.
+// Build it on demand so the regular suite does not require a separate prebuild.
 async function runIndoorRefresh(browser) {
+  if (process.env.LUMINA_TEST_ONLY_REFRESH !== '1' &&
+      (process.env.LUMINA_ORACLE_PROBE || process.env.LUMINA_ORACLE_MUTANT)) {
+    throw new Error('Oracle probe and mutant modes require an explicit refresh-only run');
+  }
+  if (process.env.LUMINA_REFRESH_OLD === '1') {
+    if (!process.env.LUMINA_TEST_DIST || process.env.LUMINA_ORACLE_PROBE || process.env.LUMINA_ORACLE_MUTANT)
+      throw new Error('Old refresh mode requires LUMINA_TEST_DIST and forbids oracle modes');
+    return await runIndoorRefreshInstrumented(browser);
+  }
+  const { spawnSync } = require("node:child_process");
+  const parent = fs.mkdtempSync(path.join("/tmp", "lumina-oracle-"));
+  const dist = path.join(parent, "dist");
+  const previousDist = process.env.LUMINA_TEST_DIST;
+  try {
+    const result = spawnSync(process.execPath, [path.join(__dirname, "tools/refresh-oracle-build.mjs")], {
+      cwd: __dirname, env: { ...process.env, LUMINA_ORACLE_OUT: dist }, stdio: "inherit"
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(`Refresh oracle build failed: ${result.status ?? result.signal}`);
+    process.env.LUMINA_TEST_DIST = dist;
+    return await runIndoorRefreshInstrumented(browser);
+  } finally {
+    if (previousDist === undefined) delete process.env.LUMINA_TEST_DIST;
+    else process.env.LUMINA_TEST_DIST = previousDist;
+    fs.rmSync(parent, { recursive: true, force: true });
+  }
+}
+
+async function runIndoorRefreshInstrumented(browser) {
   const old = process.env.LUMINA_REFRESH_OLD === '1';
   const current = {enabled:true,stale:false,source:'ecowitt-gw1200',
     device:environmentDeviceKey({activeDeviceId:'fixture',devices:[{id:'fixture',adapterId:'ecowitt-local-http',baseUrl:'http://fixture.example.test'}]}),
     observedAt:new Date().toISOString(),indoor:{temperatureC:22,humidityPercent:50,pressureRelativeHpa:1015},units:{temperature:'C'}};
   const measurements=[];
   await withFixture(browser,async({page,fixture})=>{
-    let project=body=>body, replies=0;
+    let project=body=>body, transition=0;
+    await page.evaluate(() => { window.__refreshOracle = {receives:[], commits:[]}; });
+    const received = id => expect.poll(() => page.evaluate(id => window.__refreshOracle.receives.find(row => row.id === id), id)).toBeTruthy();
+    const committed = id => expect.poll(() => page.evaluate(id => window.__refreshOracle.commits.includes(id), id)).toBe(true);
+    const completedTransitions=new Set(), startedTransitions=new Set();
+    let holdTransition=null, releaseHeld=null;
     await page.route('**/api/environment',async route=>{
+      // Bind at request start, not after fetch: earlier requests must not inherit a later transition.
+      const requestTransition=transition, requestProject=project;
       const response=await route.fetch();
-      await route.fulfill({response,json:project(await response.json())});replies++;
+      const body={...requestProject(await response.json()),__refreshOracleId:requestTransition};
+      startedTransitions.add(requestTransition);
+      if(requestTransition===holdTransition) await new Promise(resolve=>{releaseHeld=resolve;});
+      await route.fulfill({response,json:body});
+      completedTransitions.add(requestTransition);
     });
     const seed=()=>Array.from({length:25},(_,h)=>fixture.sensorHistory.record({environment:{...current,
       observedAt:new Date(Date.parse(current.observedAt)-h*3600000).toISOString(),
@@ -4142,13 +4200,13 @@ async function runIndoorRefresh(browser) {
       ['provenance',body=>({...body,sparkline:{...body.sparkline,device:'unknown'}})],
       ['location',body=>({...body,sparkline:{...body.sparkline,latitude:13}})],
       ['read-error',()=>({error:'Fixture unavailable'})],
-      ['future',body=>({...body,observedAt:new Date(Date.parse(body.observedAt)+3600000).toISOString()})],
       ['disabled-source',body=>({...body,enabled:false,indoor:null})],
+      ['future',body=>({...body,observedAt:new Date(Date.parse(body.observedAt)+3600000).toISOString()})],
       ['missing',body=>({...body,indoor:null,observedAt:null,trend:null})],
       ['returned',body=>body]
     ];
-    for(const configuration of [{name:'split-badge',splitPortrait:true,clock:true,qrcode:true},
-      ...old?[]:[{name:'single',splitPortrait:false,clock:true,qrcode:false},{name:'optional-off',splitPortrait:true,clock:false,qrcode:false}]]){
+    for(const configuration of (process.env.LUMINA_ORACLE_PROBE === '1' ? [] : [{name:'split-badge',splitPortrait:true,clock:true,qrcode:true},
+      ...old?[]:[{name:'single',splitPortrait:false,clock:true,qrcode:false},{name:'optional-off',splitPortrait:true,clock:false,qrcode:false}]])){
       await fixture.dispatch(decodeStatePatchCommand({splitPortrait:configuration.splitPortrait,widgets:{clock:configuration.clock,qrcode:configuration.qrcode}}));
     for(const [width,height] of [[320,568],[375,667],[568,320],[900,600],[1001,740],[1200,700],[1201,700],[1280,720],[1920,1080],[900,1400]]){
       await page.setViewportSize({width,height});
@@ -4156,11 +4214,34 @@ async function runIndoorRefresh(browser) {
         let reference;
         for(const [name,change] of transitions){
           fixture.environmentControl.current={...current,units:{temperature:unit},observedAt:current.observedAt};
-          project=body=>change(body);
+          const requestTransition=++transition;
+          const marker=40+requestTransition%40;
+          project=body=>{
+            const result=change(body);
+            return result.indoor && !['partial','precision'].includes(name)
+              ? {...result,indoor:{...result.indoor,humidityPercent:marker}} : result;
+          };
           // Reset wall time without changing interval deadlines; the real server and UI share the same observation.
           await page.clock.setSystemTime(new Date(current.observedAt));
-          const before=replies;await page.clock.fastForward(60000);
-          await expect.poll(()=>replies).toBeGreaterThan(before);await page.clock.runFor(50);
+          await page.clock.fastForward(60000);
+          await expect.poll(()=>completedTransitions.has(requestTransition)).toBe(true);
+          if (!old) { await received(requestTransition); await committed(requestTransition); }
+          await page.clock.runFor(50);
+          const expectedStatus={error:'error',stale:'stale',empty:'missing',partial:'humidity',provenance:'unavailable',location:'unavailable',future:'unavailable','read-error':'error','disabled-source':'unavailable',missing:'unavailable'}[name];
+          if(!old && expectedStatus) await expect(page.locator('.indoor-sparkline')).toHaveAttribute('aria-label',new RegExp(expectedStatus));
+          // The route finishing is not a React commit. Demand a response-specific
+          // reading as well as status; the separate oracle marker alone does not prove the environment update.
+          // Error retains the preceding reading.
+          if(!old && !['read-error','disabled-source','missing'].includes(name)) {
+            const humidity=name==='partial'?0:name==='precision'?100:marker;
+            await expect(page.locator('.indoor-readings')).toContainText(`${humidity.toFixed(1)}% RH`);
+          }
+          if(!old && name==='read-error') {
+            const previousHumidity=40+(requestTransition-1)%40;
+            await expect(page.locator('.indoor-readings')).toContainText(`${previousHumidity.toFixed(1)}% RH`);
+          }
+          if(!old && ['disabled-source','missing'].includes(name))
+            await expect(page.locator('.indoor-readings')).toContainText('Current reading unavailable');
           await expect(page.locator('.forecast-day')).toHaveCount(3);
           const geometry=await page.evaluate(()=>{
             const el=document.querySelector('.weather-widget'),r=el.getBoundingClientRect();
@@ -4185,7 +4266,6 @@ async function runIndoorRefresh(browser) {
             assert(geometry.chart,'honest chart state remains when current observation missing');
             assert.equal(geometry.readingsOverflow,false,'current readings do not overlap chart');
             assert.deepEqual(geometry.collisions,[],'contained weather rows never overlap');
-            const expectedStatus={error:'error',stale:'stale',empty:'missing',partial:'humidity',provenance:'unavailable',location:'unavailable',future:'unavailable','read-error':'error','disabled-source':'unavailable',missing:'unavailable'}[name];
             if(expectedStatus)assert(geometry.chart.includes(expectedStatus),'honest '+name+' chart status');
             assert(geometry.labels.every(label=>label.width>=label.scroll-1&&label.height>0),'readable untruncated chart labels '+JSON.stringify(geometry.labels));
             const overlay=await page.evaluate(overlayGeometry);assert.deepEqual(overlay.overflow,[]);assert.deepEqual(overlay.overlaps,[]);
@@ -4196,6 +4276,38 @@ async function runIndoorRefresh(browser) {
     }
     }
     if(!old){
+      // Two successful replies with identical status must each become visible;
+      // then deliver an older request after a newer one and prove it cannot win.
+      await page.setViewportSize({width:1280,height:720});
+      fixture.environmentControl.current={...current,units:{temperature:'C'}};
+      const reading=page.locator('.indoor-readings');
+      const pollWith=async humidity=>{
+        project=body=>({...body,indoor:{...body.indoor,humidityPercent:humidity}});
+        const id=++transition; await page.clock.setSystemTime(new Date(current.observedAt));
+        await page.clock.fastForward(60000);
+        await expect.poll(()=>completedTransitions.has(id)).toBe(true);
+        await received(id); await committed(id);
+        await expect(reading).toContainText(`${humidity.toFixed(1)}% RH`);
+      };
+      await pollWith(61); await pollWith(62);
+      project=()=>({error:'Fixture unavailable'});
+      const errorId=++transition; await page.clock.fastForward(60000);
+      await expect.poll(()=>completedTransitions.has(errorId)).toBe(true);
+      await received(errorId); await committed(errorId);
+      await expect(reading).toContainText('62.0% RH');
+      project=body=>({...body,indoor:{...body.indoor,humidityPercent:31}});
+      holdTransition=++transition;
+      await page.clock.fastForward(60000);
+      await expect.poll(()=>startedTransitions.has(holdTransition)&&!!releaseHeld).toBe(true);
+      await pollWith(73);
+      releaseHeld();
+      await expect.poll(()=>completedTransitions.has(holdTransition)).toBe(true);
+      await received(holdTransition);
+      assert.equal(await page.evaluate(id => window.__refreshOracle.receives.find(row => row.id === id).rejected, holdTransition), true, 'late response rejected by receive guard');
+      await expect(reading).toContainText('73.0% RH');
+      holdTransition=null;
+      console.log('PASS: exact same-status admission and late older response rejection');
+      if (process.env.LUMINA_ORACLE_PROBE === '1') return;
       await page.setViewportSize({width:1280,height:720});
       await page.locator('.weather-temp').click();await page.evaluate(()=>document.documentElement.requestFullscreen());
       await page.mouse.move(0,0);await page.clock.runFor(500);
@@ -4204,7 +4316,11 @@ async function runIndoorRefresh(browser) {
       const beforeTransform=await page.locator('.weather-widget').evaluate(el=>getComputedStyle(el).transform);
       const fullBefore=await page.locator('.weather-widget').boundingBox();
       project=body=>({...body,indoor:null,observedAt:null});
-      const before=replies;await page.clock.fastForward(60000);await expect.poll(()=>replies).toBeGreaterThan(before);await page.clock.runFor(50);
+      const fullscreenTransition=++transition;await page.clock.fastForward(60000);
+      await expect.poll(()=>completedTransitions.has(fullscreenTransition)).toBe(true);
+      await received(fullscreenTransition); await committed(fullscreenTransition);
+      await expect(page.locator('.indoor-sparkline')).toHaveAttribute('aria-label',/unavailable/);
+      await page.clock.runFor(50);
       const fullAfter=await page.locator('.weather-widget').boundingBox();
       const afterTransform=await page.locator('.weather-widget').evaluate(el=>getComputedStyle(el).transform);
       fs.writeFileSync(path.join(captureDirectory,'fullscreen-observation.json'),JSON.stringify({fullBefore,fullAfter,beforeTransform,afterTransform},null,2));
@@ -4223,7 +4339,7 @@ async function runIndoorRefresh(browser) {
     assert(jumps.length>0,'old negative detects whole-card movement without checking legacy text');
     fs.writeFileSync(path.join(captureDirectory,'old-negative.json'),JSON.stringify({jumpCount:jumps.length,examples:jumps.slice(0,8),legacyPresent:measurements.some(row=>row.legacy)},null,2));
   }
-  console.log('PASS: '+(old?'old negative reproduced independent whole-card movement':'same-context whole weather card refresh invariance and legacy absence'));
+  console.log('PASS: '+(process.env.LUMINA_ORACLE_PROBE === '1' ? 'refresh receive/commit probe' : old?'old negative reproduced independent whole-card movement':'same-context whole weather card refresh invariance and legacy absence'));
 }
 
 async function runIndoorSparkline(browser) {
@@ -5519,12 +5635,48 @@ async function runRemoteConsentGuardProbe(browser) {
   console.log('PASS: remote consent request is revision guarded and waits for the acknowledged snapshot');
 }
 
+async function runImageFeedsBlockedStorage(browser) {
+  await withFixture(browser, async ({ page, fixture }) => {
+    fixture.state.searchKeywords = { Fixture: ['fixture'] };
+    await page.addInitScript(() => {
+      window.__blockedStorageReads = 0;
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        get() { window.__blockedStorageReads++; throw new DOMException('Storage blocked', 'SecurityError'); },
+      });
+    });
+    await page.goto(fixture.url + '/?mode=remote');
+    await page.evaluate(() => { window.__blockedStorageReads = 0; });
+    await page.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+    assert(await page.evaluate(() => window.__blockedStorageReads) > 0, 'Image Feeds accessed the throwing storage getter');
+    await expect(page.locator('.image-feeds-page')).toBeVisible();
+    const panel = page.locator('.image-feeds-categories');
+    const body = panel.locator('.image-feeds-panel-body');
+    const toggle = panel.locator('button[aria-expanded]');
+    await expect(panel).toBeVisible();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(body).toBeVisible();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(body).toBeHidden();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(body).toBeVisible();
+    const lifecycle = body.locator('.pool-lifecycle-card').filter({ hasText: 'Fixture' });
+    await lifecycle.locator('summary').click();
+    await expect(lifecycle).toHaveAttribute('open', '');
+    await expect(lifecycle.getByRole('spinbutton', { name: 'Crawl size target' })).toBeVisible();
+  });
+  console.log('PASS: Image Feeds remains usable when localStorage access throws');
+}
+
 async function main() {
   const browser = await chromium.launch({
     executablePath: process.env.LUMINA_CHROMIUM_PATH || '/usr/bin/chromium-browser',
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if(process.env.LUMINA_TEST_ONLY_FEEDS_BLOCKED_STORAGE==='1'){await runImageFeedsBlockedStorage(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_REMOTE_CONSENT==='1'){await runRemoteConsentGuardProbe(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_FEEDS==='1'){await runDashboardFeedThemeAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_FALLBACK==='1'){await runDashboardFallbackAccess(browser);return;}
@@ -5647,6 +5799,7 @@ async function main() {
     await runEnvironmentAdminRecovery(browser);
     await runRecrawlFeedback(browser);
     await runRemoteConsentGuardProbe(browser);
+    await runVisionSettingsAccessibility(browser);
     await runDashboardFallbackAccess(browser);
     await runDashboardControlsAccessibility(browser);
     await runDashboardFeedThemeAccessibility(browser);
@@ -5654,6 +5807,7 @@ async function main() {
     await runNewsMoodSettings(browser);
     await runFeedSourceSettlementRaces(browser);
     await runFeedSourceSetup(browser);
+    await runImageFeedsBlockedStorage(browser);
     await runScopedGallery(browser);
     await runCurationGallery(browser);
     await runSelectionGallery(browser);
