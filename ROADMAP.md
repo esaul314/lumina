@@ -143,7 +143,18 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.58, bounded source-response recovery
+## Current release — 1.1.59, recorded-source gallery search
+
+Release source `5ec7a7d` lets the existing Gallery search match the selected
+observation's recorded source as well as title, author and pool. Source may be
+missing or unverified and is never inferred from the image URL. Private comments,
+descriptions and URLs are not searched; the source field is not added to gallery
+rows. Unit/HTTP and isolated 1,500-image browser fixtures passed; the actual
+1.1.58 codec passed offline rollback fixtures, not a live downgrade. A live
+read-only query and the promotion preservation checks passed. This is not provider
+identity, full G3 acceptance or a duplicate-membership fix.
+
+## Previous release — 1.1.58, bounded source-response recovery
 
 Release source `4dd33ba` retains usable rows after malformed Unsplash
 response rows, reports the partial result through existing job warnings, and
@@ -2284,8 +2295,8 @@ unknown, never provider connectivity or confirmed emptiness. Cache rows can lack
 refresh metadata; presence is not a promise that image bytes are available. Provider
 subsets remain unready without reliable row provenance; no URL inference or I/O.
 
-Bounded literal AND-word search covers only saved title, author and owning pool
-name, with NFKC/case/whitespace normalization (200 code units, at most12 words).
+At the 1.1.16 release, bounded literal AND-word search covered only saved title, author and owning pool
+name, with NFKC/case/whitespace normalization (200 code units, at most12 words). Release 1.1.59 adds the selected observation's recorded source; it remains unverified and is not inferred from URLs.
 Private comments, descriptions, dates, ratings and inferred provider fields are
 not searched or sorted. Sort choices are stored order and title/author/pool A–Z
 or Z–A; missing saved title/author is last in either direction, normalized ties

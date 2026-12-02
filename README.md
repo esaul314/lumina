@@ -883,7 +883,7 @@ Responses additionally contain `scope`, `status`, `scopes` (id/label/status),
 `q`, `sort`, `matching`, and optional saved `author` text per photo. `total`
 counts exact distinct URLs before search; `matching` controls page counts.
 Query is normalized NFKC/lowercase/whitespace, up to200 code units and12 literal
-AND words over saved title/author/pool name only. Comments, dates, ratings,
+AND words over saved title, author, pool name and the selected observation's recorded source. Source may be missing or unverified and is never inferred from URLs. Comments, dates, ratings,
 descriptions and inferred metadata are excluded. Sort accepts `stored`, `title`,
 `author`, `pool` or the latter three with `-desc`; missing values are last in
 either direction and exact URLs deterministically break normalized ties.
