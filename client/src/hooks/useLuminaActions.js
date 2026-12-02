@@ -78,10 +78,11 @@ export function useLuminaActions(socket, setState) {
 
   const patchStateField = (field) => applyStatePatch(buildFieldPatch(field));
 
-  const saveLayoutPreference = async (field, value) => {
+  const saveLayoutPreference = async (field, value, observedState) => {
     const nextState = await patchState({ [field]: value }, { signal: AbortSignal.timeout(15_000) });
     if (nextState?.[field] !== value) throw new Error('Display preference not confirmed');
-    applyStateResponse(nextState);
+    // ponytail: a later socket observation owns the view over this older receipt.
+    setState(current => current === observedState ? normalizeSnapshotResponse(nextState) : current);
     return nextState;
   };
 
@@ -216,8 +217,8 @@ export function useLuminaActions(socket, setState) {
         await refreshState();
       });
     },
-    changeScaleMode: value => saveLayoutPreference('scaleMode', value),
-    toggleSplitPortrait: value => saveLayoutPreference('splitPortrait', value),
+    changeScaleMode: (value, observedState) => saveLayoutPreference('scaleMode', value, observedState),
+    toggleSplitPortrait: (value, observedState) => saveLayoutPreference('splitPortrait', value, observedState),
     changeSplitCrop: patchStateField('splitCropPercent'),
     toggleAlignTime: patchStateField('alignTimeOfDay'),
     changeNightPercentage: patchStateField('nightPercentage'),

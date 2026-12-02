@@ -36,6 +36,10 @@ window.__socket = socket;
 function App() {
   const [deviceMode, setDeviceMode] = useState(null); // 'tv' or 'remote'
   const [state, setState] = useState(null);
+  const setClientState = update => setState(previous => {
+    const next = typeof update === 'function' ? update(previous) : update;
+    return mergeSocketConsent(previous, next, false);
+  });
   const [connectionInfo, setConnectionInfo] = useState({ localIps: [], port: 5000 });
   const [connected, setConnected] = useState(false);
   const [freshSnapshot, setFreshSnapshot] = useState(false);
@@ -221,10 +225,7 @@ function App() {
         <RemoteControl 
           state={state} 
           socket={socket} 
-          setClientState={update => setState(previous => {
-            const next = typeof update === 'function' ? update(previous) : update;
-            return mergeSocketConsent(previous, next, false);
-          })}
+          setClientState={setClientState}
           fallbackAvailable={fallbackAvailable}
           fallbackConsent={fallbackConsent}
           connectionInfo={connectionInfo}
@@ -232,7 +233,8 @@ function App() {
       ) : (
         <Dashboard 
           state={state} 
-          socket={socket} 
+          socket={socket}
+          setClientState={setClientState}
           fallbackAvailable={fallbackAvailable}
           fallbackConsent={fallbackConsent}
           connectionInfo={connectionInfo}

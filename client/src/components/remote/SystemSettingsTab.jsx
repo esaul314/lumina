@@ -5,6 +5,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { patchState } from '../../api/luminaClient';
 import { useBadgeSave } from '../../hooks/useBadgeSave';
+import { useLayoutSave } from '../../hooks/useLayoutSave';
 import { parseConsentRevision } from '../../state/consentRevision.js';
 import EnvironmentSettingsTab from './EnvironmentSettingsTab';
 
@@ -93,22 +94,7 @@ function GeneralSettingsTab({
       exclusionPending.current = false;
     }
   };
-  const [layoutSave, setLayoutSave] = useState({ pending: false, retry: null });
-  const layoutPending = useRef(false);
-  const saveLayout = async (field, value) => {
-    if (layoutPending.current) return;
-    layoutPending.current = true;
-    setLayoutSave({ pending: true, retry: null });
-    try {
-      if (field === 'scaleMode') await actions.changeScaleMode(value);
-      else await actions.toggleSplitPortrait(value);
-      setLayoutSave({ pending: false, retry: null });
-    } catch {
-      setLayoutSave({ pending: false, retry: { field, value } });
-    } finally {
-      layoutPending.current = false;
-    }
-  };
+  const layoutSave = useLayoutSave(actions, state);
   const badgeSave = useBadgeSave();
   const [filterSave, setFilterSave] = useState({ pending: false, retry: null });
   const saveFilter = async (enabled) => {
@@ -301,7 +287,7 @@ function GeneralSettingsTab({
         {layoutSave.pending && <p role="status">Saving display setting…</p>}
         {layoutSave.retry && <div role="alert">
           <p>Save not confirmed. The setting may have changed in memory. Retrying may replace a newer change.</p>
-          <button type="button" className="remote-btn" style={{ minHeight: 44, minWidth: 44 }} onClick={() => void saveLayout(layoutSave.retry.field, layoutSave.retry.value)}>Retry display save</button>
+          <button type="button" className="remote-btn" style={{ minHeight: 44, minWidth: 44 }} onClick={() => void layoutSave.save(layoutSave.retry.field, layoutSave.retry.value)}>Retry display save</button>
         </div>}
         <div className="widget-toggle-list">
           <div className="widget-toggle-item">
@@ -315,7 +301,7 @@ function GeneralSettingsTab({
             <button type="button" role="switch" aria-label="Fit to Screen"
               aria-checked={state.scaleMode === 'contain'} className="switch-wrapper tv-widget-switch"
               aria-disabled={layoutSave.pending}
-              onClick={() => void saveLayout('scaleMode', state.scaleMode === 'contain' ? 'cover' : 'contain')}>
+              onClick={() => void layoutSave.save('scaleMode', state.scaleMode === 'contain' ? 'cover' : 'contain')}>
               <span className={`switch-slider ${state.scaleMode === 'contain' ? 'checked' : ''}`}></span>
             </button>
           </div>
@@ -331,7 +317,7 @@ function GeneralSettingsTab({
             <button type="button" role="switch" aria-label="Split Portrait Display"
               aria-checked={Boolean(state.splitPortrait)} className="switch-wrapper tv-widget-switch"
               aria-disabled={layoutSave.pending}
-              onClick={() => void saveLayout('splitPortrait', !state.splitPortrait)}>
+              onClick={() => void layoutSave.save('splitPortrait', !state.splitPortrait)}>
               <span className={`switch-slider ${state.splitPortrait ? 'checked' : ''}`}></span>
             </button>
           </div>

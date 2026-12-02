@@ -15,7 +15,7 @@ const { Server } = require('socket.io');
 const { chromium, expect } = require('@playwright/test');
 const { createDomainDispatcher } = require('./server/domain/dispatch.js');
 const { buildDomainState, buildSnapshot } = require('./server/domain/snapshot.js');
-const { SOCKET_DURABLE_COMMAND_SPECS, decodeStatePatchCommand } = require('./server/domain/commands.js');
+const { SOCKET_DURABLE_COMMAND_SPECS, SOCKET_STATE_PATCH_SPECS, decodeStatePatchCommand } = require('./server/domain/commands.js');
 
 // Keep captures with this run's isolated assets, never overwrite another review.
 const captureDirectory = process.env.LUMINA_TEST_ARTIFACTS || path.join(__dirname, '.agents/instruction-archives/browser');
@@ -53,7 +53,7 @@ function createFixtureCodec(directory, control = {}) {
   return module.exports;
 }
 
-async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false } = {}) {
+async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, actualLayoutSockets = false } = {}) {
   const app = express();
   const server = http.createServer(app);
   // Clock jumps must not simulate Socket.IO heartbeat failure.
@@ -171,8 +171,8 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     for (const event of ['change-scale-mode', 'toggle-split-portrait', 'toggle-align-time', 'toggle-align-weather', 'change-split-crop', 'change-night-percentage', 'change-theme', 'change-category']) {
       socket.on(event, payload => events.push({ event, payload }));
     }
-    const supported = new Set(['next-photo', 'mark-photo-broken', 'report-photo-metadata']);
-    SOCKET_DURABLE_COMMAND_SPECS.filter(spec => supported.has(spec.event)).forEach(spec => {
+    const supported = new Set(['next-photo', 'mark-photo-broken', 'report-photo-metadata', ...(actualLayoutSockets ? ['change-scale-mode', 'toggle-split-portrait'] : [])]);
+    [...SOCKET_DURABLE_COMMAND_SPECS, ...(actualLayoutSockets ? SOCKET_STATE_PATCH_SPECS : [])].filter(spec => supported.has(spec.event)).forEach(spec => {
       socket.on(spec.event, payload => {
         events.push({ event: spec.event, payload });
         const command = spec.decode(payload);
@@ -1229,6 +1229,22 @@ const unratedPlaybackCases = [
     await card.getByRole('button',{name:'Retry display save',exact:true}).click();
     await expect(card.getByRole('alert')).toHaveCount(0);
     assert.equal(fixture.readPersisted().scaleMode,'cover');
+    let releaseOld,enteredOld;
+    const heldOld=new Promise(resolve=>{releaseOld=resolve;}),startedOld=new Promise(resolve=>{enteredOld=resolve;});
+    try {
+      await remote.route('**/api/state',async route=>{
+        if(route.request().method()!=='PATCH') return route.continue();
+        const response=await route.fetch();enteredOld();await heldOld;await route.fulfill({response});
+      });
+      await fit.click();await startedOld;
+      await expect(fit).toHaveAttribute('aria-checked','true');
+      await fixture.dispatch({type:'patch-state',payload:{scaleMode:'cover'}});
+      await expect(fit).toHaveAttribute('aria-checked','false');
+      releaseOld();
+      await expect(fit).toHaveAttribute('aria-disabled','false');
+      await expect(fit).toHaveAttribute('aria-checked','false');
+      assert.equal(fixture.readPersisted().scaleMode,'cover','late receipt must not replace a newer socket observation');
+    } finally {releaseOld();await remote.unroute('**/api/state');}
     await remote.close();
   }],
   ['display layout switches do not overlap writes before pending state renders', async ({page,fixture}) => {
@@ -5925,14 +5941,97 @@ async function runDashboardFallbackAccess(browser) {
   console.log('PASS: Dashboard fallback keyboard, real HTTP mutation and uncertain response');
 }
 
+async function runDashboardLayoutSave(browser) {
+  await withFixture(browser, async ({fixture,page}) => {
+    fixture.state.scaleMode='cover';fixture.state.splitPortrait=true;fixture.broadcastStateSync();
+    await page.locator('.desktop-settings-btn').evaluate(button=>button.click());
+    const drawer=page.locator('.desktop-settings-drawer');
+    const fit=drawer.getByRole('switch',{name:'Fit to Screen (Contain)',exact:true});
+    const split=drawer.getByRole('switch',{name:'Split Portrait Display',exact:true});
+    const before=fixture.readPersisted();
+    fixture.persistence.fail=true;
+    await fit.focus();await page.keyboard.press('Space');
+    await expect.poll(()=>fixture.state.scaleMode).toBe('contain');
+    assert.deepEqual(fixture.readPersisted(),before,'failed write preserves fixture bytes');
+    await expect(drawer.getByRole('alert')).toContainText('Save not confirmed');
+    await expect(fit).toBeFocused();
+    fixture.persistence.fail=false;
+    const retry=drawer.getByRole('button',{name:'Retry display save',exact:true});
+    const box=await retry.boundingBox();assert(box.width>=44 && box.height>=44);
+    await retry.focus();await page.keyboard.press('Enter');
+    await expect(drawer.getByRole('alert')).toHaveCount(0);
+    assert.equal(fixture.readPersisted().scaleMode,'contain');
+    const clean=fixture.readPersisted(),duplicate=structuredClone(clean);
+    duplicate.feeds.Other=[{...duplicate.feeds.Fixture[0]}];fixture.writePersistedFixture(duplicate);
+    await split.focus();await page.keyboard.press('Space');
+    await expect(drawer.getByRole('alert')).toContainText('Save not confirmed');
+    assert.equal(fixture.state.splitPortrait,false);
+    assert.deepEqual(fixture.readPersisted(),duplicate);
+    fixture.writePersistedFixture(clean);
+    await retry.focus();await page.keyboard.press('Enter');
+    await expect(drawer.getByRole('alert')).toHaveCount(0);
+    assert.equal(fixture.readPersisted().splitPortrait,false);
+    await page.evaluate(()=>window.__socket.disconnect());
+    await expect.poll(()=>page.evaluate(()=>window.__socket.connected)).toBe(false);
+    await fit.click();
+    await expect(fit).toHaveAttribute('aria-checked','false');
+    assert.equal(fixture.readPersisted().scaleMode,'cover','HTTP success updates the disconnected view');
+    await page.evaluate(()=>window.__socket.connect());
+    await expect.poll(()=>page.evaluate(()=>window.__socket.connected)).toBe(true);
+
+    let release,entered,attempts=0;
+    const held=new Promise(resolve=>{release=resolve;}),started=new Promise(resolve=>{entered=resolve;});
+    try {
+      await page.route('**/api/state',async route=>{
+        if(route.request().method()!=='PATCH') return route.continue();
+        attempts++;entered();await held;await route.continue();
+      });
+      await fit.focus();
+      await page.evaluate(()=>{
+        document.querySelector('[role="switch"][aria-label="Fit to Screen (Contain)"]').click();
+        document.querySelector('[role="switch"][aria-label="Split Portrait Display"]').click();
+      });
+      await started;
+      await expect(fit).toHaveAttribute('aria-disabled','true');
+      await expect(fit).toBeFocused();
+      await page.keyboard.press('Space');
+      await new Promise(resolve=>setTimeout(resolve,500));
+      assert.equal(attempts,1,'only one layout request may be in flight');
+      release();
+      await expect(fit).toHaveAttribute('aria-checked','true');
+      await expect(fit).toHaveAttribute('aria-disabled','false');
+      await expect(fit).toBeFocused();
+    } finally { release();await page.unroute('**/api/state'); }
+
+    let releaseOld,enteredOld;
+    const heldOld=new Promise(resolve=>{releaseOld=resolve;}),startedOld=new Promise(resolve=>{enteredOld=resolve;});
+    try {
+      await page.route('**/api/state',async route=>{
+        if(route.request().method()!=='PATCH') return route.continue();
+        const response=await route.fetch();enteredOld();await heldOld;await route.fulfill({response});
+      });
+      await fit.click();await startedOld;
+      await expect(fit).toHaveAttribute('aria-checked','false');
+      await fixture.dispatch({type:'patch-state',payload:{scaleMode:'contain'}});
+      await expect(fit).toHaveAttribute('aria-checked','true');
+      releaseOld();
+      await expect(fit).toHaveAttribute('aria-disabled','false');
+      await expect(fit).toHaveAttribute('aria-checked','true');
+      assert.equal(fixture.readPersisted().scaleMode,'contain','late HTTP receipt must not replace a newer socket observation');
+    } finally {releaseOld();await page.unroute('**/api/state');}
+    assert.equal(fixture.events.filter(e=>e.event==='change-scale-mode'||e.event==='toggle-split-portrait').length,0,'no legacy socket writes or reconnect replay');
+  },landscapePhotos(),{actualStateRoute:true,actualLayoutSockets:true});
+  console.log('PASS: Dashboard layout failures, duplicate preservation and explicit retry');
+}
+
 async function runDashboardControlsAccessibility(browser) {
   await withFixture(browser, async ({ fixture, page }) => {
     Object.assign(fixture.state, { scaleMode: 'cover', splitPortrait: false, alignTimeOfDay: false, alignWeather: false });
     fixture.broadcastStateSync();
     const drawer = page.locator('.desktop-settings-drawer');
     const cases = [
-      { name: 'Fit to Screen (Contain)', event: 'change-scale-mode', field: 'scaleMode', on: 'contain', off: 'cover' },
-      { name: 'Split Portrait Display', event: 'toggle-split-portrait', field: 'splitPortrait', on: true, off: false },
+      { name: 'Fit to Screen (Contain)', event: 'change-scale-mode', field: 'scaleMode', on: 'contain', off: 'cover', http: true },
+      { name: 'Split Portrait Display', event: 'toggle-split-portrait', field: 'splitPortrait', on: true, off: false, http: true },
       { name: 'Align with Time of Day', event: 'toggle-align-time', field: 'alignTimeOfDay', on: true, off: false },
       { name: 'Weather & News Alignment', event: 'toggle-align-weather', field: 'alignWeather', on: true, off: false }
     ];
@@ -5949,20 +6048,34 @@ async function runDashboardControlsAccessibility(browser) {
       const control = page.getByRole('switch', { name: item.name, exact: true });
       await expect(control).toHaveAttribute('aria-checked', 'false');
       await control.focus();
+      const priorWrites=fixture.persistence.collections.length;
       await page.keyboard.press('Space');
-      await expect.poll(() => fixture.events.filter(entry => entry.event === item.event).length).toBe(1);
-      assert.equal(fixture.events.filter(entry => entry.event === item.event)[0].payload, item.on);
-      fixture.state[item.field] = item.on;
-      fixture.broadcastStateSync();
+      if (item.http) {
+        await expect.poll(()=>fixture.persistence.collections.length).toBe(priorWrites+1);
+        assert.equal(fixture.readPersisted()[item.field],item.on);
+        assert.equal(fixture.events.filter(entry=>entry.event===item.event).length,0);
+      } else {
+        await expect.poll(() => fixture.events.filter(entry => entry.event === item.event).length).toBe(1);
+        assert.equal(fixture.events.filter(entry => entry.event === item.event)[0].payload, item.on);
+        fixture.state[item.field] = item.on;
+        fixture.broadcastStateSync();
+      }
       await expect(control).toHaveAttribute('aria-checked', 'true');
       if (item.field === 'splitPortrait') await expect(drawer.getByText('Split Crop/Zoom Balance')).toBeVisible();
       if (item.field === 'alignTimeOfDay') await expect(drawer.getByText('Night/Evening Photo ratio')).toBeVisible();
+      if (item.http) await expect(control).toHaveAttribute('aria-disabled','false');
       await control.focus();
       await page.keyboard.press('Enter');
-      await expect.poll(() => fixture.events.filter(entry => entry.event === item.event).length).toBe(2);
-      assert.equal(fixture.events.filter(entry => entry.event === item.event)[1].payload, item.off);
-      fixture.state[item.field] = item.off;
-      fixture.broadcastStateSync();
+      if (item.http) {
+        await expect.poll(()=>fixture.persistence.collections.length).toBe(priorWrites+2);
+        assert.equal(fixture.readPersisted()[item.field],item.off);
+        assert.equal(fixture.events.filter(entry=>entry.event===item.event).length,0);
+      } else {
+        await expect.poll(() => fixture.events.filter(entry => entry.event === item.event).length).toBe(2);
+        assert.equal(fixture.events.filter(entry => entry.event === item.event)[1].payload, item.off);
+        fixture.state[item.field] = item.off;
+        fixture.broadcastStateSync();
+      }
       await expect(control).toHaveAttribute('aria-checked', 'false');
       if (item.field === 'splitPortrait') await expect(drawer.getByText('Split Crop/Zoom Balance')).toHaveCount(0);
       if (item.field === 'alignTimeOfDay') await expect(drawer.getByText('Night/Evening Photo ratio')).toHaveCount(0);
@@ -6016,8 +6129,8 @@ async function runDashboardControlsAccessibility(browser) {
     await expect(drawer).toHaveAttribute('inert', '');
     await expect(page.locator('.desktop-settings-btn')).toBeFocused();
     for (const item of sliders) { const control = drawer.getByRole('slider', { name: item.name, exact: true, includeHidden: true }); await control.focus(); assert.equal(await control.evaluate(el => document.activeElement === el), false); }
-  });
-  console.log('PASS: Dashboard controls keyboard, state, event parity and narrow layout');
+  },landscapePhotos(),{actualStateRoute:true});
+  console.log('PASS: Dashboard controls keyboard, HTTP/socket outcomes and narrow layout');
 }
 
 async function runDashboardFeedThemeAccessibility(browser) {
@@ -6338,6 +6451,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_REMOTE_CONSENT==='1'){await runRemoteConsentGuardProbe(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_FEEDS==='1'){await runDashboardFeedThemeAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_FALLBACK==='1'){await runDashboardFallbackAccess(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_DASHBOARD_LAYOUT==='1'){await runDashboardLayoutSave(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_CONTROLS==='1'){await runDashboardControlsAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_RECRAWL_ORDERING==='1'){await runRecrawlReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_RECRAWL==='1'){await runRecrawlFeedback(browser);await runRecrawlReceiptOrdering(browser);return;}
@@ -6466,6 +6580,7 @@ async function main() {
     await runRemoteConsentGuardProbe(browser);
     await runVisionSettingsAccessibility(browser);
     await runDashboardFallbackAccess(browser);
+    await runDashboardLayoutSave(browser);
     await runDashboardControlsAccessibility(browser);
     await runDashboardFeedThemeAccessibility(browser);
     await runBadgeDuplicateSafety(browser);

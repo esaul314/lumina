@@ -1,4 +1,6 @@
 import { useBadgeSave } from '../hooks/useBadgeSave';
+import { useLayoutSave } from '../hooks/useLayoutSave';
+import { useLuminaActions } from '../hooks/useLuminaActions';
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Sun, Cloud, CloudRain, CloudSnow, MapPin, Settings, X, Check, RefreshCw, Droplets } from 'lucide-react';
 import { readJson } from '../api/jsonClient.js';
@@ -76,7 +78,7 @@ function IndoorSparkline({ chart }) {
   </figure>;
 }
 
-function Dashboard({ state, socket, connectionInfo, fallbackAvailable = false, fallbackConsent, allowScreensaverDismissal = false }) {
+function Dashboard({ state, socket, setClientState, connectionInfo, fallbackAvailable = false, fallbackConsent, allowScreensaverDismissal = false }) {
   const { consentChange, consentNotice, changeFallbackConsent, revokeFallbackAndUnlock } = fallbackConsent;
   const [currentTime, setCurrentTime] = useState(new Date());
   const [weather, setWeather] = useState(null);
@@ -84,6 +86,8 @@ function Dashboard({ state, socket, connectionInfo, fallbackAvailable = false, f
   const [activeSlides, setActiveSlides] = useState([]);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const badgeSave = useBadgeSave();
+  const actions = useLuminaActions(socket, setClientState);
+  const layoutSave = useLayoutSave(actions, state);
   const [showCursor, setShowCursor] = useState(true);
   const settingsTriggerRef = useRef(null);
   const cursorTimeoutRef = useRef(null);
@@ -1198,10 +1202,17 @@ function Dashboard({ state, socket, connectionInfo, fallbackAvailable = false, f
             {/* Section 4.5: Display & Layout */}
             <div className="desktop-settings-section">
               <span className="desktop-settings-section-title">Display & Layout</span>
+              {layoutSave.pending && <p role="status">Saving display setting…</p>}
+              {layoutSave.retry && <div role="alert">
+                <p>Save not confirmed. The setting may have changed in memory. Retrying may replace a newer change.</p>
+                <button type="button" className="desktop-settings-item" style={{ minHeight: 44 }}
+                  onClick={() => void layoutSave.save(layoutSave.retry.field, layoutSave.retry.value)}>Retry display save</button>
+              </div>}
               <div className="desktop-settings-list">
                 <button
                   type="button" role="switch" aria-label="Fit to Screen (Contain)" aria-checked={Boolean(state.scaleMode === 'contain')}
-                  onClick={() => socket.emit('change-scale-mode', state.scaleMode === 'contain' ? 'cover' : 'contain')}
+                  aria-disabled={layoutSave.pending}
+                  onClick={() => void layoutSave.save('scaleMode', state.scaleMode === 'contain' ? 'cover' : 'contain')}
                   className={`desktop-settings-item dashboard-setting-switch ${state.scaleMode === 'contain' ? 'active' : ''}`}
                 >
                   <span>Fit to Screen (Contain)</span>
@@ -1209,7 +1220,8 @@ function Dashboard({ state, socket, connectionInfo, fallbackAvailable = false, f
                 </button>
                 <button
                   type="button" role="switch" aria-label="Split Portrait Display" aria-checked={Boolean(state.splitPortrait)}
-                  onClick={() => socket.emit('toggle-split-portrait', !state.splitPortrait)}
+                  aria-disabled={layoutSave.pending}
+                  onClick={() => void layoutSave.save('splitPortrait', !state.splitPortrait)}
                   className={`desktop-settings-item dashboard-setting-switch ${state.splitPortrait ? 'active' : ''}`}
                 >
                   <span>Split Portrait Display</span>
