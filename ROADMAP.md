@@ -2920,6 +2920,13 @@ full DoR-ready story, not a falsely ready commitment.
   `ixid` existed in current NAPI results or a legal determination about existing
   private use. The undocumented path can change without the documented API's
   deprecation notice. Existing Unsplash behavior was not changed by this review.
+- **Malformed-row safety candidate (pushed, not deployed):** `fa0db09` skips
+  malformed rows and retains valid results later in the same response instead of
+  aborting them. After a malformed row it stops the remaining query variants, so
+  recovery does not expand provider requests beyond the old abort path. Existing
+  premium exclusions, normal query limits and URL transformations remain unchanged.
+  Offline fixture tests only; this does not approve or validate the NAPI path, resolve
+  official API terms, or authorize a new collection subscription.
 - **Decision:** do not implement an automated collection subscription on the
   official API until the applicable wallpaper/automation policy and credentials
   are resolved. No permission has been obtained or provider contacted. A viable
