@@ -143,7 +143,24 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.65, guarded policy-containing pool batches
+## Current release — 1.1.66, strict display-save protection
+
+Release source `cc87d60` extends existing exact-URL duplicate refusal to the
+strict QR badge, blue-light and unrated-playback preference writer. Real
+HTTP/dispatcher/file fixtures show that duplicate-containing disk or proposed
+memory causes failure without overwriting the file; identical retry succeeds
+after fixture-only conflict resolution. The mounted remote and Dashboard QR
+controls now show an unconfirmed outcome and explicit retry, including timeout
+and wrong-acknowledgement cases. A failed request can already have changed
+memory; retry sends the same value and may replace newer changes. No automatic
+retry or rollback is claimed.
+
+Keyword-only, generic and no-dispatch legacy saves remain unguarded. This is
+not global duplicate protection, recovery, identity migration or a cross-process
+lock. Six previous-codec rollback fixtures passed offline, not a live downgrade.
+Physical display and provider behavior remain unverified; milestones remain open.
+
+## Previous release — 1.1.65, guarded policy-containing pool batches
 
 Release source `d94a199` applies the existing duplicate refusal to each
 snapshot write in an HTTP pool batch containing a policy change, including
@@ -154,7 +171,7 @@ rolled back. Actual route/dispatcher/file fixtures cover duplicate detection
 before and between writes, honest partial effects, retry after fixture-only
 resolution and clean mixed batches.
 
-Keyword-only, generic, legacy and display saves remain unguarded; this is not
+At 1.1.65 keyword-only, generic, legacy and display saves remained unguarded; this was not
 global duplicate protection, recovery, identity migration or a cross-process
 lock. Previous-codec rollback fixtures passed offline, not as a live downgrade.
 Physical display, provider behavior and the commissioned milestones remain open.
@@ -170,8 +187,8 @@ persists after the fixture conflict is resolved.
 
 At 1.1.64 this protected only the policy-only path: a combined keyword-and-
 policy request could write first and discard duplicates. Release 1.1.65 guards
-policy-containing HTTP batches as described above. Keyword-only, generic, legacy
-and display preference saves remain outside the guard. Memory may already have changed;
+policy-containing HTTP batches as described above. At 1.1.64 keyword-only, generic, legacy
+and display preference saves remained outside the guard. Memory may already have changed;
 no automatic recovery, identity migration or cross-process lock is implied.
 The actual previous codec passed six offline rollback fixtures, not a live
 downgrade. Earlier full-suite runs hit a live-weather timeout; a later full run
@@ -2602,8 +2619,8 @@ pool-policy writer uses the same duplicate refusal; the real policy-only HTTP
 path reports failure and leaves duplicate-containing fixture bytes untouched.
 The editor keeps its draft but only shows a generic unconfirmed-save message.
 At 1.1.64 a mixed keyword+policy request was not protected; 1.1.65 guards
-each write in a policy-containing HTTP batch. Keyword-only, display, other
-generic and legacy paths remain unguarded. No automatic recovery or global guarantee.
+each write in a policy-containing HTTP batch. The strict display writer was guarded
+in 1.1.66; keyword-only, other generic and legacy paths remain unguarded. No automatic recovery or global guarantee.
 
 **Strict job snapshot guard (deployed in 1.1.63):** the actual composed
 recrawl, Vision and daily-feed writer refuses to replace a snapshot if either the
@@ -2611,7 +2628,7 @@ current disk feed or proposed collection has repeated exact URLs. The explicit
 jobs report failure rather than success, and daily refresh stops before success
 effects; memory may already have changed. Duplicate-containing fixture bytes
 remain unchanged. This is not recovery or global protection: ordinary/legacy and
-strict display saves still need their own honest guard and retry behavior;
+strict display saves gained their own guard and QR retry feedback in 1.1.66;
 policy-only saves gained a guard in 1.1.64 and policy-containing HTTP batches
 in 1.1.65.
 It does not protect concurrent external writers or close G0.2/G0.3.
