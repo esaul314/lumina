@@ -380,6 +380,20 @@ test('a real occupied loopback port uses a cancellable retry and leaves no liste
 });
 
 
+test('startup warns about duplicate runtime projection without claiming disk safety', () => {
+  for (const duplicatesRemoved of [true, false]) {
+    const warnings = [];
+    const h = appFixture('test', {
+      snapshotLoader: ({ defaultCollections }) => ({ collections: defaultCollections,
+        persistedState: { visionConfig: { apiUrl: 'https://vision.example.test' } }, duplicatesRemoved }),
+      consoleSink: { ...quiet, warn: (...args) => warnings.push(args.join(' ')) }
+    });
+    h.exports.createApplication();
+    assert.equal(warnings.length, duplicatesRemoved ? 1 : 0);
+    if (duplicatesRemoved) assert.match(warnings[0], /in-memory.*later collection saves may discard/i);
+  }
+});
+
 test('composition supplies the real existing collection and environment writers to the dispatcher', () => {
   const h = appFixture('test'), app = h.exports.createApplication(), entries = Object.freeze({ FIXTURE_KEY: 'fixture' });
   h.captured.domain.persistCollections(app.curatedCollections, h.state);

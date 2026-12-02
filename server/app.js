@@ -198,7 +198,7 @@ function createApplication() {
   }
 
   if (loadedCollectionsSnapshot.duplicatesRemoved) {
-    console.log('Global Deduplication: Removed duplicate photo URLs during snapshot normalization.');
+    console.warn('Duplicate photo URLs were omitted from the in-memory snapshot. Later collection saves may discard duplicate occurrences from disk.');
   }
 
   const {

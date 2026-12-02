@@ -393,19 +393,7 @@ function loadCollectionsSnapshot({ jsonPath, defaultCollections, defaultState, b
       defaultState,
       buildFeedConfigsFromKeywords
     });
-    const {
-      collections: persistedFeeds,
-      duplicatesRemoved: persistedDuplicatesRemoved
-    } = dedupeCollections(rawData?.feeds ?? {});
-
-    if (persistedDuplicatesRemoved) {
-      try {
-        writeCollectionsFile(jsonPath, JSON.stringify({ ...rawData, feeds: persistedFeeds }, null, 2));
-      } catch (error) {
-        console.warn('Collections Config: Failed to persist duplicate-feed cleanup:', error.message);
-      }
-    }
-
+    // ponytail: normalize the runtime view without rewriting an existing file.
     return snapshot;
   } catch (error) {
     return {

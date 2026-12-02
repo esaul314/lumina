@@ -526,7 +526,7 @@ test('scope membership filters before URL dedupe and does not infer playback eli
 });
 
 
-test('startup duplicate cleanup rewrites later pool membership in an isolated file', () => {
+test('startup leaves existing duplicate memberships byte-for-byte intact on disk', () => {
   const os = require('node:os');
   const { loadCollectionsSnapshot } = require('../config/collectionsCodec.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-gallery-startup-'));
@@ -538,17 +538,25 @@ test('startup duplicate cleanup rewrites later pool membership in an isolated fi
     futureField: {example:'kept by cleanup'}
   };
   try {
-    fs.writeFileSync(file, JSON.stringify(raw), {mode:0o600});
+    const before = JSON.stringify(raw, null, 2) + '\n';
+    fs.writeFileSync(file, before, {mode:0o600});
+    const inode = fs.statSync(file).ino;
     const result = loadCollectionsSnapshot({jsonPath:file, defaultCollections:{}, defaultState:{},
       buildFeedConfigsFromKeywords:() => ({})});
     assert.equal(result.parseError, undefined);
     assert.equal(result.duplicatesRemoved, true);
-    assert.deepEqual(result.collections.B.map(photo => photo.url), ['unique']);
-    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
-    assert.deepEqual(saved.feeds.A, raw.feeds.A);
-    assert.deepEqual(saved.feeds.B, [raw.feeds.B[1]]);
-    assert.deepEqual(saved.privatePhotoComments, raw.privatePhotoComments);
-    assert.deepEqual(saved.futureField, raw.futureField);
+    assert.deepEqual(result.collections.B.map(photo => photo.url), ['unique'], 'runtime projection remains first-URL');
+    assert.equal(fs.readFileSync(file, 'utf8'), before, 'startup must not rewrite any persisted metadata');
+    assert.equal(fs.statSync(file).ino, inode, 'startup does not replace the file');
+    const clean = { ...raw, feeds: { A: raw.feeds.A, B: [raw.feeds.B[1]] } };
+    const cleanBytes = JSON.stringify(clean, null, 3) + '\n';
+    fs.writeFileSync(file, cleanBytes);
+    const cleanInode = fs.statSync(file).ino;
+    const cleanResult = loadCollectionsSnapshot({jsonPath:file, defaultCollections:{}, defaultState:{},
+      buildFeedConfigsFromKeywords:() => ({})});
+    assert.equal(cleanResult.duplicatesRemoved, false);
+    assert.equal(fs.readFileSync(file, 'utf8'), cleanBytes, 'clean startup remains read-only');
+    assert.equal(fs.statSync(file).ino, cleanInode, 'clean startup does not replace the file');
   } finally {
     fs.rmSync(dir, {recursive:true, force:true});
   }
