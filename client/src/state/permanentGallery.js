@@ -1,5 +1,11 @@
 // @ts-check
 // Pure read plan and response boundary; no slideshow command/fallback transport.
+
+// ponytail: change only the crawler's exact unsigned display URL, never its identity.
+/** @param {string} url @returns {string} */
+export const galleryThumbnailUrl = url => /^https:\/\/images\.unsplash\.com\/photo-[a-zA-Z0-9-]+\?q=80&w=2560&auto=format&fit=crop(?![\s\S])/.test(url)
+  ? url.replace('&w=2560&', '&w=512&') : url;
+
 /** @param {number} page @param {{scope?: string, q?: string, sort?: string, score?: string, membership?: string, exclusion?: string}} context */
 export const permanentGalleryRequest = (page, context = {}) => ({
   path: `/api/admin/permanent-gallery?page=${page}&pageSize=24${Object.entries(context).map(([key, value]) => `&${key}=${encodeURIComponent(value)}`).join('')}`,
