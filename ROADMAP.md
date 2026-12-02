@@ -1576,7 +1576,7 @@ and a repository-wide rewrite are not.
   repair references with source evidence. Keep existing monthly ownership; add
   no new tracker, recurring job or artificial model to enforce style.
 
-**Work in progress (2026-12-02):** Local commits characterize chart boundaries
+**Work in progress (2026-12-02):** Committed changes included in release 1.1.56 characterize chart boundaries
 and gap labels and simplify the chart series projection and curation decision.
 Independent source reviews found no concrete defect in those scoped changes; focused tests passed against both baseline and
 candidate. The chart source diff adds 56 lines and removes 29; the curation source
@@ -1588,11 +1588,13 @@ evidence. The spotlight was corrected and independently source-reviewed (reviewe
 review receipt: `.agents/instruction-archives/refresh-oracle-repair/implementation_plan.md`).
 The review was source-only, not browser qualification. Its documentation diff
 adds 11 lines and removes 9. The combined non-browser suite
-passed 508 tests with one skipped on the then-current candidate. The full browser
-suite passed once on the current candidate with a 200 ms test-clock lead, during Alex's temporary noise exception. The prior intermittent indoor-polish
-failure passed in that run but its cause remains unexplained; one pass does not
-establish that the intermittence is fixed. None of this accepts the epic, a milestone,
-a release, or physical-display behavior.
+passed 508 tests with one skipped on the then-current candidate. At test revision `b9c28d9`, the ordinary full browser suite passed with the
+established 200 ms test-clock lead and a verified 40% CPU scope, including
+indoor polish and refresh. A new render-state wait addresses a plausible test
+race without changing chart assertions; the earlier intermittent failure remains
+unexplained and this pass does not establish that it is fixed. The source changes
+are deployed, but the epic, its milestone, and physical-display behavior are not
+accepted by these checks.
 
 **Readiness:** verify active source and test baseline, understand the open
 browser failure, and select a bounded seam with a before/after oracle.

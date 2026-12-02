@@ -28,7 +28,7 @@ the function still does not mutate its inputs or perform I/O.
 The [browser regression](test_slideshow.js) (search for `same-context whole weather card refresh invariance`) exercises refresh transitions,
 including stale, missing and incompatible history, and measures the entire card
 rather than just the chart. It does not establish physical-TV or native zoom
-behavior. The current projection still combines several status, freshness and retained-history decisions; those branches deserve explicit characterization before further simplification. The working-tree series extraction and its tests are not yet full-candidate acceptance. Next review: roughly one month from this edition.
+behavior. The current projection still combines several status, freshness and retained-history decisions; those branches deserve explicit characterization before further simplification. The series extraction is committed in `5e8a9b8` and included in release 1.1.56. The refreshed full browser suite passed at `b9c28d9`, but an earlier intermittent chart assertion remains unexplained; the render-state wait addresses a plausible test race, not a proven root cause. Next review: roughly one month from this edition.
 
 ## Honourable mention
 
