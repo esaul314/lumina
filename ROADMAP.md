@@ -143,7 +143,17 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.56, truthful job-save feedback
+## Current release — 1.1.57, daily feed save honesty
+
+Release source `1db0bfc` extends the strict collection save to the daily
+changed-feed path, preserving the feed timestamp and logging an unconfirmed
+save before refresh, broadcast or Vision follow-on. Memory may already have
+changed; no rollback or automatic recovery is implied. The actual 1.1.56 codec
+passed offline rollback fixtures, not a live downgrade. The guarded served
+check delivered no application mutations. Physical display, assistive
+technology, provider behavior and full milestone acceptance remain unverified.
+
+## Previous release — 1.1.56, truthful job-save feedback
 
 Release source `36068db` makes explicit recrawl and Vision jobs report unconfirmed
 collection saves and presents Vision completion warnings. Changes may already
@@ -2488,13 +2498,13 @@ partial analyzer results without claiming all photos were analyzed; when it
 receives no tags, it explicitly says the pass did not save metadata. This does
 not diagnose provider health. Isolated job and client-projection checks cover
 failure, success and the visible warning;
-the daily scheduler and generic writers retain their prior contracts. Full
+generic writers retain their prior contracts; the daily path was changed in 1.1.57. Full
 non-browser checks and focused browser qualification passed. The full browser suite
 passed before the last two focused UI changes; actual provider and physical display
 behavior remain unverified. This does not guard startup or ordinary snapshots and
 does not close G0.2/G0.3.
 
-**Daily-feed candidate (pushed, not deployed):** `f9e62a1` extends the existing
+**Daily-feed safety increment (deployed in 1.1.57):** `f9e62a1` extends the existing
 strict collection-save adapter to the daily changed-feed path, forwarding its
 feed timestamp. On a save exception the daily operation rejects before its
 success refresh, broadcast and detached Vision run; the startup/scheduler callers
