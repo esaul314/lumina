@@ -8,6 +8,10 @@ const { compileFunction } = require('node:vm');
 const tags = Object.freeze({ isNight: false, isRain: true, isSunny: false, isCloudy: true, isSnowy: false });
 const photos = count => Array.from({ length: count }, (_, i) => ({ url: `photo-${i}`, title: `Title ${i}` }));
 const quiet = { log() {}, warn() {}, error() {} };
+// ponytail: reuse the existing client projection directly rather than duplicate its logic.
+const loadJobStatus = () => import('data:text/javascript,' + encodeURIComponent(
+  fs.readFileSync(path.join(__dirname, '../client/src/state/jobStatus.js'), 'utf8')
+));
 
 function loadIsolated(filename, dependencies, globals = {}, onImport = () => {}, asMain = false) {
   const module = { exports: {} };
@@ -885,8 +889,7 @@ for (const fail of [true, false]) {
     assert.equal(f.writes(), 1);
     if (fail) {
       assert.match(job.error, /memory.*not be confirmed/i);
-      const source = fs.readFileSync(path.join(__dirname, '../client/src/state/jobStatus.js'), 'utf8');
-      const { createRecrawlFeedback, observeRecrawlEvent } = await import('data:text/javascript,' + encodeURIComponent(source));
+      const { createRecrawlFeedback, observeRecrawlEvent } = await loadJobStatus();
       const visible = observeRecrawlEvent(createRecrawlFeedback(), 'job-status', job);
       assert.equal(visible.status, 'error');
       assert.equal(visible.message, job.error, 'client retains partial-application warning');
@@ -918,8 +921,7 @@ for (const fail of [true, false]) {
     assert.equal(f.writes(), 1);
     if (fail) {
       assert.match(job.error, /memory.*not be confirmed/i);
-      const source = fs.readFileSync(path.join(__dirname, '../client/src/state/jobStatus.js'), 'utf8');
-      const { projectJobStatus } = await import('data:text/javascript,' + encodeURIComponent(source));
+      const { projectJobStatus } = await loadJobStatus();
       const visible = projectJobStatus(job);
       assert.equal(visible.status, 'error');
       assert.equal(visible.message, job.error, 'client retains partial-application warning');
