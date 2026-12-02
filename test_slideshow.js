@@ -171,7 +171,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     for (const event of ['change-scale-mode', 'toggle-split-portrait', 'toggle-align-time', 'toggle-align-weather', 'change-split-crop', 'change-night-percentage', 'change-theme', 'change-category']) {
       socket.on(event, payload => events.push({ event, payload }));
     }
-    const supported = new Set(['next-photo', 'mark-photo-broken', 'report-photo-metadata', ...(actualLayoutSockets ? ['change-scale-mode', 'toggle-split-portrait'] : [])]);
+    const supported = new Set(['next-photo', 'mark-photo-broken', 'report-photo-metadata', ...(actualLayoutSockets ? ['change-scale-mode', 'toggle-split-portrait', 'change-split-crop'] : [])]);
     [...SOCKET_DURABLE_COMMAND_SPECS, ...(actualLayoutSockets ? SOCKET_STATE_PATCH_SPECS : [])].filter(spec => supported.has(spec.event)).forEach(spec => {
       socket.on(spec.event, payload => {
         events.push({ event: spec.event, payload });
@@ -2475,18 +2475,25 @@ async function runGeneralRangeAccessibility(browser) {
       await remote.getByRole('switch',{name:'Align with Time of Day',exact:true}).focus();await remote.keyboard.press('Tab');await expect(night).toBeFocused();
       await expect(split).toHaveAttribute('min','0');await expect(split).toHaveAttribute('max','100');
       await expect(night).toHaveAttribute('min','0');await expect(night).toHaveAttribute('max','100');await expect(night).toHaveAttribute('step','5');
-      await split.focus();await remote.keyboard.press('ArrowRight');await expect.poll(()=>fixture.state.splitCropPercent).toBe(51);
+      const cropSave=remote.getByRole('button',{name:'Save crop/zoom balance',exact:true});
+      const commitCrop=async value=>{
+        await expect(split).toHaveValue(String(value));await cropSave.click();
+        await expect.poll(()=>fixture.state.splitCropPercent).toBe(value);
+        await expect(remote.getByText('Saving display setting…',{exact:true})).toHaveCount(0);
+      };
+      await split.focus();await remote.keyboard.press('ArrowRight');await commitCrop(51);
       await night.focus();await remote.keyboard.press('ArrowRight');await expect.poll(()=>fixture.state.nightPercentage).toBe(55);
       assert.deepEqual(fixture.events.filter(e=>e.event==='patch-state').slice(-2).map(e=>e.payload),[{splitCropPercent:51},{nightPercentage:55}]);
-      await split.focus();await remote.keyboard.press('ArrowLeft');await expect.poll(()=>fixture.state.splitCropPercent).toBe(50);
+      await split.focus();await remote.keyboard.press('ArrowLeft');await commitCrop(50);
       await night.focus();await remote.keyboard.press('ArrowLeft');await expect.poll(()=>fixture.state.nightPercentage).toBe(50);
       assert.deepEqual(fixture.events.filter(e=>e.event==='patch-state').slice(-2).map(e=>e.payload),[{splitCropPercent:50},{nightPercentage:50}]);
-      await split.focus();await remote.keyboard.press('Home');await expect.poll(()=>fixture.state.splitCropPercent).toBe(0);
-      await split.focus();await remote.keyboard.press('End');await expect.poll(()=>fixture.state.splitCropPercent).toBe(100);
+      await split.focus();await remote.keyboard.press('Home');await commitCrop(0);
+      await split.focus();await remote.keyboard.press('End');await commitCrop(100);
       await night.focus();await remote.keyboard.press('Home');await expect.poll(()=>fixture.state.nightPercentage).toBe(0);
       await night.focus();await remote.keyboard.press('End');await expect.poll(()=>fixture.state.nightPercentage).toBe(100);
       for(const [slider,field] of [[split,'splitCropPercent'],[night,'nightPercentage']]){
         const box=await slider.boundingBox();await slider.click({position:{x:Math.max(2,box.width*0.15),y:box.height/2}});
+        if(field==='splitCropPercent') await commitCrop(Number(await slider.inputValue()));
         await expect.poll(()=>fixture.state[field]).toBeLessThan(100);
         assert.deepEqual(fixture.events.filter(e=>e.event==='patch-state').at(-1).payload,{[field]:fixture.state[field]});
       }
@@ -5941,6 +5948,91 @@ async function runDashboardFallbackAccess(browser) {
   console.log('PASS: Dashboard fallback keyboard, real HTTP mutation and uncertain response');
 }
 
+async function runSplitCropSave(browser) {
+  for (const mode of ['remote','tv']) {
+    await withFixture(browser, async ({fixture,page}) => {
+      fixture.state.splitPortrait=true;fixture.state.splitCropPercent=50;fixture.broadcastStateSync();
+      const saved=fixture.readPersisted();saved.splitPortrait=true;saved.splitCropPercent=50;fixture.writePersistedFixture(saved);
+      const view=mode==='tv'?page:await page.context().newPage();
+      try {
+        if(mode==='remote') {
+          await view.setViewportSize({width:320,height:850});
+          await view.goto(fixture.url+'/?mode=remote');
+          await view.getByRole('button',{name:'System',exact:true}).click();
+        } else await view.locator('.desktop-settings-btn').evaluate(button=>button.click());
+        const area=mode==='tv'?view.locator('.desktop-settings-drawer')
+          :view.locator('.remote-card').filter({has:view.getByText('Display Layout & Scaling',{exact:true})});
+        const range=area.getByRole('slider',{name:'Split Crop/Zoom Balance',exact:true});
+        const save=area.getByRole('button',{name:'Save crop/zoom balance',exact:true});
+        await expect(range).toHaveValue('50');
+        const beforeWrites=fixture.persistence.collections.length;
+        await range.focus();await view.keyboard.press('Home');
+        await expect(range).toHaveValue('0');
+        await new Promise(resolve=>setTimeout(resolve,500));
+        assert.equal(fixture.persistence.collections.length,beforeWrites,'moving the slider must not write');
+        assert.equal(fixture.state.splitCropPercent,50,'draft does not change playback');
+        await expect(area.getByText(/Draft — not saved/)).toBeVisible();
+        const bounds=await save.boundingBox();assert(bounds.width>=44 && bounds.height>=44);
+        await save.focus();await view.keyboard.press('Enter');
+        await expect.poll(()=>fixture.readPersisted().splitCropPercent).toBe(0);
+        await expect(area.getByText(/Draft — not saved/)).toHaveCount(0);
+
+        const clean=fixture.readPersisted(),duplicate=structuredClone(clean);
+        duplicate.feeds.Other=[{...duplicate.feeds.Fixture[0]}];fixture.writePersistedFixture(duplicate);
+        await range.focus();await view.keyboard.press('End');await save.click();
+        await expect(area.getByRole('alert')).toContainText('Save not confirmed');
+        assert.equal(fixture.state.splitCropPercent,100,'failure may already change memory');
+        assert.deepEqual(fixture.readPersisted(),duplicate);
+        await expect(range).toHaveValue('100');
+        fixture.writePersistedFixture(clean); // Fixture-only conflict resolution.
+        await area.getByRole('button',{name:'Retry display save',exact:true}).click();
+        await expect(area.getByRole('alert')).toHaveCount(0);
+        assert.equal(fixture.readPersisted().splitCropPercent,100);
+
+        let release,entered,attempts=0;
+        const held=new Promise(resolve=>{release=resolve;}),started=new Promise(resolve=>{entered=resolve;});
+        try {
+          await view.route('**/api/state',async route=>{
+            if(route.request().method()!=='PATCH') return route.continue();
+            attempts++;const response=await route.fetch();entered();await held;await route.fulfill({response});
+          });
+          await range.fill('60');await save.click();await started;
+          await range.fill('70');await save.evaluate(button=>button.click());
+          await new Promise(resolve=>setTimeout(resolve,200));
+          assert.equal(attempts,1,'a second crop submission cannot overlap the first');
+          await fixture.dispatch({type:'patch-state',payload:{splitCropPercent:80}});
+          release();
+          await expect(save).toHaveAttribute('aria-disabled','false');
+          await expect(range).toHaveValue('70');
+          await expect(area.getByText(/Draft — not saved/)).toBeVisible();
+          assert.equal(fixture.readPersisted().splitCropPercent,80,'newer committed value remains on disk');
+        } finally {release();await view.unroute('**/api/state');}
+        await save.click();await expect.poll(()=>fixture.readPersisted().splitCropPercent).toBe(70);
+        await expect(save).toHaveAttribute('aria-disabled','true');
+        await view.route('**/api/state',async route=>{
+          if(route.request().method()!=='PATCH') return route.continue();
+          await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({splitCropPercent:99})});
+        });
+        try {
+          await range.fill('30');await save.click();
+          await expect(area.getByRole('alert')).toContainText('Save not confirmed');
+          assert.equal(fixture.readPersisted().splitCropPercent,70,'a wrong acknowledgement did not save');
+          await expect(range).toHaveValue('30');
+        } finally {await view.unroute('**/api/state');}
+        await area.getByRole('button',{name:'Retry display save',exact:true}).click();
+        await expect.poll(()=>fixture.readPersisted().splitCropPercent).toBe(30);
+        await range.fill('40');
+        const split=area.getByRole('switch',{name:'Split Portrait Display',exact:true});
+        await split.click();await expect(range).toHaveCount(0);
+        await split.click();await expect(range).toHaveValue('40');
+        await expect(area.getByText(/Draft — not saved/)).toBeVisible();
+        assert.equal(fixture.events.filter(e=>e.event==='change-split-crop').length,0,'no slider socket writes or replay');
+      } finally {if(view!==page)await view.close();}
+    },landscapePhotos(),{actualStateRoute:true,actualLayoutSockets:true});
+  }
+  console.log('PASS: split crop draft, durable save, failure and concurrency in both interfaces');
+}
+
 async function runDashboardLayoutSave(browser) {
   await withFixture(browser, async ({fixture,page}) => {
     fixture.state.scaleMode='cover';fixture.state.splitPortrait=true;fixture.broadcastStateSync();
@@ -6080,11 +6172,11 @@ async function runDashboardControlsAccessibility(browser) {
       if (item.field === 'splitPortrait') await expect(drawer.getByText('Split Crop/Zoom Balance')).toHaveCount(0);
       if (item.field === 'alignTimeOfDay') await expect(drawer.getByText('Night/Evening Photo ratio')).toHaveCount(0);
     }
-    // Slider state is server-owned; exercise endpoints and actual socket intents.
+    // Crop uses an explicit HTTP save; the night slider retains its socket intent.
     Object.assign(fixture.state, { splitPortrait: true, alignTimeOfDay: true, splitCropPercent: 0, nightPercentage: 0 });
     fixture.broadcastStateSync();
     const sliders = [
-      { name: 'Split Crop/Zoom Balance', event: 'change-split-crop', field: 'splitCropPercent' },
+      { name: 'Split Crop/Zoom Balance', event: 'change-split-crop', field: 'splitCropPercent', http: true },
       { name: 'Night/Evening Photo ratio', event: 'change-night-percentage', field: 'nightPercentage' }
     ];
     for (const item of sliders) {
@@ -6093,15 +6185,30 @@ async function runDashboardControlsAccessibility(browser) {
       await expect(control.locator('..')).toContainText('0%');
       const prior = fixture.events.filter(entry => entry.event === item.event).length;
       await control.focus(); await page.keyboard.press('End');
-      await expect.poll(() => fixture.events.filter(entry => entry.event === item.event).length).toBe(prior + 1);
-      assert.equal(fixture.events.filter(entry => entry.event === item.event).at(-1).payload, 100);
-      fixture.state[item.field] = 100; fixture.broadcastStateSync();
+      if(item.http) {
+        await expect(control).toHaveValue('100');
+        assert.equal(fixture.events.filter(entry=>entry.event===item.event).length,prior);
+        await drawer.getByRole('button',{name:'Save crop/zoom balance',exact:true}).click();
+        await expect.poll(()=>fixture.readPersisted()[item.field]).toBe(100);
+        await expect(drawer.getByText('Saving display setting…',{exact:true})).toHaveCount(0);
+      } else {
+        await expect.poll(() => fixture.events.filter(entry => entry.event === item.event).length).toBe(prior + 1);
+        assert.equal(fixture.events.filter(entry => entry.event === item.event).at(-1).payload, 100);
+        fixture.state[item.field] = 100; fixture.broadcastStateSync();
+      }
       await expect(control).toHaveValue('100');
       await expect(control.locator('..')).toContainText('100%');
       await control.focus(); await page.keyboard.press('Home');
-      await expect.poll(() => fixture.events.filter(entry => entry.event === item.event).length).toBe(prior + 2);
-      assert.equal(fixture.events.filter(entry => entry.event === item.event).at(-1).payload, 0);
-      fixture.state[item.field] = 0; fixture.broadcastStateSync();
+      if(item.http) {
+        await expect(control).toHaveValue('0');
+        await drawer.getByRole('button',{name:'Save crop/zoom balance',exact:true}).click();
+        await expect.poll(()=>fixture.readPersisted()[item.field]).toBe(0);
+        await expect(drawer.getByText('Saving display setting…',{exact:true})).toHaveCount(0);
+      } else {
+        await expect.poll(() => fixture.events.filter(entry => entry.event === item.event).length).toBe(prior + 2);
+        assert.equal(fixture.events.filter(entry => entry.event === item.event).at(-1).payload, 0);
+        fixture.state[item.field] = 0; fixture.broadcastStateSync();
+      }
       await expect(control).toHaveValue('0');
     }
     // Bypass fixture snapshot defaults to exercise browser fallback itself.
@@ -6451,6 +6558,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_REMOTE_CONSENT==='1'){await runRemoteConsentGuardProbe(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_FEEDS==='1'){await runDashboardFeedThemeAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_FALLBACK==='1'){await runDashboardFallbackAccess(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_SPLIT_CROP_SAVE==='1'){await runSplitCropSave(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_LAYOUT==='1'){await runDashboardLayoutSave(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_CONTROLS==='1'){await runDashboardControlsAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_RECRAWL_ORDERING==='1'){await runRecrawlReceiptOrdering(browser);return;}
@@ -6580,6 +6688,7 @@ async function main() {
     await runRemoteConsentGuardProbe(browser);
     await runVisionSettingsAccessibility(browser);
     await runDashboardFallbackAccess(browser);
+    await runSplitCropSave(browser);
     await runDashboardLayoutSave(browser);
     await runDashboardControlsAccessibility(browser);
     await runDashboardFeedThemeAccessibility(browser);
