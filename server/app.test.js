@@ -994,14 +994,48 @@ test('vision retry with no returned tags does not imply an earlier failed save w
   assert.equal(projectJobStatus(retry).message, retry.progress.message);
 }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
 
-test('direct recrawl uses strict job persistence while daily refresh keeps its legacy adapter', () => withBadgeFixture(async f => {
+test('direct recrawl and daily refresh both use strict collection persistence', () => withBadgeFixture(async f => {
   f.fail(true);
   await f.h.captured.domain.runCrawler({categories:['A']});
   const collections = f.h.captured.domain.collections;
   assert.throws(() => f.h.captured.recrawlPass.persistCollections(collections, f.h.state), /memory.*not be confirmed/i);
-  assert.doesNotThrow(() => f.h.captured.daily.persistCollections(collections, f.h.state));
+  assert.throws(() => f.h.captured.daily.persistCollections(collections, f.h.state), /memory.*not be confirmed/i);
   assert.equal(f.writes(), 2);
 }));
+
+for (const scenario of ['failure', 'success', 'no-update']) {
+  test(`daily feed ${scenario} uses composed persistence without false success`, () => withBadgeFixture(async f => {
+    const { createEnvironmentRefreshRuntime } = require('./runtime/environmentRefresh.js');
+    const before = f.disk(), effects = [], changed = scenario !== 'no-update';
+    f.fail(scenario === 'failure');
+    const runtime = createEnvironmentRefreshRuntime({ ...f.h.captured.daily,
+      fsImpl: { existsSync: () => false }, now: () => 123456, log: quiet,
+      crawlCollections: async () => ({ updatedAny: changed, updatedCollections: { A: [{ url: 'daily-fixture' }] } }),
+      activeFeedRuntime: { refreshActiveFeed: () => effects.push('refresh') },
+      broadcastStateSync: () => effects.push('broadcast'),
+      triggerImageAnalysisBackground: async () => { effects.push('vision'); }
+    });
+    if (scenario === 'failure') {
+      await assert.rejects(runtime.updateFeedsDaily(), /memory.*not be confirmed/i);
+      assert.deepEqual(f.disk(), before, 'failed write leaves saved snapshot unchanged');
+      assert.equal(f.h.captured.daily.collections.A[0].url, 'daily-fixture', 'memory was already changed');
+      assert.deepEqual(effects, [], 'no success broadcast or follow-on analysis');
+      assert.equal(f.writes(), 1);
+    } else {
+      const result = await runtime.updateFeedsDaily();
+      assert.equal(result.updatedAny, changed);
+      assert.equal(f.writes(), Number(changed));
+      if (changed) {
+        assert.equal(f.disk().feeds.A[0].url, 'daily-fixture');
+        assert.equal(f.disk().lastFeedUpdated, 123456, 'actual feed timestamp is forwarded');
+        assert.deepEqual(effects, ['refresh', 'broadcast', 'vision']);
+      } else {
+        assert.deepEqual(f.disk(), before);
+        assert.deepEqual(effects, []);
+      }
+    }
+  }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
+}
 
 test('concurrent guarded consent writes admit only one revision owner', () => withBadgeFixture(async f => {
   const revision = f.h.state.fallbackConsentRevision;

@@ -376,10 +376,10 @@ function createApplication() {
 
   const { analyzeImageContent } = require('./services/vision.js');
 
-  // ponytail: strict persistence is scoped to job callers; other legacy effects keep their contract.
-  const persistJobCollections = (collections, state) => {
+  // ponytail: strict persistence is scoped to feed/analysis callers; other legacy effects keep their contract.
+  const persistJobCollections = (collections, state, options = {}) => {
     try {
-      return saveCuratedCollections(collections, state, { throwOnError: true });
+      return saveCuratedCollections(collections, state, { ...options, throwOnError: true });
     } catch {
       throw new Error('Collection changes may be in memory; saving could not be confirmed.');
     }
@@ -413,7 +413,7 @@ function createApplication() {
     analyzeSentiment: analyzeNewsRss,
     isActive: () => lifecycle !== 'stopped',
     crawlCollections: crawlAllCollections,
-    persistCollections: saveCuratedCollections,
+    persistCollections: persistJobCollections,
     broadcastStateSync: emitStateSync,
     triggerImageAnalysisBackground
   });
