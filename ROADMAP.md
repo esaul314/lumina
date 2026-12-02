@@ -143,7 +143,25 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.66, strict display-save protection
+## Current release — 1.1.67, guarded keyword saves
+
+Release source `1a18fae` applies the existing duplicate refusal to explicit
+pool keyword saves and to each snapshot write in an HTTP batch containing a
+keyword or policy change. Actual HTTP/dispatcher/file fixtures cover both
+keyword routes, duplicate disk and proposed-memory data, repeated refusal,
+identical retry after fixture-only resolution, and a duplicate introduced between
+batch writes. Such batches remain sequential, not atomic: an earlier successful
+write can remain after a later refusal. A failed save may have changed memory.
+An explicit identical keyword submission requests a real save even if nothing
+changed in memory; it does not manufacture a state-change event. Legacy socket
+errors are logged, not acknowledged to the caller.
+
+Source-only, other generic and no-dispatch legacy saves remain unguarded.
+This is not global duplicate protection, recovery, identity migration or a
+cross-process lock. Previous-codec rollback fixtures passed offline, not as a
+live downgrade. Physical display, provider behavior and the milestones remain open.
+
+## Previous release — 1.1.66, strict display-save protection
 
 Release source `cc87d60` extends existing exact-URL duplicate refusal to the
 strict QR badge, blue-light and unrated-playback preference writer. Real
@@ -155,7 +173,7 @@ and wrong-acknowledgement cases. A failed request can already have changed
 memory; retry sends the same value and may replace newer changes. No automatic
 retry or rollback is claimed.
 
-Keyword-only, generic and no-dispatch legacy saves remain unguarded. This is
+At 1.1.66 keyword-only, generic and no-dispatch legacy saves remained unguarded. This was
 not global duplicate protection, recovery, identity migration or a cross-process
 lock. Six previous-codec rollback fixtures passed offline, not a live downgrade.
 Physical display and provider behavior remain unverified; milestones remain open.
@@ -2620,7 +2638,7 @@ path reports failure and leaves duplicate-containing fixture bytes untouched.
 The editor keeps its draft but only shows a generic unconfirmed-save message.
 At 1.1.64 a mixed keyword+policy request was not protected; 1.1.65 guards
 each write in a policy-containing HTTP batch. The strict display writer was guarded
-in 1.1.66; keyword-only, other generic and legacy paths remain unguarded. No automatic recovery or global guarantee.
+in 1.1.66; keyword saves and keyword-containing batches were guarded in 1.1.67. Source-only, other generic and no-dispatch legacy paths remain unguarded. No automatic recovery or global guarantee.
 
 **Strict job snapshot guard (deployed in 1.1.63):** the actual composed
 recrawl, Vision and daily-feed writer refuses to replace a snapshot if either the
