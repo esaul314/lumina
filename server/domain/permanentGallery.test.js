@@ -493,3 +493,32 @@ test('scope membership filters before URL dedupe and does not infer playback eli
   assert.equal(JSON.stringify({collections, googlePhotos}), snapshot);
   assert(!JSON.stringify({local, permanent, cached}).includes('PRIVATE_SENTINEL'));
 });
+
+
+test('startup duplicate cleanup rewrites later pool membership in an isolated file', () => {
+  const os = require('node:os');
+  const { loadCollectionsSnapshot } = require('../config/collectionsCodec.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-gallery-startup-'));
+  const file = path.join(dir, 'fixture.json');
+  const raw = {
+    feeds: {A:[{url:'shared',title:'First owner',rating:4}],
+      B:[{url:'shared',title:'Second owner',rating:9},{url:'unique',title:'Other'}]},
+    privatePhotoComments: {version:1, entries:{'url:shared':'Private fixture'}},
+    futureField: {example:'kept by cleanup'}
+  };
+  try {
+    fs.writeFileSync(file, JSON.stringify(raw), {mode:0o600});
+    const result = loadCollectionsSnapshot({jsonPath:file, defaultCollections:{}, defaultState:{},
+      buildFeedConfigsFromKeywords:() => ({})});
+    assert.equal(result.parseError, undefined);
+    assert.equal(result.duplicatesRemoved, true);
+    assert.deepEqual(result.collections.B.map(photo => photo.url), ['unique']);
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(saved.feeds.A, raw.feeds.A);
+    assert.deepEqual(saved.feeds.B, [raw.feeds.B[1]]);
+    assert.deepEqual(saved.privatePhotoComments, raw.privatePhotoComments);
+    assert.deepEqual(saved.futureField, raw.futureField);
+  } finally {
+    fs.rmSync(dir, {recursive:true, force:true});
+  }
+});
