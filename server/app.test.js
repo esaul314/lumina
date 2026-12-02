@@ -967,6 +967,33 @@ test('recrawl after failed save does not imply a no-update pass saved the in-mem
   assert.equal(visible.message, retry.progress.message);
 }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
 
+test('vision retry with no returned tags does not imply an earlier failed save was recovered', () => withBadgeFixture(async f => {
+  const { createImageAnalysisRunner, createVisionAnalysisJobService } = require('./jobs/visionAnalysis.js');
+  const collections = f.h.captured.domain.collections, prior = f.disk();
+  let analyze = true, id = 0;
+  f.h.state.visionConfig = {apiUrl:'http://fixture.invalid'};
+  const runner = createImageAnalysisRunner({ ...f.h.captured.runnerOptions,
+    isTestMode:() => false, log:quiet, analyzeImageContent:async () => analyze ? tags : null });
+  const service = createVisionAnalysisJobService({collections, io:{emit() {}},
+    getActiveCategories:() => ['A'], triggerImageAnalysisBackground:runner,
+    createJobId:() => `vision-retry-${++id}`});
+  f.fail(true); await service.submit({categories:['A']}); await service.waitForIdle();
+  assert.equal(service.getLatestJob().status, 'failed');
+  assert.equal(collections.A[0].isRain, true);
+  assert.deepEqual(f.disk(), prior);
+  f.fail(false); analyze = false;
+  await service.submit({categories:['A']}); await service.waitForIdle();
+  const retry = service.getLatestJob();
+  assert.equal(retry.status, 'succeeded');
+  assert.equal(retry.result.taggedCount, 0);
+  assert.match(retry.progress.message, /no result/i);
+  assert.match(retry.progress.message, /not saved by this pass/i);
+  assert.equal(f.writes(), 1, 'no additional implicit write');
+  assert.deepEqual(f.disk(), prior);
+  const { projectJobStatus } = await loadJobStatus();
+  assert.equal(projectJobStatus(retry).message, retry.progress.message);
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
+
 test('direct recrawl uses strict job persistence while daily refresh keeps its legacy adapter', () => withBadgeFixture(async f => {
   f.fail(true);
   await f.h.captured.domain.runCrawler({categories:['A']});

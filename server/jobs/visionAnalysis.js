@@ -105,11 +105,22 @@ function createImageAnalysisRunner({
       emitProgress({ phase: 'persisting', message: 'Persisting refreshed vision metadata...' });
       broadcastStateSync();
     } else {
-      log.log('[Vision Service] All active images are already precisely analyzed.');
+      log.log('[Vision Service] No metadata was returned; nothing was saved by this pass.');
     }
     return { categories: scopedCategories, processedCount, taggedCount, changedCount, categoryCounts };
   };
 }
+
+// ponytail: report the existing result counts; do not infer a provider failure cause.
+const visionCompletionMessage = (result) => {
+  const { processedCount, taggedCount } = result ?? {};
+  if (!Number.isInteger(processedCount) || !Number.isInteger(taggedCount)) return 'Vision analysis completed successfully.';
+  if (processedCount === 0) return 'No eligible photos were analyzed; metadata was not saved by this pass.';
+  const missing = processedCount - taggedCount;
+  if (missing > 0) return `Vision analysis completed with warnings: ${missing} of ${processedCount} photos returned no result.`
+    + (taggedCount === 0 ? ' Metadata was not saved by this pass.' : '');
+  return 'Vision analysis completed successfully.';
+};
 
 function createVisionAnalysisJobService({
   collections,
@@ -128,7 +139,7 @@ function createVisionAnalysisJobService({
     createJobId,
     queuedMessage: 'Vision analysis queued.',
     startingMessage: 'Starting vision-analysis job...',
-    completeMessage: 'Vision analysis completed successfully.',
+    completeMessage: visionCompletionMessage,
     failureMessage: 'Vision analysis failed.',
     execute: (job, emitProgress) => triggerImageAnalysisBackground({
       categories: job.scope.categories,

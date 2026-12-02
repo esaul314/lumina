@@ -405,3 +405,25 @@ test('legacy add-category uses the real injected global workflow without requiri
   await pending;
   assert.deepEqual(h.collections.New[0], { url: 'legacy', comment: 'Keep', ...tags });
 });
+
+
+for (const scenario of [
+  {name:'zero candidates', responses:[], message:'No eligible photos were analyzed; metadata was not saved by this pass.'},
+  {name:'no results', responses:[null, null], message:'Vision analysis completed with warnings: 2 of 2 photos returned no result. Metadata was not saved by this pass.'},
+  {name:'partial results', responses:[tags, null], message:'Vision analysis completed with warnings: 1 of 2 photos returned no result.'},
+  {name:'all results', responses:[tags, tags], message:'Vision analysis completed successfully.'}
+]) {
+  test(`vision terminal message reflects ${scenario.name}`, async () => {
+    const responses = [...scenario.responses];
+    const h = harness({A:photos(responses.length)}, {analyzeImageContent:async () => responses.shift()});
+    const service = createVisionAnalysisJobService({collections:h.collections, io:{emit() {}},
+      getActiveCategories:() => ['A'], triggerImageAnalysisBackground:h.runner});
+    await service.submit({categories:['A']}); await service.waitForIdle();
+    const job = service.getLatestJob();
+    assert.equal(job.status, 'succeeded');
+    assert.equal(job.progress.message, scenario.message);
+    assert.equal(job.result.processedCount, scenario.responses.length);
+    assert.equal(job.result.taggedCount, scenario.responses.filter(Boolean).length);
+    assert.equal(h.events.filter(([event]) => event === 'persist').length, Number(scenario.responses.some(Boolean)));
+  });
+}
