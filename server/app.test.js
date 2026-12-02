@@ -833,14 +833,57 @@ test('consent characterization across fresh Node processes', () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('consent writer failure characterizes best-effort and mixed patch behavior', () => withBadgeFixture(async f => {
+test('session-only consent changes leave existing collection bytes untouched', () => withBadgeFixture(async f => {
+  // Add duplicate memberships after startup so the startup cleanup is not under test.
+  const document = f.disk();
+  document.feeds.B = [{ ...document.feeds.A[0], title: 'Second occurrence' }];
+  fs.writeFileSync(f.jsonPath, JSON.stringify(document));
+  const before = fs.readFileSync(f.jsonPath);
+  for (const enabled of [true, false]) {
+    const result = await f.consent({ enabled, expectedRevision: f.h.state.fallbackConsentRevision });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.allowOpenAiFallback, enabled);
+    assert.equal(f.writes(), 0, 'a session-only change must not invoke the collection writer');
+    assert.deepEqual(fs.readFileSync(f.jsonPath), before, 'unrelated duplicate membership remains byte-for-byte');
+  }
+  assert.equal((await f.patch({ allowOpenAiFallback: true })).status, 200);
+  f.listeners.get('toggle-allow-openai-fallback')(false);
+  await new Promise(setImmediate);
+  assert.equal(f.h.state.allowOpenAiFallback, false);
+  assert.equal(f.writes(), 0, 'current legacy HTTP and dispatcher-backed socket also avoid writes');
+  assert.deepEqual(fs.readFileSync(f.jsonPath), before);
+}, { raw: { feeds: { A: [{ url: 'fixture', title: 'First occurrence' }] } } }));
+
+test('consent optimisation never hides inherited or non-enumerable mixed settings', () => withBadgeFixture(async f => {
+  const { buildDomainState } = require('./domain/snapshot.js');
+  const { reduceDomainCommand } = require('./domain/reducer.js');
+  const state = buildDomainState(f.h.state, f.h.captured.domain.collections);
+  const hidden = { allowOpenAiFallback: true };
+  Object.defineProperty(hidden, 'theme', { value: 'Hidden fixture', enumerable: false });
+  const inherited = Object.assign(Object.create({ theme: 'Inherited fixture' }), { allowOpenAiFallback: true });
+  for (const patch of [hidden, inherited]) {
+    const result = reduceDomainCommand(state, { type: 'patch-state', payload: patch }, { now: new Date(0), rng: () => 0 });
+    assert.equal(result.nextState.config.theme, patch.theme);
+    assert(result.effects.some(effect => effect.type === 'persist'), 'mixed settings must still request persistence');
+  }
+  const opaque = new Proxy({ allowOpenAiFallback: true }, { ownKeys: () => { throw new Error('opaque'); } });
+  const result = reduceDomainCommand(state, { type: 'patch-state', payload: opaque }, { now: new Date(0), rng: () => 0 });
+  assert(result.effects.some(effect => effect.type === 'persist'), 'uninspectable input keeps prior persistence');
+  let inspected = 0;
+  const other = new Proxy({ theme: 'Different fixture' }, { ownKeys: target => { inspected++; return Reflect.ownKeys(target); } });
+  const otherResult = reduceDomainCommand(state, { type: 'patch-state', payload: other }, { now: new Date(0), rng: () => 0 });
+  assert(otherResult.effects.some(effect => effect.type === 'persist'));
+  assert.equal(inspected, 0, 'unrelated patches keep their prior evaluation behavior');
+}));
+
+test('session-only consent avoids the writer; mixed settings still report its failure', () => withBadgeFixture(async f => {
   f.fail(true); // Inject at the codec boundary, before real filesystem I/O.
   const initial = f.h.state.fallbackConsentRevision;
   const consent = await f.consent({ enabled: true, expectedRevision: initial });
   assert.equal(consent.status, 200);
   assert.equal(f.h.state.allowOpenAiFallback, true);
   assert.notEqual(f.h.state.fallbackConsentRevision, initial);
-  assert.equal(f.writes(), 1);
+  assert.equal(f.writes(), 0);
   const revision = f.h.state.fallbackConsentRevision;
   const mixed = await f.patch({ allowOpenAiFallback: false, widgets: { qrcode: true } });
   assert.equal(mixed.status, 500);
@@ -848,7 +891,7 @@ test('consent writer failure characterizes best-effort and mixed patch behavior'
   assert.equal(f.h.state.allowOpenAiFallback, false);
   assert.equal(f.h.state.widgets.qrcode, true);
   assert.notEqual(f.h.state.fallbackConsentRevision, revision);
-  assert.equal(f.writes(), 2);
+  assert.equal(f.writes(), 1);
 }));
 
 // Isolated writer failure/retry characterization; not a real disk failure.

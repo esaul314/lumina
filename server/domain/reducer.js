@@ -1703,10 +1703,20 @@ function reduceStatePatchCommand(state, patch, env) {
       })
     : { state: context.nextState, photoChanged: false };
 
+  // ponytail: only a plain, exact consent patch avoids the collection snapshot.
+  // Exotic patches keep the previous persistence behavior, including hidden fields.
+  let consentOnly = false;
+  try {
+    if (state.config.allowOpenAiFallback !== context.nextState.config.allowOpenAiFallback
+      && patch !== null && typeof patch === 'object' && Object.getPrototypeOf(patch) === Object.prototype) {
+      const keys = Reflect.ownKeys(patch);
+      consentOnly = keys.length === 1 && keys[0] === 'allowOpenAiFallback';
+    }
+  } catch { /* Uninspectable input keeps the existing persistence path. */ }
   return buildMutationResult(ensured.state, {
     events: stateSyncEventsFor(ensured.photoChanged),
     effects: context.refreshWeather ? [{ type: 'refresh-weather' }] : [],
-    persist: true
+    persist: !consentOnly
   });
 }
 
