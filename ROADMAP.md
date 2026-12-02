@@ -143,7 +143,17 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.55, guarded remote consent and control resilience
+## Current release — 1.1.56, truthful job-save feedback
+
+Release source `36068db` makes explicit recrawl and Vision jobs report unconfirmed
+collection saves and presents Vision completion warnings. Changes may already
+be in memory when a save fails; no rollback or automatic retry is implied. A no-update
+pass does not save earlier in-memory changes. Actual 1.1.55 codec rollback fixtures
+passed offline, not as a live downgrade. The guarded served check delivered no
+application mutations; physical display, assistive technology, provider behavior,
+and full milestone acceptance remain unverified.
+
+## Previous release — 1.1.55, guarded remote consent and control resilience
 
 Release source `037f01d` shares revision-guarded fallback consent with Remote
 Settings, improves Dashboard feed/theme controls and handles blocked browser
@@ -2458,7 +2468,7 @@ A duplicate guard must protect startup and all snapshot writers and make each
 affected transport and job report the outcome truthfully before it can be called
 safe.
 
-**Job-only candidate (pushed, not yet deployed):** `7333026` makes explicit
+**Job-only safety increment (deployed in 1.1.56):** `7333026` makes explicit
 recrawl and Vision analysis use the existing strict writer and report an
 unconfirmed save as a failed job. Their in-memory changes may already exist; this
 is not rollback or a guarantee that rerunning a job will save them. A later
@@ -2469,8 +2479,10 @@ receives no tags, it explicitly says the pass did not save metadata. This does
 not diagnose provider health. Isolated job and client-projection checks cover
 failure, success and the visible warning;
 the daily scheduler and generic writers retain their prior contracts. Full
-non-browser checks passed; actual browser qualification and release review remain.
-This does not guard startup or ordinary snapshots and does not close G0.2/G0.3.
+non-browser checks and focused browser qualification passed. The full browser suite
+passed before the last two focused UI changes; actual provider and physical display
+behavior remain unverified. This does not guard startup or ordinary snapshots and
+does not close G0.2/G0.3.
 
 **G0.3 — Define manual-feed semantics and ownership.** As a curator, know whether
 membership is an explicit saved selection or a dynamic rule. Decide snapshot order,
