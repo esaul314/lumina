@@ -1087,6 +1087,80 @@ for (const endpoint of ['pool', 'config']) {
   }, { raw:{feeds:{A:[{url:'old-fixture'}]}, searchKeywords:{A:['before-fixture']}} }));
 }
 
+for (const [field, beforeValue, desired] of [
+  ['scaleMode', 'cover', 'contain'],
+  ['splitPortrait', false, true]
+]) {
+  test(`layout guard: ${field} refuses duplicate snapshot and retries an identical value`, () => withBadgeFixture(async f => {
+    const clean = f.disk(), duplicate = structuredClone(clean);
+    duplicate.feeds.B = [{ ...duplicate.feeds.A[0], title: 'Other occurrence' }];
+    const original = JSON.stringify(duplicate, null, 2) + '\n';
+    fs.writeFileSync(f.jsonPath, original);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await f.patch({ [field]: desired });
+      assert.equal(response.status, 500, 'unsafe duplicate snapshot must not be reported saved');
+      assert.equal(f.h.state[field], desired, 'a failed save may already have changed memory');
+      assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), original);
+    }
+    fs.writeFileSync(f.jsonPath, JSON.stringify(clean)); // Fixture-only conflict resolution.
+    assert.equal((await f.patch({ [field]: desired })).status, 200);
+    assert.equal(f.disk()[field], desired);
+    assert.equal(f.reconstruct().state[field], desired, 'fresh process retains the explicit retry');
+  }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, [field]: beforeValue } }));
+}
+
+for (const [field, event, beforeValue, desired] of [
+  ['scaleMode', 'change-scale-mode', 'cover', 'contain'],
+  ['splitPortrait', 'toggle-split-portrait', false, true]
+]) {
+  test(`layout guard: ${field} registered socket contains failures and identical retry persists`, () => withBadgeFixture(async f => {
+    const oldBytes = fs.readFileSync(f.jsonPath);
+    f.fail(true);
+    f.listeners.get(event)(desired);
+    await new Promise(setImmediate);
+    assert.equal(f.h.state[field], desired);
+    assert.deepEqual(fs.readFileSync(f.jsonPath), oldBytes);
+    f.fail(false);
+    const writes = f.writes();
+    f.listeners.get(event)(desired);
+    await new Promise(setImmediate);
+    assert.equal(f.writes(), writes + 1);
+    assert.equal(f.disk()[field], desired);
+    assert.equal(f.reconstruct().state[field], desired);
+  }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, [field]: beforeValue } }));
+}
+
+test('layout guard: mixed patch reports a disk failure and an identical retry persists', () => withBadgeFixture(async f => {
+  const before = fs.readFileSync(f.jsonPath);
+  const input = { scaleMode: 'contain', splitPortrait: true, theme: 'dark' };
+  f.fail(true);
+  assert.equal((await f.patch(input)).status, 500);
+  assert.equal(f.h.state.scaleMode, input.scaleMode);
+  assert.equal(f.h.state.splitPortrait, input.splitPortrait);
+  assert.deepEqual(fs.readFileSync(f.jsonPath), before);
+  f.fail(false);
+  assert.equal((await f.patch(input)).status, 200);
+  assert.equal(f.disk().scaleMode, input.scaleMode);
+  assert.equal(f.disk().splitPortrait, input.splitPortrait);
+  assert.equal(f.h.state.theme, input.theme);
+  assert.equal(f.disk().theme, undefined, 'theme retains its existing runtime-only contract');
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, scaleMode: 'cover', splitPortrait: false } }));
+
+test('layout guard refuses duplicate rows newly present in memory', () => withBadgeFixture(async f => {
+  const before = fs.readFileSync(f.jsonPath), collections = f.h.captured.domain.collections;
+  collections.B = [{ ...collections.A[0] }];
+  assert.equal((await f.patch({ scaleMode: 'contain' })).status, 500);
+  assert.deepEqual(fs.readFileSync(f.jsonPath), before);
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, scaleMode: 'cover' } }));
+
+test('layout guard recognizes only own supported switch values', () => {
+  const { hasDurableLayoutPreference } = require('./domain/statePatch.js');
+  for (const patch of [{ scaleMode: 'cover' }, { scaleMode: 'contain' }, { splitPortrait: false }, { splitPortrait: true }])
+    assert.equal(hasDurableLayoutPreference(patch), true);
+  for (const patch of [null, {}, { splitPortrait: 'false' }, { scaleMode: 'invalid' }, { splitCropPercent: 20 }, Object.create({ scaleMode: 'cover' })])
+    assert.equal(hasDurableLayoutPreference(patch), false);
+});
+
 test('global exclusion guard preserves duplicates and retries an identical value', () => withBadgeFixture(async f => {
   const clean = f.disk(), duplicate = structuredClone(clean);
   duplicate.feeds.B = [{ ...duplicate.feeds.A[0], title: 'Other occurrence' }];

@@ -32,6 +32,7 @@ const {
 const { createIndexedInterpreter } = require('../utils/fn.js');
 const {
   hasDurableExclusions,
+  hasDurableLayoutPreference,
   hasDurableDisplayPreference,
   hasDurablePlaybackPreference,
   normalizeManualLocation,
@@ -1691,7 +1692,7 @@ function reduceStatePatchCommand(state, patch, env) {
 
   if (!context.changed) {
     // ponytail: retry the same explicit preference after a failed write already applied memory.
-    return hasDurablePlaybackPreference(patch) || hasDurableExclusions(patch) || (hasDurableDisplayPreference(patch) && readWidgetPatch(patch, state) !== PATCH_SKIP)
+    return hasDurablePlaybackPreference(patch) || hasDurableExclusions(patch) || hasDurableLayoutPreference(patch) || (hasDurableDisplayPreference(patch) && readWidgetPatch(patch, state) !== PATCH_SKIP)
       ? buildMutationResult(state, { persist: true, events: [{ type: 'state-sync' }] })
       : unchangedResult(state);
   }

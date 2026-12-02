@@ -104,6 +104,15 @@ const hasDurablePlaybackPreference = patch => patch !== null && typeof patch ===
   && Object.prototype.propertyIsEnumerable.call(patch, 'unratedPlaybackWeight')
   && isUnratedPlaybackWeight(/** @type {{unratedPlaybackWeight?: unknown}} */ (patch).unratedPlaybackWeight);
 
+// ponytail: share the existing strict writer for the two supported layout switches.
+/** @param {unknown} patch */
+const hasDurableLayoutPreference = patch => {
+  if (patch === null || typeof patch !== 'object') return false;
+  const p = /** @type {{scaleMode?: unknown, splitPortrait?: unknown}} */ (patch);
+  return (Object.prototype.propertyIsEnumerable.call(p, 'scaleMode') && ['cover', 'contain'].includes(/** @type {string} */ (p.scaleMode)))
+    || (Object.prototype.propertyIsEnumerable.call(p, 'splitPortrait') && typeof p.splitPortrait === 'boolean');
+};
+
 // ponytail: reuse the strict writer for explicit, retryable exclusion saves.
 /** @param {unknown} patch */
 const hasDurableExclusions = patch => patch !== null && typeof patch === 'object'
@@ -111,6 +120,7 @@ const hasDurableExclusions = patch => patch !== null && typeof patch === 'object
   && Array.isArray(/** @type {{excludedKeywords?: unknown}} */ (patch).excludedKeywords);
 
 module.exports = {
+  hasDurableLayoutPreference,
   hasDurableExclusions,
   hasDurablePlaybackPreference,
   hasDurableDisplayPreference,
