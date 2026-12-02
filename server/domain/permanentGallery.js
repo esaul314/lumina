@@ -87,12 +87,16 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], excludedKeywo
   /** @param {typeof rows[number]} row */
   const sortValue = row => field === 'score' ? row.savedScore
     : field === 'title' ? row.sortTitle : field === 'author' ? row.author : row.pool;
-  const sorted = sort === 'stored' ? filtered : filtered.slice().sort((a, b) => {
-    const left = sortValue(a), right = sortValue(b);
+  // ponytail: normalize each sort key once, rather than on every comparison.
+  const sorted = sort === 'stored' ? filtered : filtered.map(row => {
+    const value = sortValue(row);
+    return { row, key: value === null || typeof value === 'number' ? value : normalize(String(value)) };
+  }).sort((a, b) => {
+    const left = a.key, right = b.key;
     return left === null && right !== null ? 1 : right === null && left !== null ? -1
       : direction * (typeof left === 'number' && typeof right === 'number' ? left - right
-        : lexical(normalize(String(left ?? '')), normalize(String(right ?? '')))) || lexical(a.url, b.url);
-  });
+        : lexical(String(left ?? ''), String(right ?? ''))) || lexical(a.row.url, b.row.url);
+  }).map(({ row }) => row);
   const total = rows.length, matching = sorted.length, pages = Math.max(1, Math.ceil(matching / pageSize));
   const currentPage = Math.min(page, pages);
   return {

@@ -561,3 +561,22 @@ test('startup leaves existing duplicate memberships byte-for-byte intact on disk
     fs.rmSync(dir, {recursive:true, force:true});
   }
 });
+
+test('sort-key contract preserves normalized ties, missing-last and page boundaries', () => {
+  const rows=[
+    {url:'z',title:'Ａ',author:'  Ada ',rating:4},
+    {url:'a',title:'a',author:'ada',rating:4},
+    {url:'c',title:'B',author:null,rating:null},
+    {url:'d',title:null,author:'  ',rating:'unknown'},
+    {url:'e',title:'Ａ',author:'Ada',rating:1}
+  ];
+  const collections={Pool:rows},before=structuredClone(collections);
+  const pages=sort=>[1,2,3].flatMap(page=>projectPermanentGallery({collections,scope:'local:Pool',page,pageSize:2,sort}).photos.map(row=>row.url));
+  assert.deepEqual(pages('title'),['a','e','z','c','d']);
+  assert.deepEqual(pages('title-desc'),['c','a','e','z','d']);
+  assert.deepEqual(pages('author'),['a','e','z','c','d']);
+  assert.deepEqual(pages('author-desc'),['a','e','z','c','d']);
+  assert.deepEqual(pages('score'),['e','a','z','c','d']);
+  assert.deepEqual(pages('score-desc'),['a','z','e','c','d']);
+  assert.deepEqual(collections,before);
+});
