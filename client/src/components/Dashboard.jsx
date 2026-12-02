@@ -1,3 +1,4 @@
+import { useBadgeSave } from '../hooks/useBadgeSave';
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Sun, Cloud, CloudRain, CloudSnow, MapPin, Settings, X, Check, RefreshCw, Droplets } from 'lucide-react';
 import { readJson } from '../api/jsonClient.js';
@@ -82,6 +83,7 @@ function Dashboard({ state, socket, connectionInfo, fallbackAvailable = false, f
   const [environment, setEnvironment] = useState(/** @type {import('../state/environmentHistory.js').EnvironmentStatusSnapshot|null} */ (null));
   const [activeSlides, setActiveSlides] = useState([]);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const badgeSave = useBadgeSave();
   const [showCursor, setShowCursor] = useState(true);
   const settingsTriggerRef = useRef(null);
   const cursorTimeoutRef = useRef(null);
@@ -1174,9 +1176,11 @@ function Dashboard({ state, socket, connectionInfo, fallbackAvailable = false, f
                       role="switch"
                       aria-label={widget.label}
                       aria-checked={Boolean(visible)}
+                      aria-disabled={widget.name === 'qrcode' ? badgeSave.pending : undefined}
                       key={widget.name}
-                      onClick={() => patchState({ widgets: { [widget.name]: !visible } })
-                        .catch(error => console.error('Failed to update widget visibility', error))}
+                      onClick={() => widget.name === 'qrcode' ? badgeSave.save(!visible)
+                        : patchState({ widgets: { [widget.name]: !visible } })
+                          .catch(error => console.error('Failed to update widget visibility', error))}
                       className={`desktop-settings-item ${visible ? 'active' : ''}`}
                     >
                       <span>{widget.label}</span>
@@ -1184,6 +1188,10 @@ function Dashboard({ state, socket, connectionInfo, fallbackAvailable = false, f
                     </button>
                   );
                 })}
+                {(badgeSave.pending || badgeSave.retry !== null) && <span role="status">{badgeSave.pending
+                  ? 'Saving QR badge…' : 'Save not confirmed. The server may have changed it in memory; retry sends the same value and may replace newer changes.'}</span>}
+                {badgeSave.retry !== null && <button type="button" className="desktop-settings-item" style={{ minHeight: 44 }}
+                  aria-label="Retry QR badge save" onClick={() => badgeSave.save(badgeSave.retry)}>Retry save</button>}
               </div>
             </div>
 

@@ -11,10 +11,11 @@ export function getPools() {
   return readJson('/api/pools');
 }
 
-export function patchState(body) {
+export function patchState(body, { signal } = {}) {
   return requestJson('/api/state', {
     method: 'PATCH',
-    body
+    body,
+    signal
   });
 }
 

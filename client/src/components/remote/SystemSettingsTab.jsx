@@ -4,6 +4,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { patchState } from '../../api/luminaClient';
+import { useBadgeSave } from '../../hooks/useBadgeSave';
 import { parseConsentRevision } from '../../state/consentRevision.js';
 import EnvironmentSettingsTab from './EnvironmentSettingsTab';
 
@@ -73,6 +74,7 @@ function GeneralSettingsTab({
       setWeightSave(current => ({ ...current, pending: false, error: true, saved: false }));
     }
   };
+  const badgeSave = useBadgeSave();
   const [filterSave, setFilterSave] = useState({ pending: false, retry: null });
   const saveFilter = async (enabled) => {
     setFilterSave({ pending: true, retry: null });
@@ -198,11 +200,16 @@ function GeneralSettingsTab({
               <div>
                 <div className="toggle-label">QR & IP Badge</div>
                 <div className="toggle-desc">Show QR code and connection IP for remote</div>
+                {(badgeSave.pending || badgeSave.retry !== null) && <span role="status">{badgeSave.pending
+                  ? 'Saving…' : 'Save not confirmed. The server may have changed it in memory; retry sends the same value and may replace newer changes.'}</span>}
+                {badgeSave.retry !== null && <button type="button" className="remote-btn" style={{ minHeight: 44 }} aria-label="Retry QR badge save"
+                  onClick={() => badgeSave.save(badgeSave.retry)}>Retry save</button>}
               </div>
             </div>
             <button type="button" role="switch" aria-label="QR & IP Badge"
-              aria-checked={Boolean(state.widgets.qrcode)} className="switch-wrapper tv-widget-switch"
-              onClick={() => handleToggleWidget('qrcode', state.widgets.qrcode)}>
+              aria-checked={Boolean(state.widgets.qrcode)} aria-disabled={badgeSave.pending}
+              className="switch-wrapper tv-widget-switch"
+              onClick={() => badgeSave.save(!state.widgets.qrcode)}>
               <span className={`switch-slider ${state.widgets.qrcode ? 'checked' : ''}`}></span>
             </button>
           </div>
