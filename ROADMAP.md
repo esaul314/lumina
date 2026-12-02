@@ -143,7 +143,23 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.73, smaller Unsplash gallery cards
+## Current release — 1.1.74, smaller Wallhaven gallery cards
+
+Release source `0eb6eab` extends the gallery-only thumbnail projection to exact
+Wallhaven jpg/png full-image paths with matching ID and shard. It retains the
+original URL for the inspector, selection and storage; a failed thumbnail tries
+the original once. Other URL formats, signatures and providers are untouched.
+The [provider API](https://www.whvn.cc/help/api) supplies thumbnail URLs; the
+path mapping is inferred from its examples and a bounded live sample, not a
+guarantee that the provider will never change it.
+
+One public image transferred 2,727,955 original bytes versus 32,549 for its
+large thumbnail; this is one sample, not a universal result. Isolated browser
+tests cover jpg fallback, png thumbnail, original inspector and retained
+selection. Physical-display quality and live rollback remain unverified.
+This partial increment does not complete G2.2 or any commissioned milestone.
+
+## Previous release — 1.1.73, smaller Unsplash gallery cards
 
 Release source `d6b0b34` uses a 512-pixel image for gallery cards only when an
 Unsplash URL matches the crawler's exact known unsigned photo path and query.
@@ -2872,6 +2888,12 @@ bounded payload/DOM/image loads, lazy thumbnails, visible progress, cancelled/ig
 obsolete responses, honest partial/unknown counts and context-preserving retry. Do
 not reuse full-pool endpoints as unbounded gallery payloads or add an index/database
 without measured need.
+
+**Wallhaven thumbnail increment (1.1.74):** exact matching full-image jpg/png
+paths request the provider's corresponding large thumbnail, with original-image
+fallback. Identity, inspector and storage remain unchanged. The mapping follows
+documented examples and sampled API responses, not an immutable provider
+contract; physical quality and other-source bandwidth remain unverified.
 
 **Unsplash thumbnail increment (1.1.73):** cards request a smaller variant
 only for the exact known unsigned crawler URL form, with a single fallback to
