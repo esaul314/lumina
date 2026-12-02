@@ -13,3 +13,17 @@ test('thumbnail projection changes only the known Unsplash display variant', () 
     '/fixtures/example.svg', '', 'not a URL'
   ]) assert.equal(galleryThumbnailUrl(url), url, url);
 });
+
+test('Wallhaven projection uses only matching full-path IDs and preserves ambiguous URLs', () => {
+  for (const extension of ['jpg', 'png']) {
+    const original = `https://w.wallhaven.cc/full/ab/wallhaven-abcdef.${extension}`;
+    assert.equal(galleryThumbnailUrl(original), 'https://th.wallhaven.cc/lg/ab/abcdef.jpg');
+    for (const unchanged of [
+      original + '?token=secret', original + '#fragment', original + '\n',
+      original.replace('/full/ab/', '/full/cd/'),
+      original.replace('w.wallhaven.cc', 'w.wallhaven.cc.evil.example'),
+      original.replace('https:', 'http:'), original.replace('abcdef', 'abcde'),
+      original.replace('abcdef', 'ABCDEF'), original.replace(extension, 'gif')
+    ]) assert.equal(galleryThumbnailUrl(unchanged), unchanged, unchanged);
+  }
+});

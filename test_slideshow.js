@@ -3448,10 +3448,16 @@ async function runGalleryThumbnails(browser) {
     const original=name=>'https://images.unsplash.com/photo-fixture-'+name+suffix;
     const variant=name=>original(name).replace('w=2560','w=512');
     const signed=original('signed')+'&s=signature';
+    const wallJpg='https://w.wallhaven.cc/full/ab/wallhaven-abcdef.jpg';
+    const wallPng='https://w.wallhaven.cc/full/gh/wallhaven-gh1234.png';
+    const wallJpgThumb='https://th.wallhaven.cc/lg/ab/abcdef.jpg';
+    const wallPngThumb='https://th.wallhaven.cc/lg/gh/gh1234.jpg';
     fixture.collections.Fixture=[
       {...photo('fallback'),url:original('fallback'),loved:true,title:'Fallback'},
       {...photo('variant'),url:original('variant'),loved:true,title:'Variant'},
       {...photo('signed'),url:signed,loved:true,title:'Signed'},
+      {...photo('wall-jpg'),url:wallJpg,loved:true,title:'Wall JPG'},
+      {...photo('wall-png'),url:wallPng,loved:true,title:'Wall PNG'},
       {...photo('recover'),url:original('recover'),loved:true,title:'Recover'}
     ];
     const before=JSON.stringify(fixture.collections),writes=fixture.persistence.collections.length;
@@ -3465,6 +3471,13 @@ async function runGalleryThumbnails(browser) {
         return fail ? route.fulfill({status:503,headers:{'cache-control':'no-store'},body:'unavailable'})
           : route.fulfill({status:200,contentType:'image/svg+xml',headers:{'cache-control':'no-store'},body:'<svg xmlns="http://www.w3.org/2000/svg" width="512" height="288"><rect width="512" height="288" fill="#357"/></svg>'});
       });
+      for (const pattern of ['https://w.wallhaven.cc/**','https://th.wallhaven.cc/**']) {
+        await remote.route(pattern,route=>{
+          const url=route.request().url();requests.push(url);
+          return url===wallJpgThumb ? route.fulfill({status:503,headers:{'cache-control':'no-store'},body:'unavailable'})
+            : route.fulfill({status:200,contentType:'image/svg+xml',headers:{'cache-control':'no-store'},body:'<svg xmlns="http://www.w3.org/2000/svg" width="512" height="288"><rect width="512" height="288" fill="#357"/></svg>'});
+        });
+      }
       await remote.goto(fixture.url+'/?mode=remote');
       await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
       await remote.getByRole('button',{name:'Gallery',exact:true}).click();
@@ -3480,6 +3493,14 @@ async function runGalleryThumbnails(browser) {
       const sign=gallery.getByRole('button',{name:'Open Signed',exact:true});
       await sign.scrollIntoViewIfNeeded();
       await expect(sign.locator('img')).toHaveAttribute('src',signed);
+      const wallFallback=gallery.getByRole('button',{name:'Open Wall JPG',exact:true});
+      await wallFallback.scrollIntoViewIfNeeded();
+      await expect(wallFallback.locator('img')).toHaveAttribute('src',wallJpg);
+      await expect.poll(()=>requests.includes(wallJpgThumb) && requests.includes(wallJpg)).toBe(true);
+      const wallVariant=gallery.getByRole('button',{name:'Open Wall PNG',exact:true});
+      await wallVariant.scrollIntoViewIfNeeded();
+      await expect(wallVariant.locator('img')).toHaveAttribute('src',wallPngThumb);
+      await expect.poll(()=>requests.includes(wallPngThumb)).toBe(true);
       const failed=gallery.getByRole('button',{name:'Open Recover',exact:true});
       await failed.scrollIntoViewIfNeeded();
       await expect(failed.getByRole('status')).toContainText('Image unavailable');
@@ -3491,6 +3512,12 @@ async function runGalleryThumbnails(browser) {
       await expect(inspector.locator('img')).toHaveAttribute('src',original('variant'));
       await expect.poll(()=>requests.includes(original('variant'))).toBe(true);
       await inspector.getByRole('button',{name:'Back to Gallery',exact:true}).click();
+      await gallery.getByRole('checkbox',{name:'Select Wall PNG',exact:true}).check();
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('2 selected');
+      await wallVariant.click();
+      await expect(inspector.locator('img')).toHaveAttribute('src',wallPng);
+      await expect.poll(()=>requests.includes(wallPng)).toBe(true);
+      await inspector.getByRole('button',{name:'Back to Gallery',exact:true}).click();
       recover=true;await openGalleryOptions(gallery);
       await gallery.getByRole('button',{name:'Refresh collection',exact:true}).click();
       await failed.scrollIntoViewIfNeeded();
@@ -3500,7 +3527,7 @@ async function runGalleryThumbnails(browser) {
       assert.equal(fixture.persistence.collections.length,writes,'no collection write');
     } finally {await remote.close();}
   });
-  console.log('PASS: known Unsplash thumbnail, fallback, original inspector and retained identity');
+  console.log('PASS: known Unsplash and Wallhaven thumbnails, fallback, original inspector and retained identity');
 }
 
 async function runGalleryImageRetry(browser) {
