@@ -104,6 +104,35 @@ test('excluded premium rows without image URLs do not stop later Unsplash varian
   assert.ok(photos[0].url.includes('after-premium'));
 });
 
+test('malformed Unsplash response preserves good rows and reaches the recrawl warning', async () => {
+  const { createRecrawlJobService } = require('../jobs/recrawl.js');
+  const collections = cached(), calls = [], events = [];
+  const state = { feedConfigs: feeds(), searchKeywords: {}, currentCategory: 'A' };
+  const service = createRecrawlJobService({
+    state, collections, io: { emit: (event, payload) => events.push({ event, payload }) },
+    crawlCollections: (rows, configs, keywords, excluded, policies) => crawlAllCollections(
+      rows, configs, keywords, excluded, policies, () => new Date('2026-11-24T00:00:00Z'),
+      { fetchImpl: async url => {
+        calls.push(url);
+        return url.includes('reddit.com') ? reddit('healthy')
+          : ok({ results: [null, { width: 1200, height: 800, urls: { raw: 'https://images.unsplash.com/safe' }, description: 'Fixture' }] });
+      }, requestTimeoutMs: 1000 }),
+    persistCollections: () => {}, buildActiveFeed: (_categories, rows) => rows.A,
+    getActiveCategories: () => ['A'], broadcastStateSync: () => {},
+    triggerImageAnalysisBackground: async () => {}, createJobId: () => 'malformed-fixture'
+  });
+  await service.submit({ categories: ['A'] }); await service.waitForIdle();
+  const job = service.getLatestJob();
+  assert.equal(job.status, 'succeeded');
+  assert.deepEqual(job.result.providerFailures, [{ provider: 'unsplash', kind: 'malformed-response' }]);
+  assert.match(job.progress.message, /warnings: unsplash \(malformed-response\)/);
+  assert.equal(calls.filter(url => url.includes('unsplash.com')).length, 1);
+  assert.ok(collections.A.some(photo => photo.url.includes('unsplash.com/safe')));
+  assert.ok(collections.A.some(photo => photo.url.endsWith('healthy.jpg')));
+  assert.equal(collections.A[0].comment, 'Keep me');
+  assert.match(events.findLast(({event}) => event === 'recrawl-complete').payload.message, /malformed-response/);
+});
+
 test('successful Unsplash results survive a later HTTP rejection in the same query', async () => {
   let calls = 0;
   const photos = await fetchUnsplashImages('fixture', 20, async () => ++calls === 1 ? unsplash('first-good') : denied(401));

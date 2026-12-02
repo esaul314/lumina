@@ -580,7 +580,7 @@ async function fetchBingImageOfTheDay(count = 8) {
  * 📸 fetchUnsplashImages
  * Fetches high-definition wallpapers from Unsplash NAPI.
  */
-async function fetchUnsplashImages(query, count = 20, request = fetch) {
+async function fetchUnsplashImages(query, count = 20, request = fetch, onMalformed = () => {}) {
   const photos = [];
   try {
     // ponytail: randomize search page to fetch new results and avoid duplicates on subsequent crawls
@@ -664,6 +664,7 @@ async function fetchUnsplashImages(query, count = 20, request = fetch) {
       }
       if (malformedRow) {
         console.warn('Unsplash Crawler: Malformed result rows skipped; remaining query variants not requested.');
+        onMalformed();
         break;
       }
     }
@@ -1107,7 +1108,8 @@ async function crawlAllCollections(
     {
       key: 'unsplash',
       param: 'keywords',
-      fetcher: async (kw) => fetchUnsplashImages(kw, 20, requestFor('unsplash'))
+      fetcher: async (kw) => fetchUnsplashImages(kw, 20, requestFor('unsplash'),
+        () => providerFailures.set('unsplash', { provider: 'unsplash', kind: 'malformed-response' }))
     },
     {
       key: 'wallhaven',
