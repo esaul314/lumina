@@ -7452,7 +7452,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     assert.notStrictEqual(normalized.collections['Scenic Nature'][0], rawSnapshot.feeds['Scenic Nature'][0]);
   });
 
-  assertTest('collection loading removes duplicate image URLs from disk and preserves sibling metadata', () => {
+  assertTest('collection loading leaves duplicate image URLs on disk and preserves sibling metadata', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-collection-codec-'));
     const jsonPath = path.join(directory, 'curated_collections.json');
     const originalSnapshot = {
@@ -7486,6 +7486,10 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
         'nature-only'
       ]);
       assert.deepStrictEqual(persistedSnapshot.feeds['Liminal Spaces'].map((photo) => photo.url), [
+        'shared-image',
+        'liminal-only'
+      ]);
+      assert.deepStrictEqual(loaded.collections['Liminal Spaces'].map((photo) => photo.url), [
         'liminal-only'
       ]);
     } finally {

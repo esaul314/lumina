@@ -195,7 +195,7 @@ test('assembled comments survive real crawl/save, Google refresh and HTTP applic
       assert.equal((await f.request('GET', { url: googleRows[0].url })).body.comment, 'PRIVATE_INTEGRATED');
       assert.equal(f.collections.A.filter(row => row.url === a.url).length, 1);
       const persisted = JSON.parse(fs.readFileSync(f.jsonPath, 'utf8'));
-      assert.equal(persisted.feeds.A.filter(row => row.url === a.url).length, 1);
+      assert.equal(persisted.feeds.A.filter(row => row.url === a.url).length, 2, 'reconstruction does not rewrite the legacy duplicate');
       assert.deepEqual(persisted.privatePhotoComments, privateBefore);
       assert.equal(f.collections.A.find(row => row.url === a.url).rating, 9);
       assert.equal(f.collections.A.find(row => row.url === a.url).loved, true);
