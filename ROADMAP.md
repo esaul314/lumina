@@ -2402,9 +2402,12 @@ are separate session observations, not verified membership. Current first-URL
 projection can select different metadata in different scopes and must not be
 mistaken for source-qualified durable identity. The snapshot codec also keeps
 only the first exact URL **across local pools** on save; a shared occurrence in a
-later pool can be lost. This is a pre-existing compatibility/data-loss risk,
-not a reason to migrate or merge user data without the G0.2/G0.3 decisions and
-rollback. Private comments use a Google media ID where recognized, otherwise the
+later pool can be lost. On startup, the loader also rewrites a file containing
+such duplicates as a cleanup, before any later ordinary save. An isolated real-file
+fixture demonstrates that rewrite and preservation of unrelated fixture metadata;
+it does not prove any historical loss in a real library. This is a pre-existing
+compatibility/data-loss risk, not permission to migrate or merge user data without
+the G0.2/G0.3 decisions and rollback. Private comments use a Google media ID where recognized, otherwise the
 exact URL, and are not returned in gallery rows. The multi-owner fixture in
 `server/domain/permanentGallery.test.js` characterizes these read-only boundaries;
 it does not establish provider health, durable identity or manual-feed readiness.
@@ -2421,6 +2424,23 @@ URLs as durable identity or merge distinct images. Test one image in two feeds,
 same-looking distinct images, changed Google URL and conflicting legacy metadata.
 If stronger identity is deferred for read-only browsing, document its exact limits;
 that does not make editing/feed creation ready.
+
+**Bounded design options, not yet accepted:** (1) keep current URL deduplication:
+no compatibility change, but cross-pool occurrences and conflicting annotations
+remain lossy; (2) guard duplicate-containing input against automatic rewrite and
+later snapshots, with an explicit visible recovery path: protects bytes but may
+block settings or crawler persistence until the conflict is handled; (3) introduce
+source-qualified assets plus ordered per-feed occurrences: supports the intended
+journeys but requires every loader, writer, curation path and legacy client to
+preserve or reject the new contract. A new top-level field alone is unsafe because
+the old snapshot writer reconstructs a limited field set. A version marker alone
+is not a legacy-writer fence: the current loader may still rewrite duplicate feeds.
+Evaluate the narrow guard first, without claiming it makes multi-feed membership
+work. Any eventual migration needs conflict-visible fixtures, protected fresh
+backup, actual old-loader and old-writer downgrade tests, a fail-closed compatibility
+fence, and forward reconciliation against latest data—not restoration of a stale
+whole snapshot. No automatic URL canonicalization, silent conflict choice or
+production data rewrite is approved by this analysis.
 
 **G0.3 — Define manual-feed semantics and ownership.** As a curator, know whether
 membership is an explicit saved selection or a dynamic rule. Decide snapshot order,
