@@ -399,7 +399,7 @@ test('composition supplies the real existing collection and environment writers 
   h.captured.domain.persistCollections(app.curatedCollections, h.state);
   h.captured.domain.persistPoolPolicy(app.curatedCollections, h.state);
   h.captured.domain.persistEnvVars(entries);
-  assert.deepEqual(h.effects, [['persist', app.curatedCollections, h.state], ['persist', app.curatedCollections, h.state, { throwOnError: true }], ['persist-env', entries]]);
+  assert.deepEqual(h.effects, [['persist', app.curatedCollections, h.state], ['persist', app.curatedCollections, h.state, { throwOnError: true, rejectDuplicateUrls: true }], ['persist-env', entries]]);
 });
 
 
@@ -715,13 +715,19 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
       });
       return { status: response.status, body: await response.json() };
     };
+    const policy = async body => {
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/api/pools/A`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      });
+      return { status: response.status, body: await response.json() };
+    };
     const consent = async body => {
       const response = await fetch(`http://127.0.0.1:${server.address().port}/api/vision/fallback-consent`, {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
       });
       return { status: response.status, body: await response.json() };
     };
-    await run({ h, patch, consent, reconstruct, jsonPath, listeners, socketEvents, defaultState, dir,
+    await run({ h, patch, policy, consent, reconstruct, jsonPath, listeners, socketEvents, defaultState, dir,
       disk: () => JSON.parse(fs.readFileSync(jsonPath, 'utf8')), writes: () => writes,
       fail: value => { failWrite = value; } });
   } finally {
@@ -924,6 +930,45 @@ test('identical display retry after an injected failure persists the acknowledge
   assert.equal(f.disk().widgets.qrcode, true, 'retry must durably update the snapshot');
   assert.equal(f.writes(), 2, 'identical retry invokes the file writer again');
 }, { raw: { feeds: { A: [{ url: 'fixture' }] }, widgets: { qrcode: false } } }));
+
+test('strict pool-policy save refuses disk duplicates and retries honestly after fixture repair', () => withBadgeFixture(async f => {
+  const clean = f.disk(), duplicate = structuredClone(clean);
+  duplicate.feeds.B = [{ ...duplicate.feeds.A[0], title:'Other occurrence' }];
+  const original = JSON.stringify(duplicate, null, 2) + '\n';
+  fs.writeFileSync(f.jsonPath, original);
+  const policy = { policy: { maxPhotos:500 } };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await f.policy(policy);
+    assert.equal(result.status, 500);
+    assert.match(result.body.error, /duplicate photo urls/i);
+    assert.equal(f.h.state.poolPolicies.A.maxPhotos, 500, 'memory may already have changed');
+    assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), original);
+  }
+  fs.writeFileSync(f.jsonPath, JSON.stringify(clean)); // Fixture-only conflict resolution.
+  const retry = await f.policy(policy);
+  assert.equal(retry.status, 200);
+  assert.equal(f.disk().poolPolicies.A.maxPhotos, 500, 'identical retry writes after the conflict is resolved');
+  assert.equal(f.writes(), 3);
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
+
+test('strict pool-policy save refuses proposed memory duplicates with clean disk', () => withBadgeFixture(async f => {
+  const before = fs.readFileSync(f.jsonPath), collections = f.h.captured.domain.collections;
+  collections.B = [{ ...collections.A[0] }];
+  const result = await f.policy({ policy: { maxPhotos:500 } });
+  assert.equal(result.status, 500);
+  assert.match(result.body.error, /duplicate photo urls/i);
+  assert.deepEqual(fs.readFileSync(f.jsonPath), before);
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
+
+// Characterization only: mixed legacy pool commands are not covered by the policy guard.
+test('mixed keyword and policy request remains outside policy-only duplicate protection', () => withBadgeFixture(async f => {
+  const seeded = f.disk();
+  seeded.feeds.B = [{ ...seeded.feeds.A[0], title:'Other occurrence' }];
+  fs.writeFileSync(f.jsonPath, JSON.stringify(seeded));
+  const result = await f.policy({ keywords:['changed-fixture'], policy:{ maxPhotos:500 } });
+  assert.equal(result.status, 200);
+  assert.equal(f.disk().feeds.B?.some(row => row.url === 'old-fixture') ?? false, false, 'the earlier unguarded keyword save can discard the duplicate');
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
 
 // Job-only guard: do not let a strict snapshot discard duplicate occurrences.
 for (const kind of ['recrawl', 'vision', 'daily']) {
