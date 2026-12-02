@@ -864,28 +864,73 @@ test('identical display retry after an injected failure persists the acknowledge
   assert.equal(f.writes(), 2, 'identical retry invokes the file writer again');
 }, { raw: { feeds: { A: [{ url: 'fixture' }] }, widgets: { qrcode: false } } }));
 
-// Real recrawl pass with the composed best-effort writer and isolated I/O only.
-test('recrawl pass can report completion after a swallowed collection write failure', () => withBadgeFixture(async f => {
-  const { executeRecrawlPass } = require('./jobs/recrawl.js');
-  const collections = f.h.captured.domain.collections;
-  const prior = f.disk();
-  let broadcasts = 0;
+// Isolated actual job lifecycles and composed writer: failure can leave memory changed.
+for (const fail of [true, false]) {
+  test(`recrawl job reports ${fail ? 'failed save' : 'persisted success'} through composed writer`, () => withBadgeFixture(async f => {
+    const { createRecrawlJobService } = require('./jobs/recrawl.js');
+    const collections = f.h.captured.domain.collections, events = [];
+    const prior = f.disk(); let broadcasts = 0;
+    f.fail(fail);
+    const service = createRecrawlJobService({ ...f.h.captured.recrawl,
+      io:{emit:(event,payload) => events.push({event,payload})},
+      crawlCollections:async () => ({updatedCollections:{A:[{url:'fresh-fixture'}]},updatedAny:true}),
+      buildActiveFeed:(_categories, rows) => rows.A,
+      getActiveCategories:() => ['A'], broadcastStateSync:() => { broadcasts += 1; },
+      triggerImageAnalysisBackground:async () => {}, createJobId:() => 'fixture-recrawl'
+    });
+    await service.submit({categories:['A']}); await service.waitForIdle();
+    const job = service.getLatestJob();
+    assert.equal(job.status, fail ? 'failed' : 'succeeded');
+    assert.equal(collections.A[0].url, 'fresh-fixture', 'memory changes are not rolled back');
+    assert.equal(f.writes(), 1);
+    if (fail) {
+      assert.match(job.error, /memory.*not be confirmed/i);
+      assert.deepEqual(f.disk(), prior);
+      assert.equal(broadcasts, 0);
+      assert(events.some(({event,payload}) => event === 'recrawl-complete' && payload.success === false));
+      assert(!events.some(({event,payload}) => event === 'recrawl-complete' && payload.success === true));
+    } else {
+      assert.equal(f.disk().feeds.A[0].url, 'fresh-fixture');
+      assert.equal(broadcasts, 1);
+    }
+  }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
+
+  test(`vision job reports ${fail ? 'failed save' : 'persisted success'} through composed writer`, () => withBadgeFixture(async f => {
+    const { createImageAnalysisRunner, createVisionAnalysisJobService } = require('./jobs/visionAnalysis.js');
+    const collections = f.h.captured.domain.collections, events = [], prior = f.disk();
+    let broadcasts = 0;
+    f.h.state.visionConfig = {apiUrl:'http://fixture.invalid'};
+    f.fail(fail);
+    const runner = createImageAnalysisRunner({ ...f.h.captured.runnerOptions,
+      isTestMode:() => false, log:quiet, broadcastStateSync:() => { broadcasts += 1; } });
+    const service = createVisionAnalysisJobService({state:f.h.state, collections,
+      io:{emit:(event,payload) => events.push({event,payload})}, getActiveCategories:() => ['A'],
+      triggerImageAnalysisBackground:runner, createJobId:() => 'fixture-vision'});
+    await service.submit({categories:['A']}); await service.waitForIdle();
+    const job = service.getLatestJob();
+    assert.equal(job.status, fail ? 'failed' : 'succeeded');
+    assert.equal(collections.A[0].isRain, true, 'memory changes are not rolled back');
+    assert.equal(f.writes(), 1);
+    if (fail) {
+      assert.match(job.error, /memory.*not be confirmed/i);
+      assert.deepEqual(f.disk(), prior);
+      assert.equal(broadcasts, 0);
+      assert(!events.some(({event,payload}) => event === 'job-status' && payload.status === 'succeeded'));
+    } else {
+      assert.equal(f.disk().feeds.A[0].isRain, true);
+      assert.equal(broadcasts, 1);
+    }
+  }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
+}
+
+test('direct recrawl uses strict job persistence while daily refresh keeps its legacy adapter', () => withBadgeFixture(async f => {
   f.fail(true);
-  const result = await executeRecrawlPass({
-    state:f.h.state, collections,
-    crawlCollections:async () => ({updatedCollections:{A:[{url:'fresh-fixture'}]},updatedAny:true}),
-    persistCollections:f.h.captured.domain.persistCollections,
-    buildActiveFeed:(_categories, rows) => rows.A,
-    getActiveCategories:() => ['A'],
-    broadcastStateSync:() => { broadcasts += 1; },
-    triggerImageAnalysisBackground:async () => {}, categories:['A']
-  });
-  assert.equal(f.writes(), 1);
-  assert.equal(result.updatedAny, true);
-  assert.equal(collections.A[0].url, 'fresh-fixture');
-  assert.equal(broadcasts, 1);
-  assert.deepEqual(f.disk(), prior, 'isolated file did not receive the recrawl update');
-}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
+  await f.h.captured.domain.runCrawler({categories:['A']});
+  const collections = f.h.captured.domain.collections;
+  assert.throws(() => f.h.captured.recrawlPass.persistCollections(collections, f.h.state), /memory.*not be confirmed/i);
+  assert.doesNotThrow(() => f.h.captured.daily.persistCollections(collections, f.h.state));
+  assert.equal(f.writes(), 2);
+}));
 
 test('concurrent guarded consent writes admit only one revision owner', () => withBadgeFixture(async f => {
   const revision = f.h.state.fallbackConsentRevision;

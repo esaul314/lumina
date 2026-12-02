@@ -376,10 +376,18 @@ function createApplication() {
 
   const { analyzeImageContent } = require('./services/vision.js');
 
+  // ponytail: strict persistence is scoped to job callers; other legacy effects keep their contract.
+  const persistJobCollections = (collections, state) => {
+    try {
+      return saveCuratedCollections(collections, state, { throwOnError: true });
+    } catch {
+      throw new Error('Collection changes may be in memory; saving could not be confirmed.');
+    }
+  };
   const triggerImageAnalysisBackground = createImageAnalysisRunner({
     collections: curatedCollections,
     analyzeImageContent,
-    persistCollections: (collections) => saveCuratedCollections(collections, screensaverState),
+    persistCollections: (collections) => persistJobCollections(collections, screensaverState),
     refreshActiveFeedIfIncluded: activeFeedRuntime.refreshActiveFeedIfIncluded,
     broadcastStateSync: emitStateSync,
     getVisionConfig: () => screensaverState.visionConfig
@@ -468,7 +476,7 @@ function createApplication() {
       state: screensaverState,
       collections: curatedCollections,
       crawlCollections: crawlAllCollections,
-      persistCollections: saveCuratedCollections,
+      persistCollections: persistJobCollections,
       buildActiveFeed: combineFeedsBalanced,
       getActiveCategories,
       broadcastStateSync: emitStateSync,
@@ -550,7 +558,7 @@ function createApplication() {
     collections: curatedCollections,
     io,
     crawlCollections: crawlAllCollections,
-    persistCollections: saveCuratedCollections,
+    persistCollections: persistJobCollections,
     buildActiveFeed: combineFeedsBalanced,
     getActiveCategories,
     broadcastStateSync,
