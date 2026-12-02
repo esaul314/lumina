@@ -2387,6 +2387,28 @@ removed/unavailable-source behavior. Fixtures include duplicates, excluded/broke
 unrated images, empty feed, disconnected Google and providers shared across pools.
 Slideshow eligibility must not silently define the whole gallery.
 
+**Current read-only scope contract (2026-12-02):**
+
+| Scope | Input and membership | Status and count limits |
+| --- | --- | --- |
+| `permanent` | Local pools then retained Google rows, selecting only explicit `loved === true` before exact-URL deduplication. | `total` counts the resulting unique observations; it is not an eligibility or distinct-asset count. |
+| `local:<name>` | The named local pool's current rows; first valid exact URL wins within that scope, regardless of permanent status. | A known array is available, including an empty one; missing or malformed pools are unavailable. |
+| `google-cache` | Retained Google observations returned by the read-only cache, including unavailable entries; not a live account inventory. | A nonempty cache is available; zero rows are unknown, not proof of an empty or reachable account. |
+
+`matching` is the subset after lexical and selected metadata filters, before
+paging. Excluded, banned or broken observations remain visible unless filtered;
+no gallery count asserts playable or currently reachable media. Selection counts
+are separate session observations, not verified membership. Current first-URL
+projection can select different metadata in different scopes and must not be
+mistaken for source-qualified durable identity. The snapshot codec also keeps
+only the first exact URL **across local pools** on save; a shared occurrence in a
+later pool can be lost. This is a pre-existing compatibility/data-loss risk,
+not a reason to migrate or merge user data without the G0.2/G0.3 decisions and
+rollback. Private comments use a Google media ID where recognized, otherwise the
+exact URL, and are not returned in gallery rows. The multi-owner fixture in
+`server/domain/permanentGallery.test.js` characterizes these read-only boundaries;
+it does not establish provider health, durable identity or manual-feed readiness.
+
 **G0.2 — Preserve image identity and human work.** As a curator, retain comments,
 selection and manual-feed membership through refresh, duplicates and changed URLs.
 NOT implementation-ready until a bounded identity decision is accepted. Current
