@@ -451,3 +451,45 @@ test('curation user transitions require settled phases with no outstanding token
   const superseded=step(reading,{url:'a',type:'read',request:write});
   assert.equal(step(superseded,{url:'a',type:'loaded',request:read,result:latest}),superseded);
 });
+
+
+test('scope membership filters before URL dedupe and does not infer playback eligibility or provenance', () => {
+  const collections = {
+    A: [
+      {url:'shared', loved:false, title:'Local observation', comment:'PRIVATE_SENTINEL'},
+      {url:'shared', loved:true, title:'Permanent observation'},
+      {url:'local-only', loved:false, title:'Unselected'}
+    ],
+    B: [
+      {url:'shared', loved:true, title:'Different pool observation'},
+      {url:'blocked', loved:true, rating:1, isBroken:true, title:'Excluded match'}
+    ]
+  };
+  const googlePhotos = [{url:'shared', loved:true, title:'Cache observation'},
+    {url:'google-only', loved:true, title:'Cached photo'}];
+  const snapshot = JSON.stringify({collections, googlePhotos});
+  const input = {collections, googlePhotos, page:1, pageSize:24};
+  const local = projectPermanentGallery({...input, scope:'local:A'});
+  const permanent = projectPermanentGallery({...input, scope:'permanent'});
+  const cached = projectPermanentGallery({...input, scope:'google-cache'});
+  assert.equal(local.total, 2);
+  assert.equal(local.photos[0].title, 'Local observation');
+  assert.equal(local.photos[0].membership, 'false');
+  assert.equal(permanent.total, 3);
+  assert.equal(permanent.photos[0].title, 'Permanent observation');
+  assert.equal(permanent.photos[0].pool, 'A');
+  assert.deepEqual(permanent.photos.find(photo => photo.url === 'blocked').exclusions,
+    ['Banned rating', 'Marked broken']);
+  assert.equal(projectPermanentGallery({...input, scope:'permanent', q:'excluded'}).matching, 1);
+  assert.equal(projectPermanentGallery({...input, scope:'permanent', exclusion:'none'}).matching, 2);
+  assert.equal(cached.total, 2);
+  assert.equal(cached.photos[0].title, 'Cache observation');
+  assert.equal(projectPermanentGallery({...input, googlePhotos:[], scope:'google-cache'}).status, 'unknown');
+  // Characterize the current codec loss boundary; this is not approval of that behavior.
+  const saved = require('../config/collectionsCodec.js').buildPersistedSnapshot(collections, {}, 0);
+  assert.deepEqual(saved.feeds.A.map(photo => photo.url), ['shared', 'local-only']);
+  assert.deepEqual(saved.feeds.B.map(photo => photo.url), ['blocked']);
+  assert.equal(saved.feeds.A[0].title, 'Local observation');
+  assert.equal(JSON.stringify({collections, googlePhotos}), snapshot);
+  assert(!JSON.stringify({local, permanent, cached}).includes('PRIVATE_SENTINEL'));
+});
