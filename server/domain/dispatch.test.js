@@ -138,3 +138,18 @@ test('identical keyword persistence reads the command payload only once', async 
   assert.deepEqual(result.reducerResult.events, []);
   assert.deepEqual(result.reducerResult.effects.map(effect => effect.type), ['persist']);
 });
+
+test('identical source persistence reads the command payload only once', async () => {
+  let reads = 0, writes = 0;
+  const h = harness({ persistPoolPolicy: () => { writes++; } });
+  h.state.feedConfigs.A = { unsplash: { enabled: true } };
+  const payload = { name: 'A', source: 'unsplash', get config() {
+    if (++reads !== 1) throw new Error('source config was read again');
+    return { enabled: true };
+  } };
+  const result = await h.dispatcher.dispatchCommand({ type: 'merge-pool-feed-config', payload });
+  assert.equal(reads, 1);
+  assert.equal(writes, 1);
+  assert.deepEqual(result.reducerResult.events, []);
+  assert.deepEqual(result.reducerResult.effects.map(effect => effect.type), ['persist']);
+});

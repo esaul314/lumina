@@ -724,6 +724,12 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
       });
       return { status: response.status, body: await response.json() };
     };
+    const sourcePatch = async (body, name = 'A', src = 'unsplash') => {
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/api/pools/${encodeURIComponent(name)}/feed-sources/${encodeURIComponent(src)}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      });
+      return { status: response.status, body: await response.json() };
+    };
     const keyword = async body => {
       const response = await fetch(`http://127.0.0.1:${server.address().port}/api/config/keywords`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
@@ -736,7 +742,7 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
       });
       return { status: response.status, body: await response.json() };
     };
-    await run({ h, patch, policy, keyword, consent, reconstruct, jsonPath, listeners, socketEvents, defaultState, dir,
+    await run({ h, patch, policy, keyword, sourcePatch, consent, reconstruct, jsonPath, listeners, socketEvents, defaultState, dir,
       disk: () => JSON.parse(fs.readFileSync(jsonPath, 'utf8')), writes: () => writes,
       fail: value => { failWrite = value; }, onWrite: callback => { afterWrite = callback; } });
   } finally {
@@ -1112,6 +1118,67 @@ test('keyword guard: identical clean submission persists; missing pool does not 
   const before = f.writes();
   assert.equal((await f.keyword({category:'missing', keywords:['fixture']})).status, 404);
   assert.equal((await f.policy({keywords:['fixture']}, 'missing')).status, 404);
+  assert.equal(f.writes(), before);
+}, { raw:{feeds:{A:[{url:'old-fixture'}]}} }));
+
+test('source guard: disk duplicates refuse repeated explicit save until fixture-only repair', () => withBadgeFixture(async f => {
+  const clean = f.disk(), duplicate = structuredClone(clean);
+  duplicate.feeds.B = [{ ...duplicate.feeds.A[0], title:'Other occurrence' }];
+  const before = JSON.stringify(duplicate, null, 2) + '\n';
+  fs.writeFileSync(f.jsonPath, before);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await f.sourcePatch({enabled:true});
+    assert.equal(result.status, 500);
+    assert.match(result.body.error, /duplicate photo urls.*memory/i);
+    assert.equal(f.h.state.feedConfigs.A.unsplash.enabled, true, 'memory may already have changed');
+    assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), before);
+  }
+  fs.writeFileSync(f.jsonPath, JSON.stringify(clean)); // Fixture-only repair.
+  assert.equal((await f.sourcePatch({enabled:true})).status, 200);
+  assert.equal(f.disk().feedConfigs.A.unsplash.enabled, true, 'identical retry really persists');
+  assert.equal(f.writes(), 3);
+}, { raw:{feeds:{A:[{url:'old-fixture'}]},feedConfigs:{A:{unsplash:{enabled:false}}}} }));
+
+test('source guard: proposed in-memory duplicates refuse a source save', () => withBadgeFixture(async f => {
+  const before = fs.readFileSync(f.jsonPath), collections = f.h.captured.domain.collections;
+  collections.B = [{ ...collections.A[0] }];
+  assert.equal((await f.sourcePatch({enabled:true})).status, 500);
+  assert.deepEqual(fs.readFileSync(f.jsonPath), before);
+}, { raw:{feeds:{A:[{url:'old-fixture'}]},feedConfigs:{A:{unsplash:{enabled:false}}}} }));
+
+test('source guard: injected disk error is returned, then identical retry writes', () => withBadgeFixture(async f => {
+  const before = fs.readFileSync(f.jsonPath);
+  f.fail(true);
+  const result = await f.sourcePatch({enabled:true});
+  assert.equal(result.status, 500);
+  assert.equal(f.h.state.feedConfigs.A.unsplash.enabled, true);
+  assert.deepEqual(fs.readFileSync(f.jsonPath), before);
+  f.fail(false);
+  assert.equal((await f.sourcePatch({enabled:true})).status, 200);
+  assert.equal(f.disk().feedConfigs.A.unsplash.enabled, true);
+  assert.equal(f.writes(), 2);
+}, { raw:{feeds:{A:[{url:'old-fixture'}]},feedConfigs:{A:{unsplash:{enabled:false}}}} }));
+
+test('source guard: a later source write in a source-only batch rechecks duplicates', () => withBadgeFixture(async f => {
+  f.onWrite(count => {
+    if (count !== 1) return;
+    const document = f.disk(); document.feeds.B = [{ ...document.feeds.A[0] }];
+    fs.writeFileSync(f.jsonPath, JSON.stringify(document));
+  });
+  const result = await f.policy({feedConfigs:{unsplash:{enabled:true},wallhaven:{enabled:true}}});
+  assert.equal(result.status, 500);
+  assert.match(result.body.error, /duplicate photo urls/i);
+  assert.equal(f.disk().feedConfigs.A.unsplash.enabled, true, 'earlier effect is not rolled back');
+  assert.equal(f.disk().feeds.B[0].url, 'old-fixture');
+  assert.equal(f.writes(), 2);
+}, { raw:{feeds:{A:[{url:'old-fixture'}]}} }));
+
+test('source guard: explicit identical source save writes; missing pool never writes', () => withBadgeFixture(async f => {
+  assert.equal((await f.sourcePatch({enabled:true})).status, 200);
+  assert.equal((await f.sourcePatch({enabled:true})).status, 200);
+  assert.equal(f.writes(), 2);
+  const before=f.writes();
+  assert.equal((await f.sourcePatch({enabled:true}, 'missing')).status, 404);
   assert.equal(f.writes(), before);
 }, { raw:{feeds:{A:[{url:'old-fixture'}]}} }));
 

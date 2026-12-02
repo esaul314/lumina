@@ -10826,7 +10826,7 @@ assertAsyncTest('pool refresh rejection propagates after state application and s
   assert.deepStrictEqual(ioEmits, []);
 });
 
-assertAsyncTest('createDomainDispatcher retries identical keyword saves without a state event; feed config no-ops stay silent', async () => {
+assertAsyncTest('createDomainDispatcher retries identical keyword and source saves without a state event', async () => {
   const { dispatcher, ioEmits, state } = createDispatcherHarness();
   state.searchKeywords['Scenic Nature'] = ['forest', 'mist'];
   state.feedConfigs['Scenic Nature'] = {
@@ -10852,7 +10852,7 @@ assertAsyncTest('createDomainDispatcher retries identical keyword saves without 
   assert.deepStrictEqual(keywordsResult.reducerResult.events, []);
   assert.deepStrictEqual(keywordsResult.reducerResult.effects.map(effect => effect.type), ['persist']);
   assert.deepStrictEqual(feedConfigResult.reducerResult.events, []);
-  assert.deepStrictEqual(feedConfigResult.reducerResult.effects, []);
+  assert.deepStrictEqual(feedConfigResult.reducerResult.effects.map(effect => effect.type), ['persist']);
   assert.deepStrictEqual(ioEmits, []);
 });
 

@@ -6582,7 +6582,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     assert.deepStrictEqual(result.effects.map((effect) => effect.type), ['persist']);
   });
 
-  assertTest('reducer pool feed config updates stay silent when a source patch does not change the effective config', () => {
+  assertTest('reducer pool feed config retries an unchanged explicit source save silently', () => {
     const state = createState({
       config: {
         ...createState().config,
@@ -6604,7 +6604,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
 
     assert.strictEqual(result.nextState, state);
     assert.deepStrictEqual(result.events, []);
-    assert.deepStrictEqual(result.effects, []);
+    assert.deepStrictEqual(result.effects.map(effect => effect.type), ['persist']);
   });
 
   assertTest('REST and socket adapters decode the same category command', () => {
