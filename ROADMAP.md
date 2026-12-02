@@ -143,7 +143,28 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.67, guarded keyword saves
+## Current release — 1.1.68, guarded feed-source saves
+
+Release source `51e5c8a` extends duplicate refusal to source configuration
+saves and each snapshot write in an HTTP pool-settings batch. An isolated
+actual HTTP/dispatcher/file fixture confirms duplicate or failed writes return
+an error without replacing the file; after fixture-only conflict repair, an
+explicit identical save really persists. Earlier batch effects are not rolled
+back, and failed writes may already have changed memory.
+
+The source panel retains input after an unconfirmed save. Reload reads current
+server settings and explicitly does not verify disk storage; an optional
+**Save current settings** action can persist those values and warns it may
+replace newer changes. It never retries automatically. Source-specific browser
+failure, reload, retry, draft, keyboard and ordering checks passed against
+isolated fixtures; this is not an external-provider check.
+
+Other generic and no-dispatch legacy writers remain unguarded. This is not
+global duplicate protection, recovery, identity migration or a cross-process
+lock. Previous-codec rollback fixtures passed offline, not as a live downgrade.
+Physical display, provider behavior and the milestones remain open.
+
+## Previous release — 1.1.67, guarded keyword saves
 
 Release source `1a18fae` applies the existing duplicate refusal to explicit
 pool keyword saves and to each snapshot write in an HTTP batch containing a
@@ -156,7 +177,7 @@ An explicit identical keyword submission requests a real save even if nothing
 changed in memory; it does not manufacture a state-change event. Legacy socket
 errors are logged, not acknowledged to the caller.
 
-Source-only, other generic and no-dispatch legacy saves remain unguarded.
+At 1.1.67 source-only, other generic and no-dispatch legacy saves remained unguarded.
 This is not global duplicate protection, recovery, identity migration or a
 cross-process lock. Previous-codec rollback fixtures passed offline, not as a
 live downgrade. Physical display, provider behavior and the milestones remain open.
@@ -2638,7 +2659,7 @@ path reports failure and leaves duplicate-containing fixture bytes untouched.
 The editor keeps its draft but only shows a generic unconfirmed-save message.
 At 1.1.64 a mixed keyword+policy request was not protected; 1.1.65 guards
 each write in a policy-containing HTTP batch. The strict display writer was guarded
-in 1.1.66; keyword saves and keyword-containing batches were guarded in 1.1.67. Source-only, other generic and no-dispatch legacy paths remain unguarded. No automatic recovery or global guarantee.
+in 1.1.66; keyword saves and keyword-containing batches were guarded in 1.1.67, and source saves and pool-settings batches in 1.1.68. Other generic and no-dispatch legacy paths remain unguarded. No automatic recovery or global guarantee.
 
 **Strict job snapshot guard (deployed in 1.1.63):** the actual composed
 recrawl, Vision and daily-feed writer refuses to replace a snapshot if either the
