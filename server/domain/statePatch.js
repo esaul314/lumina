@@ -104,7 +104,14 @@ const hasDurablePlaybackPreference = patch => patch !== null && typeof patch ===
   && Object.prototype.propertyIsEnumerable.call(patch, 'unratedPlaybackWeight')
   && isUnratedPlaybackWeight(/** @type {{unratedPlaybackWeight?: unknown}} */ (patch).unratedPlaybackWeight);
 
+// ponytail: reuse the strict writer for explicit, retryable exclusion saves.
+/** @param {unknown} patch */
+const hasDurableExclusions = patch => patch !== null && typeof patch === 'object'
+  && Object.prototype.propertyIsEnumerable.call(patch, 'excludedKeywords')
+  && Array.isArray(/** @type {{excludedKeywords?: unknown}} */ (patch).excludedKeywords);
+
 module.exports = {
+  hasDurableExclusions,
   hasDurablePlaybackPreference,
   hasDurableDisplayPreference,
   normalizeManualLocation,

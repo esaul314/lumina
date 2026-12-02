@@ -1087,6 +1087,41 @@ for (const endpoint of ['pool', 'config']) {
   }, { raw:{feeds:{A:[{url:'old-fixture'}]}, searchKeywords:{A:['before-fixture']}} }));
 }
 
+test('global exclusion guard preserves duplicates and retries an identical value', () => withBadgeFixture(async f => {
+  const clean = f.disk(), duplicate = structuredClone(clean);
+  duplicate.feeds.B = [{ ...duplicate.feeds.A[0], title: 'Other occurrence' }];
+  const before = JSON.stringify(duplicate, null, 2) + '\n';
+  fs.writeFileSync(f.jsonPath, before);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await f.patch({ excludedKeywords: ['fixture-exclusion'] });
+    assert.equal(result.status, 500, 'duplicate snapshot must not be reported as saved');
+    assert.deepEqual(f.h.state.excludedKeywords, ['fixture-exclusion'], 'memory may already have changed');
+    assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), before);
+  }
+  fs.writeFileSync(f.jsonPath, JSON.stringify(clean)); // Fixture-only conflict resolution.
+  assert.equal((await f.patch({ excludedKeywords: ['fixture-exclusion'] })).status, 200);
+  assert.deepEqual(f.disk().excludedKeywords, ['fixture-exclusion'], 'identical retry really persisted');
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, excludedKeywords: [] } }));
+
+test('global exclusion guard reports disk failures and persists identical mixed retry', () => withBadgeFixture(async f => {
+  const before = fs.readFileSync(f.jsonPath);
+  f.fail(true);
+  const input = { excludedKeywords: ['fixture-exclusion'], theme: 'dark' };
+  assert.equal((await f.patch(input)).status, 500);
+  assert.deepEqual(f.h.state.excludedKeywords, input.excludedKeywords);
+  assert.deepEqual(fs.readFileSync(f.jsonPath), before);
+  f.fail(false);
+  assert.equal((await f.patch(input)).status, 200);
+  assert.deepEqual(f.disk().excludedKeywords, input.excludedKeywords);
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, excludedKeywords: [] } }));
+
+test('global exclusion guard refuses proposed duplicate rows', () => withBadgeFixture(async f => {
+  const before = fs.readFileSync(f.jsonPath), collections = f.h.captured.domain.collections;
+  collections.B = [{ ...collections.A[0] }];
+  assert.equal((await f.patch({ excludedKeywords: ['fixture-exclusion'] })).status, 500);
+  assert.deepEqual(fs.readFileSync(f.jsonPath), before);
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, excludedKeywords: [] } }));
+
 test('keyword guard: proposed in-memory duplicate cannot overwrite clean disk', () => withBadgeFixture(async f => {
   const before = fs.readFileSync(f.jsonPath), collections = f.h.captured.domain.collections;
   collections.B = [{ ...collections.A[0] }];

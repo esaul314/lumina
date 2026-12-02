@@ -1,7 +1,7 @@
 // @ts-check
 
 const { randomUUID } = require('node:crypto');
-const { hasDurableDisplayPreference, hasDurablePlaybackPreference } = require('./statePatch.js');
+const { hasDurableDisplayPreference, hasDurableExclusions, hasDurablePlaybackPreference } = require('./statePatch.js');
 const { reduceDomainCommand } = require('./reducer.js');
 const { applyDomainState, buildDomainState, buildSnapshot, syncLegacySnapshot } = require('./snapshot.js');
 const { reduceAsyncSequentially } = require('../utils/asyncReduce.js');
@@ -375,7 +375,7 @@ function createDomainDispatcher({
     }
     const snapshot = applyReducerResult(reducerResult);
     const interpret = (command.type === 'set-pool-policy' || command.type === 'set-pool-keywords' || command.type === 'merge-pool-feed-config' || env.protectPoolBatch === true) ? interpretPolicyEffects
-      : command.type === 'patch-state' && (hasDurableDisplayPreference(command.payload) || hasDurablePlaybackPreference(command.payload)) ? interpretDisplayEffects
+      : command.type === 'patch-state' && (hasDurableDisplayPreference(command.payload) || hasDurableExclusions(command.payload) || hasDurablePlaybackPreference(command.payload)) ? interpretDisplayEffects
         : interpretEffects;
     const effectResults = await interpret(reducerResult.effects);
 
