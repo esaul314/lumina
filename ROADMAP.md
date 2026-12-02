@@ -143,7 +143,23 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.70, gallery image recovery
+## Current release — 1.1.71, faster gallery sorting
+
+Release source `d7e3c80` normalizes each filtered gallery sort key once rather
+than during every comparison. In a controlled 10,000-row synthetic test on
+Playwright at a 40% CPU cap, median title-sort projection fell from 391 ms to
+85 ms; author and score sorts also improved. The test is not a physical-TV
+benchmark. Scoped search/filter/sort and curation browser journeys, actual HTTP
+and domain tests, and 240 synthetic comparisons against the previous projection
+preserved ordering, missing-last behavior and inputs. No index, persistent cache
+or identity change was introduced.
+
+This does not solve original-image thumbnail bandwidth or accept G2.2. Physical
+display, provider behavior and live rollback remain unverified; other generic
+and no-dispatch legacy collection writers remain unguarded. The three
+commissioned milestones remain open.
+
+## Previous release — 1.1.70, gallery image recovery
 
 Release source `0464ccf` lets a failed gallery image load again when an
 explicit collection refresh successfully returns a fresh observation, even if
@@ -2818,6 +2834,13 @@ bounded payload/DOM/image loads, lazy thumbnails, visible progress, cancelled/ig
 obsolete responses, honest partial/unknown counts and context-preserving retry. Do
 not reuse full-pool endpoints as unbounded gallery payloads or add an index/database
 without measured need.
+
+**Sort projection increment (1.1.71):** precomputing transient normalized keys
+reduced a 10,000-row synthetic title-sort median from 391ms to 85ms on Playwright
+under the 40% cap, without an index or persistent cache. Existing ordering,
+filters and page contracts passed route/domain/browser and sampled old/new parity
+checks. These are not physical-TV measurements, a general memory-reduction
+claim, or full G2.2 acceptance.
 
 **Google cache integrity increment (1.1.69):** a small or cropped request used
 to populate the single per-photo playback cache, so a later full-screen request
