@@ -1153,11 +1153,40 @@ test('layout guard refuses duplicate rows newly present in memory', () => withBa
   assert.deepEqual(fs.readFileSync(f.jsonPath), before);
 }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, scaleMode: 'cover' } }));
 
-test('layout guard recognizes only own supported switch values', () => {
+for (const value of [0, 100]) {
+  test(`split crop guard: ${value} refuses duplicate disk and retries the same value`, () => withBadgeFixture(async f => {
+    const clean=f.disk(), duplicate=structuredClone(clean);
+    duplicate.feeds.B=[{...duplicate.feeds.A[0],title:'Other occurrence'}];
+    const before=JSON.stringify(duplicate,null,2)+'\n';fs.writeFileSync(f.jsonPath,before);
+    for(let attempt=0;attempt<2;attempt++) {
+      const response=await f.patch({splitCropPercent:value});
+      assert.equal(response.status,500,'unsafe snapshot must not report success');
+      assert.equal(f.h.state.splitCropPercent,value,'memory may already have changed');
+      assert.equal(fs.readFileSync(f.jsonPath,'utf8'),before);
+    }
+    fs.writeFileSync(f.jsonPath,JSON.stringify(clean)); // Fixture-only conflict resolution.
+    assert.equal((await f.patch({splitCropPercent:value})).status,200);
+    assert.equal(f.disk().splitCropPercent,value);
+    assert.equal(f.reconstruct().state.splitCropPercent,value);
+  },{raw:{feeds:{A:[{url:'old-fixture'}]},splitCropPercent:50}}));
+}
+
+test('split crop guard: registered socket failure and identical retry persist', () => withBadgeFixture(async f => {
+  const before=fs.readFileSync(f.jsonPath);f.fail(true);
+  f.listeners.get('change-split-crop')(75);await new Promise(setImmediate);
+  assert.equal(f.h.state.splitCropPercent,75);
+  assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+  f.fail(false);const writes=f.writes();
+  f.listeners.get('change-split-crop')(75);await new Promise(setImmediate);
+  assert.equal(f.writes(),writes+1);
+  assert.equal(f.disk().splitCropPercent,75);
+},{raw:{feeds:{A:[{url:'old-fixture'}]},splitCropPercent:50}}));
+
+test('layout guard recognizes only own supported preference values', () => {
   const { hasDurableLayoutPreference } = require('./domain/statePatch.js');
-  for (const patch of [{ scaleMode: 'cover' }, { scaleMode: 'contain' }, { splitPortrait: false }, { splitPortrait: true }])
+  for (const patch of [{ scaleMode: 'cover' }, { scaleMode: 'contain' }, { splitPortrait: false }, { splitPortrait: true }, { splitCropPercent: 0 }, { splitCropPercent: 100 }])
     assert.equal(hasDurableLayoutPreference(patch), true);
-  for (const patch of [null, {}, { splitPortrait: 'false' }, { scaleMode: 'invalid' }, { splitCropPercent: 20 }, Object.create({ scaleMode: 'cover' })])
+  for (const patch of [null, {}, { splitPortrait: 'false' }, { scaleMode: 'invalid' }, { splitCropPercent: -1 }, { splitCropPercent: 101 }, { splitCropPercent: 3.5 }, { splitCropPercent: '50' }, Object.create({ scaleMode: 'cover' })])
     assert.equal(hasDurableLayoutPreference(patch), false);
 });
 

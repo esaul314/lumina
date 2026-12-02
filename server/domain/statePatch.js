@@ -104,13 +104,15 @@ const hasDurablePlaybackPreference = patch => patch !== null && typeof patch ===
   && Object.prototype.propertyIsEnumerable.call(patch, 'unratedPlaybackWeight')
   && isUnratedPlaybackWeight(/** @type {{unratedPlaybackWeight?: unknown}} */ (patch).unratedPlaybackWeight);
 
-// ponytail: share the existing strict writer for the two supported layout switches.
+// ponytail: share the existing strict writer for supported layout preferences.
 /** @param {unknown} patch */
 const hasDurableLayoutPreference = patch => {
   if (patch === null || typeof patch !== 'object') return false;
-  const p = /** @type {{scaleMode?: unknown, splitPortrait?: unknown}} */ (patch);
+  const p = /** @type {{scaleMode?: unknown, splitPortrait?: unknown, splitCropPercent?: unknown}} */ (patch);
   return (Object.prototype.propertyIsEnumerable.call(p, 'scaleMode') && ['cover', 'contain'].includes(/** @type {string} */ (p.scaleMode)))
-    || (Object.prototype.propertyIsEnumerable.call(p, 'splitPortrait') && typeof p.splitPortrait === 'boolean');
+    || (Object.prototype.propertyIsEnumerable.call(p, 'splitPortrait') && typeof p.splitPortrait === 'boolean')
+    || (Object.prototype.propertyIsEnumerable.call(p, 'splitCropPercent') && typeof p.splitCropPercent === 'number'
+      && Number.isInteger(p.splitCropPercent) && p.splitCropPercent >= 0 && p.splitCropPercent <= 100);
 };
 
 // ponytail: reuse the strict writer for explicit, retryable exclusion saves.
