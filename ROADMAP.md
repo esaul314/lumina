@@ -143,7 +143,20 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.61, session-only consent without incidental saves
+## Current release — 1.1.62, no duplicate cleanup write during loading
+
+Release source `6dbc2d5` removes the loader's automatic rewrite of an existing
+duplicate-containing collections file. It retains the existing first-URL
+in-memory view and logs that later saves may discard duplicate occurrences.
+Actual-file fixtures preserve original bytes and inode, while runtime duplicates
+remain collapsed. Scheduled feed or Vision work and ordinary saves can still
+rewrite the file later; this is **not** a complete duplicate-loss guard or a
+membership migration. The actual 1.1.61 loader was separately shown to remove
+duplicates in an isolated downgrade fixture; protect and inspect latest data
+before any downgrade. Six other old-codec fixtures passed offline, not live.
+Physical TV and a live downgrade remain unverified.
+
+## Previous release — 1.1.61, session-only consent without incidental saves
 
 Release source `3532d39` stops an exact, changed fallback-consent-only patch
 from rewriting the collection snapshot. Consent remains boot-scoped; restarting
@@ -1907,8 +1920,8 @@ future explicit identity migration. Supported refresh/dedup/save paths must reta
 comments. Source-only: no deployment, live data edits or public sharing.
 
 **Storage review insight:** protecting only comment edits is insufficient when
-normal collection saves and startup deduplication share the same file. All three
-writers must use atomic replacement; partial-write/rename failures retain the
+normal collection saves and historical startup deduplication share the same file.
+The remaining writers must use atomic replacement; partial-write/rename failures retain the
 previous readable document. Restart qualification must inspect the stored file,
 with legacy duplicates seeded after earlier deduplicating serializers, not merely
 check normalized memory. Generated identity keys must round-trip through the
@@ -2479,10 +2492,11 @@ are separate session observations, not verified membership. Current first-URL
 projection can select different metadata in different scopes and must not be
 mistaken for source-qualified durable identity. The snapshot codec also keeps
 only the first exact URL **across local pools** on save; a shared occurrence in a
-later pool can be lost. On startup, the loader also rewrites a file containing
-such duplicates as a cleanup, before any later ordinary save. An isolated real-file
-fixture demonstrates that rewrite and preservation of unrelated fixture metadata;
-it does not prove any historical loss in a real library. This is a pre-existing
+later pool can be lost. Through 1.1.61 the loader also rewrote a duplicate-
+containing file on startup; an isolated old-loader fixture reproduces that loss.
+Release 1.1.62 removes that automatic loader write but still collapses duplicates
+in memory. Ordinary saves, including scheduled work after startup, may still
+discard them. The fixture does not prove historical loss in a real library. This is a pre-existing
 compatibility/data-loss risk, not permission to migrate or merge user data without
 the G0.2/G0.3 decisions and rollback. Private comments use a Google media ID where recognized, otherwise the
 exact URL, and are not returned in gallery rows. The multi-owner fixture in
@@ -2511,7 +2525,7 @@ source-qualified assets plus ordered per-feed occurrences: supports the intended
 journeys but requires every loader, writer, curation path and legacy client to
 preserve or reject the new contract. A new top-level field alone is unsafe because
 the old snapshot writer reconstructs a limited field set. A version marker alone
-is not a legacy-writer fence: the current loader may still rewrite duplicate feeds.
+is not a legacy-writer fence: the 1.1.61 and older loader can rewrite duplicate feeds.
 Evaluate the narrow guard first, without claiming it makes multi-feed membership
 work. Any eventual migration needs conflict-visible fixtures, protected fresh
 backup, actual old-loader and old-writer downgrade tests, a fail-closed compatibility
@@ -2540,8 +2554,8 @@ so a changed exact consent-only patch no longer asks the collection writer to
 rewrite unrelated photos. An isolated actual-route/dispatcher/codec fixture showed
 the old writer could remove a later duplicate occurrence; the new path leaves the
 fixture bytes untouched. Mixed settings still persist under their existing rules.
-This does not protect duplicate-containing data from startup cleanup or other
-saves, and no-dispatch legacy fallback remains unchanged.
+This alone did not protect duplicate-containing data from startup cleanup or
+other saves, and no-dispatch legacy fallback remains unchanged.
 
 **Job-only safety increment (deployed in 1.1.56):** `7333026` makes explicit
 recrawl and Vision analysis use the existing strict writer and report an
@@ -2556,8 +2570,8 @@ failure, success and the visible warning;
 generic writers retain their prior contracts; the daily path was changed in 1.1.57. Full
 non-browser checks and focused browser qualification passed. The full browser suite
 passed before the last two focused UI changes; actual provider and physical display
-behavior remain unverified. This does not guard startup or ordinary snapshots and
-does not close G0.2/G0.3.
+behavior remain unverified. This increment did not guard startup or ordinary
+snapshots and does not close G0.2/G0.3.
 
 **Daily-feed safety increment (deployed in 1.1.57):** `f9e62a1` extends the existing
 strict collection-save adapter to the daily changed-feed path, forwarding its
