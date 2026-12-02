@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { permanentGalleryRequest, readPermanentGallery, emptyGallerySelection, updateGallerySelection, GALLERY_SELECTION_LIMIT } from '../../state/permanentGallery.js';
+import { permanentGalleryRequest, readPermanentGallery, galleryThumbnailUrl, emptyGallerySelection, updateGallerySelection, GALLERY_SELECTION_LIMIT } from '../../state/permanentGallery.js';
 import './permanentGallery.css';
 import PhotoCommentEditor from './PhotoCommentEditor';
 import PhotoCurationEditor from './PhotoCurationEditor';
@@ -8,10 +8,15 @@ import PhotoCurationEditor from './PhotoCurationEditor';
 function GalleryImage({ photo, expanded = false }) {
   // ponytail: a fresh gallery observation retries a failed image without a counter or timer.
   const [failedPhoto, setFailedPhoto] = useState(null);
+  const source = expanded ? photo.url : galleryThumbnailUrl(photo.url);
   return <div className={`gallery-media${expanded ? ' gallery-media-expanded' : ''}`}>
     {failedPhoto === photo ? <span role="status">Image unavailable · collection unchanged</span>
-      : <img src={photo.url} alt={photo.title} loading={expanded ? 'eager' : 'lazy'}
-        referrerPolicy="no-referrer" onError={() => setFailedPhoto(photo)} />}
+      : <img src={source} alt={photo.title} loading={expanded ? 'eager' : 'lazy'}
+        referrerPolicy="no-referrer" onError={event => {
+          // ponytail: a rejected variant gets one attempt at the unmodified source.
+          if (source !== photo.url && event.currentTarget.getAttribute('src') === source) event.currentTarget.src = photo.url;
+          else setFailedPhoto(photo);
+        }} />}
   </div>;
 }
 

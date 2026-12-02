@@ -3442,6 +3442,67 @@ async function runGalleryUx(browser) {
   console.log('PASS: image-first Gallery compact defaults, explicit library/search/filter reset, inspector return and selection review/clear keyboard journey');
 }
 
+async function runGalleryThumbnails(browser) {
+  await withFixture(browser, async ({page, fixture}) => {
+    const suffix='?q=80&w=2560&auto=format&fit=crop';
+    const original=name=>'https://images.unsplash.com/photo-fixture-'+name+suffix;
+    const variant=name=>original(name).replace('w=2560','w=512');
+    const signed=original('signed')+'&s=signature';
+    fixture.collections.Fixture=[
+      {...photo('fallback'),url:original('fallback'),loved:true,title:'Fallback'},
+      {...photo('variant'),url:original('variant'),loved:true,title:'Variant'},
+      {...photo('signed'),url:signed,loved:true,title:'Signed'},
+      {...photo('recover'),url:original('recover'),loved:true,title:'Recover'}
+    ];
+    const before=JSON.stringify(fixture.collections),writes=fixture.persistence.collections.length;
+    const remote=await page.context().newPage(), requests=[];
+    let recover=false;
+    try {
+      await remote.setViewportSize({width:320,height:850});
+      await remote.route('https://images.unsplash.com/**',route=>{
+        const url=route.request().url();requests.push(url);
+        const fail=url===variant('fallback') || (!recover && [variant('recover'),original('recover')].includes(url));
+        return fail ? route.fulfill({status:503,headers:{'cache-control':'no-store'},body:'unavailable'})
+          : route.fulfill({status:200,contentType:'image/svg+xml',headers:{'cache-control':'no-store'},body:'<svg xmlns="http://www.w3.org/2000/svg" width="512" height="288"><rect width="512" height="288" fill="#357"/></svg>'});
+      });
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      const fallback=gallery.getByRole('button',{name:'Open Fallback',exact:true});
+      await fallback.scrollIntoViewIfNeeded();
+      await expect(fallback.locator('img')).toHaveAttribute('src',original('fallback'));
+      await expect.poll(()=>requests.includes(variant('fallback')) && requests.includes(original('fallback'))).toBe(true);
+      const v=gallery.getByRole('button',{name:'Open Variant',exact:true});
+      await v.scrollIntoViewIfNeeded();
+      await expect(v.locator('img')).toHaveAttribute('src',variant('variant'));
+      await expect.poll(()=>requests.includes(variant('variant'))).toBe(true);
+      const sign=gallery.getByRole('button',{name:'Open Signed',exact:true});
+      await sign.scrollIntoViewIfNeeded();
+      await expect(sign.locator('img')).toHaveAttribute('src',signed);
+      const failed=gallery.getByRole('button',{name:'Open Recover',exact:true});
+      await failed.scrollIntoViewIfNeeded();
+      await expect(failed.getByRole('status')).toContainText('Image unavailable');
+      assert(requests.includes(variant('recover')) && requests.includes(original('recover')));
+      await gallery.getByRole('checkbox',{name:'Select Variant',exact:true}).check();
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      await v.click();
+      const inspector=remote.getByRole('dialog',{name:'Collection image inspector'});
+      await expect(inspector.locator('img')).toHaveAttribute('src',original('variant'));
+      await expect.poll(()=>requests.includes(original('variant'))).toBe(true);
+      await inspector.getByRole('button',{name:'Back to Gallery',exact:true}).click();
+      recover=true;await openGalleryOptions(gallery);
+      await gallery.getByRole('button',{name:'Refresh collection',exact:true}).click();
+      await failed.scrollIntoViewIfNeeded();
+      await expect(failed.locator('img')).toHaveAttribute('src',variant('recover'));
+      await expect.poll(()=>requests.filter(url=>url===variant('recover')).length).toBe(2);
+      assert.equal(JSON.stringify(fixture.collections),before,'display projection never mutates collection identity');
+      assert.equal(fixture.persistence.collections.length,writes,'no collection write');
+    } finally {await remote.close();}
+  });
+  console.log('PASS: known Unsplash thumbnail, fallback, original inspector and retained identity');
+}
+
 async function runGalleryImageRetry(browser) {
   await withFixture(browser, async ({page, fixture}) => {
     fixture.collections.Fixture = [{...photo('recover'), loved:true, title:'Recoverable'}];
@@ -6152,6 +6213,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_SOURCE_COMPACT==='1'){await runCompactSourceEditors(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SOURCE_DUPLICATES==='1'){await runSourceDuplicateSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SOURCE_SETUP==='1'){await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_THUMBNAILS==='1'){await runGalleryThumbnails(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_IMAGE_RETRY==='1'){await runGalleryImageRetry(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_INSPECTOR==='1'){await runGalleryInspector(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_RECONCILE_GUARDS==='1'){await runCurationReconciliationGuards(browser);return;}
@@ -6243,6 +6305,7 @@ async function main() {
     await runHeaderCase(browser);
     await runGalleryUx(browser);
     await runGalleryExperience(browser);
+    await runGalleryThumbnails(browser);
     await runGalleryImageRetry(browser);
     await runGalleryInspector(browser);
     await runScenicPoolCreation(browser);
