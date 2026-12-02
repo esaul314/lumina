@@ -32,11 +32,15 @@ function buildCategoryCounts(categories, collections) {
 
 
 // A completed pass can be degraded without inventing another lifecycle state.
-const buildRecrawlCompleteMessage = ({ providerFailures = [] } = {}) => providerFailures.length
-  ? 'Feed recrawl completed with warnings: ' + providerFailures
-      .map(({ provider, kind, status }) => `${provider} (${kind}${status ? `, HTTP ${status}` : ''})`)
-      .join('; ') + '. Cached photos remain available.'
-  : 'Feed recrawl completed successfully.';
+const buildRecrawlCompleteMessage = ({ providerFailures = [], updatedAny } = {}) => {
+  const summary = providerFailures.length
+    ? 'Feed recrawl completed with warnings: ' + providerFailures
+        .map(({ provider, kind, status }) => `${provider} (${kind}${status ? `, HTTP ${status}` : ''})`)
+        .join('; ') + '. Cached photos remain available.'
+    : 'Feed recrawl completed successfully.';
+  // ponytail: a no-update pass does not rewrite the snapshot or confirm earlier saves.
+  return updatedAny === false ? summary + ' No new photos; the in-memory feed was not saved by this pass.' : summary;
+};
 
 async function executeRecrawlPass({
   state,
@@ -145,7 +149,7 @@ function createRecrawlJobService({
         io.emit(LEGACY_RECRAWL_COMPLETE_EVENT, {
           success: true,
           count: job.result?.visibleCount || 0,
-          ...(job.result?.providerFailures?.length ? { message: job.progress.message } : {})
+          ...(job.result?.providerFailures?.length || job.result?.updatedAny === false ? { message: job.progress.message } : {})
         });
       }
 

@@ -935,6 +935,38 @@ for (const fail of [true, false]) {
   }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
 }
 
+test('recrawl after failed save does not imply a no-update pass saved the in-memory feed', () => withBadgeFixture(async f => {
+  const { createRecrawlJobService } = require('./jobs/recrawl.js');
+  const collections = f.h.captured.domain.collections, events = [], before = f.disk();
+  let nextId = 0, calls = 0;
+  const service = createRecrawlJobService({ ...f.h.captured.recrawl,
+    io:{emit:(event,payload) => events.push({event,payload})},
+    crawlCollections:async () => ++calls === 1
+      ? {updatedCollections:{A:[{url:'fresh-fixture'}]},updatedAny:true}
+      : {updatedCollections:{A:collections.A},updatedAny:false},
+    buildActiveFeed:(_categories, rows) => rows.A,
+    getActiveCategories:() => ['A'], broadcastStateSync:() => {},
+    triggerImageAnalysisBackground:async () => {}, createJobId:() => `recrawl-retry-${++nextId}`
+  });
+  f.fail(true); await service.submit({categories:['A']}); await service.waitForIdle();
+  assert.equal(service.getLatestJob().status, 'failed');
+  assert.equal(collections.A[0].url, 'fresh-fixture');
+  assert.deepEqual(f.disk(), before);
+  f.fail(false); await service.submit({categories:['A']}); await service.waitForIdle();
+  const retry = service.getLatestJob();
+  assert.equal(retry.status, 'succeeded');
+  assert.equal(retry.result.updatedAny, false);
+  assert.match(retry.progress.message, /not saved by this pass/i);
+  assert.equal(f.writes(), 1, 'no new implicit persistence');
+  assert.deepEqual(f.disk(), before);
+  const legacy = events.filter(({event}) => event === 'recrawl-complete').at(-1).payload;
+  assert.equal(legacy.success, true);
+  assert.equal(legacy.message, retry.progress.message);
+  const { createRecrawlFeedback, observeRecrawlEvent } = await loadJobStatus();
+  const visible = observeRecrawlEvent(createRecrawlFeedback(), 'job-status', retry);
+  assert.equal(visible.message, retry.progress.message);
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
+
 test('direct recrawl uses strict job persistence while daily refresh keeps its legacy adapter', () => withBadgeFixture(async f => {
   f.fail(true);
   await f.h.captured.domain.runCrawler({categories:['A']});

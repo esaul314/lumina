@@ -231,6 +231,7 @@ async function runRecrawlJobTests(assertAsyncTest) {
       assert.strictEqual(terminal.status, 'succeeded');
       assert.deepStrictEqual(terminal.result.providerFailures, providerFailures);
       assert.match(terminal.progress.message, /warnings: reddit \(policy, HTTP 403\)/);
+      assert.strictEqual(terminal.progress.message.includes('not saved by this pass'), !updatedAny);
       assert.ok(terminal.completedAt);
       const legacy = emitted.findLast(({ event }) => event === 'recrawl-complete').payload;
       assert.strictEqual(legacy.success, true);
@@ -242,8 +243,9 @@ async function runRecrawlJobTests(assertAsyncTest) {
       await service.submit({});
       await service.waitForIdle();
       assert.strictEqual(service.getLatestJob().result.providerFailures, undefined);
-      assert.strictEqual(service.getLatestJob().progress.message, 'Feed recrawl completed successfully.');
-      assert.strictEqual(emitted.findLast(({ event }) => event === 'recrawl-complete').payload.message, undefined);
+      const expected = 'Feed recrawl completed successfully.' + (updatedAny ? '' : ' No new photos; the in-memory feed was not saved by this pass.');
+      assert.strictEqual(service.getLatestJob().progress.message, expected);
+      assert.strictEqual(emitted.findLast(({ event }) => event === 'recrawl-complete').payload.message, updatedAny ? undefined : expected);
     });
 
     await assertAsyncTest(`daily feed refresh exposes warnings with updatedAny=${updatedAny} without extra persistence`, async () => {
