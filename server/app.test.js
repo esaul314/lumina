@@ -623,10 +623,10 @@ test('actual weather composition retains periodic cache, cold HTTP fails/retries
 
 // Badge contract: actual app adapters, REST/socket registration and codec, with
 // only task-owned paths. No daemon, private configuration or provider is opened.
-async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = false, oldDefault = false, oldWeight = false, disableConsentGuard = false } = {}) {
+async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = false, oldDefault = false, oldWeight = false, disableConsentGuard = false, sharedDir } = {}) {
   const os = require('node:os'), http = require('node:http');
   const { createRequire } = require('node:module');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-badge-'));
+  const dir = sharedDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-badge-'));
   let server;
   try {
   const jsonPath = path.join(dir, 'collections.json');
@@ -711,7 +711,7 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
       server?.closeAllConnections();
       if (server?.listening) await new Promise(resolve => server.close(resolve));
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      if (!sharedDir) fs.rmSync(dir, { recursive: true, force: true });
     }
   }
 }
@@ -786,6 +786,65 @@ test('consent revisions change on dispatcher restart', () => withBadgeFixture(as
   const stale = await f.consent({ enabled: true, expectedRevision: previousBoot });
   assert.equal(stale.status, 409);
   assert.equal(f.h.state.allowOpenAiFallback, false);
+}));
+
+// Characterization, not a promise of durable consent: only revisions are
+// explicitly documented as boot-scoped. Two fresh Node processes share a
+// task-owned snapshot; neither starts production services or uses live data.
+test('consent isolated process worker', { skip: !process.env.LUMINA_CONSENT_FIXTURE_PHASE }, async () => {
+  const dir = process.env.LUMINA_CONSENT_FIXTURE_DIR;
+  assert.ok(dir);
+  await withBadgeFixture(async f => {
+    const revisionFile = path.join(dir, 'prior-revision');
+    if (process.env.LUMINA_CONSENT_FIXTURE_PHASE === 'write') {
+      const result = await f.consent({ enabled: true, expectedRevision: f.h.state.fallbackConsentRevision });
+      assert.equal(result.status, 200);
+      assert.equal(f.h.state.allowOpenAiFallback, true);
+      assert.equal(Object.hasOwn(f.disk(), 'allowOpenAiFallback'), false);
+      fs.writeFileSync(revisionFile, result.body.fallbackConsentRevision);
+    } else {
+      assert.equal(process.env.LUMINA_CONSENT_FIXTURE_PHASE, 'restart');
+      const previous = fs.readFileSync(revisionFile, 'utf8');
+      assert.equal(f.h.state.allowOpenAiFallback, false);
+      assert.notEqual(f.h.state.fallbackConsentRevision.split(':')[0], previous.split(':')[0]);
+      const stale = await f.consent({ enabled: true, expectedRevision: previous });
+      assert.equal(stale.status, 409);
+      assert.equal(stale.body.code, 'STALE_CONSENT_REVISION');
+      assert.equal(f.h.state.allowOpenAiFallback, false);
+    }
+  }, { sharedDir: dir });
+});
+
+test('consent characterization across fresh Node processes', () => {
+  const { spawnSync } = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lumina-consent-process-'));
+  try {
+    for (const phase of ['write', 'restart']) {
+      const child = spawnSync(process.execPath, ['--test', '--test-name-pattern', '^consent isolated process worker$', __filename], {
+        env: { ...process.env, LUMINA_CONSENT_FIXTURE_DIR: dir, LUMINA_CONSENT_FIXTURE_PHASE: phase },
+        encoding: 'utf8', timeout: 20000
+      });
+      assert.equal(child.status, 0, `${phase} worker failed: ${child.error || ''}\n${child.stdout}\n${child.stderr}`);
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('consent writer failure characterizes best-effort and mixed patch behavior', () => withBadgeFixture(async f => {
+  f.fail(true); // Inject at the codec boundary, before real filesystem I/O.
+  const initial = f.h.state.fallbackConsentRevision;
+  const consent = await f.consent({ enabled: true, expectedRevision: initial });
+  assert.equal(consent.status, 200);
+  assert.equal(f.h.state.allowOpenAiFallback, true);
+  assert.notEqual(f.h.state.fallbackConsentRevision, initial);
+  assert.equal(f.writes(), 1);
+  const revision = f.h.state.fallbackConsentRevision;
+  const mixed = await f.patch({ allowOpenAiFallback: false, widgets: { qrcode: true } });
+  assert.equal(mixed.status, 500);
+  assert.equal(mixed.body.error, 'Fixture disk unavailable');
+  assert.equal(f.h.state.allowOpenAiFallback, false);
+  assert.equal(f.h.state.widgets.qrcode, true);
+  assert.notEqual(f.h.state.fallbackConsentRevision, revision);
+  assert.equal(f.writes(), 2);
 }));
 
 test('concurrent guarded consent writes admit only one revision owner', () => withBadgeFixture(async f => {
