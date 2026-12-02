@@ -1101,6 +1101,7 @@ test('global exclusion guard preserves duplicates and retries an identical value
   fs.writeFileSync(f.jsonPath, JSON.stringify(clean)); // Fixture-only conflict resolution.
   assert.equal((await f.patch({ excludedKeywords: ['fixture-exclusion'] })).status, 200);
   assert.deepEqual(f.disk().excludedKeywords, ['fixture-exclusion'], 'identical retry really persisted');
+  assert.deepEqual(f.reconstruct().state.excludedKeywords, ['fixture-exclusion'], 'fresh reconstruction retains the exclusion');
 }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, excludedKeywords: [] } }));
 
 test('global exclusion guard reports disk failures and persists identical mixed retry', () => withBadgeFixture(async f => {
