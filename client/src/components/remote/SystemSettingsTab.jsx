@@ -716,7 +716,7 @@ function GeneralSettingsTab({
           </div>
         ) : visionAnalysisStatus === 'success' ? (
           <div style={{ background: 'rgba(16, 185, 129, 0.12)', border: '1px solid #10b981', padding: '12px', borderRadius: '12px', color: '#10b981', textAlign: 'center', fontSize: '0.85rem', fontWeight: 500 }}>
-            ✓ Vision Analysis Completed! Tagged {visionAnalysisCount} photos.
+            ✓ {visionAnalysisMessage || 'Vision analysis completed successfully.'} Tagged {visionAnalysisCount} photos.
           </div>
         ) : visionAnalysisStatus === 'error' ? (
           <div style={{ background: 'rgba(239, 68, 68, 0.12)', border: '1px solid #ef4444', padding: '12px', borderRadius: '12px', color: '#ef4444', textAlign: 'center', fontSize: '0.85rem', fontWeight: 500 }}>

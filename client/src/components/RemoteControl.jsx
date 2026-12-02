@@ -250,6 +250,22 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
   const [tumblrApiStatus, setTumblrApiStatus] = useState('idle'); // idle, success, error
   const [visionAnalysisCount, setVisionAnalysisCount] = useState(0);
   const [visionAnalysisMessage, setVisionAnalysisMessage] = useState('');
+  const visionResetTimer = useRef(null);
+  const visionRequestRef = useRef(null);
+  const visionObservedRef = useRef(createRecrawlFeedback());
+  useEffect(() => () => { visionRequestRef.current = null; }, []);
+  const clearVisionReset = () => {
+    clearTimeout(visionResetTimer.current);
+    visionResetTimer.current = null;
+  };
+  const scheduleVisionReset = () => {
+    clearVisionReset();
+    visionResetTimer.current = setTimeout(() => {
+      setVisionAnalysisStatus('idle');
+      setVisionAnalysisMessage('');
+      visionResetTimer.current = null;
+    }, 4000);
+  };
   const scheduleTokenStatusReset = (setStatus) => {
     setTimeout(() => setStatus('idle'), 4000);
   };
@@ -268,13 +284,6 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
   useEffect(() => {
     if (!socket) return;
 
-    const scheduleStatusReset = (setStatus, setMessage) => {
-      setTimeout(() => {
-        setStatus('idle');
-        setMessage('');
-      }, 4000);
-    };
-
     const jobStatusTargets = {
       'vision-analysis': {
         setStatus: setVisionAnalysisStatus,
@@ -289,13 +298,14 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
         return;
       }
 
+      clearVisionReset();
       target.setStatus(update.status);
       target.setMessage(update.message);
       if (update.count !== undefined) {
         target.setCount(update.count);
       }
       if (update.reset) {
-        scheduleStatusReset(target.setStatus, target.setMessage);
+        scheduleVisionReset();
       }
     };
 
@@ -303,6 +313,24 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
       const handleJobEvent = (payload) => {
         setRecrawl(current => observeRecrawlEvent(current, event, payload));
         const projected = projectJobEvent(event, payload);
+        const pending = visionRequestRef.current;
+        if (projected?.type === 'vision-analysis' && projected.update) {
+          const valid = typeof payload?.id === 'string' && payload.id.trim()
+            && typeof payload.requestedAt === 'string' && Number.isFinite(Date.parse(payload.requestedAt))
+            && ['queued', 'running', 'succeeded', 'failed'].includes(payload.status);
+          if (!valid) {
+            if (pending) pending.ambiguous = true;
+            // ponytail: legacy updates cannot order themselves against an identified job.
+            if (visionObservedRef.current.job) return;
+          } else {
+            const before = visionObservedRef.current;
+            const after = observeRecrawlEvent(before, 'job-status', { ...payload, type: 'recrawl' });
+            if (after === before) return;
+            visionObservedRef.current = after;
+            if (pending) pending.feedback = observeRecrawlEvent(pending.feedback, 'job-status', { ...payload, type: 'recrawl' });
+          }
+          if (pending) pending.seen = true;
+        }
         applyJobUpdate(projected?.type, projected?.update);
       };
 
@@ -341,6 +369,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
     });
 
     return () => {
+      clearVisionReset();
       jobEventHandlers.forEach(([event, handler]) => socket.off(event, handler));
       credentialSaveHandlers.forEach(([event, handler]) => socket.off(event, handler));
     };
@@ -359,18 +388,44 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
   };
 
   const handleVisionAnalysis = async () => {
+    if (visionRequestRef.current) return;
+    clearVisionReset();
+    const request = {};
+    const pending = { request, feedback: beginRecrawlRequest(createRecrawlFeedback(), request), seen: false, ambiguous: false };
+    visionRequestRef.current = pending;
     setVisionAnalysisStatus('loading');
     setVisionAnalysisMessage('Queueing vision analysis...');
     const response = await actions.triggerVisionAnalysis();
-    if (response?.job?.status === 'succeeded') {
-      setVisionAnalysisStatus('success');
-      setVisionAnalysisCount(response.job.result?.taggedCount || 0);
-      setVisionAnalysisMessage(response.job.progress?.message || 'Vision analysis completed successfully.');
-      setTimeout(() => {
-        setVisionAnalysisStatus('idle');
-        setVisionAnalysisMessage('');
-      }, 4000);
+    if (visionRequestRef.current !== pending) return;
+    visionRequestRef.current = null;
+    // The identity reducer validates the receipt before any presentation claim.
+    const receipt = response?.job?.type === 'vision-analysis' ? response.job : null;
+    const normalized = receipt ? { ...receipt, type: 'recrawl' } : null;
+    const valid = normalized && observeRecrawlEvent(createRecrawlFeedback(), 'job-status', normalized).job;
+    if (!pending.seen && (!valid || pending.ambiguous)) {
+      // No receipt is not proof of failure; never automatically retry.
+      setVisionAnalysisStatus('error');
+      setVisionAnalysisMessage('Vision request not confirmed; a job may already be running.');
+      scheduleVisionReset();
+      return;
     }
+    // ponytail: reuse the existing identity/phase ordering rather than trusting arrival order.
+    if (pending.seen) {
+      if (pending.ambiguous || !valid) return;
+      const before = pending.feedback;
+      const after = finishRecrawlRequest(before, request, { job: normalized });
+      if (after.job === before.job) return;
+    }
+    const before = visionObservedRef.current;
+    const after = observeRecrawlEvent(before, 'job-status', normalized);
+    if (before.job && after === before) return;
+    const update = projectJobEvent('job-status', receipt)?.update;
+    if (!update) return;
+    visionObservedRef.current = after;
+    setVisionAnalysisStatus(update.status);
+    setVisionAnalysisMessage(update.message);
+    if (update.count !== undefined) setVisionAnalysisCount(update.count);
+    if (update.reset) scheduleVisionReset();
   };
 
   const handleSaveUseapiToken = async () => {

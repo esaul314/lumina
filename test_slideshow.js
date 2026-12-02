@@ -1583,10 +1583,92 @@ async function runRecrawlFeedback(browser) {
       // Adjacent modern Vision status/reset retains its original independent behavior.
       emit('job-status', { type: 'vision-analysis', status: 'running', progress: { message: 'Fixture vision running' } });
       await expect(admin.getByText('Fixture vision running', { exact: true })).toBeVisible();
-      emit('job-status', { type: 'vision-analysis', status: 'succeeded', result: { taggedCount: 2 } });
-      await expect(admin.getByText('✓ Vision Analysis Completed! Tagged 2 photos.', { exact: true })).toBeVisible();
+      for (const [message, count] of [
+        ['No analysis results were returned; no metadata was saved.', 0],
+        ['Analysis completed; 1 photo returned no result.', 2],
+        ['Vision analysis completed successfully.', 3]
+      ]) {
+        emit('job-status', { type: 'vision-analysis', status: 'succeeded', progress: { message }, result: { taggedCount: count } });
+        await expect(admin.getByText(`✓ ${message} Tagged ${count} photos.`, { exact: true })).toBeVisible();
+        await admin.clock.fastForward(5000);
+      }
+      // An older completion's reset must not erase a newer running job.
+      emit('job-status', { type: 'vision-analysis', status: 'succeeded', progress: { message: 'Earlier completion' }, result: { taggedCount: 1 } });
+      await expect(admin.getByText('✓ Earlier completion Tagged 1 photos.', { exact: true })).toBeVisible();
+      await admin.clock.fastForward(2000);
+      emit('job-status', { type: 'vision-analysis', status: 'running', progress: { message: 'Newer analysis running' } });
+      await admin.clock.fastForward(2500);
+      await expect(admin.getByText('Newer analysis running', { exact: true })).toBeVisible();
+      emit('job-status', { type: 'vision-analysis', status: 'failed', error: 'Fixture save not confirmed' });
+      await expect(admin.getByText('✗ Fixture save not confirmed', { exact: true })).toBeVisible();
       await admin.clock.fastForward(5000); await expect(admin.getByRole('button', { name: 'Run Vision Analysis', exact: true })).toBeVisible();
       await expect(status).toContainText('Fixture provider unavailable');
+      // A refused request without a job event must not spin forever or claim failure.
+      await admin.route('**/api/jobs/vision-analysis', route => route.fulfill({ status: 503, json: { error: 'Fixture dispatcher unavailable' } }));
+      await admin.getByRole('button', { name: 'Run Vision Analysis', exact: true }).click();
+      await expect(admin.getByText('✗ Vision request not confirmed; a job may already be running.', { exact: true })).toBeVisible();
+      await admin.clock.fastForward(5000);
+      await admin.unroute('**/api/jobs/vision-analysis');
+      // A malformed receipt is unconfirmed, not a perpetual queue.
+      await admin.route('**/api/jobs/vision-analysis', route => route.fulfill({ status: 202, json: { job: { status: 'succeeded' } } }));
+      await admin.getByRole('button', { name: 'Run Vision Analysis', exact: true }).click();
+      await expect(admin.getByText('✗ Vision request not confirmed; a job may already be running.', { exact: true })).toBeVisible();
+      await admin.clock.fastForward(5000); await admin.unroute('**/api/jobs/vision-analysis');
+      // A valid failed receipt must expose the failure even without a socket event.
+      await admin.route('**/api/jobs/vision-analysis', route => route.fulfill({ status: 202, json: { job: { id: 'vision-receipt-fail', type: 'vision-analysis', requestedAt: '2026-12-02T11:58:00.000Z', status: 'failed', error: 'Vision receipt failure' } } }));
+      await admin.getByRole('button', { name: 'Run Vision Analysis', exact: true }).click();
+      await expect(admin.getByText('✗ Vision receipt failure', { exact: true })).toBeVisible();
+      await admin.clock.fastForward(5000); await admin.unroute('**/api/jobs/vision-analysis');
+      // A rejected stale event cannot hide an unconfirmed request.
+      let staleHeld;
+      await admin.route('**/api/jobs/vision-analysis', route => { staleHeld = route; });
+      await admin.getByRole('button', { name: 'Run Vision Analysis', exact: true }).click();
+      await expect.poll(() => staleHeld).toBeTruthy();
+      emit('job-status', { id: 'vision-stale-before-request', type: 'vision-analysis', requestedAt: '2026-12-02T11:57:00.000Z', status: 'succeeded', progress: { message: 'Stale event' }, result: { taggedCount: 2 } });
+      await staleHeld.abort();
+      await expect(admin.getByText('✗ Vision request not confirmed; a job may already be running.', { exact: true })).toBeVisible();
+      await admin.clock.fastForward(5000); await admin.unroute('**/api/jobs/vision-analysis');
+      // A delayed HTTP success must not overwrite a newer observed failure.
+      let heldVision;
+      await admin.route('**/api/jobs/vision-analysis', route => { heldVision = route; });
+      await admin.getByRole('button', { name: 'Run Vision Analysis', exact: true }).click();
+      await expect.poll(() => heldVision).toBeTruthy();
+      emit('job-status', { id: 'vision-newer', requestedAt: '2026-12-02T12:01:00.000Z', type: 'vision-analysis', status: 'failed', error: 'Newer Vision save failure' });
+      await expect(admin.getByText('✗ Newer Vision save failure', { exact: true })).toBeVisible();
+      // A stale socket event must not replace a newer terminal observation.
+      emit('job-status', { id: 'vision-stale', requestedAt: '2026-12-02T11:59:00.000Z', type: 'vision-analysis', status: 'succeeded', progress: { message: 'Stale Vision success' }, result: { taggedCount: 1 } });
+      await expect(admin.getByText('✗ Newer Vision save failure', { exact: true })).toBeVisible();
+      const visionResponse = admin.waitForResponse(response => response.url().endsWith('/api/jobs/vision-analysis'));
+      await heldVision.fulfill({ status: 202, json: { job: { id: 'vision-older', requestedAt: '2026-12-02T12:00:00.000Z', type: 'vision-analysis', status: 'succeeded', progress: { message: 'Older Vision success' }, result: { taggedCount: 1 } } } });
+      await visionResponse; await admin.clock.fastForward(500);
+      await expect(admin.getByText('✗ Newer Vision save failure', { exact: true })).toBeVisible();
+      await admin.clock.fastForward(5000);
+      await admin.unroute('**/api/jobs/vision-analysis');
+      // A genuinely newer receipt must still be allowed to advance an older event.
+      heldVision = null;
+      await admin.route('**/api/jobs/vision-analysis', route => { heldVision = route; });
+      await admin.getByRole('button', { name: 'Run Vision Analysis', exact: true }).click();
+      await expect.poll(() => heldVision).toBeTruthy();
+      emit('job-status', { id: 'vision-prior', requestedAt: '2026-12-02T12:02:00.000Z', type: 'vision-analysis', status: 'failed', error: 'Prior failure' });
+      await expect(admin.getByText('✗ Prior failure', { exact: true })).toBeVisible();
+      const newerResponse = admin.waitForResponse(response => response.url().endsWith('/api/jobs/vision-analysis'));
+      await heldVision.fulfill({ status:  202, json: { job: { id: 'vision-later', requestedAt: '2026-12-02T12:03:00.000Z', type: 'vision-analysis', status: 'succeeded', progress: { message: 'Newer Vision success' }, result: { taggedCount: 2 } } } });
+      await newerResponse;
+      await expect(admin.getByText('✓ Newer Vision success Tagged 2 photos.', { exact: true })).toBeVisible();
+      // Once the receipt settles, older socket jobs and phase regressions stay stale.
+      emit('job-status', { id: 'vision-prior', requestedAt: '2026-12-02T12:02:00.000Z', type: 'vision-analysis', status: 'failed', error: 'Stale after receipt' });
+      await expect(admin.getByText('✓ Newer Vision success Tagged 2 photos.', { exact: true })).toBeVisible();
+      emit('job-status', { id: 'vision-later', requestedAt: '2026-12-02T12:03:00.000Z', type: 'vision-analysis', status: 'running', progress: { message: 'Stale phase' } });
+      await expect(admin.getByText('✓ Newer Vision success Tagged 2 photos.', { exact: true })).toBeVisible();
+      emit('job-status', { id: 'vision-latest', requestedAt: '2026-12-02T12:04:00.000Z', type: 'vision-analysis', status: 'running', progress: { message: 'Latest Vision running' } });
+      await expect(admin.getByText('Latest Vision running', { exact: true })).toBeVisible();
+      emit('job-status', { id: 'vision-latest', requestedAt: '2026-12-02T12:04:00.000Z', type: 'vision-analysis', status: 'failed', error: 'Latest Vision failed' });
+      await expect(admin.getByText('✗ Latest Vision failed', { exact: true })).toBeVisible();
+      // An unscoped legacy event cannot supersede a known modern job.
+      emit('job-status', { type: 'vision-analysis', status: 'succeeded', progress: { message: 'Unscoped stale success' }, result: { taggedCount: 9 } });
+      await expect(admin.getByText('✗ Latest Vision failed', { exact: true })).toBeVisible();
+      await admin.clock.fastForward(5000);
+      await admin.unroute('**/api/jobs/vision-analysis');
 
       // Real narrow/wide layout and keyboard target, with text-only200% expansion.
       const geometry = [];
