@@ -168,6 +168,15 @@ export const decodeImageFeedsPanelPreferences = (rawValue) => {
   }
 };
 
+/** Return no storage when the browser blocks even accessing localStorage. */
+export const getImageFeedsPanelStorage = (host) => {
+  try {
+    return host?.localStorage ?? null;
+  } catch {
+    return null;
+  }
+};
+
 /**
  * Browser-storage adapter. Keeping storage injected makes this boundary easy
  * to test and keeps storage failures from affecting the workspace UI.

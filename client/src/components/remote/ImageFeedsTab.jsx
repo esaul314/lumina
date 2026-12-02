@@ -29,6 +29,7 @@ import {
 import {
   createImageFeedsPanelState,
   IMAGE_FEEDS_PANEL_IDS,
+  getImageFeedsPanelStorage,
   readImageFeedsPanelPreferences,
   writeImageFeedsPanelPreferences,
   enterImageFeedsPanelFocus,
@@ -293,7 +294,7 @@ function ImageFeedsTab({
   const cropTimeoutRef = useRef(null);
   const ratingDeckPreviewContainerRef = useRef(null);
   const [ratingDeckPreviewBounds, setRatingDeckPreviewBounds] = useState(DEFAULT_TV_PREVIEW_DIMENSIONS);
-  const panelStorage = typeof window === 'undefined' ? null : window.localStorage;
+  const panelStorage = getImageFeedsPanelStorage(typeof window === 'undefined' ? null : window);
   const [panelState, setPanelState] = useState(() => createImageFeedsPanelState(
     readImageFeedsPanelPreferences(panelStorage)
   ));
@@ -464,7 +465,7 @@ function ImageFeedsTab({
       {galleryOpen => <>
       <details className="image-feeds-arrangement">
         <summary>Arrange panels</summary>
-        <p>Move panels earlier or later below. Order and open panels are remembered on this browser.</p>
+        <p>Move panels earlier or later below. This browser may remember panel order and open panels.</p>
       </details>
       <ImageFeedsWorkspace order={panelState.order}>
       <ImageFeedsPanel
