@@ -143,7 +143,25 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.63, duplicate protection for strict job saves
+## Current release — 1.1.64, duplicate protection for policy-only saves
+
+Release source `4cfdee1` also refuses a strict pool-policy snapshot when
+repeated exact URLs are present on disk or in the proposed collection. The
+policy editor retains its draft and shows an unconfirmed save; its generic
+message does not identify duplicates. An actual HTTP/dispatcher/file fixture
+shows repeated attempts fail without rewriting the file and an identical retry
+persists after the fixture conflict is resolved.
+
+This protects the **policy-only** path, not all pool requests: a combined
+keywords-and-policy request executes the unguarded keyword write first and can
+still discard a duplicate and return success. Generic, legacy and display
+preference saves also remain outside this guard. Memory may already have changed;
+no automatic recovery, identity migration or cross-process lock is implied.
+The actual previous codec passed six offline rollback fixtures, not a live
+downgrade. Earlier full-suite runs hit a live-weather timeout; a later full run
+passed. Physical display and provider behavior remain unverified.
+
+## Previous release — 1.1.63, duplicate protection for strict job saves
 
 Release source `b696571` refuses a recrawl, Vision or daily-feed snapshot if
 the existing disk feeds or proposed in-memory collections contain repeated exact
@@ -2563,13 +2581,22 @@ A duplicate guard must protect startup and all snapshot writers and make each
 affected transport and job report the outcome truthfully before it can be called
 safe.
 
+**Policy-only snapshot guard (deployed in 1.1.64):** the existing strict
+pool-policy writer uses the same duplicate refusal; the real policy-only HTTP
+path reports failure and leaves duplicate-containing fixture bytes untouched.
+The editor keeps its draft but only shows a generic unconfirmed-save message.
+A mixed keyword+policy request is NOT protected: the earlier generic keyword
+write can discard duplicates before policy runs. Display, other generic and
+legacy paths remain unguarded. No automatic recovery or global guarantee.
+
 **Strict job snapshot guard (deployed in 1.1.63):** the actual composed
 recrawl, Vision and daily-feed writer refuses to replace a snapshot if either the
 current disk feed or proposed collection has repeated exact URLs. The explicit
 jobs report failure rather than success, and daily refresh stops before success
 effects; memory may already have changed. Duplicate-containing fixture bytes
 remain unchanged. This is not recovery or global protection: ordinary/legacy and
-strict policy/display saves still need their own honest guard and retry behavior.
+strict display saves still need their own honest guard and retry behavior; policy-only
+saves gained a narrow guard in 1.1.64, not mixed requests.
 It does not protect concurrent external writers or close G0.2/G0.3.
 
 **Consent-only write reduction (deployed in 1.1.61):** consent is runtime-only,
