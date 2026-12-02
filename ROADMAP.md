@@ -143,15 +143,26 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Accepted source-only — Dashboard feed and theme choices
+## Current release — 1.1.55, guarded remote consent and control resilience
+
+Release source `037f01d` shares revision-guarded fallback consent with Remote
+Settings, improves Dashboard feed/theme controls and handles blocked browser
+storage in Image Feeds. A full isolated browser suite and pinned-Node tests
+passed; guarded checks of the actual served bundle delivered no application
+mutations. The previous 1.1.54 codec passed offline rollback fixtures, not a live
+downgrade. Physical display, assistive technology, provider behavior and full
+milestone acceptance remain unverified. Automatic display was active before the
+restart and inactive afterward; it was not forcibly activated.
+
+## Released — Dashboard feed and theme choices
 
 Visual Feed and Mood Theme use named keyboard-operable buttons with pressed state,
 preserving existing category selection, REST/404 fallback, and theme socket behavior.
 Isolated keyboard and transport fixtures pass; physical display, assistive technology,
-visible focus and real persistence remain unverified. This candidate is committed
-locally only; it has not been pushed or deployed.
+visible focus and real persistence remain unverified. This source is released
+and pushed in 1.1.55.
 
-## Current release — 1.1.54, Dashboard slider accuracy and accessibility
+## Previous release — 1.1.54, Dashboard slider accuracy and accessibility
 
 Dashboard split and night-ratio sliders are named and keyboard operable; valid zero
 no longer displays as 50. Existing events and ranges are unchanged. The guarded served
@@ -1481,7 +1492,7 @@ roadmap. A1-S1 -S4 received independent source/documentation review; this does n
 Comparison (independently reviewed at source/documentation boundary):
 
 1. **Keep the current boundaries (no change).** Lowest migration and compatibility
-   cost; retains well-tested C4/AR bridge. At baseline 247123d/live 1.1.54 this would leave the remote consent asymmetry; local source 38add88 contains the guarded-client change but is not deployed.
+   cost; retains well-tested C4/AR bridge. At baseline 247123d/live 1.1.54 this left the remote consent asymmetry; 1.1.55 now includes the guarded-client change.
 2. **First, share the existing guarded consent workflow with the remote control.**
    Candidate: extract only the already-needed Dashboard consent coordination into
    a small shared client seam, remove duplicate control logic rather than introduce
@@ -1500,7 +1511,7 @@ Comparison (independently reviewed at source/documentation boundary):
    transaction/repository machinery. Qualify any later proposal against original
    transports, compatibility, durable effects and negative controls.
 
-The guarded consent source slice is locally committed in `9bd455b`, with applied-response-loss coverage in `38add88`; neither commit is deployed. The architecture review is accepted at the source/documentation boundary; the performance/physical-TV outcomes and full M1 remain open.
+The guarded consent source slice is committed in `9bd455b`, with applied-response-loss coverage in `38add88`; both are deployed in 1.1.55. The architecture review is accepted at the source/documentation boundary; the performance/physical-TV outcomes and full M1 remain open.
 
 ### Readable functional code - Epic M1-E4
 
@@ -1586,9 +1597,9 @@ persistence require separate evidence.
 **Story:** As an operator changing permission to send photos to a fallback
 provider, I need the current remote Settings control to reject a stale change and
 make an uncertain result recoverable, so a delayed enable cannot silently undo
-my later revoke. The deployed 1.1.54 Dashboard uses revision-guarded consent; the deployed remote
-Settings control uses an unconditional state patch. Local source 9bd455b changes
-the remote to the guarded flow; it is not deployed. An isolated actual-server
+my later revoke. The 1.1.54 Dashboard used revision-guarded consent while the
+remote Settings control used an unconditional state patch. Release 1.1.55
+shares the guarded flow with the remote. An isolated actual-server
 fixture confirmed that an unconditional late enable after a revoke is applied;
 the remote UI race and any actual provider transfer have not been demonstrated.
 Existing unconditional old-client compatibility remains a separately stated limit.
@@ -1602,10 +1613,10 @@ controls; preserve explicit uncertainty, keyboard/accessibility and compatibilit
 contracts. Test isolated fixtures without real provider/photo writes; document
 remaining old-client limits. Independently review the exact candidate. Source,
 live deployment and real provider behavior are separate acceptance boundaries.
-Source/test status: implemented locally in `9bd455b`, with independent source
+Source/test status: implemented in `9bd455b`, with independent source
 review and the isolated test evidence above. Full story acceptance remains subject
 to checking the exact contract against the fixture and review evidence. It is
-neither pushed nor deployed; legacy unconditional clients retain their ordering
+pushed and deployed in 1.1.55; legacy unconditional clients retain their ordering
 limitation. No generic consent framework or migration is implied.
 
 **Living roadmap rule:** This file is the canonical product roadmap. Continually
