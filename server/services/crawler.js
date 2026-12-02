@@ -662,7 +662,10 @@ async function fetchUnsplashImages(query, count = 20, request = fetch) {
           existingUrls.add(finalUrl);
         }
       }
-      if (malformedRow) break;
+      if (malformedRow) {
+        console.warn('Unsplash Crawler: Malformed result rows skipped; remaining query variants not requested.');
+        break;
+      }
     }
     
     console.log(`Unsplash Crawler: Successfully loaded ${photos.length} photos.`);
