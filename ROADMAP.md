@@ -143,7 +143,17 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.57, daily feed save honesty
+## Current release — 1.1.58, bounded source-response recovery
+
+Release source `4dd33ba` retains usable rows after malformed Unsplash
+response rows, reports the partial result through existing job warnings, and
+stops further Unsplash requests for that pass. It does not change normal query
+limits, add a subscription or establish provider-policy permission. The actual
+1.1.57 codec passed offline rollback fixtures, not a live downgrade. The frontend
+assets are byte-identical to 1.1.57; physical display, assistive technology,
+provider behavior and full milestone acceptance remain unverified.
+
+## Previous release — 1.1.57, daily feed save honesty
 
 Release source `1db0bfc` extends the strict collection save to the daily
 changed-feed path, preserving the feed timestamp and logging an unconfirmed
@@ -2920,13 +2930,14 @@ full DoR-ready story, not a falsely ready commitment.
   `ixid` existed in current NAPI results or a legal determination about existing
   private use. The undocumented path can change without the documented API's
   deprecation notice. Existing Unsplash behavior was not changed by this review.
-- **Malformed-row safety candidate (pushed, not deployed):** `fa0db09` skips
-  malformed rows and retains valid results later in the same response instead of
-  aborting them. After a malformed row it stops the remaining query variants, so
-  recovery does not expand provider requests beyond the old abort path. Existing
-  premium exclusions, normal query limits and URL transformations remain unchanged.
-  Offline fixture tests only; this does not approve or validate the NAPI path, resolve
-  official API terms, or authorize a new collection subscription.
+- **Malformed-row safety (deployed in 1.1.58):** `fa0db09` skips malformed
+  rows and retains valid results later in the same response instead of aborting
+  them. After a malformed row it stops remaining Unsplash work for that pass;
+  `f78ee18` reports the partial result through existing provider/job warnings.
+  Other providers and cached data remain available. Existing premium exclusions,
+  normal query limits and URL transformations remain unchanged. Offline fixture
+  tests do not validate the NAPI path, resolve official API terms, or authorize
+  a new collection subscription.
 - **Decision:** do not implement an automated collection subscription on the
   official API until the applicable wallpaper/automation policy and credentials
   are resolved. No permission has been obtained or provider contacted. A viable
