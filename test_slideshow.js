@@ -1241,15 +1241,22 @@ const unratedPlaybackCases = [
       });
       await remote.goto(fixture.url+'/?mode=remote');
       await remote.getByRole('button',{name:'System',exact:true}).click();
+      const fit=remote.getByRole('switch',{name:'Fit to Screen',exact:true});
+      await fit.focus();
       await remote.evaluate(()=>{
         document.querySelector('[role="switch"][aria-label="Fit to Screen"]').click();
         document.querySelector('[role="switch"][aria-label="Split Portrait Display"]').click();
       });
       await started;
+      await expect(fit).toHaveAttribute('aria-disabled','true');
+      await expect(fit).toBeFocused();
+      await remote.keyboard.press('Space');
       await new Promise(resolve=>setTimeout(resolve,500));
       assert.equal(attempts,1,'only one setting write may be in flight');
       release();
-      await expect(remote.getByRole('switch',{name:'Fit to Screen',exact:true})).toHaveAttribute('aria-checked','true');
+      await expect(fit).toHaveAttribute('aria-checked','true');
+      await expect(fit).toHaveAttribute('aria-disabled','false');
+      await expect(fit).toBeFocused();
     } finally {release();await remote.close();}
   }],
   ['display layout stalled request becomes uncertain without replay', async ({page,fixture}) => {

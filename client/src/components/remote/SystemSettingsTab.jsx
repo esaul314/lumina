@@ -314,7 +314,7 @@ function GeneralSettingsTab({
             </div>
             <button type="button" role="switch" aria-label="Fit to Screen"
               aria-checked={state.scaleMode === 'contain'} className="switch-wrapper tv-widget-switch"
-              disabled={layoutSave.pending}
+              aria-disabled={layoutSave.pending}
               onClick={() => void saveLayout('scaleMode', state.scaleMode === 'contain' ? 'cover' : 'contain')}>
               <span className={`switch-slider ${state.scaleMode === 'contain' ? 'checked' : ''}`}></span>
             </button>
@@ -330,7 +330,7 @@ function GeneralSettingsTab({
             </div>
             <button type="button" role="switch" aria-label="Split Portrait Display"
               aria-checked={Boolean(state.splitPortrait)} className="switch-wrapper tv-widget-switch"
-              disabled={layoutSave.pending}
+              aria-disabled={layoutSave.pending}
               onClick={() => void saveLayout('splitPortrait', !state.splitPortrait)}>
               <span className={`switch-slider ${state.splitPortrait ? 'checked' : ''}`}></span>
             </button>
