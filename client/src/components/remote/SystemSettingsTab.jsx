@@ -326,7 +326,7 @@ function GeneralSettingsTab({
             <div style={{ marginTop: '12px', borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: '12px' }}>
               <div className="settings-range-heading" style={{ fontSize: '0.85rem', marginBottom: '6px' }}>
                 <span style={{ opacity: 0.7 }}>Split Crop/Zoom Balance</span>
-                <span style={{ color: 'var(--accent-color)', fontWeight: 600 }}>{state.splitCropPercent !== undefined ? state.splitCropPercent : 50}%</span>
+                <span style={{ color: 'var(--accent-color)', fontWeight: 600 }}>{layoutSave.cropDraft ?? state.splitCropPercent ?? 50}%</span>
               </div>
               <div className="settings-split-range-row">
                 <span style={{ fontSize: '0.75rem', opacity: 0.5 }}>Fit (0%)</span>
@@ -335,15 +335,21 @@ function GeneralSettingsTab({
                   aria-label="Split Crop/Zoom Balance"
                   min="0"
                   max="100"
-                  value={state.splitCropPercent !== undefined ? state.splitCropPercent : 50}
-                  onChange={(e) => actions.changeSplitCrop(parseInt(e.target.value, 10))}
+                  value={layoutSave.cropDraft ?? state.splitCropPercent ?? 50}
+                  onChange={e => layoutSave.setCropDraft(Number(e.target.value))}
                   style={{ flex: '1 1 6rem', cursor: 'pointer' }}
                   className="split-crop-slider settings-range"
                 />
                 <span style={{ fontSize: '0.75rem', opacity: 0.5 }}>Fill (100%)</span>
               </div>
+              {layoutSave.cropDraft !== null && <p role="status">Draft — not saved; leaving this section discards it.</p>}
+              <button type="button" className="remote-btn" style={{ minHeight: 44, minWidth: 44 }}
+                aria-disabled={layoutSave.pending || layoutSave.cropDraft === null}
+                onClick={() => { if (layoutSave.cropDraft !== null) void layoutSave.save('splitCropPercent', layoutSave.cropDraft); }}>
+                Save crop/zoom balance
+              </button>
               <div style={{ fontSize: '0.7rem', opacity: 0.4, marginTop: '4px', textAlign: 'center' }}>
-                Blends side pillarboxing and top/bottom cropping dynamically.
+                Blends side pillarboxing and top/bottom cropping when saved.
               </div>
             </div>
           )}

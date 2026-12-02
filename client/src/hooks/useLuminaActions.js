@@ -219,7 +219,7 @@ export function useLuminaActions(socket, setState) {
     },
     changeScaleMode: (value, observedState) => saveLayoutPreference('scaleMode', value, observedState),
     toggleSplitPortrait: (value, observedState) => saveLayoutPreference('splitPortrait', value, observedState),
-    changeSplitCrop: patchStateField('splitCropPercent'),
+    changeSplitCrop: (value, observedState) => saveLayoutPreference('splitCropPercent', value, observedState),
     toggleAlignTime: patchStateField('alignTimeOfDay'),
     changeNightPercentage: patchStateField('nightPercentage'),
     toggleAlignWeather: patchStateField('alignWeather'),
