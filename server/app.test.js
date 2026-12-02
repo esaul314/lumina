@@ -28,7 +28,7 @@ function loadIsolated(filename, dependencies, globals = {}, onImport = () => {},
 }
 // App is executed with closed fixture imports, fake timers and the actual vision
 // job module. No private config load, history DB, provider or service is touched.
-function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport = false, port, collectionWriter, weatherService = {}, sentimentService = {}, environmentRefreshFactory, initialState, snapshotLoader, environmentSettings, environmentRead, historyStore, curationCodec = {} } = {}) {
+function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport = false, port, collectionWriter, weatherService = {}, sentimentService = {}, environmentRefreshFactory, initialState, snapshotLoader, environmentSettings, environmentRead, historyStore, curationCodec = {}, consoleSink = quiet } = {}) {
   const captured = {}, timers = [], intervals = [], effects = [], calls = [], imports = [], history = [];
   const hit = name => { calls.push(name); failAt[name]?.(); };
   const state = initialState ?? {};
@@ -99,7 +99,7 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
     './routes.js': capture('routes'), './sockets.js': capture('sockets')
   };
   const exports = loadIsolated(path.join(__dirname, 'app.js'), dependencies, {
-    process: processFixture, console: quiet, __dirname,
+    process: processFixture, console: consoleSink, __dirname,
     setTimeout: (fn, delay) => { const handle = { fn, delay }; timers.push(handle); return handle; },
     setInterval: (fn, delay) => { const handle = { fn, delay }; intervals.push(handle); return handle; },
     clearTimeout: handle => { hit('timeout.clear'); handle.cleared = true; },
@@ -1036,6 +1036,44 @@ for (const scenario of ['failure', 'success', 'no-update']) {
     }
   }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
 }
+
+test('owned daily callbacks log strict save failures without reporting success', () => withBadgeFixture(async f => {
+  const { createEnvironmentRefreshRuntime } = require('./runtime/environmentRefresh.js');
+  const effects = [], errors = [], diskBefore = f.disk(), collections = f.h.captured.daily.collections;
+  f.fail(true);
+  const h = appFixture('production', {
+    initialState: f.h.state,
+    snapshotLoader: () => ({ collections, persistedState: {} }),
+    collectionWriter: f.h.captured.daily.persistCollections,
+    consoleSink: { ...quiet, error: (...args) => errors.push(args) },
+    environmentRefreshFactory: options => createEnvironmentRefreshRuntime({ ...options,
+      fsImpl: { existsSync: () => false }, now: () => 123456, log: quiet,
+      crawlCollections: async () => ({ updatedAny: true, updatedCollections: { A: [{ url: 'daily-scheduled-fixture' }] } }),
+      activeFeedRuntime: { refreshActiveFeed: () => effects.push('refresh') },
+      broadcastStateSync: () => effects.push('broadcast'),
+      triggerImageAnalysisBackground: async () => { effects.push('vision'); }
+    })
+  });
+  const app = h.exports.createApplication();
+  try {
+    app.startServer();
+    const initial = h.timers.filter(handle => handle.delay === 5000).at(-1);
+    const periodic = h.intervals.find(handle => handle.delay === 4 * 60 * 60 * 1000);
+    assert.ok(initial && periodic, 'real owned startup and periodic callbacks registered');
+    for (const [handle, label] of [[initial, 'initial'], [periodic, 'scheduled']]) {
+      handle.fn(); await flush();
+      const found = errors.find(([message, error]) => message === `Error in ${label} feed update:`
+        && /memory.*not be confirmed/i.test(error?.message));
+      assert.ok(found, label + ' rejection logged');
+    }
+    assert.equal(f.writes(), 2);
+    assert.equal(collections.A[0].url, 'daily-scheduled-fixture', 'in-memory change remains possible');
+    assert.deepEqual(f.disk(), diskBefore);
+    assert.deepEqual(effects, [], 'neither callback reports a successful refresh');
+  } finally {
+    await app.stopServer();
+  }
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
 
 test('concurrent guarded consent writes admit only one revision owner', () => withBadgeFixture(async f => {
   const revision = f.h.state.fallbackConsentRevision;
