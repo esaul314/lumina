@@ -143,7 +143,22 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.72, safer global exclusions
+## Current release — 1.1.73, smaller Unsplash gallery cards
+
+Release source `d6b0b34` uses a 512-pixel image for gallery cards only when an
+Unsplash URL matches the crawler's exact known unsigned photo path and query.
+If that variant fails, the card tries the original once; unrecognized and signed
+URLs remain unchanged. Stored URLs, selection identity and the full-size
+inspector are unchanged. No thumbnail cache or new backend was introduced.
+
+For one public seed photo, the provider returned 643,989 bytes at the existing
+width and 34,308 at the smaller width; this is a sample, not a general bandwidth
+or visual-quality guarantee. Real-gallery fixtures cover fallback, signed
+URLs, original inspector and selection, failure/recovery and no collection
+writes. Physical-display quality, other sources and live rollback remain
+unverified. This partial increment does not complete G2.2 or any milestone.
+
+## Previous release — 1.1.72, safer global exclusions
 
 Release source `fc42419` protects exclusion-containing HTTP settings saves with
 the existing strict duplicate-refusing snapshot writer. A failure may already
@@ -2857,6 +2872,13 @@ bounded payload/DOM/image loads, lazy thumbnails, visible progress, cancelled/ig
 obsolete responses, honest partial/unknown counts and context-preserving retry. Do
 not reuse full-pool endpoints as unbounded gallery payloads or add an index/database
 without measured need.
+
+**Unsplash thumbnail increment (1.1.73):** cards request a smaller variant
+only for the exact known unsigned crawler URL form, with a single fallback to
+the unchanged original. The inspector, saved and selected identities remain
+original URLs; signed, other provider and Google URLs are unchanged. One public
+provider sample showed smaller transfer, not a universal performance result.
+No thumbnail cache, physical-device quality claim or complete G2.2 acceptance.
 
 **Sort projection increment (1.1.71):** precomputing transient normalized keys
 reduced a 10,000-row synthetic title-sort median from 391ms to 85ms on Playwright
