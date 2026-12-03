@@ -3965,6 +3965,72 @@ async function runGalleryExperience(browser){
 }
 
 
+async function runGalleryOrientation(browser) {
+  await withFixture(browser,async({page,fixture})=>{
+    fixture.collections.Oriented=[
+      ...Array.from({length:27},(_,i)=>({...photo('portrait-'+String(i).padStart(2,'0')),
+        title:'Portrait '+String(i).padStart(2,'0'),orientation:'portrait',rating:4,loved:true})),
+      {...photo('contradictory'),title:'Recorded portrait',orientation:'portrait',width:400,height:100,rating:4,loved:true},
+      {...photo('landscape'),title:'Recorded landscape',orientation:'landscape',width:100,height:100,rating:4,loved:true},
+      {...photo('unknown'),title:'Unknown shape',orientation:undefined,width:100,height:400,rating:4,loved:true},
+      {...photo('invalid'),title:'Invalid shape',orientation:'sideways',rating:4,loved:true}
+    ];
+    const before=structuredClone(fixture.collections),remote=await page.context().newPage(),writes=[];
+    remote.on('request',request=>{
+      if(new URL(request.url()).pathname.startsWith('/api/') && !['GET','HEAD'].includes(request.method())) writes.push(request.method());
+    });
+    try {
+      await remote.setViewportSize({width:320,height:900});
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery'),scope=gallery.getByLabel('Library'),
+        orientation=gallery.getByLabel('Recorded orientation'),items=gallery.locator('.permanent-gallery-grid > li');
+      await scope.selectOption('local:Oriented');await openGalleryFilters(gallery);
+      await expect(orientation).toBeVisible({timeout:5000});await orientation.focus();await remote.keyboard.press('ArrowDown');
+      await expect(orientation).toHaveValue('portrait');
+      await expect(gallery.locator('p[role="status"]')).toContainText('31 images · 28 matching · Page 1 of 2');
+      await gallery.getByRole('checkbox',{name:'Select Portrait 00'}).check();
+      await gallery.getByRole('button',{name:'Next page',exact:true}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('Page 2 of 2');
+      await gallery.getByRole('button',{name:'Open Recorded portrait',exact:true}).click();
+      const detail=gallery.getByRole('region',{name:'Expanded collection image'});
+      await detail.getByText('Image details',{exact:true}).click();
+      await expect(detail).toContainText('Recorded orientation: portrait');
+      await remote.keyboard.press('Escape');
+      await expect(gallery.getByRole('button',{name:'Open Recorded portrait',exact:true})).toBeFocused();
+      await orientation.selectOption('unknown');
+      await expect(gallery.locator('p[role="status"]')).toContainText('31 images · 2 matching · Page 1 of 1');
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      await gallery.getByRole('button',{name:'Open Unknown shape',exact:true}).click();
+      await detail.getByText('Image details',{exact:true}).click();
+      await expect(detail).toContainText('Recorded orientation: Unknown');
+      await remote.keyboard.press('Escape');
+      await remote.route('**/api/admin/permanent-gallery?*',async route=>{
+        if(new URL(route.request().url()).searchParams.get('orientation')!=='landscape') return route.continue();
+        const response=await route.fetch(),body=await response.json();delete body.orientation;
+        await route.fulfill({response,json:body});
+      });
+      await orientation.selectOption('landscape');
+      await expect(gallery.getByRole('alert')).toContainText('Recorded orientation filter is unavailable');
+      await remote.unroute('**/api/admin/permanent-gallery?*');
+      await gallery.getByRole('button',{name:'Retry collection',exact:true}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('31 images · 1 matching · Page 1 of 1');
+      await expect(items).toHaveCount(1);
+      await expect(gallery.getByRole('button',{name:'Open Recorded landscape',exact:true})).toBeVisible();
+      await gallery.getByRole('button',{name:'Reset search and filters',exact:true}).click();
+      await expect(orientation).toHaveValue('any');
+      await expect(gallery.locator('p[role="status"]')).toContainText('31 images · 31 matching');
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      assert(await gallery.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'gallery fits narrow width');
+      assert.deepEqual(fixture.collections,before);assert.deepEqual(writes,[]);
+      assert.equal(fixture.persistence.collections.length,0);
+      assert.equal(fixture.events.filter(e=>['next-photo','mark-photo-broken','patch-state'].includes(e.event)).length,0);
+    } finally {await remote.close();}
+  });
+  console.log('PASS: gallery recorded-orientation filter, compatibility, selection and read-only behavior');
+}
+
 async function runGalleryAddedSort(browser) {
   await withFixture(browser, async ({page,fixture}) => {
     fixture.collections.Acquired = [
@@ -6666,6 +6732,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_SPARKLINE==='1'){await runIndoorSparkline(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SELECTION==='1'){await runSelectionGallery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_CURATION==='1'){await runCurationGallery(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_ORIENTATION==='1'){await runGalleryOrientation(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_ADDED==='1'){await runGalleryAddedSort(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SCOPES==='1'){await runScopedGallery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BROWSE==='1'){await runGalleryExperience(browser);return;}
@@ -6759,6 +6826,7 @@ async function main() {
     await runFeedSourceSettlementRaces(browser);
     await runFeedSourceSetup(browser);
     await runImageFeedsBlockedStorage(browser);
+    await runGalleryOrientation(browser);
     await runGalleryAddedSort(browser);
     await runScopedGallery(browser);
     await runCurationGallery(browser);

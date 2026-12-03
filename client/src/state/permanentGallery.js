@@ -12,7 +12,7 @@ export const galleryThumbnailUrl = url => {
     ? url.replace('&w=2560&', '&w=512&') : url;
 };
 
-/** @param {number} page @param {{scope?: string, q?: string, sort?: string, score?: string, membership?: string, exclusion?: string}} context */
+/** @param {number} page @param {{scope?: string, q?: string, sort?: string, score?: string, membership?: string, orientation?: string, exclusion?: string}} context */
 export const permanentGalleryRequest = (page, context = {}) => ({
   path: `/api/admin/permanent-gallery?page=${page}&pageSize=24${Object.entries(context).map(([key, value]) => `&${key}=${encodeURIComponent(value)}`).join('')}`,
   options: { method: 'GET', cache: 'no-store' }
@@ -22,7 +22,7 @@ export const permanentGalleryRequest = (page, context = {}) => ({
 const isRecord = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 /** @param {unknown} value @returns {value is number} */
 const positive = value => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-/** @typedef {{url: string, title: string, pool: string, author?: string|null, addedAt?: string, savedScore?: number|null, scoreState?: string, membership?: string, exclusions: string[]}} GalleryPhoto */
+/** @typedef {{url: string, title: string, pool: string, author?: string|null, addedAt?: string, orientation?: string, savedScore?: number|null, scoreState?: string, membership?: string, exclusions: string[]}} GalleryPhoto */
 /** @typedef {GalleryPhoto & {observedScope: string}} GalleryObservation */
 /** @typedef {{items: ReadonlyArray<GalleryObservation>, notice: string}} GallerySelection */
 /** @param {unknown} photo @returns {photo is GalleryPhoto} */
@@ -30,6 +30,7 @@ const isGalleryPhoto = photo => isRecord(photo) && typeof photo.url === 'string'
   && typeof photo.title === 'string' && typeof photo.pool === 'string'
   && (photo.author === undefined || photo.author === null || typeof photo.author === 'string')
   && (photo.addedAt === undefined || typeof photo.addedAt === 'string')
+  && (photo.orientation === undefined || photo.orientation === 'portrait' || photo.orientation === 'landscape')
   && (photo.savedScore === undefined || photo.savedScore === null || (typeof photo.savedScore === 'number'
     && Number.isInteger(photo.savedScore) && photo.savedScore >= 1 && photo.savedScore <= 10))
   && (photo.scoreState === undefined || typeof photo.scoreState === 'string' && ['scored', 'unrated', 'unknown'].includes(photo.scoreState))

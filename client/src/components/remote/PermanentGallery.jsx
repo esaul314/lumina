@@ -20,10 +20,11 @@ function GalleryImage({ photo, expanded = false }) {
   </div>;
 }
 
-const defaultQuery = { q: '', sort: 'stored', score: 'any', membership: 'any', exclusion: 'all' };
+const defaultQuery = { q: '', sort: 'stored', score: 'any', membership: 'any', orientation: 'any', exclusion: 'all' };
 const sortOptions = [['stored','Stored order'],['title','Title A–Z'],['title-desc','Title Z–A'],['author','Author A–Z'],['author-desc','Author Z–A'],['pool','Pool A–Z'],['pool-desc','Pool Z–A'],['score','Saved score low–high'],['score-desc','Saved score high–low'],['added','Added to Lumina: oldest first'],['added-desc','Added to Lumina: newest first']];
 const scoreOptions = [['any','Any score state'],['scored','Scored'],['unrated','Unrated'],['unknown','Unknown / invalid'],...Array.from({length:10},(_,i)=>[String(i+1),String(i+1)])];
 const membershipOptions = [['any','Any membership'],['true','Permanent'],['false','Not permanent'],['unknown','Unknown membership']];
+const orientationOptions = [['any','Any orientation'],['portrait','Recorded portrait'],['landscape','Recorded landscape'],['unknown','Unknown / invalid']];
 const exclusionOptions = [['all','Any exclusion state'],['any','Any known exclusion'],['none','No known exclusions'],['banned','Banned rating'],['broken','Marked broken'],['keyword','Excluded keyword']];
 
 function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
@@ -44,7 +45,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
     pendingRead.current = controller;
     let current = true;
     setResult(previous => ({ status: 'loading', data: previous.data }));
-    const { path, options } = permanentGalleryRequest(request.page, { scope: request.scope, q: request.q, sort: request.sort, score: request.score, membership: request.membership, exclusion: request.exclusion });
+    const { path, options } = permanentGalleryRequest(request.page, { scope: request.scope, q: request.q, sort: request.sort, score: request.score, membership: request.membership, orientation: request.orientation, exclusion: request.exclusion });
     fetch(path, { ...options, signal: controller.signal })
       .then(response => {
         if (!response.ok) throw new Error('Permanent collection could not be loaded.');
@@ -53,6 +54,9 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
       .then(readPermanentGallery)
       .then(data => {
         if (!current || controller.signal.aborted) return;
+        if (request.orientation !== 'any' && data.orientation !== request.orientation) {
+          throw new Error('Recorded orientation filter is unavailable on this server.');
+        }
         pendingRead.current = null;
         setResult({ status: 'ready', data });
         if (request.inspectUrl && inspectorHistory.current === 'open') {
@@ -190,6 +194,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
     request.sort !== defaultQuery.sort && ['Sort', sortOptions.find(([value])=>value===request.sort)?.[1] ?? request.sort],
     request.score !== defaultQuery.score && ['Score', scoreOptions.find(([value])=>value===request.score)?.[1] ?? request.score],
     request.membership !== defaultQuery.membership && ['Membership', membershipOptions.find(([value])=>value===request.membership)?.[1] ?? request.membership],
+    request.orientation !== defaultQuery.orientation && ['Orientation', orientationOptions.find(([value])=>value===request.orientation)?.[1] ?? request.orientation],
     request.exclusion !== defaultQuery.exclusion && ['Exclusions', exclusionOptions.find(([value])=>value===request.exclusion)?.[1] ?? request.exclusion]
   ].filter(Boolean);
   const filterCount = appliedQuery.filter(([label])=>label!=='Search').length;
@@ -224,6 +229,9 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
           <label>Permanent membership<select aria-label="Permanent membership" value={request.membership} onChange={event => changeContext({ membership: event.target.value })}>
             {membershipOptions.map(([value,label])=><option key={value} value={value}>{label}</option>)}
           </select></label>
+          <label>Recorded orientation<select aria-label="Recorded orientation" value={request.orientation} onChange={event => changeContext({ orientation: event.target.value })}>
+            {orientationOptions.map(([value,label])=><option key={value} value={value}>{label}</option>)}
+          </select></label>
           <label>Known exclusions<select aria-label="Known exclusions" value={request.exclusion} onChange={event => changeContext({ exclusion: event.target.value })}>
             {exclusionOptions.map(([value,label])=><option key={value} value={value}>{label}</option>)}
           </select></label>
@@ -240,7 +248,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
           <summary>About this library</summary>
           <p>Browsing and selection never change playback or saved images. Explicit inspector saves can edit supported local curation.</p>
           <p>Search matches saved title, author, pool and recorded source; all words must match (up to 12). Source may be missing or unverified, and is never inferred from URLs. No private comment/date search. Added dates describe recorded Lumina acquisition, not when a photo was taken; missing sort values appear last.</p>
-          <p>Saved scores do not establish human provenance. Unknown values are not coerced; membership uses strict booleans. Known exclusions are not complete playback eligibility. Google cache presence is not connectivity.</p>
+          <p>Saved scores do not establish human provenance. Orientation is recorded metadata, not a fresh image measurement; square images may be recorded as landscape, and unknown does not imply a shape. Membership uses strict booleans. Known exclusions are not complete playback eligibility. Google cache presence is not connectivity.</p>
           <p>Selection lasts while Gallery is open. Closing it or reloading clears selection. Exact URLs are temporary keys, not durable identities; no feed is created.</p>
         </details>
       </details>
@@ -327,6 +335,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
         <summary>Image details</summary>
         <p>Saved score: {selectedPhoto.scoreState === 'scored' ? selectedPhoto.savedScore : selectedPhoto.scoreState ?? 'unknown'} · Membership: {selectedPhoto.membership ?? 'unknown'}</p>
         <p>Added to Lumina: {selectedPhoto.addedAt ?? 'Unknown'}</p>
+        <p>Recorded orientation: {selectedPhoto.orientation ?? 'Unknown'}</p>
         <p>{selectedPhoto.pool}{selectedPhoto.exclusions.length > 0 && ` · ${selectedPhoto.exclusions.join(' · ')}`}</p>
       </details>
       <PhotoCurationEditor url={selectedPhoto.url} session={curationSession} onSaved={refreshCuration} />
