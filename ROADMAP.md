@@ -143,7 +143,22 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.78, gallery acquisition-date sorting
+## Current release — 1.1.79, gallery recorded-orientation filter
+
+Release source `53318a0` adds a gallery filter for recorded portrait,
+landscape and Unknown orientation. It uses only the selected observation's
+recorded value; missing or invalid values stay Unknown, and dimensions and URLs
+are not used to guess. Some square images are recorded as landscape. The
+inspector shows the recorded value, not a fresh measurement.
+
+Domain, actual-route and mounted keyboard/browser fixtures cover filtering
+before paging, combined queries, selection, unknown and contradictory metadata,
+reset, and an older-server response that cannot falsely claim filtering.
+Offline previous-codec fixtures passed; live rollback, physical display and
+assistive-technology behavior remain unverified. This is a G3.2 improvement,
+not completion of the three commissioned milestones.
+
+## Previous release — 1.1.78, gallery acquisition-date sorting
 
 Release source `fa9ef29` adds oldest/newest sorting by recorded Lumina
 acquisition time, and shows the known timestamp or Unknown in the inspector.
@@ -3018,6 +3033,14 @@ added.” Test cross-page determinism, zero versus missing, unrated versus10, ba
 versus broken, combined filters/reset/scopes. Query/sort resets page, not selection.
 Explain/omit unsupported filters; no fake controls or inferred human/default provenance
 for legacy scores.
+
+**Recorded-orientation filter increment (1.1.79):** the existing scope/query
+projection can filter the selected observation's exact recorded portrait,
+landscape or Unknown orientation before paging; the inspector exposes that
+observation. Missing/invalid values are Unknown without dimension/URL inference.
+A server that does not echo the requested filter is reported unavailable, rather
+than silently displaying unfiltered results. This does not define durable identity,
+square geometry, physical measurements or complete G3.2.
 
 **Acquisition-date sort increment (1.1.78):** gallery projections use only
 the existing recorded `addedAt` acquisition value. Oldest/newest sorts put
