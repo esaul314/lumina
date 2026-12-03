@@ -143,7 +143,18 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.79, gallery recorded-orientation filter
+## Current release — 1.1.80, slideshow metadata snapshot guard
+
+Automatic slideshow metadata observations refuse collection snapshot saves that
+would discard duplicate URL memberships. Refusal or a disk error is logged;
+metadata can remain memory-only and an identical report does not retry the save.
+Slideshow state broadcasts and external metadata effects still proceed. Other
+generic and legacy writers remain unguarded; this is not durable identity or a
+recovery mechanism. Registered socket/real-file tests include an old-adapter
+negative, duplicate refusal, write failure and normal save. The 1.1.79 codec
+passed offline rollback fixtures; live downgrade was not tested.
+
+## Previous release — 1.1.79, gallery recorded-orientation filter
 
 Release source `53318a0` adds a gallery filter for recorded portrait,
 landscape and Unknown orientation. It uses only the selected observation's
@@ -2903,16 +2914,16 @@ nor recovery on a later no-update pass is implied. Fixture failure/success/no-up
 tests exercise the composed writer and real daily runtime; generic and legacy
 writers remain unchanged. This is not a duplicate guard or identity decision.
 
-**Slideshow metadata guard — source candidate, not released.** The normal
+**Slideshow metadata guard — released in 1.1.80.** The normal
 Dashboard emits a dimensions/orientation observation after an image loads. Its
 legacy snapshot effect could remove duplicate memberships. A narrowly scoped
-candidate makes that automatic local save refuse duplicate-containing current or
+guard makes that automatic local save refuse duplicate-containing current or
 proposed collections while retaining best-effort slideshow broadcasts and external
 metadata effects. Refusal or a disk error is logged; the observation may exist
 only in memory, and an identical report does not retry it. Other legacy writers
 can still discard duplicates. This is not identity migration, a durability
 acknowledgement or a recovery workflow. Registered-socket, real-file and old-
-adapter negative fixtures exercise the candidate; final release remains pending.
+adapter negative fixtures exercise the guard.
 
 **G0.3 — Define manual-feed semantics and ownership.** As a curator, know whether
 membership is an explicit saved selection or a dynamic rule. Decide snapshot order,
