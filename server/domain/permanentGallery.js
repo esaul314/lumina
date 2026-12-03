@@ -1,5 +1,6 @@
 // @ts-check
 const { matchesExcludedKeywords } = require('./selectors.js');
+const { normalizePhotoAddedAt } = require('./photoTimestamps.js');
 
 /** @param {unknown} value @param {number} fallback @returns {number|null} */
 const pageInteger = (value, fallback) => value === undefined ? fallback
@@ -7,7 +8,7 @@ const pageInteger = (value, fallback) => value === undefined ? fallback
     ? Number(value) : null;
 /** @param {string} value */
 const normalize = value => value.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
-const sorts = ['stored', 'title', 'title-desc', 'author', 'author-desc', 'pool', 'pool-desc', 'score', 'score-desc'];
+const sorts = ['stored', 'title', 'title-desc', 'author', 'author-desc', 'pool', 'pool-desc', 'score', 'score-desc', 'added', 'added-desc'];
 
 const { savedScore, scoreState, membershipState } = require('./photoCuration.js');
 const exclusionLabels = { banned: 'Banned rating', broken: 'Marked broken', keyword: 'Excluded keyword' };
@@ -69,7 +70,7 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], excludedKeywo
     .map(photo => ({
       url: photo.url, title: savedText(photo.title) ?? 'Untitled image', pool: String(pool),
       author: savedText(photo.author), savedScore: savedScore(photo.rating), scoreState: scoreState(photo.rating), membership: membershipState(photo.loved), sortTitle: savedText(photo.title),
-      searchSource: savedText(photo.source),
+      searchSource: savedText(photo.source), rawAddedAt: photo.addedAt,
       exclusions: [photo.rating === 1 && 'Banned rating', photo.isBroken && 'Marked broken',
         matchesExcludedKeywords(excludedKeywords, photo) && 'Excluded keyword'].filter(Boolean)
     })) : []);
@@ -84,9 +85,15 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], excludedKeywo
           : row.exclusions.includes(exclusionLabels[/** @type {keyof typeof exclusionLabels} */ (exclusion)])));
   });
   const field = sort.split('-')[0], direction = sort.endsWith('-desc') ? -1 : 1;
+  /** @param {unknown} value */
+  const acquisitionTime = value => {
+    const addedAt = normalizePhotoAddedAt(value);
+    return addedAt === null ? null : Date.parse(addedAt);
+  };
   /** @param {typeof rows[number]} row */
   const sortValue = row => field === 'score' ? row.savedScore
-    : field === 'title' ? row.sortTitle : field === 'author' ? row.author : row.pool;
+    : field === 'added' ? acquisitionTime(row.rawAddedAt)
+      : field === 'title' ? row.sortTitle : field === 'author' ? row.author : row.pool;
   // ponytail: normalize each sort key once, rather than on every comparison.
   const sorted = sort === 'stored' ? filtered : filtered.map(row => {
     const value = sortValue(row);
@@ -102,7 +109,10 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], excludedKeywo
   return {
     scope, status, scopes, q, sort, score, membership, exclusion, page: currentPage, pageSize, total, matching, pages,
     photos: sorted.slice((currentPage - 1) * pageSize, currentPage * pageSize)
-      .map(({ sortTitle: _sortTitle, searchSource: _searchSource, ...photo }) => photo)
+      .map(({ sortTitle: _sortTitle, searchSource: _searchSource, rawAddedAt, ...photo }) => {
+        const addedAt = normalizePhotoAddedAt(rawAddedAt);
+        return addedAt ? { ...photo, addedAt } : photo;
+      })
   };
 };
 

@@ -98,6 +98,7 @@ test('saved attribution is optional read-only text, never private comments or fa
   assert.equal(readPermanentGallery(result),result);
   assert.throws(()=>readPermanentGallery({...result,photos:result.photos.map((p,i)=>i? p:{...p,author:9})}),/Invalid permanent/);
   assert.equal(readPermanentGallery({...result,photos:result.photos.map(({author,...p})=>p)}).photos.length,3);
+  assert.throws(()=>readPermanentGallery({...result,photos:result.photos.map((p,i)=>i?p:{...p,addedAt:{}})}),/Invalid permanent/);
 });
 
 
@@ -579,4 +580,34 @@ test('sort-key contract preserves normalized ties, missing-last and page boundar
   assert.deepEqual(pages('score'),['e','a','z','c','d']);
   assert.deepEqual(pages('score-desc'),['a','z','e','c','d']);
   assert.deepEqual(collections,before);
+});
+
+test('gallery sorts recorded acquisition dates before pagination, with unknowns last and stable ties', () => {
+  const rows = [
+    { url: 'unknown', title: 'Fixture unknown', createTime: '2000-01-01T00:00:00Z', loved: true },
+    { url: 'epoch', title: 'Fixture epoch', addedAt: 0, loved: true },
+    { url: 'z-tie', title: 'Fixture same', addedAt: '2026-06-01T12:00:00+02:00', loved: true },
+    { url: 'invalid', title: 'Fixture invalid', addedAt: 'not a date', loved: true },
+    { url: 'new', title: 'Fixture new', addedAt: '2026-12-01T00:00:00Z', loved: true },
+    { url: 'a-tie', title: 'Fixture same', addedAt: '2026-06-01T10:00:00Z', loved: true },
+    { url: 'old', title: 'Fixture old', addedAt: '2025-01-01T00:00:00Z', loved: true },
+    { url: 'bad-object', title: 'Fixture invalid', addedAt: {}, loved: true }
+  ];
+  const collections = { Pool: rows, Other: [{ url: 'outside', addedAt: '1990-01-01', loved: true }] };
+  const before = structuredClone(collections);
+  const page = (sort, number) => projectPermanentGallery({ collections, scope: 'local:Pool',
+    q: 'fixture', membership: 'true', page: number, pageSize: 2, sort });
+  const all = sort => [1,2,3,4].flatMap(number => page(sort,number).photos);
+  assert.equal(galleryPageRequest({ sort: 'added' }).sort, 'added');
+  assert.equal(galleryPageRequest({ sort: 'added-desc' }).sort, 'added-desc');
+  assert.deepEqual(all('added').map(row => row.url),
+    ['epoch','old','a-tie','z-tie','new','bad-object','invalid','unknown']);
+  assert.deepEqual(all('added-desc').map(row => row.url),
+    ['new','a-tie','z-tie','old','epoch','bad-object','invalid','unknown']);
+  assert.equal(all('added').find(row => row.url === 'z-tie').addedAt, '2026-06-01T10:00:00.000Z');
+  assert.equal(Object.hasOwn(all('added').find(row => row.url === 'unknown'), 'addedAt'), false);
+  assert.equal(Object.hasOwn(all('added').find(row => row.url === 'invalid'), 'addedAt'), false);
+  assert(!JSON.stringify(all('added')).includes('rawAddedAt'), 'internal timestamps are not exposed');
+  assert(!JSON.stringify(all('added')).includes('createTime'), 'capture metadata is not substituted');
+  assert.deepEqual(collections, before);
 });
