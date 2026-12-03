@@ -143,7 +143,17 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.80, slideshow metadata snapshot guard
+## Current release — 1.1.81, slideshow broken-image snapshot guard
+
+Confirmed broken-image reports now share the duplicate-refusing automatic
+snapshot writer. The display still advances to a healthy image after a refused
+or failed save, and mixed external metadata effects continue. A broken mark can
+remain memory-only; an identical report does not retry. Other generic and
+no-dispatch legacy writers remain unguarded. Registered-socket and actual-file
+fixtures cover duplicates, failures, repeat reports and the prior adapter;
+1.1.80 rollback fixtures passed offline, not as a live downgrade.
+
+## Previous release — 1.1.80, slideshow metadata snapshot guard
 
 Automatic slideshow metadata observations refuse collection snapshot saves that
 would discard duplicate URL memberships. Refusal or a disk error is logged;
@@ -2925,15 +2935,15 @@ can still discard duplicates. This is not identity migration, a durability
 acknowledgement or a recovery workflow. Registered-socket, real-file and old-
 adapter negative fixtures exercise the guard.
 
-**Broken-image recovery guard — source candidate, not released.** A confirmed
+**Broken-image recovery guard — released in 1.1.81.** A confirmed
 broken-image report selects a healthy replacement and saves a snapshot. Its legacy
-writer can discard duplicate memberships. The candidate shares the metadata
+writer can discard duplicate memberships. The release shares the metadata
 observation guard: refusal or disk error is logged while the replacement and
 external metadata effects proceed. The broken mark may be memory-only, and an
 identical report does not retry. Other generic and no-dispatch legacy writers
 remain unguarded; this is not a durable identity or recovery mechanism. Socket,
 real-file, old-adapter negative, repeated-report and injected-failure fixtures
-pass. Release remains pending.
+pass.
 
 **G0.3 — Define manual-feed semantics and ownership.** As a curator, know whether
 membership is an explicit saved selection or a dynamic rule. Decide snapshot order,
