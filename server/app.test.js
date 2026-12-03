@@ -1179,6 +1179,7 @@ test('split crop guard: registered socket failure and identical retry persist', 
   f.listeners.get('change-split-crop')(75);await new Promise(setImmediate);
   assert.equal(f.h.state.splitCropPercent,75);
   assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+  assert.ok(f.h.effects.some(([type, event]) => type === 'emit' && event === 'state-sync'));
   f.fail(false);const writes=f.writes();
   f.listeners.get('change-split-crop')(75);await new Promise(setImmediate);
   assert.equal(f.writes(),writes+1);
@@ -2118,6 +2119,7 @@ test('slideshow metadata socket protects duplicate file while keeping memory and
   f.listeners.get('report-photo-metadata')(report); await new Promise(setImmediate);
   assert.deepEqual(fs.readFileSync(f.jsonPath), bytes);
   assert.equal(f.h.captured.domain.collections.A[0].width, 1024);
+  assert.ok(f.h.effects.some(([type, event]) => type === 'emit' && event === 'state-sync'));
   assert.equal(f.disk().feeds.B.length, 1);
   const writes = f.writes();
   f.listeners.get('report-photo-metadata')(report); await new Promise(setImmediate);
