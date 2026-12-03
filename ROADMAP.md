@@ -2925,6 +2925,16 @@ can still discard duplicates. This is not identity migration, a durability
 acknowledgement or a recovery workflow. Registered-socket, real-file and old-
 adapter negative fixtures exercise the guard.
 
+**Broken-image recovery guard — source candidate, not released.** A confirmed
+broken-image report selects a healthy replacement and saves a snapshot. Its legacy
+writer can discard duplicate memberships. The candidate shares the metadata
+observation guard: refusal or disk error is logged while the replacement and
+external metadata effects proceed. The broken mark may be memory-only, and an
+identical report does not retry. Other generic and no-dispatch legacy writers
+remain unguarded; this is not a durable identity or recovery mechanism. Socket,
+real-file, old-adapter negative, repeated-report and injected-failure fixtures
+pass. Release remains pending.
+
 **G0.3 — Define manual-feed semantics and ownership.** As a curator, know whether
 membership is an explicit saved selection or a dynamic rule. Decide snapshot order,
 append/replace/remove, rename/duplicate/delete, missing placeholders, source retention
