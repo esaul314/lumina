@@ -176,3 +176,15 @@ test('external-only metadata does not write local snapshot', async () => {
   await h.dispatcher.dispatchCommand({type:'report-photo-metadata',payload:{url:'external-only',orientation:'portrait',width:480}});
   assert.deepEqual(calls,[['external-only',480]]);
 });
+
+
+test('broken automatic photo keeps external effect after guarded local save', async () => {
+  const calls = [], external = { url:'fixture', title:'External', rating:8 };
+  const h = harness({getRuntimeContext:()=>({externalCollections:{Google:[external]}}),
+    persistCollections:()=>{ throw new Error('legacy snapshot selected'); },
+    persistPhotoMetadata:()=>calls.push('local'),
+    persistExternalPhotoMetadata:({metadata})=>{calls.push('external');assert.equal(metadata.isBroken,true);assert.equal(metadata.rating,1);} });
+  await h.dispatcher.dispatchCommand({type:'mark-photo-broken',payload:{url:'fixture'}});
+  assert.deepEqual(calls,['local','external']);
+  assert.ok(h.events.some(([event]) => event === 'state-sync'));
+});

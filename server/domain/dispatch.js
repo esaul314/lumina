@@ -335,7 +335,7 @@ function createDomainDispatcher({
     ...effectHandlers,
     persist: async () => { await persistDisplayPreference(collections, state); }
   });
-  // ponytail: isolate automatic metadata writes without changing other legacy effects.
+  // ponytail: share one guarded writer for automatic slideshow observations.
   const interpretMetadataEffects = createEffectInterpreter({
     ...effectHandlers,
     persist: async () => { await persistPhotoMetadata(collections, state); }
@@ -382,7 +382,7 @@ function createDomainDispatcher({
     }
     const snapshot = applyReducerResult(reducerResult);
     const interpret = (command.type === 'set-pool-policy' || command.type === 'set-pool-keywords' || command.type === 'merge-pool-feed-config' || env.protectPoolBatch === true) ? interpretPolicyEffects
-      : command.type === 'report-photo-metadata' ? interpretMetadataEffects
+      : (command.type === 'report-photo-metadata' || command.type === 'mark-photo-broken') ? interpretMetadataEffects
       : command.type === 'patch-state' && (hasDurableDisplayPreference(command.payload) || hasDurableExclusions(command.payload) || hasDurableLayoutPreference(command.payload) || hasDurablePlaybackPreference(command.payload)) ? interpretDisplayEffects
         : interpretEffects;
     const effectResults = await interpret(reducerResult.effects);

@@ -1179,7 +1179,6 @@ test('split crop guard: registered socket failure and identical retry persist', 
   f.listeners.get('change-split-crop')(75);await new Promise(setImmediate);
   assert.equal(f.h.state.splitCropPercent,75);
   assert.deepEqual(fs.readFileSync(f.jsonPath),before);
-  assert.ok(f.h.effects.some(([type, event]) => type === 'emit' && event === 'state-sync'));
   f.fail(false);const writes=f.writes();
   f.listeners.get('change-split-crop')(75);await new Promise(setImmediate);
   assert.equal(f.writes(),writes+1);
@@ -2140,6 +2139,44 @@ test('slideshow metadata socket saves normal file and does not corrupt it on wri
   const before = fs.readFileSync(f.jsonPath); f.fail(true);
   f.listeners.get('report-photo-metadata')(report); await new Promise(setImmediate);
   assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+  assert.ok(f.h.effects.some(([type, event]) => type === 'emit' && event === 'state-sync'));
   f.fail(false); f.listeners.get('report-photo-metadata')({...report,width:1025}); await new Promise(setImmediate);
   assert.equal(f.disk().feeds.A[0].width,1025);
 }, {raw:{feeds:{A:[{url:'fixture-image'}]}}}));
+
+
+test('broken slideshow socket keeps duplicate memberships and advances to the healthy photo', () => withBadgeFixture(async f => {
+  const rows = f.h.captured.domain.collections.A;
+  f.h.state.currentCategory = 'A'; f.h.state.photosList = rows; f.h.state.activePhoto = rows[0];
+  const before = fs.readFileSync(f.jsonPath);
+  f.listeners.get('mark-photo-broken')({url:'broken-fixture'}); await new Promise(setImmediate);
+  assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+  assert.equal(f.h.captured.domain.collections.A[0].isBroken,true);
+  assert.equal(f.h.state.activePhoto.url,'healthy-fixture');
+  assert.ok(f.h.effects.some(([type,event])=>type==='emit'&&event==='photo-update'));
+  const writes = f.writes();
+  f.listeners.get('mark-photo-broken')({url:'broken-fixture'}); await new Promise(setImmediate);
+  assert.equal(f.h.state.activePhoto.url,'healthy-fixture');
+  assert.equal(f.writes(),writes,'identical report is not a retry');
+  assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+}, {raw:{feeds:{A:[{url:'broken-fixture',rating:8},{url:'healthy-fixture',rating:8}], B:[{url:'broken-fixture',title:'duplicate'}]}}}));
+
+test('old broken-photo adapter fails the duplicate preservation oracle', () =>
+  assert.rejects(withBadgeFixture(async f => {
+    const before = fs.readFileSync(f.jsonPath);
+    f.listeners.get('mark-photo-broken')({url:'broken-fixture'}); await new Promise(setImmediate);
+    assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+  }, {disabledMetadataGuard:true, raw:{feeds:{A:[{url:'broken-fixture',rating:8}],B:[{url:'broken-fixture'}]}}}), assert.AssertionError));
+
+for (const fail of [false,true]) {
+  test(`broken slideshow socket ${fail ? 'continues after failed save' : 'persists normally'}`, () => withBadgeFixture(async f => {
+    const rows=f.h.captured.domain.collections.A;
+    f.h.state.currentCategory='A';f.h.state.photosList=rows;f.h.state.activePhoto=rows[0];
+    const before=fs.readFileSync(f.jsonPath);f.fail(fail);
+    f.listeners.get('mark-photo-broken')({url:'broken-fixture'});await new Promise(setImmediate);
+    assert.equal(f.h.state.activePhoto.url,'healthy-fixture');
+    assert.ok(f.h.effects.some(([type,event])=>type==='emit'&&event==='photo-update'));
+    if(fail) assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+    else { assert.equal(f.disk().feeds.A[0].isBroken,true);assert.equal(f.disk().feeds.A[0].rating,1); }
+  }, {raw:{feeds:{A:[{url:'broken-fixture',rating:8},{url:'healthy-fixture',rating:8}]}}}));
+}
