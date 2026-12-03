@@ -1,6 +1,6 @@
 # Lumina Product Roadmap
 
-Last updated: 2026-12-02
+Last updated: 2026-12-03
 
 ## Milestone → epic → story portfolio
 
@@ -143,7 +143,22 @@ historical: this reorganization neither reopens it nor claims planned work is do
 **Continuing work, not a milestone queue:** monthly [Code Spotlight](#beautiful-code-spotlight--monthly-documentation-upkeep) and the
 [continuous guardrails](#continuous-guardrails) retain their existing ownership.
 
-## Current release — 1.1.77, safe split-crop saves
+## Current release — 1.1.78, gallery acquisition-date sorting
+
+Release source `fa9ef29` adds oldest/newest sorting by recorded Lumina
+acquisition time, and shows the known timestamp or Unknown in the inspector.
+Undated or invalid values remain last in both directions; ties use the existing
+exact-URL ordering. This is not the time a photo was taken, and no missing date
+is inferred or backfilled. Existing scope, search, selection and pagination
+remain in force; date search and private-comment search remain unsupported.
+
+Real-route/domain and mounted keyboard/browser fixtures cover known and unknown
+dates, ties, page boundaries, filters, retained selection and read-only behavior.
+The previous codec passed offline rollback fixtures, not a live rollback; physical
+display and assistive-technology behavior remain unverified. This is one G3.2
+improvement, not completion of the three commissioned milestones.
+
+## Previous release — 1.1.77, safe split-crop saves
 
 Release source `e8bae91` changes split-crop movement to a local, transient
 draft: Save applies it to the display. Remote and Dashboard share the existing
@@ -3003,6 +3018,14 @@ added.” Test cross-page determinism, zero versus missing, unrated versus10, ba
 versus broken, combined filters/reset/scopes. Query/sort resets page, not selection.
 Explain/omit unsupported filters; no fake controls or inferred human/default provenance
 for legacy scores.
+
+**Acquisition-date sort increment (1.1.78):** gallery projections use only
+the existing recorded `addedAt` acquisition value. Oldest/newest sorts put
+missing or invalid values last, with exact-URL ties; the inspector shows a
+canonical timestamp or Unknown. No filesystem, provider creation or capture
+date is substituted and no metadata is written. Scoped paging, query, selection
+and read-only browser tests pass. This does not complete G3.2's remaining
+filter/contract work or establish durable gallery identity.
 
 #### G4 — Deliberate multi-image selection (P1; G0 identity/G2/G3)
 
