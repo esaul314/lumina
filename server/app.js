@@ -507,6 +507,8 @@ function createApplication() {
     collections: curatedCollections,
     // Policy and explicit display preference saves have narrow strict persistence/retry boundaries.
     persistCollections: saveCuratedCollections,
+    // Automatic observations stay best-effort, but must not discard duplicate memberships.
+    persistPhotoMetadata: (collections, state) => saveCuratedCollections(collections, state, { rejectDuplicateUrls: true }),
     persistPoolPolicy: (collections, state) => saveCuratedCollections(collections, state, { throwOnError: true, rejectDuplicateUrls: true }),
     persistDisplayPreference: (collections, state) => saveCuratedCollections(collections, state, { throwOnError: true, rejectDuplicateUrls: true }),
     persistEnvVars,

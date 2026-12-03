@@ -153,3 +153,26 @@ test('identical source persistence reads the command payload only once', async (
   assert.deepEqual(result.reducerResult.events, []);
   assert.deepEqual(result.reducerResult.effects.map(effect => effect.type), ['persist']);
 });
+
+test('automatic metadata uses its scoped writer and preserves external effects', async () => {
+  const order = [], external = { url:'fixture', title:'External' };
+  const h = harness({
+    getRuntimeContext: () => ({ externalCollections:{Google:[external]} }),
+    persistCollections: () => { throw new Error('Unexpected legacy snapshot'); },
+    persistPhotoMetadata: () => { order.push('local-refused'); },
+    persistExternalPhotoMetadata: ({url, metadata}) => { order.push('external'); assert.equal(url,'fixture'); assert.equal(metadata.width,1024); }
+  });
+  await h.dispatcher.dispatchCommand({type:'report-photo-metadata',payload:{url:'fixture',orientation:'landscape',width:1024}});
+  assert.deepEqual(order,['local-refused','external']);
+  assert.equal(h.collections.A[0].width,1024);
+  assert.ok(h.events.some(([event]) => event === 'state-sync'));
+});
+
+test('external-only metadata does not write local snapshot', async () => {
+  const calls = [], external = { url:'external-only', title:'External' };
+  const h = harness({getRuntimeContext:()=>({externalCollections:{Google:[external]}}),
+    persistPhotoMetadata:()=>calls.push('local'),
+    persistExternalPhotoMetadata:({url,metadata})=>calls.push([url,metadata.width])});
+  await h.dispatcher.dispatchCommand({type:'report-photo-metadata',payload:{url:'external-only',orientation:'portrait',width:480}});
+  assert.deepEqual(calls,[['external-only',480]]);
+});

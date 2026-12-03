@@ -47,6 +47,7 @@ const { createClosedInterpreter } = require('../utils/fn.js');
  * @property {(collections: CollectionsState, state: LegacyState) => unknown} persistCollections
  * @property {(collections: CollectionsState, state: LegacyState) => unknown} [persistPoolPolicy]
  * @property {(collections: CollectionsState, state: LegacyState) => unknown} [persistDisplayPreference]
+ * @property {(collections: CollectionsState, state: LegacyState) => unknown} [persistPhotoMetadata]
  * @property {(entries: Record<string, unknown>) => unknown} persistEnvVars
  * @property {{emit: (event: 'photo-update' | 'state-sync', payload: import('./types').FeedPhoto | LegacyState) => unknown}} io
  * @property {((options?: {readOnly?:boolean}) => RuntimeOverrides)} [getRuntimeContext]
@@ -257,6 +258,7 @@ function createDomainDispatcher({
   persistCollections,
   persistPoolPolicy = persistCollections,
   persistDisplayPreference = persistCollections,
+  persistPhotoMetadata = persistCollections,
   commitPhotoCuration,
   persistEnvVars,
   io,
@@ -333,6 +335,11 @@ function createDomainDispatcher({
     ...effectHandlers,
     persist: async () => { await persistDisplayPreference(collections, state); }
   });
+  // ponytail: isolate automatic metadata writes without changing other legacy effects.
+  const interpretMetadataEffects = createEffectInterpreter({
+    ...effectHandlers,
+    persist: async () => { await persistPhotoMetadata(collections, state); }
+  });
   const emitEvents = createEventEmitter(eventHandlers);
   const emitCurationEvents = createEventEmitter(createEventHandlers({state,io,
     broadcastStateSync: () => { io.emit('state-sync',state); }}));
@@ -375,6 +382,7 @@ function createDomainDispatcher({
     }
     const snapshot = applyReducerResult(reducerResult);
     const interpret = (command.type === 'set-pool-policy' || command.type === 'set-pool-keywords' || command.type === 'merge-pool-feed-config' || env.protectPoolBatch === true) ? interpretPolicyEffects
+      : command.type === 'report-photo-metadata' ? interpretMetadataEffects
       : command.type === 'patch-state' && (hasDurableDisplayPreference(command.payload) || hasDurableExclusions(command.payload) || hasDurableLayoutPreference(command.payload) || hasDurablePlaybackPreference(command.payload)) ? interpretDisplayEffects
         : interpretEffects;
     const effectResults = await interpret(reducerResult.effects);

@@ -398,8 +398,9 @@ test('composition supplies the real existing collection and environment writers 
   const h = appFixture('test'), app = h.exports.createApplication(), entries = Object.freeze({ FIXTURE_KEY: 'fixture' });
   h.captured.domain.persistCollections(app.curatedCollections, h.state);
   h.captured.domain.persistPoolPolicy(app.curatedCollections, h.state);
+  h.captured.domain.persistPhotoMetadata(app.curatedCollections, h.state);
   h.captured.domain.persistEnvVars(entries);
-  assert.deepEqual(h.effects, [['persist', app.curatedCollections, h.state], ['persist', app.curatedCollections, h.state, { throwOnError: true, rejectDuplicateUrls: true }], ['persist-env', entries]]);
+  assert.deepEqual(h.effects, [['persist', app.curatedCollections, h.state], ['persist', app.curatedCollections, h.state, { throwOnError: true, rejectDuplicateUrls: true }], ['persist', app.curatedCollections, h.state, { rejectDuplicateUrls: true }], ['persist-env', entries]]);
 });
 
 
@@ -641,7 +642,7 @@ test('actual weather composition retains periodic cache, cold HTTP fails/retries
 
 // Badge contract: actual app adapters, REST/socket registration and codec, with
 // only task-owned paths. No daemon, private configuration or provider is opened.
-async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = false, oldDefault = false, oldWeight = false, disableConsentGuard = false, sharedDir } = {}) {
+async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = false, oldDefault = false, oldWeight = false, disableConsentGuard = false, disabledMetadataGuard = false, sharedDir } = {}) {
   const os = require('node:os'), http = require('node:http');
   const { createRequire } = require('node:module');
   const dir = sharedDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-badge-'));
@@ -690,6 +691,8 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
   };
   if (raw !== undefined) fs.writeFileSync(jsonPath, JSON.stringify(raw));
   const h = reconstruct();
+  // Recreate the pre-guard composition for a retained negative control.
+  if (disabledMetadataGuard) h.captured.domain.persistPhotoMetadata = h.captured.domain.persistCollections;
   const dispatcher = require('./domain/dispatch.js').createDomainDispatcher(h.captured.domain);
   const express = require('express'), app = express(); app.use(express.json());
   const routesFile = path.join(__dirname, 'routes.js'), routes = { exports: {} };
@@ -2109,3 +2112,32 @@ test('actual news composition publishes strict status in snapshots and refuses a
   finish('<rss><channel><item><title>Crisis</title></item></channel></rss>');assert.equal(await pending,null);assert.equal(emissions().length,count);
   assert.equal(h.state.newsSentiment.weatherMatch,'Sunny');assert.equal(h.captured.daily.isActive(),false);
 });
+
+test('slideshow metadata socket protects duplicate file while keeping memory and retry effects', () => withBadgeFixture(async f => {
+  const bytes = fs.readFileSync(f.jsonPath), report = {url:'fixture-image', orientation:'landscape', width:1024, height:768};
+  f.listeners.get('report-photo-metadata')(report); await new Promise(setImmediate);
+  assert.deepEqual(fs.readFileSync(f.jsonPath), bytes);
+  assert.equal(f.h.captured.domain.collections.A[0].width, 1024);
+  assert.equal(f.disk().feeds.B.length, 1);
+  const writes = f.writes();
+  f.listeners.get('report-photo-metadata')(report); await new Promise(setImmediate);
+  assert.deepEqual(fs.readFileSync(f.jsonPath), bytes);
+  assert.equal(f.writes(), writes, 'identical observation does not retry a refused write');
+}, {raw:{feeds:{A:[{url:'fixture-image'}], B:[{url:'fixture-image',title:'second'}]}}}));
+
+test('old metadata adapter fails the duplicate preservation oracle', () =>
+  assert.rejects(withBadgeFixture(async f => {
+    const bytes = fs.readFileSync(f.jsonPath);
+    f.listeners.get('report-photo-metadata')({url:'fixture-image', orientation:'landscape', width:1024});
+    await new Promise(setImmediate);
+    assert.deepEqual(fs.readFileSync(f.jsonPath), bytes);
+  }, {disabledMetadataGuard:true, raw:{feeds:{A:[{url:'fixture-image'}], B:[{url:'fixture-image',title:'second'}]}}}), assert.AssertionError));
+
+test('slideshow metadata socket saves normal file and does not corrupt it on write failure', () => withBadgeFixture(async f => {
+  const report = {url:'fixture-image', orientation:'landscape', width:1024, height:768};
+  const before = fs.readFileSync(f.jsonPath); f.fail(true);
+  f.listeners.get('report-photo-metadata')(report); await new Promise(setImmediate);
+  assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+  f.fail(false); f.listeners.get('report-photo-metadata')({...report,width:1025}); await new Promise(setImmediate);
+  assert.equal(f.disk().feeds.A[0].width,1025);
+}, {raw:{feeds:{A:[{url:'fixture-image'}]}}}));
