@@ -2903,6 +2903,17 @@ nor recovery on a later no-update pass is implied. Fixture failure/success/no-up
 tests exercise the composed writer and real daily runtime; generic and legacy
 writers remain unchanged. This is not a duplicate guard or identity decision.
 
+**Slideshow metadata guard — source candidate, not released.** The normal
+Dashboard emits a dimensions/orientation observation after an image loads. Its
+legacy snapshot effect could remove duplicate memberships. A narrowly scoped
+candidate makes that automatic local save refuse duplicate-containing current or
+proposed collections while retaining best-effort slideshow broadcasts and external
+metadata effects. Refusal or a disk error is logged; the observation may exist
+only in memory, and an identical report does not retry it. Other legacy writers
+can still discard duplicates. This is not identity migration, a durability
+acknowledgement or a recovery workflow. Registered-socket, real-file and old-
+adapter negative fixtures exercise the candidate; final release remains pending.
+
 **G0.3 — Define manual-feed semantics and ownership.** As a curator, know whether
 membership is an explicit saved selection or a dynamic rule. Decide snapshot order,
 append/replace/remove, rename/duplicate/delete, missing placeholders, source retention
