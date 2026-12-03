@@ -21,7 +21,7 @@ function GalleryImage({ photo, expanded = false }) {
 }
 
 const defaultQuery = { q: '', sort: 'stored', score: 'any', membership: 'any', exclusion: 'all' };
-const sortOptions = [['stored','Stored order'],['title','Title A–Z'],['title-desc','Title Z–A'],['author','Author A–Z'],['author-desc','Author Z–A'],['pool','Pool A–Z'],['pool-desc','Pool Z–A'],['score','Saved score low–high'],['score-desc','Saved score high–low']];
+const sortOptions = [['stored','Stored order'],['title','Title A–Z'],['title-desc','Title Z–A'],['author','Author A–Z'],['author-desc','Author Z–A'],['pool','Pool A–Z'],['pool-desc','Pool Z–A'],['score','Saved score low–high'],['score-desc','Saved score high–low'],['added','Added to Lumina: oldest first'],['added-desc','Added to Lumina: newest first']];
 const scoreOptions = [['any','Any score state'],['scored','Scored'],['unrated','Unrated'],['unknown','Unknown / invalid'],...Array.from({length:10},(_,i)=>[String(i+1),String(i+1)])];
 const membershipOptions = [['any','Any membership'],['true','Permanent'],['false','Not permanent'],['unknown','Unknown membership']];
 const exclusionOptions = [['all','Any exclusion state'],['any','Any known exclusion'],['none','No known exclusions'],['banned','Banned rating'],['broken','Marked broken'],['keyword','Excluded keyword']];
@@ -239,7 +239,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
         <details className="gallery-help">
           <summary>About this library</summary>
           <p>Browsing and selection never change playback or saved images. Explicit inspector saves can edit supported local curation.</p>
-          <p>Search matches saved title, author, pool and recorded source; all words must match (up to 12). Source may be missing or unverified, and is never inferred from URLs. No private comment/date search. Missing sort values appear last.</p>
+          <p>Search matches saved title, author, pool and recorded source; all words must match (up to 12). Source may be missing or unverified, and is never inferred from URLs. No private comment/date search. Added dates describe recorded Lumina acquisition, not when a photo was taken; missing sort values appear last.</p>
           <p>Saved scores do not establish human provenance. Unknown values are not coerced; membership uses strict booleans. Known exclusions are not complete playback eligibility. Google cache presence is not connectivity.</p>
           <p>Selection lasts while Gallery is open. Closing it or reloading clears selection. Exact URLs are temporary keys, not durable identities; no feed is created.</p>
         </details>
@@ -326,6 +326,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
       <details className="gallery-image-facts">
         <summary>Image details</summary>
         <p>Saved score: {selectedPhoto.scoreState === 'scored' ? selectedPhoto.savedScore : selectedPhoto.scoreState ?? 'unknown'} · Membership: {selectedPhoto.membership ?? 'unknown'}</p>
+        <p>Added to Lumina: {selectedPhoto.addedAt ?? 'Unknown'}</p>
         <p>{selectedPhoto.pool}{selectedPhoto.exclusions.length > 0 && ` · ${selectedPhoto.exclusions.join(' · ')}`}</p>
       </details>
       <PhotoCurationEditor url={selectedPhoto.url} session={curationSession} onSaved={refreshCuration} />

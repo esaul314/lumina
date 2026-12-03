@@ -3965,6 +3965,65 @@ async function runGalleryExperience(browser){
 }
 
 
+async function runGalleryAddedSort(browser) {
+  await withFixture(browser, async ({page,fixture}) => {
+    fixture.collections.Acquired = [
+      {...photo('z-tie'),title:'Tie Z',addedAt:'2026-06-01T12:00:00+02:00'},
+      {...photo('a-tie'),title:'Tie A',addedAt:'2026-06-01T10:00:00Z'},
+      {...photo('new'),title:'New',addedAt:'2026-12-01T00:00:00Z'},
+      {...photo('old'),title:'Old',addedAt:'2025-01-01T00:00:00Z'},
+      ...Array.from({length:26},(_,i)=>({...photo('undated-'+String(i).padStart(2,'0')),
+        title:'No date '+String(i).padStart(2,'0'),addedAt:'invalid',createTime:'2000-01-01T00:00:00Z'}))
+    ];
+    const before=structuredClone(fixture.collections),remote=await page.context().newPage(),writes=[];
+    remote.on('request',request=>{
+      if(new URL(request.url()).pathname.startsWith('/api/') && !['GET','HEAD'].includes(request.method())) writes.push(request.method());
+    });
+    try {
+      await remote.setViewportSize({width:320,height:900});
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery'),scope=gallery.getByLabel('Library'),
+        sort=gallery.getByLabel('Sort images'),items=gallery.locator('.permanent-gallery-grid > li');
+      await scope.selectOption('local:Acquired');
+      await openGalleryFilters(gallery);await sort.focus();await remote.keyboard.press('End');
+      await expect(sort).toHaveValue('added-desc');
+      await expect.poll(()=>items.first().getByRole('button').first().getAttribute('aria-label')).toBe('Open New');
+      await sort.focus();await remote.keyboard.press('ArrowUp');await expect(sort).toHaveValue('added');
+      await expect(gallery.locator('p[role="status"]')).toContainText('30 images · 30 matching · Page 1 of 2');
+      await expect.poll(()=>items.first().getByRole('button').first().getAttribute('aria-label')).toBe('Open Old');
+      assert.equal(await items.nth(1).getByRole('button').first().getAttribute('aria-label'),'Open Tie A');
+      assert.equal(await items.nth(2).getByRole('button').first().getAttribute('aria-label'),'Open Tie Z');
+      await gallery.getByRole('checkbox',{name:'Select Old'}).check();
+      await gallery.getByRole('button',{name:'Open Old',exact:true}).click();
+      const detail=gallery.getByRole('region',{name:'Expanded collection image'});
+      await detail.getByText('Image details',{exact:true}).click();
+      await expect(detail).toContainText('Added to Lumina: 2025-01-01T00:00:00.000Z');
+      await remote.keyboard.press('Escape');
+      await expect(gallery.getByRole('button',{name:'Open Old',exact:true})).toBeFocused();
+      await sort.selectOption('added-desc');
+      await expect.poll(()=>items.first().getByRole('button').first().getAttribute('aria-label')).toBe('Open New');
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      await gallery.getByRole('button',{name:'Next page',exact:true}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('Page 2 of 2');
+      await gallery.getByRole('button',{name:'Open No date 20',exact:true}).click();
+      await detail.getByText('Image details',{exact:true}).click();
+      await expect(detail).toContainText('Added to Lumina: Unknown');
+      await remote.keyboard.press('Escape');
+      const search=gallery.getByRole('searchbox',{name:'Search images',exact:true});
+      await search.fill('Tie');await search.press('Enter');
+      await expect(gallery.locator('p[role="status"]')).toContainText('30 images · 2 matching · Page 1 of 1');
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      assert(await gallery.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'gallery fits narrow width');
+      assert.deepEqual(fixture.collections,before);assert.deepEqual(writes,[]);
+      assert.equal(fixture.persistence.collections.length,0);
+      assert.equal(fixture.events.filter(e=>['next-photo','mark-photo-broken','patch-state'].includes(e.event)).length,0);
+    } finally {await remote.close();}
+  });
+  console.log('PASS: gallery acquisition-date sorting, unknowns, context and read-only behavior');
+}
+
 async function runScopedGallery(browser) {
   await withFixture(browser, async ({page,fixture}) => {
     fixture.state.searchKeywords = { Fixture: ['fixture'], 'Empty & More': ['empty'] };
@@ -6607,6 +6666,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_SPARKLINE==='1'){await runIndoorSparkline(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SELECTION==='1'){await runSelectionGallery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_CURATION==='1'){await runCurationGallery(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_ADDED==='1'){await runGalleryAddedSort(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SCOPES==='1'){await runScopedGallery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BROWSE==='1'){await runGalleryExperience(browser);return;}
     if(process.env.LUMINA_GALLERY_PROTOTYPES==='1'){await runGalleryPrototypes(browser);return;}
@@ -6699,6 +6759,7 @@ async function main() {
     await runFeedSourceSettlementRaces(browser);
     await runFeedSourceSetup(browser);
     await runImageFeedsBlockedStorage(browser);
+    await runGalleryAddedSort(browser);
     await runScopedGallery(browser);
     await runCurationGallery(browser);
     await runSelectionGallery(browser);
