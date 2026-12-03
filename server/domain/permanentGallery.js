@@ -15,6 +15,7 @@ const exclusionLabels = { banned: 'Banned rating', broken: 'Marked broken', keyw
 const filterOptions = {
   score: ['any', 'scored', 'unrated', 'unknown', ...Array.from({ length: 10 }, (_, i) => String(i + 1))],
   membership: ['any', 'true', 'false', 'unknown'],
+  orientation: ['any', 'portrait', 'landscape', 'unknown'],
   exclusion: ['all', 'any', 'none', ...Object.keys(exclusionLabels)]
 };
 /** @param {Record<string, unknown>} query */
@@ -52,10 +53,10 @@ const lexical = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
 /**
  * Shared scope/query projection; never playback filtering or durable identities.
- * @param {{collections: Record<string, unknown>, googlePhotos?: unknown[], excludedKeywords?: unknown, page: number, pageSize: number, scope?: string, q?: string, sort?: string, score?: string, membership?: string, exclusion?: string}} input
+ * @param {{collections: Record<string, unknown>, googlePhotos?: unknown[], excludedKeywords?: unknown, page: number, pageSize: number, scope?: string, q?: string, sort?: string, score?: string, membership?: string, orientation?: string, exclusion?: string}} input
  */
 const projectPermanentGallery = ({ collections, googlePhotos = [], excludedKeywords, page, pageSize,
-  scope = 'permanent', q = '', sort = 'stored', score = 'any', membership = 'any', exclusion = 'all' }) => {
+  scope = 'permanent', q = '', sort = 'stored', score = 'any', membership = 'any', orientation = 'any', exclusion = 'all' }) => {
   const scopes = galleryScopes(collections, googlePhotos);
   const source = scopes.find(item => item.id === scope);
   const status = source?.status ?? 'unavailable';
@@ -71,6 +72,7 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], excludedKeywo
       url: photo.url, title: savedText(photo.title) ?? 'Untitled image', pool: String(pool),
       author: savedText(photo.author), savedScore: savedScore(photo.rating), scoreState: scoreState(photo.rating), membership: membershipState(photo.loved), sortTitle: savedText(photo.title),
       searchSource: savedText(photo.source), rawAddedAt: photo.addedAt,
+      ...(photo.orientation === 'portrait' || photo.orientation === 'landscape' ? { orientation: photo.orientation } : {}),
       exclusions: [photo.rating === 1 && 'Banned rating', photo.isBroken && 'Marked broken',
         matchesExcludedKeywords(excludedKeywords, photo) && 'Excluded keyword'].filter(Boolean)
     })) : []);
@@ -80,6 +82,7 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], excludedKeywo
     return tokens.every(token => text.includes(token))
       && (score === 'any' || score === row.scoreState || score === String(row.savedScore))
       && (membership === 'any' || membership === row.membership)
+      && (orientation === 'any' || orientation === (row.orientation ?? 'unknown'))
       && (exclusion === 'all' || (exclusion === 'any' ? row.exclusions.length > 0
         : exclusion === 'none' ? row.exclusions.length === 0
           : row.exclusions.includes(exclusionLabels[/** @type {keyof typeof exclusionLabels} */ (exclusion)])));
@@ -107,7 +110,7 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], excludedKeywo
   const total = rows.length, matching = sorted.length, pages = Math.max(1, Math.ceil(matching / pageSize));
   const currentPage = Math.min(page, pages);
   return {
-    scope, status, scopes, q, sort, score, membership, exclusion, page: currentPage, pageSize, total, matching, pages,
+    scope, status, scopes, q, sort, score, membership, orientation, exclusion, page: currentPage, pageSize, total, matching, pages,
     photos: sorted.slice((currentPage - 1) * pageSize, currentPage * pageSize)
       .map(({ sortTitle: _sortTitle, searchSource: _searchSource, rawAddedAt, ...photo }) => {
         const addedAt = normalizePhotoAddedAt(rawAddedAt);

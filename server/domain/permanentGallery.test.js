@@ -21,7 +21,7 @@ test('permanent projection ignores feed selection, retains exclusions, exact ded
 });
 
 test('page decode rejects arrays, coercions, fractions, zero, unsafe values and oversized responses', () => {
-  assert.deepEqual(galleryPageRequest({}), { page: 1, pageSize: 24, scope: 'permanent', q: '', sort: 'stored', score: 'any', membership: 'any', exclusion: 'all' });
+  assert.deepEqual(galleryPageRequest({}), { page: 1, pageSize: 24, scope: 'permanent', q: '', sort: 'stored', score: 'any', membership: 'any', orientation: 'any', exclusion: 'all' });
   for (const value of ['', '0', '-1', '1.2', '1e2', 'Infinity', '9007199254740992', ['1'], {}, 1, null]) {
     assert.equal(galleryPageRequest({ page: value }), null);
   }
@@ -62,7 +62,7 @@ test('actual gallery HTTP route reads Google explicitly read-only and never disp
     const filtered = await filterResponse.json(); assert.equal(filterResponse.status,200);
     assert.equal(filtered.total,1);assert.equal(filtered.matching,1);assert.equal(filtered.photos[0].savedScore,1);
     assert(!JSON.stringify(filtered).includes('private'));
-    for(const query of ['score=0','score=01','score=1.5','membership=yes','exclusion=orientation','score=1&score=2']){
+    for(const query of ['score=0','score=01','score=1.5','membership=yes','exclusion=orientation','score=1&score=2','orientation=sideways','orientation=portrait&orientation=landscape']){
       assert.equal((await fetch(origin + '/api/admin/permanent-gallery?'+query)).status,400);
     }
     assert.equal(JSON.stringify({ state, collections }), before);
@@ -99,6 +99,7 @@ test('saved attribution is optional read-only text, never private comments or fa
   assert.throws(()=>readPermanentGallery({...result,photos:result.photos.map((p,i)=>i? p:{...p,author:9})}),/Invalid permanent/);
   assert.equal(readPermanentGallery({...result,photos:result.photos.map(({author,...p})=>p)}).photos.length,3);
   assert.throws(()=>readPermanentGallery({...result,photos:result.photos.map((p,i)=>i?p:{...p,addedAt:{}})}),/Invalid permanent/);
+  assert.throws(()=>readPermanentGallery({...result,photos:result.photos.map((p,i)=>i?p:{...p,orientation:'sideways'})}),/Invalid permanent/);
 });
 
 
@@ -610,4 +611,34 @@ test('gallery sorts recorded acquisition dates before pagination, with unknowns 
   assert(!JSON.stringify(all('added')).includes('rawAddedAt'), 'internal timestamps are not exposed');
   assert(!JSON.stringify(all('added')).includes('createTime'), 'capture metadata is not substituted');
   assert.deepEqual(collections, before);
+});
+
+test('gallery orientation filter uses only recorded metadata before paging', () => {
+  const rows = [
+    ...Array.from({length:27},(_,i)=>({url:'p'+String(i).padStart(2,'0'),title:'Fixture portrait',
+      orientation:'portrait',rating:4,loved:true,addedAt:'2026-01-01T00:00:00Z'})),
+    {url:'contradictory',title:'Fixture portrait',orientation:'portrait',width:400,height:100,rating:4,loved:true},
+    {url:'landscape',title:'Fixture landscape',orientation:'landscape',width:100,height:100,rating:4,loved:true},
+    {url:'missing',title:'Fixture unknown',width:100,height:400,rating:4,loved:true},
+    {url:'invalid',title:'Fixture unknown',orientation:'sideways',width:400,height:100,rating:4,loved:true},
+    {url:'case',title:'Fixture unknown',orientation:'Portrait',rating:4,loved:true}
+  ];
+  const collections={Pool:rows,Other:[{url:'landscape',orientation:'portrait',loved:true}]};
+  const before=structuredClone(collections);
+  const input={collections,scope:'local:Pool',q:'fixture',score:'4',membership:'true',sort:'added-desc',page:1,pageSize:24};
+  assert.equal(galleryPageRequest({orientation:'portrait'}).orientation,'portrait');
+  for(const value of ['sideways','',null,['portrait']]) assert.equal(galleryPageRequest({orientation:value}),null);
+  const first=projectPermanentGallery({...input,orientation:'portrait'});
+  assert.equal(first.total,32);assert.equal(first.matching,28);assert.equal(first.photos.length,24);
+  assert(first.photos.every(photo=>photo.orientation==='portrait'));
+  const second=projectPermanentGallery({...input,orientation:'portrait',page:2});
+  assert.equal(second.photos.length,4);assert(second.photos.some(photo=>photo.url==='contradictory'));
+  const landscape=projectPermanentGallery({...input,orientation:'landscape'});
+  assert.deepEqual(landscape.photos.map(photo=>photo.url),['landscape']);
+  const unknown=projectPermanentGallery({...input,orientation:'unknown'});
+  assert.deepEqual(unknown.photos.map(photo=>photo.url),['case','invalid','missing']);
+  assert(unknown.photos.every(photo=>!Object.hasOwn(photo,'orientation')));
+  const all=projectPermanentGallery({...input,orientation:'any'});
+  assert.equal(all.matching,32);
+  assert.deepEqual(collections,before);
 });
