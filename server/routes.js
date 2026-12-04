@@ -801,6 +801,21 @@ module.exports = function configureRoutes({
   app.get('/api/admin/permanent-gallery', galleryRoute(false));
   app.get('/api/admin/permanent-gallery-selection', galleryRoute(true));
 
+  // A delayed browser request must never nominate an out-of-date photo.
+  // The current feed and the empty-state check belong to the server.
+  app.post('/api/photos/bootstrap', createAsyncRoute(async (_req, res) => {
+    if (state.activePhoto?.url || state.currentFrame?.primary?.url) return sendSuccess(res, 200);
+    const photos = getVisibleFeed();
+    const photo = photos[Math.floor(Math.random() * photos.length)];
+    if (!photo) return sendSuccess(res, 200);
+    if (!requireDispatcher(res, 'Photo selection dispatcher unavailable.')) return;
+    const command = decodeActivePhotoCommand(photo);
+    if (!command) return sendError(res, 500, 'Invalid feed photo.');
+    // dispatchCommand applies the resulting state synchronously before its first await.
+    await dispatchCommand(command);
+    return sendSuccess(res, 200);
+  }));
+
   app.get('/api/photos', createAsyncRoute(async (req, res) => {
     if (req.query.category) {
       if (!requireDispatcher(res, 'Category selection dispatcher unavailable.')) {

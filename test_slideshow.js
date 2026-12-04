@@ -7450,42 +7450,63 @@ async function runImageFeedsBlockedStorage(browser) {
 
 async function runPhotoBootstrapSafety(browser) {
   const first = {url:'/fixtures/race-a.svg',title:'Race A',category:'Fixture',rating:8};
+  const second = {url:'/fixtures/race-b.svg',title:'Race B',category:'Other',rating:8};
   const fixture = await createFixture([first], {observeActivePhoto:true,emptyPlayback:true});
-  fixture.collections.Other=[{url:'/fixtures/race-b.svg',title:'Race B',category:'Other',rating:8}];
-  const context=await browser.newContext(), page=await context.newPage();
-  let release, responseReady=false, heldOnce=false;
-  const held=new Promise(resolve=>{release=resolve;});
+  fixture.collections.Other = [second];
+  const context = await browser.newContext(), page = await context.newPage();
+  let release, pending = false;
+  const held = new Promise(resolve => { release = resolve; });
   try {
-    await context.route('**/*',route=>new URL(route.request().url()).origin===fixture.url ? route.continue() : route.abort());
-    await page.route('**/api/photos*',async route=>{
-      if (heldOnce) return route.continue();
-      heldOnce=true;const response=await route.fetch();responseReady=true;await held;await route.fulfill({response});
+    await context.route('**/*', route => new URL(route.request().url()).origin === fixture.url ? route.continue() : route.abort());
+    await page.route('**/api/photos/bootstrap', async route => {
+      pending = true;
+      await held;
+      await route.continue();
     });
-    await page.goto(fixture.url+'/?mode=tv'); await expect.poll(()=>responseReady,{timeout:15000}).toBe(true);
+    await page.goto(fixture.url+'/?mode=tv');
+    await expect.poll(() => pending, {timeout:15000}).toBe(true);
     await fixture.dispatch({type:'select-categories',payload:{categories:['Other']}});
-    await expect.poll(()=>page.evaluate(activeBackground)).toContain('/fixtures/race-b.svg');
-    const delivered=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/photos');
-    release();await delivered;await page.waitForTimeout(500);
-    assert.equal(fixture.events.some(event=>event.event==='set-active-photo' && event.payload?.url===first.url),false,
-      'a superseded feed response must not select its photo');
+    assert.equal(fixture.state.activePhoto.url, second.url, 'server changed before the held request arrives');
+    const delivered = page.waitForResponse(response => new URL(response.url()).pathname === '/api/photos/bootstrap');
+    release();
+    assert.equal((await delivered).status(), 200);
+    assert.equal(fixture.state.activePhoto.url, second.url, 'late bootstrap cannot replace the server selection');
     assert.deepEqual(fixture.errors, []);
-  } finally { release();await context.close();await fixture.close(); }
+  } finally { release(); await context.close(); await fixture.close(); }
 
-  const normal=await createFixture(landscapePhotos(), {observeActivePhoto:true,emptyPlayback:true});
-  const normalContext=await browser.newContext(), tv=await normalContext.newPage();
+  const normal = await createFixture([first], {observeActivePhoto:true,emptyPlayback:true});
+  const normalContext = await browser.newContext(), tv = await normalContext.newPage();
   try {
-    await normalContext.route('**/*',route=>new URL(route.request().url()).origin===normal.url ? route.continue() : route.abort());
-    const requested=tv.waitForRequest(request=>new URL(request.url()).pathname==='/api/photos');
+    await normalContext.route('**/*', route => new URL(route.request().url()).origin === normal.url ? route.continue() : route.abort());
+    const requested = tv.waitForRequest(request => new URL(request.url()).pathname === '/api/photos/bootstrap');
     await tv.goto(normal.url+'/?mode=tv');
-    assert.equal(new URL((await requested).url()).search,'', 'bootstrap must read the server selection without changing it');
-    await expect.poll(()=>normal.events.some(event=>event.event==='set-active-photo')).toBe(true);
-    const selected=normal.events.find(event=>event.event==='set-active-photo').payload?.url;
-    assert.ok(normal.collections.Fixture.some(photo=>photo.url===selected));
-    await expect.poll(()=>normal.state.activePhoto?.url).toBe(selected);
-    await expect.poll(()=>tv.evaluate(activeBackground)).toContain(selected);
+    assert.equal((await requested).method(), 'POST');
+    await expect.poll(() => normal.state.activePhoto?.url).toBe(first.url);
+    await expect.poll(() => tv.evaluate(activeBackground)).toContain(first.url);
+    assert.equal(normal.events.some(event => event.event === 'set-active-photo'), false, 'browser must not nominate a photo');
     assert.deepEqual(normal.errors, []);
-  } finally {await normalContext.close();await normal.close();}
-  console.log('PASS: photo bootstrap ignores stale responses and reads the current server feed');
+  } finally { await normalContext.close(); await normal.close(); }
+
+  const direct = await createFixture([first], {observeActivePhoto:true,emptyPlayback:true});
+  direct.collections.Other = [second];
+  const api = await browser.newContext();
+  try {
+    direct.state.currentCategory = 'Other';
+    const [a,b] = await Promise.all([api.request.post(direct.url+'/api/photos/bootstrap'), api.request.post(direct.url+'/api/photos/bootstrap')]);
+    assert.equal(a.status(), 200); assert.equal(b.status(), 200);
+    assert.equal(direct.state.activePhoto.url, second.url, 'bootstrap uses current server feed');
+    direct.state.currentCategory = 'Fixture';
+    assert.equal((await api.request.post(direct.url+'/api/photos/bootstrap')).status(), 200);
+    assert.equal(direct.state.activePhoto.url, second.url, 'existing active photo is not replaced');
+  } finally { await api.close(); await direct.close(); }
+
+  const empty = await createFixture([], {observeActivePhoto:true,emptyPlayback:true});
+  const emptyContext = await browser.newContext();
+  try {
+    assert.equal((await emptyContext.request.post(empty.url+'/api/photos/bootstrap')).status(), 200);
+    assert.equal(empty.state.activePhoto, null, 'empty feed is a no-op');
+  } finally { await emptyContext.close(); await empty.close(); }
+  console.log('PASS: server-owned bootstrap preserves newer playback and selects only the current feed');
 }
 
 async function main() {

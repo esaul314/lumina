@@ -3,7 +3,7 @@ import { useLayoutSave } from '../hooks/useLayoutSave';
 import { useLuminaActions } from '../hooks/useLuminaActions';
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Sun, Cloud, CloudRain, CloudSnow, MapPin, Settings, X, Check, RefreshCw, Droplets } from 'lucide-react';
-import { readJson } from '../api/jsonClient.js';
+import { postJson, readJson } from '../api/jsonClient.js';
 import { parseConsentRevision } from '../state/consentRevision.js';
 import { patchState, selectCategories, setScreensaverActive as requestScreensaverState } from '../api/luminaClient';
 import {
@@ -213,24 +213,16 @@ function Dashboard({ state, socket, setClientState, connectionInfo, fallbackAvai
     return () => clearInterval(weatherTimer);
   }, []);
 
-  // Bootstrap an empty display without selecting a category through a read.
+  // The server checks for empty playback and selects from its current feed.
   useEffect(() => {
     let cancelled = false;
-    const fetchPhotos = async () => {
-      if (primaryPhoto?.url) return;
-      try {
-        const photos = await readJson('/api/photos');
-        if (!cancelled && photos && photos.length > 0) {
-          const rand = photos[Math.floor(Math.random() * photos.length)];
-          socket.emit('set-active-photo', rand);
-        }
-      } catch (e) {
-        if (!cancelled) console.error('Failed to fetch photos', e);
-      }
-    };
-    void fetchPhotos();
+    if (!primaryPhoto?.url) {
+      void postJson('/api/photos/bootstrap', {}).catch(error => {
+        if (!cancelled) console.error('Failed to bootstrap photos', error);
+      });
+    }
     return () => { cancelled = true; };
-  }, [state.currentCategory, primaryPhoto?.url, socket]);
+  }, [state.currentCategory, primaryPhoto?.url]);
 
   // Each newly displayed primary gets a full interval, independent of load time.
   // Scalar dependencies keep metadata and secondary-only updates from resetting it.
