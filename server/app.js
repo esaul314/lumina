@@ -20,7 +20,7 @@ function createApplication() {
   // Modular config and service imports
   const { screensaverState, buildFeedConfigsFromKeywords } = require('./config/state.js');
   const { defaultCuratedCollections, saveCuratedCollections } = require('./config/collections.js');
-  const { loadCollectionsSnapshot, readPhotoCuration, commitPhotoCuration, commitOccurrenceCuration } = require('./config/collectionsCodec.js');
+  const { loadCollectionsSnapshot, createInitialCollectionsSnapshot, readPhotoCuration, commitPhotoCuration, commitOccurrenceCuration } = require('./config/collectionsCodec.js');
   const { publishOccurrenceCuration, readOccurrenceView } = require('./runtime/occurrencePublication.js');
   const {
     createActiveCategoryDispatcher,
@@ -190,12 +190,8 @@ function createApplication() {
 
   if (loadedCollectionsSnapshot.parseError) {
     console.error('Failed to parse curated_collections.json, falling back to normalized defaults.');
-  } else {
+  } else if (!loadedCollectionsSnapshot.needsInitialFile) {
     console.log('Successfully loaded persisted curated collections from file!');
-  }
-
-  if (loadedCollectionsSnapshot.createdFile) {
-    console.log('Created new curated_collections.json file from seed data.');
   }
 
   if (loadedCollectionsSnapshot.duplicatesDetected) {
@@ -731,6 +727,10 @@ function createApplication() {
       server.listen(PORT, '127.0.0.1', () => {
         if (lifecycle !== 'running') return;
         try {
+          if (loadedCollectionsSnapshot.needsInitialFile) {
+            createInitialCollectionsSnapshot(jsonPath, loadedCollectionsSnapshot);
+            console.log('Created new curated_collections.json file from seed data.');
+          }
           openSensorHistory();
           ownedInterval(updateServerWeather, 15 * 60 * 1000);
           ownedTimeout(updateServerWeather, 3000);

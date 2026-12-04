@@ -260,8 +260,10 @@ test('new default snapshot preserves duplicate occurrences on disk and reload', 
   const jsonPath = path.join(dir, 'collections.json');
   const options = { jsonPath, defaultCollections: { A: [{url: 'same', title: 'first'}], B: [{url: 'same', title: 'second'}] }, defaultState: {}, buildFeedConfigsFromKeywords: () => ({}) };
   const created = loadCollectionsSnapshot(options);
+  assert.equal(created.needsInitialFile, true);
+  assert.equal(fs.existsSync(jsonPath), false);
+  require('./collectionsCodec.js').createInitialCollectionsSnapshot(jsonPath, created);
   const disk = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
-  assert.equal(created.createdFile, true);
   assert.equal(disk.feeds.A[0].title, 'first');
   assert.equal(disk.feeds.B[0].title, 'second');
   const reloaded = loadCollectionsSnapshot(options);
@@ -269,6 +271,54 @@ test('new default snapshot preserves duplicate occurrences on disk and reload', 
   assert.equal(reloaded.collections.B[0].title, 'second');
 });
 
+
+test('initial collection publication never overwrites a winning creator and cleans its stage', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-initial-race-'));
+  t.after(() => fs.rmSync(dir, { recursive:true, force:true }));
+  const jsonPath = path.join(dir, 'collections.json');
+  const snapshot = loadCollectionsSnapshot({ jsonPath, defaultCollections: {A:[{url:'seed'}]},
+    defaultState:{}, buildFeedConfigsFromKeywords:()=>({}) });
+  const winner = JSON.stringify({feeds:{A:[{url:'winner'}]}});
+  const fsImpl = {...fs, linkSync(from,to) {
+    fs.writeFileSync(to, winner, {flag:'wx'});
+    fs.linkSync(from,to);
+  }};
+  assert.throws(() => require('./collectionsCodec.js').createInitialCollectionsSnapshot(jsonPath, snapshot, fsImpl), {code:'EEXIST'});
+  assert.equal(fs.readFileSync(jsonPath,'utf8'), winner);
+  assert.deepEqual(fs.readdirSync(dir), ['collections.json']);
+  assert.equal(loadCollectionsSnapshot({jsonPath,defaultCollections:{},defaultState:{},buildFeedConfigsFromKeywords:()=>({})}).collections.A[0].url,'winner');
+});
+
+test('initial stage and link failures do not publish partial data or leave owned stages', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-initial-fail-'));
+  t.after(() => fs.rmSync(dir, { recursive:true, force:true }));
+  const jsonPath = path.join(dir, 'collections.json');
+  const snapshot = loadCollectionsSnapshot({jsonPath,defaultCollections:{A:[]},defaultState:{},buildFeedConfigsFromKeywords:()=>({})});
+  for (const operation of ['writeFileSync','linkSync']) {
+    const fsImpl = {...fs, [operation](...args) {
+      if (operation === 'writeFileSync') fs.writeFileSync(args[0], 'partial', args[2]);
+      throw new Error('injected failure');
+    }};
+    assert.throws(() => require('./collectionsCodec.js').createInitialCollectionsSnapshot(jsonPath, snapshot, fsImpl), /injected failure/);
+    assert.deepEqual(fs.readdirSync(dir), []);
+  }
+});
+
+test('uncertain initial cleanup keeps committed data and a fresh load can recover', t => {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-initial-cleanup-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json'), options={jsonPath,defaultCollections:{A:[{url:'seed'}]},
+    defaultState:{},buildFeedConfigsFromKeywords:()=>({})};
+  const snapshot=loadCollectionsSnapshot(options);let calls=0;
+  const fsImpl={...fs,rmSync(...args) {
+    if (++calls === 1) throw new Error('cleanup unconfirmed');
+    return fs.rmSync(...args);
+  }};
+  assert.throws(()=>require('./collectionsCodec.js').createInitialCollectionsSnapshot(jsonPath,snapshot,fsImpl),/cleanup unconfirmed/);
+  assert.equal(loadCollectionsSnapshot(options).collections.A[0].url,'seed');
+  assert.equal(loadCollectionsSnapshot(options).needsInitialFile,undefined);
+  assert.deepEqual(fs.readdirSync(dir),['collections.json']);
+});
 
 test('overlapping collection stages are isolated and preserve an unrelated legacy temporary file', (t) => {
   const { writeCollectionsFile } = require('./collectionsCodec.js');

@@ -429,6 +429,63 @@ test('a real occupied loopback port refuses a second writer before starting back
   }
 });
 
+test('initial collections are created only by a bound owner and reload from disk', async t => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'lumina-start-initial-'));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath = path.join(dir,'collections.json'), codec = require('./config/collectionsCodec.js');
+  const occupied = require('node:http').createServer();
+  await new Promise(resolve => occupied.listen(0,'127.0.0.1',resolve));
+  const options = port => ({realTransport:true, port,
+    snapshotLoader: values => codec.loadCollectionsSnapshot({...values,jsonPath}),
+    curationCodec:{createInitialCollectionsSnapshot: (_path,snapshot) => codec.createInitialCollectionsSnapshot(jsonPath,snapshot)}});
+  const h = appFixture('production',options(occupied.address().port)), app = h.exports.createApplication();
+  try {
+    assert.equal(fs.existsSync(jsonPath),false,'constructing an app must not create a file');
+    const error = new Promise(resolve=>app.server.once('error',resolve));
+    app.startServer(); assert.equal((await error).code,'EADDRINUSE');
+    await app.stopServer(); assert.equal(fs.existsSync(jsonPath),false,'a rejected listener must not create a file');
+  } finally {
+    await app.stopServer(); occupied.closeAllConnections(); await new Promise(resolve=>occupied.close(resolve));
+  }
+  const next = appFixture('production',options(0)), owner = next.exports.createApplication();
+  try {
+    owner.startServer(); await new Promise(resolve=>owner.server.once('listening',resolve));
+    assert.equal(JSON.parse(fs.readFileSync(jsonPath,'utf8')).feeds.A[0].url,'photo-0');
+    assert.equal(fs.statSync(jsonPath).mode & 0o777,0o600);
+  } finally { await owner.stopServer(); }
+  const loaded = codec.loadCollectionsSnapshot({jsonPath,defaultCollections:{},defaultState:{},buildFeedConfigsFromKeywords:()=>({})});
+  assert.equal(loaded.needsInitialFile,undefined);
+  assert.equal(loaded.collections.A[0].url,'photo-0');
+  assert.deepEqual(fs.readdirSync(dir),['collections.json']);
+});
+
+test('a competing initial creator stops startup without overwriting or starting workers', async t => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'lumina-start-race-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json'), codec=require('./config/collectionsCodec.js');
+  const h=appFixture('production',{realTransport:true,historyEnabled:true,port:0,
+    snapshotLoader: values=>codec.loadCollectionsSnapshot({...values,jsonPath}),
+    curationCodec:{createInitialCollectionsSnapshot:(_path,snapshot)=>codec.createInitialCollectionsSnapshot(jsonPath,snapshot)}});
+  const app=h.exports.createApplication(), winner=JSON.stringify({feeds:{A:[{url:'winner'}]}});
+  fs.writeFileSync(jsonPath,winner,{flag:'wx'});
+  try {
+    const error=new Promise(resolve=>app.server.once('error',resolve));
+    app.startServer(); assert.equal((await error).code,'EEXIST');
+    await app.stopServer();
+    assert.equal(fs.readFileSync(jsonPath,'utf8'),winner);
+    assert.deepEqual([h.timers,h.intervals,h.history],[[],[],[]]);
+    for (const name of ['idle.start','pool.start','sensor.start']) assert(!h.calls.includes(name));
+    assert.deepEqual(fs.readdirSync(dir),['collections.json']);
+    const recovery=appFixture('production',{realTransport:true,port:0,
+      snapshotLoader:values=>codec.loadCollectionsSnapshot({...values,jsonPath})}).exports.createApplication();
+    try {
+      assert.equal(recovery.curatedCollections.A[0].url,'winner');
+      recovery.startServer(); await new Promise(resolve=>recovery.server.once('listening',resolve));
+      assert.equal(fs.readFileSync(jsonPath,'utf8'),winner);
+    } finally { await recovery.stopServer(); }
+  } finally { await app.stopServer(); }
+});
+
 test('native entrypoint exits nonzero on a port collision after cleanup', async () => {
   const h = appFixture('production'), exits = [];
   sourceEntrypoint(h, { once() {}, exit: code => exits.push([code, h.calls.includes('io.close')]) });
@@ -779,6 +836,12 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
     return h;
   };
   if (raw !== undefined) fs.writeFileSync(jsonPath, JSON.stringify(raw));
+  else {
+    // The fixture models an already-started owner; production creates this only after bind.
+    const initial = codec.loadCollectionsSnapshot({jsonPath,defaultCollections:{A:photos(1)},
+      defaultState:defaultState(),buildFeedConfigsFromKeywords:()=>({})});
+    codec.createInitialCollectionsSnapshot(jsonPath,initial);
+  }
   const h = reconstruct();
   // Recreate the pre-guard composition for a retained negative control.
   if (disabledMetadataGuard) h.captured.domain.persistPhotoMetadata = h.captured.domain.persistCollections;
