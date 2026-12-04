@@ -771,8 +771,11 @@ module.exports = function configureRoutes({
       res.setHeader('Cache-Control', 'private, max-age=300');
       res.send(media.buffer);
     },
-    // Provider errors can contain signed URLs; never return them to clients.
-    (res) => sendError(res, 502, 'Failed to proxy Google Photos media item.')
+    // Provider errors can contain signed URLs; never return or cache them.
+    (res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      return sendError(res, 502, 'Failed to proxy Google Photos media item.');
+    }
   ));
 
   // ponytail: both views use the same projection; selection is one bounded observation.

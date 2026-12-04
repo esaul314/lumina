@@ -217,6 +217,20 @@ test('actual proxy HTTP rejects encoded path vocabulary and serves a valid later
   assert.equal(f.calls.length,0);assert.equal(fs.readFileSync(outside,'utf8'),'HTTP outside sentinel');
 });
 
+test('failed media responses are not cached and successful media remains private-cacheable',async t=>{
+  let fail=true;
+  const request=await proxyServer(t,{fetchMediaItemBytes:async()=>{
+    if(fail)throw new Error('synthetic provider failure');
+    return {buffer:bytes,contentType:'image/jpeg'};
+  }});
+  const failed=await request('fixture');
+  assert.equal(failed.status,502);assert.equal(failed.headers['cache-control'],'no-store');
+  fail=false;
+  const recovered=await request('fixture');
+  assert.equal(recovered.status,200);assert.equal(recovered.headers['cache-control'],'private, max-age=300');
+  assert.deepEqual(recovered.body,bytes);
+});
+
 test('proxy HTTP hides provider error details that may contain a signed URL',async t=>{
   const request=await proxyServer(t,{fetchMediaItemBytes:async()=>{throw new Error('https://lh3.googleusercontent.com/SYNTHETIC_SECRET');}});
   const response=await request('valid');
