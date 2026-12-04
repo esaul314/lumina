@@ -3,7 +3,7 @@ import { useLayoutSave } from '../hooks/useLayoutSave';
 import { useLuminaActions } from '../hooks/useLuminaActions';
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Sun, Cloud, CloudRain, CloudSnow, MapPin, Settings, X, Check, RefreshCw, Droplets } from 'lucide-react';
-import { readJson } from '../api/jsonClient.js';
+import { postJson, readJson } from '../api/jsonClient.js';
 import { parseConsentRevision } from '../state/consentRevision.js';
 import { patchState, selectCategories, setScreensaverActive as requestScreensaverState } from '../api/luminaClient';
 import {
@@ -213,26 +213,15 @@ function Dashboard({ state, socket, setClientState, connectionInfo, fallbackAvai
     return () => clearInterval(weatherTimer);
   }, []);
 
-  // 3. Image Category Initial Fetch & Periodic Cycle
-  const fetchPhotos = async (category) => {
-    // If active photo is already initialized by server state-sync with any valid URL
-    // (remote CDN or same-origin proxy), skip redundant selection to prevent loops.
-    if (primaryPhoto?.url) return;
-
-    try {
-      const photos = await readJson(`/api/photos?category=${encodeURIComponent(category)}`);
-      if (photos && photos.length > 0) {
-        // Randomly select one photo to start with
-        const rand = photos[Math.floor(Math.random() * photos.length)];
-        socket.emit('set-active-photo', rand);
-      }
-    } catch (e) {
-      console.error('Failed to fetch photos', e);
-    }
-  };
-
+  // The server checks for empty playback and selects from its current feed.
   useEffect(() => {
-    fetchPhotos(state.currentCategory);
+    let cancelled = false;
+    if (!primaryPhoto?.url) {
+      void postJson('/api/photos/bootstrap', {}).catch(error => {
+        if (!cancelled) console.error('Failed to bootstrap photos', error);
+      });
+    }
+    return () => { cancelled = true; };
   }, [state.currentCategory, primaryPhoto?.url]);
 
   // Each newly displayed primary gets a full interval, independent of load time.

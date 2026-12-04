@@ -53,13 +53,13 @@ function createFixtureCodec(directory, control = {}) {
   return module.exports;
 }
 
-async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, actualLayoutSockets = false, strictPhotoEdits = false, strictPoolDeletion = false } = {}) {
+async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, actualLayoutSockets = false, strictPhotoEdits = false, strictPoolDeletion = false, observeActivePhoto = false, emptyPlayback = false } = {}) {
   const app = express();
   const server = http.createServer(app);
   // Clock jumps must not simulate Socket.IO heartbeat failure.
   const io = new Server(server, { pingInterval: 1000000000, pingTimeout: 1000000000 });
   const state = {
-    currentCategory: category, activePhoto: photos[0], photosList: photos,
+    currentCategory: category, activePhoto: emptyPlayback ? null : photos[0], photosList: emptyPlayback ? [] : photos,
     theme: 'Zen Retreat', scaleMode: 'cover', splitPortrait: true, splitCropPercent: 50,
     widgets: { blueLightFilter: false, ...widgets }, slideshowInterval: INTERVAL, inactivityTimeout: 600000,
     alignTimeOfDay: false, alignWeather: false, nightPercentage: 50,
@@ -179,7 +179,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     else respond();
   });
   app.use(express.static(process.env.LUMINA_TEST_DIST || path.join(__dirname, 'client/dist')));
-  io.on('connection', socket => {
+  if (!observeActivePhoto) io.on('connection', socket => {
     socket.on('report-tv-viewport', payload => { reportedViewport = payload; });
     socket.on('trigger-recrawl', payload => events.push({ event: 'trigger-recrawl', payload }));
     socket.on('toggle-allow-openai-fallback', payload => events.push({ event: 'toggle-allow-openai-fallback', payload }));
@@ -196,6 +196,19 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     });
     if (!holdInitialSync) dispatcher.broadcastStateSync();
   });
+  if (observeActivePhoto) {
+    // Match the application composition: normalize the first snapshot before connecting.
+    dispatcher.refreshSnapshot();
+    const socketsPath = path.join(__dirname, 'server/sockets.js'), sockets = {exports:{}}, nativeRequire = createRequire(socketsPath);
+    compileFunction(fs.readFileSync(socketsPath, 'utf8'), ['module', 'require', 'console'], {filename:socketsPath})(sockets,
+      name => ['./services/notifier.js', './services/system.js', './socketLegacyCompatibility.js'].includes(name)
+        ? {} : nativeRequire(name), {log(){},warn(){},error:(...args)=>errors.push(args)});
+    sockets.exports({io,state,collections,dispatchCommand:command=>{
+      if (command.type === 'set-active-photo') events.push({event:'set-active-photo',payload:{url:command.payload.url}});
+      return dispatch(command);
+    },broadcastStateSync:dispatcher.broadcastStateSync,getLocalIpAddresses:()=>[],port:0,
+    resolveTvDisplayInfo:async()=>null,notifyMediaFailure:()=>{}});
+  }
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   return {
     state, collections, weather, events, errors, logs, persistence, dispatch, commentStore, environmentControl, sensorHistory, curationExternal,
@@ -7435,12 +7448,74 @@ async function runImageFeedsBlockedStorage(browser) {
   console.log('PASS: Image Feeds remains usable when localStorage access throws');
 }
 
+async function runPhotoBootstrapSafety(browser) {
+  const first = {url:'/fixtures/race-a.svg',title:'Race A',category:'Fixture',rating:8};
+  const second = {url:'/fixtures/race-b.svg',title:'Race B',category:'Other',rating:8};
+  const fixture = await createFixture([first], {observeActivePhoto:true,emptyPlayback:true});
+  fixture.collections.Other = [second];
+  const context = await browser.newContext(), page = await context.newPage();
+  let release, pending = false;
+  const held = new Promise(resolve => { release = resolve; });
+  try {
+    await context.route('**/*', route => new URL(route.request().url()).origin === fixture.url ? route.continue() : route.abort());
+    await page.route('**/api/photos/bootstrap', async route => {
+      pending = true;
+      await held;
+      await route.continue();
+    });
+    await page.goto(fixture.url+'/?mode=tv');
+    await expect.poll(() => pending, {timeout:15000}).toBe(true);
+    await fixture.dispatch({type:'select-categories',payload:{categories:['Other']}});
+    assert.equal(fixture.state.activePhoto.url, second.url, 'server changed before the held request arrives');
+    const delivered = page.waitForResponse(response => new URL(response.url()).pathname === '/api/photos/bootstrap');
+    release();
+    assert.equal((await delivered).status(), 200);
+    assert.equal(fixture.state.activePhoto.url, second.url, 'late bootstrap cannot replace the server selection');
+    assert.deepEqual(fixture.errors, []);
+  } finally { release(); await context.close(); await fixture.close(); }
+
+  const normal = await createFixture([first], {observeActivePhoto:true,emptyPlayback:true});
+  const normalContext = await browser.newContext(), tv = await normalContext.newPage();
+  try {
+    await normalContext.route('**/*', route => new URL(route.request().url()).origin === normal.url ? route.continue() : route.abort());
+    const requested = tv.waitForRequest(request => new URL(request.url()).pathname === '/api/photos/bootstrap');
+    await tv.goto(normal.url+'/?mode=tv');
+    assert.equal((await requested).method(), 'POST');
+    await expect.poll(() => normal.state.activePhoto?.url).toBe(first.url);
+    await expect.poll(() => tv.evaluate(activeBackground)).toContain(first.url);
+    assert.equal(normal.events.some(event => event.event === 'set-active-photo'), false, 'browser must not nominate a photo');
+    assert.deepEqual(normal.errors, []);
+  } finally { await normalContext.close(); await normal.close(); }
+
+  const direct = await createFixture([first], {observeActivePhoto:true,emptyPlayback:true});
+  direct.collections.Other = [second];
+  const api = await browser.newContext();
+  try {
+    direct.state.currentCategory = 'Other';
+    const [a,b] = await Promise.all([api.request.post(direct.url+'/api/photos/bootstrap'), api.request.post(direct.url+'/api/photos/bootstrap')]);
+    assert.equal(a.status(), 200); assert.equal(b.status(), 200);
+    assert.equal(direct.state.activePhoto.url, second.url, 'bootstrap uses current server feed');
+    direct.state.currentCategory = 'Fixture';
+    assert.equal((await api.request.post(direct.url+'/api/photos/bootstrap')).status(), 200);
+    assert.equal(direct.state.activePhoto.url, second.url, 'existing active photo is not replaced');
+  } finally { await api.close(); await direct.close(); }
+
+  const empty = await createFixture([], {observeActivePhoto:true,emptyPlayback:true});
+  const emptyContext = await browser.newContext();
+  try {
+    assert.equal((await emptyContext.request.post(empty.url+'/api/photos/bootstrap')).status(), 200);
+    assert.equal(empty.state.activePhoto, null, 'empty feed is a no-op');
+  } finally { await emptyContext.close(); await empty.close(); }
+  console.log('PASS: server-owned bootstrap preserves newer playback and selects only the current feed');
+}
+
 async function main() {
   const browser = await chromium.launch({
     executablePath: process.env.LUMINA_CHROMIUM_PATH || '/usr/bin/chromium-browser',
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if(process.env.LUMINA_TEST_ONLY_PHOTO_BOOTSTRAP==='1'){await runPhotoBootstrapSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SLIDESHOW_OFFLINE==='1'){await runOfflineSlideshow(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_FEEDS_BLOCKED_STORAGE==='1'){await runImageFeedsBlockedStorage(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_REMOTE_CONSENT==='1'){await runRemoteConsentGuardProbe(browser);return;}
@@ -7561,6 +7636,7 @@ async function main() {
     }
     console.log(`${cases.length} slideshow browser regressions passed.`);
     await runOfflineSlideshow(browser);
+    await runPhotoBootstrapSafety(browser);
     for (const [name, run, options] of cursorCases) {
       await withFixture(browser, run, landscapePhotos(), options);
       console.log(`PASS: ${name}`);
