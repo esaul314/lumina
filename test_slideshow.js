@@ -53,7 +53,7 @@ function createFixtureCodec(directory, control = {}) {
   return module.exports;
 }
 
-async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, actualLayoutSockets = false, strictPhotoEdits = false, strictPoolDeletion = false } = {}) {
+async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, actualLayoutSockets = false, strictPhotoEdits = false, strictPoolDeletion = false, observeActivePhoto = false } = {}) {
   const app = express();
   const server = http.createServer(app);
   // Clock jumps must not simulate Socket.IO heartbeat failure.
@@ -182,6 +182,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
   io.on('connection', socket => {
     socket.on('report-tv-viewport', payload => { reportedViewport = payload; });
     socket.on('trigger-recrawl', payload => events.push({ event: 'trigger-recrawl', payload }));
+    if (observeActivePhoto) socket.on('set-active-photo', payload => events.push({ event: 'set-active-photo', payload }));
     socket.on('toggle-allow-openai-fallback', payload => events.push({ event: 'toggle-allow-openai-fallback', payload }));
     for (const event of ['change-scale-mode', 'toggle-split-portrait', 'toggle-align-time', 'toggle-align-weather', 'change-split-crop', 'change-night-percentage', 'change-theme', 'change-category']) {
       socket.on(event, payload => events.push({ event, payload }));
@@ -7435,12 +7436,51 @@ async function runImageFeedsBlockedStorage(browser) {
   console.log('PASS: Image Feeds remains usable when localStorage access throws');
 }
 
+async function runPhotoBootstrapSafety(browser) {
+  const first = {url:'/fixtures/race-a.svg',title:'Race A',category:'Fixture',rating:8};
+  const fixture = await createFixture([first], {observeActivePhoto:true});
+  fixture.state.activePhoto=null; fixture.state.photosList=[];
+  fixture.collections.Other=[{url:'/fixtures/race-b.svg',title:'Race B',category:'Other',rating:8}];
+  const context=await browser.newContext(), page=await context.newPage();
+  let release, reached, heldOnce=false;
+  const held=new Promise(resolve=>{release=resolve;}), requested=new Promise(resolve=>{reached=resolve;});
+  try {
+    await context.route('**/*',route=>new URL(route.request().url()).origin===fixture.url ? route.continue() : route.abort());
+    await page.route('**/api/photos*',async route=>{
+      if (heldOnce) return route.continue();
+      heldOnce=true;const response=await route.fetch();reached();await held;await route.fulfill({response});
+    });
+    await page.goto(fixture.url+'/?mode=tv'); await requested;
+    await fixture.dispatch({type:'select-categories',payload:{categories:['Other']}});
+    await expect.poll(()=>page.evaluate(activeBackground)).toContain('/fixtures/race-b.svg');
+    const delivered=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/photos');
+    release();await delivered;await page.waitForTimeout(500);
+    assert.equal(fixture.events.some(event=>event.event==='set-active-photo' && event.payload?.url===first.url),false,
+      'a superseded feed response must not select its photo');
+  } finally { release();await context.close();await fixture.close(); }
+
+  const normal=await createFixture(landscapePhotos(), {observeActivePhoto:true});
+  normal.state.activePhoto=null;normal.state.photosList=[];
+  const normalContext=await browser.newContext(), tv=await normalContext.newPage();
+  try {
+    await normalContext.route('**/*',route=>new URL(route.request().url()).origin===normal.url ? route.continue() : route.abort());
+    const requested=tv.waitForRequest(request=>new URL(request.url()).pathname==='/api/photos');
+    await tv.goto(normal.url+'/?mode=tv');
+    assert.equal(new URL((await requested).url()).search,'', 'bootstrap must read the server selection without changing it');
+    await expect.poll(()=>normal.events.some(event=>event.event==='set-active-photo')).toBe(true);
+    const selected=normal.events.find(event=>event.event==='set-active-photo').payload?.url;
+    assert.ok(normal.collections.Fixture.some(photo=>photo.url===selected));
+  } finally {await normalContext.close();await normal.close();}
+  console.log('PASS: photo bootstrap ignores stale responses and reads the current server feed');
+}
+
 async function main() {
   const browser = await chromium.launch({
     executablePath: process.env.LUMINA_CHROMIUM_PATH || '/usr/bin/chromium-browser',
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if(process.env.LUMINA_TEST_ONLY_PHOTO_BOOTSTRAP==='1'){await runPhotoBootstrapSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SLIDESHOW_OFFLINE==='1'){await runOfflineSlideshow(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_FEEDS_BLOCKED_STORAGE==='1'){await runImageFeedsBlockedStorage(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_REMOTE_CONSENT==='1'){await runRemoteConsentGuardProbe(browser);return;}
@@ -7561,6 +7601,7 @@ async function main() {
     }
     console.log(`${cases.length} slideshow browser regressions passed.`);
     await runOfflineSlideshow(browser);
+    await runPhotoBootstrapSafety(browser);
     for (const [name, run, options] of cursorCases) {
       await withFixture(browser, run, landscapePhotos(), options);
       console.log(`PASS: ${name}`);

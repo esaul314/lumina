@@ -213,27 +213,24 @@ function Dashboard({ state, socket, setClientState, connectionInfo, fallbackAvai
     return () => clearInterval(weatherTimer);
   }, []);
 
-  // 3. Image Category Initial Fetch & Periodic Cycle
-  const fetchPhotos = async (category) => {
-    // If active photo is already initialized by server state-sync with any valid URL
-    // (remote CDN or same-origin proxy), skip redundant selection to prevent loops.
-    if (primaryPhoto?.url) return;
-
-    try {
-      const photos = await readJson(`/api/photos?category=${encodeURIComponent(category)}`);
-      if (photos && photos.length > 0) {
-        // Randomly select one photo to start with
-        const rand = photos[Math.floor(Math.random() * photos.length)];
-        socket.emit('set-active-photo', rand);
-      }
-    } catch (e) {
-      console.error('Failed to fetch photos', e);
-    }
-  };
-
+  // Bootstrap an empty display without selecting a category through a read.
   useEffect(() => {
-    fetchPhotos(state.currentCategory);
-  }, [state.currentCategory, primaryPhoto?.url]);
+    let cancelled = false;
+    const fetchPhotos = async () => {
+      if (primaryPhoto?.url) return;
+      try {
+        const photos = await readJson('/api/photos');
+        if (!cancelled && photos && photos.length > 0) {
+          const rand = photos[Math.floor(Math.random() * photos.length)];
+          socket.emit('set-active-photo', rand);
+        }
+      } catch (e) {
+        if (!cancelled) console.error('Failed to fetch photos', e);
+      }
+    };
+    void fetchPhotos();
+    return () => { cancelled = true; };
+  }, [state.currentCategory, primaryPhoto?.url, socket]);
 
   // Each newly displayed primary gets a full interval, independent of load time.
   // Scalar dependencies keep metadata and secondary-only updates from resetting it.
