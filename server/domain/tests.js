@@ -629,6 +629,24 @@ function runDomainTests({ logSuite, assertTest }) {
     assert.throws(() => decodeActivePhotoCommand({ get url() { throw failure; } }), (error) => error === failure);
   });
 
+  assertTest('premium stored and supplied photos cannot be manually activated', () => {
+    const state = createState();
+    const premium = { url: 'https://plus.unsplash.com/synthetic', source: 'unsplash', premium: true };
+    state.library.photosList = [];
+    state.library.collections = { pool: [premium] };
+    for (const payload of [{ url: premium.url }, { url: premium.url, photo: { url: premium.url } }, { url: 'new', photo: { url: 'new', source: 'unsplash', plus: true } }]) {
+      assert.strictEqual(reduceDomainCommand(state, { type: 'set-active-photo', payload }).nextState, state);
+    }
+  });
+
+  assertTest('premium aliases cannot be bypassed by an eligible feed row with the same URL', () => {
+    const state = createState();
+    const url = 'https://example.invalid/shared';
+    state.library.photosList = [{ url, title: 'non-premium alias' }];
+    state.library.externalCollections = { external: [{ url, source: 'unsplash', premium: true }] };
+    assert.strictEqual(reduceDomainCommand(state, { type: 'set-active-photo', payload: { url } }).nextState, state);
+  });
+
   assertTest('active photo previews are shallow-copied into the feed without metadata normalization', () => {
     const nested = Object.freeze({ source: 'alias' });
     const preview = Object.freeze({ url: 'unlisted-preview', title: 9, width: 'wide', nested });
@@ -2233,11 +2251,7 @@ function runDomainTests({ logSuite, assertTest }) {
         },
         visionConfig: {
           apiUrl: 'https://vision.example/api',
-          apiKey: '',
-          model: 'gpt-4.1-mini',
-          fallbackUrl: '',
-          fallbackApiKey: '',
-          fallbackModel: ''
+          model: 'gpt-4.1-mini'
         }
       }
     });
@@ -6057,7 +6071,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     assert.deepStrictEqual(result.effects, []);
   });
 
-  assertTest('reducer patch-state stays silent for already-normalized vision and manual location objects', () => {
+  assertTest('reducer retries identical explicit Vision saves while an unchanged manual location stays silent', () => {
     const state = createState({
       config: {
         ...createState().config,
@@ -6088,20 +6102,21 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
           regionName: 'Quebec',
           country: 'Canada'
         },
-        visionConfig: {
-          apiUrl: 'https://vision.example/api',
-          apiKey: '',
-          model: 'gpt-4.1-mini',
-          fallbackUrl: '',
-          fallbackApiKey: '',
-          fallbackModel: ''
-        }
+        visionConfig: { model: 'gpt-4.1-mini' }
       }
     });
 
     assert.strictEqual(result.nextState, state);
-    assert.deepStrictEqual(result.events, []);
-    assert.deepStrictEqual(result.effects, []);
+    assert.deepStrictEqual(result.events, [{ type: 'state-sync' }]);
+    assert.deepStrictEqual(result.effects, [{ type: 'persist' }]);
+
+    const manualOnly = reduceDomainCommand(state, {
+      type: 'patch-state',
+      payload: { manualLocation: state.config.manualLocation }
+    });
+    assert.strictEqual(manualOnly.nextState, state);
+    assert.deepStrictEqual(manualOnly.events, []);
+    assert.deepStrictEqual(manualOnly.effects, []);
   });
 
   assertTest('simple shared setter reducers keep config persistence and kiosk effects explicit', () => {
@@ -7334,14 +7349,15 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
       })
     });
 
-    assert.strictEqual(normalized.duplicatesRemoved, true);
-    assert.ok(normalized.collections['Liminal Spaces'].length > 0);
+    assert.strictEqual(normalized.duplicatesDetected, true);
+    assert.strictEqual(normalized.duplicatesRemoved, false);
+    assert.strictEqual(normalized.collections['Liminal Spaces'][0].title, 'Duplicate');
     assert.deepStrictEqual(normalized.persistedState.feedConfigs['Scenic Nature'], {
       unsplash: { enabled: true, keywords: ['forest'] }
     });
   });
 
-  assertTest('persistence fallback restoration cannot reintroduce a shared image URL', () => {
+  assertTest('persistence fallback restoration retains shared image occurrences and flags ambiguity', () => {
     const normalized = normalizePersistedSnapshot({}, {
       defaultCollections: {
         'Scenic Nature': [{ url: 'shared-default', title: 'First pool default' }],
@@ -7352,8 +7368,9 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     });
 
     assert.deepStrictEqual(normalized.collections['Scenic Nature'].map((photo) => photo.url), ['shared-default']);
-    assert.deepStrictEqual(normalized.collections['Liminal Spaces'], []);
-    assert.strictEqual(normalized.duplicatesRemoved, true);
+    assert.deepStrictEqual(normalized.collections['Liminal Spaces'].map((photo) => photo.url), ['shared-default']);
+    assert.strictEqual(normalized.duplicatesDetected, true);
+    assert.strictEqual(normalized.duplicatesRemoved, false);
   });
 
   assertTest('persistence codec round-trips canonical snapshot fields', () => {
@@ -7382,7 +7399,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     });
   });
 
-  assertTest('persisted collection snapshots keep each image URL in its first pool only', () => {
+  assertTest('persisted collection snapshots retain each image occurrence', () => {
     const collections = {
       'Scenic Nature': [
         { url: 'shared-image', title: 'First pool representation' },
@@ -7402,6 +7419,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
         { url: 'nature-only', title: 'Nature image', rating: null, category: 'Scenic Nature' }
       ],
       'Liminal Spaces': [
+        { url: 'shared-image', title: 'Duplicate pool representation', rating: null, category: 'Liminal Spaces' },
         { url: 'liminal-only', title: 'Liminal image', rating: null, category: 'Liminal Spaces' }
       ]
     });
@@ -7479,7 +7497,8 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
       });
       const persistedSnapshot = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
 
-      assert.strictEqual(loaded.duplicatesRemoved, true);
+      assert.strictEqual(loaded.duplicatesDetected, true);
+      assert.strictEqual(loaded.duplicatesRemoved, false);
       assert.deepStrictEqual(persistedSnapshot.customMetadata, originalSnapshot.customMetadata);
       assert.deepStrictEqual(persistedSnapshot.feeds['Scenic Nature'].map((photo) => photo.url), [
         'shared-image',
@@ -7490,6 +7509,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
         'liminal-only'
       ]);
       assert.deepStrictEqual(loaded.collections['Liminal Spaces'].map((photo) => photo.url), [
+        'shared-image',
         'liminal-only'
       ]);
     } finally {

@@ -17,6 +17,45 @@ function harness(overrides = {}) {
   return { state, collections, events, dispatcher };
 }
 
+test('pool creation commits before applying memory and reports later effect failure as uncertain', async () => {
+  const order = [], failure = new Error('crawl failed');
+  const h = harness({
+    commitPoolCreation: (collections, state) => {
+      order.push('commit');
+      assert.deepEqual(collections.New, []);
+      assert.deepEqual(state.searchKeywords.New, ['forest']);
+      assert.equal(h.collections.New, undefined);
+    },
+    runCrawler: () => { order.push('crawl'); throw failure; }
+  });
+  const command = { type: 'add-pool', payload: { name: 'New', keywords: ['forest'] } };
+  await assert.rejects(h.dispatcher.dispatchCommand(command), error => error === failure);
+  assert.deepEqual(order, ['commit', 'crawl']);
+  assert.deepEqual(h.collections.New, []);
+  assert.deepEqual(h.events, []);
+  await assert.rejects(h.dispatcher.dispatchCommand(command), /already exists/);
+  assert.deepEqual(order, ['commit', 'crawl']);
+});
+
+test('pool deletion commits before applying memory and leaves later failures uncertain', async () => {
+  const failure = new Error('broadcast failed'), order = [];
+  const h = harness({
+    commitPoolDeletion: (candidate, _state, previous) => {
+      order.push('commit');
+      assert.equal(candidate.A, undefined);
+      assert.equal(previous, h.collections);
+      assert.equal(previous.A.length, 1);
+    },
+    io: { emit: () => { order.push('broadcast'); throw failure; } }
+  });
+  const command = { type: 'delete-pool', payload: { name: 'A' } };
+  await assert.rejects(h.dispatcher.dispatchCommand(command), error => error === failure);
+  assert.deepEqual(order, ['commit', 'broadcast']);
+  assert.equal(h.collections.A, undefined);
+  assert.deepEqual(h.events, []);
+  await assert.rejects(h.dispatcher.dispatchCommand(command), /could not be confirmed/);
+});
+
 test('persistence is awaited after state application and before later effects/events; aliases/results stay exact', async () => {
   const blocked = deferred(), entered = deferred(), order = [], received = [];
   const refreshed = Object.freeze({ refreshed: true });
@@ -125,6 +164,23 @@ test('curation uses an explicit read-only context and direct announcement, never
   await assert.rejects(harness().dispatcher.dispatchCommand({type:'set-photo-curation',payload:{}}),/Curation writer unavailable/);
 });
 
+test('curation publishes the URL-wide patch without normalizing unrelated runtime rows', async () => {
+  const {projectPhotoCuration, patchCuratedRows} = require('./photoCuration.js');
+  let h;
+  h = harness({commitPhotoCuration: payload => projectPhotoCuration({url:payload.url,
+    collections:patchCuratedRows(h.collections,payload.url,payload.patch),
+    persisted:patchCuratedRows(h.collections,payload.url,payload.patch)})});
+  h.collections.A.push({url:'fixture',rating:2,extra:{keep:true}}, {url:'other',title:'untouched'});
+  h.collections.B = [{url:'fixture',rating:4,category:'original'}, {url:'other-2',category:''}];
+  const expected = structuredClone(h.collections);
+  expected.A[0].rating=7; expected.A[1].rating=7; expected.B[0].rating=7;
+  await h.dispatcher.dispatchCommand({type:'set-photo-curation',payload:{url:'fixture',patch:{rating:7},
+    expected:{revision:'r',owners:'o'},capability:'curated-fields-v1'}});
+  assert.deepEqual(h.collections,expected);
+  assert.equal(h.state.photosList[0].rating,7);
+  assert.equal(h.events.at(-1)[0],'state-sync');
+});
+
 test('identical keyword persistence reads the command payload only once', async () => {
   let reads = 0, writes = 0;
   const h = harness({ persistPoolPolicy: () => { writes++; } });
@@ -187,4 +243,332 @@ test('broken automatic photo keeps external effect after guarded local save', as
   await h.dispatcher.dispatchCommand({type:'mark-photo-broken',payload:{url:'fixture'}});
   assert.deepEqual(calls,['local','external']);
   assert.ok(h.events.some(([event]) => event === 'state-sync'));
+});
+
+
+const scopedPersistenceCases = [
+  ['policy', 'persistPoolPolicy', () => policyCommand()],
+  ['display', 'persistDisplayPreference', () => ({type:'patch-state',payload:{splitPortrait:true}})],
+  ['automatic photo', 'persistPhotoMetadata', () => ({type:'report-photo-metadata',payload:{url:'fixture',orientation:'landscape',width:1024}})]
+];
+for (const [name, adapter, command] of scopedPersistenceCases) {
+  test(`${name} scoped persistence awaits the exact state and collections before events`, async () => {
+    const entered=deferred(), blocked=deferred(); let args;
+    const h=harness({[adapter]:(...value)=>{args=value;entered.resolve();return blocked.promise;}});
+    const pending=h.dispatcher.dispatchCommand(command()); await entered.promise;
+    assert.equal(args[0],h.collections);assert.equal(args[1],h.state);assert.deepEqual(h.events,[]);
+    blocked.resolve('ignored');const result=await pending;
+    assert.equal(result.effectResults[0].value,undefined);assert.ok(h.events.length>0);
+  });
+  for (const mode of ['throw','reject']) test(`${name} scoped persistence ${mode} suppresses later events`, async () => {
+    const failure=new Error('fixture failure');
+    const h=harness({[adapter]:()=>{if(mode==='throw') throw failure;return Promise.reject(failure);}});
+    await assert.rejects(h.dispatcher.dispatchCommand(command()),error=>error===failure);
+    assert.deepEqual(h.events,[]);
+  });
+}
+
+
+test('state and photo broadcasts redact provider refresh fields but preserve internal state', async () => {
+  const secret={url:'next-fixture',rating:8,googleBaseUrl:'SYNTHETIC_BASE_SENTINEL',googlePickerSessionId:'SYNTHETIC_SESSION_SENTINEL',googleBaseUrlFetchedAt:123};
+  const h=harness();h.collections.A.push(secret);h.state.photosList.push(secret);
+  h.dispatcher.broadcastStateSync();
+  assert.ok(!JSON.stringify(h.events).includes('SYNTHETIC_BASE_SENTINEL'));
+  assert.ok(!JSON.stringify(h.events).includes('SYNTHETIC_SESSION_SENTINEL'));
+  assert.equal(h.collections.A[1].googleBaseUrl,'SYNTHETIC_BASE_SENTINEL');
+  h.events.length=0;
+  await h.dispatcher.dispatchCommand({type:'mark-photo-broken',payload:{url:'fixture'}});
+  const update=h.events.find(([name])=>name==='photo-update');
+  assert.ok(update,'recovery must announce a replacement');
+  assert.equal(update[1].url,'next-fixture');
+  assert.ok(!JSON.stringify(h.events).includes('SYNTHETIC_BASE_SENTINEL'));
+  assert.equal(h.collections.A[1].googleBaseUrl,'SYNTHETIC_BASE_SENTINEL');
+});
+
+
+test('public projection preserves proxy fields, ordering and unchanged references', () => {
+  const {publicPhoto,publicSnapshot}=require('./snapshot.js');
+  const plain=Object.freeze({url:'plain',rating:8});
+  const privateRow=Object.freeze({url:'/api/google-photos/media/id',id:'id',googleBaseUrl:'secret',googlePickerSessionId:'private',googleBaseUrlFetchedAt:123,rating:8});
+  assert.equal(publicPhoto(plain),plain);
+  const original=Object.freeze({photosList:Object.freeze([plain,privateRow]),activePhoto:privateRow,currentFrame:Object.freeze({primary:privateRow,secondary:null}),library:Object.freeze({collections:Object.freeze({A:Object.freeze([plain])}),externalCollections:Object.freeze({Google:Object.freeze([privateRow])}),photosList:Object.freeze([privateRow])})});
+  const out=publicSnapshot(original);
+  assert.deepEqual(out.photosList.map(row=>row.url),['plain','/api/google-photos/media/id']);
+  assert.equal(out.photosList[0],plain);assert.equal(out.photosList[1].id,'id');assert.equal(out.photosList[1].rating,8);
+  assert.ok(!JSON.stringify(out).includes('googleBaseUrl'));assert.ok(!JSON.stringify(out).includes('googlePickerSessionId'));
+  assert.equal(privateRow.googleBaseUrl,'secret');assert.equal(original.library.collections,out.library.collections);
+  const unchanged=Object.freeze({photosList:Object.freeze([plain]),activePhoto:plain});assert.equal(publicSnapshot(unchanged),unchanged);
+});
+
+
+test('Google retained Picker fields are private while local URLs and other metadata survive', () => {
+  const {publicPhoto}=require('./snapshot.js');
+  const {normalizeCachedMediaItem}=require('../services/googlePhotosCache.js');
+  const nested=Object.freeze({baseUrl:'nested-secret',mimeType:'image/jpeg',extra:'kept'});
+  const rows=[
+    normalizeCachedMediaItem({id:'flat',baseUrl:'flat-secret',custom:'kept'}),
+    normalizeCachedMediaItem({id:'nested',mediaFile:nested,custom:'kept'}),
+    Object.freeze({source:'google_photos',url:'/local/media/photo.jpg',baseUrl:'local-secret',mediaFile:nested,custom:'kept'})
+  ];
+  const before=structuredClone(rows);
+  for(const row of rows) {
+    const visible=publicPhoto(row);
+    assert.equal(visible.url,row.url);
+    assert.equal(visible.custom,'kept');
+    assert.equal(Object.hasOwn(visible,'baseUrl'),false);
+    if(row.mediaFile) assert.deepEqual(visible.mediaFile,{mimeType:'image/jpeg',extra:'kept'});
+  }
+  assert.deepEqual(rows,before);
+  const ordinary=Object.freeze({source:'local',url:'/images/photo.jpg',baseUrl:'https://example.test/base',mediaFile:nested});
+  assert.equal(publicPhoto(ordinary),ordinary);
+  assert.equal(publicPhoto(ordinary).mediaFile.baseUrl,'nested-secret');
+  const external = {...ordinary, url:'https://lh3.googleusercontent.com/image'};
+  assert.equal(publicPhoto(external),external);
+});
+
+
+test('public photo projection preserves unrelated nested metadata and direct display URLs', () => {
+  const { publicPhoto } = require('./snapshot.js');
+  const row = {url:'https://lh3.googleusercontent.com/signed-token',baseUrl:'secret',
+    mediaFile:[{metadata:{baseUrl:'nested-secret', safe:'kept'}}], caption:'retained'};
+  const before = structuredClone(row);
+  const result = publicPhoto(row);
+  assert.equal(result.url,row.url);
+  assert.equal(result.baseUrl,undefined);
+  assert.equal(result.mediaFile[0].metadata.baseUrl,'nested-secret');
+  assert.equal(result.mediaFile[0].metadata.safe,'kept');
+  assert.equal(result.caption,'retained');
+  assert.deepEqual(row,before);
+  const ordinary={url:'/photo', metadata:{link:'https://lh3.googleusercontent.com/private', dotted:'https://lh3.googleusercontent.com./secret', protocolRelative:'  //lh3.googleusercontent.com/private'}};
+  ordinary.metadata.list = ['https://lh3.googleusercontent.com/ordinary', 'other'];
+  assert.deepEqual(publicPhoto(ordinary), ordinary);
+  assert.deepEqual(JSON.parse(JSON.stringify(publicPhoto(ordinary))).metadata.list, ordinary.metadata.list);
+});
+
+test('public snapshot retains legacy direct display URLs without mutating state', () => {
+  const { publicSnapshot } = require('./snapshot.js');
+  const secret = 'https://lh3.googleusercontent.com/synthetic-signed-url';
+  const state = {activePhoto: {url: secret}, playback: {activePhotoUrl: secret, splitSeed: 4}};
+  const result = publicSnapshot(state);
+  assert.equal(result.playback.activePhotoUrl, secret);
+  assert.equal(result.playback.splitSeed, 4);
+  assert.equal(state.playback.activePhotoUrl, secret);
+  assert.equal(result.activePhoto.url, secret);
+  const safe = {playback: {activePhotoUrl: '/api/google-photos/media/id'}};
+  assert.equal(publicSnapshot(safe), safe);
+});
+
+test('Vision revisions survive unrelated snapshots and fence changed settings and consent intents', async () => {
+  const h = harness({persistDisplayPreference() {}});
+  h.state.visionConfig = {model:'first-vl',fallbackModel:'fallback-vl'};
+  h.dispatcher.refreshSnapshot();
+  const revision = h.state.visionSettingsRevision;
+  h.dispatcher.broadcastStateSync();
+  assert.equal(h.state.visionSettingsRevision, revision);
+  await h.dispatcher.dispatchCommand({type:'patch-state',payload:{visionConfig:{model:'first-vl'}}});
+  assert.equal(h.state.visionSettingsRevision, revision);
+  await h.dispatcher.dispatchCommand({type:'patch-state',payload:{visionConfig:{model:'second-vl'}}});
+  await h.dispatcher.dispatchCommand({type:'patch-state',payload:{visionConfig:{model:'first-vl'}}});
+  assert.equal(h.state.visionSettingsRevision, (revision || 0) + 2);
+  const consent = h.state.fallbackConsentRevision;
+  await h.dispatcher.dispatchCommand({type:'patch-state',payload:{allowOpenAiFallback:false}});
+  assert.notEqual(h.state.fallbackConsentRevision, consent);
+});
+
+// Explicit edits share an injectable writer; automatic metadata and other commands do not.
+for (const command of [
+  {type:'rate-photo',payload:{url:'fixture',rating:7}},
+  {type:'set-photo-crop',payload:{url:'fixture',cropPercent:20}},
+  {type:'set-photo-prevent-pairing',payload:{url:'fixture',preventPairing:true}},
+  {type:'set-photo-loved',payload:{url:'fixture',loved:true}}
+]) {
+  test(`${command.type} uses the edit writer and propagates failure before events`, async () => {
+    const failure = new Error('unconfirmed fixture save'), calls = [];
+    const h = harness({
+      persistCollections: () => { throw new Error('unexpected generic writer'); },
+      persistPhotoEdit: (collections, state) => { calls.push([collections,state]); throw failure; }
+    });
+    await assert.rejects(h.dispatcher.dispatchCommand(command), error => error === failure);
+    assert.deepEqual(calls, [[h.collections,h.state]]);
+    assert.deepEqual(h.events, []);
+  });
+}
+
+// A failed edit has already reached memory; an identical retry must still persist.
+for (const [type, payload] of [
+  ['rate-photo', {url:'fixture',rating:7}],
+  ['set-photo-crop', {url:'fixture',cropPercent:20}],
+  ['set-photo-prevent-pairing', {url:'fixture',preventPairing:true}],
+  ['set-photo-loved', {url:'fixture',loved:true}]
+]) {
+  test(`${type} retries persistence after an unconfirmed write`, async () => {
+    let attempts = 0;
+    const h = harness({ persistPhotoEditNoops: true, persistPhotoEdit: () => { if (++attempts === 1) throw new Error('fixture write failure'); } });
+    const command = {type, payload};
+    await assert.rejects(h.dispatcher.dispatchCommand(command), /fixture write failure/);
+    assert.deepEqual(h.events, []);
+    await h.dispatcher.dispatchCommand(command);
+    assert.equal(attempts, 2);
+  });
+}
+
+// Existing callers retain no-op behavior until the strict boundary is explicitly enabled.
+test('photo edit no-op persistence remains opt-in', async () => {
+  let attempts = 0;
+  const h = harness({persistPhotoEdit: () => { attempts++; }});
+  const command = {type:'rate-photo',payload:{url:'fixture',rating:7}};
+  await h.dispatcher.dispatchCommand(command);
+  await h.dispatcher.dispatchCommand(command);
+  assert.equal(attempts, 1);
+});
+
+// A URL shared by durable owners is ambiguous: never partially write either owner.
+for (const type of ['rate-photo', 'set-photo-crop', 'set-photo-prevent-pairing', 'set-photo-loved']) {
+  test(`${type} refuses a URL shared by local and external owners`, async () => {
+    const external = { B: [{ url: 'fixture', rating: 8 }] }, writes = [];
+    const h = harness({ persistPhotoEditNoops: true,
+      getRuntimeContext: () => ({ externalCollections: external }),
+      persistPhotoEdit: () => writes.push('local'),
+      persistExternalPhotoEdit: () => writes.push('external'),
+      commitLocalPhotoEdit: () => writes.push('local commit'),
+      commitExternalPhotoEdit: () => writes.push('external commit') });
+    const beforeState = structuredClone(h.state), beforeCollections = structuredClone(h.collections);
+    await assert.rejects(h.dispatcher.dispatchCommand({type, payload:{url:'fixture', rating:7, cropPercent:20, preventPairing:true, loved:true}}), /identity is ambiguous/);
+    assert.deepEqual(h.state, beforeState);
+    assert.deepEqual(h.collections, beforeCollections);
+    assert.deepEqual(external, { B: [{ url: 'fixture', rating: 8 }] });
+    assert.deepEqual(writes, []);
+    assert.deepEqual(h.events, []);
+  });
+}
+
+ test('legacy exclusion saves fail truthfully and identical retries confirm persistence', async () => {
+  let attempts = 0;
+  const h = harness({ persistDisplayPreference: () => { if (++attempts === 1) throw new Error('write failed'); } });
+  const command = { type: 'update-excluded-keywords', payload: { keywords: ['hidden'] } };
+  await assert.rejects(h.dispatcher.dispatchCommand(command), /write failed/);
+  assert.deepEqual(h.state.excludedKeywords, ['hidden']);
+  assert.deepEqual(h.events, []);
+  await h.dispatcher.dispatchCommand(command);
+  assert.equal(attempts, 2);
+ });
+
+// Runtime-only controls must never rewrite a potentially duplicate-bearing library.
+for (const [field, value] of Object.entries({ theme: 'dark', inactivityTimeout: 123, slideshowInterval: 123, alignTimeOfDay: true, alignWeather: true, nightPercentage: 17 })) {
+  test(`runtime-only ${field} does not write collections`, async () => {
+    const h = harness({ persistCollections: () => { throw new Error('unexpected write'); },
+      persistDisplayPreference: () => { throw new Error('unexpected strict write'); } });
+    const result = await h.dispatcher.dispatchCommand({ type: 'patch-state', payload: { [field]: value } });
+    assert.ok(result);
+    assert.equal(result.reducerResult.effects.some(effect => effect.type === 'persist'), false);
+  });
+}
+
+test('a mixed runtime and durable patch still uses the strict writer', async () => {
+  let writes = 0;
+  const h = harness({ persistCollections: () => { throw new Error('unsafe writer'); },
+    persistDisplayPreference: () => { writes++; } });
+  const result = await h.dispatcher.dispatchCommand({ type: 'patch-state', payload: { theme: 'dark', scaleMode: 'contain' } });
+  assert.equal(writes, 1);
+  assert.equal(result.reducerResult.effects.some(effect => effect.type === 'persist'), true);
+});
+
+// Ambiguous URL-only edits must not alter either occurrence or emit events.
+for (const type of ['rate-photo', 'set-photo-crop', 'set-photo-prevent-pairing', 'set-photo-loved']) {
+  test(`${type} refuses duplicate occurrences before memory or persistence`, async () => {
+    let writes = 0;
+    const h = harness({persistPhotoEditNoops:true, persistPhotoEdit:() => { writes++; }});
+    h.collections.B = [{url:'fixture', rating:3}];
+    const before = JSON.stringify(h.collections);
+    const payload = {url:'fixture', rating:7, cropPercent:20, preventPairing:true, loved:true};
+    await assert.rejects(h.dispatcher.dispatchCommand({type,payload}), /identity is ambiguous/);
+    assert.equal(JSON.stringify(h.collections), before);
+    assert.equal(h.state.activePhoto.rating, 8);
+    assert.equal(writes, 0);
+    assert.deepEqual(h.events, []);
+  });
+}
+
+for (const type of ['rate-photo', 'set-photo-crop', 'set-photo-prevent-pairing', 'set-photo-loved']) {
+  test(`${type} refuses duplicate external occurrences before memory or persistence`, async () => {
+    const external = { Google: [{url:'fixture', rating:3}, {url:'fixture', rating:4}] };
+    let writes = 0;
+    const h = harness({persistPhotoEditNoops:true, getRuntimeContext:() => ({externalCollections:external}),
+      persistPhotoEdit:() => { writes++; }, persistExternalPhotoEdit:() => { writes++; }});
+    const before = JSON.stringify({collections:h.collections, state:h.state, external});
+    await assert.rejects(h.dispatcher.dispatchCommand({type,payload:{url:'fixture', rating:7, cropPercent:20, preventPairing:true, loved:true}}), /identity is ambiguous/);
+    assert.equal(JSON.stringify({collections:h.collections, state:h.state, external}), before);
+    assert.equal(writes, 0);
+    assert.deepEqual(h.events, []);
+  });
+}
+
+// A stale display photo without a durable owner must not be changed before rejection.
+for (const type of ['rate-photo', 'set-photo-crop', 'set-photo-prevent-pairing', 'set-photo-loved']) {
+  test(`${type} refuses a missing durable owner before changing memory`, async () => {
+    let writes = 0;
+    const h = harness({persistPhotoEditNoops:true, persistPhotoEdit:() => { writes++; }});
+    h.collections.A = [];
+    const before = JSON.stringify(h.state);
+    const payload = {url:'fixture', rating:7, cropPercent:20, preventPairing:true, loved:true};
+    await assert.rejects(h.dispatcher.dispatchCommand({type,payload}), /could not be confirmed/);
+    assert.equal(JSON.stringify(h.state), before);
+    assert.equal(writes, 0);
+    assert.deepEqual(h.events, []);
+  });
+}
+
+// The strict local-only writer commits a detached candidate before publishing memory.
+for (const [type, payload] of [
+  ['rate-photo', {url:'fixture',rating:7}],
+  ['set-photo-crop', {url:'fixture',cropPercent:20}],
+  ['set-photo-prevent-pairing', {url:'fixture',preventPairing:true}],
+  ['set-photo-loved', {url:'fixture',loved:true}]
+]) {
+  test(`${type} commits a local candidate before memory and retries after failure`, async () => {
+    let attempts = 0;
+    const h = harness({persistPhotoEditNoops:true, commitLocalPhotoEdit:(candidate, _state, previous) => {
+      attempts++; assert.equal(previous, h.collections); assert.notEqual(candidate, h.collections);
+      assert.equal(h.collections.A[0].rating, 8);
+      if (attempts === 1) throw new Error('fixture failure');
+    }});
+    const before = structuredClone(h.collections);
+    await assert.rejects(h.dispatcher.dispatchCommand({type,payload}), /fixture failure/);
+    assert.deepEqual(h.collections, before); assert.equal(h.state.activePhoto.rating, 8); assert.deepEqual(h.events, []);
+    await h.dispatcher.dispatchCommand({type,payload});
+    assert.equal(attempts, 2); assert.notDeepEqual(h.collections, before);
+  });
+}
+
+// External-only strict edits commit before publishing the dispatcher snapshot.
+for (const [type, payload] of [
+  ['rate-photo', {url:'fixture',rating:7}],
+  ['set-photo-crop', {url:'fixture',cropPercent:20}],
+  ['set-photo-prevent-pairing', {url:'fixture',preventPairing:true}],
+  ['set-photo-loved', {url:'fixture',loved:true}]
+]) {
+  test(`${type} commits external edit before memory and retries after failure`, async () => {
+    let attempts = 0;
+    const external = { B: [{url:'fixture', rating:8}] };
+    const h = harness({persistPhotoEditNoops:true, getRuntimeContext:()=>({externalCollections:external}),
+      commitExternalPhotoEdit: ({url}) => {
+        attempts++; assert.equal(url, 'fixture'); assert.equal(h.state.activePhoto.rating, 8);
+        if (attempts === 1) throw new Error('fixture external failure');
+      }});
+    h.collections.A = [];
+    const before = structuredClone(h.state);
+    await assert.rejects(h.dispatcher.dispatchCommand({type,payload}), /fixture external failure/);
+    assert.deepEqual(h.state, before); assert.deepEqual(h.events, []);
+    await h.dispatcher.dispatchCommand({type,payload});
+    assert.equal(attempts, 2); assert.notDeepEqual(h.state, before);
+  });
+}
+
+test('identical external-only strict edit still confirms persistence', async () => {
+  const calls = [], external = { B: [{url:'fixture', rating:8}] };
+  const h = harness({persistPhotoEditNoops:true, getRuntimeContext:()=>({externalCollections:external}),
+    commitExternalPhotoEdit: payload => calls.push(payload)});
+  h.collections.A = [];
+  await h.dispatcher.dispatchCommand({type:'rate-photo',payload:{url:'fixture',rating:8}});
+  assert.deepEqual(calls, [{url:'fixture',metadata:{rating:8}}]);
 });

@@ -10,6 +10,9 @@ const {
 } = require('./config/collections.js');
 const { persistEnvVars } = require('./config/env.js');
 const { STATE_PATCH_FIELDS } = require('./domain/commands.js');
+const { assertFallbackRevokeOnly, assertVisionLocalOnly, withoutVisionModels } = require('./domain/statePatch.js');
+const { publicPhoto } = require('./domain/snapshot.js');
+const { isDisallowedPhotoSelection } = require('./utils/photoPolicy.js');
 
 const CATEGORY_ALIASES = {
   'Liminal Space': 'Liminal Spaces',
@@ -28,7 +31,7 @@ const buildDefinedMetadataPatch = (entries) => Object.fromEntries(
 );
 const syncActivePhoto = ({ io, state }, photo) => {
   state.activePhoto = photo;
-  io.emit('photo-update', state.activePhoto);
+  io.emit('photo-update', publicPhoto(state.activePhoto));
 };
 const buildDefaultPoolFeedConfig = (keywords) => ({
   unsplash: { enabled: true, keywords: [...keywords] },
@@ -120,12 +123,14 @@ function createSocketLegacyCompatibility({
 
   const statePatch = async (command) => {
     const patch = isPlainObject(command.payload) ? command.payload : {};
+    assertFallbackRevokeOnly(patch);
     const {
       widgets,
       visionConfig,
       autoLocation,
       manualLocation
     } = patch;
+    if (isPlainObject(visionConfig)) assertVisionLocalOnly(visionConfig);
     let changed = false;
     let refreshWeather = false;
 
@@ -134,6 +139,9 @@ function createSocketLegacyCompatibility({
         return;
       }
 
+      if (field === 'allowOpenAiFallback') {
+        state.visionSettingsRevision = (state.visionSettingsRevision || 0) + 1;
+      }
       state[field] = patch[field];
       changed = true;
     });
@@ -153,8 +161,11 @@ function createSocketLegacyCompatibility({
     }
 
     if (isPlainObject(visionConfig)) {
-      state.visionConfig = { ...visionConfig };
-      changed = true;
+      const safeVisionConfig = withoutVisionModels(visionConfig);
+      if (Object.keys(safeVisionConfig).length) {
+        state.visionConfig = { ...state.visionConfig, ...safeVisionConfig };
+        changed = true;
+      }
     }
 
     if (autoLocation !== undefined && state.autoLocation !== autoLocation) {
@@ -205,7 +216,16 @@ function createSocketLegacyCompatibility({
   };
 
   const activePhoto = (command) => {
-    syncActivePhoto({ io, state }, command.payload?.photo || { url: command.payload?.url });
+    const { url, photo } = command.payload || {};
+    const rows = [
+      ...(state.photosList || []),
+      ...Object.values(collections || {}).flat(),
+      ...Object.values(state.library?.externalCollections || state.externalCollections || {}).flat()
+    ];
+    if (isDisallowedPhotoSelection(url, photo, rows)) {
+      throw new Error('Photo is not eligible for playback');
+    }
+    syncActivePhoto({ io, state }, rows.find(row => row?.url === url) || photo || { url });
   };
 
   const photoRating = createPhotoMutationFallback({
@@ -337,7 +357,7 @@ function createSocketLegacyCompatibility({
       broadcast();
 
       // Composition owns analysis; keep it detached from the socket response.
-      triggerImageAnalysisBackground().catch((error) => console.error('Error in background image analysis:', error));
+      triggerImageAnalysisBackground().catch(() => console.error('Error in background image analysis.'));
     } catch (error) {
       console.error(`Error crawling new category "${name}":`, error.message);
     }

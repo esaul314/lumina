@@ -21,7 +21,7 @@ test('permanent projection ignores feed selection, retains exclusions, exact ded
 });
 
 test('page decode rejects arrays, coercions, fractions, zero, unsafe values and oversized responses', () => {
-  assert.deepEqual(galleryPageRequest({}), { page: 1, pageSize: 24, scope: 'permanent', q: '', sort: 'stored', score: 'any', membership: 'any', orientation: 'any', exclusion: 'all' });
+  assert.deepEqual(galleryPageRequest({}), { page: 1, pageSize: 24, scope: 'permanent', q: '', sort: 'stored', score: 'any', scoreMin: 'any', scoreMax: 'any', membership: 'any', orientation: 'any', source: 'any', exclusion: 'all', commentPresence: 'any' });
   for (const value of ['', '0', '-1', '1.2', '1e2', 'Infinity', '9007199254740992', ['1'], {}, 1, null]) {
     assert.equal(galleryPageRequest({ page: value }), null);
   }
@@ -36,7 +36,7 @@ test('actual gallery HTTP route reads Google explicitly read-only and never disp
       googleCalls.push(options); return [{ url: 'g', loved: true, googleBaseUrl: 'secret' }];
     } } : name === './services/weather.js' ? {} : nativeRequire(name));
   const app = require('express')(), state = { currentCategory: 'Other', photosList: [], excludedKeywords: [] };
-  const collections = { A: [{ url: 'a', loved: true, rating: 1, comment: 'private', source: 'fixture_provider', isBroken: true }] };
+  const collections = { A: [{ url: 'a', title: 'Café', loved: true, rating: 1, comment: 'private', source: 'fixture_provider', isBroken: true }] };
   module.exports({ app, state, collections, getWeatherData: () => null, setWeatherData: () => assert.fail(),
     io: { emit: () => assert.fail('emit') }, port: 0, dispatchCommand: () => assert.fail('dispatch') });
   const server = app.listen(0, '127.0.0.1');
@@ -51,6 +51,12 @@ test('actual gallery HTTP route reads Google explicitly read-only and never disp
     assert.deepEqual(googleCalls, [{ readOnly: true, includeUnavailable: true, preserveMembership: true }]);
     const scoped = await fetch(origin + '/api/admin/permanent-gallery?scope=local%3AA&q=a&sort=title-desc');
     assert.equal(scoped.status,200);assert.equal((await scoped.json()).matching,1);
+    const accentResponse = await fetch(origin + '/api/admin/permanent-gallery?scope=local%3AA&q=cafe');
+    assert.equal(accentResponse.status, 200);
+    const accentBody = await accentResponse.json();
+    assert.equal(accentBody.matching, 1);
+    assert.equal(accentBody.photos[0].title, 'Café');
+    assert(!JSON.stringify(accentBody).includes('private'));
     const sourceResponse = await fetch(origin + '/api/admin/permanent-gallery?scope=local%3AA&q=fixture_provider');
     assert.equal(sourceResponse.status,200);
     const sourceBody = await sourceResponse.json();
@@ -70,7 +76,7 @@ test('actual gallery HTTP route reads Google explicitly read-only and never disp
     const removed = await fetch(origin + '/api/admin/permanent-gallery?scope=local%3AA');
     assert.equal((await removed.json()).status,'unavailable');
     const invalid = await fetch(origin + '/api/admin/permanent-gallery?pageSize=2000'); assert.equal(invalid.status, 400);
-    assert.equal(googleCalls.length, 5); assert.deepEqual(state, JSON.parse(before).state);
+    assert.equal(googleCalls.length, 6); assert.deepEqual(state, JSON.parse(before).state);
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 });
 
@@ -147,7 +153,7 @@ test('gallery searches only the selected observation recorded source before pagi
   assert.equal(last.photos.length,1);
   assert.equal(last.photos[0].url,'row-24');
   for(const q of ['reddit','PRIVATE_SENTINEL','leak-object']) assert.equal(projectPermanentGallery({...base,q}).matching,0);
-  assert(!JSON.stringify(first).includes('source'));
+  assert(!JSON.stringify(first.photos).includes('source'));
   assert(!JSON.stringify(first).includes('PRIVATE_SENTINEL'));
   const aggregate = projectPermanentGallery({...base,scope:'permanent',collections:{
     A:[{url:'same',loved:true,source:'unsplash'}], B:[{url:'same',loved:true,source:'reddit'}]
@@ -318,6 +324,27 @@ test('curation pure readiness classifies malformed legacy fields, duplicates, mi
   const huge={A:Array.from({length:10000},()=>({url:'same',rating:5,loved:true}))};
   const bounded=projectPhotoCuration({url:'same',collections:huge,persisted:huge});assert.equal(bounded.count,10000);assert.equal(bounded.occurrences.length,20);
   assert.equal(projectPhotoCuration({url:'same',collections,persisted:collections,googleProxy:true}).editable,false);
+});
+
+test('curation shows observed pool positions without granting occurrence-specific writes',async()=>{
+  const {projectPhotoCuration:project,curationPatchRequest,decidePhotoCuration}=require('./photoCuration.js');
+  const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/permanentGallery.js'),'utf8');
+  const {readCurationResult:read}=await import('data:text/javascript,'+encodeURIComponent(source));
+  const collections={B:[{url:'same',rating:8}],A:[{url:'other'},{url:'same',rating:2},{url:'same',rating:6}]};
+  const before=JSON.stringify(collections), result=project({url:'same',collections,persisted:collections});
+  assert.deepEqual(read(result,'same').occurrences.map(({pool,position,savedScore})=>[pool,position,savedScore]),[['A',2,2],['A',3,6],['B',1,8]]);
+  const reordered={...collections,A:[collections.A[1],collections.A[0],collections.A[2]]};
+  const moved=project({url:'same',collections:reordered,persisted:reordered});
+  assert.deepEqual(moved.occurrences.map(row=>row.position),[1,3,1]);
+  assert.notEqual(moved.expected.owners,result.expected.owners);
+  const payload={url:'same',capability:result.capability,expected:result.expected,patch:{rating:4}};
+  assert.equal(curationPatchRequest({...payload,position:2}),null);
+  assert.equal(decidePhotoCuration(moved,reordered,payload),'conflict');
+  for(const position of [0,-1,1.5,'2',null,Number.MAX_SAFE_INTEGER+1])
+    assert.throws(()=>read({...result,occurrences:result.occurrences.map((row,i)=>i?row:{...row,position})},'same'));
+  const legacy={...result,occurrences:result.occurrences.map(({position,...row})=>row)};
+  assert.equal(read(legacy,'same').occurrences[0].position,undefined);
+  assert.equal(JSON.stringify(collections),before);
 });
 
 test('curation session transitions are immutable, bounded, URL/request isolated and explicitly reconcile conflicts',async()=>{
@@ -518,10 +545,10 @@ test('scope membership filters before URL dedupe and does not infer playback eli
   assert.equal(cached.total, 2);
   assert.equal(cached.photos[0].title, 'Cache observation');
   assert.equal(projectPermanentGallery({...input, googlePhotos:[], scope:'google-cache'}).status, 'unknown');
-  // Characterize the current codec loss boundary; this is not approval of that behavior.
+  // Serialization retains all occurrences even though the gallery projects URL-deduplicated views.
   const saved = require('../config/collectionsCodec.js').buildPersistedSnapshot(collections, {}, 0);
-  assert.deepEqual(saved.feeds.A.map(photo => photo.url), ['shared', 'local-only']);
-  assert.deepEqual(saved.feeds.B.map(photo => photo.url), ['blocked']);
+  assert.deepEqual(saved.feeds.A.map(photo => photo.url), ['shared', 'shared', 'local-only']);
+  assert.deepEqual(saved.feeds.B.map(photo => photo.url), ['shared', 'blocked']);
   assert.equal(saved.feeds.A[0].title, 'Local observation');
   assert.equal(JSON.stringify({collections, googlePhotos}), snapshot);
   assert(!JSON.stringify({local, permanent, cached}).includes('PRIVATE_SENTINEL'));
@@ -546,8 +573,9 @@ test('startup leaves existing duplicate memberships byte-for-byte intact on disk
     const result = loadCollectionsSnapshot({jsonPath:file, defaultCollections:{}, defaultState:{},
       buildFeedConfigsFromKeywords:() => ({})});
     assert.equal(result.parseError, undefined);
-    assert.equal(result.duplicatesRemoved, true);
-    assert.deepEqual(result.collections.B.map(photo => photo.url), ['unique'], 'runtime projection remains first-URL');
+    assert.equal(result.duplicatesRemoved, false);
+    assert.equal(result.duplicatesDetected, true);
+    assert.deepEqual(result.collections.B.map(photo => photo.url), ['shared', 'unique'], 'runtime retains both memberships');
     assert.equal(fs.readFileSync(file, 'utf8'), before, 'startup must not rewrite any persisted metadata');
     assert.equal(fs.statSync(file).ino, inode, 'startup does not replace the file');
     const clean = { ...raw, feeds: { A: raw.feeds.A, B: [raw.feeds.B[1]] } };
@@ -641,4 +669,149 @@ test('gallery orientation filter uses only recorded metadata before paging', () 
   const all=projectPermanentGallery({...input,orientation:'any'});
   assert.equal(all.matching,32);
   assert.deepEqual(collections,before);
+});
+
+
+test('source-field filter is bounded, before paging, nonmutating and does not expose raw values', () => {
+  const rows=Array.from({length:55},(_,i)=>({url:'img-'+i,title:i%2?'Snow':'Forest',source:i<50?(i%2?'UNSPLASH':'unsplash'):i===50?'private-odd-value':i===51?null:i===52?{}:'wallhaven',comment:'PRIVATE'}));
+  const collections={A:rows,B:[{url:'img-0',loved:true,source:'reddit'}]}, original=structuredClone(collections);
+  const base={collections,scope:'local:A',page:1,pageSize:24};
+  const first=projectPermanentGallery({...base,source:'unsplash'});
+  assert.equal(first.total,55);assert.equal(first.matching,50);assert.equal(first.photos.length,24);assert.equal(first.source,'unsplash');
+  assert.equal(projectPermanentGallery({...base,source:'unsplash',page:3}).photos.length,2);
+  assert.equal(projectPermanentGallery({...base,source:'unsplash',q:'snow'}).matching,25);
+  assert.equal(projectPermanentGallery({...base,source:'other'}).matching,1);
+  assert.equal(projectPermanentGallery({...base,source:'unknown'}).matching,2);
+  assert.equal(projectPermanentGallery({...base,source:'wallhaven'}).matching,2);
+  const text=JSON.stringify(projectPermanentGallery({...base,source:'other'}));
+  assert(!text.includes('private-odd-value'));assert(!text.includes('PRIVATE'));
+  assert(!first.photos.some(row=>Object.hasOwn(row,'source')||Object.hasOwn(row,'sourceClass')));
+  assert.deepEqual(collections,original);
+  for(const value of ['',null,{},['unsplash'],'private-odd-value','UNSPLASH']) assert.equal(galleryPageRequest({source:value}),null);
+  assert.equal(galleryPageRequest({source:'unsplash'}).source,'unsplash');
+});
+
+
+test('combined AI source filter matches only its two known recorded values', () => {
+  const collections={A:[{url:'m',source:'midjourney_useapi'},{url:'l',source:'lexica'},
+    {url:'unknown',source:'ai'},{url:'other',source:'unsplash'}]};
+  const result=projectPermanentGallery({collections,scope:'local:A',page:1,pageSize:24,source:'ai'});
+  assert.equal(galleryPageRequest({source:'ai'}).source,'ai');
+  assert.equal(result.total,4);assert.equal(result.matching,2);assert.deepEqual(result.photos.map(row=>row.url),['m','l']);
+});
+
+
+test('saved-score ranges reject invalid bounds and filter scored rows before paging', () => {
+  const ratings=[null,undefined,'8',0,1,2,3,4,5,6,7,8,9,10];
+  const rows=Array.from({length:56},(_,i)=>({url:'range-'+i,title:i%2?'Snow':'Forest',rating:ratings[i%ratings.length],source:'unsplash',loved:true}));
+  const base={collections:{A:rows},scope:'local:A',page:1,pageSize:5};
+  const filtered=projectPermanentGallery({...base,scoreMin:'4',scoreMax:'8'});
+  const expected=rows.filter(row=>Number.isInteger(row.rating)&&row.rating>=4&&row.rating<=8);
+  assert.equal(filtered.total,56);assert.equal(filtered.matching,expected.length);
+  assert.deepEqual(filtered.photos.map(row=>row.url),expected.slice(0,5).map(row=>row.url));
+  assert.deepEqual(projectPermanentGallery({...base,scoreMin:'4',scoreMax:'8',page:2}).photos.map(row=>row.url),expected.slice(5,10).map(row=>row.url));
+  assert.equal(projectPermanentGallery({...base,scoreMin:'4',scoreMax:'8',q:'Snow',source:'unsplash'}).matching,expected.filter(row=>row.title==='Snow').length);
+  assert.equal(projectPermanentGallery({...base,score:'unrated',scoreMin:'4'}).matching,0);
+  assert.equal(galleryPageRequest({scoreMin:'4',scoreMax:'8'}).scoreMin,'4');
+  for(const query of [{scoreMin:'8',scoreMax:'4'},{scoreMin:'0'},{scoreMax:'11'},{scoreMin:null},{scoreMax:['8']},{scoreMin:'04'}]) assert.equal(galleryPageRequest(query),null);
+});
+
+
+test('private comment presence filters before pagination without returning private data', () => {
+  const collections={A:[{url:'one',loved:true},{url:'one',loved:true},{url:'two',loved:true},
+    {url:'/api/google-photos/media/a%2Fb?w=20',loved:true},{url:'x'.repeat(8193),loved:true}]};
+  const before=JSON.stringify(collections),base={collections,page:1,pageSize:1,commentKeys:new Set(['url:one','google:a/b'])};
+  const present=projectPermanentGallery({...base,commentPresence:'present'});
+  assert.equal(present.matching,2);assert.equal(present.pages,2);assert.equal(present.photos[0].url,'one');
+  assert.equal(projectPermanentGallery({...base,commentPresence:'present',page:2}).photos[0].url,'/api/google-photos/media/a%2Fb?w=20');
+  assert.equal(projectPermanentGallery({...base,commentPresence:'absent'}).photos[0].url,'two');
+  assert.equal(projectPermanentGallery({...base,commentPresence:'unknown'}).matching,1);
+  assert.equal(projectPermanentGallery({...base,commentPresence:'present',q:'two'}).matching,0);
+  assert(!JSON.stringify(present).includes('url:one'));assert(!JSON.stringify(present).includes('google:a/b'));
+  assert(!Object.hasOwn(present.photos[0],'commentPresence'));assert.equal(JSON.stringify(collections),before);
+  assert.throws(()=>projectPermanentGallery({...base,commentPresence:'present',commentKeys:undefined}),/unavailable/);
+  assert.equal(galleryPageRequest({commentPresence:'bad'}),null);
+});
+
+test('gallery comment filter refuses unavailable or corrupt private owners without leaking errors', async () => {
+  const app=require('express')(),state={currentCategory:'Other',photosList:[],excludedKeywords:[]};
+  const collections={A:[{url:'one',loved:true},{url:'two',loved:true}]};
+  let mode='ok',reads=0;
+  require('../routes.js')({app,state,collections,io:{emit:()=>assert.fail()},port:0,
+    readPhotoCommentKeys:()=>{reads++;if(mode==='bad')throw Error('private sentinel');if(mode==='missing')return null;return new Set(['url:one']);},
+    getWeatherData:()=>null,setWeatherData:()=>assert.fail()});
+  const server=app.listen(0,'127.0.0.1');
+  try {
+    await new Promise(resolve=>server.once('listening',resolve));const origin=`http://127.0.0.1:${server.address().port}/api/admin/permanent-gallery`;
+    const plain=await fetch(origin);assert.equal(plain.status,200);assert.equal(reads,0);
+    const result=await fetch(origin+'?commentPresence=present');assert.equal(result.status,200);assert.equal(result.headers.get('cache-control'),'no-store');
+    const body=await result.json();assert.equal(body.matching,1);assert.equal(body.commentPresence,'present');assert(!JSON.stringify(body).includes('url:one'));
+    for(mode of ['bad','missing']){const res=await fetch(origin+'?commentPresence=present');assert.equal(res.status,503);assert(!(await res.text()).includes('sentinel'));}
+    assert.equal((await fetch(origin+'?commentPresence=bad')).status,400);
+  } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+});
+
+
+test('bounded all-matching HTTP preview is one complete read or refuses, never writes or leaks private data', async () => {
+  const filename=path.join(__dirname,'../routes.js'),module={exports:{}},nativeRequire=createRequire(filename);
+  compileFunction(fs.readFileSync(filename,'utf8'),['module','require'],{filename})(module,
+    name=>name==='./services/googlePhotos.js'?{getCachedMediaItems:()=>[]}:name==='./services/weather.js'?{}:nativeRequire(name));
+  const app=require('express')(),state={currentCategory:'Other',photosList:[],excludedKeywords:[]};
+  const collections={A:Array.from({length:200},(_,i)=>({url:`u${i}`,title:`Title ${i}`,loved:true,comment:'PRIVATE'}))};
+  let bad=false,race=false;module.exports({app,state,collections,io:{emit:()=>assert.fail('emit')},port:0,
+    readPhotoCommentKeys:()=>{if(bad)throw Error('private error');if(race)queueMicrotask(()=>{collections.A[1].url='changed';});return new Set(['url:u1']);},getWeatherData:()=>null,setWeatherData:()=>assert.fail()});
+  const server=app.listen(0,'127.0.0.1');try{
+    await new Promise(resolve=>server.once('listening',resolve));const url=`http://127.0.0.1:${server.address().port}/api/admin/permanent-gallery-selection`;
+    const before=JSON.stringify(collections);const res=await fetch(url+'?scope=local%3AA');const body=await res.json();
+    assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');assert.equal(body.capability,'bounded-gallery-observation-v1');
+    assert.equal(body.matching,200);assert.equal(body.photos.length,200);assert.equal(body.photos[0].url,'u0');assert(!JSON.stringify(body).includes('PRIVATE'));
+    race=true;const filtered=await fetch(url+'?scope=local%3AA&commentPresence=present');assert.equal(filtered.status,200);const observed=await filtered.json();
+    assert.equal(observed.matching,1);assert.equal(observed.photos[0].url,'u1');race=false;collections.A[1].url='u1';
+    bad=true;const blocked=await fetch(url+'?commentPresence=present');assert.equal(blocked.status,503);assert(!(await blocked.text()).includes('private error'));bad=false;
+    assert.equal((await fetch(url+'?scope=local%3Amissing')).status,409);assert.equal((await fetch(url+'?scope=google-cache')).status,409);
+    assert.equal((await fetch(url+'?scoreMin=8&scoreMax=4')).status,400);
+    collections.A.push({url:'u200',loved:true});assert.equal((await fetch(url+'?scope=local%3AA')).status,409);
+    collections.A.pop();assert.equal(JSON.stringify(collections),before);
+  } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+});
+
+test('all-matching client boundary validates complete point-in-time response and query echo', async()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/permanentGallery.js'),'utf8');
+  const {readGallerySelectionPreview,emptyGallerySelection,updateGallerySelection}=await import('data:text/javascript,'+encodeURIComponent(source));
+  const row={url:'u',title:'t',pool:'p',exclusions:[]},expected={scope:'local:p',q:'test'};
+  const valid={capability:'bounded-gallery-observation-v1',status:'available',scope:'local:p',q:'test',page:1,pageSize:200,pages:1,total:1,matching:1,photos:[row]};
+  assert.equal(readGallerySelectionPreview(valid,expected),valid);
+  for(const patch of [{capability:undefined},{status:'unknown'},{matching:201},{pageSize:24},{photos:[]},{scope:'other'},{q:'stale'}])
+    assert.throws(()=>readGallerySelectionPreview({...valid,...patch},expected),/unavailable/);
+  const full=updateGallerySelection(emptyGallerySelection(),{type:'add',scope:'s',photos:Array.from({length:200},(_,i)=>({...row,url:`u${i}`}))});
+  const unchanged=updateGallerySelection(full,{type:'add',scope:'s',photos:[row]});assert.equal(unchanged.items.length,200);assert.match(unchanged.notice,/unchanged/);
+});
+
+
+test('lexical search folds Latin accents without changing queries, sorting, private fields or other scripts', () => {
+  const collections = { 'Été': [
+    { url: 'a', title: 'Café', author: 'Zoë', source: 'curated', comment: 'secret-marker' },
+    { url: 'b', title: 'Cafe\u0301', author: 'Other' },
+    { url: 'c', title: 'かな', author: '日本語' },
+    { url: 'd', title: 'が', author: '日本語' },
+    { url: 'e', title: 'xyz', author: null }
+  ] };
+  const before = JSON.stringify(collections);
+  const base = { collections, scope: 'local:Été', page: 1, pageSize: 24 };
+  const search = q => projectPermanentGallery({ ...base, q });
+  assert.deepEqual(search('cafe').photos.map(photo => photo.url), ['a', 'b']);
+  assert.deepEqual(search('CAFÉ zoe').photos.map(photo => photo.url), ['a']);
+  assert.equal(search('cafe\u0301').matching, 2);
+  assert.equal(search('ete').matching, 5, 'pool names participate in lexical search');
+  assert.deepEqual(search('か').photos.map(photo => photo.url), ['c'], 'non-Latin combining marks remain meaningful');
+  assert.deepEqual(search('が').photos.map(photo => photo.url), ['d']);
+  assert.equal(search('secret-marker').matching, 0);
+  assert.equal(search('missing').matching, 0);
+  const request = galleryPageRequest({ q: 'CAFÉ', scope: 'local:Été' });
+  const result = projectPermanentGallery({ ...base, ...request });
+  assert.equal(result.q, 'café', 'response retains normalized accents');
+  assert(!JSON.stringify(result).includes('secret-marker'));
+  assert.equal(JSON.stringify(collections), before);
+  assert.deepEqual(projectPermanentGallery({ ...base, sort: 'title' }).photos.map(photo => photo.url),
+    ['a', 'b', 'e', 'c', 'd'], 'sorting remains based on existing normalization');
 });

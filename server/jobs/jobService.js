@@ -5,7 +5,22 @@ const { normalizeCategorySelection } = require('../domain/selectors.js');
 const JOB_STATUS_EVENT = 'job-status';
 const DEFAULT_CATEGORY = 'Scenic Nature';
 
-const toErrorMessage = (error) => error instanceof Error ? error.message : String(error);
+// Only failures created here may cross the public job-status boundary.
+const publicFailures = new WeakMap();
+const failureMessages = Object.freeze({
+  visionRestricted: 'Vision analysis is temporarily unavailable pending a secure authentication boundary.',
+  visionNotConfigured: 'Vision API is not configured.',
+  visionUnavailable: 'Aborting background analysis after 3 consecutive API failures. The Vision API server is likely offline or misconfigured.',
+  duplicateCollections: 'Duplicate photo URLs prevented saving. Changes may be in memory and were not saved.',
+  collectionsUnconfirmed: 'Collection changes may be in memory; saving could not be confirmed.'
+});
+const createJobFailure = (code) => {
+  const message = Object.hasOwn(failureMessages, code) ? failureMessages[code] : undefined;
+  if (!message) throw new Error('Unknown job failure code.');
+  const error = new Error(message);
+  publicFailures.set(error, message);
+  return error;
+};
 const toIsoString = (value) => value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 
 function normalizeScopeCategories(requestedCategories, collections, fallbackCategories = []) {
@@ -132,7 +147,7 @@ function createAsyncJobService({
           phase: 'error',
           message: failureMessage
         },
-        error: toErrorMessage(error)
+        error: publicFailures.get(error) || failureMessage
       });
     }
   };
@@ -186,8 +201,8 @@ function createAsyncJobService({
 
 module.exports = {
   JOB_STATUS_EVENT,
+  createJobFailure,
   createAsyncJobService,
   normalizeScopeCategories,
-  toErrorMessage,
   toIsoString
 };

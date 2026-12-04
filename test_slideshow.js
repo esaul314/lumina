@@ -53,13 +53,13 @@ function createFixtureCodec(directory, control = {}) {
   return module.exports;
 }
 
-async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, actualLayoutSockets = false } = {}) {
+async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, actualLayoutSockets = false, strictPhotoEdits = false, strictPoolDeletion = false, observeActivePhoto = false, emptyPlayback = false } = {}) {
   const app = express();
   const server = http.createServer(app);
   // Clock jumps must not simulate Socket.IO heartbeat failure.
   const io = new Server(server, { pingInterval: 1000000000, pingTimeout: 1000000000 });
   const state = {
-    currentCategory: category, activePhoto: photos[0], photosList: photos,
+    currentCategory: category, activePhoto: emptyPlayback ? null : photos[0], photosList: emptyPlayback ? [] : photos,
     theme: 'Zen Retreat', scaleMode: 'cover', splitPortrait: true, splitCropPercent: 50,
     widgets: { blueLightFilter: false, ...widgets }, slideshowInterval: INTERVAL, inactivityTimeout: 600000,
     alignTimeOfDay: false, alignWeather: false, nightPercentage: 50,
@@ -99,6 +99,11 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     commitPhotoCuration: payload => fixtureCodec.commitPhotoCuration(curationOptions(payload.url),payload),
     savePhotoComment: ({ url, comment, expected }) => commentStore.write({ url }, comment, expected),
     persistCollections: persistFixtureCollections,
+    ...(strictPoolDeletion ? { commitPoolDeletion: (savedCollections, savedState, previousCollections) => persistFixtureCollections(savedCollections, savedState, { throwOnError: true, rejectDuplicateUrls: true, previousCollections }) } : {}),
+    ...(strictPhotoEdits ? {
+      persistPhotoEdit: (savedCollections, savedState) => persistFixtureCollections(savedCollections, savedState, { throwOnError: true, rejectDuplicateUrls: true }),
+      persistPhotoEditNoops: true
+    } : {}),
     persistDisplayPreference: (savedCollections, savedState) => persistFixtureCollections(savedCollections, savedState, { throwOnError: true, rejectDuplicateUrls: true }),
     persistPoolPolicy: (savedCollections, savedState) => persistFixtureCollections(savedCollections, savedState, { throwOnError: true, rejectDuplicateUrls: true }),
     persistEnvVars: entries => persistence.env.push(structuredClone(entries))
@@ -142,8 +147,18 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
       : name === './services/weather.js' ? {} : nativeRequire(name)
   );
   routeModule.exports({ app, state, collections, io, port: 0, dispatchCommand: dispatch,
+    readOccurrenceCuration:url => require('./server/runtime/occurrencePublication.js').readOccurrenceView({...curationOptions(url),url},fixtureCodec.readPhotoCuration),
+    writeOccurrenceCuration:input => {
+      if (!input || typeof input.savedExpected !== 'string' || !/^[a-f0-9]{64}$/.test(input.savedExpected)) return null;
+      const {savedExpected,...request}=input;
+      return require('./server/runtime/occurrencePublication.js').publishOccurrenceCuration({
+        state,collections,context:{externalCollections:{external:curationExternal}},request,
+        commit:payload=>fixtureCodec.commitOccurrenceCuration({...curationOptions(payload.url),savedExpected},payload),
+        emit:(event,payload)=>io.emit(event,payload),env:{rng:()=>0.5}
+      });
+    },
     readPhotoCuration:url => fixtureCodec.readPhotoCuration({...curationOptions(url),url}).current,
-    readPhotoComment: row => commentStore.read(row), getWeatherData: () => weather, setWeatherData() {},
+    readPhotoComment: row => commentStore.read(row), readPhotoCommentKeys: () => commentStore.keys(), getWeatherData: () => weather, setWeatherData() {},
     getEnvironmentData: () => {
       if (!environmentControl) return { enabled: false };
       if (environmentControl.fail) throw new Error('Fixture environment unavailable');
@@ -164,7 +179,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     else respond();
   });
   app.use(express.static(process.env.LUMINA_TEST_DIST || path.join(__dirname, 'client/dist')));
-  io.on('connection', socket => {
+  if (!observeActivePhoto) io.on('connection', socket => {
     socket.on('report-tv-viewport', payload => { reportedViewport = payload; });
     socket.on('trigger-recrawl', payload => events.push({ event: 'trigger-recrawl', payload }));
     socket.on('toggle-allow-openai-fallback', payload => events.push({ event: 'toggle-allow-openai-fallback', payload }));
@@ -181,6 +196,19 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     });
     if (!holdInitialSync) dispatcher.broadcastStateSync();
   });
+  if (observeActivePhoto) {
+    // Match the application composition: normalize the first snapshot before connecting.
+    dispatcher.refreshSnapshot();
+    const socketsPath = path.join(__dirname, 'server/sockets.js'), sockets = {exports:{}}, nativeRequire = createRequire(socketsPath);
+    compileFunction(fs.readFileSync(socketsPath, 'utf8'), ['module', 'require', 'console'], {filename:socketsPath})(sockets,
+      name => ['./services/notifier.js', './services/system.js', './socketLegacyCompatibility.js'].includes(name)
+        ? {} : nativeRequire(name), {log(){},warn(){},error:(...args)=>errors.push(args)});
+    sockets.exports({io,state,collections,dispatchCommand:command=>{
+      if (command.type === 'set-active-photo') events.push({event:'set-active-photo',payload:{url:command.payload.url}});
+      return dispatch(command);
+    },broadcastStateSync:dispatcher.broadcastStateSync,getLocalIpAddresses:()=>[],port:0,
+    resolveTvDisplayInfo:async()=>null,notifyMediaFailure:()=>{}});
+  }
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   return {
     state, collections, weather, events, errors, logs, persistence, dispatch, commentStore, environmentControl, sensorHistory, curationExternal,
@@ -222,7 +250,9 @@ async function withFixture(browser, run, photos = landscapePhotos(), options = {
       ? route.continue()
       : route.abort());
     await page.clock.install();
-    await page.addInitScript(() => {
+    await page.addInitScript(online => {
+      // Loopback fixtures default to online; individual tests may exercise offline recovery.
+      Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => online });
       window.slideChanges = [];
       window.retryWaits = [];
       const setTimeoutImpl = window.setTimeout;
@@ -241,7 +271,7 @@ async function withFixture(browser, run, photos = landscapePhotos(), options = {
           window.slideChanges.push({ url, at: Date.now() });
         }
       }).observe(document, { subtree: true, childList: true, attributes: true });
-    });
+    }, options.online ?? true);
     await page.goto(`${fixture.url}/${options.preview ? '' : '?mode=tv'}`, { waitUntil: 'domcontentloaded' });
     await expect.poll(() => page.evaluate(activeBackground)).toContain(photos[0].url);
     await page.clock.pauseAt(await page.evaluate(lead => Date.now() + lead, Number(process.env.LUMINA_TEST_CLOCK_LEAD_MS || 20)));
@@ -272,6 +302,26 @@ async function exhaustRetries({ page }) {
     await expect.poll(() => page.evaluate(() => window.retryWaits.at(-1)?.delay)).toBe(delay);
     await page.clock.fastForward(delay);
   }
+}
+
+async function runOfflineSlideshow(browser) {
+  await withFixture(browser, async env => {
+    const { fixture, page, shown } = env;
+    let probes = 0;
+    await page.route(`${fixture.url}/`, route => {
+      if (route.request().method() === 'HEAD') probes++;
+      return route.continue();
+    });
+    assert.equal(await page.evaluate(() => navigator.onLine), false);
+    await fixture.select('broken');
+    await exhaustRetries(env);
+    await expect.poll(() => fixture.logs.some(line => line.startsWith('Holding current wallpaper'))).toBe(true);
+    await shown('a');
+    assert.equal(probes, 0, 'Offline recovery returns before probing the image host');
+    assert.equal(fixture.count('mark-photo-broken'), 0);
+    assert.equal(fixture.count('next-photo'), 0);
+  }, landscapePhotos(), { online: false });
+  console.log('PASS: offline slideshow holds the current image without probing the host');
 }
 
 const forecastWeather = daily => ({
@@ -554,6 +604,78 @@ const weatherCases = [
     await remote.close();
   }, { widgets: { weather: true, weatherLocation: true } }]
 ];
+
+async function runPhotoEditSaveSafety(browser) {
+  await withFixture(browser, async ({ page, fixture }) => {
+    const remote = await page.context().newPage(), requests = [];
+    remote.on('request', request => {
+      if (request.method() === 'PATCH' && new URL(request.url()).pathname === '/api/photos') requests.push(request.postDataJSON());
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      const selected = fixture.state.activePhoto.url;
+      const cases = [
+        ['rating', 7, async () => remote.getByRole('button', { name: /Set rating 7 for/ }).click(), 'photo rating'],
+        ['cropPercent', 49, async () => {
+          const slider = remote.getByRole('slider', { name: /^Photo crop\/zoom/ });
+          await slider.fill('49'); await remote.clock.runFor(40);
+        }, 'photo crop'],
+        ['preventPairing', true, async () => remote.getByRole('switch', { name: /^Allow Side-by-Side Pairing/ }).click(), 'photo pairing'],
+        ['loved', true, async () => remote.getByRole('switch', { name: /^Permanent collection/ }).click(), 'loved photo']
+      ];
+      for (const [field, value, change, label] of cases) {
+        const clean = fixture.readPersisted(), duplicate = structuredClone(clean);
+        duplicate.feeds.Other = [{ ...duplicate.feeds.Fixture[0] }];
+        fixture.writePersistedFixture(duplicate);
+        const start = requests.length;
+        await change();
+        const retry = remote.getByRole('button', { name: `Retry ${label} save`, exact: true });
+        await expect(retry).toBeVisible();
+        await expect(remote.getByRole('alert').filter({ hasText: 'save could not be confirmed' })).toContainText('may already be in memory');
+        assert.deepEqual(fixture.readPersisted(), duplicate);
+        fixture.writePersistedFixture(clean);
+        await retry.click();
+        await expect(retry).toHaveCount(0);
+        await expect.poll(() => fixture.readPersisted().feeds.Fixture.find(row => row.url === selected)[field]).toBe(value);
+        assert.deepEqual(requests[start + 1], requests[start], 'retry sends the original request');
+      }
+    } finally { await remote.close(); }
+  }, portraitPhotos().filter(row => !row.url.includes('broken')), { strictPhotoEdits: true });
+  console.log('PASS: photo edit duplicate refusal and explicit original-value retry in Direct Control');
+}
+
+async function runWeatherLocationSaveSafety(browser) {
+  for (const mode of ['remote', 'dashboard']) {
+    await withFixture(browser, async ({ page, fixture }) => {
+      const stored = fixture.readPersisted();
+      stored.feeds.Other = [{ ...stored.feeds.Fixture[0], title: 'Other occurrence' }];
+      fixture.writePersistedFixture(stored);
+      const before = fixture.readPersisted();
+      const view = mode === 'remote' ? await page.context().newPage() : page;
+      try {
+        if (mode === 'remote') {
+          await view.goto(fixture.url + '/?mode=remote');
+          await view.getByRole('button', { name: 'System', exact: true }).click();
+        } else await view.locator('.desktop-settings-btn').evaluate(button => button.click());
+        const toggle = view.getByRole('switch', { name: 'Show weather location', exact: true });
+        await toggle.click();
+        const retry = view.getByRole('button', { name: 'Retry weather location save', exact: true });
+        await expect(retry).toBeVisible();
+        await expect(view.getByRole('status').filter({ hasText: 'Save not confirmed' })).toContainText('may replace newer changes');
+        assert.deepEqual(fixture.readPersisted(), before);
+        const repaired = fixture.readPersisted(); delete repaired.feeds.Other;
+        fixture.writePersistedFixture(repaired); // Fixture-only resolution.
+        await retry.click();
+        await expect.poll(() => fixture.readPersisted().widgets?.weatherLocation).toBe(false);
+        await expect(retry).toHaveCount(0);
+        await expect(toggle).toHaveAttribute('aria-checked', 'false');
+      } finally {
+        if (mode === 'remote') await view.close();
+      }
+    }, landscapePhotos(), { widgets: { weather: true, weatherLocation: true } });
+  }
+  console.log('PASS: weather location duplicate refusal and explicit retry in remote and Dashboard');
+}
 
 // The same real REST/interpreter/store path is used by the isolated browser fixture.
 const openComment = async page => {
@@ -1533,6 +1655,58 @@ const imageFeedsCases = [
   }]
 ];
 
+async function runPoolDeletionSafety(browser) {
+  await withFixture(browser, async ({ page, fixture }) => {
+    fixture.state.searchKeywords = { Fixture: ['fixture'], Other: ['other'] };
+    fixture.collections.Other = [{ url: '/fixtures/other.svg', title: 'Other' }];
+    const remote = await page.context().newPage();
+    remote.on('dialog', dialog => dialog.accept());
+    let readFails = false, loseReceipt = false;
+    await remote.route('**/api/pools', route => readFails
+      ? route.fulfill({ status: 503, json: { error: 'fixture read failure' } }) : route.continue());
+    await remote.route('**/api/pools/Fixture', async route => {
+      if (route.request().method() !== 'DELETE' || !loseReceipt) return route.continue();
+      await route.fetch();
+      return route.fulfill({ status: 503, json: { error: 'fixture lost receipt' } });
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+      await remote.getByRole('button', { name: 'Focus Curated Scenic Categories', exact: true }).click();
+      const remove = remote.getByRole('button', { name: 'Delete Fixture Pool', exact: true });
+      const disk = fixture.readPersisted();
+      disk.feeds.Other = [{ url: '/fixtures/other.svg', title: 'Other' }];
+      disk.feeds.Fixture.push({ ...disk.feeds.Fixture[0] });
+      fixture.writePersistedFixture(disk);
+      await remove.click();
+      await expect(remote.getByText(/Deletion of .Fixture. was not confirmed/)).toBeVisible();
+      await expect(remove).toBeDisabled();
+      assert.deepEqual(fixture.readPersisted(), disk);
+      assert.equal(fixture.collections.Fixture.length, 4);
+      readFails = true;
+      await remote.getByRole('button', { name: 'Check pool status', exact: true }).click();
+      await expect(remote.getByText(/Pool status could not be checked/)).toBeVisible();
+      await expect(remove).toBeDisabled();
+      readFails = false;
+      await remote.getByRole('button', { name: 'Check pool status', exact: true }).click();
+      await expect(remote.getByText(/is present on the server/)).toBeVisible();
+      await expect(remove).toBeEnabled();
+      disk.feeds.Fixture.pop(); fixture.writePersistedFixture(disk);
+      loseReceipt = true;
+      await remove.click();
+      await expect(remote.getByText(/Deletion of .Fixture. was not confirmed/)).toBeVisible();
+      assert.equal(fixture.readPersisted().feeds.Fixture, undefined);
+      await remote.getByRole('button', { name: 'Check pool status', exact: true }).click();
+      await expect(remote.getByText(/is absent on the server/)).toBeVisible();
+      await expect(remove).toHaveCount(0);
+      await remote.getByRole('button', { name: 'Delete Other Pool', exact: true }).click();
+      await expect(remote.getByText(/Server reported .Other. deleted/)).toBeVisible();
+      assert.equal(fixture.readPersisted().feeds.Other, undefined);
+    } finally { await remote.close(); }
+  }, landscapePhotos(), { actualPoolReads: true, strictPoolDeletion: true });
+  console.log('PASS: pool deletion refusal, status checks, retry and lost receipt');
+}
+
 async function runScenicPoolCreation(browser) {
   const record = process.env.LUMINA_POOL_CREATE_RECORD === '1';
   await withFixture(browser, async ({ page, fixture }) => {
@@ -2398,13 +2572,15 @@ async function runGeneralSwitchAccessibility(browser) {
 async function runVisionSettingsAccessibility(browser) {
   await withFixture(browser, async ({page,fixture}) => {
     fixture.state.alignWeather=false;
-    fixture.state.allowOpenAiFallback=false;
+    fixture.state.allowOpenAiFallback=true;
     fixture.state.visionConfig={apiUrl:'http://fixture.invalid/v1',model:'old-vl',apiKey:'',fallbackUrl:'',fallbackModel:'',fallbackApiKey:''};
     const remote=await page.context().newPage(), writes=[], consentWrites=[], consentStatuses=[];
-    let simulated={...fixture.state};
-    await remote.route('**/api/state', route => {
+    let simulated={...fixture.state}, failModelSave=false;
+    await remote.route('**/api/vision/model', route => {
       if (route.request().method() !== 'PATCH') return route.continue();
-      const patch=route.request().postDataJSON(); writes.push(patch); simulated={...simulated,...patch};
+      const patch=route.request().postDataJSON(); writes.push(patch);
+      if (failModelSave && patch.field) return route.fulfill({status:500,json:{error:'Save not confirmed'}});
+      simulated={...simulated,visionModelRevision:`fixture-receipt-${writes.length}`,visionConfig:{...simulated.visionConfig,[patch.field]:patch.value}};
       return route.fulfill({status:200,json:simulated});
     });
     await remote.route('**/api/vision/fallback-consent', async route => {
@@ -2417,47 +2593,223 @@ async function runVisionSettingsAccessibility(browser) {
       await remote.goto(fixture.url+'/?mode=remote'); await remote.getByRole('button',{name:'System',exact:true}).click();
       const section=remote.getByRole('region',{name:'Vision API settings'});
       await expect(section).toBeVisible(); assert.equal(writes.length,0,'opening settings does not write');
-      const url=section.getByLabel('Primary API URL',{exact:true}); await expect(url).toHaveValue('http://fixture.invalid/v1');
+      await expect(section.getByText('Primary API URL: configured locally')).toBeVisible();
       const fallback=section.getByRole('switch',{name:'Allow Fallback API'});
-      await expect(fallback).toHaveAttribute('aria-checked','false');
-      await expect(fallback).toHaveAccessibleDescription('If enabled, photos may be sent to the fallback provider (OpenAI by default) when the primary API cannot analyze them.');
+      await expect(fallback).toHaveAttribute('aria-checked','true');
+      await expect(section.locator('#vision-fallback-privacy')).toContainText('Fallback API URL: default (OpenAI)');
+      await expect(fallback).toHaveAccessibleDescription('Fallback enabling is unavailable until a trusted consent mechanism is added. If already enabled, turn it off here; photos may otherwise be sent to the fallback provider. Fallback API URL: default (OpenAI).');
+      fixture.state.visionConfig.fallbackUrl = 'https://synthetic.invalid/v1';
+      fixture.broadcastStateSync();
+      await expect(fallback).toHaveAccessibleDescription(/Fallback API URL: configured locally/);
+      const unknown = await remote.evaluate(() => window.__state);
+      delete unknown.visionConfig.hasFallbackUrl;
+      fixture.emitJob('state-sync', unknown);
+      await expect(fallback).toHaveAccessibleDescription(/Fallback API URL: status unavailable/);
+      fixture.state.visionConfig.fallbackUrl = '';
+      fixture.broadcastStateSync();
+      await expect(fallback).toHaveAccessibleDescription(/Fallback API URL: default \(OpenAI\)/);
       await expect(section.locator('#vision-fallback-privacy')).toBeVisible();
       await expect(remote.locator('#vision-fallback-privacy')).toHaveCount(1);
-      await expect(section.getByLabel('Fallback Model',{exact:true})).toHaveCount(0);
-      await fallback.focus(); await remote.keyboard.press('Space'); await expect(fallback).toHaveAttribute('aria-checked','true');
-      assert.equal(consentWrites.length,1);
-      assert.equal(consentWrites[0].enabled,true);
-      await expect.poll(()=>consentStatuses[0]).toBe(200);
-      assert.equal(fixture.state.allowOpenAiFallback,true);
-      assert.equal(typeof consentWrites[0].expectedRevision,'string');
-      assert(!writes.some(value=>Object.hasOwn(value,'allowOpenAiFallback')),'consent does not use generic state patch');
-      for (const label of ['Primary API URL','Model ID','API Key (Optional)','Fallback API URL','Fallback Model','Fallback Key']) {
+      for (const label of ['Model ID','Fallback Model']) {
         const input=section.getByLabel(label,{exact:true}); await expect(input).toBeVisible(); await input.focus();
         assert(await input.evaluate(el=>{const s=getComputedStyle(el),r=el.getBoundingClientRect();return s.outlineStyle!=='none'&&parseFloat(s.outlineWidth)>=2&&r.width>=44&&r.height>=44;}),label+' focus and target');
       }
       await section.getByLabel('Model ID',{exact:true}).fill('new-vl');
-      await expect.poll(()=>writes.at(-1)?.visionConfig?.model).toBe('new-vl');
-      assert.equal(writes.at(-1).visionConfig.apiUrl,'http://fixture.invalid/v1');
+      await section.getByLabel('Model ID',{exact:true}).blur();
+      await expect.poll(()=>writes.at(-1)?.value).toBe('new-vl');
+      assert.equal(writes.at(-1).field,'model'); assert.equal(typeof writes.at(-1).expectedRevision,'string');
+      for (const [label, field] of [['Model ID','model'],['Fallback Model','fallbackModel']]) {
+        const input=section.getByLabel(label,{exact:true});
+        failModelSave=true; await input.fill('retry-fixture'); await input.blur();
+        await expect(section.getByRole('alert')).toBeVisible();
+        await expect(input).toHaveValue('retry-fixture');
+        failModelSave=false; await input.focus(); await input.blur();
+        await expect.poll(()=>writes.at(-1)?.value).toBe('retry-fixture');
+        await expect(section.getByRole('alert')).toHaveCount(0);
+        await expect(input).toHaveValue('');
+      }
       await remote.getByRole('switch',{name:'News & weather mood'}).click(); await expect(section).toBeVisible();
       await remote.getByRole('switch',{name:'News & weather mood'}).click(); await expect(section).toBeVisible();
       await remote.setViewportSize({width:320,height:900}); await remote.addStyleTag({content:'html {font-size:200% !important}'});
-      for (const label of ['Primary API URL','Model ID','API Key (Optional)','Fallback API URL','Fallback Model','Fallback Key']) {
+      for (const label of ['Model ID','Fallback Model']) {
         const input=section.getByLabel(label,{exact:true}); await input.scrollIntoViewIfNeeded();
         assert(await input.evaluate(el=>{const r=el.getBoundingClientRect(),card=el.closest('.remote-card');return r.left>=0&&r.right<=innerWidth&&r.width>=44&&r.height>=44&&card.scrollWidth<=card.clientWidth+1;}),label+' fits');
       }
-      assert(await section.evaluate(el=>{const label=el.querySelector(':scope > label'), input=label.querySelector('input');return label.getBoundingClientRect().bottom-input.getBoundingClientRect().bottom<=2;}),'primary label does not create empty vertical space');
       await section.screenshot({path:path.join(captureDirectory,'vision-settings-320-text200.png')});
-      await fallback.focus(); await remote.keyboard.press('Enter'); await expect(fallback).toHaveAttribute('aria-checked','false');
-      assert.equal(consentWrites.length,2);
-      assert.equal(consentWrites[1].enabled,false);
-      await expect.poll(()=>consentStatuses[1]).toBe(200);
+      await fallback.focus(); await remote.keyboard.press('Enter');
+      await expect(fallback).toHaveAttribute('aria-checked','false');
+      await expect(fallback).toBeDisabled();
+      await expect(section.getByLabel('Fallback Model',{exact:true})).toHaveCount(0);
+      assert.equal(consentWrites.length,1);
+      assert.equal(consentWrites[0].enabled,false);
+      assert.equal(typeof consentWrites[0].expectedRevision,'string');
+      await expect.poll(()=>consentStatuses[0]).toBe(200);
       assert.equal(fixture.state.allowOpenAiFallback,false);
-      assert.notEqual(consentWrites[1].expectedRevision,consentWrites[0].expectedRevision);
       assert(!writes.some(value=>Object.hasOwn(value,'allowOpenAiFallback')),'consent remains revision guarded');
-      assert.equal(fixture.events.filter(e=>e.event==='patch-state').length,0,'no generic fixture state-patch writes delivered');
+      assert(!fixture.events.some(e => e.event === 'patch-state'
+        && (Object.hasOwn(e.payload, 'visionConfig') || Object.hasOwn(e.payload, 'allowOpenAiFallback'))),
+      'Vision settings do not use generic state-patch writes');
     } finally {await remote.close();}
   });
   console.log('PASS: Vision settings discoverability, keyboard, isolated patch parity and responsive layout');
+}
+
+async function runVisionSecretPrivacy(browser) {
+  await withFixture(browser, async ({page,fixture}) => {
+    fixture.state.allowOpenAiFallback=true;
+    fixture.state.visionConfig={apiUrl:'http://fixture.invalid/v1',model:'old',apiKey:'SYNTHETIC_PRIMARY_SECRET',fallbackUrl:'http://fallback.invalid/v1',fallbackModel:'old-fallback',fallbackApiKey:'SYNTHETIC_FALLBACK_SECRET'};
+    fixture.saveLegacy();fixture.broadcastStateSync();
+    const remote=await page.context().newPage(), writes=[];
+    remote.on('request', request => { if(request.method()==='PATCH' && request.url().endsWith('/api/vision/model')) writes.push(request.postDataJSON()); });
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'System',exact:true}).click();
+      const section=remote.getByRole('region',{name:'Vision API settings'});
+      await expect(section.getByText('Primary API URL: configured locally')).toBeVisible();
+      await expect(section.getByText('Primary key: configured')).toBeVisible();
+      await expect(section.getByText('Fallback key: configured')).toBeVisible();
+      await expect(section.getByText(/API URLs and keys can only be changed in local configuration/)).toBeVisible();
+      await expect(section.locator('input[type=password]')).toHaveCount(0);
+      const consent=section.getByRole('switch',{name:'Allow Fallback API'});
+      await expect(consent).toHaveAttribute('aria-checked','true');
+      await expect(section.getByText('Fallback API URL: configured locally')).toBeVisible();
+      const initialState = await remote.evaluate(() => window.__state);
+      assert.equal(initialState.visionConfig.hasModel, true);
+      assert.equal(initialState.visionConfig.model, '');
+      assert.doesNotMatch(JSON.stringify(initialState), /SYNTHETIC_(PRIMARY|FALLBACK)_SECRET/);
+      await section.getByLabel('Model ID',{exact:true}).fill('new-model');
+      const savedResponse = remote.waitForResponse(response => response.url().endsWith('/api/vision/model') && response.request().method() === 'PATCH');
+      await section.getByLabel('Model ID',{exact:true}).blur();
+      const response = await savedResponse;
+      assert.equal(response.status(), 200);
+      const savedBody = await response.json();
+      const savedState = savedBody.state || savedBody;
+      assert.equal(savedState.visionConfig.model, '');
+      assert.equal(savedState.visionConfig.hasModel, true);
+      assert.notEqual(savedState.visionModelRevision, initialState.visionModelRevision);
+      assert.doesNotMatch(JSON.stringify(savedBody), /SYNTHETIC_(PRIMARY|FALLBACK)_SECRET/);
+      await expect.poll(()=>fixture.state.visionConfig.model).toBe('new-model');
+      assert.equal(writes.at(-1).field,'model'); assert.equal(writes.at(-1).value,'new-model'); assert.equal(typeof writes.at(-1).expectedRevision,'string');
+      assert.equal(fixture.state.visionConfig.apiKey,'SYNTHETIC_PRIMARY_SECRET');
+      assert.equal(fixture.state.visionConfig.fallbackApiKey,'SYNTHETIC_FALLBACK_SECRET');
+      await remote.evaluate(() => {
+        window.__visionSyncs = [];
+        window.__socket.on('state-sync', snapshot => window.__visionSyncs.push(snapshot));
+      });
+      fixture.state.splitSeed += 1;
+      fixture.broadcastStateSync();
+      await expect.poll(() => remote.evaluate(() => window.__visionSyncs.at(-1)?.splitSeed)).toBe(fixture.state.splitSeed);
+      const socketState = await remote.evaluate(() => window.__visionSyncs.at(-1));
+      assert.equal(socketState.visionConfig.model, '');
+      assert.equal(socketState.visionConfig.hasModel, true);
+      assert.equal(socketState.visionModelRevision, savedState.visionModelRevision);
+      assert.doesNotMatch(JSON.stringify(socketState), /SYNTHETIC_(PRIMARY|FALLBACK)_SECRET/);
+    } finally {await remote.close();}
+  },landscapePhotos(),{actualStateRoute:true});
+  console.log('PASS: Vision endpoints and keys are local-only; model edits preserve secrets');
+}
+
+async function runVisionModelSaveTimeout(browser) {
+  await withFixture(browser, async ({page, fixture}) => {
+    fixture.state.allowOpenAiFallback = true;
+    const remote = await page.context().newPage(), writes = [];
+    let release, hold = true, closing = false;
+    const stalled = new Promise(resolve => { release = resolve; });
+    await remote.route('**/api/vision/model', async route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      writes.push(route.request().postDataJSON());
+      if (hold) await stalled;
+      try { await route.fulfill({ status: 200, json: { ...fixture.state, visionModelRevision: `fixture-receipt-${writes.length}` } }); }
+      catch (error) { if (!closing && !hold) throw error; }
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await remote.getByRole('button', { name: 'System', exact: true }).click();
+      const section = remote.getByRole('region', { name: 'Vision API settings' });
+      for (const [label, field] of [['Model ID', 'model'], ['Fallback Model', 'fallbackModel']]) {
+        hold = true;
+        const input = section.getByLabel(label, { exact: true }), before = writes.length;
+        await input.fill('synthetic-model'); await input.blur();
+        await expect.poll(() => writes.length).toBe(before + 1);
+        await expect(input).toBeDisabled();
+        await remote.clock.runFor(15_100);
+        await expect(section.getByRole('alert')).toContainText('Save not confirmed', { timeout: 20_000 });
+        await expect(input).toBeEnabled();
+        await expect(input).toHaveValue('synthetic-model');
+        assert.equal(writes.length, before + 1, 'timeout does not automatically retry');
+        hold = false;
+        await input.focus(); await input.blur();
+        await expect.poll(() => writes.length).toBe(before + 2);
+        assert.equal(writes.at(-1).field, field); assert.equal(writes.at(-1).value, 'synthetic-model'); assert.equal(typeof writes.at(-1).expectedRevision, 'string');
+        await expect(section.getByRole('alert')).toHaveCount(0);
+        await expect(input).toHaveValue('');
+      }
+    } finally {
+      closing = true; release();
+      await remote.unroute('**/api/vision/model').catch(() => {});
+      await remote.close();
+    }
+  });
+  console.log('PASS: stalled Vision model saves time out and allow explicit retry');
+}
+
+async function runVisionModelReceiptOrdering(browser) {
+  await withFixture(browser, async ({page, fixture}) => {
+    fixture.state.allowOpenAiFallback = true;
+    fixture.state.visionConfig = { model: '', fallbackModel: '' };
+    const remote = await page.context().newPage();
+    let release, heldResponse, immediateResponse;
+    await remote.route('**/api/vision/model', async route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      if (immediateResponse) return route.fulfill({ status: 200, json: immediateResponse });
+      const response = await route.fetch();
+      heldResponse = response;
+      await new Promise(resolve => { release = resolve; });
+      await route.fulfill({ response });
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await remote.getByRole('button', { name: 'System', exact: true }).click();
+      const section = remote.getByRole('region', { name: 'Vision API settings' });
+      immediateResponse = await remote.evaluate(() => ({ ...window.__state,
+        visionConfig: { ...window.__state.visionConfig, hasModel: true } }));
+      fixture.state.visionModelRevision = 'fixture-immediate-revision';
+      immediateResponse.visionModelRevision = fixture.state.visionModelRevision;
+      const primary = section.getByLabel('Model ID', { exact: true });
+      await primary.fill('synthetic-immediate');
+      await primary.blur();
+      await expect(section.getByText('Model: configured.', { exact: false })).toBeVisible();
+      await expect(primary).toHaveValue('');
+      immediateResponse = null;
+      for (const [label, field, status] of [
+        ['Model ID', 'model', 'Model: automatic.'],
+        ['Fallback Model', 'fallbackModel', 'Fallback model: default.']
+      ]) {
+        heldResponse = null;
+        const input = section.getByLabel(label, { exact: true });
+        await input.fill('synthetic-model');
+        await input.blur();
+        await expect.poll(() => Boolean(heldResponse)).toBe(true);
+        assert.equal(heldResponse.status(), 200);
+        fixture.state.visionConfig[field] = '';
+        fixture.state.theme = field === 'model' ? 'Cosmic Night' : 'Zen Retreat';
+        fixture.state.activePhoto = photo(field === 'model' ? 'b' : 'c');
+        fixture.broadcastStateSync();
+        await expect.poll(() => remote.evaluate(() => window.__state.activePhoto?.url)).toBe(fixture.state.activePhoto.url);
+        await expect(section.getByText(status, { exact: false })).toBeVisible();
+        const expectedTheme = fixture.state.theme, expectedPhoto = fixture.state.activePhoto.url;
+        release();
+        await expect(input).toHaveValue('');
+        await expect(input).toBeEnabled();
+        assert.equal(await remote.evaluate(() => window.__state.theme), expectedTheme);
+        assert.equal(await remote.evaluate(() => window.__state.activePhoto.url), expectedPhoto);
+        await expect(section.getByText(status, { exact: false })).toBeVisible();
+      }
+    } finally {
+      release?.();
+      await remote.close();
+    }
+  }, landscapePhotos(), { actualStateRoute: true });
+  console.log('PASS: delayed Vision model receipts preserve newer socket observations');
 }
 
 async function runGeneralRangeAccessibility(browser) {
@@ -2970,7 +3322,14 @@ async function runGooglePickerSetupUX(browser) {
     try {
       await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
       await remote.getByRole('button',{name:'Focus Google Photos Picker',exact:true}).click();
-      const form=remote.locator('.image-feeds-google form'),id=form.getByLabel('Client ID',{exact:true}),secret=form.getByLabel('Client secret',{exact:true}),submit=form.getByRole('button',{name:'Set up Google Photos Picker'});
+      const picker=remote.locator('.image-feeds-google form[action="/api/auth/google/picker"]');
+      await expect(picker.getByRole('button',{name:'Choose photos in Google Photos'})).toBeVisible();
+      let pickerMethod='';
+      await remote.context().route('**/api/auth/google/picker',route=>{pickerMethod=route.request().method();return route.fulfill({status:200,contentType:'text/html',body:'<h1>Fixture Picker</h1>'});});
+      const [popup]=await Promise.all([remote.waitForEvent('popup'),picker.getByRole('button',{name:'Choose photos in Google Photos'}).click()]);
+      await expect(popup.getByRole('heading',{name:'Fixture Picker'})).toBeVisible();assert.equal(pickerMethod,'POST');await popup.close();
+      await remote.context().unroute('**/api/auth/google/picker');
+      const form=remote.locator('.image-feeds-google form:has(#google-picker-client-id)'),id=form.getByLabel('Client ID',{exact:true}),secret=form.getByLabel('Client secret',{exact:true}),submit=form.getByRole('button',{name:'Set up Google Photos Picker'});
       await expect(id).toBeVisible();await expect(secret).toBeVisible();await submit.click();
       await expect(form.getByRole('alert')).toContainText('Enter both');assert.equal(writes,0);await expect(id).toHaveAttribute('aria-invalid','true');
       await id.fill('fixture-id');await expect(form.getByText('Enter both',{exact:false})).toHaveCount(0);await secret.fill('fixture-secret');
@@ -3016,6 +3375,46 @@ async function runGooglePickerSetupUX(browser) {
     } finally {if(held)await held.abort().catch(()=>{});await remote.close();}
   });
   console.log('PASS: Google Picker setup validation, labels, pending lock and isolated authorization boundary');
+}
+
+async function runScenicCategoryLayout(browser) {
+  const names=['Scenic Nature','Cosmic Space','Abstract Art','Liminal Spaces','AI Creations','Classical Art','Japan','Night Mood','Buddhism','Montreal','Print','Japanese Night','Japanese Fashion'];
+  await withFixture(browser,async({page,fixture})=>{
+    fixture.state.searchKeywords=Object.fromEntries(names.map(name=>[name,['fixture']]));
+    names.forEach((name,i)=>{fixture.collections[name]=[{...photo('category-'+i),title:'Fixture '+i,loved:true}];});fixture.saveLegacy();
+    const remote=await page.context().newPage();
+    try {
+      await remote.route('**/api/pools',route=>route.fulfill({json:[...names,'Google Photos'].map((name,i)=>({name,usablePhotosCount:225+i*97}))}));
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      const list=remote.locator('.image-feed-category-list');await expect(list.locator(':scope > div')).toHaveCount(names.length+1);
+      await expect(list.locator('.image-feed-category-count')).toHaveCount(names.length+1);
+      for(const width of [320,375,800,1200]) {
+        await remote.setViewportSize({width,height:900});
+        const geometry=await list.evaluate(el=>[...el.children].map(card=>{
+          const label=card.querySelector('.image-feed-category-label');const title=label.querySelector('.image-feed-category-title')||label.children[1];
+          const text=document.createRange();text.selectNodeContents(title);const lines=[...text.getClientRects()].filter(r=>r.width>0&&r.height>0);
+          const box=card.getBoundingClientRect();return {name:title.textContent,width:title.getBoundingClientRect().width,height:box.height,overflow:card.scrollWidth-card.clientWidth,
+            lines:lines.length,buttons:[...card.querySelectorAll('button')].map(b=>{const r=b.getBoundingClientRect();return {w:r.width,h:r.height,left:r.left,right:r.right};})};
+        }));
+        for(const card of geometry){if(card.name.length>=14)assert(card.width>=100,'title squeezed at '+width+': '+JSON.stringify(card));assert(card.lines<=5,'too many title lines at '+width+': '+JSON.stringify(card));assert(card.height<=190,'excessive card height at '+width+': '+JSON.stringify(card));assert(card.overflow<=1,'card overflow at '+width+': '+JSON.stringify(card));assert(card.buttons.every(b=>b.w>=44&&b.h>=44),'small control at '+width+': '+JSON.stringify(card));}
+        assert(await list.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'list overflow at '+width);
+        if(width===800)await list.screenshot({path:path.join(captureDirectory,'scenic-categories-800.png')});
+      }
+      await remote.setViewportSize({width:375,height:900});await remote.addStyleTag({content:'html {font-size:200% !important}'});
+      const long=remote.getByRole('button',{name:/Japanese Fashion Feed/});const label=await long.locator('.image-feed-category-label').evaluate(el=>({width:el.getBoundingClientRect().width,scroll:el.scrollWidth,client:el.clientWidth}));
+      assert(label.width>=100&&label.scroll<=label.client+1,'zoom label does not fit '+JSON.stringify(label));
+      const zoom=await list.evaluate(el=>[...el.children].map(card=>({height:card.getBoundingClientRect().height,overflow:card.scrollWidth-card.clientWidth,buttons:[...card.querySelectorAll('button')].map(button=>{const r=button.getBoundingClientRect();return {w:r.width,h:r.height};})})));
+      assert(zoom.every(card=>card.height<=300&&card.overflow<=1&&card.buttons.every(button=>button.w>=44&&button.h>=44)),'zoom cards or controls do not fit '+JSON.stringify(zoom));
+      await list.screenshot({path:path.join(captureDirectory,'scenic-categories-375-zoom.png')});
+      await long.focus();await remote.keyboard.press('Tab');await remote.keyboard.press('Shift+Tab');await expect(long).toBeFocused();assert(await long.evaluate(el=>getComputedStyle(el).outlineStyle!=='none'),'keyboard focus visible');
+      const toggle=remote.getByRole('button',{name:/^Classical Art Feed/});await expect(toggle).toHaveAttribute('aria-pressed','false');
+      await toggle.click();await expect(toggle).toHaveAttribute('aria-pressed','true');
+      await remote.getByRole('button',{name:'Browse Classical Art gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');await expect(gallery.getByLabel('Library')).toHaveValue('local:Classical Art');
+      assert.equal(fixture.persistence.collections.length,0,'browsing does not write');
+    } finally {await remote.close();}
+  });
+  console.log('PASS: scenic category labels, responsive geometry, zoom, focus and browse');
 }
 
 async function runCompactSourceEditors(browser) {
@@ -3553,7 +3952,7 @@ async function runGalleryUx(browser) {
       const anchor=gallery.getByRole('button',{name:'Open Gallery photo 019',exact:true});
       await anchor.scrollIntoViewIfNeeded();await anchor.focus();const anchorScroll=await remote.evaluate(()=>scrollY);await anchor.press('Enter');
       const imageHeading=dialog.getByRole('heading');await expect(imageHeading).toContainText('Gallery photo 019');
-      for(const selector of ['.gallery-image-facts > summary','.photo-curation-disclosure > summary','.photo-comment-disclosure > summary']){
+      for(const selector of ['.gallery-image-facts > summary','.photo-curation-disclosure > summary[aria-controls]','.photo-comment-disclosure > summary']){
         await dialog.locator(selector).focus();await remote.keyboard.press('ArrowRight');await remote.keyboard.press('ArrowLeft');
         await expect(imageHeading).toContainText('Gallery photo 019');
       }
@@ -3587,6 +3986,229 @@ async function runGalleryUx(browser) {
     } finally {await remote.close();}
   },Array.from({length:80},(_,i)=>({...photo('ux-'+i),title:'Gallery photo '+String(i).padStart(3,'0'),loved:true})));
   console.log('PASS: image-first Gallery compact defaults, explicit library/search/filter reset, inspector return and selection review/clear keyboard journey');
+}
+
+async function runGalleryMatchingSelection(browser) {
+  const photos=Array.from({length:48},(_,i)=>({...photo('matches-'+i),title:'Match image '+String(i).padStart(3,'0'),loved:true}));
+  await withFixture(browser,async({page,fixture})=>{
+    const remote=await page.context().newPage(),writes=[];
+    remote.on('request',r=>{if(!['GET','HEAD'].includes(r.method())&&!new URL(r.url()).pathname.startsWith('/socket.io/'))writes.push(r.method());});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery'),grid=gallery.getByRole('list',{name:'Gallery thumbnails'});
+      await expect(grid.locator('li')).toHaveCount(24);await grid.getByRole('checkbox',{name:'Select Match image 000',exact:true}).check();
+      await gallery.getByText('More options',{exact:true}).click();await gallery.getByRole('button',{name:'Preview all matching images'}).click();
+      const preview=gallery.getByRole('region',{name:'Matching image preview'});await expect(preview).toContainText('48 observed matches');
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      await preview.getByRole('button',{name:'Add previewed matches to selection'}).click();
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('48 selected');await expect(preview).toHaveCount(0);
+      await remote.route('**/api/admin/permanent-gallery-selection?*',async route=>{const response=await route.fetch(),body=await response.json();delete body.capability;await route.fulfill({response,json:body});});
+      await gallery.getByRole('button',{name:'Preview all matching images'}).click();await expect(gallery.getByRole('alert')).toContainText('Complete selection preview is unavailable');
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('48 selected');await remote.unroute('**/api/admin/permanent-gallery-selection?*');
+      let held;await remote.route('**/api/admin/permanent-gallery-selection?*',route=>{held=route;});
+      await gallery.getByRole('button',{name:'Preview all matching images'}).click();await expect.poll(()=>Boolean(held)).toBe(true);
+      await gallery.getByLabel('Library').selectOption('local:Fixture');await expect(gallery.locator('p[role="status"]')).toContainText('48 matching');
+      await held.fulfill({status:200,contentType:'application/json',body:'{}'}).catch(()=>{});await remote.unroute('**/api/admin/permanent-gallery-selection?*');
+      await expect(preview).toHaveCount(0);await expect(gallery.getByLabel('Temporary selection counts')).toContainText('48 selected');assert.deepEqual(writes,[]);
+    } finally {await remote.close();}
+  },photos);
+  await withFixture(browser,async({page,fixture})=>{
+    const remote=await page.context().newPage();try{await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');await expect(gallery.getByRole('list',{name:'Gallery thumbnails'}).locator('li')).toHaveCount(24);
+      await gallery.getByText('More options',{exact:true}).click();await gallery.getByRole('button',{name:'Preview all matching images'}).click();
+      await expect(gallery.getByRole('alert')).toContainText('narrow the query');await expect(gallery.getByLabel('Temporary selection counts')).toContainText('0 selected');
+    }finally{await remote.close();}
+  },Array.from({length:201},(_,i)=>({...photo('overflow-'+i),loved:true})));
+  console.log('PASS: bounded matching preview, explicit confirmation, old server, stale response and overflow');
+}
+
+async function runGalleryCommentPresence(browser) {
+  const photos=Array.from({length:52},(_,i)=>({...photo('comment-filter-'+i),title:'Comment image '+String(i).padStart(3,'0'),loved:true}));
+  await withFixture(browser,async({page,fixture})=>{
+    for(let i=0;i<30;i++)fixture.commentStore.write(photos[i],'PRIVATE SENTINEL','');
+    const remote=await page.context().newPage(),writes=[];
+    remote.on('request',request=>{const u=new URL(request.url());if(!['GET','HEAD'].includes(request.method())&&!u.pathname.startsWith('/socket.io/'))writes.push(request.method());});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery'),grid=gallery.getByRole('list',{name:'Gallery thumbnails'});
+      await expect(grid.locator('li')).toHaveCount(24);await grid.getByRole('checkbox',{name:'Select Comment image 000',exact:true}).check();
+      await gallery.getByText('Sort & filters',{exact:false}).click();const filter=gallery.getByLabel('Private comment presence',{exact:true});
+      await filter.selectOption('present');await expect(gallery.locator('p[role="status"]')).toContainText('30 matching');
+      await gallery.getByRole('button',{name:'Next page',exact:true}).click();await expect(grid.locator('li')).toHaveCount(6);
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      const response=await remote.request.get(fixture.url+'/api/admin/permanent-gallery?commentPresence=present');const text=await response.text();
+      assert.equal(response.status(),200);assert(!text.includes('PRIVATE SENTINEL'));assert(!text.includes('url:/fixtures/'));
+      await filter.selectOption('absent');await expect(gallery.locator('p[role="status"]')).toContainText('22 matching');
+      await gallery.getByRole('button',{name:'Reset search and filters'}).click();await expect(filter).toHaveValue('any');
+      await expect(grid.locator('li')).toHaveCount(24);await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      await remote.route('**/api/admin/permanent-gallery?*',async route=>{if(new URL(route.request().url()).searchParams.get('commentPresence')!=='present')return route.continue();
+        const response=await route.fetch(),body=await response.json();delete body.commentPresence;await route.fulfill({response,json:body});});
+      await filter.selectOption('present');await expect(gallery.getByRole('alert')).toContainText('Comment-presence filter is unavailable');
+      await remote.unroute('**/api/admin/permanent-gallery?*');await gallery.getByRole('button',{name:'Retry collection'}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('30 matching');assert.deepEqual(writes,[]);
+    } finally {await remote.close();}
+  },photos);
+  console.log('PASS: private comment presence, paging, selection, old-server mismatch and no writes');
+}
+
+async function runGalleryScoreRange(browser) {
+  const scores=[1,4,7,9,null,'invalid'];
+  const photos=Array.from({length:84},(_,i)=>({...photo('score-range-'+i),title:'Score image '+String(i).padStart(3,'0'),rating:scores[i%scores.length],loved:true}));
+  await withFixture(browser,async({page,fixture})=>{
+    const remote=await page.context().newPage(),writes=[];
+    remote.on('request',request=>{const u=new URL(request.url());if(!['GET','HEAD'].includes(request.method())&&!u.pathname.startsWith('/socket.io/'))writes.push(request.method());});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery'),grid=gallery.getByRole('list',{name:'Gallery thumbnails'});
+      await expect(grid.locator('li')).toHaveCount(24);
+      await grid.getByRole('checkbox',{name:'Select Score image 000',exact:true}).check();
+      await gallery.getByText('Sort & filters',{exact:false}).click();
+      const min=gallery.getByLabel('Minimum saved score',{exact:true}),max=gallery.getByLabel('Maximum saved score',{exact:true});
+      await min.selectOption('4');await max.selectOption('8');
+      await expect(gallery.getByLabel('Applied gallery query')).toContainText('Minimum score: 4');
+      await expect(gallery.locator('p[role="status"]')).toContainText('28 matching');
+      await expect(min.locator('option[value="9"]')).toHaveAttribute('disabled','');await expect(max.locator('option[value="3"]')).toHaveAttribute('disabled','');
+      await gallery.getByRole('button',{name:'Next page',exact:true}).click();await expect(grid.locator('li')).toHaveCount(4);
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      const invalid=await remote.request.get(fixture.url+'/api/admin/permanent-gallery?scoreMin=8&scoreMax=4');assert.equal(invalid.status(),400);
+      await gallery.getByRole('button',{name:'Reset search and filters'}).click();await expect(grid.locator('li')).toHaveCount(24);
+      await expect(min).toHaveValue('any');await expect(max).toHaveValue('any');await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      await remote.route('**/api/admin/permanent-gallery?*',async route=>{
+        if(new URL(route.request().url()).searchParams.get('scoreMin')!=='4')return route.continue();
+        const response=await route.fetch(),body=await response.json();delete body.scoreMin;
+        await route.fulfill({response,json:body});
+      });
+      await min.selectOption('4');await expect(gallery.getByRole('alert')).toContainText('Saved-score range is unavailable');
+      await remote.unroute('**/api/admin/permanent-gallery?*');await gallery.getByRole('button',{name:'Retry collection'}).click();
+      await expect(grid.locator('li')).toHaveCount(24);
+      await remote.setViewportSize({width:320,height:800});assert(await gallery.evaluate(node=>node.scrollWidth<=node.clientWidth+1));
+      assert.deepEqual(writes,[],'range filtering never writes');
+    } finally {await remote.close();}
+  },photos);
+  console.log('PASS: saved-score range, paging, selection, old-server mismatch and no writes');
+}
+
+async function runGallerySourceEntry(browser) {
+  const photos=[
+    {...photo('entry-u1'),title:'Unsplash one',source:'unsplash',loved:true},
+    {...photo('entry-u2'),title:'Unsplash two',source:'unsplash',loved:true},
+    {...photo('entry-t'),title:'Tagged Tumblr',source:'tumblr_tagged',loved:true},
+    {...photo('entry-m'),title:'Midjourney item',source:'midjourney_useapi',loved:true},
+    {...photo('entry-l'),title:'Lexica item',source:'lexica',loved:true},
+    {...photo('entry-w'),title:'Other provider',source:'wallhaven',loved:true}
+  ];
+  await withFixture(browser,async({page,fixture})=>{
+    fixture.state.searchKeywords={Fixture:['fixture']};
+    fixture.state.feedConfigs={Fixture:{unsplash:{enabled:true,keywords:['existing']}}};
+    fixture.saveLegacy();
+    const remote=await page.context().newPage(), writes=[];
+    remote.on('request',request=>{const u=new URL(request.url());if(!['GET','HEAD'].includes(request.method())&&!u.pathname.startsWith('/socket.io/'))writes.push(request.method());});
+    try {
+      await remote.setViewportSize({width:320,height:900});
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Focus Scenic Feed Source Manager',exact:true}).click();
+      const unsplash=remote.locator('[data-source="unsplash"]');
+      await unsplash.locator('.source-parameter-editor > summary').click();
+      const draft=unsplash.getByRole('textbox',{name:'Add keywords for Unsplash Scenic',exact:true});
+      await draft.fill('retained fixture draft');
+      const browse=unsplash.getByRole('button',{name:'Browse stored images · Unsplash Scenic · Fixture',exact:true});
+      const box=await browse.boundingBox();assert(box.width>=44 && box.height>=44);
+      await browse.focus();await remote.keyboard.press('Enter');
+      const gallery=remote.locator('.permanent-gallery'), grid=gallery.getByRole('list',{name:'Gallery thumbnails'});
+      await expect(grid.locator('li')).toHaveCount(2);
+      await expect(gallery.getByLabel('Library',{exact:true})).toHaveValue('local:Fixture');
+      await expect(gallery.getByLabel('Applied gallery query')).toContainText('Unsplash');
+      await expect(grid).not.toContainText('Other provider');
+      await gallery.getByRole('button',{name:'Gallery',exact:true}).click();
+      await remote.getByRole('button',{name:'Focus Scenic Feed Source Manager',exact:true}).click();
+      await expect(draft).toHaveValue('retained fixture draft');
+      await remote.locator('[data-source="tumblrTags"]').getByRole('button',{name:'Browse stored images · Tumblr Tag Search · Fixture',exact:true}).click();
+      await expect(grid.locator('li')).toHaveCount(1);await expect(grid).toContainText('Tagged Tumblr');
+      await gallery.getByRole('button',{name:'Gallery',exact:true}).click();
+      await remote.getByRole('button',{name:'Focus Scenic Feed Source Manager',exact:true}).click();
+      await remote.locator('[data-source="midjourney"]').getByRole('button',{name:'Browse stored images · Midjourney & Lexica AI · Fixture',exact:true}).click();
+      await expect(grid.locator('li')).toHaveCount(2);await expect(grid).toContainText('Midjourney item');await expect(grid).toContainText('Lexica item');
+      await expect(grid).not.toContainText('Other provider');
+      // A second source entry also works while Gallery is already open.
+      await remote.getByRole('button',{name:'Focus Scenic Feed Source Manager',exact:true}).click();
+      await remote.locator('[data-source="tumblrTags"]').getByRole('button',{name:'Browse stored images · Tumblr Tag Search · Fixture',exact:true}).click();
+      await expect(grid.locator('li')).toHaveCount(1);await expect(grid).toContainText('Tagged Tumblr');
+      assert.deepEqual(writes,[],'browsing never mutates');
+      assert(await gallery.evaluate(node=>node.scrollWidth<=node.clientWidth+1));
+    } finally {await remote.close();}
+  },photos);
+  console.log('PASS: source cards open honest scoped observations, preserve draft and never write');
+}
+
+async function runGallerySourceFilter(browser) {
+  const photos=[
+    {...photo('source-a'),title:'Snow one',source:'UNSPLASH',loved:true},
+    {...photo('source-b'),title:'Snow two',source:'unsplash',loved:true},
+    {...photo('source-c'),title:'Wall image',source:'wallhaven',loved:true},
+    {...photo('source-d'),title:'Other image',source:'private-odd-value',loved:true},
+    {...photo('source-e'),title:'Unknown image',loved:true}
+  ];
+  await withFixture(browser,async({page,fixture})=>{
+    const remote=await page.context().newPage(),writes=[];
+    remote.on('request',request=>{const url=new URL(request.url());if(!['GET','HEAD'].includes(request.method())&&!url.pathname.startsWith('/socket.io/'))writes.push(request.method());});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery'),grid=gallery.getByRole('list',{name:'Gallery thumbnails'});
+      await expect(grid.locator('li')).toHaveCount(5);await gallery.getByText('Sort & filters',{exact:false}).click();
+      const source=gallery.getByLabel('Source field',{exact:true});
+      await source.selectOption('unsplash');await expect(grid.locator('li')).toHaveCount(2);
+      await expect(gallery.getByLabel('Applied gallery query')).toContainText('Unsplash');
+      await source.selectOption('other');await expect(grid.locator('li')).toHaveCount(1);
+      await expect(grid).toContainText('Other image');
+      await source.selectOption('unknown');await expect(grid.locator('li')).toHaveCount(1);
+      await expect(grid).toContainText('Unknown image');
+      await gallery.getByRole('button',{name:'Reset search and filters'}).click();await expect(grid.locator('li')).toHaveCount(5);
+      await remote.route('**/api/admin/permanent-gallery?*',async route=>{
+        if(new URL(route.request().url()).searchParams.get('source')!=='unsplash')return route.continue();
+        const response=await route.fetch(), body=await response.json();delete body.source;
+        await route.fulfill({response,json:body});
+      });
+      await source.selectOption('unsplash');await expect(gallery.getByRole('alert')).toContainText('Source-field filter is unavailable');
+      await remote.unroute('**/api/admin/permanent-gallery?*');
+      await gallery.getByRole('button',{name:'Retry collection'}).click();await expect(grid.locator('li')).toHaveCount(2);
+      await remote.setViewportSize({width:320,height:800});assert(await gallery.evaluate(node=>node.scrollWidth<=node.clientWidth+1));
+      assert.deepEqual(writes,[],'filtering never writes');
+    } finally {await remote.close();}
+  },photos);
+  console.log('PASS: recorded source filter, honest old-server failure, reset and write-free gallery');
+}
+
+async function runGalleryDuplicateLabels(browser) {
+  const photos=[
+    {...photo('duplicate-a'),title:'Shared Vista',loved:true},
+    {...photo('duplicate-b'),title:'SHARED VISTA',loved:true},
+    {...photo('unique-c'),title:'Unique Vista',loved:true}
+  ];
+  await withFixture(browser,async({page,fixture})=>{
+    const remote=await page.context().newPage(), writes=[];
+    remote.on('request',request=>{const url=new URL(request.url());if(!['GET','HEAD'].includes(request.method())&&!url.pathname.startsWith('/socket.io/'))writes.push(request.method());});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      const first=gallery.getByRole('checkbox',{name:'Select Shared Vista · item 1 on this page',exact:true});
+      const second=gallery.getByRole('checkbox',{name:'Select SHARED VISTA · item 2 on this page',exact:true});
+      const open=gallery.getByRole('button',{name:'Open SHARED VISTA · item 2 on this page',exact:true});
+      await expect(first).toBeVisible();await expect(second).toBeVisible();
+      await expect(gallery.getByRole('checkbox',{name:'Select Unique Vista',exact:true})).toBeVisible();
+      await second.focus();await remote.keyboard.press('Space');await expect(second).toBeChecked();await expect(first).not.toBeChecked();
+      await open.focus();await remote.keyboard.press('Enter');
+      const dialog=remote.getByRole('dialog',{name:'Collection image inspector'});
+      await expect(dialog.locator('img')).toHaveAttribute('src',photos[1].url);
+      await remote.keyboard.press('Escape');await expect(open).toBeFocused();
+      await remote.setViewportSize({width:320,height:800});
+      assert(await gallery.evaluate(node=>node.scrollWidth<=node.clientWidth+1));assert.deepEqual(writes,[],'selection and inspection do not write');
+    } finally {await remote.close();}
+  },photos);
+  console.log('PASS: duplicate-title controls identify and select the intended gallery row');
 }
 
 async function runGalleryThumbnails(browser) {
@@ -5330,6 +5952,108 @@ async function runDeckCompactHierarchy(browser) {
   console.log('PASS: compact deck hierarchy, disclosure, selected-photo save and responsive controls');
 }
 
+async function runDuplicateCuration(browser) {
+  await withFixture(browser,async({page,fixture})=>{
+    const first=fixture.collections.Fixture[0], url=first.url;
+    fixture.collections.Fixture.push({...first,title:'Same URL, second row',rating:3,custom:{keep:'second'}});
+    fixture.collections.Other=[{...first,title:'Same URL, other pool',rating:4,custom:{keep:'other'}}];
+    const saved={feeds:structuredClone(fixture.collections),settings:{keep:['fixture']},privatePhotoComments:{entries:{other:'private'}}};
+    fixture.writePersistedFixture(saved);
+    const remote=await page.context().newPage();
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      const editor=remote.locator('.image-feeds-rating').getByRole('region',{name:'Single-image curation',exact:true});
+      await expect(editor.getByRole('status')).toHaveText('Curation saved locally');
+      await editor.locator('summary').first().press('Enter');
+      const score=editor.getByLabel('Saved score',{exact:true});
+      await expect(score).toHaveValue('unchanged');
+      await editor.getByText(/Saving updates all local copies with this URL/).waitFor();
+      await score.selectOption('6');
+      fixture.persistence.afterRename=true;
+      await editor.getByRole('button',{name:'Save curation',exact:true}).click();
+      await expect(editor.getByRole('status')).toHaveText('Curation not confirmed');
+      await expect(score).toBeDisabled();
+      const disk=fixture.readPersisted();
+      const expected=structuredClone(saved);
+      for(const rows of Object.values(expected.feeds)) for(const row of rows) if(row.url===url) row.rating=6;
+      assert.deepEqual(disk,expected,'only the requested fields change in the saved file');
+      assert.equal(fixture.collections.Fixture[0].rating,10,'uncertain rename has not yet published runtime');
+      fixture.persistence.fail=true; // Identical retry must reconcile without another rename.
+      await editor.getByRole('button',{name:'Save curation',exact:true}).click();
+      await expect(editor.getByRole('status')).toHaveText('Curation saved locally');
+      assert.equal(fixture.collections.Fixture.at(-1).rating,6);
+      assert.equal(fixture.collections.Other[0].rating,6);
+      const reloaded=fixture.readReconstructed();
+      assert.deepEqual(reloaded.Fixture.filter(row=>row.url===url).map(row=>row.rating),[6,6]);
+      assert.equal(reloaded.Other[0].rating,6);
+      assert.deepEqual(fixture.readPersisted(),expected);
+      fixture.persistence.fail=false;
+      await score.selectOption('1');
+      await editor.getByRole('button',{name:'Save curation',exact:true}).click();
+      await expect.poll(()=>fixture.state.activePhoto?.url).not.toBe(url);
+      for(const rows of Object.values(expected.feeds)) for(const row of rows) if(row.url===url) row.rating=1;
+      assert.deepEqual(fixture.readPersisted(),expected,'ban preserves the same durable metadata and all occurrences');
+    } finally {fixture.persistence.fail=false;await remote.close();}
+  });
+  console.log('PASS: duplicate URL curation through editor, file and uncertain-rename reconciliation');
+}
+
+async function runOccurrenceEditor(browser) {
+  await withFixture(browser,async({page,fixture})=>{
+    const first=fixture.collections.Fixture[0], url=first.url;
+    fixture.collections.Fixture.push({...first,title:'Other copy',rating:3});
+    const saved={feeds:structuredClone(fixture.collections),settings:{preserved:true},privatePhotoComments:{entries:{keep:'private'}}};
+    fixture.writePersistedFixture(saved);
+    const remote=await page.context().newPage();
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      const editor=remote.locator('.image-feeds-rating').getByRole('region',{name:'Single-image curation',exact:true});
+      await expect(editor.getByRole('status')).toHaveText('Curation saved locally');
+      await editor.getByText('Edit one observed local row',{exact:true}).click();
+      const row=editor.getByLabel('Select observed row'), score=editor.getByLabel('Row score');
+      await remote.route('**/api/admin/photo-occurrence?*',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({url,editable:true,count:1,reason:'',occurrences:[{pool:'Fixture',index:0,expected:'bad'}]})}));
+      await editor.getByRole('button',{name:'Load / review individual rows'}).click();
+      await expect(editor.getByText('Invalid occurrence response.')).toBeVisible();await expect(row).toBeDisabled();
+      await remote.unroute('**/api/admin/photo-occurrence?*');
+      await editor.getByRole('button',{name:'Load / review individual rows'}).click();
+      await expect(row).toBeEnabled(); await row.selectOption('1'); await score.selectOption('7');
+      await remote.getByRole('button',{name:'Direct Control',exact:true}).click();
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await editor.getByText('Edit one observed local row',{exact:true}).click();
+      await expect(row).toHaveValue('1');await expect(score).toHaveValue('7');
+      await editor.getByRole('button',{name:'Save this row'}).click();
+      await expect.poll(()=>fixture.readPersisted().feeds.Fixture.at(-1).rating).toBe(7);
+      assert.equal(fixture.readPersisted().feeds.Fixture[0].rating,10);
+      assert.deepEqual(fixture.readPersisted().privatePhotoComments,saved.privatePhotoComments);
+      const view=await (await remote.request.get(fixture.url+'/api/admin/photo-occurrence?url='+encodeURIComponent(url))).json();
+      const selected=view.occurrences[1], before=fixture.readPersisted();
+      fixture.curationExternal.push({...first});
+      const mixed=await remote.request.patch(fixture.url+'/api/admin/photo-occurrence',{data:{url,pool:selected.pool,index:selected.index,expected:selected.expected,savedExpected:selected.savedExpected,patch:{rating:2}}});
+      assert.equal(mixed.status(),409);assert.deepEqual(fixture.readPersisted(),before);fixture.curationExternal.length=0;
+      const changed=structuredClone(before);changed.feeds.Fixture.reverse();fixture.writePersistedFixture(changed);
+      const stale=await remote.request.patch(fixture.url+'/api/admin/photo-occurrence',{data:{url,pool:selected.pool,index:selected.index,expected:selected.expected,savedExpected:selected.savedExpected,patch:{rating:2}}});
+      assert.equal(stale.status(),409);assert.deepEqual(fixture.readPersisted(),changed);fixture.writePersistedFixture(before);
+      await editor.getByRole('button',{name:'Load / review individual rows'}).click();
+      await expect(row).toBeEnabled(); await row.selectOption('1'); await score.selectOption('8');
+      await remote.route('**/api/admin/photo-occurrence',async route=>{
+        if(route.request().method()!=='PATCH')return route.continue();
+        await route.fetch(); await route.fulfill({status:503,body:'unconfirmed'});
+      });
+      await editor.getByRole('button',{name:'Save this row'}).click();
+      await expect(editor.getByText(/Save not confirmed/)).toBeVisible();
+      await expect(score).toBeDisabled(); assert.equal(fixture.readPersisted().feeds.Fixture.at(-1).rating,8);
+      await remote.unroute('**/api/admin/photo-occurrence');
+      await editor.getByRole('button',{name:'Load / review individual rows'}).click();
+      await expect(editor.getByText(/draft is retained/)).toBeVisible();
+      await editor.getByRole('button',{name:'Discard row draft'}).click(); await expect(row).toBeDisabled();
+      await editor.getByRole('button',{name:'Load / review individual rows'}).click(); await expect(row).toBeEnabled();
+    } finally {await remote.close();}
+  });
+  console.log('PASS: observed-row editor preserves unrelated rows and handles a lost response');
+}
+
 async function runRatingDeckCuration(browser) {
   await withFixture(browser,async({page,fixture})=>{
     const remote=await page.context().newPage(),generic=[];
@@ -5375,7 +6099,15 @@ async function runRatingDeckCuration(browser) {
         if(route.request().method()!=='PATCH'||!lose)return route.continue();lose=false;await route.fetch();return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Fixture lost deck ack"}'});
       });
       await expand();await score.selectOption('8');await save();await expect(editor.getByRole('status')).toHaveText('Curation not confirmed');
-      assert.equal(fixture.readPersisted().feeds.Fixture[0].rating,8);fixture.persistence.fail=true;await save();await done();fixture.persistence.fail=false;await remote.unroute('**/api/admin/photo-curation');
+      assert.equal(fixture.readPersisted().feeds.Fixture[0].rating,8);await expect(score).toBeDisabled();await expect(member).toBeDisabled();await expect(editor.getByText(/Fields are locked/)).toBeVisible();
+      fixture.persistence.fail=true;await save();await done();fixture.persistence.fail=false;await remote.unroute('**/api/admin/photo-curation');
+      // A failed acknowledgement must also permit deliberate reload and reconciliation.
+      await remote.route('**/api/admin/photo-curation',route=>route.request().method()==='PATCH'?route.fulfill({status:503,body:'unconfirmed'}):route.continue());
+      await expand();await score.selectOption('4');await save();await expect(editor.getByRole('status')).toHaveText('Curation not confirmed');await expect(score).toBeDisabled();
+      await editor.getByRole('button',{name:'Reload saved curation',exact:true}).click();
+      await expect(editor.getByText('Observed after an unconfirmed save:',{exact:true})).toBeVisible();await expect(score).toBeDisabled();
+      await editor.getByRole('button',{name:'Keep curation draft against latest',exact:true}).click();await expect(score).toBeEnabled();await expect(score).toHaveValue('4');
+      await remote.unroute('**/api/admin/photo-curation');await save();await done();assert.equal(fixture.readPersisted().feeds.Fixture[0].rating,4);
       await remote.route('**/api/admin/photo-curation',async route=>{
         if(route.request().method()!=='PATCH')return route.continue();const response=await route.fetch();await new Promise(resolve=>{release=resolve;});await route.fulfill({response});
       });
@@ -5618,6 +6350,11 @@ async function runCurationReconciliationGuards(browser) {
   console.log('PASS: curation Use/Keep/cancel/reload cannot escape pending read or original retry; settled editable reconciliation only');
 }
 
+const nextConsentRevision = revision => {
+  const [epoch, sequence] = revision.split(':');
+  return `${epoch}:${BigInt(sequence) + 1n}`;
+};
+
 async function runDashboardFallbackAccess(browser) {
   await withFixture(browser, async ({fixture, page}) => {
     const patches = [];
@@ -5634,7 +6371,23 @@ async function runDashboardFallbackAccess(browser) {
     await expect(drawer).not.toHaveAttribute('inert', '');
     const control = page.getByRole('switch', { name: 'Allow Vision Fallback' });
     await expect(control).toHaveAttribute('aria-checked', 'false');
-    await expect(control).toHaveAccessibleDescription(/photos may be sent.*OpenAI by default/i);
+    await expect(control).toHaveAccessibleDescription(/Fallback enabling is unavailable.*photos may otherwise be sent/i);
+    await expect(control).toHaveAccessibleDescription(/Fallback API URL: default \(OpenAI\)/i);
+    fixture.state.visionConfig = { fallbackUrl: 'https://synthetic.invalid/v1' };
+    fixture.broadcastStateSync();
+    await expect(control).toHaveAccessibleDescription(/Fallback API URL: configured locally/i);
+    await expect(control).toBeDisabled();
+    await control.evaluate(button => button.click());
+    assert.equal(patches.length, 0, 'disabled off switch cannot enable fallback');
+    fixture.state.allowOpenAiFallback = true;
+    fixture.broadcastStateSync();
+    await expect(control).toHaveAttribute('aria-checked', 'true');
+    const snapshot = await page.evaluate(() => window.__state);
+    delete snapshot.visionConfig.hasFallbackUrl;
+    fixture.emitJob('state-sync', snapshot);
+    await expect(control).toHaveAccessibleDescription(/Fallback API URL: status unavailable/i);
+    fixture.broadcastStateSync();
+    await expect(control).toHaveAccessibleDescription(/Fallback API URL: configured locally/i);
     const revision = fixture.state.fallbackConsentRevision;
     fixture.state.fallbackConsentRevision = undefined;
     await page.evaluate(() => { window.__socket.disconnect(); window.__socket.connect(); });
@@ -5654,16 +6407,12 @@ async function runDashboardFallbackAccess(browser) {
     await control.focus();
     await page.keyboard.press('Space');
     await expect.poll(() => patches.length).toBe(1);
-    assert.equal(patches[0].enabled, true);
+    assert.equal(patches[0].enabled, false);
     assert.equal(typeof patches[0].expectedRevision, 'string');
-    await expect(control).toHaveAttribute('aria-checked', 'true');
-    await expect(control).toBeEnabled();
-    await control.focus();
-    await page.keyboard.press('Enter');
-    await expect.poll(() => patches.length).toBe(2);
-    assert.equal(patches[1].enabled, false);
-    assert.notEqual(patches[1].expectedRevision, patches[0].expectedRevision);
     await expect(control).toHaveAttribute('aria-checked', 'false');
+    await expect(control).toBeDisabled();
+    fixture.state.allowOpenAiFallback = true;
+    fixture.broadcastStateSync();
     await expect(control).toBeEnabled();
     // A disconnected consent click must never be buffered for replay.
     await page.evaluate(() => window.__socket.disconnect());
@@ -5671,18 +6420,17 @@ async function runDashboardFallbackAccess(browser) {
     await expect(control).toHaveAccessibleDescription(/Unavailable until connected and settings are refreshed/i);
     await control.evaluate(button => button.click());
     assert.equal(await page.evaluate(() => window.__socket.sendBuffer.length), 0);
-    fixture.state.allowOpenAiFallback = false;
     fixture.holdInitialSync(true);
     await page.evaluate(() => window.__socket.connect());
     await expect.poll(() => page.evaluate(() => window.__socket.connected)).toBe(true);
     await expect(control).toBeDisabled();
     await control.evaluate(button => button.click());
-    assert.equal(patches.length, 2);
+    assert.equal(patches.length, 1);
     fixture.holdInitialSync(false);
     fixture.broadcastStateSync();
     await expect(control).toBeEnabled();
-    await expect(control).toHaveAttribute('aria-checked', 'false');
-    assert.equal(patches.length, 2);
+    await expect(control).toHaveAttribute('aria-checked', 'true');
+    assert.equal(patches.length, 1);
     // Hold a request before it reaches the server; no second intent is admitted.
     let releasePending;
     await page.route('**/api/vision/fallback-consent', async route => {
@@ -5694,10 +6442,13 @@ async function runDashboardFallbackAccess(browser) {
     await expect.poll(() => typeof releasePending).toBe('function');
     await expect(control).toBeDisabled();
     await control.evaluate(button => button.click());
-    assert.equal(patches.length, 3);
+    assert.equal(patches.length, 2);
     releasePending();
+    await expect(control).toHaveAttribute('aria-checked', 'false');
+    await expect(control).toBeDisabled();
+    fixture.state.allowOpenAiFallback = true;
+    fixture.broadcastStateSync();
     await expect(control).toBeEnabled();
-    await expect(control).toHaveAttribute('aria-checked', 'true');
     await page.unroute('**/api/vision/fallback-consent');
 
     // The server may apply a request whose response is lost. Never replay it.
@@ -5707,14 +6458,14 @@ async function runDashboardFallbackAccess(browser) {
       await route.abort();
     });
     await control.click();
-    await expect.poll(() => patches.length).toBe(4);
+    await expect.poll(() => patches.length).toBe(3);
     await expect(control).toBeDisabled();
     await expect(control).toHaveAccessibleDescription(/Change not confirmed; it may still apply/i);
     assert.equal(fixture.state.allowOpenAiFallback, false);
     await page.evaluate(() => { window.__socket.disconnect(); window.__socket.connect(); });
     await expect.poll(() => page.evaluate(() => window.__socket.connected)).toBe(true);
     await control.evaluate(button => button.click());
-    assert.equal(patches.length, 4);
+    assert.equal(patches.length, 3);
     await page.unroute('**/api/vision/fallback-consent');
     // Test the final responsive layout, not an intermediate CSS animation frame.
     // The fixture clock is paused, so make this local geometry check deterministic.
@@ -5740,7 +6491,7 @@ async function runDashboardFallbackAccess(browser) {
     await expect(afterReload).toBeDisabled();
     await expect(afterReload).toHaveAccessibleDescription(/Change not confirmed; it may still apply/i);
     await afterReload.evaluate(button => button.click());
-    assert.equal(patches.length, 4, 'reload must not replay or admit a new consent request');
+    assert.equal(patches.length, 3, 'reload must not replay or admit a new consent request');
     const unlock = page.getByRole('button', { name: 'Turn off fallback and unlock this switch' });
     await expect(unlock).toBeEnabled();
     await page.route('**/api/state', async route => {
@@ -5753,17 +6504,19 @@ async function runDashboardFallbackAccess(browser) {
     await expect(unlock).toBeEnabled();
     await page.unroute('**/api/state');
     await unlock.click();
-    await expect(afterReload).toBeEnabled();
+    await expect(unlock).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('lumina.dashboard.fallback-consent.pending'))).toBe(null);
+    await expect(afterReload).toBeDisabled();
     await expect(afterReload).toHaveAttribute('aria-checked', 'false');
     assert.equal(fixture.state.allowOpenAiFallback, false);
     const delayed = await page.request.patch(fixture.url + '/api/vision/fallback-consent', {
-      data: { enabled: true, expectedRevision: patches[3].expectedRevision }
+      data: { enabled: false, expectedRevision: patches[2].expectedRevision }
     });
     assert.equal(delayed.status(), 409, 'recovery revoke fences the delayed Dashboard request');
     assert.equal(fixture.state.allowOpenAiFallback, false);
   }, landscapePhotos(), { actualStateRoute: true });
   await withFixture(browser, async ({fixture, page}) => {
-    fixture.state.allowOpenAiFallback = false;
+    fixture.state.allowOpenAiFallback = true;
     fixture.broadcastStateSync();
     let requests = 0;
     await page.route('**/api/vision/fallback-consent', route => {
@@ -5778,13 +6531,13 @@ async function runDashboardFallbackAccess(browser) {
     await expect.poll(() => requests).toBe(1);
     await expect(control).toBeDisabled();
     await expect(control).toHaveAccessibleDescription(/Change not confirmed; it may still apply/i);
-    assert.equal(fixture.state.allowOpenAiFallback, false, 'aborted request did not reach server');
+    assert.equal(fixture.state.allowOpenAiFallback, true, 'aborted revoke did not reach server');
     await control.evaluate(button => button.click());
     assert.equal(requests, 1, 'unconfirmed request is never retried');
   }, landscapePhotos(), { actualStateRoute: true });
-  // A later explicit legacy revoke, even a no-op, fences a delayed Dashboard enable.
+  // A later explicit legacy revoke fences a delayed Dashboard revoke.
   await withFixture(browser, async ({fixture, page}) => {
-    fixture.state.allowOpenAiFallback = false;
+    fixture.state.allowOpenAiFallback = true;
     fixture.broadcastStateSync();
     let release, status;
     await page.route('**/api/vision/fallback-consent', async route => {
@@ -5803,12 +6556,12 @@ async function runDashboardFallbackAccess(browser) {
     assert.equal(revoke.status(), 200);
     release();
     await expect.poll(() => status).toBe(409);
-    await expect(control).toBeEnabled();
+    await expect(control).toBeDisabled();
     await expect(control).toHaveAccessibleDescription(/Settings changed; review the current setting and try again/i);
     assert.equal(fixture.state.allowOpenAiFallback, false);
   }, landscapePhotos(), { actualStateRoute: true });
   await withFixture(browser, async ({fixture, page}) => {
-    fixture.state.allowOpenAiFallback = false;
+    fixture.state.allowOpenAiFallback = true;
     fixture.broadcastStateSync();
     let requests = 0;
     page.on('request', req => { if (new URL(req.url()).pathname === '/api/vision/fallback-consent') requests++; });
@@ -5820,10 +6573,10 @@ async function runDashboardFallbackAccess(browser) {
     await expect(control).toBeDisabled();
     await expect(control).toHaveAccessibleDescription(/Change not confirmed/i);
     assert.equal(requests, 0, 'unavailable storage must fail closed before mutation');
-    assert.equal(fixture.state.allowOpenAiFallback, false);
+    assert.equal(fixture.state.allowOpenAiFallback, true);
   }, landscapePhotos(), { actualStateRoute: true });
   await withFixture(browser, async ({fixture, page}) => {
-    fixture.state.allowOpenAiFallback = false;
+    fixture.state.allowOpenAiFallback = true;
     fixture.broadcastStateSync();
     let releaseOriginal, originalSettled = false;
     await page.route('**/api/vision/fallback-consent', async route => {
@@ -5838,22 +6591,23 @@ async function runDashboardFallbackAccess(browser) {
     await expect(control).toBeEnabled();
     await control.click();
     await expect.poll(() => typeof releaseOriginal).toBe('function');
-    assert.equal(fixture.state.allowOpenAiFallback, true, 'original was applied before its response was held');
+    assert.equal(fixture.state.allowOpenAiFallback, false, 'original revoke was applied before its response was held');
     await expect(control).toBeDisabled();
     await page.getByRole('button', { name: 'Turn off fallback and unlock this switch' }).click();
-    await expect(control).toBeEnabled();
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('lumina.dashboard.fallback-consent.pending'))).toBe(null);
+    await expect(control).toBeDisabled();
     await expect(control).toHaveAttribute('aria-checked', 'false');
     assert.equal(fixture.state.allowOpenAiFallback, false);
     releaseOriginal();
     await expect.poll(() => originalSettled).toBe(true);
     await page.unroute('**/api/vision/fallback-consent');
-    await expect(control).toBeEnabled();
+    await expect(control).toBeDisabled();
     await expect(control).toHaveAttribute('aria-checked', 'false');
     assert.equal(fixture.state.allowOpenAiFallback, false, 'late success must not supersede the revoke');
     assert.equal(await page.evaluate(() => sessionStorage.getItem('lumina.dashboard.fallback-consent.pending')), null);
   }, landscapePhotos(), { actualStateRoute: true });
   await withFixture(browser, async ({fixture, page}) => {
-    fixture.state.allowOpenAiFallback = false;
+    fixture.state.allowOpenAiFallback = true;
     fixture.broadcastStateSync();
     let requests = 0;
     await page.route('**/api/vision/fallback-consent', route => {
@@ -5868,16 +6622,16 @@ async function runDashboardFallbackAccess(browser) {
     await expect(control).toBeDisabled();
     await expect(control).toHaveAccessibleDescription(/Change not confirmed/i);
     assert.equal(requests, 1, 'malformed conflict must fail closed without retry');
-    assert.equal(fixture.state.allowOpenAiFallback, false);
+    assert.equal(fixture.state.allowOpenAiFallback, true);
   }, landscapePhotos(), { actualStateRoute: true });
   await withFixture(browser, async ({fixture, page}) => {
-    fixture.state.allowOpenAiFallback = false;
+    fixture.state.allowOpenAiFallback = true;
     fixture.broadcastStateSync();
     let requests = 0;
     await page.route('**/api/vision/fallback-consent', route => {
       requests++;
       return route.fulfill({ status: 200, contentType: 'application/json',
-        body: JSON.stringify({ allowOpenAiFallback: true, fallbackConsentRevision: 'not-a-revision' }) });
+        body: JSON.stringify({ allowOpenAiFallback: false, fallbackConsentRevision: 'not-a-revision' }) });
     });
     await page.locator('.desktop-settings-btn').evaluate(button => button.click());
     const control = page.getByRole('switch', { name: 'Allow Vision Fallback' });
@@ -5891,7 +6645,7 @@ async function runDashboardFallbackAccess(browser) {
     assert.equal(requests, 1, 'malformed success must fail closed without retry');
   }, landscapePhotos(), { actualStateRoute: true });
   await withFixture(browser, async ({fixture, page}) => {
-    fixture.state.allowOpenAiFallback = false;
+    fixture.state.allowOpenAiFallback = true;
     fixture.broadcastStateSync();
     const before = await page.evaluate(() => JSON.stringify(window.__state.widgets));
     const [epoch, sequence] = fixture.state.fallbackConsentRevision.split(':');
@@ -5905,7 +6659,7 @@ async function runDashboardFallbackAccess(browser) {
     const control = page.getByRole('switch', { name: 'Allow Vision Fallback' });
     await expect(control).toBeEnabled();
     await control.click();
-    await expect(control).toBeEnabled();
+    await expect(control).toBeDisabled();
     await expect(control).toHaveAccessibleDescription(/Settings changed; review/i);
     assert.equal(await page.evaluate(() => JSON.stringify(window.__state.widgets)), before,
       'partial conflict snapshots must not erase unrelated live state');
@@ -5930,8 +6684,9 @@ async function runDashboardFallbackAccess(browser) {
     await page.getByRole('button', { name: 'Turn off fallback and unlock this switch' }).click();
     await expect.poll(() => typeof releaseRevoke).toBe('function');
     assert.equal(fixture.state.allowOpenAiFallback, false);
-    const newer = await page.request.patch(fixture.url + '/api/state', { data: { allowOpenAiFallback: true } });
-    assert.equal(newer.status(), 200);
+    fixture.state.allowOpenAiFallback = true;
+    fixture.state.fallbackConsentRevision = nextConsentRevision(fixture.state.fallbackConsentRevision);
+    fixture.broadcastStateSync();
     await expect.poll(() => page.evaluate(() => window.__state.allowOpenAiFallback)).toBe(true);
     releaseRevoke();
     await expect.poll(() => revokeSettled).toBe(true);
@@ -5940,13 +6695,13 @@ async function runDashboardFallbackAccess(browser) {
     assert.equal(fixture.state.allowOpenAiFallback, true, 'late revoke response must not hide newer consent');
   }, landscapePhotos(), { actualStateRoute: true });
   await withFixture(browser, async ({fixture, page}) => {
-    fixture.state.allowOpenAiFallback = false;
+    fixture.state.allowOpenAiFallback = true;
     fixture.broadcastStateSync();
     await page.locator('.desktop-settings-btn').evaluate(button => button.click());
     const control = page.getByRole('switch', { name: 'Allow Vision Fallback' });
     await expect(control).toBeEnabled();
-    // A legacy no-op rotates the revision without a state-sync event.
-    assert.equal((await page.request.patch(fixture.url + '/api/state', { data: { allowOpenAiFallback: false } })).status(), 200);
+    // Advance only the fixture revision so the client sends a stale guarded revoke.
+    fixture.state.fallbackConsentRevision = nextConsentRevision(fixture.state.fallbackConsentRevision);
     let releaseConflict, conflictSettled = false, requests = 0;
     await page.route('**/api/vision/fallback-consent', async route => {
       requests++;
@@ -5958,8 +6713,9 @@ async function runDashboardFallbackAccess(browser) {
     });
     await control.click();
     await expect.poll(() => typeof releaseConflict).toBe('function');
-    const newer = await page.request.patch(fixture.url + '/api/state', { data: { allowOpenAiFallback: true } });
-    assert.equal(newer.status(), 200);
+    fixture.state.allowOpenAiFallback = true;
+    fixture.state.fallbackConsentRevision = nextConsentRevision(fixture.state.fallbackConsentRevision);
+    fixture.broadcastStateSync();
     await expect.poll(() => page.evaluate(() => window.__state.allowOpenAiFallback)).toBe(true);
     releaseConflict();
     await expect.poll(() => conflictSettled).toBe(true);
@@ -5969,7 +6725,7 @@ async function runDashboardFallbackAccess(browser) {
     assert.equal(fixture.state.allowOpenAiFallback, true);
   }, landscapePhotos(), { actualStateRoute: true });
   await withFixture(browser, async ({fixture, page}) => {
-    fixture.state.allowOpenAiFallback = false;
+    fixture.state.allowOpenAiFallback = true;
     fixture.broadcastStateSync();
     await page.locator('.desktop-settings-btn').evaluate(button => button.click());
     const control = page.getByRole('switch', { name: 'Allow Vision Fallback' });
@@ -5990,8 +6746,10 @@ async function runDashboardFallbackAccess(browser) {
     await expect.poll(() => typeof releaseGuard).toBe('function');
     assert.equal((await page.request.patch(fixture.url + '/api/state', { data: { allowOpenAiFallback: false } })).status(), 200);
     fixture.broadcastStateSync(); // older OFF snapshot, deliberately held in transport
-    await expect.poll(() => page.evaluate(() => window.__heldConsentStates.length)).toBe(1);
-    assert.equal((await page.request.patch(fixture.url + '/api/state', { data: { allowOpenAiFallback: true } })).status(), 200);
+    await expect.poll(() => page.evaluate(() => window.__heldConsentStates.length)).toBeGreaterThanOrEqual(1);
+    fixture.state.allowOpenAiFallback = true;
+    fixture.state.fallbackConsentRevision = nextConsentRevision(fixture.state.fallbackConsentRevision);
+    fixture.broadcastStateSync();
     await expect.poll(() => page.evaluate(() => window.__heldConsentStates.length)).toBeGreaterThanOrEqual(2);
     releaseGuard(); // guarded request gets the newer ON state over HTTP
     await expect(control).toBeEnabled();
@@ -6001,7 +6759,7 @@ async function runDashboardFallbackAccess(browser) {
     assert.equal(fixture.state.allowOpenAiFallback, true, 'late older socket event must not display false OFF');
   }, landscapePhotos(), { actualStateRoute: true });
   await withFixture(browser, async ({fixture, page}) => {
-    fixture.state.allowOpenAiFallback = false;
+    fixture.state.allowOpenAiFallback = true;
     fixture.broadcastStateSync();
     await page.locator('.desktop-settings-btn').evaluate(button => button.click());
     const control = page.getByRole('switch', { name: 'Allow Vision Fallback' });
@@ -6045,7 +6803,9 @@ async function runDashboardFallbackAccess(browser) {
         handlers.forEach(handler => socket.on('state-sync', handler));
       };
     });
-    assert.equal((await page.request.patch(fixture.url + '/api/state', { data: { allowOpenAiFallback: true } })).status(), 200);
+    fixture.state.allowOpenAiFallback = true;
+    fixture.state.fallbackConsentRevision = nextConsentRevision(fixture.state.fallbackConsentRevision);
+    fixture.broadcastStateSync();
     await expect.poll(() => page.evaluate(() => window.__heldNewerConsentStates.length)).toBeGreaterThanOrEqual(1);
     releaseGuard(); // 409 contains newer ON; its socket event is still held.
     await expect(control).toBeEnabled();
@@ -6178,6 +6938,7 @@ async function runDashboardLayoutSave(browser) {
     await retry.focus();await page.keyboard.press('Enter');
     await expect(drawer.getByRole('alert')).toHaveCount(0);
     assert.equal(fixture.readPersisted().scaleMode,'contain');
+    await expect(split).toHaveAttribute('aria-disabled','false');
     const clean=fixture.readPersisted(),duplicate=structuredClone(clean);
     duplicate.feeds.Other=[{...duplicate.feeds.Fixture[0]}];fixture.writePersistedFixture(duplicate);
     await split.focus();await page.keyboard.press('Space');
@@ -6431,7 +7192,7 @@ async function runDashboardFeedThemeAccessibility(browser) {
 
 async function runRemoteConsentGuardProbe(browser) {
   await withFixture(browser, async ({page,fixture}) => {
-    fixture.state.allowOpenAiFallback = false;
+    fixture.state.allowOpenAiFallback = true;
     const writes = [];
     page.on('request', req => {
       const url = new URL(req.url());
@@ -6440,18 +7201,28 @@ async function runRemoteConsentGuardProbe(browser) {
     });
     await page.goto(fixture.url + '/?mode=remote');
     await page.getByRole('button', {name:'System',exact:true}).click();
+    const control = page.getByRole('switch',{name:'Allow Fallback API',exact:true});
+    fixture.state.allowOpenAiFallback = false;
+    fixture.broadcastStateSync();
+    await expect(control).toHaveAttribute('aria-checked', 'false');
+    await expect(control).toBeDisabled();
+    await control.evaluate(button => button.click());
+    assert.equal(writes.length, 0, 'disabled off switch cannot enable fallback');
+    fixture.state.allowOpenAiFallback = true;
+    fixture.broadcastStateSync();
+    await expect(control).toHaveAttribute('aria-checked', 'true');
     const initialRevision = fixture.state.fallbackConsentRevision;
     assert.equal(typeof initialRevision, 'string');
-    const control = page.getByRole('switch',{name:'Allow Fallback API',exact:true});
+    await expect(control).toBeEnabled();
     await control.focus(); await page.keyboard.press('Space');
     await expect.poll(() => writes.length).toBe(1);
-    assert.deepEqual(writes[0], {path:'/api/vision/fallback-consent',body:{enabled:true,expectedRevision:initialRevision}},
+    assert.deepEqual(writes[0], {path:'/api/vision/fallback-consent',body:{enabled:false,expectedRevision:initialRevision}},
       'current remote consent must be revision guarded, not unconditional');
   });
   // Matching older socket state cannot confirm a newer HTTP acknowledgement.
   for (const finalOffset of [2n, 3n]) {
     await withFixture(browser, async ({page, fixture}) => {
-      fixture.state.allowOpenAiFallback = false;
+      fixture.state.allowOpenAiFallback = true;
       await page.goto(fixture.url + '/?mode=remote');
       await page.getByRole('button', {name:'System', exact:true}).click();
       const control = page.getByRole('switch', {name:'Allow Fallback API', exact:true});
@@ -6464,19 +7235,19 @@ async function runRemoteConsentGuardProbe(browser) {
       await page.route('**/api/vision/fallback-consent', async route => {
         if (route.request().method() !== 'PATCH') return route.continue();
         requestCount++;
-        assert.deepEqual(route.request().postDataJSON(), {enabled:true, expectedRevision:initial});
+        assert.deepEqual(route.request().postDataJSON(), {enabled:false, expectedRevision:initial});
         await new Promise(resolve => { releaseResponse = resolve; });
         await route.fulfill({status:200, contentType:'application/json', body:JSON.stringify({
-          allowOpenAiFallback:true, fallbackConsentRevision:revision(2n)
+          allowOpenAiFallback:false, fallbackConsentRevision:revision(2n)
         })});
       });
       await control.click();
       await expect.poll(() => typeof releaseResponse).toBe('function');
       await expect(control).toBeDisabled();
-      fixture.state.allowOpenAiFallback = true;
+      fixture.state.allowOpenAiFallback = false;
       fixture.state.fallbackConsentRevision = revision(1n);
       fixture.broadcastStateSync();
-      await expect(control).toHaveAttribute('aria-checked', 'true');
+      await expect(control).toHaveAttribute('aria-checked', 'false');
       await expect(control).toBeDisabled();
       const response = page.waitForResponse(r => r.url().endsWith('/api/vision/fallback-consent') && r.request().method() === 'PATCH');
       releaseResponse();
@@ -6489,15 +7260,15 @@ async function runRemoteConsentGuardProbe(browser) {
       assert.equal(requestCount, 1, 'older matching snapshot must not admit another write');
       fixture.state.fallbackConsentRevision = revision(finalOffset);
       fixture.broadcastStateSync();
-      await expect(control).toBeEnabled();
-      await expect(control).toHaveAttribute('aria-checked', 'true');
-      assert.equal(await page.evaluate(() => sessionStorage.getItem('lumina.dashboard.fallback-consent.pending')), null);
+      await expect(control).toBeDisabled();
+      await expect(control).toHaveAttribute('aria-checked', 'false');
+      await expect.poll(() => page.evaluate(() => sessionStorage.getItem('lumina.dashboard.fallback-consent.pending'))).toBe(null);
       assert.equal(requestCount, 1);
     });
   }
-  // A legacy no-op revoke fences a delayed guarded remote enable.
+  // A legacy revoke fences a delayed guarded remote revoke.
   await withFixture(browser, async ({fixture, page}) => {
-    fixture.state.allowOpenAiFallback = false;
+    fixture.state.allowOpenAiFallback = true;
     await page.goto(fixture.url + '/?mode=remote');
     await page.getByRole('button', {name:'System', exact:true}).click();
     const control = page.getByRole('switch', {name:'Allow Fallback API', exact:true});
@@ -6516,14 +7287,14 @@ async function runRemoteConsentGuardProbe(browser) {
     assert.equal((await page.request.patch(fixture.url + '/api/state', {data:{allowOpenAiFallback:false}})).status(), 200);
     release();
     await expect.poll(() => status).toBe(409);
-    await expect(control).toBeEnabled();
+    await expect(control).toBeDisabled();
     await expect(page.getByText('Settings changed; review the current setting and try again.')).toBeVisible();
     assert.equal(requests, 1);
     assert.equal(fixture.state.allowOpenAiFallback, false);
   }, landscapePhotos(), {actualStateRoute:true});
-  // Lost response remains locked across reload; explicit revoke fences delayed enable.
+  // Lost response remains locked across reload; explicit revoke fences the delayed request.
   await withFixture(browser, async ({fixture, page}) => {
-    fixture.state.allowOpenAiFallback = false;
+    fixture.state.allowOpenAiFallback = true;
     await page.goto(fixture.url + '/?mode=remote');
     await page.getByRole('button', {name:'System', exact:true}).click();
     let requests = 0, expectedRevision;
@@ -6543,15 +7314,16 @@ async function runRemoteConsentGuardProbe(browser) {
     control = page.getByRole('switch', {name:'Allow Fallback API', exact:true});
     await expect(control).toBeDisabled();
     await page.getByRole('button', {name:'Turn off fallback and unlock this switch'}).click();
-    await expect(control).toBeEnabled();
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('lumina.dashboard.fallback-consent.pending'))).toBe(null);
+    await expect(control).toBeDisabled();
     assert.equal(fixture.state.allowOpenAiFallback, false);
-    assert.equal((await page.request.patch(fixture.url + '/api/vision/fallback-consent', {data:{enabled:true,expectedRevision}})).status(), 409);
+    assert.equal((await page.request.patch(fixture.url + '/api/vision/fallback-consent', {data:{enabled:false,expectedRevision}})).status(), 409);
     assert.equal(fixture.state.allowOpenAiFallback, false);
     assert.equal(requests, 1, 'uncertain request is not replayed');
   }, landscapePhotos(), {actualStateRoute:true});
   // The server applies the guarded write, but its HTTP response is lost in transit.
   await withFixture(browser, async ({fixture, page}) => {
-    fixture.state.allowOpenAiFallback = false;
+    fixture.state.allowOpenAiFallback = true;
     await page.goto(fixture.url + '/?mode=remote');
     await page.getByRole('button', {name:'System', exact:true}).click();
     let requests = 0, originalRevision;
@@ -6561,7 +7333,7 @@ async function runRemoteConsentGuardProbe(browser) {
       originalRevision = route.request().postDataJSON().expectedRevision;
       const response = await route.fetch();
       assert.equal(response.status(), 200, 'server must apply before response is dropped');
-      assert.equal(fixture.state.allowOpenAiFallback, true);
+      assert.equal(fixture.state.allowOpenAiFallback, false);
       await route.abort();
     });
     let control = page.getByRole('switch', {name:'Allow Fallback API', exact:true});
@@ -6576,16 +7348,18 @@ async function runRemoteConsentGuardProbe(browser) {
     control = page.getByRole('switch', {name:'Allow Fallback API', exact:true});
     await expect(control).toBeDisabled();
     await page.getByRole('button', {name:'Turn off fallback and unlock this switch'}).click();
-    await expect(control).toBeEnabled();
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('lumina.dashboard.fallback-consent.pending'))).toBe(null);
+    await expect(control).toBeDisabled();
     assert.equal(fixture.state.allowOpenAiFallback, false);
-    assert.equal((await page.request.patch(fixture.url + '/api/vision/fallback-consent', {data:{enabled:true,expectedRevision:originalRevision}})).status(), 409);
-    assert.equal(fixture.state.allowOpenAiFallback, false, 'stale enable must not undo recovery');
+    assert.equal((await page.request.patch(fixture.url + '/api/vision/fallback-consent', {data:{enabled:false,expectedRevision:originalRevision}})).status(), 409);
+    assert.equal(fixture.state.allowOpenAiFallback, false, 'stale revoke must not bypass its precondition');
     assert.equal(requests, 1);
   }, landscapePhotos(), {actualStateRoute:true});
   // Legacy snapshots and disconnected/reconnecting clients must fail closed.
   await withFixture(browser, async ({fixture, page}) => {
     let writes = 0;
     page.on('request', req => { if (req.method() === 'PATCH' && new URL(req.url()).pathname === '/api/vision/fallback-consent') writes++; });
+    fixture.state.allowOpenAiFallback = true;
     const revision = fixture.state.fallbackConsentRevision;
     fixture.state.fallbackConsentRevision = undefined;
     await page.goto(fixture.url + '/?mode=remote');
@@ -6611,7 +7385,7 @@ async function runRemoteConsentGuardProbe(browser) {
   }, landscapePhotos(), {actualStateRoute:true});
   // The shared owner keeps uncertainty across an in-app Remote-to-Dashboard mode switch.
   await withFixture(browser, async ({fixture, page}) => {
-    fixture.state.allowOpenAiFallback = false;
+    fixture.state.allowOpenAiFallback = true;
     await page.goto(fixture.url + '/?mode=remote');
     await page.getByRole('button', {name:'System', exact:true}).click();
     let requests = 0;
@@ -6629,7 +7403,8 @@ async function runRemoteConsentGuardProbe(browser) {
     const dashboard = page.getByRole('switch', {name:'Allow Vision Fallback'});
     await expect(dashboard).toBeDisabled();
     await page.getByRole('button', {name:'Turn off fallback and unlock this switch'}).click();
-    await expect(dashboard).toBeEnabled();
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('lumina.dashboard.fallback-consent.pending'))).toBe(null);
+    await expect(dashboard).toBeDisabled();
     await expect(dashboard).toHaveAttribute('aria-checked', 'false');
     assert.equal(fixture.state.allowOpenAiFallback, false);
     assert.equal(requests, 1);
@@ -6673,12 +7448,75 @@ async function runImageFeedsBlockedStorage(browser) {
   console.log('PASS: Image Feeds remains usable when localStorage access throws');
 }
 
+async function runPhotoBootstrapSafety(browser) {
+  const first = {url:'/fixtures/race-a.svg',title:'Race A',category:'Fixture',rating:8};
+  const second = {url:'/fixtures/race-b.svg',title:'Race B',category:'Other',rating:8};
+  const fixture = await createFixture([first], {observeActivePhoto:true,emptyPlayback:true});
+  fixture.collections.Other = [second];
+  const context = await browser.newContext(), page = await context.newPage();
+  let release, pending = false;
+  const held = new Promise(resolve => { release = resolve; });
+  try {
+    await context.route('**/*', route => new URL(route.request().url()).origin === fixture.url ? route.continue() : route.abort());
+    await page.route('**/api/photos/bootstrap', async route => {
+      pending = true;
+      await held;
+      await route.continue();
+    });
+    await page.goto(fixture.url+'/?mode=tv');
+    await expect.poll(() => pending, {timeout:15000}).toBe(true);
+    await fixture.dispatch({type:'select-categories',payload:{categories:['Other']}});
+    assert.equal(fixture.state.activePhoto.url, second.url, 'server changed before the held request arrives');
+    const delivered = page.waitForResponse(response => new URL(response.url()).pathname === '/api/photos/bootstrap');
+    release();
+    assert.equal((await delivered).status(), 200);
+    assert.equal(fixture.state.activePhoto.url, second.url, 'late bootstrap cannot replace the server selection');
+    assert.deepEqual(fixture.errors, []);
+  } finally { release(); await context.close(); await fixture.close(); }
+
+  const normal = await createFixture([first], {observeActivePhoto:true,emptyPlayback:true});
+  const normalContext = await browser.newContext(), tv = await normalContext.newPage();
+  try {
+    await normalContext.route('**/*', route => new URL(route.request().url()).origin === normal.url ? route.continue() : route.abort());
+    const requested = tv.waitForRequest(request => new URL(request.url()).pathname === '/api/photos/bootstrap');
+    await tv.goto(normal.url+'/?mode=tv');
+    assert.equal((await requested).method(), 'POST');
+    await expect.poll(() => normal.state.activePhoto?.url).toBe(first.url);
+    await expect.poll(() => tv.evaluate(activeBackground)).toContain(first.url);
+    assert.equal(normal.events.some(event => event.event === 'set-active-photo'), false, 'browser must not nominate a photo');
+    assert.deepEqual(normal.errors, []);
+  } finally { await normalContext.close(); await normal.close(); }
+
+  const direct = await createFixture([first], {observeActivePhoto:true,emptyPlayback:true});
+  direct.collections.Other = [second];
+  const api = await browser.newContext();
+  try {
+    direct.state.currentCategory = 'Other';
+    const [a,b] = await Promise.all([api.request.post(direct.url+'/api/photos/bootstrap'), api.request.post(direct.url+'/api/photos/bootstrap')]);
+    assert.equal(a.status(), 200); assert.equal(b.status(), 200);
+    assert.equal(direct.state.activePhoto.url, second.url, 'bootstrap uses current server feed');
+    direct.state.currentCategory = 'Fixture';
+    assert.equal((await api.request.post(direct.url+'/api/photos/bootstrap')).status(), 200);
+    assert.equal(direct.state.activePhoto.url, second.url, 'existing active photo is not replaced');
+  } finally { await api.close(); await direct.close(); }
+
+  const empty = await createFixture([], {observeActivePhoto:true,emptyPlayback:true});
+  const emptyContext = await browser.newContext();
+  try {
+    assert.equal((await emptyContext.request.post(empty.url+'/api/photos/bootstrap')).status(), 200);
+    assert.equal(empty.state.activePhoto, null, 'empty feed is a no-op');
+  } finally { await emptyContext.close(); await empty.close(); }
+  console.log('PASS: server-owned bootstrap preserves newer playback and selects only the current feed');
+}
+
 async function main() {
   const browser = await chromium.launch({
     executablePath: process.env.LUMINA_CHROMIUM_PATH || '/usr/bin/chromium-browser',
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if(process.env.LUMINA_TEST_ONLY_PHOTO_BOOTSTRAP==='1'){await runPhotoBootstrapSafety(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_SLIDESHOW_OFFLINE==='1'){await runOfflineSlideshow(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_FEEDS_BLOCKED_STORAGE==='1'){await runImageFeedsBlockedStorage(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_REMOTE_CONSENT==='1'){await runRemoteConsentGuardProbe(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_FEEDS==='1'){await runDashboardFeedThemeAccessibility(browser);return;}
@@ -6692,8 +7530,12 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_ENV_ADMIN==='1'){await runEnvironmentAdminRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_CATALOGUE==='1'){await runPoolCatalogueRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_CREATE==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_POOL_DELETE==='1'){await runPoolDeletionSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_SETUP_JOURNEYS==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);for(const [name,run] of imageFeedsCases){await withFixture(browser,run);console.log(`PASS: ${name}`);}await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_LOCATION_DRAFT==='1'){await runManualLocationDraftControl(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_VISION_SECRET==='1'){await runVisionSecretPrivacy(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_VISION_TIMEOUT==='1'){await runVisionModelSaveTimeout(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_VISION_RECEIPT==='1'){await runVisionModelReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_VISION_SETTINGS==='1'){await runVisionSettingsAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GENERAL_RANGE==='1'){await runGeneralRangeAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DECK_PHOTO_ACCESS==='1'){await runDeckPhotoControlAccessibility(browser);return;}
@@ -6703,15 +7545,24 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_MANUAL_LOCATION==='1'){await runManualLocationAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GENERAL_SWITCHES==='1'){await runGeneralSwitchAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_BADGE_DUPLICATES==='1'){await runBadgeDuplicateSafety(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_PHOTO_EDIT_SAVE==='1'){await runPhotoEditSaveSafety(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_WEATHER_LOCATION_SAVE==='1'){for(const [name,run,options] of weatherCases){await withFixture(browser,run,landscapePhotos(),options);console.log(`PASS: ${name}`);}await runWeatherLocationSaveSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_WIDGET_SWITCHES==='1'){await runWidgetSwitchAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DISPLAY_PREFERENCES==='1'){for(const [name,run] of unratedPlaybackCases){await withFixture(browser,run);console.log(`PASS: ${name}`);}for(const [name,run,photos] of blueLightCases){await withFixture(browser,run,photos);console.log(`PASS: ${name}`);}return;}
     if(process.env.LUMINA_TEST_ONLY_WIDGET_ADJACENT==='1'){for(const [name,run,options] of weatherCases){await withFixture(browser,run,landscapePhotos(),options);console.log(`PASS: ${name}`);}for(const [name,run,photos] of blueLightCases){await withFixture(browser,run,photos);console.log(`PASS: ${name}`);}await runNewsMoodSettings(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_NEWS_MOOD==='1'){await runNewsMoodSettings(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GOOGLE_SETUP==='1'){await runGooglePickerSetupUX(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_SCENIC_CATEGORY_LAYOUT==='1'){await runScenicCategoryLayout(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SOURCE_COMPACT==='1'){await runCompactSourceEditors(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SOURCE_DUPLICATES==='1'){await runSourceDuplicateSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SOURCE_SETUP==='1'){await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_THUMBNAILS==='1'){await runGalleryThumbnails(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_DUPLICATE_LABELS==='1'){await runGalleryDuplicateLabels(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_SOURCE==='1'){await runGallerySourceFilter(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_SOURCE_ENTRY==='1'){await runGallerySourceEntry(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_MATCHING_SELECTION==='1'){await runGalleryMatchingSelection(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_COMMENT_PRESENCE==='1'){await runGalleryCommentPresence(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_SCORE_RANGE==='1'){await runGalleryScoreRange(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_IMAGE_RETRY==='1'){await runGalleryImageRetry(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_INSPECTOR==='1'){await runGalleryInspector(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_RECONCILE_GUARDS==='1'){await runCurationReconciliationGuards(browser);return;}
@@ -6723,6 +7574,8 @@ async function main() {
       for(const [name,run,photos] of commentCases){await withFixture(browser,run,photos||landscapePhotos());console.log(`PASS: ${name}`);}return;
     }
     if(process.env.LUMINA_TEST_ONLY_DECK_COMPACT==='1'){await runDeckCompactHierarchy(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_DUPLICATE_CURATION==='1'){await runDuplicateCuration(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_OCCURRENCE_EDITOR==='1'){await runOccurrenceEditor(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DECK==='1'){await runRatingDeckCuration(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DECK_BASELINE==='1'){await runDeckSelectionAndFailure(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_WEATHER_RACES==='1'){await runWeatherReceiptRaces(browser);return;}
@@ -6782,6 +7635,8 @@ async function main() {
       console.log(`PASS: ${name}`);
     }
     console.log(`${cases.length} slideshow browser regressions passed.`);
+    await runOfflineSlideshow(browser);
+    await runPhotoBootstrapSafety(browser);
     for (const [name, run, options] of cursorCases) {
       await withFixture(browser, run, landscapePhotos(), options);
       console.log(`PASS: ${name}`);
@@ -6814,12 +7669,16 @@ async function main() {
     await runRecrawlFeedback(browser);
     await runRemoteConsentGuardProbe(browser);
     await runVisionSettingsAccessibility(browser);
+    await runVisionSecretPrivacy(browser);
+    await runVisionModelSaveTimeout(browser);
+    await runVisionModelReceiptOrdering(browser);
     await runDashboardFallbackAccess(browser);
     await runSplitCropSave(browser);
     await runDashboardLayoutSave(browser);
     await runDashboardControlsAccessibility(browser);
     await runDashboardFeedThemeAccessibility(browser);
     await runBadgeDuplicateSafety(browser);
+    await runWeatherLocationSaveSafety(browser);
     await runRecrawlReceiptOrdering(browser);
     await runNewsMoodSettings(browser);
     await runSourceDuplicateSafety(browser);

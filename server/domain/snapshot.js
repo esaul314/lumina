@@ -257,7 +257,97 @@ function syncLegacySnapshot(legacyState, collections, runtimeOverrides = {}) {
   return applyDomainState(legacyState, collections, buildDomainState(legacyState, collections, runtimeOverrides));
 }
 
+/** Project known Google provider material out of public photo records.
+ * Unknown non-Google metadata is preserved; this is not an access-control boundary.
+ * @param {any} photo @returns {any}
+ */
+function publicPhoto(photo) {
+  if (!photo || typeof photo !== 'object' || Array.isArray(photo)) return photo;
+  const providerUrl = (value) => {
+    if (typeof value !== 'string') return false;
+    try {
+      const url = value.trim();
+      const host = new URL(url.startsWith('//') ? `https:${url}` : url).hostname.toLowerCase().replace(/\.$/, '');
+      return host === 'googleusercontent.com' || host.endsWith('.googleusercontent.com');
+    } catch { return false; }
+  };
+  const google = photo.source === 'google_photos'
+    || (typeof photo.url === 'string' && photo.url.startsWith('/api/google-photos/media/'))
+    || (!photo.source && providerUrl(photo.url))
+    || ['googleBaseUrl', 'googlePickerSessionId', 'googleBaseUrlFetchedAt'].some(key => Object.hasOwn(photo, key));
+  // ponytail: remove known provider fields only; loopback is the security boundary.
+  const omit = (record, keys) => {
+    if (!record || typeof record !== 'object' || Array.isArray(record)
+      || !keys.some(key => Object.hasOwn(record, key))) return record;
+    return Object.fromEntries(Object.entries(record).filter(([key]) => !keys.includes(key)));
+  };
+  const visible = omit(photo, ['googleBaseUrl', 'googlePickerSessionId', 'googleBaseUrlFetchedAt', ...(google ? ['baseUrl'] : [])]);
+  const mediaFile = google ? omit(photo.mediaFile, ['baseUrl']) : photo.mediaFile;
+  return mediaFile === photo.mediaFile ? visible : {...visible, mediaFile};
+}
+
+/** @param {any} value @param {(value:any)=>any} project @returns {any} */
+function mapPublicArray(value, project) {
+  if (!Array.isArray(value)) return value;
+  const result = value.map(project);
+  return result.every((item, index) => item === value[index]) ? value : result;
+}
+
+/** @param {any} value @param {Record<string,(value:any)=>any>} fields @returns {any} */
+function mapPublicFields(value, fields) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const changed = Object.entries(fields).flatMap(([key, project]) => {
+    if (!Object.prototype.hasOwnProperty.call(value, key)) return [];
+    const next = project(value[key]);
+    return next === value[key] ? [] : [[key, next]];
+  });
+  return changed.length ? { ...value, ...Object.fromEntries(changed) } : value;
+}
+
+/** @param {any} value @returns {any} */
+const publicPhotos = value => mapPublicArray(value, publicPhoto);
+/** @param {any} value @returns {any} */
+const publicCollections = value => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  return mapPublicFields(value, Object.fromEntries(Object.keys(value).map(key => [key, publicPhotos])));
+};
+/** Only explicitly public settings cross the wire; URLs may contain secrets
+ * anywhere, including paths and queries, so expose their presence only.
+ * @param {any} value @returns {any}
+ */
+function publicVisionConfig(value) {
+  const config = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  const { apiUrl, fallbackUrl, apiKey, fallbackApiKey, model, fallbackModel } = config;
+  return { model: '', fallbackModel: '',
+    hasModel: typeof model === 'string' && model.length > 0,
+    hasFallbackModel: typeof fallbackModel === 'string' && fallbackModel.length > 0,
+    hasApiUrl: typeof apiUrl === 'string' && apiUrl.length > 0,
+    hasFallbackUrl: typeof fallbackUrl === 'string' && fallbackUrl.length > 0,
+    hasApiKey: typeof apiKey === 'string' && apiKey.length > 0,
+    hasFallbackApiKey: typeof fallbackApiKey === 'string' && fallbackApiKey.length > 0, secretUpdateMode: 'local-only' };
+}
+
+/** Public projection only: preserve canonical server state and cached credentials.
+ * @param {any} state @returns {any}
+ */
+function publicSnapshot(state) {
+  return mapPublicFields(state, {
+    visionConfig: publicVisionConfig,
+    config: value => mapPublicFields(value, { visionConfig: publicVisionConfig }),
+    photosList: publicPhotos,
+    activePhoto: publicPhoto,
+    activeSecondPhoto: publicPhoto,
+    currentFrame: value => mapPublicFields(value, { primary: publicPhoto, secondary: publicPhoto }),
+    library: value => mapPublicFields(value, {
+      collections: publicCollections, externalCollections: publicCollections, photosList: publicPhotos
+    })
+  });
+}
+
 module.exports = {
+  publicPhoto,
+  publicPhotos,
+  publicSnapshot,
   applyDomainState,
   buildDomainState,
   buildSnapshot,

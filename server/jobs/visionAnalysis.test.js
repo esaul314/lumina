@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { compileFunction } = require('node:vm');
+const { createRequire } = require('node:module');
 const { createImageAnalysisRunner, createVisionAnalysisJobService } = require('./visionAnalysis.js');
 const { executeRecrawlPass } = require('./recrawl.js');
 const { createEnvironmentRefreshRuntime } = require('../runtime/environmentRefresh.js');
@@ -11,6 +12,68 @@ const { createEnvironmentRefreshRuntime } = require('../runtime/environmentRefre
 const tags = Object.freeze({ isNight: false, isRain: true, isSunny: false, isCloudy: true, isSnowy: false });
 const photos = (count, prefix = 'photo') => Array.from({ length: count }, (_, index) => ({ url: `${prefix}-${index}`, title: `Title ${index}` }));
 const quiet = { log() {}, warn() {}, error() {} };
+
+test('collection save hides malformed content while retaining strict and legacy failure behavior', () => {
+  const filename = path.join(__dirname, '../config/collections.js');
+  const fixture = { exports: {} }, entries = [];
+  const realRequire = createRequire(filename);
+  const failure = (() => { try { JSON.parse('{"key":SYNTHETIC_SECRET42}'); } catch (error) { return error; } })();
+  const fixtureRequire = name => name === './collectionsCodec.js'
+    ? { saveCollectionsSnapshot: () => { throw failure; } } : realRequire(name);
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['module', 'require', '__dirname', 'process', 'console'], { filename })(
+    fixture, fixtureRequire, path.dirname(filename), { env: { NODE_ENV: 'production' } },
+    { ...quiet, error: (...args) => entries.push(args) }
+  );
+  assert.equal(fixture.exports.saveCuratedCollections({}, {}), undefined);
+  assert.throws(() => fixture.exports.saveCuratedCollections({}, {}, { throwOnError: true }), error => error === failure);
+  assert.deepEqual(entries, Array.from({ length: 2 }, () => ['[Collections Config] Failed to write curated_collections.json.']));
+});
+
+test('best-effort duplicate save emits a safe actionable diagnostic', () => {
+  const filename = path.join(__dirname, '../config/collections.js');
+  const fixture = { exports: {} }, entries = [];
+  const realRequire = createRequire(filename);
+  const failure = Object.assign(new Error('SYNTHETIC_SECRET42'), { code: 'DUPLICATE_COLLECTION_URLS' });
+  const fixtureRequire = name => name === './collectionsCodec.js'
+    ? { saveCollectionsSnapshot: () => { throw failure; } } : realRequire(name);
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['module', 'require', '__dirname', 'process', 'console'], { filename })(
+    fixture, fixtureRequire, path.dirname(filename), { env: { NODE_ENV: 'production' } },
+    { ...quiet, error: (...args) => entries.push(args) }
+  );
+  assert.equal(fixture.exports.saveCuratedCollections({}, {}), undefined);
+  assert.throws(() => fixture.exports.saveCuratedCollections({}, {}, { throwOnError: true }), error => error === failure);
+  assert.deepEqual(entries, Array.from({ length: 2 }, () => [
+    '[Collections Config] Collection save refused: duplicate photo URLs; changes may be in memory.'
+  ]));
+});
+
+test('job errors hide arbitrary exceptions in status, replay and legacy events', async () => {
+  const { createRecrawlJobService } = require('./recrawl.js');
+  for (const thrown of [new Error('SYNTHETIC_SECRET42'), 'SYNTHETIC_SECRET42', { message: 'SYNTHETIC_SECRET42' }, null]) {
+    const events = [];
+    const service = createRecrawlJobService({ state: {}, collections: { A: [] }, io: { emit: (event, job) => events.push({ event, job }) },
+      getActiveCategories: () => ['A'], crawlCollections: async () => { throw thrown; },
+      persistCollections() {}, buildActiveFeed: () => [], broadcastStateSync() {}, triggerImageAnalysisBackground: async () => {} });
+    await service.submit();
+    await service.waitForIdle();
+    assert.equal(service.getLatestJob().status, 'failed');
+    assert.equal(service.getLatestJob().error, 'Feed recrawl failed.');
+    assert.deepEqual(events.findLast(({ event }) => event === 'recrawl-complete').job, { success: false, error: 'Feed recrawl failed.' });
+    assert.doesNotMatch(JSON.stringify({ events, replay: service.getLatestJob() }), /SYNTHETIC_SECRET42/);
+  }
+});
+
+test('approved job failures publish fixed text even if the exception message changes', async () => {
+  const { createJobFailure, createAsyncJobService } = require('./jobService.js');
+  const failure = createJobFailure('collectionsUnconfirmed');
+  failure.message = 'SYNTHETIC_SECRET42';
+  const service = createAsyncJobService({ type: 'fixture', collections: {}, io: { emit() {} }, getActiveCategories: () => [],
+    execute: async () => { throw failure; }, queuedMessage: 'Queued.', startingMessage: 'Starting.',
+    completeMessage: 'Done.', failureMessage: 'Failed.' });
+  await service.submit();
+  await service.waitForIdle();
+  assert.equal(service.getLatestJob().error, 'Collection changes may be in memory; saving could not be confirmed.');
+});
 const deferred = () => {
   let resolve;
   const promise = new Promise(done => { resolve = done; });
@@ -37,6 +100,24 @@ function harness(collections = { A: photos(1) }, overrides = {}) {
   });
   return { collections, runner, run, events, progress, warnings };
 }
+
+test('temporary restriction blocks automatic and manual analysis before reading configuration', async () => {
+  const h = harness(undefined, {
+    analysisRestricted: true,
+    getVisionConfig: () => { throw new Error('configuration must not be read'); }
+  });
+  assert.equal(await h.run(), undefined);
+  assert.deepEqual(h.events, []);
+  const service = createVisionAnalysisJobService({
+    collections: h.collections, io: { emit() {} }, getActiveCategories: () => ['A'],
+    triggerImageAnalysisBackground: h.runner
+  });
+  await service.submit();
+  await service.waitForIdle();
+  assert.equal(service.getLatestJob().status, 'failed');
+  assert.equal(service.getLatestJob().error, 'Vision analysis is temporarily unavailable pending a secure authentication boundary.');
+  assert.deepEqual(h.events, []);
+});
 
 // Execute actual module source with closed effect imports, without global cache patches.
 function loadIsolated(filename, dependencies, globals = {}) {
@@ -337,7 +418,7 @@ for (const mode of ['missing-config', 'three-failures', 'thrown']) {
     await service.submit();
     await service.waitForIdle();
     assert.equal(service.getLatestJob().status, 'failed');
-    assert.match(service.getLatestJob().error, mode === 'missing-config' ? /not configured/ : mode === 'thrown' ? /offline throw/ : /3 consecutive API failures/);
+    assert.match(service.getLatestJob().error, mode === 'missing-config' ? /not configured/ : mode === 'thrown' ? /Vision analysis failed/ : /3 consecutive API failures/);
     assert.equal(h.events.some(([event]) => event === 'persist'), false);
   });
 }
@@ -390,6 +471,8 @@ test('legacy add-category uses the real injected global workflow without requiri
   const { createSocketLegacyCompatibility } = loadIsolated(path.join(__dirname, '../socketLegacyCompatibility.js'), {
     './services/googlePhotos.js': {}, './config/env.js': {},
     './domain/commands.js': require('../domain/commands.js'),
+    './domain/statePatch.js': require('../domain/statePatch.js'),
+    './domain/snapshot.js': require('../domain/snapshot.js'), './utils/photoPolicy.js': require('../utils/photoPolicy.js'),
     './config/collections.js': { saveCuratedCollections() {} },
     './services/crawler.js': { crawlAllCollections: async () => ({ updatedAny: true, updatedCollections: { New: [{ url: 'legacy', comment: 'Keep' }] } }) }
   }, { console: quiet });
@@ -404,6 +487,32 @@ test('legacy add-category uses the real injected global workflow without requiri
   blocked.resolve();
   await pending;
   assert.deepEqual(h.collections.New[0], { url: 'legacy', comment: 'Keep', ...tags });
+});
+
+test('detached recrawl, daily and legacy analysis failures log only a generic message', async () => {
+  const entries = [], log = { ...quiet, error: (...args) => entries.push(args) };
+  const fail = async () => { throw new Error('https://fixture.invalid/photo?token=SYNTHETIC_SECRET'); };
+  const { executeRecrawlPass: recrawl } = loadIsolated(path.join(__dirname, 'recrawl.js'), {
+    '../utils/fn.js': require('../utils/fn.js'), './jobService.js': require('./jobService.js')
+  }, { console: log });
+  await recrawl({ state: { feedConfigs: {}, searchKeywords: {}, photosList: [] }, collections: { A: [] },
+    categories: ['A'], getActiveCategories: () => ['A'], crawlCollections: async () => ({ updatedAny: true, updatedCollections: { A: [] } }),
+    persistCollections() {}, buildActiveFeed: () => [], broadcastStateSync() {}, triggerImageAnalysisBackground: fail });
+  const runtime = createEnvironmentRefreshRuntime({ state: {}, collections: { A: [] }, activeFeedRuntime: { refreshActiveFeed() {} },
+    jsonPath: 'unused-fixture', fsImpl: { existsSync: () => false }, now: () => 100, readNewsRss: async () => null,
+    crawlCollections: async () => ({ updatedAny: true, updatedCollections: { A: [] } }),
+    persistCollections() {}, broadcastStateSync() {}, log, triggerImageAnalysisBackground: fail });
+  await runtime.updateFeedsDaily();
+  const { createSocketLegacyCompatibility } = loadIsolated(path.join(__dirname, '../socketLegacyCompatibility.js'), {
+    './services/googlePhotos.js': {}, './config/env.js': {},
+    './domain/commands.js': require('../domain/commands.js'), './domain/statePatch.js': require('../domain/statePatch.js'),
+    './domain/snapshot.js': require('../domain/snapshot.js'), './utils/photoPolicy.js': require('../utils/photoPolicy.js'), './config/collections.js': { saveCuratedCollections() {} },
+    './services/crawler.js': { crawlAllCollections: async () => ({ updatedAny: false, updatedCollections: {} }) }
+  }, { console: log });
+  const legacy = createSocketLegacyCompatibility({ state: { currentCategory: 'Old' }, collections: {}, broadcast() {}, triggerImageAnalysisBackground: fail });
+  await legacy.addPool({ payload: { name: 'New', keywords: [] } });
+  await new Promise(setImmediate);
+  assert.deepEqual(entries, Array.from({ length: 3 }, () => ['Error in background image analysis.']));
 });
 
 

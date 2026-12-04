@@ -1,8 +1,9 @@
 // @ts-check
 
 const fs = require('fs');
+const { randomUUID } = require('node:crypto');
 const { normalizeKeywordEntries } = require('../utils/keywordSpecs.js');
-const { isDisallowedUnsplashPhoto, normalizeUnratedPlaybackWeight } = require('../utils/photoPolicy.js');
+const { normalizeUnratedPlaybackWeight } = require('../utils/photoPolicy.js');
 const { normalizePhotoTimestamp } = require('../domain/photoTimestamps.js');
 const { normalizePoolPolicy } = require('../domain/poolRetention.js');
 
@@ -77,7 +78,7 @@ const { normalizePoolPolicy } = require('../domain/poolRetention.js');
  * @property {unknown[]} excludedKeywords
  */
 
-/** @typedef {{collections: CollectionSnapshot, persistedState: PersistedState, duplicatesRemoved: boolean}} NormalizedPersistedSnapshot */
+/** @typedef {{collections: CollectionSnapshot, persistedState: PersistedState, duplicatesRemoved: boolean, duplicatesDetected: boolean}} NormalizedPersistedSnapshot */
 
 /**
  * @typedef {object} PersistedSnapshot
@@ -111,7 +112,7 @@ function cloneCollectionEntries(collections = {}) {
       category,
       Array.isArray(photos)
         ? photos
-            .filter((photo) => photo?.url && !isDisallowedUnsplashPhoto(photo))
+            .filter((photo) => photo?.url)
             .map((photo) => normalizePhotoTimestamp({
               ...photo,
               rating: photo.rating === undefined ? null : photo.rating,
@@ -150,7 +151,7 @@ function normalizeKeywordsMap(rawKeywords = {}, fallbackKeywords = {}) {
 }
 
 /**
- * Restore a category's usable default photos when its persisted rows cannot be shown.
+ * Restore defaults only for missing or empty categories; unavailable rows remain data.
  *
  * @param {string} category
  * @param {unknown} photos
@@ -161,11 +162,6 @@ function ensureUsableCategory(category, photos, fallbackCollections) {
   const fallbackPhotos = fallbackCollections[category] ?? [];
 
   if (!Array.isArray(photos) || photos.length === 0) {
-    return cloneCategoryEntries(category, fallbackPhotos);
-  }
-
-  const visiblePhotos = photos.filter((photo) => photo?.url && photo.rating !== 1 && !photo.isBroken);
-  if (visiblePhotos.length === 0 && fallbackPhotos.length > 0) {
     return cloneCategoryEntries(category, fallbackPhotos);
   }
 
@@ -224,17 +220,10 @@ function normalizePersistedSnapshot(rawData, { defaultCollections, defaultState,
     ])
   );
 
-  const { collections: dedupedCollections, duplicatesRemoved } = dedupeCollections(mergedCollections);
-  const fallbackCollections = Object.fromEntries(
-    Object.entries(dedupedCollections).map(([category, photos]) => [
-      category,
-      ensureUsableCategory(category, photos, defaultCollections)
-    ])
-  );
-  const {
-    collections,
-    duplicatesRemoved: fallbackDuplicatesRemoved
-  } = dedupeCollections(fallbackCollections);
+  // ponytail: keep every persisted occurrence; writes remain guarded until
+  // mutation paths can address duplicate URLs without ambiguity.
+  const collections = mergedCollections;
+  const duplicatesDetected = dedupeCollections(collections).duplicatesRemoved;
   const searchKeywords = normalizeKeywordsMap(rawData?.searchKeywords, defaultState.searchKeywords ?? {});
   const rawFeedConfigs = rawData?.feedConfigs ?? {};
   const feedConfigs = Object.keys(rawFeedConfigs).length > 0
@@ -272,7 +261,8 @@ function normalizePersistedSnapshot(rawData, { defaultCollections, defaultState,
         ? rawData.excludedKeywords.map((keyword) => String(keyword).trim()).filter(Boolean)
         : [...(defaultState.excludedKeywords ?? [])]
     },
-    duplicatesRemoved: duplicatesRemoved || fallbackDuplicatesRemoved
+    duplicatesRemoved: false,
+    duplicatesDetected
   };
 }
 
@@ -300,13 +290,14 @@ function buildPersistedSnapshot(collections, state = {}, timestamp = Date.now())
     splitCropPercent,
     excludedKeywords
   } = state;
-  const uniqueCollections = dedupeCollections(cloneCollectionEntries(collections)).collections;
+  // ponytail: serialization preserves occurrences; save guards still reject ambiguous mutations.
+  const snapshotCollections = cloneCollectionEntries(collections);
   /** @type {PersistedSnapshot} */
   const payload = {
     unratedPlaybackWeight: normalizeUnratedPlaybackWeight(unratedPlaybackWeight),
     lastUpdated: timestamp,
     lastFeedUpdated,
-    feeds: uniqueCollections
+    feeds: snapshotCollections
   };
 
   if (widgets) {
@@ -356,17 +347,21 @@ function buildPersistedSnapshot(collections, state = {}, timestamp = Date.now())
 }
 
 /** Replace a snapshot only after its complete temporary write succeeds.
+ * Distinct stages prevent writers from corrupting each other; this does not
+ * serialize read-modify-write operations or prevent lost updates.
  * @param {string} jsonPath @param {string} serialized
  * @param {typeof import('node:fs')} [fsImpl]
  */
 function writeCollectionsFile(jsonPath, serialized, fsImpl = fs) {
-  const temporaryPath = `${jsonPath}.tmp`;
+  const temporaryPath = `${jsonPath}.${randomUUID()}.tmp`;
   try {
-    fsImpl.writeFileSync(temporaryPath, serialized, { encoding: 'utf8', mode: 0o600 });
+    fsImpl.writeFileSync(temporaryPath, serialized, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     fsImpl.renameSync(temporaryPath, jsonPath);
   } catch (error) {
     // Preserve the write failure even if cleanup is also unavailable.
-    try { fsImpl.rmSync(temporaryPath, { force: true }); } catch { /* original error wins */ }
+    if (error?.code !== 'EEXIST') {
+      try { fsImpl.rmSync(temporaryPath, { force: true }); } catch { /* original error wins */ }
+    }
     throw error;
   }
 }
@@ -407,16 +402,28 @@ function loadCollectionsSnapshot({ jsonPath, defaultCollections, defaultState, b
   }
 }
 
-function saveCollectionsSnapshot({ jsonPath, collections, state, lastFeedUpdated, rejectDuplicateUrls = false }) {
+function saveCollectionsSnapshot({ jsonPath, collections, state, lastFeedUpdated, rejectDuplicateUrls = false, previousCollections }) {
   if (process.env.NODE_ENV === 'test') {
     return;
   }
 
   // ponytail: retain private annotations in this existing store, not state/rows.
   const current = fs.existsSync(jsonPath) ? JSON.parse(fs.readFileSync(jsonPath, 'utf8')) : {};
-  // ponytail: strict jobs refuse snapshots that would discard exact-URL occurrences.
-  if (rejectDuplicateUrls && (dedupeCollections(current.feeds ?? {}).duplicatesRemoved
-    || dedupeCollections(collections ?? {}).duplicatesRemoved)) {
+  // ponytail: one shape check protects both persisted and proposed rows from lossy projection.
+  const validFeeds = (feeds) => feeds && typeof feeds === 'object' && !Array.isArray(feeds)
+    && Object.values(feeds).every((photos) => Array.isArray(photos)
+      && photos.every((photo) => photo && typeof photo === 'object' && !Array.isArray(photo) && photo.url));
+  if (!current || typeof current !== 'object' || Array.isArray(current)
+    || (Object.hasOwn(current, 'feeds') && !validFeeds(current.feeds))
+    || !validFeeds(collections)) {
+    throw Object.assign(new Error('Collections are invalid; save refused.'), { code: 'INVALID_COLLECTIONS_SNAPSHOT' });
+  }
+  // ponytail: even legacy best-effort writers must not erase existing disk occurrences.
+  // Every writer must also reject ambiguous proposed rows before serialization.
+  // Strict callers additionally reject ambiguous previous memory views.
+  if (dedupeCollections(current.feeds ?? {}).duplicatesRemoved
+    || dedupeCollections(collections ?? {}).duplicatesRemoved
+    || (rejectDuplicateUrls && dedupeCollections(previousCollections ?? {}).duplicatesRemoved)) {
     throw Object.assign(new Error('Duplicate photo URLs prevent this collection save. Changes may already be in memory.'), { code: 'DUPLICATE_COLLECTION_URLS' });
   }
   const persistedFeedTimestamp = lastFeedUpdated ?? current.lastFeedUpdated ?? 0;
@@ -440,7 +447,7 @@ function stateWithFeedTimestamp(state = {}, lastFeedUpdated) {
 
 /** Narrow strict edit seam in the existing owner. No broad serializer, dedupe or provider write.
  * Synchronous current-file merge/rename finishes before dispatch applies memory.
- * @typedef {{jsonPath:string, url?:string, collections:Record<string,unknown>, externalCollections?:Record<string,unknown>, googleProxy?:boolean, fsImpl?:typeof fs}} CurationFileOptions
+ * @typedef {{jsonPath:string, url?:string, collections:Record<string,unknown>, externalCollections?:Record<string,unknown>, googleProxy?:boolean, fsImpl?:typeof fs, savedExpected?:string, normalizeFeeds?:(feeds:CollectionSnapshot)=>CollectionSnapshot}} CurationFileOptions
  */
 /** @param {CurationFileOptions & {url:string}} options
  */
@@ -471,9 +478,56 @@ function commitPhotoCuration(options, payload) {
   return projectPhotoCuration({url:payload.url, collections:patchCuratedRows(options.collections, payload.url, payload.patch), persisted:feeds});
 }
 
+/** Normalize only when every saved row retains its position. Missing default
+ * pools, malformed rows or reordered data remain conflicts, never guessed.
+ * @param {Record<string,unknown>} feeds
+ * @param {(feeds:CollectionSnapshot)=>CollectionSnapshot} [normalize]
+ * @returns {CollectionSnapshot|null} */
+function occurrenceRuntimeFeeds(feeds, normalize = value => value) {
+  if (!feeds || typeof feeds !== 'object' || Array.isArray(feeds)
+    || !Object.values(feeds).every(rows => Array.isArray(rows)
+      && rows.every(row => row && typeof row === 'object' && !Array.isArray(row) && row.url))) return null;
+  return normalize(cloneCollectionEntries(feeds));
+}
+
+/** Commit one observed local row before publishing runtime and playback.
+ * Comparison accounts for known runtime normalization; unknown divergence and
+ * ambiguous ownership are refused rather than guessed.
+ * @param {CurationFileOptions} options
+ * @param {{url:string,pool:string,index:number,expected:string,patch:import('../domain/photoCuration.js').CurationPatch}} payload
+ */
+function commitOccurrenceCuration(options, payload) {
+  if (process.env.NODE_ENV === 'test') throw new Error('Curation persistence is disabled in test mode.');
+  const { planOccurrenceCuration, observeOccurrence } = require('../domain/occurrenceCuration.js');
+  const { projectPhotoCuration } = require('../domain/photoCuration.js');
+  const {snapshot, current} = readPhotoCuration({...options, url:payload.url});
+  // The public adapter requires both tokens. This optional owner check keeps
+  // legacy internal callers compatible while the public path fails closed.
+  if (options.savedExpected && observeOccurrence(snapshot.feeds, payload) !== options.savedExpected) return null;
+  const normalized = occurrenceRuntimeFeeds(snapshot.feeds, options.normalizeFeeds);
+  if (!normalized) return null;
+  if (!current.editable || !require('node:util').isDeepStrictEqual(occurrenceRuntimeFeeds(options.collections, options.normalizeFeeds), normalized)) {
+    // Reconcile only the exact original observation and requested result.
+    const original = projectPhotoCuration({...options, url:payload.url, persisted:options.collections});
+    const planned = original.editable ? planOccurrenceCuration(options.collections, payload) : null;
+    return planned && require('node:util').isDeepStrictEqual(occurrenceRuntimeFeeds(planned, options.normalizeFeeds), normalized) ? planned : null;
+  }
+  const planned = planOccurrenceCuration(options.collections, payload);
+  const row = snapshot.feeds[payload.pool]?.[payload.index];
+  if (!planned || !row || row.url !== payload.url) return null;
+  if (require('node:util').isDeepStrictEqual(planned, options.collections)) return planned;
+  const feeds = {...snapshot.feeds, [payload.pool]:snapshot.feeds[payload.pool]
+    .map((item,index) => index === payload.index ? {...item,...payload.patch} : item)};
+  try { writeCollectionsFile(options.jsonPath, JSON.stringify({...snapshot, feeds}, null, 2) + '\n', options.fsImpl ?? fs); }
+  catch { throw new Error('Occurrence curation save not confirmed. Reload and review before another edit.'); }
+  return planned;
+}
+
 module.exports = {
   readPhotoCuration,
   commitPhotoCuration,
+  commitOccurrenceCuration,
+  occurrenceRuntimeFeeds,
   buildPersistedSnapshot,
   writeCollectionsFile,
   loadCollectionsSnapshot,

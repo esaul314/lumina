@@ -1,6 +1,6 @@
 // @ts-check
 
-const { createAsyncJobService } = require('./jobService.js');
+const { createAsyncJobService, createJobFailure } = require('./jobService.js');
 const { reduceAsyncSequentially } = require('../utils/asyncReduce.js');
 
 const ANALYSIS_PROGRESS_INTERVAL = 25;
@@ -27,16 +27,22 @@ function createImageAnalysisRunner({
   refreshActiveFeedIfIncluded,
   broadcastStateSync,
   getVisionConfig,
+  analysisRestricted = false,
   isTestMode = () => process.env.NODE_ENV === 'test',
   log = console
 }) {
   return async ({ categories = [], emitProgress = () => {}, requireConfigured = false } = {}) => {
     if (isTestMode()) return;
+    if (analysisRestricted) {
+      if (requireConfigured) throw createJobFailure('visionRestricted');
+      log.warn('[Vision Service] Analysis temporarily disabled pending authentication.');
+      return;
+    }
     log.log('[Vision Service] Starting background content analysis for curated collections...');
     const scopedCategories = selectScopeCategories(categories, collections);
     if (!getVisionConfig()?.apiUrl) {
       const message = 'Vision API is not configured.';
-      if (requireConfigured) throw new Error(message);
+      if (requireConfigured) throw createJobFailure('visionNotConfigured');
       log.warn(`[Vision Service] ${message} Skipping background content analysis.`);
       return { categories: scopedCategories, processedCount: 0, taggedCount: 0, changedCount: 0, categoryCounts: [] };
     }
@@ -67,7 +73,7 @@ function createImageAnalysisRunner({
       if (next.consecutiveFailures >= 3) {
         const message = 'Aborting background analysis after 3 consecutive API failures. The Vision API server is likely offline or misconfigured.';
         log.warn(`[Vision Service] ${message}`);
-        throw new Error(message);
+        throw createJobFailure('visionUnavailable');
       }
       if (next.processedCount === totalCandidates || next.processedCount === 1 || next.processedCount % ANALYSIS_PROGRESS_INTERVAL === 0) {
         emitProgress({

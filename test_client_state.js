@@ -15,7 +15,10 @@ function createLegacyCategoryHarness(createSocketHarness, { crawl, analyze = () 
   const events = [], saves = [], analysisArgs = [], errors = [], imports = [];
   const dependencies = {
     './domain/commands.js': require('./server/domain/commands.js'),
+    './domain/statePatch.js': require('./server/domain/statePatch.js'),
+    './domain/snapshot.js': require('./server/domain/snapshot.js'),
     './utils/fn.js': require('./server/utils/fn.js'),
+    './utils/photoPolicy.js': require('./server/utils/photoPolicy.js'),
     './services/googlePhotos.js': {},
     './services/notifier.js': {},
     './services/system.js': {},
@@ -57,7 +60,25 @@ function createLegacyCategoryHarness(createSocketHarness, { crawl, analyze = () 
       return analyze(...args);
     }
   }, load('sockets.js'));
-  return { ...harness, events, saves, analysisArgs, errors, imports };
+  const callLegacyAdd = async payload => {
+    const command = SOCKET_COMMAND_LISTENER_SPECS.find(spec => spec.event === 'add-category').decode(payload);
+    if (!command) return;
+    const { createSocketLegacyCompatibility } = load('socketLegacyCompatibility.js');
+    const compatibility = createSocketLegacyCompatibility({
+      io: { emit: (event, value) => harness.ioEmits.push([event, value]) },
+      state: harness.state, collections: harness.collections,
+      combineFeedsBalanced: extraEnv.combineFeedsBalanced,
+      getSmartPhoto: extraEnv.getSmartPhoto,
+      triggerImageAnalysisBackground: (...args) => {
+        events.push('analyze');
+        analysisArgs.push(args);
+        return analyze(...args);
+      },
+      broadcast: () => events.push('broadcast')
+    });
+    await compatibility.addPool(command);
+  };
+  return { ...harness, events, saves, analysisArgs, errors, imports, callLegacyAdd };
 }
 
 async function runClientStateTests({
@@ -1131,7 +1152,7 @@ async function runClientStateTests({
     ]);
   });
 
-  await assertAsyncTest('legacy add-category persists, crawls, refreshes and starts injected analysis without loading app', async () => {
+  await assertAsyncTest('internal legacy addPool persists, crawls, refreshes and starts injected analysis without loading app', async () => {
     const photo = { url: 'new-photo', title: 'New pool', rating: 8, custom: 'retained' };
     let analysisFinished = false;
     const analysisPending = new Promise(resolve => setImmediate(() => { analysisFinished = true; resolve(); }));
@@ -1158,7 +1179,7 @@ async function runClientStateTests({
       analyze: () => analysisPending
     });
     harness.state.currentCategory = 'Scenic Nature, New Pool';
-    await harness.socketHandlers['add-category']({ name: ' New Pool ', keywords });
+    await harness.callLegacyAdd({ name: ' New Pool ', keywords });
     assert.deepStrictEqual(harness.events, ['save', 'broadcast', 'crawl', 'save', 'combine', 'smart', 'broadcast', 'analyze']);
     assert.deepStrictEqual(harness.analysisArgs, [[]]);
     assert.strictEqual(analysisFinished, false, 'The socket handler must not await background analysis');
@@ -1174,32 +1195,32 @@ async function runClientStateTests({
     assert.ok(!harness.imports.includes('./app.js'));
   });
 
-  await assertAsyncTest('legacy add-category keeps unchanged crawls and duplicate guards without refreshing an unrelated selection', async () => {
+  await assertAsyncTest('internal legacy addPool keeps unchanged crawls and duplicate guards without refreshing an unrelated selection', async () => {
     const harness = createLegacyCategoryHarness(createSocketHarness, {
       combineFeedsBalanced: () => { throw new Error('Must not refresh an unrelated selection'); },
       getSmartPhoto: () => { throw new Error('Must not select an unrelated photo'); }
     });
     const beforePhoto = harness.state.activePhoto;
-    await harness.socketHandlers['add-category']({ name: 'New Pool', keywords: 'mist, forest' });
+    await harness.callLegacyAdd({ name: 'New Pool', keywords: 'mist, forest' });
     assert.deepStrictEqual(harness.events, ['save', 'broadcast', 'crawl', 'broadcast', 'analyze']);
     assert.deepStrictEqual(harness.collections['New Pool'], []);
     assert.strictEqual(harness.state.activePhoto, beforePhoto);
     assert.deepStrictEqual(harness.ioEmits, []);
     harness.state.searchKeywords['Configured Only'] = ['kept'];
-    await harness.socketHandlers['add-category']({ name: 'New Pool', keywords: ['ignored'] });
-    await harness.socketHandlers['add-category']({ name: 'Configured Only', keywords: ['ignored'] });
-    await harness.socketHandlers['add-category']({ name: 'Invalid', keywords: [] });
+    await harness.callLegacyAdd({ name: 'New Pool', keywords: ['ignored'] });
+    await harness.callLegacyAdd({ name: 'Configured Only', keywords: ['ignored'] });
+    await harness.callLegacyAdd({ name: 'Invalid', keywords: [] });
     assert.strictEqual(harness.events.length, 5);
     assert.deepStrictEqual(harness.state.searchKeywords['New Pool'], ['mist', 'forest']);
     assert.deepStrictEqual(harness.state.searchKeywords['Configured Only'], ['kept']);
     assert.deepStrictEqual(harness.errors, []);
   });
 
-  await assertAsyncTest('legacy add-category retains the initial save and broadcast when crawling fails, without starting analysis', async () => {
+  await assertAsyncTest('internal legacy addPool retains the initial save and broadcast when crawling fails, without starting analysis', async () => {
     const harness = createLegacyCategoryHarness(createSocketHarness, {
       crawl: async () => { throw new Error('crawl unavailable'); }
     });
-    await harness.socketHandlers['add-category']({ name: 'New Pool', keywords: ['mist'] });
+    await harness.callLegacyAdd({ name: 'New Pool', keywords: ['mist'] });
     assert.deepStrictEqual(harness.events, ['save', 'broadcast', 'crawl']);
     assert.deepStrictEqual(harness.errors, [['Error crawling new category "New Pool":', 'crawl unavailable']]);
     assert.deepStrictEqual(harness.collections['New Pool'], []);
@@ -1207,25 +1228,36 @@ async function runClientStateTests({
     assert.deepStrictEqual(harness.analysisArgs, []);
   });
 
-  await assertAsyncTest('legacy add-category reports rejected background analysis separately from crawl failure', async () => {
+  await assertAsyncTest('internal legacy addPool reports rejected background analysis separately from crawl failure', async () => {
     const failure = new Error('analysis unavailable');
     const harness = createLegacyCategoryHarness(createSocketHarness, {
       analyze: () => Promise.reject(failure)
     });
-    await harness.socketHandlers['add-category']({ name: 'New Pool', keywords: ['mist'] });
+    await harness.callLegacyAdd({ name: 'New Pool', keywords: ['mist'] });
     assert.deepStrictEqual(harness.events, ['save', 'broadcast', 'crawl', 'broadcast', 'analyze']);
-    assert.deepStrictEqual(harness.errors, [['Error in background image analysis:', failure]]);
+    assert.deepStrictEqual(harness.errors, [['Error in background image analysis.']]);
     assert.deepStrictEqual(harness.analysisArgs, [[]]);
     assert.strictEqual(harness.saves.length, 1);
   });
 
-  await assertAsyncTest('legacy add-category keeps synchronous analysis errors inside the existing crawl boundary', async () => {
+  await assertAsyncTest('internal legacy addPool keeps synchronous analysis errors inside the existing crawl boundary', async () => {
     const harness = createLegacyCategoryHarness(createSocketHarness, {
       analyze: () => { throw new Error('analysis threw'); }
     });
-    await harness.socketHandlers['add-category']({ name: 'New Pool', keywords: ['mist'] });
+    await harness.callLegacyAdd({ name: 'New Pool', keywords: ['mist'] });
     assert.deepStrictEqual(harness.events, ['save', 'broadcast', 'crawl', 'broadcast', 'analyze']);
     assert.deepStrictEqual(harness.errors, [['Error crawling new category "New Pool":', 'analysis threw']]);
+  });
+
+  await assertAsyncTest('socket add-category without a dispatcher refuses persistence and acknowledges failure', async () => {
+    const harness = createLegacyCategoryHarness(createSocketHarness);
+    const before = structuredClone({ state: harness.state, collections: harness.collections });
+    const acknowledgements = [];
+    await harness.socketHandlers['add-category']({ name: 'New Pool', keywords: ['mist'] }, value => acknowledgements.push(value));
+    assert.deepStrictEqual(acknowledgements, [{ success: false }]);
+    assert.deepStrictEqual({ state: harness.state, collections: harness.collections }, before);
+    assert.deepStrictEqual(harness.events, []);
+    assert.ok(!harness.imports.includes('./services/crawler.js'));
   });
 
   await assertAsyncTest('socket add-category prioritizes dispatcher success and rejection over legacy crawl and analysis', async () => {
@@ -1306,15 +1338,9 @@ async function runClientStateTests({
     url: 'missing-photo'
   });
 
-  assertTest('legacy photo compatibility mutations share the broadcast boundary and keep broken-photo no-ops silent', () => {
-    assert.strictEqual(photoBroadcastsAfterMutations - photoBroadcastStart, 3);
-    assert.deepStrictEqual(photoFallbackHarness.state.photosList[0], {
-      url: 'land-1',
-      title: 'Forest',
-      rating: 7,
-      cropPercent: 62,
-      preventPairing: true
-    });
+  assertTest('photo mutations without the persistence dispatcher leave state and broadcasts unchanged', () => {
+    assert.strictEqual(photoBroadcastsAfterMutations - photoBroadcastStart, 0);
+    assert.deepStrictEqual(photoFallbackHarness.state.photosList[0], { url: 'land-1', title: 'Forest' });
     assert.strictEqual(photoFallbackHarness.ioEmits.length, photoBroadcastsAfterMutations);
   });
 
@@ -1336,28 +1362,17 @@ async function runClientStateTests({
   });
   await excludedKeywordsFallbackHarness.socketHandlers['update-excluded-keywords'](['  forest  ', '', 'mist']);
 
-  assertTest('socket excluded-keywords fallback still normalizes the list and reselects away from excluded active photos', () => {
-    assert.deepStrictEqual(excludedKeywordsFallbackHarness.state.excludedKeywords, ['forest', 'mist']);
-    assert.deepStrictEqual(excludedKeywordsFallbackHarness.state.photosList, [{
-      url: 'replacement',
-      title: 'Fresh Skyline'
-    }]);
-    assert.deepStrictEqual(excludedKeywordsFallbackHarness.state.activePhoto, {
-      url: 'replacement',
-      title: 'Fresh Skyline'
-    });
-    assert.deepStrictEqual(
-      excludedKeywordsFallbackHarness.ioEmits.findLast(([event]) => event === 'state-sync'),
-      ['state-sync', excludedKeywordsFallbackHarness.state]
-    );
+  assertTest('excluded-keyword mutation without the persistence dispatcher fails closed', () => {
+    assert.deepStrictEqual(excludedKeywordsFallbackHarness.state.excludedKeywords, []);
+    assert.deepStrictEqual(excludedKeywordsFallbackHarness.state.photosList, [{ url: 'land-1', title: 'Forest' }]);
+    assert.deepStrictEqual(excludedKeywordsFallbackHarness.state.activePhoto, { url: 'land-1', title: 'Forest' });
+    assert.equal(excludedKeywordsFallbackHarness.ioEmits.some(([event]) => event === 'state-sync'), false);
   });
 
   const telemetryHarness = createSocketHarness({
-    resolveTvDisplayInfo: async () => ({ name: 'HDMI-1', width: 3840, height: 2160 }),
-    refreshGooglePhotoUrl: async (mediaItemId) => `https://photos.example/${mediaItemId}`
+    resolveTvDisplayInfo: async () => ({ name: 'HDMI-1', width: 3840, height: 2160 })
   });
   await telemetryHarness.socketHandlers['report-tv-viewport']({ width: 1920, height: 1080 });
-  await telemetryHarness.socketHandlers['get-active-google-photo']({ mediaItemId: 'picker-123' });
 
   assertTest('socket telemetry listeners keep viewport reporting explicit and lazy-load display info once', () => {
     assert.deepStrictEqual(telemetryHarness.state.tvViewport, {
@@ -1378,31 +1393,8 @@ async function runClientStateTests({
     );
   });
 
-  assertTest('socket Google Photos refresh listener responds through the dedicated async adapter', () => {
-    assert.deepStrictEqual(
-      telemetryHarness.socketEmits.findLast(([event]) => event === 'active-google-photo-response'),
-      ['active-google-photo-response', {
-        mediaItemId: 'picker-123',
-        url: 'https://photos.example/picker-123'
-      }]
-    );
-  });
-
-  const failedRefreshHarness = createSocketHarness({
-    refreshGooglePhotoUrl: async () => {
-      throw new Error('refresh unavailable');
-    }
-  });
-  await failedRefreshHarness.socketHandlers['get-active-google-photo']({ mediaItemId: 'picker-failed' });
-
-  assertTest('socket Google Photos refresh failures stay inside the shared async boundary', () => {
-    assert.deepStrictEqual(
-      failedRefreshHarness.socketEmits.findLast(([event]) => event === 'active-google-photo-response'),
-      ['active-google-photo-response', {
-        mediaItemId: 'picker-failed',
-        error: 'refresh unavailable'
-      }]
-    );
+  assertTest('legacy Google Photos URL refresh is not registered', () => {
+    assert.strictEqual(telemetryHarness.socketHandlers['get-active-google-photo'], undefined);
   });
 
   const googleFallbackHarness = createSocketHarness();
@@ -1438,13 +1430,10 @@ async function runClientStateTests({
       cropPercent: 48
     });
 
-    assertTest('socket Google Photos fallback still applies source-local metadata when the shared dispatcher is unavailable', () => {
-      assert.strictEqual(googleFallbackHarness.state.photosList[0].cropPercent, 48);
-      assert.strictEqual(googleFallbackHarness.state.activePhoto.cropPercent, 48);
-      assert.deepStrictEqual(
-        googleFallbackHarness.ioEmits.findLast(([event]) => event === 'state-sync'),
-        ['state-sync', googleFallbackHarness.state]
-      );
+    assertTest('Google Photos mutation without the persistence dispatcher fails closed', () => {
+      assert.deepStrictEqual(googleFallbackHarness.state.photosList, [{ url: 'land-1', title: 'Forest' }]);
+      assert.deepStrictEqual(googleFallbackHarness.state.activePhoto, { url: 'land-1', title: 'Forest' });
+      assert.equal(googleFallbackHarness.ioEmits.some(([event]) => event === 'state-sync'), false);
     });
   } finally {
     googlePhotos.isGooglePhotoProxyUrl = originalIsGooglePhotoProxyUrl;

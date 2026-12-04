@@ -52,6 +52,20 @@ function GeneralSettingsTab({
     : newsUnavailable ? 'News unavailable; no usable headline observation yet.' : 'No usable headline observation yet.';
   const checkedAt = usableNews && typeof news.observedAt === 'string' && Number.isFinite(Date.parse(news.observedAt))
     ? new Date(news.observedAt) : null;
+  const [modelDraft, setModelDraft] = useState(null);
+  const [fallbackModelDraft, setFallbackModelDraft] = useState(null);
+  const [modelSave, setModelSave] = useState({});
+  const saveModel = async (field, draft, setDraft) => {
+    if (draft === null || modelSave[field] === 'pending') return;
+    setModelSave(current => ({ ...current, [field]: 'pending' }));
+    try {
+      await actions.updateVisionConfig({ [field]: draft }, state);
+      setDraft(null);
+      setModelSave(current => ({ ...current, [field]: 'saved' }));
+    } catch {
+      setModelSave(current => ({ ...current, [field]: 'error' }));
+    }
+  };
   const [weightDraft, setWeightDraft] = useState(null);
   const weightDraftRef = useRef(null);
   const [weightSave, setWeightSave] = useState({ pending: false, error: false, saved: false, confirmed: state.unratedPlaybackWeight ?? 10 });
@@ -96,6 +110,7 @@ function GeneralSettingsTab({
   };
   const layoutSave = useLayoutSave(actions, state);
   const badgeSave = useBadgeSave();
+  const locationSave = useBadgeSave('weatherLocation');
   const [filterSave, setFilterSave] = useState({ pending: false, retry: null });
   const saveFilter = async (enabled) => {
     setFilterSave({ pending: true, retry: null });
@@ -201,6 +216,10 @@ function GeneralSettingsTab({
               <div>
                 <div className="toggle-label">Show weather location</div>
                 <div className="toggle-desc">City and region on the TV; forecasts stay enabled</div>
+                {(locationSave.pending || locationSave.retry !== null) && <span role="status">{locationSave.pending
+                  ? 'Saving…' : 'Save not confirmed. The server may have changed it in memory; retry sends the same value and may replace newer changes.'}</span>}
+                {locationSave.retry !== null && <button type="button" className="remote-btn" style={{ minHeight: 44 }} aria-label="Retry weather location save"
+                  onClick={() => locationSave.save(locationSave.retry)}>Retry save</button>}
               </div>
             </div>
             <button
@@ -208,8 +227,9 @@ function GeneralSettingsTab({
               role="switch"
               aria-label="Show weather location"
               aria-checked={state.widgets.weatherLocation !== false}
+              aria-disabled={locationSave.pending}
               className="switch-wrapper tv-widget-switch"
-              onClick={() => handleToggleWidget('weatherLocation', state.widgets.weatherLocation !== false)}
+              onClick={() => locationSave.save(state.widgets.weatherLocation === false)}
             >
               <span className={`switch-slider ${state.widgets.weatherLocation !== false ? 'checked' : ''}`}></span>
             </button>
@@ -441,29 +461,26 @@ function GeneralSettingsTab({
           )}
           <section className="vision-api-settings" aria-label="Vision API settings">
             <span className="vision-api-heading">Vision API Settings</span>
-            <label>Primary API URL
-              <input className="vision-api-input" type="text" placeholder="http://localhost:8100/v1"
-                value={state.visionConfig?.apiUrl || ''}
-                onChange={(e) => actions.updateVisionConfig({ ...state.visionConfig, apiUrl: e.target.value })} />
-            </label>
+            <p>Primary API URL: {state.visionConfig?.hasApiUrl ? 'configured locally' : 'not configured'}</p>
+            <p id="vision-endpoint-key-note">API URLs and keys can only be changed in local configuration; the remote cannot edit or clear them.</p>
             <div className="vision-api-fields">
               <label>Model ID
                 <input className="vision-api-input" type="text" placeholder="qwen-vl"
-                  value={state.visionConfig?.model || ''}
-                  onChange={(e) => actions.updateVisionConfig({ ...state.visionConfig, model: e.target.value })} />
+                  value={modelDraft ?? ''}
+                  disabled={modelSave.model === 'pending'}
+                  onChange={(e) => setModelDraft(e.target.value)}
+                  onBlur={() => saveModel('model', modelDraft, setModelDraft)} />
               </label>
-              <label>API Key (Optional)
-                <input className="vision-api-input" type="password" placeholder="None"
-                  value={state.visionConfig?.apiKey || ''}
-                  onChange={(e) => actions.updateVisionConfig({ ...state.visionConfig, apiKey: e.target.value })} />
-              </label>
+              {modelSave.model === 'error' && <p role="alert">Save not confirmed; the value may be in memory. Focus and leave the field to retry.</p>}
+              <p>Model: {state.visionConfig?.hasModel ? 'configured' : 'automatic'}. Enter a replacement; the current value is private.</p>
+              <p>Primary key: {state.visionConfig?.hasApiKey ? 'configured' : 'not configured'}</p>
             </div>
-            <p id="vision-fallback-privacy" className="vision-fallback-privacy">If enabled, photos may be sent to the fallback provider (OpenAI by default) when the primary API cannot analyze them.</p>
+            <p id="vision-fallback-privacy" className="vision-fallback-privacy">Fallback enabling is unavailable until a trusted consent mechanism is added. If already enabled, turn it off here; photos may otherwise be sent to the fallback provider. Fallback API URL: {typeof state.visionConfig?.hasFallbackUrl !== 'boolean' ? 'status unavailable' : state.visionConfig.hasFallbackUrl ? 'configured locally' : 'default (OpenAI)'}.</p>
             <div className="vision-api-fallback-toggle">
               <span>Allow Fallback API</span>
               <button type="button" role="switch" aria-label="Allow Fallback API" aria-describedby="vision-fallback-privacy"
                 aria-checked={Boolean(state.allowOpenAiFallback)} className="switch-wrapper tv-widget-switch"
-                disabled={!fallbackAvailable || !parseConsentRevision(state.fallbackConsentRevision) || fallbackConsent.consentChange.phase !== 'ready'}
+                disabled={!state.allowOpenAiFallback || !fallbackAvailable || !parseConsentRevision(state.fallbackConsentRevision) || fallbackConsent.consentChange.phase !== 'ready'}
                 onClick={fallbackConsent.changeFallbackConsent}>
                 <span className={`switch-slider ${state.allowOpenAiFallback ? 'checked' : ''}`}></span>
               </button>
@@ -471,24 +488,19 @@ function GeneralSettingsTab({
             <p role="status">{!fallbackAvailable && 'Unavailable until connected and settings are refreshed.'} {fallbackAvailable && !parseConsentRevision(state.fallbackConsentRevision) && 'Unavailable: server does not support protected consent changes.'} {fallbackConsent.consentChange.phase === 'uncertain' && 'Change not confirmed; it may still apply. This switch remains locked in this tab, including after reload.'} {['pending', 'confirmed'].includes(fallbackConsent.consentChange.phase) && 'Waiting for confirmation and synchronized settings.'} {fallbackConsent.consentNotice}</p>
             {['pending', 'confirmed', 'uncertain'].includes(fallbackConsent.consentChange.phase) && <button type="button" disabled={!fallbackAvailable} onClick={fallbackConsent.revokeFallbackAndUnlock}>Turn off fallback and unlock this switch</button>}
             {fallbackConsent.consentChange.phase === 'recovering' && <p role="status">Turning off fallback…</p>}
+            <p>Fallback key: {state.visionConfig?.hasFallbackApiKey ? 'configured' : 'not configured'}</p>
             {state.allowOpenAiFallback && (
               <div className="vision-api-fallback">
-                <label>Fallback API URL
-                  <input className="vision-api-input" type="text" placeholder="https://api.openai.com/v1"
-                    value={state.visionConfig?.fallbackUrl || ''}
-                    onChange={(e) => actions.updateVisionConfig({ ...state.visionConfig, fallbackUrl: e.target.value })} />
-                </label>
                 <div className="vision-api-fields">
                   <label>Fallback Model
                     <input className="vision-api-input" type="text" placeholder="gpt-4o"
-                      value={state.visionConfig?.fallbackModel || ''}
-                      onChange={(e) => actions.updateVisionConfig({ ...state.visionConfig, fallbackModel: e.target.value })} />
+                      value={fallbackModelDraft ?? ''}
+                      disabled={modelSave.fallbackModel === 'pending'}
+                      onChange={(e) => setFallbackModelDraft(e.target.value)}
+                      onBlur={() => saveModel('fallbackModel', fallbackModelDraft, setFallbackModelDraft)} />
                   </label>
-                  <label>Fallback Key
-                    <input className="vision-api-input" type="password" placeholder="sk-..."
-                      value={state.visionConfig?.fallbackApiKey || ''}
-                      onChange={(e) => actions.updateVisionConfig({ ...state.visionConfig, fallbackApiKey: e.target.value })} />
-                  </label>
+                  {modelSave.fallbackModel === 'error' && <p role="alert">Save not confirmed; the value may be in memory. Focus and leave the field to retry.</p>}
+                  <p>Fallback model: {state.visionConfig?.hasFallbackModel ? 'configured' : 'default'}. Enter a replacement; the current value is private.</p>
                 </div>
               </div>
             )}

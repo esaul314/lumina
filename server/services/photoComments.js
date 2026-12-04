@@ -24,6 +24,8 @@ function createPhotoCommentStore({ jsonPath, fsImpl = fs }) {
   };
 
   return {
+    // ponytail: load the existing private store once; expose only membership keys internally.
+    keys() { return new Set(Object.keys(readPhotoComments(readSnapshot().privatePhotoComments).entries)); },
     /** @param {{url?: unknown} | null | undefined} photo */
     read(photo) {
       const key = requireKey(photo);

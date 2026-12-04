@@ -16,8 +16,8 @@ function initCache() {
     try {
       analysisCache = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
       console.log(`[Vision Service] Loaded ${Object.keys(analysisCache).length} cached image analyses.`);
-    } catch (e) {
-      console.warn('[Vision Service] Could not parse analysis_cache.json:', e.message);
+    } catch {
+      console.warn('[Vision Service] Could not load analysis cache.');
       analysisCache = {};
     }
   } else {
@@ -28,8 +28,8 @@ function initCache() {
 function saveCache() {
   try {
     fs.writeFileSync(cachePath, JSON.stringify(analysisCache, null, 2), 'utf8');
-  } catch (e) {
-    console.error('[Vision Service] Failed to write analysis_cache.json:', e.message);
+  } catch {
+    console.error('[Vision Service] Failed to write analysis cache.');
   }
 }
 
@@ -62,8 +62,8 @@ const configuredFallback = (config) => {
  * capability. Automatic discovery remains conservative about model names.
  */
 async function discoverVisionModel(apiBaseUrl, configuredModel = '', apiKey = '') {
-  const auth = apiKey ? { headers: { Authorization: `Bearer ${apiKey}` }, redirect: 'error' } : {};
-  const response = await fetch(`${apiBaseUrl}/models`, { signal: AbortSignal.timeout(5000), ...auth });
+  const auth = apiKey ? { headers: { Authorization: `Bearer ${apiKey}` } } : {};
+  const response = await fetch(`${apiBaseUrl}/models`, { signal: AbortSignal.timeout(5000), redirect: 'error', ...auth });
   if (!response.ok) return null;
   const data = await response.json();
   const models = Array.isArray(data.data) ? data.data : [];
@@ -75,7 +75,7 @@ async function discoverVisionModel(apiBaseUrl, configuredModel = '', apiKey = ''
     return preferred;
   }
   if (preferred && !liveIds.includes(preferred)) {
-    console.warn(`[Vision Service] Configured vision model "${preferred}" is not live; using capability discovery.`);
+    console.warn('[Vision Service] Configured vision model is not live; using capability discovery.');
   }
   return liveIds.find(isVisionModelId) || null;
 }
@@ -94,7 +94,7 @@ async function fetchImageBase64(imageUrl) {
     const buffer = Buffer.from(arrayBuffer);
     return buffer.toString('base64');
   } catch (err) {
-    console.error(`[Vision Service] Failed to fetch image ${imageUrl}:`, err.message);
+    console.error('[Vision Service] Failed to fetch image.');
     return null;
   }
 }
@@ -104,7 +104,7 @@ async function fetchImageBase64(imageUrl) {
  * Uses configured primary vision API, with a fallback to configured secondary API.
  * Returns precise weather/time tags.
  */
-async function analyzeImageContent(imageUrl, title = '') {
+async function analyzeImageContent(imageUrl) {
   initCache();
 
   // 1. Check cache first
@@ -118,7 +118,24 @@ async function analyzeImageContent(imageUrl, title = '') {
   const primaryModel = String(config.model || '').trim();
   const primaryKey = config.apiKey ? config.apiKey.trim() : '';
   const fallbackAllowedInitially = Boolean(screensaverState.allowOpenAiFallback);
+  const consentRevision = screensaverState.fallbackConsentRevision;
+  const settingsRevision = screensaverState.visionSettingsRevision;
   const fallbackSnapshot = configuredFallback(config);
+  // Fence results after every awaited fallback operation as consent may be revoked
+  // while bytes are already in flight. Previously transmitted bytes cannot be recalled.
+  const fallbackStillAuthorized = () => {
+    const current = configuredFallback(screensaverState.visionConfig || {});
+    return fallbackAllowedInitially && screensaverState.allowOpenAiFallback && fallbackSnapshot && current &&
+      screensaverState.fallbackConsentRevision === consentRevision &&
+      screensaverState.visionSettingsRevision === settingsRevision &&
+      ['url', 'model', 'key'].every(field => current[field] === fallbackSnapshot[field]);
+  };
+  const primaryUnchanged = () => {
+    const current = screensaverState.visionConfig || {};
+    return normalizeApiBaseUrl(current.apiUrl) === primaryUrl &&
+      String(current.model || '').trim() === primaryModel &&
+      (current.apiKey ? current.apiKey.trim() : '') === primaryKey;
+  };
 
   if (!primaryUrl) {
     console.warn('[Vision Service] Vision API is not configured. Skipping background content analysis.');
@@ -129,23 +146,24 @@ async function analyzeImageContent(imageUrl, title = '') {
   try {
     activeModel = await discoverVisionModel(primaryUrl, primaryModel, primaryKey);
   } catch (err) {
-    console.warn('[Vision Service] Failed to discover a live vision model:', err.message);
+    console.warn('[Vision Service] Failed to discover a live vision model.');
   }
 
   if (!activeModel) {
     console.warn('[Vision Service] No live vision-capable model is exposed by the primary API.');
     const currentFallback = configuredFallback(screensaverState.visionConfig || {});
     if (!fallbackAllowedInitially || !screensaverState.allowOpenAiFallback || !fallbackSnapshot || !currentFallback ||
-        screensaverState.visionConfig !== config || ['url', 'model', 'key'].some(field => currentFallback[field] !== fallbackSnapshot[field])) return null;
+        (screensaverState.fallbackConsentRevision !== consentRevision || screensaverState.visionSettingsRevision !== settingsRevision) || ['url', 'model', 'key'].some(field => currentFallback[field] !== fallbackSnapshot[field])) return null;
   }
 
-  console.log(`[Vision Service] Analyzing content for: "${title || imageUrl}"...`);
+  console.log('[Vision Service] Analyzing image content.');
 
   // 2. Fetch image base64
   const imgB64 = await fetchImageBase64(imageUrl);
   if (!imgB64) {
     return null;
   }
+  if (!primaryUnchanged()) return null;
 
   const promptText = 'Analyze this image and determine which weather and time conditions apply. ' +
                      'Return ONLY a valid JSON object with the following boolean keys: "isSunny", "isCloudy", "isRain", "isSnowy", "isNight". ' +
@@ -186,7 +204,7 @@ async function analyzeImageContent(imageUrl, title = '') {
       headers['Authorization'] = `Bearer ${primaryKey}`;
     }
 
-    console.log(`[Vision Service] Attempting primary inference using model "${activeModel}" at "${primaryUrl}"...`);
+    console.log('[Vision Service] Attempting primary inference.');
     const response = await fetch(`${primaryUrl}/chat/completions`, {
       method: 'POST',
       headers: headers,
@@ -203,17 +221,17 @@ async function analyzeImageContent(imageUrl, title = '') {
         console.log('[Vision Service] Primary inference completed successfully.');
       }
     } else {
-      console.warn(`[Vision Service] Primary inference failed with status: ${response.status}`);
+      console.warn('[Vision Service] Primary inference failed.');
     }
   } catch (err) {
-    console.warn('[Vision Service] Primary inference connection error:', err.message);
+    console.warn('[Vision Service] Primary inference connection error.');
   }
 
   // --- Step 5. Fallback to secondary/OpenAI if primary failed ---
   if (!analysisSuccess) {
     const currentFallback = configuredFallback(screensaverState.visionConfig || {});
     if (!fallbackAllowedInitially || !screensaverState.allowOpenAiFallback || !fallbackSnapshot ||
-        screensaverState.visionConfig !== config || !currentFallback ||
+        (screensaverState.fallbackConsentRevision !== consentRevision || screensaverState.visionSettingsRevision !== settingsRevision) || !currentFallback ||
         ['url', 'model', 'key'].some(field => currentFallback[field] !== fallbackSnapshot[field])) {
       console.warn('[Vision Service] Fallback disabled, invalid or changed during analysis. Skipping fallback.');
       return null;
@@ -227,7 +245,7 @@ async function analyzeImageContent(imageUrl, title = '') {
         headers['Authorization'] = `Bearer ${fallbackKey}`;
       }
 
-      console.log(`[Vision Service] Attempting fallback inference using model "${fallbackModel}" at "${fallbackUrl}"...`);
+      console.log('[Vision Service] Attempting fallback inference.');
       const response = await fetch(`${fallbackUrl}/chat/completions`, {
         method: 'POST',
         headers: headers,
@@ -237,16 +255,16 @@ async function analyzeImageContent(imageUrl, title = '') {
       });
 
       if (!response.ok) {
-        const errText = await response.text();
-        throw new Error(`Fallback API Error: ${response.status} - ${errText}`);
+        throw new Error(`Fallback API Error: ${response.status}`);
       }
 
       const resData = await response.json();
+      if (!fallbackStillAuthorized()) return null;
       rawContent = resData.choices[0].message.content.trim();
       analysisSuccess = true;
       console.log('[Vision Service] Fallback inference completed successfully.');
     } catch (err) {
-      console.error(`[Vision Service] Fallback inference failed for "${title}":`, err.message);
+      console.error('[Vision Service] Fallback inference failed.');
       return null;
     }
   }
@@ -265,14 +283,14 @@ async function analyzeImageContent(imageUrl, title = '') {
       analyzedAt: Date.now()
     };
 
-    console.log(`[Vision Service] Analysis success for "${title}":`, validatedResult);
+    console.log('[Vision Service] Analysis success:', validatedResult);
 
     analysisCache[imageUrl] = validatedResult;
     saveCache();
 
     return validatedResult;
   } catch (err) {
-    console.error(`[Vision Service] JSON parsing failed for "${title}" response: "${rawContent}"`, err.message);
+    console.error('[Vision Service] JSON parsing failed for provider response.');
     return null;
   }
 }

@@ -198,12 +198,12 @@ async function runRecrawlJobTests(assertAsyncTest) {
 
     const latestStatus = emitted.filter(({ event }) => event === 'job-status').at(-1)?.payload;
     assert.strictEqual(latestStatus?.status, 'failed');
-    assert.strictEqual(latestStatus?.error, 'crawler offline');
+    assert.strictEqual(latestStatus?.error, 'Feed recrawl failed.');
 
     const legacyComplete = emitted.findLast(({ event }) => event === 'recrawl-complete');
     assert.deepStrictEqual(legacyComplete?.payload, {
       success: false,
-      error: 'crawler offline'
+      error: 'Feed recrawl failed.'
     });
   });
 
@@ -353,7 +353,7 @@ async function runRecrawlJobTests(assertAsyncTest) {
     const latestStatus = emitted.filter(({ event }) => event === 'job-status').at(-1)?.payload;
     assert.strictEqual(latestStatus?.type, 'vision-analysis');
     assert.strictEqual(latestStatus?.status, 'failed');
-    assert.strictEqual(latestStatus?.error, 'Vision API is not configured.');
+    assert.strictEqual(latestStatus?.error, 'Vision analysis failed.');
   });
 }
 

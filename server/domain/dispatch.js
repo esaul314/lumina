@@ -1,9 +1,10 @@
 // @ts-check
 
 const { randomUUID } = require('node:crypto');
-const { hasDurableDisplayPreference, hasDurableExclusions, hasDurableLayoutPreference, hasDurablePlaybackPreference } = require('./statePatch.js');
+const { assertFallbackRevokeOnly, hasDurableDisplayPreference, hasDurableExclusions, hasDurableLayoutPreference, hasDurablePlaybackPreference, hasDurableVision } = require('./statePatch.js');
 const { reduceDomainCommand } = require('./reducer.js');
-const { applyDomainState, buildDomainState, buildSnapshot, syncLegacySnapshot } = require('./snapshot.js');
+const { patchCuratedRows } = require('./photoCuration.js');
+const { applyDomainState, buildDomainState, buildSnapshot, syncLegacySnapshot, publicPhoto, publicSnapshot } = require('./snapshot.js');
 const { reduceAsyncSequentially } = require('../utils/asyncReduce.js');
 const { createClosedInterpreter } = require('../utils/fn.js');
 
@@ -48,6 +49,13 @@ const { createClosedInterpreter } = require('../utils/fn.js');
  * @property {(collections: CollectionsState, state: LegacyState) => unknown} [persistPoolPolicy]
  * @property {(collections: CollectionsState, state: LegacyState) => unknown} [persistDisplayPreference]
  * @property {(collections: CollectionsState, state: LegacyState) => unknown} [persistPhotoMetadata]
+ * @property {(collections: CollectionsState, state: LegacyState) => unknown} [persistPhotoEdit]
+ * @property {(collections: CollectionsState, state: LegacyState) => unknown} [commitPoolCreation] Synchronous strict writer.
+ * @property {(collections: CollectionsState, state: LegacyState, previousCollections: CollectionsState) => unknown} [commitPoolDeletion] Synchronous strict writer.
+ * @property {(collections: CollectionsState, state: LegacyState, previousCollections: CollectionsState) => unknown} [commitLocalPhotoEdit] Synchronous single-owner writer.
+ * @property {PayloadAdapter<ExternalPhotoMetadataPayload>} [commitExternalPhotoEdit] Synchronous strict single-owner writer.
+ * @property {boolean} [persistPhotoEditNoops] Persist identical edit retries with the edit writer.
+ * @property {PayloadAdapter<ExternalPhotoMetadataPayload>} [persistExternalPhotoEdit]
  * @property {(entries: Record<string, unknown>) => unknown} persistEnvVars
  * @property {{emit: (event: 'photo-update' | 'state-sync', payload: import('./types').FeedPhoto | LegacyState) => unknown}} io
  * @property {((options?: {readOnly?:boolean}) => RuntimeOverrides)} [getRuntimeContext]
@@ -238,7 +246,7 @@ function createEventHandlers({ state, io, broadcastStateSync }) {
   return {
     'photo-update': () => {
       if (state.activePhoto) {
-        io.emit('photo-update', state.activePhoto);
+        io.emit('photo-update', publicPhoto(state.activePhoto));
       }
     },
     'state-sync': () => {
@@ -259,6 +267,12 @@ function createDomainDispatcher({
   persistPoolPolicy = persistCollections,
   persistDisplayPreference = persistCollections,
   persistPhotoMetadata = persistCollections,
+  persistPhotoEdit = persistCollections,
+  commitPoolCreation,
+  commitPoolDeletion,
+  persistPhotoEditNoops = false,
+  commitLocalPhotoEdit,
+  commitExternalPhotoEdit,
   commitPhotoCuration,
   persistEnvVars,
   io,
@@ -267,6 +281,7 @@ function createDomainDispatcher({
   killKioskBrowser,
   setManualOverride,
   persistExternalPhotoMetadata,
+  persistExternalPhotoEdit = persistExternalPhotoMetadata,
   refreshActiveFeed,
   runCrawler,
   savePhotoComment,
@@ -282,13 +297,15 @@ function createDomainDispatcher({
     state.fallbackConsentRevision = `${consentEpoch}:${++consentSequence}`;
   };
   advanceConsentRevision();
+  // Opaque boot-scoped token; every model intent consumes it, even a no-op.
+  state.visionModelRevision = randomUUID();
   function refreshSnapshot() {
     return syncLegacySnapshot(state, collections, getRuntimeContext());
   }
 
   function broadcastStateSync() {
     refreshSnapshot();
-    io.emit('state-sync', state);
+    io.emit('state-sync', publicSnapshot(state));
   }
 
   /**
@@ -326,26 +343,27 @@ function createDomainDispatcher({
   });
   const eventHandlers = createEventHandlers({ state, io, broadcastStateSync });
   const interpretEffects = createEffectInterpreter(effectHandlers);
-  // ponytail: strict persistence covers pool policy/keywords/sources and explicit display/playback preference saves.
-  const interpretPolicyEffects = createEffectInterpreter({
+  // ponytail: only the writer varies; retain the same ordered effect handlers.
+  /** @param {(collections: CollectionsState, state: LegacyState) => unknown} persist */
+  const withPersistence = persist => createEffectInterpreter({
     ...effectHandlers,
-    persist: async () => { await persistPoolPolicy(collections, state); }
+    persist: async () => { await persist(collections, state); }
   });
-  const interpretDisplayEffects = createEffectInterpreter({
+  const interpretPolicyEffects = withPersistence(persistPoolPolicy);
+  const interpretDisplayEffects = withPersistence(persistDisplayPreference);
+  const interpretMetadataEffects = withPersistence(persistPhotoMetadata);
+  const interpretPhotoEditEffects = createEffectInterpreter({
     ...effectHandlers,
-    persist: async () => { await persistDisplayPreference(collections, state); }
-  });
-  // ponytail: share one guarded writer for automatic slideshow observations.
-  const interpretMetadataEffects = createEffectInterpreter({
-    ...effectHandlers,
-    persist: async () => { await persistPhotoMetadata(collections, state); }
+    persist: async () => { await persistPhotoEdit(collections, state); },
+    'persist-external-photo-metadata': callOptionalPayloadHandler(persistExternalPhotoEdit)
   });
   const emitEvents = createEventEmitter(eventHandlers);
   const emitCurationEvents = createEventEmitter(createEventHandlers({state,io,
-    broadcastStateSync: () => { io.emit('state-sync',state); }}));
+    broadcastStateSync: () => { io.emit('state-sync',publicSnapshot(state)); }}));
 
   /**
-   * Reduce -> apply snapshot -> await effects in order -> emit events.
+   * Reduce -> apply snapshot -> await effects in order -> emit events, except
+   * opted-in pool creation/deletion commits its candidate before applying the snapshot.
    * A missing command resolves null before reading runtime/environment inputs.
    * Rejections propagate; applied state and completed effects are not rolled back,
    * and pending events are not emitted after an effect failure.
@@ -360,12 +378,93 @@ function createDomainDispatcher({
       return null;
     }
 
+    if (command.type === 'patch-state') assertFallbackRevokeOnly(command.payload || {});
+    if (command.type === 'add-pool' && commitPoolCreation) {
+      const { name } = command.payload;
+      if (name === 'Google Photos' || collections[name] || state.searchKeywords?.[name]) {
+        throw new Error('Pool already exists.');
+      }
+    }
     if (command.type === 'patch-state' && Object.prototype.hasOwnProperty.call(command.payload || {}, 'allowOpenAiFallback')) {
       advanceConsentRevision();
     }
 
     /** @type {ReducerResult} */
     const reducerResult = reduceCommand(command, env);
+    // A URL alone cannot identify one of several occurrences within an owner. Refuse
+    // before applying any projection; an occurrence-aware API can replace this guard.
+    if (persistPhotoEditNoops && ['rate-photo', 'set-photo-crop', 'set-photo-prevent-pairing', 'set-photo-loved'].includes(command.type)) {
+      const url = command.payload?.url;
+      const { collections: local, externalCollections: external } = reducerResult.nextState.library;
+      const countMatches = rows => Object.values(rows || {}).flat().filter(photo => photo?.url === url).length;
+      const localMatches = countMatches(local), externalMatches = countMatches(external);
+      if (localMatches > 1 || externalMatches > 1 || (localMatches && externalMatches)) throw new Error('Photo identity is ambiguous; edit was not applied.');
+      if (!localMatches && !externalMatches) throw new Error('Photo persistence could not be confirmed.');
+    }
+    // ponytail: single-owner edits use the existing synchronous writer before memory;
+    // ambiguous cross-owner edits are refused above until occurrence identity exists.
+    if (persistPhotoEditNoops && commitLocalPhotoEdit && ['rate-photo', 'set-photo-crop', 'set-photo-prevent-pairing', 'set-photo-loved'].includes(command.type)) {
+      const url = command.payload?.url;
+      const { collections: local, externalCollections: external } = reducerResult.nextState.library;
+      const contains = rows => Object.values(rows || {}).some(photos => photos.some(photo => photo?.url === url));
+      if (contains(local) && !contains(external)) {
+        const candidateState = { ...state }, candidateCollections = { ...collections };
+        applyDomainState(candidateState, candidateCollections, reducerResult.nextState);
+        const written = commitLocalPhotoEdit(candidateCollections, candidateState, collections);
+        if (written && typeof written === 'object' && 'then' in written) throw new Error('Photo commit must be synchronous.');
+        const snapshot = applyReducerResult(reducerResult);
+        const effectResults = [];
+        for (const effect of reducerResult.effects) {
+          if (effect.type === 'persist') effectResults.push({ effect, value: undefined });
+          else effectResults.push(...await interpretPhotoEditEffects([effect]));
+        }
+        emitEvents(reducerResult.events);
+        return { reducerResult, snapshot, effectResults };
+      }
+    }
+    // ponytail: a single external owner can commit synchronously before publishing
+    // the dispatcher snapshot; the writer atomically replaces the cache.
+    if (persistPhotoEditNoops && typeof commitExternalPhotoEdit === 'function'
+      && ['rate-photo', 'set-photo-crop', 'set-photo-prevent-pairing', 'set-photo-loved'].includes(command.type)) {
+      const { url } = command.payload;
+      const { collections: local, externalCollections: external } = reducerResult.nextState.library;
+      const contains = rows => Object.values(rows || {}).some(photos => photos.some(photo => photo?.url === url));
+      if (!contains(local) && contains(external)) {
+        const effect = reducerResult.effects.find(item => item.type === 'persist-external-photo-metadata');
+        const metadata = effect?.payload.metadata ?? Object.fromEntries(Object.entries(command.payload).filter(([key]) => key !== 'url' && key !== 'preserveActive'));
+        const written = commitExternalPhotoEdit({ url, metadata });
+        if (written && typeof written === 'object' && 'then' in written) throw new Error('Photo commit must be synchronous.');
+        const snapshot = applyReducerResult(reducerResult);
+        const effectResults = [];
+        for (const item of reducerResult.effects) {
+          if (item.type === 'persist-external-photo-metadata') effectResults.push({ effect: item, value: written });
+          else effectResults.push(...await interpretPhotoEditEffects([item]));
+        }
+        emitEvents(reducerResult.events);
+        return { reducerResult, snapshot, effectResults };
+      }
+    }
+    const poolCommit = command.type === 'add-pool' ? commitPoolCreation : command.type === 'delete-pool' ? commitPoolDeletion : undefined;
+    if (poolCommit) {
+      if (reducerResult.effects[0]?.type !== 'persist') throw new Error('Pool change could not be confirmed.');
+      // The synchronous commit keeps a failed candidate out of live memory.
+      // Later effects or broadcasts can still leave the response uncertain.
+      const candidateState = { ...state }, candidateCollections = { ...collections };
+      applyDomainState(candidateState, candidateCollections, reducerResult.nextState);
+      const written = poolCommit(candidateCollections, candidateState, collections);
+      if (written && typeof written === 'object' && 'then' in written) throw new Error('Pool commit must be synchronous.');
+      const snapshot = applyReducerResult(reducerResult);
+      const effectResults = [
+        { effect: reducerResult.effects[0], value: undefined },
+        ...await interpretEffects(reducerResult.effects.slice(1))
+      ];
+      emitEvents(reducerResult.events);
+      return { reducerResult, snapshot, effectResults };
+    }
+    if (command.type === 'patch-state' && command.payload?.visionConfig
+      && ['model', 'fallbackModel'].some(field => Object.hasOwn(command.payload.visionConfig, field))) {
+      state.visionModelRevision = randomUUID();
+    }
     // ponytail: this single-file contract commits synchronously BEFORE applying memory.
     // Legacy writers/effects retain their original ordering and failure semantics.
     if (command.type === 'set-photo-curation') {
@@ -376,16 +475,54 @@ function createDomainDispatcher({
       const confirmation = /** @type {{url?:unknown,capability?:unknown,conflict?:unknown,editable?:unknown}} */ (value);
       if (confirmation.url !== command.payload?.url || confirmation.capability !== 'curated-fields-v1'
         || (!confirmation.conflict && confirmation.editable !== true)) throw new Error('Invalid durable curation confirmation.');
-      const snapshot = confirmation.conflict ? buildSnapshot(buildDomainState(state,collections,getRuntimeContext({readOnly:true}))) : applyReducerResult(reducerResult);
+      // The domain projection adds compatibility defaults to every row. A
+      // curation save owns only its explicit fields, so retain the raw runtime
+      // rows for later writers instead of publishing those unrelated defaults.
+      const snapshot = confirmation.conflict ? buildSnapshot(buildDomainState(state,collections,getRuntimeContext({readOnly:true}))) : (() => {
+        const patched = patchCuratedRows(collections, command.payload.url, command.payload.patch);
+        const result = applyDomainState(state, {}, reducerResult.nextState);
+        Object.assign(collections, patched);
+        return result;
+      })();
       if (!confirmation.conflict) emitCurationEvents(reducerResult.events);
       return {reducerResult, snapshot, effectResults:[], curation:confirmation};
+    }
+    // Only changed Vision settings invalidate in-flight fallback; snapshot clones do not.
+    const beforeVision = state.visionConfig || {};
+    const afterVision = reducerResult.nextState.config.visionConfig || {};
+    if (['apiUrl', 'apiKey', 'model', 'fallbackUrl', 'fallbackApiKey', 'fallbackModel']
+      .some(field => beforeVision[field] !== afterVision[field])) {
+      state.visionSettingsRevision = (state.visionSettingsRevision || 0) + 1;
     }
     const snapshot = applyReducerResult(reducerResult);
     const interpret = (command.type === 'set-pool-policy' || command.type === 'set-pool-keywords' || command.type === 'merge-pool-feed-config' || env.protectPoolBatch === true) ? interpretPolicyEffects
       : (command.type === 'report-photo-metadata' || command.type === 'mark-photo-broken') ? interpretMetadataEffects
-      : command.type === 'patch-state' && (hasDurableDisplayPreference(command.payload) || hasDurableExclusions(command.payload) || hasDurableLayoutPreference(command.payload) || hasDurablePlaybackPreference(command.payload)) ? interpretDisplayEffects
+      : (command.type === 'rate-photo' || command.type === 'set-photo-crop' || command.type === 'set-photo-prevent-pairing' || command.type === 'set-photo-loved') ? interpretPhotoEditEffects
+      : (command.type === 'update-excluded-keywords' || command.type === 'patch-state' && (hasDurableDisplayPreference(command.payload) || hasDurableExclusions(command.payload) || hasDurableLayoutPreference(command.payload) || hasDurablePlaybackPreference(command.payload) || hasDurableVision(command.payload))) ? interpretDisplayEffects
         : interpretEffects;
     const effectResults = await interpret(reducerResult.effects);
+    // An identical legacy exclusion retry must confirm storage after a failed write.
+    if (command.type === 'update-excluded-keywords' && Array.isArray(command.payload?.keywords)
+      && !reducerResult.effects.some(effect => effect.type === 'persist')) {
+      await persistDisplayPreference(collections, state);
+    }
+    // A previous failed write may already have applied this edit in memory.
+    // An opted-in strict writer must also persist an identical retry.
+    if (persistPhotoEditNoops && interpret === interpretPhotoEditEffects) {
+      const { url } = command.payload;
+      const metadata = Object.fromEntries(Object.entries(command.payload).filter(([key]) => key !== 'url' && key !== 'preserveActive'));
+      const contains = rows => Object.values(rows || {}).some(photos => photos.some(photo => photo?.url === url));
+      const { collections: local, externalCollections } = reducerResult.nextState.library;
+      const hasLocal = contains(local), hasExternal = contains(externalCollections);
+      if (!hasLocal && !hasExternal) throw new Error('Photo persistence could not be confirmed.');
+      if (hasLocal && !reducerResult.effects.some(effect => effect.type === 'persist')) {
+        await persistPhotoEdit(collections, state);
+      }
+      if (hasExternal && !reducerResult.effects.some(effect => effect.type === 'persist-external-photo-metadata')) {
+        if (typeof persistExternalPhotoEdit !== 'function') throw new Error('Photo persistence could not be confirmed.');
+        await persistExternalPhotoEdit({ url, metadata });
+      }
+    }
 
     emitEvents(reducerResult.events);
 

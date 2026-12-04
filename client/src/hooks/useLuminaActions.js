@@ -1,4 +1,5 @@
-import { useMemo } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import { requestJson } from '../api/jsonClient';
 import {
   createPool,
   deletePool,
@@ -38,6 +39,8 @@ import {
 } from '../state/actionPlans';
 
 export function useLuminaActions(socket, setState) {
+  const [photoEditFailures, setPhotoEditFailures] = useState([]);
+  const nextPhotoEditId = useRef(0);
   const refreshState = async () => {
     const snapshot = await getStateSnapshot();
     setState(normalizeSnapshotResponse(snapshot));
@@ -86,10 +89,29 @@ export function useLuminaActions(socket, setState) {
     return nextState;
   };
 
+  // Keep each failed intent, including its original values, until a retry succeeds.
+  const runPhotoEdit = (label, action, existingId) => {
+    const id = existingId ?? ++nextPhotoEditId.current;
+    if (existingId !== undefined) setPhotoEditFailures(rows => rows.map(row => row.id === id ? { ...row, pending: true } : row));
+    void (async () => {
+      try {
+        await action();
+        setPhotoEditFailures(rows => rows.filter(row => row.id !== id));
+      } catch {
+        setPhotoEditFailures(rows => {
+          const failure = { id, label, action, pending: false };
+          return rows.some(row => row.id === id) ? rows.map(row => row.id === id ? failure : row) : [...rows, failure];
+        });
+      }
+    })();
+  };
+
   return useMemo(() => ({
+    photoEditFailures,
+    retryPhotoEdit: ({ id, label, action }) => runPhotoEdit(label, action, id),
     setPhotoCrop: (url, cropPercent, cropPositionY) => {
-      void runAction(async () => {
-        await patchPhoto({ url, cropPercent, cropPositionY });
+      runPhotoEdit('Photo crop', async () => {
+        await patchPhoto({ url, cropPercent, cropPositionY }, { signal: AbortSignal.timeout(15_000) });
         applyPhotoPatch(url, {
           ...(cropPercent !== undefined ? { cropPercent } : {}),
           ...(cropPositionY !== undefined ? { cropPositionY } : {})
@@ -97,8 +119,8 @@ export function useLuminaActions(socket, setState) {
       });
     },
     setPreventPairing: (url, preventPairing, options = {}) => {
-      void runAction(async () => {
-        await patchPhoto({ url, preventPairing, preserveActive: options.preserveActive });
+      runPhotoEdit('Photo pairing', async () => {
+        await patchPhoto({ url, preventPairing, preserveActive: options.preserveActive }, { signal: AbortSignal.timeout(15_000) });
         if (options.preserveActive && preventPairing) {
           await refreshState();
           return;
@@ -107,15 +129,15 @@ export function useLuminaActions(socket, setState) {
       });
     },
     setLoved: (url, loved) => {
-      void runAction(async () => {
-        const response = await patchPhoto({ url, loved });
+      runPhotoEdit('Loved photo', async () => {
+        const response = await patchPhoto({ url, loved }, { signal: AbortSignal.timeout(15_000) });
         const confirmed = getConfirmedPhotoPatch(url, { loved }, response);
         applyPhotoPatch(confirmed.url, confirmed.patch);
       });
     },
     ratePhoto: (url, rating) => {
-      void runAction(async () => {
-        await patchPhoto({ url, rating });
+      runPhotoEdit('Photo rating', async () => {
+        await patchPhoto({ url, rating }, { signal: AbortSignal.timeout(15_000) });
         if (rating === 1) {
           await refreshState();
           return;
@@ -174,11 +196,11 @@ export function useLuminaActions(socket, setState) {
       applySnapshotPatch(current => applyPoolObservation(current, expected, pool));
       return pool;
     },
-    deleteCategory: (category) => {
-      void runAction(async () => {
-        await deletePool(category);
-        await refreshState();
-      });
+    deleteCategory: async (category, observedState) => {
+      const response = await deletePool(category, { signal: AbortSignal.timeout(15_000) });
+      if (response?.success !== true || !response.state) throw new Error('Deletion not confirmed');
+      setState(current => current === observedState ? normalizeSnapshotResponse(response.state) : current);
+      return response;
     },
     updatePoolKeywords: (category, keywords) => {
       void runAction(async () => {
@@ -223,8 +245,28 @@ export function useLuminaActions(socket, setState) {
     toggleAlignTime: patchStateField('alignTimeOfDay'),
     changeNightPercentage: patchStateField('nightPercentage'),
     toggleAlignWeather: patchStateField('alignWeather'),
-    updateVisionConfig: (config) => {
-      patchStateField('visionConfig')(config);
+    updateVisionConfig: async (config, observedState) => {
+      const [field, value] = Object.entries(config)[0];
+      if (typeof observedState?.visionModelRevision !== 'string' || !observedState.visionModelRevision) {
+        throw new Error('Protected model updates are unavailable.');
+      }
+      let nextState;
+      try {
+        nextState = await requestJson('/api/vision/model', { method: 'PATCH',
+          body: { field, value, expectedRevision: observedState.visionModelRevision }, signal: AbortSignal.timeout(15_000) });
+      } catch (error) {
+        if (error.status === 409 && error.payload?.state) {
+          setState(current => current === observedState ? normalizeSnapshotResponse(error.payload.state) : current);
+        }
+        throw error;
+      }
+      if (typeof nextState?.visionModelRevision !== 'string' || !nextState.visionModelRevision
+        || nextState.visionModelRevision === observedState.visionModelRevision) {
+        throw new Error('Model save not confirmed.');
+      }
+      // A newer socket or client observation owns the display over this receipt.
+      setState(current => current === observedState ? normalizeSnapshotResponse(nextState) : current);
+      return nextState;
     },
     toggleAutoLocation: patchStateField('autoLocation'),
     updateManualLocation: patchStateField('manualLocation'),
@@ -274,5 +316,5 @@ export function useLuminaActions(socket, setState) {
         };
       }
     }
-  }), [setState, socket]);
+  }), [setState, socket, photoEditFailures]);
 }

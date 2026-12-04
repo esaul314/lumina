@@ -50,7 +50,7 @@ const projectPhotoCuration = ({url, collections, persisted, externalCollections 
   return {url, capability:'curated-fields-v1', editable:!reason, reason,
     legacyEditable: !rows.length && !runtime.length && external, count:rows.length,
     expected:{revision:curationRevision(rows,url), owners:curationOwners(rows,url)},
-    occurrences:rows.slice(0, 20).map(({pool, row}) => ({pool:pool.slice(0,200), savedScore:savedScore(row.rating), scoreState:scoreState(row.rating), membership:membershipState(row.loved)}))};
+    occurrences:rows.slice(0, 20).map(({pool, index, row}) => ({pool:pool.slice(0,200), position:index + 1, savedScore:savedScore(row.rating), scoreState:scoreState(row.rating), membership:membershipState(row.loved)}))};
 };
 /** CAS decision protects owner changes; identical retry confirms actual current disk, not a prior echo.
  * @param {ReturnType<typeof projectPhotoCuration>} current @param {Record<string,unknown>} persisted @param {CurationPayload} payload */

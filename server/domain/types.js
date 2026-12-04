@@ -163,7 +163,7 @@
  *   allowOpenAiFallback?: unknown, excludedKeywords?: unknown[], unratedPlaybackWeight?: number,
  *   widgets?: Record<string, unknown>, autoLocation?: boolean,
  *   manualLocation?: {lat: number, lon: number, city: string, regionName: string, country: string},
- *   visionConfig?: Record<'apiUrl' | 'apiKey' | 'model' | 'fallbackUrl' | 'fallbackApiKey' | 'fallbackModel', string>
+ *   visionConfig?: Partial<Record<'apiUrl' | 'apiKey' | 'model' | 'fallbackUrl' | 'fallbackApiKey' | 'fallbackModel', string>>
  * }} StatePatchPayload
  */
 

@@ -10,7 +10,7 @@ const { createRequire } = require('node:module');
 const { createDomainDispatcher } = require('../domain/dispatch.js');
 const { decodePhotoCommentCommand } = require('../domain/commands.js');
 const { createPhotoCommentStore } = require('./photoComments.js');
-const { buildGooglePhotoProxyUrl, mergeSyncedMediaItems } = require('./googlePhotosCache.js');
+const { buildGooglePhotoProxyUrl, mergeSyncedMediaItems, normalizeCachedMediaItem } = require('./googlePhotosCache.js');
 const { loadCollectionsSnapshot, saveCollectionsSnapshot, readPhotoCuration, commitPhotoCuration } = require('../config/collectionsCodec.js');
 
 const a = { url: 'https://images.example.test/a.jpg', title: 'Caption', rating: 7 };
@@ -25,12 +25,12 @@ function loadRoutes(googleRows, reads = []) {
   );
   return module.exports;
 }
-async function withHttp(run, { missingWriter = false, missingReader = false, failWrite = false, snapshotPath = null, persistRatings = false, googleRows = [structuredClone(g)], storeFactory = createPhotoCommentStore, curationFailure = false, curationCommit = commitPhotoCuration, missingCurationWriter = false, emitFailure = false } = {}) {
+async function withHttp(run, { missingWriter = false, missingReader = false, failWrite = false, snapshotPath = null, persistRatings = false, uniqueInitial = false, googleRows = [structuredClone(g)], storeFactory = createPhotoCommentStore, curationFailure = false, curationCommit = commitPhotoCuration, missingCurationWriter = false, emitFailure = false } = {}) {
   const dir = snapshotPath ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-comments-http-'));
   const jsonPath = snapshotPath ?? path.join(dir, 'collections.json');
   const collections = fs.existsSync(jsonPath)
     ? loadCollectionsSnapshot({ jsonPath, defaultCollections: {}, defaultState: {}, buildFeedConfigsFromKeywords: () => ({}) }).collections
-    : { A: [structuredClone(a)], B: [structuredClone(a)] };
+    : { A: [structuredClone(a)], B: [uniqueInitial ? { ...a, url: a.url + '?other=1' } : structuredClone(a)] };
   const state = { currentCategory: 'A', photosList: [structuredClone(a)], activePhoto: structuredClone(a), widgets: {},
     searchKeywords: {}, feedConfigs: {}, poolPolicies: {}, excludedKeywords: [], manualLocation: {} };
   if (!fs.existsSync(jsonPath)) fs.writeFileSync(jsonPath, JSON.stringify({ feeds: collections }));
@@ -178,7 +178,7 @@ test('assembled comments survive real crawl/save, Google refresh and HTTP applic
       assert.equal(crawled.updatedAny, true);
       assert.ok(crawled.updatedCollections.A.some(row => row.url.includes('new-fixture')));
       saveCollectionsSnapshot({ jsonPath: f.jsonPath, collections: crawled.updatedCollections, state: f.state });
-      // Seed legacy duplication AFTER normal serialization, which already deduplicates.
+      // Seed a legacy duplicate after a successful ordinary unique-row save.
       const persisted = JSON.parse(fs.readFileSync(f.jsonPath, 'utf8'));
       assert.equal(persisted.feeds.A.filter(row => row.url === a.url).length, 1);
       privateBefore = structuredClone(persisted.privatePhotoComments);
@@ -189,11 +189,11 @@ test('assembled comments survive real crawl/save, Google refresh and HTTP applic
       googleRows.splice(0, googleRows.length, ...refreshed);
       assert.equal((await f.request('GET', { url: googleRows[0].url })).body.comment, 'PRIVATE_INTEGRATED');
       assert.equal((await f.request('GET', { url: g.url })).status, 404);
-    }, { snapshotPath, googleRows }); // closes first listener and discards its dispatcher/store
+    }, { snapshotPath, googleRows, uniqueInitial: true }); // closes first listener and discards its dispatcher/store
     await withHttp(async f => {
       assert.equal((await f.request('GET', { url: a.url })).body.comment, 'PRIVATE_INTEGRATED');
       assert.equal((await f.request('GET', { url: googleRows[0].url })).body.comment, 'PRIVATE_INTEGRATED');
-      assert.equal(f.collections.A.filter(row => row.url === a.url).length, 1);
+      assert.equal(f.collections.A.filter(row => row.url === a.url).length, 2, 'reconstruction retains legacy occurrences');
       const persisted = JSON.parse(fs.readFileSync(f.jsonPath, 'utf8'));
       assert.equal(persisted.feeds.A.filter(row => row.url === a.url).length, 2, 'reconstruction does not rewrite the legacy duplicate');
       assert.deepEqual(persisted.privatePhotoComments, privateBefore);
@@ -203,8 +203,10 @@ test('assembled comments survive real crawl/save, Google refresh and HTTP applic
         assert.ok(!(await (await fetch(f.origin + route)).text()).includes('PRIVATE_INTEGRATED'));
       }
       for (const pool of Object.keys(f.collections)) f.collections[pool] = f.collections[pool].filter(row => row.url !== a.url);
-      saveCollectionsSnapshot({ jsonPath: f.jsonPath, collections: f.collections, state: f.state });
-      assert.equal((await f.request('GET', { url: a.url })).status, 404);
+      const beforeRefusedSave = fs.readFileSync(f.jsonPath, 'utf8');
+      assert.throws(() => saveCollectionsSnapshot({ jsonPath: f.jsonPath, collections: f.collections, state: f.state }), { code: 'DUPLICATE_COLLECTION_URLS' });
+      assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), beforeRefusedSave, 'duplicate guard retains the saved comments and occurrences');
+      assert.equal((await f.request('GET', { url: a.url })).status, 404, 'in-memory removal is not a durable save');
       assert.equal(f.store.read(a).comment, 'PRIVATE_INTEGRATED');
       f.collections.A.push({ ...a, url: a.url + '?new-identity=1' });
       assert.equal((await f.request('GET', { url: a.url + '?new-identity=1' })).body.comment, '');
@@ -247,11 +249,11 @@ test('explicit rating reset survives real HTTP, durable reconstruction and Googl
       assert.equal(googleRows[0].rating, null);
       assert.equal(f.store.read(a).comment, 'PRIVATE_RATING_NOTE');
       assert.ok(!JSON.stringify(f.dispatcher.refreshSnapshot()).includes('PRIVATE_RATING_NOTE'));
-    }, { snapshotPath, googleRows, persistRatings: true });
+    }, { snapshotPath, googleRows, persistRatings: true, uniqueInitial: true });
     await withHttp(async f => {
       assert.equal(f.collections.A[0].rating, null);
       assert.equal(f.store.read(a).comment, 'PRIVATE_RATING_NOTE');
-    }, { snapshotPath, googleRows, persistRatings: true });
+    }, { snapshotPath, googleRows, persistRatings: true, uniqueInitial: true });
     const rows = [{ url: 'unrated', rating: null }, { url: 'explicit', rating: 10 }, { url: 'banned', rating: 1 }, { url: 'broken', rating: null, isBroken: true }];
     assert.deepEqual(filterVisiblePhotos(rows).map(row => row.url), ['unrated', 'explicit']);
     assert.equal(selectWeightedRandomPhoto({ photos: rows, rng: () => 0.25 }).url, 'unrated');
@@ -447,6 +449,55 @@ const committedRenameOracle=async f=>{
 };
 test('actual rename-success then throw recovers only by original identical request without disk rewrite',()=>withHttp(committedRenameOracle));
 
+test('unconfirmed curation without refresh locks the original draft through an actual rename and retry',()=>withHttp(async f=>{
+  const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/permanentGallery.js'),'utf8');
+  const {updateCurationEntries:step}=await import('data:text/javascript,'+encodeURIComponent(source));
+  const observed=await observeCuration(f),read=Symbol(),save=Symbol();
+  let session=step([],{url:a.url,type:'read',request:read});
+  session=step(session,{url:a.url,type:'loaded',request:read,result:observed.body});
+  session=step(session,{url:a.url,type:'edit',field:'rating',value:'8'});
+  const body=curationBody(observed,session[0].draft),before=structuredClone(f.collections);
+  session=step(session,{url:a.url,type:'saving',request:save});f.failures.afterRename=true;
+  const failed=await f.request('PATCH',body,curationPath);assert.equal(failed.status,500);
+  session=step(session,{url:a.url,type:'save-error',request:save,error:'Unconfirmed'});
+  assert.equal(session[0].uncertain,true);assert.deepEqual(f.collections,before);
+  assert.equal(JSON.parse(fs.readFileSync(f.jsonPath)).feeds.A[0].rating,8);
+  assert.equal(step(session,{url:a.url,type:'edit',field:'rating',value:'3'}),session);
+  const original=structuredClone({draft:session[0].draft,expected:session[0].saved.expected});
+  const retry=Symbol();session=step(session,{url:a.url,type:'saving',request:retry});
+  assert.deepEqual({draft:session[0].draft,expected:session[0].saved.expected},original);
+  f.failures.write=true;const bytes=fs.readFileSync(f.jsonPath,'utf8');
+  const confirmed=await f.request('PATCH',curationBody({body:session[0].saved},session[0].draft),curationPath);
+  assert.equal(confirmed.status,200);assert.equal(fs.readFileSync(f.jsonPath,'utf8'),bytes);
+  session=step(session,{url:a.url,type:'saved',request:retry,result:confirmed.body});
+  assert.equal(session[0].uncertain,false);assert.deepEqual(session[0].draft,{});
+  assert.ok(Object.values(f.collections).flat().every(row=>row.rating===8));
+}));
+
+test('unconfirmed curation reload requires deliberate reconciliation before changing the draft',()=>withHttp(async f=>{
+  const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/permanentGallery.js'),'utf8');
+  const {updateCurationEntries:step}=await import('data:text/javascript,'+encodeURIComponent(source));
+  const observed=await observeCuration(f),read=Symbol(),save=Symbol();
+  let session=step([],{url:a.url,type:'read',request:read});
+  session=step(session,{url:a.url,type:'loaded',request:read,result:observed.body});
+  session=step(session,{url:a.url,type:'edit',field:'loved',value:'true'});
+  session=step(session,{url:a.url,type:'saving',request:save});
+  f.failures.write=true;assert.equal((await f.request('PATCH',curationBody(observed,session[0].draft),curationPath)).status,500);
+  session=step(session,{url:a.url,type:'save-error',request:save});
+  const refresh=Symbol();session=step(session,{url:a.url,type:'read',request:refresh});
+  f.googleRows.push({...a});const latest=await observeCuration(f);
+  session=step(session,{url:a.url,type:'loaded',request:refresh,result:latest.body});
+  assert.equal(session[0].saved,observed.body);assert.equal(session[0].latest.editable,false);
+  assert.equal(step(session,{url:a.url,type:'edit',field:'loved',value:'false'}),session);
+  assert.equal(step(session,{url:a.url,type:'reconcile',keep:true}),session);
+  const retry=Symbol();session=step(session,{url:a.url,type:'saving',request:retry});
+  const conflict=await f.request('PATCH',curationBody({body:session[0].saved},session[0].draft),curationPath);
+  assert.equal(conflict.status,409);assert.equal(JSON.parse(fs.readFileSync(f.jsonPath)).feeds.A[0].loved,undefined);
+  session=step(session,{url:a.url,type:'conflict',request:retry,result:conflict.body.latest});
+  session=step(session,{url:a.url,type:'reconcile',keep:false});
+  assert.equal(session[0].saved.editable,false);assert.deepEqual(session[0].draft,{});
+}));
+
 const recoveryRejectionOracle=async(f,mutate)=>{
   // Give the owner a real positional witness, independent of saved curation values.
   f.collections.A.push({url:'other',rating:6,loved:false});
@@ -517,3 +568,127 @@ test('curation actual no-store HTTP classifies external-only legacy capability w
   const diverged=await observeCuration(f);assert.equal(diverged.body.editable,false);assert.equal(diverged.body.legacyEditable,false);
   assert.equal((await f.request('GET',{url:'unknown'},curationPath)).body.legacyEditable,false);
 }));
+
+
+test('Google transport views omit private upstream fields without mutating the cache', () => withHttp(async f => {
+  const google = f.googleRows[0];
+  Object.assign(google,{googleBaseUrl:'SYNTHETIC_BASE_SENTINEL',googlePickerSessionId:'SYNTHETIC_SESSION_SENTINEL',googleBaseUrlFetchedAt:123,
+    baseUrl:'SYNTHETIC_FLAT_SENTINEL',mediaFile:{baseUrl:'SYNTHETIC_NESTED_SENTINEL',mimeType:'image/jpeg'},customMetadata:'kept'});
+  f.state.currentCategory='Google Photos';f.state.photosList=[structuredClone(google)];f.state.activePhoto=structuredClone(google);
+  f.state.currentFrame={primary:structuredClone(google),secondary:null};
+  f.state.library={collections:{},externalCollections:{'Google Photos':[structuredClone(google)]},photosList:[structuredClone(google)]};
+  const original=structuredClone(google);
+  for(const route of ['/api/state','/api/config','/api/photos','/api/pools/Google%20Photos/photos']) {
+    const response=await fetch(f.origin+route);assert.equal(response.status,200,route);
+    const text=await response.text();
+    assert.ok(!text.includes('SYNTHETIC_BASE_SENTINEL'),route);
+    assert.ok(!text.includes('SYNTHETIC_SESSION_SENTINEL'),route);
+    assert.ok(!text.includes('SYNTHETIC_FLAT_SENTINEL'),route);
+    assert.ok(!text.includes('SYNTHETIC_NESTED_SENTINEL'),route);
+    assert.ok(!text.includes('googleBaseUrlFetchedAt'),route);
+    assert.ok(text.includes(google.url),route);
+    assert.ok(text.includes('customMetadata'),route);
+  }
+  f.state.activePhoto=null;
+  const preview=await fetch(f.origin+'/api/photos/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:google.url})});
+  assert.equal(preview.status,200);const previewText=await preview.text();
+  assert.ok(!previewText.includes('SYNTHETIC_BASE_SENTINEL'));assert.ok(!previewText.includes('SYNTHETIC_SESSION_SENTINEL'));
+  assert.ok(!previewText.includes('SYNTHETIC_FLAT_SENTINEL'));assert.ok(!previewText.includes('SYNTHETIC_NESTED_SENTINEL'));assert.ok(previewText.includes(google.url));
+  assert.deepEqual(google,original,'public projection must not mutate private cache rows');
+}, {googleRows:[normalizeCachedMediaItem(g)]}));
+
+
+test('initial socket and secondary-photo event omit private Google fields without changing server state', async () => {
+  const socketsPath=path.join(__dirname,'../sockets.js'), sockets={exports:{}}, nativeRequire=createRequire(socketsPath);
+  compileFunction(fs.readFileSync(socketsPath,'utf8'),['module','require','console'],{filename:socketsPath})(sockets,
+    name => ['./services/googlePhotos.js','./services/notifier.js','./services/system.js','./socketLegacyCompatibility.js'].includes(name)
+      ? {} : nativeRequire(name), {log(){},warn(){},error(){}});
+  const configureSockets=sockets.exports, handlers=new Map(), sent=[], broadcast=[];
+  const photo={url:'/api/google-photos/media/synthetic',googleBaseUrl:'SOCKET_BASE_SENTINEL',googlePickerSessionId:'SOCKET_SESSION_SENTINEL',googleBaseUrlFetchedAt:123};
+  const state={photosList:[photo],activePhoto:photo,library:{externalCollections:{'Google Photos':[photo]},photosList:[photo]}};
+  let connect;const io={on:(_event,fn)=>{connect=fn;},emit:(...args)=>broadcast.push(args)};
+  configureSockets({io,state,collections:{},dispatchCommand:async()=>{},getLocalIpAddresses:()=>[],port:0});
+  connect({id:'synthetic',on:(name,fn)=>handlers.set(name,fn),emit:(...args)=>sent.push(args)});
+  const initial=sent.find(([name])=>name==='state-sync')[1];
+  assert.ok(!JSON.stringify(initial).includes('SOCKET_BASE_SENTINEL'));
+  assert.ok(!JSON.stringify(initial).includes('SOCKET_SESSION_SENTINEL'));
+  assert.equal(state.photosList[0].googleBaseUrl,'SOCKET_BASE_SENTINEL');
+  handlers.get('set-active-second-photo')(photo);await new Promise(setImmediate);
+  const second=broadcast.find(([name])=>name==='second-photo-update')[1];
+  assert.ok(!JSON.stringify(second).includes('SOCKET_BASE_SENTINEL'));
+  assert.equal(state.activeSecondPhoto.googleBaseUrl,'SOCKET_BASE_SENTINEL');
+});
+
+
+test('actual socket transport redacts connect, broadcast and photo-update while retaining server rows', async () => {
+  const socketsPath=path.join(__dirname,'../sockets.js'), sockets={exports:{}}, nativeRequire=createRequire(socketsPath);
+  compileFunction(fs.readFileSync(socketsPath,'utf8'),['module','require','console'],{filename:socketsPath})(sockets,
+    name => ['./services/googlePhotos.js','./services/notifier.js','./services/system.js','./socketLegacyCompatibility.js'].includes(name)
+      ? {} : nativeRequire(name), {log(){},warn(){},error(){}});
+  const {Server}=require('socket.io'), {io:connectClient}=require('../../client/node_modules/socket.io-client');
+  const bad={url:'socket-bad',title:'Bad',rating:8},next={url:'socket-next',source:'google_photos',title:'Next',rating:8,googleBaseUrl:'SOCKET_REAL_BASE',googlePickerSessionId:'SOCKET_REAL_SESSION',googleBaseUrlFetchedAt:123,baseUrl:'SOCKET_FLAT',mediaFile:{baseUrl:'SOCKET_NESTED',mimeType:'image/jpeg'}};
+  const collections={A:[bad,next]},state={currentCategory:'A',photosList:[bad,next],activePhoto:bad,widgets:{},searchKeywords:{A:['x']},feedConfigs:{},poolPolicies:{},excludedKeywords:[],manualLocation:{},visionConfig:{apiKey:'SOCKET_VISION_SECRET',fallbackApiKey:'SOCKET_FALLBACK_SECRET'},library:{externalCollections:{Google:[next]}}};
+  const server=http.createServer(),io=new Server(server,{transports:['websocket']}),dispatcher=createDomainDispatcher({state,collections,io,persistCollections(){},persistEnvVars(){}});
+  sockets.exports({io,state,collections,dispatchCommand:dispatcher.dispatchCommand,broadcastStateSync:dispatcher.broadcastStateSync,getLocalIpAddresses:()=>[],port:0});
+  const received=socket=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('socket fixture timed out')),5000);socket.once('state-sync',value=>{clearTimeout(timer);resolve(value);});});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const client=connectClient(`http://127.0.0.1:${server.address().port}`,{autoConnect:false,transports:['websocket'],reconnection:false});
+  try {
+    let nextState=received(client);client.connect();let value=await nextState;
+    assert.ok(!JSON.stringify(value).includes('SOCKET_REAL_BASE'));assert.ok(!JSON.stringify(value).includes('SOCKET_REAL_SESSION'));assert.ok(!JSON.stringify(value).includes('SOCKET_FALLBACK_SECRET'));
+    assert.ok(!JSON.stringify(value).includes('SOCKET_FLAT'));assert.ok(!JSON.stringify(value).includes('SOCKET_NESTED'));
+    nextState=received(client);dispatcher.broadcastStateSync();value=await nextState;
+    assert.ok(!JSON.stringify(value).includes('SOCKET_REAL_BASE'));assert.ok(!JSON.stringify(value).includes('SOCKET_FALLBACK_SECRET'));assert.ok(value.photosList.some(row=>row.url==='socket-next'));
+    const photo=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('photo update timed out')),5000);client.once('photo-update',value=>{clearTimeout(timer);resolve(value);});});
+    client.emit('mark-photo-broken',{url:'socket-bad'});value=await photo;
+    assert.equal(value.url,'socket-next');assert.ok(!JSON.stringify(value).includes('SOCKET_REAL_BASE'));
+    assert.ok(!JSON.stringify(value).includes('SOCKET_FLAT'));assert.ok(!JSON.stringify(value).includes('SOCKET_NESTED'));assert.equal(value.mediaFile.mimeType,'image/jpeg');
+    assert.equal(collections.A[1].googleBaseUrl,'SOCKET_REAL_BASE');
+    assert.equal(collections.A[1].mediaFile.baseUrl,'SOCKET_NESTED');
+  } finally {client.disconnect();await new Promise(resolve=>io.close(resolve));}
+});
+
+
+test('legacy no-dispatch photo event redacts provider fields without mutating source', () => {
+  const filename=path.join(__dirname,'../socketLegacyCompatibility.js'), fixture={exports:{}},nativeRequire=createRequire(filename),events=[];
+  compileFunction(fs.readFileSync(filename,'utf8'),['module','require'],{filename})(fixture,name=>
+    ['./services/googlePhotos.js','./config/collections.js','./config/env.js'].includes(name) ? {} : nativeRequire(name));
+  const photo={url:'legacy-synthetic',googleBaseUrl:'LEGACY_BASE_SENTINEL',googlePickerSessionId:'LEGACY_SESSION_SENTINEL'},state={};
+  const legacy=fixture.exports.createSocketLegacyCompatibility({io:{emit:(...args)=>events.push(args)},state,collections:{},getSmartPhoto:()=>photo});
+  legacy.advancePhoto('next')();
+  assert.equal(state.activePhoto,photo);assert.equal(photo.googleBaseUrl,'LEGACY_BASE_SENTINEL');
+  assert.equal(events[0][0],'photo-update');assert.ok(!JSON.stringify(events).includes('LEGACY_BASE_SENTINEL'));assert.ok(!JSON.stringify(events).includes('LEGACY_SESSION_SENTINEL'));
+});
+
+
+test('Vision secrets stay private and unguarded model updates preserve keys', () => withHttp(async f => {
+  const primary='SYNTHETIC_VISION_PRIMARY',fallback='SYNTHETIC_VISION_FALLBACK';
+  f.state.visionConfig={apiUrl:'https://vision.example.test',apiKey:primary,model:'m',fallbackUrl:'https://fallback.example.test',fallbackApiKey:fallback,fallbackModel:'f'};
+  const saved=JSON.parse(fs.readFileSync(f.jsonPath,'utf8'));saved.visionConfig={...f.state.visionConfig};fs.writeFileSync(f.jsonPath,JSON.stringify(saved));
+  f.dispatcher.refreshSnapshot();
+  for(const route of ['/api/state','/api/config']) {
+    const response=await fetch(f.origin+route);const body=await response.text();
+    assert.ok(!body.includes(primary),route);assert.ok(!body.includes(fallback),route);
+  }
+  f.events.length=0;f.dispatcher.broadcastStateSync();
+  assert.ok(!JSON.stringify(f.events).includes(primary));assert.ok(!JSON.stringify(f.events).includes(fallback));
+  let result=await f.request('PATCH',{visionConfig:{model:'updated'}},'/api/state');
+  assert.equal(result.status,200);assert.ok(!JSON.stringify(result.body).includes(fallback));
+  assert.equal(f.state.visionConfig.apiKey,primary);assert.equal(f.state.visionConfig.fallbackApiKey,fallback);assert.equal(f.state.visionConfig.model,'m');
+  assert.equal(result.body.visionConfig.hasApiKey,true);assert.equal(result.body.visionConfig.hasFallbackApiKey,true);assert.equal(result.body.visionConfig.secretUpdateMode,'local-only');
+  assert.equal(JSON.parse(fs.readFileSync(f.jsonPath,'utf8')).visionConfig.fallbackApiKey,fallback);
+  result=await f.request('PATCH',{visionConfig:{apiKey:''}},'/api/state');assert.equal(result.status,500);assert.equal(f.state.visionConfig.apiKey,primary);
+  result=await f.request('PATCH',{visionConfig:{fallbackApiKey:'SYNTHETIC_REPLACEMENT'}},'/api/state');assert.equal(result.status,500);
+  assert.ok(!JSON.stringify(result.body).includes('SYNTHETIC_REPLACEMENT'));assert.equal(f.state.visionConfig.fallbackApiKey,fallback);
+}, {persistRatings:true}));
+
+
+test('legacy no-dispatch Vision updates ignore models, preserve secrets and refuse explicit clear', async () => {
+  const filename=path.join(__dirname,'../socketLegacyCompatibility.js'), fixture={exports:{}},nativeRequire=createRequire(filename);
+  const deps={'./services/googlePhotos.js':{},'./config/collections.js':{saveCuratedCollections(){}},'./config/env.js':{}};
+  compileFunction(fs.readFileSync(filename,'utf8'),['module','require'],{filename})(fixture,name=>Object.hasOwn(deps,name)?deps[name]:nativeRequire(name));
+  const state={widgets:{},visionConfig:{apiUrl:'https://fixture.invalid',model:'old',apiKey:'SYNTHETIC_PRIMARY',fallbackApiKey:'SYNTHETIC_FALLBACK'}},legacy=fixture.exports.createSocketLegacyCompatibility({io:{emit(){}},state,collections:{},broadcast(){}});
+  await legacy.statePatch({payload:{visionConfig:{model:'new'}}});
+  assert.equal(state.visionConfig.model,'old');assert.equal(state.visionConfig.apiKey,'SYNTHETIC_PRIMARY');assert.equal(state.visionConfig.fallbackApiKey,'SYNTHETIC_FALLBACK');
+  await assert.rejects(legacy.statePatch({payload:{visionConfig:{apiKey:''}}}), /only be changed in local configuration/);assert.equal(state.visionConfig.apiKey,'SYNTHETIC_PRIMARY');assert.equal(state.visionConfig.fallbackApiKey,'SYNTHETIC_FALLBACK');
+});

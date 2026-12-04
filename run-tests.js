@@ -207,7 +207,12 @@ function requestSocketJson(socketPath, requestPath, method = 'GET', body = null)
       socketPath,
       path: requestPath,
       method,
-      headers: {}
+      // The Unix-socket fixture models an authorized same-origin browser.
+      headers: {
+        Host: `localhost:${config.port ?? 5000}`,
+        Origin: `http://localhost:${config.port ?? 5000}`,
+        'Sec-Fetch-Site': 'same-origin'
+      }
     };
 
     if (body) {
@@ -915,7 +920,7 @@ assertTest('curated collection shell documents open update inputs and keeps muta
   assert.match(source, /@returns \{boolean\}/);
   assert.match(source, /Object\.assign\(collections, plan\.collections\)/);
   assert.match(source, /state\.photosList = plan\.stateUpdates\.photosList/);
-  assert.match(source, /saveCuratedCollections\(collections, state\)/);
+  assert.match(source, /saveCuratedCollections\(plan\.collections, state \? \{ \.\.\.state, \.\.\.plan\.stateUpdates \} : state, \{ throwOnError: true \}\)/);
 });
 
 assertTest('updatePhotoCrop projects crop updates across list and active split photo state', () => {
@@ -1285,6 +1290,8 @@ assertTest('Google Photos pre-download documents its sequential cache and failur
 
 // Evaluate the real service with isolated effects, avoiding global fetch/env
 // patches and any access to the daemon's media cache or credentials.
+// Cache writes stage to a unique sibling before rename; distinguish them from media stages.
+const isGoogleCacheStage = file => /google_photos_cache\.json\.[a-f0-9-]+\.tmp$/.test(file);
 const createGooglePhotosServiceFixture = ({
   nodeEnv = 'production',
   exists = () => false,
@@ -1351,7 +1358,7 @@ const createGooglePhotosServiceFixture = ({
     process: { env: { NODE_ENV: nodeEnv } },
     Buffer,
     AbortController, setTimeout: setTimeoutImpl, clearTimeout: clearTimeoutImpl,
-    URLSearchParams,
+    URL, URLSearchParams,
     initialTokens,
     Date: class extends Date {
       static now() { return now(); }
@@ -1413,7 +1420,7 @@ assertAsyncTest('Google Photos local-byte hits retain buffer identity and MIME t
   await Promise.all([undefined, '', null, false, 'image/png', ' custom/type ', 42].map(async mimeType => {
     const events = [];
     const bytes = Buffer.from('local fixture');
-    const row = { id: 'local', url: '/api/google-photos/media/local', googleBaseUrl: 'https://fixture.invalid/photo', mimeType };
+    const row = { id: 'local', url: '/api/google-photos/media/local', googleBaseUrl: 'https://lh3.googleusercontent.com/photo', mimeType };
     const options = Object.freeze({ get width() { return assert.fail('local hit must not inspect render options'); } });
     const fixture = createGooglePhotosServiceFixture({
       nodeEnv: 'test',
@@ -1445,11 +1452,11 @@ assertAsyncTest('Google Photos local-byte hits normalize metadata before reading
   const fixture = createGooglePhotosServiceFixture({
     cacheExists: () => true,
     read: (file, encoding) => {
-      if (encoding) return JSON.stringify([{ id: 'local', googleBaseUrl: 'https://fixture.invalid/photo' }]);
+      if (encoding) return JSON.stringify([{ id: 'local', googleBaseUrl: 'https://lh3.googleusercontent.com/photo' }]);
       events.push('bytes');
       return bytes;
     },
-    write: file => events.push(file.endsWith('.json') ? 'normalize' : 'download'),
+    write: file => events.push(isGoogleCacheStage(file) ? 'normalize' : 'download'),
     exists: () => { events.push('exists'); return true; }
   });
   assert.strictEqual((await fixture.fetchBytes('local')).buffer, bytes);
@@ -1463,7 +1470,7 @@ assertAsyncTest('Google Photos local-byte misses and handled file failures conti
     const events = [];
     const failure = new Error(mode);
     const bytes = Buffer.from('remote fixture');
-    const row = { id: 'local', url: '/api/google-photos/media/local', googleBaseUrl: 'https://fixture.invalid/photo', mimeType: 'image/png' };
+    const row = { id: 'local', url: '/api/google-photos/media/local', googleBaseUrl: 'https://lh3.googleusercontent.com/photo', mimeType: 'image/png' };
     const fixture = createGooglePhotosServiceFixture({
       nodeEnv: 'test',
       initialTokens: { accessToken: 'fixture-token', expiry: 1000000 },
@@ -1480,7 +1487,7 @@ assertAsyncTest('Google Photos local-byte misses and handled file failures conti
       unlink: () => assert.fail('Cache misses must not preemptively unlink'),
       fetchResponse: async (url, options) => {
         events.push('fetch');
-        assert.strictEqual(url, 'https://fixture.invalid/photo=w640-h480-c');
+        assert.strictEqual(url, 'https://lh3.googleusercontent.com/photo=w640-h480-c');
         assert.strictEqual(options.headers.Authorization, 'Bearer fixture-token');
         return { ok: true, headers: { get: () => null }, arrayBuffer: async () => bytes };
       },
@@ -1594,16 +1601,16 @@ assertAsyncTest('Google Photos candidate preparation awaits OAuth completion bef
   const fixture = createGooglePhotosServiceFixture({
     nodeEnv: 'test', initialTokens: { refreshToken: 'fixture-refresh' }, now: () => 0,
     cacheExists: () => true, read: () => '[{"id":"photo","googlePickerSessionId":"session"}]',
-    write: file => events.push(file.endsWith('.json') ? 'cache' : 'bytes'),
+    write: file => events.push(isGoogleCacheStage(file) ? 'cache' : 'bytes'),
     fetchResponse: async (url, { headers }) => {
       if (url === 'https://oauth2.googleapis.com/token') { events.push('oauth'); return tokenResponse; }
       assert.strictEqual(headers.Authorization, 'Bearer refreshed-token');
       if (url.startsWith('https://photospicker.googleapis.com/')) {
         events.push('picker');
-        return { ok: true, json: async () => ({ mediaItems: [{ id: 'photo', baseUrl: 'https://fixture.invalid/refreshed' }] }) };
+        return { ok: true, json: async () => ({ mediaItems: [{ id: 'photo', baseUrl: 'https://lh3.googleusercontent.com/refreshed' }] }) };
       }
       events.push('content');
-      assert.strictEqual(url, 'https://fixture.invalid/refreshed=w640-h1440');
+      assert.strictEqual(url, 'https://lh3.googleusercontent.com/refreshed=w640-h1440');
       return { ok: true, headers: { get: () => null }, arrayBuffer: async () => Buffer.from('fixture') };
     }
   });
@@ -1617,8 +1624,8 @@ assertAsyncTest('Google Photos candidate preparation awaits OAuth completion bef
 
 assertAsyncTest('Google Photos candidate preparation refreshes only missing or stale session bases before content retrieval', async () => {
   const clock = 10000000;
-  const base = 'https://fixture.invalid/original';
-  const refreshed = 'https://fixture.invalid/refreshed';
+  const base = 'https://lh3.googleusercontent.com/original';
+  const refreshed = 'https://lh3.googleusercontent.com/refreshed';
   const cases = [
     { session: 'session', base, timestamp: clock - 3300000 + 1, refresh: false },
     { session: 'session', base, timestamp: clock - 3300000, refresh: true },
@@ -1633,7 +1640,7 @@ assertAsyncTest('Google Photos candidate preparation refreshes only missing or s
       nodeEnv: 'test', initialTokens: { accessToken: 'fixture-token', expiry: clock + 1000000 },
       now: () => { events.push('clock'); return clock; },
       cacheExists: () => true, read: () => JSON.stringify([row]),
-      write: file => events.push(file.endsWith('.json') ? 'cache' : 'bytes'),
+      write: file => events.push(isGoogleCacheStage(file) ? 'cache' : 'bytes'),
       fetchResponse: async (url, { headers }) => {
         assert.strictEqual(headers.Authorization, 'Bearer fixture-token');
         if (url.startsWith('https://photospicker.googleapis.com/')) {
@@ -1655,8 +1662,8 @@ assertAsyncTest('Google Photos candidate preparation refreshes only missing or s
 
 assertAsyncTest('Google Photos candidate preparation retains original-base fallback and deduplicates exact rendered URLs', async () => {
   await Promise.all([true, false].map(async sameBase => {
-    const base = 'https://fixture.invalid/original';
-    const refreshed = sameBase ? base : 'https://fixture.invalid/ORIGINAL';
+    const base = 'https://lh3.googleusercontent.com/original';
+    const refreshed = sameBase ? base : 'https://lh3.googleusercontent.com/ORIGINAL';
     const content = [];
     let pickerCalls = 0;
     const row = { id: 'photo', googleBaseUrl: base, googlePickerSessionId: 'session' };
@@ -1684,20 +1691,20 @@ assertAsyncTest('Google Photos candidate preparation handles Picker listing and 
   await Promise.all(['listing', 'persistence'].map(async mode => {
     const failure = new Error(`${mode} fixture`);
     const events = [];
-    const row = { id: 'photo', googleBaseUrl: 'https://fixture.invalid/original', googlePickerSessionId: 'session' };
+    const row = { id: 'photo', googleBaseUrl: 'https://lh3.googleusercontent.com/original', googlePickerSessionId: 'session' };
     const fixture = createGooglePhotosServiceFixture({
       nodeEnv: 'test', initialTokens: { accessToken: 'fixture-token', expiry: 1000000 }, now: () => 0,
       cacheExists: () => true, read: () => JSON.stringify([row]),
-      write: file => { if (file.endsWith('.json')) { events.push('persist'); throw failure; } },
+      write: file => { if (isGoogleCacheStage(file)) { events.push('persist'); throw failure; } },
       warn: () => events.push('warn'),
       fetchResponse: async url => {
         if (url.startsWith('https://photospicker.googleapis.com/')) {
           events.push('picker');
           if (mode === 'listing') throw failure;
-          return { ok: true, json: async () => ({ mediaItems: [{ id: 'photo', baseUrl: 'https://fixture.invalid/refreshed' }] }) };
+          return { ok: true, json: async () => ({ mediaItems: [{ id: 'photo', baseUrl: 'https://lh3.googleusercontent.com/refreshed' }] }) };
         }
         events.push('content');
-        assert.strictEqual(url, 'https://fixture.invalid/original=w2560-h1440');
+        assert.strictEqual(url, 'https://lh3.googleusercontent.com/original=w2560-h1440');
         return { ok: true, headers: { get: () => null }, arrayBuffer: async () => Buffer.from('fixture') };
       }
     });
@@ -1721,8 +1728,8 @@ assertAsyncTest('Google Photos candidate preparation resolves on demand only wit
         requests.push(url);
         assert.strictEqual(headers.Authorization, mode === 'synthetic' ? undefined : 'Bearer fixture-token');
         if (url.startsWith('https://photospicker.googleapis.com/')) return { ok: true, json: async () => ({ mediaItems: [] }) };
-        if (url.startsWith('https://photoslibrary.googleapis.com/')) return { ok: true, json: async () => ({ baseUrl: 'https://fixture.invalid/on-demand' }) };
-        assert.strictEqual(url, mode === 'synthetic' ? 'https://picsum.photos/id/42/2560/1440' : 'https://fixture.invalid/on-demand=w640-h480');
+        if (url.startsWith('https://photoslibrary.googleapis.com/')) return { ok: true, json: async () => ({ baseUrl: 'https://lh3.googleusercontent.com/on-demand' }) };
+        assert.strictEqual(url, mode === 'synthetic' ? 'https://picsum.photos/id/42/2560/1440' : 'https://lh3.googleusercontent.com/on-demand=w640-h480');
         return { ok: true, headers: { get: () => null }, arrayBuffer: async () => Buffer.from('fixture') };
       }
     });
@@ -1739,7 +1746,7 @@ assertAsyncTest('Google Photos candidate preparation rejects clock, projection, 
   const failure = new Error('preparation fixture');
   await Promise.all(['clock', 'cached projection', 'refreshed projection', 'warning', 'resolver'].map(async mode => {
     let clockReads = 0;
-    const row = { id: 'photo', googleBaseUrl: mode === 'resolver' ? undefined : 'https://fixture.invalid/original',
+    const row = { id: 'photo', googleBaseUrl: mode === 'resolver' ? undefined : 'https://lh3.googleusercontent.com/original',
       googlePickerSessionId: mode === 'cached projection' || mode === 'resolver' ? undefined : 'session', googleBaseUrlFetchedAt: 1 };
     const fixture = createGooglePhotosServiceFixture({
       nodeEnv: 'test', initialTokens: { accessToken: 'fixture-token', expiry: 10000000 },
@@ -1749,7 +1756,7 @@ assertAsyncTest('Google Photos candidate preparation rejects clock, projection, 
       fetchResponse: async url => {
         if (mode === 'warning' || mode === 'resolver') throw failure;
         assert.ok(url.startsWith('https://photospicker.googleapis.com/'), 'preparation must fail before any content request');
-        return { ok: true, json: async () => ({ mediaItems: [{ id: 'photo', baseUrl: 'https://fixture.invalid/refreshed' }] }) };
+        return { ok: true, json: async () => ({ mediaItems: [{ id: 'photo', baseUrl: 'https://lh3.googleusercontent.com/refreshed' }] }) };
       }
     });
     const options = mode.endsWith('projection') ? Object.freeze({ get width() { throw failure; } }) : undefined;
@@ -1775,11 +1782,11 @@ assertAsyncTest('Google Photos remote bytes decode before writing and select MIM
     const bytes = Buffer.from(empty ? '' : 'fixture');
     const fixture = createGooglePhotosServiceFixture({
       nodeEnv: 'test', cacheExists: () => true,
-      read: () => JSON.stringify([{ id, googleBaseUrl: 'https://fixture.invalid/base', mimeType: mime }]),
+      read: () => JSON.stringify([{ id, googleBaseUrl: 'https://lh3.googleusercontent.com/base', mimeType: mime }]),
       initialTokens: synthetic ? {} : { accessToken: 'fixture-token', expiry: 1000000 }, now: () => 0,
       write: (file, value) => { assert.ok(file.endsWith('.tmp')); assert.deepStrictEqual(value, bytes); events.push('write'); },
       fetchResponse: async (url, { headers }) => {
-        assert.strictEqual(url, 'https://fixture.invalid/base=w2560-h1440');
+        assert.strictEqual(url, 'https://lh3.googleusercontent.com/base=w2560-h1440');
         assert.deepStrictEqual(Object.keys(headers), synthetic ? [] : ['Authorization']);
         assert.strictEqual(headers.Authorization, synthetic ? undefined : 'Bearer fixture-token');
         return { ok: true, arrayBuffer: async () => {
@@ -1811,11 +1818,11 @@ assertAsyncTest('Google Photos remote HTTP failures await each candidate and sto
   const fixture = createGooglePhotosServiceFixture({
     nodeEnv: 'test', cacheExists: () => true, now: () => 0,
     initialTokens: { accessToken: 'fixture-token', expiry: 1000000 },
-    read: () => '[{"id":"photo","googleBaseUrl":"https://fixture.invalid/original","googlePickerSessionId":"session"}]',
+    read: () => '[{"id":"photo","googleBaseUrl":"https://lh3.googleusercontent.com/original","googlePickerSessionId":"session"}]',
     fetchResponse: async url => {
       if (url.startsWith('https://photospicker.googleapis.com/')) {
         events.push('picker');
-        return { ok: true, json: async () => ({ mediaItems: [{ id: 'photo', baseUrl: 'https://fixture.invalid/refreshed' }] }) };
+        return { ok: true, json: async () => ({ mediaItems: [{ id: 'photo', baseUrl: 'https://lh3.googleusercontent.com/refreshed' }] }) };
       }
       events.push(url);
       if (url.includes('/refreshed=')) { markStarted(); return firstResponse; }
@@ -1824,11 +1831,11 @@ assertAsyncTest('Google Photos remote HTTP failures await each candidate and sto
   });
   const result = fixture.fetchBytes('photo');
   await started;
-  assert.deepStrictEqual(events, ['picker', 'https://fixture.invalid/refreshed=w2560-h1440']);
+  assert.deepStrictEqual(events, ['picker', 'https://lh3.googleusercontent.com/refreshed=w2560-h1440']);
   releaseFirst({ ok: false, status: 403, text: () => assert.fail('HTTP failure body must not be read'),
     arrayBuffer: () => assert.fail('HTTP failure bytes must not be read') });
   await result;
-  assert.deepStrictEqual(events, ['picker', 'https://fixture.invalid/refreshed=w2560-h1440', 'https://fixture.invalid/original=w2560-h1440']);
+  assert.deepStrictEqual(events, ['picker', 'https://lh3.googleusercontent.com/refreshed=w2560-h1440', 'https://lh3.googleusercontent.com/original=w2560-h1440']);
 });
 
 assertAsyncTest('Google Photos initial retrieval failures reject without another candidate or final Picker retry', async () => {
@@ -1838,12 +1845,12 @@ assertAsyncTest('Google Photos initial retrieval failures reject without another
     const fixture = createGooglePhotosServiceFixture({
       nodeEnv: 'test', cacheExists: () => true, now: () => 0,
       initialTokens: { accessToken: 'fixture-token', expiry: 1000000 },
-      read: () => '[{"id":"photo","googleBaseUrl":"https://fixture.invalid/original","googlePickerSessionId":"session"}]',
-      write: file => { events.push(file.endsWith('.json') ? 'cache' : 'write'); if (file.endsWith('.tmp') && stage === 'write') throw failure; },
+      read: () => '[{"id":"photo","googleBaseUrl":"https://lh3.googleusercontent.com/original","googlePickerSessionId":"session"}]',
+      write: file => { events.push(isGoogleCacheStage(file) ? 'cache' : 'write'); if (!isGoogleCacheStage(file) && file.endsWith('.tmp') && stage === 'write') throw failure; },
       fetchResponse: async url => {
         if (url.startsWith('https://photospicker.googleapis.com/')) {
           events.push('picker');
-          return { ok: true, json: async () => ({ mediaItems: [{ id: 'photo', baseUrl: 'https://fixture.invalid/refreshed' }] }) };
+          return { ok: true, json: async () => ({ mediaItems: [{ id: 'photo', baseUrl: 'https://lh3.googleusercontent.com/refreshed' }] }) };
         }
         events.push('fetch');
         if (stage === 'fetch') throw failure;
@@ -1869,20 +1876,20 @@ assertAsyncTest('Google Photos final retry retains token/MIME compatibility but 
     const fixture = createGooglePhotosServiceFixture({
       nodeEnv: 'test', cacheExists: () => true, now: () => clocks++ < 2 ? 0 : 800000,
       initialTokens: { accessToken: 'original-token', refreshToken: 'fixture-refresh', expiry: 1000000 },
-      read: () => '[{"id":"photo","googleBaseUrl":"https://fixture.invalid/original","googleBaseUrlFetchedAt":1,"googlePickerSessionId":"session","mimeType":"image/webp"}]',
-      write: file => events.push(file.endsWith('.json') ? 'cache' : 'write'),
+      read: () => '[{"id":"photo","googleBaseUrl":"https://lh3.googleusercontent.com/original","googleBaseUrlFetchedAt":1,"googlePickerSessionId":"session","mimeType":"image/webp"}]',
+      write: file => events.push(isGoogleCacheStage(file) ? 'cache' : 'write'),
       fetchResponse: async (url, { headers }) => {
         if (url === 'https://oauth2.googleapis.com/token') {
           events.push('oauth'); return { ok: true, json: async () => ({ access_token: 'new-token', expires_in: 3600 }) };
         }
         if (url.startsWith('https://photospicker.googleapis.com/')) {
           assert.strictEqual(headers.Authorization, 'Bearer new-token'); events.push('picker');
-          return { ok: true, json: async () => ({ mediaItems: [{ id: 'photo', baseUrl: 'https://fixture.invalid/retry', mimeType: 'image/png' }] }) };
+          return { ok: true, json: async () => ({ mediaItems: [{ id: 'photo', baseUrl: 'https://lh3.googleusercontent.com/retry', mimeType: 'image/png' }] }) };
         }
         assert.strictEqual(headers.Authorization, 'Bearer original-token');
         events.push(url.includes('/original=') ? 'initial' : 'retry');
         if (url.includes('/original=')) return { ok: false, status: 401 };
-        assert.strictEqual(url, 'https://fixture.invalid/retry=w640-h480-c');
+        assert.strictEqual(url, 'https://lh3.googleusercontent.com/retry=w640-h480-c');
         return { ok: true, arrayBuffer: async () => { events.push('decode'); return Buffer.alloc(length); },
           headers: { get: () => { events.push('header'); return ''; } } };
       }
@@ -1907,7 +1914,7 @@ assertAsyncTest('Google Photos synthetic final retry omits content authenticatio
   const requests = [];
   const fixture = createGooglePhotosServiceFixture({
     nodeEnv: 'test', cacheExists: () => true, now: () => 0,
-    read: () => '[{"id":"MOCK_MEDIA_ITEM_10","googleBaseUrl":"https://fixture.invalid/original","googleBaseUrlFetchedAt":1,"googlePickerSessionId":"MOCK_SESSION"}]',
+    read: () => '[{"id":"MOCK_MEDIA_ITEM_10","googleBaseUrl":"https://lh3.googleusercontent.com/original","googleBaseUrlFetchedAt":1,"googlePickerSessionId":"MOCK_SESSION"}]',
     fetchResponse: async (url, { headers }) => {
       assert.deepStrictEqual(Object.keys(headers), []); requests.push(url);
       return requests.length === 1 ? { ok: false, status: 403 }
@@ -1915,9 +1922,9 @@ assertAsyncTest('Google Photos synthetic final retry omits content authenticatio
     }
   });
   await assert.rejects(fixture.fetchBytes('MOCK_MEDIA_ITEM_10'), /Empty Google Photos media content/);
-  assert.deepStrictEqual(requests, ['https://fixture.invalid/original=w2560-h1440', 'https://picsum.photos/id/10/2560/1440=w2560-h1440']);
+  assert.deepStrictEqual(requests, ['https://lh3.googleusercontent.com/original=w2560-h1440', 'https://picsum.photos/id/10/2560/1440=w2560-h1440']);
   assert.strictEqual(fixture.writes.length, 1);
-  assert.ok(fixture.writes[0].file.endsWith('.json'));
+  assert.ok(isGoogleCacheStage(fixture.writes[0].file));
 });
 
 assertAsyncTest('Google Photos final retry skips exact duplicates and reports its distinct HTTP failure without another retry', async () => {
@@ -1926,11 +1933,11 @@ assertAsyncTest('Google Photos final retry skips exact duplicates and reports it
     const fixture = createGooglePhotosServiceFixture({
       nodeEnv: 'test', cacheExists: () => true, now: () => 0,
       initialTokens: { accessToken: 'fixture-token', expiry: 1000000 },
-      read: () => '[{"id":"photo","googleBaseUrl":"https://fixture.invalid/base","googleBaseUrlFetchedAt":1,"googlePickerSessionId":"session"}]',
+      read: () => '[{"id":"photo","googleBaseUrl":"https://lh3.googleusercontent.com/base","googleBaseUrlFetchedAt":1,"googlePickerSessionId":"session"}]',
       fetchResponse: async url => {
         requests.push(url);
         if (url.startsWith('https://photospicker.googleapis.com/')) return {
-          ok: true, json: async () => ({ mediaItems: [{ id: 'photo', baseUrl: `https://fixture.invalid/${duplicate ? 'base' : 'BASE'}` }] })
+          ok: true, json: async () => ({ mediaItems: [{ id: 'photo', baseUrl: `https://lh3.googleusercontent.com/${duplicate ? 'base' : 'BASE'}` }] })
         };
         return { ok: false, status: url.includes('/BASE=') ? 503 : 403,
           text: () => assert.fail('content error body must not be read') };
@@ -1952,13 +1959,13 @@ assertAsyncTest('Google Photos final retry propagates failures after preserving 
     const fixture = createGooglePhotosServiceFixture({
       nodeEnv: 'test', cacheExists: () => true, now: () => 0,
       initialTokens: { accessToken: 'fixture-token', expiry: 1000000 },
-      read: () => '[{"id":"photo","googleBaseUrl":"https://fixture.invalid/base","googleBaseUrlFetchedAt":1,"googlePickerSessionId":"session"}]',
-      write: file => { const kind = file.endsWith('.json') ? 'cache' : 'write'; events.push(kind); if (stage === kind) throw failure; },
+      read: () => '[{"id":"photo","googleBaseUrl":"https://lh3.googleusercontent.com/base","googleBaseUrlFetchedAt":1,"googlePickerSessionId":"session"}]',
+      write: file => { const kind = isGoogleCacheStage(file) ? 'cache' : 'write'; events.push(kind); if (stage === kind) throw failure; },
       fetchResponse: async url => {
         if (url.includes('/base=')) return { ok: false, status: 403 };
         if (url.startsWith('https://photospicker.googleapis.com/')) {
           events.push('picker'); if (stage === 'picker') throw failure;
-          return { ok: true, json: async () => ({ mediaItems: [{ id: 'photo', baseUrl: 'https://fixture.invalid/retry' }] }) };
+          return { ok: true, json: async () => ({ mediaItems: [{ id: 'photo', baseUrl: 'https://lh3.googleusercontent.com/retry' }] }) };
         }
         events.push('fetch'); if (stage === 'fetch') throw failure;
         return { ok: true, arrayBuffer: async () => {
@@ -1982,10 +1989,10 @@ assertAsyncTest('Google Photos thrown falsy values survive initial retrieval but
     const fixture = createGooglePhotosServiceFixture({
       nodeEnv: 'test', cacheExists: () => true, now: () => 0,
       initialTokens: { accessToken: 'fixture-token', expiry: 1000000 },
-      read: () => JSON.stringify([{ id: 'photo', googleBaseUrl: 'https://fixture.invalid/base', googleBaseUrlFetchedAt: 1, googlePickerSessionId: 'session' }]),
+      read: () => JSON.stringify([{ id: 'photo', googleBaseUrl: 'https://lh3.googleusercontent.com/base', googleBaseUrlFetchedAt: 1, googlePickerSessionId: 'session' }]),
       fetchResponse: async url => {
         if (url.startsWith('https://photospicker.googleapis.com/')) return {
-          ok: true, json: async () => ({ mediaItems: [{ id: 'photo', baseUrl: 'https://fixture.invalid/retry' }] })
+          ok: true, json: async () => ({ mediaItems: [{ id: 'photo', baseUrl: 'https://lh3.googleusercontent.com/retry' }] })
         };
         if (final && url.includes('/base=')) return { ok: false, status: 403 };
         throw value;
@@ -3944,11 +3951,12 @@ const googlePhotosDownloadOrderCheck = assertAsyncTest('Google Photos pre-downlo
   let releaseBody;
   const firstBody = new Promise(resolve => { releaseBody = resolve; });
   const items = Object.freeze([
-    Object.freeze({ id: 'cached', googleBaseUrl: 'https://example.test/cached' }),
-    Object.freeze({ id: 'first', googleBaseUrl: 'https://example.test/first' }),
-    Object.freeze({ id: 'second', googleBaseUrl: 'https://example.test/second' })
+    Object.freeze({ id: 'cached', googleBaseUrl: 'https://lh3.googleusercontent.com/cached' }),
+    Object.freeze({ id: 'first', googleBaseUrl: 'https://lh3.googleusercontent.com/first' }),
+    Object.freeze({ id: 'second', googleBaseUrl: 'https://lh3.googleusercontent.com/second' })
   ]);
   const fixture = createGooglePhotosServiceFixture({
+    initialTokens: { accessToken: 'fixture-token', expiry: Date.now() + 3600000 },
     exists: file => file.endsWith('cached.jpg'),
     fetchResponse: async url => {
       events.push(url);
@@ -3962,13 +3970,13 @@ const googlePhotosDownloadOrderCheck = assertAsyncTest('Google Photos pre-downlo
 
   const pending = fixture.download(items);
   await flushPromises();
-  assert.deepStrictEqual(events, ['https://example.test/first=w2560-h1440']);
+  assert.deepStrictEqual(events, ['https://lh3.googleusercontent.com/first=w2560-h1440']);
   assert.strictEqual(deadlines.size, 1);
   releaseBody(Buffer.from('first'));
   assert.strictEqual(await pending, undefined);
   assert.deepStrictEqual(events, [
-    'https://example.test/first=w2560-h1440', 'stage:first', 'first.jpg',
-    'https://example.test/second=w2560-h1440', 'stage:second', 'second.jpg'
+    'https://lh3.googleusercontent.com/first=w2560-h1440', 'stage:first', 'first.jpg',
+    'https://lh3.googleusercontent.com/second=w2560-h1440', 'stage:second', 'second.jpg'
   ]);
   assert.deepStrictEqual(fixture.writes.map(({ bytes }) => bytes.toString()), ['first', 'second']);
   assert.ok(fixture.writes.every(({ bytes }) => Buffer.isBuffer(bytes)));
@@ -3986,6 +3994,7 @@ const googlePhotosDownloadFailureCheck = assertAsyncTest('Google Photos pre-down
     last: async () => ({ ok: true, arrayBuffer: async () => Buffer.from('last') })
   };
   const fixture = createGooglePhotosServiceFixture({
+    initialTokens: { accessToken: 'fixture-token', expiry: Date.now() + 3600000 },
     fetchResponse: url => {
       const id = new URL(url).pathname.slice(1).split('=')[0];
       requested.push(id);
@@ -3996,7 +4005,7 @@ const googlePhotosDownloadFailureCheck = assertAsyncTest('Google Photos pre-down
     }
   });
   const items = Object.freeze(['missing', ...Object.keys(responses)].map(id => Object.freeze({
-    id, ...(id === 'missing' ? {} : { googleBaseUrl: `https://example.test/${id}` })
+    id, ...(id === 'missing' ? {} : { googleBaseUrl: `https://lh3.googleusercontent.com/${id}` })
   })));
 
   assert.strictEqual(await fixture.download(items), undefined);
@@ -4161,13 +4170,11 @@ assertTest('Google Photos cache upsert propagates normalization and final write 
     });
 });
 
-assertTest('Google Photos cache writer documents serialization and caller-owned persistence policies', () => {
+assertTest('Google Photos cache writer documents atomic staging and explicit limits', () => {
   const source = fs.readFileSync(require.resolve('./server/services/googlePhotos.js'), 'utf8');
-  const contract = source.slice(source.indexOf(' * Serialize the supplied value'), source.indexOf('function writeCachedMediaItems'));
-  [/@param \{unknown\} items/, /@returns \{void\}/, /@throws \{unknown\}/,
-    /two-space indentation/, /test-mode guard/, /callers own/, /undefined serialization/,
-    /not an atomic file replacement/, /without logging/, /return undefined/
-  ].forEach(pattern => assert.match(contract, pattern));
+  const contract = source.slice(source.indexOf('/** Serialize before staging'), source.indexOf('function writeCachedMediaItems'));
+  [/@param \{unknown\} items/, /@returns \{void\}/, /atomically replace/, /previous cache intact/,
+    /does not\s+\* coordinate concurrent writers/, /power loss/].forEach(pattern => assert.match(contract, pattern));
 });
 
 assertTest('Google Photos cache writer preserves frozen duplicate rows and metadata in exact UTF-8 JSON', () => {
@@ -4175,11 +4182,17 @@ assertTest('Google Photos cache writer preserves frozen duplicate rows and metad
     Object.freeze({ id: 'same', title: 'Café 🌌', custom: Object.freeze({ keep: true }) }),
     Object.freeze({ id: 'same', rating: 0 }), null
   ]);
-  const calls = [];
-  const fixture = createGooglePhotosServiceFixture({ write: (...args) => calls.push(args) });
+  const calls = [], renames = [];
+  const fixture = createGooglePhotosServiceFixture({ write: (...args) => calls.push(args), rename: (...args) => renames.push(args) });
   assert.strictEqual(fixture.writeCachedMediaItems(items), undefined);
   const expected = '[\n  {\n    "id": "same",\n    "title": "Café 🌌",\n    "custom": {\n      "keep": true\n    }\n  },\n  {\n    "id": "same",\n    "rating": 0\n  },\n  null\n]';
-  assert.deepStrictEqual(calls, [[path.join(__dirname, 'server/config/google_photos_cache.json'), expected, 'utf8']]);
+  assert.strictEqual(calls.length, 1);
+  assert.ok(isGoogleCacheStage(calls[0][0]));
+  assert.strictEqual(calls[0][1], expected);
+  assert.strictEqual(calls[0][2].encoding, 'utf8');
+  assert.strictEqual(calls[0][2].mode, 0o600);
+  assert.strictEqual(calls[0][2].flag, 'wx');
+  assert.deepStrictEqual(renames, [[calls[0][0], path.join(__dirname, 'server/config/google_photos_cache.json')]]);
   assert.strictEqual(JSON.stringify(items, null, 2), expected);
   assert.strictEqual(fixture.writes.length, 1);
 });
@@ -4249,13 +4262,12 @@ assertTest('Google Photos cache writer propagates serialization failures before 
   });
 });
 
-assertTest('Google Photos cache writer forwards undefined serialization to the rejecting filesystem adapter', () => {
+assertTest('Google Photos cache writer rejects undefined serialization before filesystem effects', () => {
   [undefined, () => {}, Symbol('unsupported'), { toJSON: () => undefined }].forEach(value => {
-    const failure = new TypeError('Undefined data rejected');
     const calls = [];
-    const fixture = createGooglePhotosServiceFixture({ write: (...args) => { calls.push(args); throw failure; } });
-    assert.throws(() => fixture.writeCachedMediaItems(value), err => err === failure);
-    assert.deepStrictEqual(calls, [[path.join(__dirname, 'server/config/google_photos_cache.json'), undefined, 'utf8']]);
+    const fixture = createGooglePhotosServiceFixture({ write: (...args) => calls.push(args), rename: (...args) => calls.push(args) });
+    assert.throws(() => fixture.writeCachedMediaItems(value), /Cache value is not serializable/);
+    assert.deepStrictEqual(calls, []);
     [fixture.writes, fixture.warnings, fixture.errors, fixture.logs].forEach(records => assert.deepStrictEqual(records, []));
   });
 });
@@ -5258,7 +5270,7 @@ assertTest('collection photo update plan exposes a checked pure projection contr
   assert.match(updatePlanSource, /@returns \{PhotoFieldUpdatePlan\}/);
   assert.match(updatePlanSource, /without mutating/);
   assert.match(collectionsSource, /projectPhotoFieldUpdate\(collections, state, url, updater, optionalRating\)/);
-  assert.match(collectionsSource, /saveCuratedCollections\(collections, state\)/);
+  assert.match(collectionsSource, /saveCuratedCollections\(plan\.collections, state \? \{ \.\.\.state, \.\.\.plan\.stateUpdates \} : state, \{ throwOnError: true \}\)/);
 });
 
 assertTest('photo update plan projects collection and paired state changes without mutation', () => {
@@ -5369,7 +5381,7 @@ assertTest('collection photo updater contracts remain checked and persistence st
   assert.match(collectionsSource, /projectPhotoCropUpdater\(cropPercent, cropPositionY\)/);
   assert.match(collectionsSource, /projectPhotoPairingUpdater\(preventPairing\)/);
   assert.match(collectionsSource, /projectBrokenPhoto, 1/);
-  assert.match(collectionsSource, /saveCuratedCollections\(collections, state\)/);
+  assert.match(collectionsSource, /saveCuratedCollections\(plan\.collections, state \? \{ \.\.\.state, \.\.\.plan\.stateUpdates \} : state, \{ throwOnError: true \}\)/);
 });
 
 assertTest('environment settings expose checked pure projection contracts', () => {
@@ -7673,7 +7685,7 @@ assertTest('updateCachedMediaItemMetadata persists only changed cache projection
   try {
     originalWriteFileSync.call(fs, cacheFile, JSON.stringify([cachedItem]), 'utf8');
     fs.writeFileSync = function trackCacheWrite(filePath, ...args) {
-      if (path.resolve(String(filePath)) === path.resolve(cacheFile)) {
+      if (String(filePath).startsWith(cacheFile + '.') && String(filePath).endsWith('.tmp')) {
         cacheWrites.push(filePath);
       }
       return originalWriteFileSync.call(fs, filePath, ...args);
@@ -8609,6 +8621,10 @@ assertAsyncTest('Google Photos Picker sync accumulates sessions and preserves me
       );
       assert.strictEqual(googlePhotosResponse.body.length, 3, 'the detail route should retain all cached rows');
 
+      // The fixture dates must remain eligible regardless of local pool policy.
+      const previousPolicy = screensaverState.poolPolicies?.['Google Photos'];
+      screensaverState.poolPolicies ||= {};
+      screensaverState.poolPolicies['Google Photos'] = { retentionDays: 3650, maxPhotos: 5000 };
       const mixedFeed = combineFeedsBalanced(
         ['Scenic Nature', 'Google Photos'],
         {
@@ -8619,6 +8635,8 @@ assertAsyncTest('Google Photos Picker sync accumulates sessions and preserves me
           ]
         }
       );
+      if (previousPolicy === undefined) delete screensaverState.poolPolicies['Google Photos'];
+      else screensaverState.poolPolicies['Google Photos'] = previousPolicy;
       assert.deepStrictEqual(mixedFeed.map(({ category }) => category), [
         'Scenic Nature',
         'Google Photos',
@@ -8898,78 +8916,7 @@ assertAsyncTest('fetchMediaItemBytes lazy-downloads and caches media when missin
   }
 });
 
-assertAsyncTest('fetchMediaItemBytes lazy-downloads and caches non-mock media to local disk', async () => {
-  const originalFetch = globalThis.fetch;
-  const testId = 'test-non-mock-id';
-  const filePath = getLocalMediaFilePath(testId);
-  const fs = require('fs');
-  
-  if (fs.existsSync(filePath)) {
-    fs.unlinkSync(filePath);
-  }
-
-  globalThis.fetch = async (url, options) => {
-    const urlString = typeof url === 'string' ? url : (url?.url || url?.href || String(url || ''));
-    if (urlString.includes('oauth2.googleapis.com')) {
-      return {
-        ok: true,
-        json: async () => ({
-          access_token: 'mock-access-token',
-          expires_in: 3600
-        })
-      };
-    }
-    if (urlString.includes('photoslibrary.googleapis.com')) {
-      return {
-        ok: true,
-        json: async () => ({
-          baseUrl: 'https://mock-google-content.com/some-photo'
-        })
-      };
-    }
-    if (urlString.includes('mock-google-content.com')) {
-      return {
-        ok: true,
-        headers: {
-          get: (name) => name === 'content-type' ? 'image/png' : null
-        },
-        arrayBuffer: async () => {
-          const buf = Buffer.from('mocked-png-bytes');
-          return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-        }
-      };
-    }
-    return originalFetch(url, options);
-  };
-
-  try {
-    const cacheFile = process.env.LUMINA_GOOGLE_PHOTOS_CACHE_PATH;
-    const originalCache = fs.existsSync(cacheFile) ? fs.readFileSync(cacheFile, 'utf8') : '[]';
-    
-    fs.writeFileSync(cacheFile, JSON.stringify([{
-      id: testId,
-      url: `/api/google-photos/media/${testId}`,
-      googleBaseUrl: 'https://mock-google-content.com/some-photo',
-      mimeType: 'image/png',
-      width: 800,
-      height: 600
-    }]));
-
-    const result = await fetchMediaItemBytes(testId);
-    assert.deepStrictEqual(result.buffer.toString(), 'mocked-png-bytes');
-    assert.strictEqual(result.contentType, 'image/png');
-    
-    assert.ok(fs.existsSync(filePath), 'Image should be cached to disk');
-    assert.deepStrictEqual(fs.readFileSync(filePath).toString(), 'mocked-png-bytes');
-
-    fs.writeFileSync(cacheFile, originalCache);
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
-    }
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
+// Non-mock lazy download coverage lives in the isolated googlePhotos.media.test.js fixture.
 
 // ============================================================================
 // 4. UNIT TEST SUITE: Image Rating & Weighted Slideshow Engine
@@ -10168,7 +10115,8 @@ assertAsyncTest('dispatch carries raw active URLs through selection, emission, r
   assert.deepStrictEqual(result.effectResults, []);
   assert.deepStrictEqual(ioEmits.map(([event]) => event), ['photo-update', 'state-sync']);
   assert.strictEqual(ioEmits[0][1], result.snapshot.activePhoto);
-  assert.strictEqual(ioEmits[1][1], state);
+  assert.deepStrictEqual(ioEmits[1][1], require('./server/domain/snapshot.js').publicSnapshot(state));
+  assert.strictEqual(ioEmits[1][1].activePhoto.url, rawUrl);
   assert.strictEqual(state.playback.activePhotoUrl, rawUrl);
   assert.strictEqual(state.activePhoto.url, rawUrl);
   const refreshed = dispatcher.refreshSnapshot();
@@ -10762,10 +10710,10 @@ assertAsyncTest('dispatcher reads fresh synchronous context and does not await e
   context.browserRunning = false;
   assert.strictEqual(dispatcher.broadcastStateSync(), undefined);
   assert.strictEqual(reads, 2);
-  assert.strictEqual(emissions[0][1], state);
+  assert.deepStrictEqual(emissions[0][1], require('./server/domain/snapshot.js').publicSnapshot(state));
   await dispatcher.dispatchCommand({ type: 'change-theme', payload: { theme: 'Updated' } });
   assert.strictEqual(reads, 4); // reduction, then the state-sync refresh
-  assert.strictEqual(emissions[1][1], state);
+  assert.deepStrictEqual(emissions[1][1], require('./server/domain/snapshot.js').publicSnapshot(state));
   const defaulted = createDispatcherHarness({ getRuntimeContext: undefined });
   assert.strictEqual(defaulted.dispatcher.refreshSnapshot().runtime.browserRunning, false);
 });
@@ -11102,8 +11050,7 @@ async function runIntegrationTests() {
       assert.deepStrictEqual(failed, {
         status: 502,
         body: {
-          error: 'Failed to proxy Google Photos media item.',
-          message: 'media unavailable'
+          error: 'Failed to proxy Google Photos media item.'
         }
       });
     } finally {
@@ -12381,7 +12328,7 @@ async function runIntegrationTests() {
     assert.deepStrictEqual(dispatched, []);
   });
 
-  await assertAsyncTest('combined rating/broken guards and unchanged results keep the existing not-found boundary', async () => {
+  await assertAsyncTest('combined rating/broken guard rejects missing photos and acknowledges known no-ops', async () => {
     const dispatched = [];
     const app = buildConfiguredRoutesApp({ dispatchCommand: async command => { dispatched.push(command); return null; } });
     const invoke = url => invokeRoute(app, 'patch', '/api/photos', { body: { url, rating: 8, isBroken: true } });
@@ -12391,7 +12338,7 @@ async function runIntegrationTests() {
     assert.deepStrictEqual(dispatched.map(command => command.type), ['rate-photo', 'mark-photo-broken']);
     const expected = { status: 404, body: { error: 'Photo URL not found in available photo collections.' } };
     assert.deepStrictEqual(missing, expected);
-    assert.deepStrictEqual(unchanged, expected);
+    assert.deepStrictEqual(unchanged, { status: 200, body: { success: true, photo: { url: 'land-1', rating: 1, isBroken: true } } });
   });
 
   await assertAsyncTest('rejected rating dispatch stops the combined broken command and preserves REST/socket error boundaries', async () => {

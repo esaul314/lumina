@@ -16,7 +16,8 @@ const { normalizePhotoComment } = require('./photoComments.js');
 const { curry } = require('../utils/fn.js');
 const {
   normalizeManualLocation,
-  normalizeVisionConfig,
+  normalizeVisionConfigPatch,
+  withoutVisionModels,
   pickStatePatchFields,
   STATE_PATCH_FIELDS
 } = require('./statePatch.js');
@@ -321,7 +322,7 @@ function decodeStatePatchCommand(payload) {
   }
 
   if (isPlainObject(payload.visionConfig)) {
-    patch.visionConfig = normalizeVisionConfig(payload.visionConfig);
+    patch.visionConfig = normalizeVisionConfigPatch(payload.visionConfig);
   }
 
   if (payload.autoLocation !== undefined) {
@@ -342,9 +343,18 @@ function decodeStatePatchCommand(payload) {
   };
 }
 
+/** @param {unknown} payload @returns {Command | null} */
+function decodeUnguardedStatePatchCommand(payload) {
+  const command = decodeStatePatchCommand(payload);
+  if (command?.type === 'patch-state' && command.payload?.visionConfig) {
+    command.payload.visionConfig = withoutVisionModels(command.payload.visionConfig);
+  }
+  return command;
+}
+
 const createStatePatchCommandDecoder = (buildPatch) => (payload) => {
   const patch = buildPatch(payload);
-  return patch ? decodeStatePatchCommand(patch) : null;
+  return patch ? decodeUnguardedStatePatchCommand(patch) : null;
 };
 
 const createSocketStatePatchSpec = curry((event, buildPatch) => ({
@@ -625,7 +635,7 @@ const PHOTO_TRANSPORT_SPECS = [
       socketEvent: 'mark-photo-broken',
       decodeSocket: decodeBrokenPhotoCommand,
       fallbackKey: 'brokenPhoto',
-      logMessage: (payload) => `[SOCKET EVENT] mark-photo-broken received for URL: ${payload?.url}`
+      logMessage: () => '[SOCKET EVENT] mark-photo-broken received'
     }
   }),
   createPatchTransportSpec({
@@ -978,6 +988,7 @@ module.exports = {
   SOCKET_SECRET_COMMAND_SPECS,
   decodeTumblrApiKeyCommand,
   decodeStatePatchCommand,
+  decodeUnguardedStatePatchCommand,
   decodeUseApiTokenCommand,
   REST_ADMIN_SECRET_ROUTE_SPECS,
   REST_ASYNC_JOB_ROUTE_SPECS,

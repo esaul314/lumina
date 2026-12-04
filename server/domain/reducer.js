@@ -35,11 +35,14 @@ const {
   hasDurableLayoutPreference,
   hasDurableDisplayPreference,
   hasDurablePlaybackPreference,
+  hasDurableVision,
+  assertVisionLocalOnly,
   normalizeManualLocation,
-  normalizeVisionConfig,
+  normalizeVisionConfigPatch,
   STATE_PATCH_FIELDS
 } = require('./statePatch.js');
 const { normalizePoolPolicy } = require('./poolRetention.js');
+const { isDisallowedPhotoSelection } = require('../utils/photoPolicy.js');
 
 const GOOGLE_PHOTOS_CATEGORY = 'Google Photos';
 
@@ -1589,9 +1592,12 @@ const readWidgetPatch = readPatchField('widgets', /** @type {WidgetPatchNormaliz
   return normalizedEntries.length > 0 ? Object.fromEntries(normalizedEntries) : PATCH_SKIP;
 }));
 
-const readVisionConfigPatch = readPatchField('visionConfig', (visionConfig) => (
-  isPlainObject(visionConfig) ? normalizeVisionConfig(visionConfig) : PATCH_SKIP
-));
+const readVisionConfigPatch = readPatchField('visionConfig', (visionConfig, nextState) => {
+  if (!isPlainObject(visionConfig)) return PATCH_SKIP;
+  const patch = normalizeVisionConfigPatch(visionConfig);
+  assertVisionLocalOnly(patch);
+  return { ...nextState.config.visionConfig, ...patch };
+});
 
 const readAutoLocationPatch = readPatchField('autoLocation', Boolean);
 
@@ -1692,7 +1698,7 @@ function reduceStatePatchCommand(state, patch, env) {
 
   if (!context.changed) {
     // ponytail: retry the same explicit preference after a failed write already applied memory.
-    return hasDurablePlaybackPreference(patch) || hasDurableExclusions(patch) || hasDurableLayoutPreference(patch) || (hasDurableDisplayPreference(patch) && readWidgetPatch(patch, state) !== PATCH_SKIP)
+    return hasDurableVision(patch) || hasDurablePlaybackPreference(patch) || hasDurableExclusions(patch) || hasDurableLayoutPreference(patch) || (hasDurableDisplayPreference(patch) && readWidgetPatch(patch, state) !== PATCH_SKIP)
       ? buildMutationResult(state, { persist: true, events: [{ type: 'state-sync' }] })
       : unchangedResult(state);
   }
@@ -1715,10 +1721,21 @@ function reduceStatePatchCommand(state, patch, env) {
       consentOnly = keys.length === 1 && keys[0] === 'allowOpenAiFallback';
     }
   } catch { /* Uninspectable input keeps the existing persistence path. */ }
+  // Runtime-only settings are not in the collections codec. Avoid rewriting
+  // the library (and risking duplicate membership loss) for those controls.
+  const runtimeOnlyKeys = ['theme', 'inactivityTimeout', 'slideshowInterval',
+    'alignTimeOfDay', 'alignWeather', 'nightPercentage'];
+  let runtimeOnly = false;
+  try {
+    if (patch !== null && typeof patch === 'object' && Object.getPrototypeOf(patch) === Object.prototype) {
+      const keys = Reflect.ownKeys(patch);
+      runtimeOnly = keys.length > 0 && keys.every(key => typeof key === 'string' && runtimeOnlyKeys.includes(key));
+    }
+  } catch { /* Uninspectable input keeps the existing persistence path. */ }
   return buildMutationResult(ensured.state, {
     events: stateSyncEventsFor(ensured.photoChanged),
     effects: context.refreshWeather ? [{ type: 'refresh-weather' }] : [],
-    persist: !consentOnly
+    persist: !consentOnly && !runtimeOnly
   });
 }
 
@@ -1949,7 +1966,16 @@ const reducePoolCommand = {
 const reducePlaybackCommand = {
   'set-active-photo': buildPlaybackCommandReducer({
     readPayload: readActivePhotoSelectionPayload,
-    selectPhoto: (state, { url, photo }) => findSelectablePhoto(state, url, photo),
+    selectPhoto: (state, { url, photo }) => {
+      const selected = findSelectablePhoto(state, url, photo);
+      const aliases = [
+        ...state.library.photosList,
+        ...Object.values(state.library.collections).flat(),
+        ...Object.values(state.library.externalCollections).flat(),
+        photo
+      ];
+      return isDisallowedPhotoSelection(url, photo, aliases) ? null : selected;
+    },
     resolveDirection: (_payload, _command, state) => state.playback.lastDirection,
     prepareState: (nextState, { url, photo }, selectedPhoto) => {
       if (findPhotoInFeed(nextState.library.photosList, url)) {
@@ -1958,7 +1984,7 @@ const reducePlaybackCommand = {
 
       nextState.library.photosList = prependVisiblePhoto(
         nextState.library.photosList,
-        photo || selectedPhoto
+        selectedPhoto
       );
 
       return nextState;

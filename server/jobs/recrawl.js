@@ -107,8 +107,8 @@ async function executeRecrawlPass({
     phase: 'analyzing',
     message: 'Scheduling background image analysis for new photos...'
   });
-  triggerImageAnalysisBackground({ categories: scopedCategories }).catch((error) => {
-    console.error('Error in background image analysis:', error);
+  triggerImageAnalysisBackground({ categories: scopedCategories }).catch(() => {
+    console.error('Error in background image analysis.');
   });
 
   return {

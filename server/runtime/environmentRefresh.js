@@ -69,8 +69,8 @@ function readLastUpdatedTimestamp({
     // `lastUpdated` tracks any snapshot write (ratings, crops, vision metadata,
     // etc.). Only a completed feed crawl should postpone the next daily crawl.
     return fileData.lastFeedUpdated ?? 0;
-  } catch (error) {
-    log.warn('Could not parse persisted curated collections for last update check:', error.message);
+  } catch {
+    log.warn('Could not read or parse persisted curated collections for last update check.');
     return 0;
   }
 }
@@ -260,8 +260,8 @@ function createEnvironmentRefreshRuntime({
     persistCollections(collections, state, { lastFeedUpdated: currentTime });
     activeFeedRuntime.refreshActiveFeed();
     broadcastStateSync();
-    triggerImageAnalysisBackground().catch((error) => {
-      log.error('Error in background image analysis:', error);
+    triggerImageAnalysisBackground().catch(() => {
+      log.error('Error in background image analysis.');
     });
 
     return {

@@ -1,6 +1,6 @@
 // @ts-check
 
-const { normalizeUnratedPlaybackWeight } = require('../utils/photoPolicy.js');
+const { isDisallowedUnsplashPhoto, normalizeUnratedPlaybackWeight } = require('../utils/photoPolicy.js');
 
 /**
  * @typedef {import('./types').CollectionsState} CollectionsState
@@ -129,7 +129,7 @@ function matchesExcludedKeywords(excludedKeywords, photo) {
 
 /**
  * Fresh array, original row aliases; excludes missing URLs, exact rating 1,
- * truthy broken flags and keyword matches. Does not normalize, deduplicate or
+ * truthy broken flags, disallowed Unsplash photos and keyword matches. Does not normalize, deduplicate or
  * apply time; native property access and keyword coercion can throw.
  * @template {VisibilityPhoto} T
  * @param {ReadonlyArray<T | null | undefined> | null | undefined} photos
@@ -142,6 +142,7 @@ function filterVisiblePhotos(photos, excludedKeywords) {
     photo.url &&
     photo.rating !== 1 &&
     !photo.isBroken &&
+    !isDisallowedUnsplashPhoto(photo) &&
     !matchesExcludedKeywords(excludedKeywords, photo)
   ));
 }
@@ -254,10 +255,18 @@ function interleaveLists(lists) {
  * @returns {Photo[]} Fresh rows/array; nested metadata remains shared.
  */
 function buildBalancedFeed({ selectedCategories, collections, externalCollections = {}, excludedKeywords, rng = Math.random }) {
+  // A known premium alias must not be bypassed through a different pool.
+  const disallowedUrls = new Set(
+    [...Object.values(collections), ...Object.values(externalCollections)]
+      .flatMap((rows) => Array.isArray(rows) ? rows : [])
+      .filter(isDisallowedUnsplashPhoto)
+      .map((photo) => photo.url)
+  );
   const lists = selectedCategories
     .map((category) =>
       shuffleWithRng(
         filterVisiblePhotos(getCategoryPhotos(category, collections, externalCollections), excludedKeywords)
+          .filter((photo) => !disallowedUrls.has(photo.url))
           .map((photo) => attachCategory(category, photo)),
         rng
       )

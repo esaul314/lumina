@@ -2,6 +2,7 @@
 
 const os = require('os');
 const { galleryPageRequest, projectPermanentGallery } = require('./domain/permanentGallery.js');
+const { publicPhoto, publicPhotos, publicSnapshot } = require('./domain/snapshot.js');
 const { randomBytes, timingSafeEqual } = require('crypto');
 const { resolveActiveLocation, fetchWeatherForecast } = require('./services/weather.js');
 const googlePhotos = require('./services/googlePhotos.js');
@@ -23,7 +24,8 @@ const {
   REST_ADVANCE_PHOTO_ROUTE_SPECS,
   createPoolPatchCommandRouteSpecs,
   decodeScreensaverActiveCommand,
-  decodeStatePatchCommand
+  decodeStatePatchCommand,
+  decodeUnguardedStatePatchCommand
 } = require('./domain/commands.js');
 const {
   buildBalancedFeed,
@@ -127,6 +129,7 @@ const buildWeatherResponse = buildWeatherDataSnapshot;
  *   dispatchCommand?: (command: Record<string, any>, env?: {protectPoolBatch?: boolean}) => Promise<DispatchResult | null>,
  *   readPhotoCuration?: (url: string) => Record<string, unknown>,
  *   readPhotoComment?: (photo: Record<string, unknown>) => {key: string, comment: string},
+ *   readPhotoCommentKeys?: () => Set<string>,
  *   broadcastStateSync?: () => void
  * }} RoutesEnvironment
  */
@@ -185,6 +188,9 @@ module.exports = function configureRoutes({
   dispatchCommand,
   broadcastStateSync,
   readPhotoComment,
+  readPhotoCommentKeys,
+  readOccurrenceCuration,
+  writeOccurrenceCuration,
   readPhotoCuration = /** @type {((url:string)=>Record<string,unknown>)|undefined} */ (undefined)
 }) {
   const pendingGoogleOAuthStates = new Map();
@@ -205,7 +211,7 @@ module.exports = function configureRoutes({
     resolveRouteValue(failure.error, context),
     resolveRouteValue(failure.extra, context) || {}
   );
-  const buildStateResponse = () => ({
+  const buildStateResponse = () => publicSnapshot({
     ...state,
     currentFrame: state.currentFrame || null,
     config: state.config || null,
@@ -218,7 +224,7 @@ module.exports = function configureRoutes({
       broadcastStateSync();
       return;
     }
-    io.emit('state-sync', state);
+    io.emit('state-sync', publicSnapshot(state));
   };
   const requireDispatcher = (res, message = 'Dispatcher unavailable.') => {
     if (typeof dispatchCommand === 'function') {
@@ -232,7 +238,7 @@ module.exports = function configureRoutes({
     [GOOGLE_PHOTOS_CATEGORY]: applyPoolPolicy(
       new Date(),
       state.poolPolicies?.[GOOGLE_PHOTOS_CATEGORY]
-    )(googlePhotos.getCachedMediaItems()).map((photo) => ({
+    )(googlePhotos.getCachedMediaItems({ readOnly: true })).map((photo) => ({
       ...photo,
       category: GOOGLE_PHOTOS_CATEGORY
     }))
@@ -512,6 +518,7 @@ module.exports = function configureRoutes({
     notFoundMessage = 'Requested resource not found.',
     notFoundStatus = 404,
     allowNoop = false,
+    allowEmpty = allowNoop,
     emptyStatus = 400,
     emptyMessage = invalidMessage,
     unavailableMessage = 'Dispatcher unavailable.',
@@ -527,7 +534,7 @@ module.exports = function configureRoutes({
       context: { req, decoded },
       guards,
       preflight: ({ decoded }) => (
-        decoded.commands.length === 0 && !allowNoop
+        decoded.commands.length === 0 && !allowEmpty
           ? createRouteFailure(emptyStatus, emptyMessage)
           : null
       ),
@@ -764,21 +771,49 @@ module.exports = function configureRoutes({
       res.setHeader('Cache-Control', 'private, max-age=300');
       res.send(media.buffer);
     },
-    (res, error) => sendError(
-      res,
-      502,
-      'Failed to proxy Google Photos media item.',
-      { message: toErrorMessage(error) }
-    )
+    // Provider errors can contain signed URLs; never return or cache them.
+    (res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      return sendError(res, 502, 'Failed to proxy Google Photos media item.');
+    }
   ));
 
-  app.get('/api/admin/permanent-gallery', createAsyncRoute(async (req, res) => {
+  // ponytail: both views use the same projection; selection is one bounded observation.
+  const galleryRoute = selection => createAsyncRoute(async (req, res) => {
     const paging = galleryPageRequest(req.query);
     if (!paging) return sendError(res, 400, 'Invalid gallery scope, query, sort or paging (maximum 60 rows).');
     res.setHeader('Cache-Control', 'no-store');
-    return res.json(projectPermanentGallery({ collections,
+    let commentKeys;
+    if (paging.commentPresence !== 'any') {
+      try {
+        // The owner is synchronous, keeping comment and gallery observations in one event-loop turn.
+        commentKeys = typeof readPhotoCommentKeys === 'function' ? readPhotoCommentKeys() : null;
+        if (!(commentKeys instanceof Set)) return sendError(res, 503, 'Comment presence unavailable.');
+      } catch { return sendError(res, 503, 'Comment presence unavailable.'); }
+    }
+    const result = projectPermanentGallery({ collections, commentKeys,
       googlePhotos: googlePhotos.getCachedMediaItems({ readOnly: true, includeUnavailable: true, preserveMembership: true }),
-      excludedKeywords: state.excludedKeywords, ...paging }));
+      excludedKeywords: state.excludedKeywords, ...paging, ...(selection ? {page: 1, pageSize: 200} : {}) });
+    if (selection && result.status !== 'available') return sendError(res, 409, 'Library unavailable for selection.');
+    if (selection && result.matching > 200) return sendError(res, 409, 'More than 200 matches; narrow the query.');
+    return res.json(selection ? { ...result, capability: 'bounded-gallery-observation-v1' } : result);
+  });
+  app.get('/api/admin/permanent-gallery', galleryRoute(false));
+  app.get('/api/admin/permanent-gallery-selection', galleryRoute(true));
+
+  // A delayed browser request must never nominate an out-of-date photo.
+  // The current feed and the empty-state check belong to the server.
+  app.post('/api/photos/bootstrap', createAsyncRoute(async (_req, res) => {
+    if (state.activePhoto?.url || state.currentFrame?.primary?.url) return sendSuccess(res, 200);
+    const photos = getVisibleFeed();
+    const photo = photos[Math.floor(Math.random() * photos.length)];
+    if (!photo) return sendSuccess(res, 200);
+    if (!requireDispatcher(res, 'Photo selection dispatcher unavailable.')) return;
+    const command = decodeActivePhotoCommand(photo);
+    if (!command) return sendError(res, 500, 'Invalid feed photo.');
+    // dispatchCommand applies the resulting state synchronously before its first await.
+    await dispatchCommand(command);
+    return sendSuccess(res, 200);
   }));
 
   app.get('/api/photos', createAsyncRoute(async (req, res) => {
@@ -793,7 +828,7 @@ module.exports = function configureRoutes({
       }
     }
 
-    res.json(getVisibleFeed());
+    res.json(publicPhotos(getVisibleFeed()));
   }));
 
   app.post('/api/auth/google/credentials', createAsyncRoute(async (req, res) => {
@@ -807,6 +842,24 @@ module.exports = function configureRoutes({
       success: googlePhotos.saveGoogleCredentials(clientId, clientSecret)
     });
   }));
+
+  // Start only on an explicit same-origin form POST; never initiate a selection
+  // or change saved credentials while rendering the admin page.
+  app.post('/api/auth/google/picker', async (_req, res) => {
+    try {
+      const session = await googlePhotos.createPickerSessionUsingSavedAuthorization();
+      const picker = new URL(session.pickerUri);
+      if (picker.protocol !== 'https:' || picker.hostname !== 'photos.google.com'
+        || picker.username || picker.password || picker.port || picker.search || picker.hash
+        || picker.pathname === '/' || typeof session.id !== 'string' || !session.id) {
+        throw new Error('Invalid Google Picker session');
+      }
+      startPickerSessionPoller(session.id);
+      res.redirect(303, `${picker.toString().replace(/\/$/, '')}/autoclose`);
+    } catch {
+      res.status(503).send('Google Photos selection could not start. Existing authorization may need to be renewed; return to Lumina and check its Google Photos setup.');
+    }
+  });
 
   app.get('/api/auth/google/login', (_req, res) => {
     const redirectUri = isGoogleRedirectUri(googleRedirectUri);
@@ -917,6 +970,21 @@ module.exports = function configureRoutes({
     res.json(buildStateResponse());
   });
 
+  // Compare and start dispatch synchronously: every model intent consumes the token.
+  app.patch('/api/vision/model', createAsyncRoute(async (req, res) => {
+    if (!requireDispatcher(res)) return;
+    const { field, value, expectedRevision } = req.body || {};
+    if (!['model', 'fallbackModel'].includes(field) || typeof value !== 'string'
+      || typeof expectedRevision !== 'string' || !expectedRevision) {
+      return res.status(400).json({ error: 'A model field, value and revision are required.' });
+    }
+    if (!state.visionModelRevision || expectedRevision !== state.visionModelRevision) {
+      return res.status(409).json({ error: 'Vision settings changed; review before retrying.', state: buildStateResponse() });
+    }
+    await dispatchCommand(decodeStatePatchCommand({ visionConfig: { [field]: value } }));
+    return res.json(buildStateResponse());
+  }));
+
   // The comparison and dispatch initiation occur without an await between
   // them; the dispatcher changes the revision synchronously on every consent
   // intent, including legacy no-op revocations.
@@ -926,6 +994,7 @@ module.exports = function configureRoutes({
     if (typeof enabled !== 'boolean' || typeof expectedRevision !== 'string' || !expectedRevision) {
       return res.status(400).json({ error: 'A boolean and consent revision are required.' });
     }
+    if (enabled) return res.status(403).json({ error: 'Vision fallback cannot be enabled through the control interface.' });
     if (expectedRevision !== state.fallbackConsentRevision) {
       return res.status(409).json({ code: 'STALE_CONSENT_REVISION', error: 'Consent state changed; review before trying again.', state: buildStateResponse() });
     }
@@ -970,6 +1039,18 @@ module.exports = function configureRoutes({
   const knownCommentPhoto = url => getPhotoByUrl(collections, url, {
     [GOOGLE_PHOTOS_CATEGORY]: googlePhotos.getCachedMediaItems({ readOnly: true, includeUnavailable: true })
   });
+  app.get('/api/admin/photo-occurrence', privateCommentRoute(createAsyncRoute(async (req, res) => {
+    const url = req.query.url;
+    if (typeof url !== 'string' || !url.trim() || url.length > 8192) return sendError(res,400,'A bounded exact photo URL is required.');
+    if (typeof readOccurrenceCuration !== 'function') return sendError(res,503,'Occurrence reader unavailable.');
+    return res.json(readOccurrenceCuration(url));
+  })));
+  app.patch('/api/admin/photo-occurrence', privateCommentRoute(createAsyncRoute(async (req, res) => {
+    if (typeof writeOccurrenceCuration !== 'function') return sendError(res,503,'Occurrence writer unavailable.');
+    const result = writeOccurrenceCuration(req.body);
+    if (!result) return sendError(res,409,'Occurrence changed, is ambiguous or is no longer editable. Reload before saving.');
+    return res.json({saved:true, failedAnnouncements:result.failedAnnouncements});
+  })));
   app.get('/api/admin/photo-curation', privateCommentRoute(createAsyncRoute(async (/** @type {any} */ req, /** @type {any} */ res) => {
     const url = req.query.url;
     if (typeof url !== 'string' || !url.trim() || url.length > 8192) return sendError(res, 400, 'A bounded exact photo URL is required.');
@@ -1052,11 +1133,13 @@ module.exports = function configureRoutes({
       return;
     }
 
-    res.json(getPoolPhotos(name));
+    res.json(publicPhotos(getPoolPhotos(name)));
   });
 
   app.patch('/api/photos', createBatchCommandRoute({
     decode: decodePhotoPatchRequest,
+    allowNoop: true,
+    allowEmpty: false,
     invalidMessage: 'Invalid photo patch payload.',
     notFoundMessage: 'Photo URL not found in available photo collections.',
     emptyStatus: 404,
@@ -1065,7 +1148,7 @@ module.exports = function configureRoutes({
       ({ decoded }) => ensureKnownPhoto(decoded.responsePhoto.url)
     ],
     present: ({ decoded }) => ({
-      photo: decoded.responsePhoto
+      photo: publicPhoto(decoded.responsePhoto)
     })
   }));
 
@@ -1074,7 +1157,7 @@ module.exports = function configureRoutes({
     notFoundMessage,
     notFoundStatus,
     present: () => ({
-      activePhoto: state.activePhoto
+      activePhoto: publicPhoto(state.activePhoto)
     })
   });
 
@@ -1083,6 +1166,8 @@ module.exports = function configureRoutes({
       method: 'post',
       path: '/api/photos/rate',
       decode: (req) => decodePhotoRatingCommand(req.body),
+      allowNoop: true,
+      guards: [({ command }) => ensureKnownPhoto(command.payload.url)],
       invalidMessage: 'Invalid parameter: "url" must be a non-empty string and "rating" must be null (unrated) or an integer between 1 and 10.',
       notFoundMessage: 'Photo URL not found in curated collections.',
       present: ({ command }) => ({
@@ -1117,7 +1202,7 @@ module.exports = function configureRoutes({
     {
       method: 'patch',
       path: '/api/state',
-      decode: (req) => decodeStatePatchCommand(req.body),
+      decode: (req) => decodeUnguardedStatePatchCommand(req.body),
       invalidMessage: 'Invalid state patch payload.',
       allowNoop: true,
       send: (res, _status, body) => res.json(body),
@@ -1190,7 +1275,7 @@ module.exports = function configureRoutes({
       decode: decodePreviewPhotoRequest,
       unavailableMessage: 'Preview dispatcher unavailable.',
       present: () => ({
-        activePhoto: state.activePhoto
+        activePhoto: publicPhoto(state.activePhoto)
       })
     }
   ];
