@@ -53,7 +53,7 @@ function createFixtureCodec(directory, control = {}) {
   return module.exports;
 }
 
-async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, actualLayoutSockets = false, strictPhotoEdits = false, strictPoolDeletion = false, observeActivePhoto = false, emptyPlayback = false } = {}) {
+async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, actualLayoutSockets = false, strictPhotoEdits = false, strictPoolDeletion = false, googlePhotos = [], observeActivePhoto = false, emptyPlayback = false } = {}) {
   const app = express();
   const server = http.createServer(app);
   // Clock jumps must not simulate Socket.IO heartbeat failure.
@@ -143,7 +143,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
   const routesPath = path.join(__dirname, 'server/routes.js');
   const routeModule = { exports: {} }, nativeRequire = createRequire(routesPath);
   compileFunction(fs.readFileSync(routesPath, 'utf8'), ['module', 'require'], { filename: routesPath })(
-    routeModule, name => name === './services/googlePhotos.js' ? { getCachedMediaItems: () => [] }
+    routeModule, name => name === './services/googlePhotos.js' ? { getCachedMediaItems: () => googlePhotos }
       : name === './services/weather.js' ? {} : nativeRequire(name)
   );
   routeModule.exports({ app, state, collections, io, port: 0, dispatchCommand: dispatch,
@@ -4198,6 +4198,8 @@ async function runGalleryDuplicateLabels(browser) {
       const second=gallery.getByRole('checkbox',{name:'Select SHARED VISTA · item 2 on this page',exact:true});
       const open=gallery.getByRole('button',{name:'Open SHARED VISTA · item 2 on this page',exact:true});
       await expect(first).toBeVisible();await expect(second).toBeVisible();
+      await expect(gallery.getByRole('button',{name:/^Rate Shared Vista · item 1 on this page/})).toBeVisible();
+      await expect(gallery.getByRole('button',{name:/^Rate SHARED VISTA · item 2 on this page/})).toBeVisible();
       await expect(gallery.getByRole('checkbox',{name:'Select Unique Vista',exact:true})).toBeVisible();
       await second.focus();await remote.keyboard.press('Space');await expect(second).toBeChecked();await expect(first).not.toBeChecked();
       await open.focus();await remote.keyboard.press('Enter');
@@ -5159,6 +5161,123 @@ async function runGalleryComments(browser) {
   console.log('PASS: gallery private comments across scopes/pages/Back/direct navigation, compact keyboard editor, conflict/lost-ack safety, bounded session drafts and cold persistence');
 }
 
+async function runGalleryQuickRating(browser) {
+  const googleRows=[{id:'quick-google',url:'/api/google-photos/media/quick-google?w=100',title:'Private Google',loved:true}];
+  await withFixture(browser,async({page,fixture})=>{
+    const first={...photo('quick-a'),title:'Rating A',loved:true,rating:7};
+    const second={...photo('quick-b'),title:'Rating B',loved:true,rating:10};
+    fixture.collections.Edits=[first,second];
+    fixture.collections.Other=[];
+    fixture.saveLegacy();
+    fixture.collections.Other=[{...first,category:'Other'}];
+    const saved=fixture.readPersisted();saved.feeds.Other=structuredClone(fixture.collections.Other);
+    fixture.writePersistedFixture(saved);
+    fixture.commentStore.write(first,'Fixture note','');
+    const remote=await page.context().newPage();await remote.setViewportSize({width:320,height:800});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('local:Edits');
+      const grid=gallery.getByRole('list',{name:'Gallery thumbnails'});
+      const a=grid.getByRole('listitem').filter({hasText:'Rating A'});
+      const rateA=()=>a.getByRole('button',{name:/^Rate Rating A/});
+      await expect(rateA()).toContainText('7');
+      await rateA().focus();await remote.keyboard.press('Enter');
+      const quick=a.getByRole('region',{name:'Quick photo rating'});
+      const score=quick.getByLabel('Score',{exact:true});
+      await expect(score).toBeEnabled();
+      for (const width of [320,375,1280]) {
+        await remote.setViewportSize({width,height:850});
+        assert.equal(await gallery.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true,'quick rating fits Gallery');
+        for (const item of [rateA(),score,quick.getByRole('button',{name:'Save',exact:true})]) {
+          const box=await item.boundingBox();assert(box && box.width>=44 && box.height>=44,'rating touch target');
+        }
+      }
+      await remote.setViewportSize({width:320,height:800});
+      if (process.env.LUMINA_TEST_ARTIFACTS) await gallery.screenshot({path:path.join(captureDirectory,'gallery-quick-rating.png')});
+      const zoom=await remote.addStyleTag({content:'html { font-size: 200% !important; }'});
+      assert.equal(await gallery.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true,'quick rating reflows at 200%');
+      await zoom.evaluate(node=>node.remove());
+      await score.selectOption('9');await quick.getByRole('button',{name:'Save',exact:true}).click();
+      await expect.poll(()=>fixture.readPersisted().feeds.Edits[0].rating).toBe(9);
+      await expect(rateA()).toContainText('9');await expect(rateA()).toBeFocused();
+      assert.equal(fixture.readPersisted().feeds.Other[0].rating,9,'all matching local copies updated');
+      assert.equal(fixture.readPersisted().feeds.Edits[1].rating,10,'other photo unchanged');
+      assert.equal(fixture.commentStore.read(first).comment,'Fixture note');
+      await expect(score).toBeEnabled();await score.selectOption('null');await quick.getByRole('button',{name:'Save',exact:true}).click();
+      await expect.poll(()=>fixture.readPersisted().feeds.Edits[0].rating).toBe(null);
+      assert.equal(fixture.readPersisted().feeds.Other[0].rating,null);
+      await expect(score).toBeEnabled();await score.selectOption('8');fixture.persistence.afterRename=true;
+      await quick.getByRole('button',{name:'Save',exact:true}).click();
+      await expect(quick.getByRole('status')).toHaveText('Curation not confirmed');
+      assert.equal(fixture.readPersisted().feeds.Edits[0].rating,8,'save may have committed despite lost response');
+      await rateA().click();await expect(rateA()).toHaveAttribute('aria-label',/unconfirmed/);
+      await rateA().click();await expect(quick.getByRole('button',{name:'Retry save'})).toBeEnabled();
+      await quick.getByRole('button',{name:'Retry save'}).click();
+      await expect(quick.getByRole('status')).toHaveText('Curation saved locally');
+      await expect(rateA()).toContainText('8');
+      await expect(score).toBeEnabled();await score.selectOption('1');await quick.getByRole('button',{name:'Save',exact:true}).click();
+      await expect.poll(()=>fixture.readPersisted().feeds.Edits[0].rating).toBe(1);
+      await expect(rateA()).toContainText('1');
+      await gallery.getByText('Sort & filters').click();
+      await gallery.getByLabel('Saved score',{exact:true}).selectOption('1');
+      await expect(grid.getByRole('listitem')).toHaveCount(1);
+      await rateA().click();await expect(score).toBeEnabled();await score.selectOption('9');
+      await quick.getByRole('button',{name:'Save',exact:true}).click();
+      await expect(grid.getByRole('listitem')).toHaveCount(0);
+      await expect(gallery.getByRole('heading',{name:'Gallery results'})).toBeFocused();
+      await gallery.getByLabel('Saved score',{exact:true}).selectOption('any');
+      await expect(grid.getByRole('listitem')).toHaveCount(2);
+      await rateA().click();await expect(score).toBeEnabled();await score.selectOption('6');
+      await remote.evaluate(async url=>{
+        const observed=await fetch('/api/admin/photo-curation?url='+encodeURIComponent(url)).then(r=>r.json());
+        const response=await fetch('/api/admin/photo-curation',{method:'PATCH',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({url,patch:{rating:5},expected:observed.expected,capability:'curated-fields-v1'})});
+        if(!response.ok)throw new Error('Competing synthetic rating failed');
+      },first.url);
+      await quick.getByRole('button',{name:'Save',exact:true}).click();
+      await expect(quick.getByRole('status')).toContainText('conflict');
+      await quick.getByRole('button',{name:'Review in inspector'}).click();
+      const conflictDialog=remote.getByRole('dialog',{name:'Collection image inspector'});
+      const conflictEditor=conflictDialog.getByRole('region',{name:'Single-image curation'});
+      await conflictEditor.locator('summary').first().click();
+      await expect(conflictEditor.getByLabel('Saved score',{exact:true})).toHaveValue('6');
+      await conflictEditor.getByRole('button',{name:'Cancel curation edits'}).click();
+      await remote.keyboard.press('Escape');
+      assert.equal(fixture.readPersisted().feeds.Edits[0].rating,5,'conflicting quick draft did not overwrite newer rating');
+
+      const b=grid.getByRole('listitem').filter({hasText:'Rating B'});
+      await b.getByRole('button',{name:'Open Rating B',exact:true}).click();
+      const dialog=remote.getByRole('dialog',{name:'Collection image inspector'});
+      const editor=dialog.getByRole('region',{name:'Single-image curation'});
+      await editor.locator('summary').first().click();
+      await expect(editor.getByLabel('Permanent membership',{exact:true})).toBeEnabled();
+      await editor.getByLabel('Permanent membership',{exact:true}).selectOption('false');
+      await remote.keyboard.press('Escape');
+      const rateB=b.getByRole('button',{name:/^Rate Rating B/});await rateB.click();
+      const quickB=b.getByRole('region',{name:'Quick photo rating'});
+      await expect(quickB.getByRole('alert')).toContainText('Other edits are retained');
+      await expect(quickB.getByRole('button',{name:'Save',exact:true})).toBeDisabled();
+      await quickB.getByRole('button',{name:'Review in inspector'}).click();
+      await expect(editor.getByLabel('Permanent membership',{exact:true})).toHaveValue('false');
+      await editor.getByRole('button',{name:'Cancel curation edits'}).click();
+      await remote.keyboard.press('Escape');
+      assert.equal(fixture.readPersisted().feeds.Edits[1].loved,true,'other draft was not silently saved');
+
+      await gallery.getByLabel('Library').selectOption('google-cache');
+      const google=grid.getByRole('listitem').filter({hasText:'Private Google'});
+      await google.getByRole('button',{name:/^Rate Private Google/}).click();
+      const googleQuick=google.getByRole('region',{name:'Quick photo rating'});
+      await expect(googleQuick.getByRole('alert')).toBeVisible();
+      await expect(googleQuick.getByLabel('Score',{exact:true})).toBeDisabled();
+      assert.equal(googleRows[0].rating,undefined,'unsupported source was not edited');
+    } finally {await remote.close();}
+  },landscapePhotos(),{googlePhotos:googleRows});
+  console.log('PASS: compact Gallery rating, duplicate ownership, uncertain retry, drafts, source boundary and narrow layout');
+}
+
 async function runGalleryCurationEdit(browser) {
   await withFixture(browser,async({page,fixture})=>{
     fixture.collections.Edits=Array.from({length:72},(_,i)=>({...photo('edit-'+i),title:'Edit '+String(i+1).padStart(3,'0'),loved:true}));
@@ -5174,7 +5293,7 @@ async function runGalleryCurationEdit(browser) {
     const editor=dialog.getByRole('region',{name:'Single-image curation',exact:true});
     const score=editor.getByLabel('Saved score',{exact:true}),membership=editor.getByLabel('Permanent membership',{exact:true});
     const open=async i=>{await gallery.getByRole('button',{name:'Open '+title(i),exact:true}).click();await expect(dialog.locator('h4')).toContainText(title(i));};
-    const expand=async()=>{if(!await editor.locator('details').evaluate(el=>el.open))await editor.locator('summary').press('Enter');await expect(score).toBeEnabled();};
+    const expand=async()=>{if(!await editor.locator('details').first().evaluate(el=>el.open))await editor.locator('summary').first().press('Enter');await expect(score).toBeEnabled();};
     const save=async()=>{try {await editor.getByRole('button',{name:'Save curation',exact:true}).click({timeout:7000});}
       catch(error){console.log('CURATION SAVE FAILURE',await editor.innerText());await remote.screenshot({path:path.join(captureDirectory,'curation-failure.png')});throw error;}};
     const next=async i=>{await dialog.getByRole('button',{name:'Next image',exact:true}).click();await expect(dialog.locator('h4')).toContainText(title(i));};
@@ -5213,7 +5332,7 @@ async function runGalleryCurationEdit(browser) {
       await expect(gallery.locator('p[role="status"]')).toContainText('71 images');
       await gallery.getByLabel('Library').selectOption('local:Edits');await open(1);await expand();
       let readFail=true;await remote.route('**/api/admin/photo-curation?*',route=>readFail?route.fulfill({status:503,contentType:'application/json',body:'{"error":"Curation read unavailable"}'}):route.continue());
-      await next(2);if(!await editor.locator('details').evaluate(el=>el.open))await editor.locator('summary').press('Enter');await expect(editor.getByRole('alert')).toContainText('Curation read unavailable');await expect(score).toBeDisabled();
+      await next(2);if(!await editor.locator('details').first().evaluate(el=>el.open))await editor.locator('summary').first().press('Enter');await expect(editor.getByRole('alert')).toContainText('Curation read unavailable');await expect(score).toBeDisabled();
       readFail=false;await editor.getByRole('button',{name:'Retry loading curation'}).click();await expect(score).toBeEnabled();await remote.unroute('**/api/admin/photo-curation?*');
       await score.selectOption('6');fixture.persistence.fail=true;await save();await expect(editor.getByRole('alert')).toContainText('save not confirmed');await expect(score).toHaveValue('6');
       assert.equal(fixture.collections.Edits[1].rating,10);assert.equal(fixture.readPersisted().feeds.Edits[1].rating,10);
@@ -5224,7 +5343,7 @@ async function runGalleryCurationEdit(browser) {
       fixture.persistence.fail=true;await save();await expect(editor.getByRole('status')).toHaveText('Curation saved locally');
       fixture.persistence.fail=false;await expand();await expect(score).toHaveValue('8');assert.equal(fixture.collections.Edits[1].rating,8);
       other=await page.context().newPage();await enter(other);const og=other.locator('.permanent-gallery');await og.getByLabel('Library').selectOption('local:Edits');await og.getByRole('button',{name:'Open '+title(2),exact:true}).click();
-      const oe=other.getByRole('region',{name:'Single-image curation',exact:true});await oe.locator('summary').press('Enter');await expect(oe.getByLabel('Saved score',{exact:true})).toBeEnabled();
+      const oe=other.getByRole('region',{name:'Single-image curation',exact:true});await oe.locator('summary').first().press('Enter');await expect(oe.getByLabel('Saved score',{exact:true})).toBeEnabled();
       await score.selectOption('9');await oe.getByLabel('Saved score',{exact:true}).selectOption('7');await oe.getByRole('button',{name:'Save curation',exact:true}).click();await expect(oe.getByRole('status')).toHaveText('Curation saved locally');
       await save();await expect(editor.getByRole('status')).toHaveText('Curation conflict · draft retained');await expect(score).toHaveValue('9');assert.equal(fixture.collections.Edits[1].rating,7);
       await editor.getByRole('button',{name:'Keep curation draft against latest',exact:true}).click();assert.equal(fixture.readPersisted().feeds.Edits[1].rating,7);await save();await expect(editor.getByRole('status')).toHaveText('Curation saved locally');await expand();assert.equal(fixture.readReconstructed().Edits[1].rating,9);
@@ -5239,7 +5358,7 @@ async function runGalleryCurationEdit(browser) {
       await editor.getByRole('button',{name:'Cancel curation edits',exact:true}).click();await expect(score).toHaveValue('10');
       let delayed;await remote.route('**/api/admin/photo-curation?*',route=>new URL(route.request().url()).searchParams.get('url')===fixture.collections.Edits[3].url?(delayed=route):route.continue());
       await next(4);await expect.poll(()=>Boolean(delayed)).toBe(true);await next(5);await expand();await expect(score).toHaveValue('10');await delayed.continue();await expect(dialog.locator('h4')).toContainText(title(5));await expect(score).toHaveValue('10');await remote.unroute('**/api/admin/photo-curation?*');
-      fixture.curationExternal.push({...fixture.collections.Edits[5]});await next(6);await expect(editor.getByRole('status')).toContainText('Mixed local/external');if(!await editor.locator('details').evaluate(el=>el.open))await editor.locator('summary').press('Enter');await expect(score).toBeDisabled();await expect(editor.getByRole('button',{name:'Save curation'})).toBeDisabled();fixture.curationExternal.length=0;
+      fixture.curationExternal.push({...fixture.collections.Edits[5]});await next(6);await expect(editor.getByRole('status')).toContainText('Mixed local/external');if(!await editor.locator('details').first().evaluate(el=>el.open))await editor.locator('summary').first().press('Enter');await expect(score).toBeDisabled();await expect(editor.getByRole('button',{name:'Save curation'})).toBeDisabled();fixture.curationExternal.length=0;
       await remote.keyboard.press('Escape');await gallery.getByLabel('Library').selectOption('permanent');await open(3);await expand();
       await membership.selectOption('false');await save();await expect(dialog).toContainText('not on this page');await expect(dialog.locator('img')).toHaveCount(0);await remote.keyboard.press('Escape');await expect(dialog).toHaveCount(0);await expect(gallery.locator('p[role="status"]')).toContainText('70 images');
       await expect(gallery.locator('[aria-label="Temporary selection counts"]')).toContainText('1 selected');await expect(gallery.getByRole('heading',{name:'Gallery results'})).toBeFocused();
@@ -7568,6 +7687,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_RECONCILE_GUARDS==='1'){await runCurationReconciliationGuards(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_PENDING_CURATION==='1'){await runPendingCurationRefresh(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DIRECT_CURATION==='1'){await runDirectQuickRating(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_QUICK_RATING==='1'){await runGalleryQuickRating(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_CURATION_EDIT==='1'){await runGalleryCurationEdit(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_COMMENTS==='1'){await runGalleryComments(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_COMMENTS==='1'){

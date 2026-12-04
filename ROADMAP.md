@@ -1,8 +1,8 @@
 # Lumina Product Roadmap
 
-## Public release and direction — 1.1.96
+## Public release and direction — 1.1.97
 
-The public source is updated to the deployed 1.1.96 baseline. The server binds
+The latest released source is 1.1.97. The server binds
 to loopback; remote administration requires a separately authenticated HTTPS
 proxy. Google Photos Picker access depends on a valid user grant and provider
 availability. Recovering missing cached images is not guaranteed.
@@ -13,8 +13,13 @@ feeds are under development and are not included in this release. Exemplary
 functional and declarative implementation is a central objective: favor clear
 pure transformations and composition while keeping side effects explicit.
 
-Longer-term ideas include compact, ergonomic Gallery rating controls and optional
-sharing and discovery of feeds, images, ratings and comments across Lumina users.
+After 1.1.97, the source adds compact per-image Gallery rating for supported
+local photos, reusing the existing curation and conflict handling. This source
+change is not yet part of a numbered release; provider-owned and mixed images
+remain read-only.
+
+Longer-term ideas include optional sharing and discovery of feeds, images,
+ratings and comments across Lumina users.
 Participation and visibility should be explicit and privacy-preserving, with
 provider permissions respected; centralized, federated and DHT designs are open
 questions. These ideas are integrated with the roadmap, not automatically the

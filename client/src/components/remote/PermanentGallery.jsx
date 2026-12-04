@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { permanentGalleryRequest, readPermanentGallery, readGallerySelectionPreview, galleryThumbnailUrl, emptyGallerySelection, updateGallerySelection, GALLERY_SELECTION_LIMIT } from '../../state/permanentGallery.js';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { permanentGalleryRequest, readPermanentGallery, readGallerySelectionPreview, galleryThumbnailUrl, emptyGallerySelection, updateGallerySelection, GALLERY_SELECTION_LIMIT, findCurationEntry } from '../../state/permanentGallery.js';
 import './permanentGallery.css';
 import PhotoCommentEditor from './PhotoCommentEditor';
 import PhotoCurationEditor from './PhotoCurationEditor';
@@ -28,12 +28,20 @@ const orientationOptions = [['any','Any orientation'],['portrait','Recorded port
 const sourceOptions = [['any','Any source field'],['curated','Curated / default'],['google_photos','Google Photos'],['unsplash','Unsplash'],['wallhaven','Wallhaven'],['reddit','Reddit'],['picsum','Picsum'],['bing','Bing'],['tumblr','Tumblr'],['tumblr_tagged','Tumblr tagged'],['metmuseum','Met Museum'],['artic','Art Institute'],['nasa_apod','NASA APOD'],['midjourney_useapi','Midjourney'],['lexica','Lexica'],['ai','Midjourney or Lexica'],['other','Other recorded value'],['unknown','Missing / invalid']];
 const exclusionOptions = [['all','Any exclusion state'],['any','Any known exclusion'],['none','No known exclusions'],['banned','Banned rating'],['broken','Marked broken'],['keyword','Excluded keyword']];
 
+// ponytail: derive small rating cues from the existing curation session.
+const quickRatingCue = entry => entry?.uncertain ? 'unconfirmed'
+  : entry?.latest ? 'conflict' : entry && Object.keys(entry.draft).length ? 'unsaved' : '';
+const quickRatingScore = photo => photo.scoreState === 'scored' ? String(photo.savedScore) : 'Rate';
+
 function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
   const [request, setRequest] = useState({ page: 1, focus: Boolean(scopeRequest), scope: scopeRequest?.scope ?? 'permanent', ...defaultQuery, ...(scopeRequest?.source ? {source:scopeRequest.source} : {}) });
   const lastScopeRequest = useRef(scopeRequest);
   const [result, setResult] = useState({ status: 'loading' });
   const [draftQuery, setDraftQuery] = useState('');
   const [selected, setSelected] = useState(null);
+  const [quickUrl, setQuickUrl] = useState(null), quickId = useId();
+  const quickFocus = useRef(null), quickUrlRef = useRef(quickUrl), ratingButtons = useRef(new Map());
+  quickUrlRef.current = quickUrl;
   const [selection, setSelection] = useState(emptyGallerySelection);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [matchPreview, setMatchPreview] = useState(null);
@@ -97,7 +105,11 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
   }, [request]);
 
   useEffect(() => {
-    if (result.status !== 'loading' && request.focus && inspectorHistory.current === null) heading.current?.focus();
+    if (result.status !== 'loading' && request.focus && inspectorHistory.current === null) {
+      const button = ratingButtons.current.get(quickFocus.current);
+      quickFocus.current = null;
+      (button && !button.disabled ? button : heading.current)?.focus();
+    }
   }, [result, request]);
   useEffect(() => {
     if (selected === null || inspectorHistory.current !== 'open') return;
@@ -115,13 +127,14 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
 
   const page = result.data;
   // One transition marks old rows inert immediately, before the fetch effect starts.
-  const loadGallery = (patch, keepInspector = false) => {
+  const loadGallery = (patch, keepInspector = false, focus = true, focusUrl = null) => {
+    quickFocus.current = focusUrl;
     pendingRead.current?.abort();
     cancelPreview();
     returnScroll.current = null;
     if (!keepInspector) { setSelected(null); inspectedUrl.current = null; }
     setResult(previous => ({ status: 'loading', data: previous.data }));
-    setRequest(previous => ({ ...previous, inspectUrl:undefined, ...(typeof patch === 'function' ? patch(previous) : patch), focus: true }));
+    setRequest(previous => ({ ...previous, inspectUrl:undefined, ...(typeof patch === 'function' ? patch(previous) : patch), focus }));
   };
   // ponytail: direct entry reuses the existing gallery transition before paint.
   useLayoutEffect(() => {
@@ -130,7 +143,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
     if (scopeRequest) loadGallery({ scope: scopeRequest.scope, page: 1, expand: undefined, ...(scopeRequest.source ? {source:scopeRequest.source} : {}) });
   }, [scopeRequest]);
 
-  const changePage = (next, expand) => loadGallery({ page: next, expand }, expand !== undefined);
+  const changePage = (next, expand) => { setQuickUrl(null); loadGallery({ page: next, expand }, expand !== undefined); };
   const restoreGrid = () => {
     const thumbnail = thumbnails.current[returnIndex.current];
     const target = thumbnail && !thumbnail.disabled ? thumbnail : heading.current;
@@ -155,6 +168,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
   };
   const openImage = index => {
     if (result.status !== 'ready' || inspectorHistory.current !== null) return;
+    setQuickUrl(null);
     returnIndex.current = index; returnScroll.current = window.scrollY;
     window.history.pushState({ ...window.history.state, luminaGalleryInspector: true }, '');
     inspectorHistory.current = 'open'; setSelected(index);
@@ -183,7 +197,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
       inspectorHistory.current = null;
     };
   }, []);
-  const changeContext = patch => loadGallery({ ...patch, page: 1, expand: undefined });
+  const changeContext = patch => { setQuickUrl(null); loadGallery({ ...patch, page: 1, expand: undefined }); };
   const inspectorClosing = inspectorHistory.current === 'closing';
   const unavailable = ['unknown', 'unavailable'].includes(page?.status);
   const inspectorLabel = inspectorClosing ? 'Returning to Gallery'
@@ -192,11 +206,13 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
       ?? 'Image not on this page');
   const selectedPhoto = inspectorHistory.current === 'open' && result.status === 'ready' && !unavailable ? page?.photos[selected] : undefined;
   inspectedUrl.current = selectedPhoto?.url ?? null;
-  const refreshCuration = () => {
+  const refreshCuration = (savedUrl, {quick = false} = {}) => {
     // A save may settle after navigation. Refresh the current intent, not its old render.
-    const url = inspectedUrl.current;
+    const url = inspectedUrl.current, keepInspector = inspectorHistory.current === 'open';
+    const quickStillOpen = quick && quickUrlRef.current === savedUrl;
     loadGallery(previous => url ? { inspectUrl: url, expand: undefined }
-      : { inspectUrl: previous.inspectUrl, expand: previous.expand }, inspectorHistory.current === 'open');
+      : { inspectUrl: previous.inspectUrl, expand: previous.expand }, keepInspector,
+    !quick || quickStillOpen || keepInspector, quickStillOpen ? savedUrl : null);
   };
   const busy = result.status !== 'ready';
   const readyPage = !busy && page && !['unknown', 'unavailable'].includes(page.status);
@@ -361,21 +377,37 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
         : page.status === 'unknown' ? <p>Google cache availability unknown. No retained rows are known; this does not establish an empty or connected provider.</p>
         : (page.matching ?? page.total) === 0 ? <p>{page.total ? 'No images match this search.' : request.scope === 'permanent' ? 'No permanent images yet. Include an image in the Permanent collection to see it here.' : 'This stored collection is empty.'}</p> : <>
         <ul className="permanent-gallery-grid" aria-label="Gallery thumbnails">
-          {page.photos.map((photo, index) => <li key={photo.url}>
+          {page.photos.map((photo, index) => {
+            const entry=findCurationEntry(curationSession[0],photo.url);
+            const cue=quickRatingCue(entry), score=quickRatingScore(photo);
+            return <li key={photo.url}>
             <button ref={node => { thumbnails.current[index] = node; }} onClick={() => openImage(index)}
               disabled={busy} aria-label={controlName('Open',photo,index)} aria-expanded={selected === index}>
               <GalleryImage photo={photo} /><span className="gallery-card-title"><span title={photo.title}>{photo.title}</span></span>
             </button>
-            <label className="gallery-select-image">
-              <input type="checkbox" checked={selectedUrls.has(photo.url)} disabled={!readyPage}
-                aria-label={controlName('Select',photo,index)} onChange={event => {
-                  if (!readyPage) return;
-                  if (event.target.checked) addObserved([photo]); else removeObserved(photo.url);
-                }} />
-              {selectedUrls.has(photo.url) ? 'Selected' : 'Select image'}
-            </label>
+            <div className="gallery-card-actions">
+              <label className="gallery-select-image">
+                <input type="checkbox" checked={selectedUrls.has(photo.url)} disabled={!readyPage}
+                  aria-label={controlName('Select',photo,index)} onChange={event => {
+                    if (!readyPage) return;
+                    if (event.target.checked) addObserved([photo]); else removeObserved(photo.url);
+                  }} />
+                {selectedUrls.has(photo.url) ? 'Selected' : 'Select image'}
+              </label>
+              <button type="button" className="gallery-rate-toggle" disabled={!readyPage}
+                ref={node=>{if(node)ratingButtons.current.set(photo.url,node);else ratingButtons.current.delete(photo.url);}}
+                aria-label={`${controlName('Rate',photo,index)} · ${photo.scoreState==='scored' ? `saved score ${photo.savedScore}` : photo.scoreState}${cue ? ` · ${cue}` : ''}`}
+                aria-expanded={quickUrl===photo.url} aria-controls={quickUrl===photo.url ? `${quickId}-rating-${index}` : undefined}
+                onClick={()=>setQuickUrl(current=>current===photo.url?null:photo.url)}>
+                <span aria-hidden="true">★</span> {score}{cue&&<span aria-hidden="true"> · !</span>}
+              </button>
+            </div>
+            {quickUrl===photo.url && readyPage && <div id={`${quickId}-rating-${index}`}>
+              <PhotoCurationEditor url={photo.url} session={curationSession} quickGallery
+                onSaved={url=>refreshCuration(url,{quick:true})} onReview={()=>openImage(index)} />
+            </div>}
             <small>{photo.pool}{photo.exclusions.length > 0 && ` · ${photo.exclusions.join(' · ')}`}</small>
-          </li>)}
+          </li>;})}
         </ul>
         <nav aria-label="Collection pages">
           <button disabled={busy || page.page <= 1} onClick={() => changePage(page.page - 1)}>Previous page</button>
