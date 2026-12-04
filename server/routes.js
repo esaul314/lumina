@@ -238,7 +238,7 @@ module.exports = function configureRoutes({
     [GOOGLE_PHOTOS_CATEGORY]: applyPoolPolicy(
       new Date(),
       state.poolPolicies?.[GOOGLE_PHOTOS_CATEGORY]
-    )(googlePhotos.getCachedMediaItems()).map((photo) => ({
+    )(googlePhotos.getCachedMediaItems({ readOnly: true })).map((photo) => ({
       ...photo,
       category: GOOGLE_PHOTOS_CATEGORY
     }))

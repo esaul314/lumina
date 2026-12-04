@@ -204,6 +204,29 @@ async function proxyServer(t,f){
     });request.once('error',reject);
   });
 }
+test('photo feed GET leaves the Google cache untouched while returning the same visible rows',async t=>{
+  const f=fixture(t);
+  const rows=[{id:'STALE',rating:9,loved:true},{id:'MOCK_visible',url:'legacy',rating:8}];
+  fs.writeFileSync(f.cache,JSON.stringify(rows));
+  const before=fs.readFileSync(f.cache,'utf8');
+  const expected=f.getCachedMediaItems({readOnly:true}).map(row=>row.url);
+  assert.equal(expected.length,1,'the unavailable row is omitted only from playback');
+  const routesFile=path.resolve(__dirname,'../routes.js'),nativeRequire=createRequire(routesFile),moduleFixture={exports:{}};
+  compileFunction(fs.readFileSync(routesFile,'utf8'),['module','require'],{filename:routesFile})(moduleFixture,
+    name=>name==='./services/googlePhotos.js'?f:name==='./services/weather.js'?{}:nativeRequire(name));
+  const app=require('express')(),state={currentCategory:'Google Photos',poolPolicies:{},excludedKeywords:[]};
+  moduleFixture.exports({app,state,collections:{Scenic:[{url:'local-fixture',rating:8}]},getWeatherData:()=>null,setWeatherData(){}});
+  const server=http.createServer(app);
+  t.after(async()=>{const stopped=new Promise(resolve=>server.close(resolve));server.closeAllConnections();await stopped;});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const response=await fetch(`http://127.0.0.1:${server.address().port}/api/photos`);
+  assert.equal(response.status,200);
+  assert.deepEqual((await response.json()).map(row=>row.url),expected);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before,'a feed read must not repair or discard stored rows');
+  assert.equal(f.io.filter(([method])=>['writeFileSync','renameSync','unlinkSync'].includes(method)).length,0);
+  assert.equal(f.calls.length,0,'a feed read must not contact Google');
+});
+
 test('actual proxy HTTP rejects encoded path vocabulary and serves a valid later ID',async t=>{
   const f=fixture(t),request=await proxyServer(t,f),outside=path.join(f.directory,'outside.jpg');
   fs.writeFileSync(outside,'HTTP outside sentinel');fs.writeFileSync(path.join(f.media,'valid.jpg'),bytes);
