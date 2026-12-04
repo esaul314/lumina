@@ -197,7 +197,7 @@ test('explicit construction defers owned history, daemon schedules and listening
   assert.equal(h.history.length, 1);
   assert.deepEqual(h.timers.map(({ delay }) => delay), [3000, 5000, 5000, 10000]);
   assert.deepEqual(h.intervals.map(({ delay }) => delay), [900000, 1800000, 14400000]);
-  assert.deepEqual(h.calls, ['history.open', 'idle.start', 'pool.start', 'sensor.start', 'listen']);
+  assert.deepEqual(h.calls, ['listen', 'history.open', 'idle.start', 'pool.start', 'sensor.start']);
   assert.equal(application.server.listening, true);
 });
 
@@ -297,18 +297,20 @@ test('stop before start never acquires resources and disposal stays terminal wit
   assert.equal(h.calls.includes('listen'), false);
 });
 
-for (const stage of ['idle.start', 'pool.start', 'sensor.start', 'listen']) {
+for (const stage of ['history.open', 'idle.start', 'pool.start', 'sensor.start', 'listen']) {
   test(`partial startup failure at ${stage} still tears down every owned boundary`, async () => {
     const failure = new Error(stage), h = appFixture('production', { historyEnabled: true,
       failAt: { [stage]: () => { throw failure; } } });
     const app = h.exports.createApplication();
-    assert.throws(() => app.startServer(), error => error === failure);
+    if (stage === 'listen') assert.throws(() => app.startServer(), error => error === failure);
+    else app.startServer(); // Bound callback failures use the shared asynchronous error/cleanup path.
     await app.stopServer();
     assert.ok([...h.timers, ...h.intervals].every(handle => handle.cleared));
     assert.equal(app.server.listening, false);
-    for (const name of ['idle.stop', 'pool.stop', 'sensor.stop', 'kiosk.stop', 'history.close', 'io.close', 'http.close']) {
+    for (const name of ['idle.stop', 'pool.stop', 'sensor.stop', 'kiosk.stop', 'io.close', 'http.close']) {
       assert.equal(h.calls.includes(name), true, name);
     }
+    assert.equal(h.calls.includes('history.close'), !['listen','history.open'].includes(stage));
   });
 }
 
@@ -326,11 +328,10 @@ test('cleanup failures cannot skip sibling teardown and remaining resources can 
   assert.equal(h.calls.filter(name => name === 'history.close').length, 2);
 });
 
-test('queued schedules and a listen retry cannot restart a stopped application', async () => {
+test('queued schedules cannot restart an application after a server error', async () => {
   const h = appFixture('production'), app = h.exports.createApplication(); app.startServer();
   const errorHandler = app.server.listeners('error')[0];
   app.server.emit('error', Object.assign(new Error('busy'), { code: 'EADDRINUSE' }));
-  assert.equal(h.timers.some(({ delay }) => delay === 1000), true);
   await app.stopServer();
   const calls = [...h.calls], count = h.timers.length;
   [...h.timers, ...h.intervals].forEach(({ fn }) => fn());
@@ -338,6 +339,7 @@ test('queued schedules and a listen retry cannot restart a stopped application',
   await flush();
   assert.deepEqual(h.calls, calls);
   assert.equal(h.timers.length, count);
+  assert.equal(h.timers.some(({ delay }) => delay === 1000), false);
 });
 
 test('late sensor callbacks cannot write an already closed history resource', async () => {
@@ -345,6 +347,18 @@ test('late sensor callbacks cannot write an already closed history resource', as
   app.startServer(); await app.stopServer();
   h.captured.ecowitt.onReading({ indoor: null });
   assert.equal(h.calls.includes('history.record'), false);
+});
+
+test('real listener binds before any owned background work begins', async () => {
+  const h = appFixture('production', {realTransport:true, historyEnabled:true}), app = h.exports.createApplication();
+  try {
+    app.startServer();
+    assert.deepEqual([h.timers,h.intervals,h.history], [[],[],[]]);
+    assert.deepEqual(h.calls, ['listen']);
+    await new Promise(resolve => app.server.once('listening', resolve));
+    assert.equal(h.calls.includes('history.open'), true);
+    for (const name of ['idle.start','pool.start','sensor.start']) assert.equal(h.calls.includes(name), true);
+  } finally { await app.stopServer(); }
 });
 
 test('real loopback HTTP and Engine.IO handles close idempotently, including keepalive clients', async () => {
@@ -393,23 +407,53 @@ test('a fatal asynchronous server error exits through the same native cleanup ow
   await flush(); assert.deepEqual(exits, [1]); assert.equal(h.calls.includes('io.close'), true);
 });
 
-test('a real occupied loopback port uses a cancellable retry and leaves no listener after stop', async () => {
-  const occupied = require('node:http').createServer();
+test('a real occupied loopback port refuses a second writer before starting background work', async () => {
+  const occupied = require('node:http').createServer((_request, response) => response.end('incumbent'));
   await new Promise(resolve => occupied.listen(0, '127.0.0.1', resolve));
-  const h = appFixture('production', { realTransport: true, port: occupied.address().port });
+  const h = appFixture('production', { realTransport: true, historyEnabled: true, port: occupied.address().port });
   const app = h.exports.createApplication();
   try {
     const failure = new Promise(resolve => app.server.once('error', resolve));
     app.startServer(); assert.equal((await failure).code, 'EADDRINUSE');
-    const retry = h.timers.find(({ delay }) => delay === 1000); assert.ok(retry);
-    await app.stopServer(); retry.fn(); await flush();
-    assert.equal(retry.cleared, true); assert.equal(app.server.listening, false);
+    await app.stopServer(); await flush();
+    assert.equal(app.server.listening, false);
     assert.equal(h.calls.filter(name => name === 'listen').length, 1);
+    assert.deepEqual([h.timers, h.intervals, h.history], [[], [], []]);
+    for (const name of ['history.open','idle.start','pool.start','sensor.start','email']) assert(!h.calls.includes(name));
+    const origin = `http://127.0.0.1:${occupied.address().port}`;
+    assert.equal(await (await fetch(origin)).text(), 'incumbent');
   } finally {
     await app.stopServer();
-    await new Promise(resolve => occupied.close(resolve));
     occupied.closeAllConnections();
+    await new Promise(resolve => occupied.close(resolve));
   }
+});
+
+test('native entrypoint exits nonzero on a port collision after cleanup', async () => {
+  const h = appFixture('production'), exits = [];
+  sourceEntrypoint(h, { once() {}, exit: code => exits.push([code, h.calls.includes('io.close')]) });
+  h.exports.server.emit('error', Object.assign(new Error('busy'), { code:'EADDRINUSE' }));
+  await flush(); assert.deepEqual(exits, [[1, true]]);
+  assert.equal(h.timers.some(({ delay }) => delay === 1000), false);
+});
+
+test('null startup failures still close the bound listener and exit', async () => {
+  const h = appFixture('production', {failAt:{'sensor.start':()=>{throw null;}}}), exits = [];
+  sourceEntrypoint(h, {once() {}, exit:code=>exits.push(code)});
+  await flush(); assert.deepEqual(exits, [1]);
+  assert.equal(h.exports.server.listening, false);
+});
+
+test('failure during real-listener startup closes that listener without an unhandled error', async () => {
+  const h = appFixture('production', {realTransport:true, failAt:{'sensor.start':()=>{throw new Error('sensor failure');}}});
+  const app = h.exports.createApplication();
+  try {
+    const failure = new Promise(resolve => app.server.once('error', resolve));
+    app.startServer(); assert.match((await failure).message, /sensor failure/);
+    await app.stopServer();
+    assert.equal(app.server.listening, false);
+    assert.ok([...h.timers,...h.intervals].every(handle => handle.cleared));
+  } finally { await app.stopServer(); }
 });
 
 

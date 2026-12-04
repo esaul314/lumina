@@ -18,7 +18,6 @@ function createApplication() {
   const { createImageAnalysisRunner, createVisionAnalysisJobService } = require('./jobs/visionAnalysis.js');
 
   // Modular config and service imports
-  const { sendEmailAlert } = require('./services/notifier.js');
   const { screensaverState, buildFeedConfigsFromKeywords } = require('./config/state.js');
   const { defaultCuratedCollections, saveCuratedCollections } = require('./config/collections.js');
   const { loadCollectionsSnapshot, readPhotoCuration, commitPhotoCuration, commitOccurrenceCuration } = require('./config/collectionsCodec.js');
@@ -163,7 +162,7 @@ function createApplication() {
     return { valid: true, settings: config.ecowitt };
   };
 
-  let PORT = config.port ?? 5000;
+  const PORT = config.port ?? 5000;
   const access = createAccessBoundary({ getPort: () => server.address?.()?.port ?? PORT, remote: process.env.LUMINA_REMOTE_ORIGIN });
   const app = express();
   const server = http.createServer(app);
@@ -679,24 +678,11 @@ function createApplication() {
     ]
   });
 
-  // Self-healing EADDRINUSE conflict recovery boundary
-  const onServerError = (err) => {
+  // ponytail: a port collision is not a reason to start a second data writer.
+  const onServerError = err => {
     if (lifecycle !== 'running') return;
-    if (err.code === 'EADDRINUSE') {
-      const fallbackPort = parseInt(PORT, 10) + 1;
-      console.error(`Self-Healing: Port ${PORT} is already bound! Trying fallback port ${fallbackPort}...`);
-      sendEmailAlert(
-        '⚠️ LUMINA SYSTEM WARNING: Port Collision Intercepted',
-        `Port collision detected on default port ${PORT}.\n\nAction: Lumina is automatically healing by binding to fallback port ${fallbackPort}.`
-      );
-      PORT = fallbackPort;
-      ownedTimeout(() => {
-        server.listen(PORT, '127.0.0.1');
-      }, 1000);
-    } else {
-      console.error('Core Server Error:', err.message);
-      void stopServer().catch(error => console.error('Server cleanup failed:', error));
-    }
+    console.error('Core Server Error:', err instanceof Error ? err.message : 'Unknown startup or listener error.');
+    void stopServer().catch(error => console.error('Server cleanup failed:', error));
   };
   server.on('error', onServerError);
 
@@ -742,28 +728,33 @@ function createApplication() {
     if (lifecycle === 'stopped') throw new Error('Application is stopped; construct a fresh lifetime.');
     lifecycle = 'running';
     try {
-      openSensorHistory();
-      ownedInterval(updateServerWeather, 15 * 60 * 1000);
-      ownedTimeout(updateServerWeather, 3000);
-      ownedInterval(updateNewsSentiment, 30 * 60 * 1000);
-      ownedTimeout(updateNewsSentiment, 5000);
-
-      ownedTimeout(() => {
-        updateFeedsDaily().catch(err => console.error('Error in initial feed update:', err));
-      }, 5000);
-
-      ownedTimeout(() => {
-        triggerImageAnalysisBackground().catch(() => console.error('Error in initial background image analysis.'));
-      }, 10000);
-
-      ownedInterval(() => {
-        updateFeedsDaily().catch(err => console.error('Error in scheduled feed update:', err));
-      }, 4 * 60 * 60 * 1000);
-      idleDaemonRuntime.start();
-      poolScheduleRuntime.start();
-      sensorPlatform.start();
       server.listen(PORT, '127.0.0.1', () => {
-        console.log(`Lumina Core backend running at http://localhost:${PORT}`);
+        if (lifecycle !== 'running') return;
+        try {
+          openSensorHistory();
+          ownedInterval(updateServerWeather, 15 * 60 * 1000);
+          ownedTimeout(updateServerWeather, 3000);
+          ownedInterval(updateNewsSentiment, 30 * 60 * 1000);
+          ownedTimeout(updateNewsSentiment, 5000);
+
+          ownedTimeout(() => {
+            updateFeedsDaily().catch(err => console.error('Error in initial feed update:', err));
+          }, 5000);
+
+          ownedTimeout(() => {
+            triggerImageAnalysisBackground().catch(() => console.error('Error in initial background image analysis.'));
+          }, 10000);
+
+          ownedInterval(() => {
+            updateFeedsDaily().catch(err => console.error('Error in scheduled feed update:', err));
+          }, 4 * 60 * 60 * 1000);
+          idleDaemonRuntime.start();
+          poolScheduleRuntime.start();
+          sensorPlatform.start();
+          console.log(`Lumina Core backend running at http://localhost:${PORT}`);
+        } catch (error) {
+          server.emit('error', error);
+        }
       });
     } catch (error) {
       void stopServer().catch(cleanupError => console.error('Startup cleanup failed:', cleanupError));
