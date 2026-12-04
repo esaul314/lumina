@@ -31,8 +31,10 @@ rendered by Lumina. Your images, widgets, and layout will be your own.*
   attribution, and, with a compatible Ecowitt gateway, indoor temperature,
   humidity, pressure, and a small history chart.
 - **Curate from the couch.** Use the responsive remote to browse the gallery,
-  rate or exclude images, save favourites, adjust crops, manage feeds and
-  schedules, and keep private photo notes.
+  rate supported local images right in the Gallery, exclude images, save
+  favourites, adjust crops, manage feeds and schedules, and keep private notes.
+  Gallery rating uses the existing local curation controls; provider-owned or
+  mixed-source images remain read-only.
 - **Mix your sources.** Configure image pools using sources such as Reddit,
   Tumblr, Unsplash, Wallhaven, Picsum, Bing, NASA APOD, and museum collections,
   or select images with Google Photos Picker. Availability, provider policies,
