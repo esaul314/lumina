@@ -26,6 +26,16 @@ provider permissions respected; centralized, federated and DHT designs are open
 questions. These ideas are integrated with the roadmap, not automatically the
 next priority or promises of a particular delivery date.
 
+### License decision
+
+Choose an appropriate open-source license for Lumina: MIT and the GPL family
+are candidates, with the GPL version and terms to be chosen if that route is
+preferred. Before adopting one, confirm the authority to license contributions
+and account for third-party components and assets; then add the chosen license
+and update the README and relevant notices. A planned choice does not itself
+grant reuse or redistribution rights. Sequence this work alongside the existing
+roadmap rather than treating its addition as an automatic priority.
+
 The detailed portfolio and checkpoints below were last synchronized with the
 public 1.1.81 baseline; some statuses may have advanced since then. They remain
 as historical context until the public detail is reconciled.
