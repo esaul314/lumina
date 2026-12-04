@@ -182,12 +182,11 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
   io.on('connection', socket => {
     socket.on('report-tv-viewport', payload => { reportedViewport = payload; });
     socket.on('trigger-recrawl', payload => events.push({ event: 'trigger-recrawl', payload }));
-    if (observeActivePhoto) socket.on('set-active-photo', payload => events.push({ event: 'set-active-photo', payload }));
     socket.on('toggle-allow-openai-fallback', payload => events.push({ event: 'toggle-allow-openai-fallback', payload }));
     for (const event of ['change-scale-mode', 'toggle-split-portrait', 'toggle-align-time', 'toggle-align-weather', 'change-split-crop', 'change-night-percentage', 'change-theme', 'change-category']) {
       socket.on(event, payload => events.push({ event, payload }));
     }
-    const supported = new Set(['next-photo', 'mark-photo-broken', 'report-photo-metadata', ...(actualLayoutSockets ? ['change-scale-mode', 'toggle-split-portrait', 'change-split-crop'] : [])]);
+    const supported = new Set(['next-photo', 'mark-photo-broken', 'report-photo-metadata', ...(observeActivePhoto ? ['set-active-photo'] : []), ...(actualLayoutSockets ? ['change-scale-mode', 'toggle-split-portrait', 'change-split-crop'] : [])]);
     [...SOCKET_DURABLE_COMMAND_SPECS, ...(actualLayoutSockets ? SOCKET_STATE_PATCH_SPECS : [])].filter(spec => supported.has(spec.event)).forEach(spec => {
       socket.on(spec.event, payload => {
         events.push({ event: spec.event, payload });
@@ -7470,6 +7469,8 @@ async function runPhotoBootstrapSafety(browser) {
     await expect.poll(()=>normal.events.some(event=>event.event==='set-active-photo')).toBe(true);
     const selected=normal.events.find(event=>event.event==='set-active-photo').payload?.url;
     assert.ok(normal.collections.Fixture.some(photo=>photo.url===selected));
+    await expect.poll(()=>normal.state.activePhoto?.url).toBe(selected);
+    await expect.poll(()=>tv.evaluate(activeBackground)).toContain(selected);
   } finally {await normalContext.close();await normal.close();}
   console.log('PASS: photo bootstrap ignores stale responses and reads the current server feed');
 }
