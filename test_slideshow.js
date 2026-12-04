@@ -53,13 +53,13 @@ function createFixtureCodec(directory, control = {}) {
   return module.exports;
 }
 
-async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, actualLayoutSockets = false, strictPhotoEdits = false, strictPoolDeletion = false, observeActivePhoto = false } = {}) {
+async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, actualLayoutSockets = false, strictPhotoEdits = false, strictPoolDeletion = false, observeActivePhoto = false, emptyPlayback = false } = {}) {
   const app = express();
   const server = http.createServer(app);
   // Clock jumps must not simulate Socket.IO heartbeat failure.
   const io = new Server(server, { pingInterval: 1000000000, pingTimeout: 1000000000 });
   const state = {
-    currentCategory: category, activePhoto: photos[0], photosList: photos,
+    currentCategory: category, activePhoto: emptyPlayback ? null : photos[0], photosList: emptyPlayback ? [] : photos,
     theme: 'Zen Retreat', scaleMode: 'cover', splitPortrait: true, splitCropPercent: 50,
     widgets: { blueLightFilter: false, ...widgets }, slideshowInterval: INTERVAL, inactivityTimeout: 600000,
     alignTimeOfDay: false, alignWeather: false, nightPercentage: 50,
@@ -179,14 +179,14 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     else respond();
   });
   app.use(express.static(process.env.LUMINA_TEST_DIST || path.join(__dirname, 'client/dist')));
-  io.on('connection', socket => {
+  if (!observeActivePhoto) io.on('connection', socket => {
     socket.on('report-tv-viewport', payload => { reportedViewport = payload; });
     socket.on('trigger-recrawl', payload => events.push({ event: 'trigger-recrawl', payload }));
     socket.on('toggle-allow-openai-fallback', payload => events.push({ event: 'toggle-allow-openai-fallback', payload }));
     for (const event of ['change-scale-mode', 'toggle-split-portrait', 'toggle-align-time', 'toggle-align-weather', 'change-split-crop', 'change-night-percentage', 'change-theme', 'change-category']) {
       socket.on(event, payload => events.push({ event, payload }));
     }
-    const supported = new Set(['next-photo', 'mark-photo-broken', 'report-photo-metadata', ...(observeActivePhoto ? ['set-active-photo'] : []), ...(actualLayoutSockets ? ['change-scale-mode', 'toggle-split-portrait', 'change-split-crop'] : [])]);
+    const supported = new Set(['next-photo', 'mark-photo-broken', 'report-photo-metadata', ...(actualLayoutSockets ? ['change-scale-mode', 'toggle-split-portrait', 'change-split-crop'] : [])]);
     [...SOCKET_DURABLE_COMMAND_SPECS, ...(actualLayoutSockets ? SOCKET_STATE_PATCH_SPECS : [])].filter(spec => supported.has(spec.event)).forEach(spec => {
       socket.on(spec.event, payload => {
         events.push({ event: spec.event, payload });
@@ -196,6 +196,19 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     });
     if (!holdInitialSync) dispatcher.broadcastStateSync();
   });
+  if (observeActivePhoto) {
+    // Match the application composition: normalize the first snapshot before connecting.
+    dispatcher.refreshSnapshot();
+    const socketsPath = path.join(__dirname, 'server/sockets.js'), sockets = {exports:{}}, nativeRequire = createRequire(socketsPath);
+    compileFunction(fs.readFileSync(socketsPath, 'utf8'), ['module', 'require', 'console'], {filename:socketsPath})(sockets,
+      name => ['./services/notifier.js', './services/system.js', './socketLegacyCompatibility.js'].includes(name)
+        ? {} : nativeRequire(name), {log(){},warn(){},error:(...args)=>errors.push(args)});
+    sockets.exports({io,state,collections,dispatchCommand:command=>{
+      if (command.type === 'set-active-photo') events.push({event:'set-active-photo',payload:{url:command.payload.url}});
+      return dispatch(command);
+    },broadcastStateSync:dispatcher.broadcastStateSync,getLocalIpAddresses:()=>[],port:0,
+    resolveTvDisplayInfo:async()=>null,notifyMediaFailure:()=>{}});
+  }
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   return {
     state, collections, weather, events, errors, logs, persistence, dispatch, commentStore, environmentControl, sensorHistory, curationExternal,
@@ -7437,29 +7450,28 @@ async function runImageFeedsBlockedStorage(browser) {
 
 async function runPhotoBootstrapSafety(browser) {
   const first = {url:'/fixtures/race-a.svg',title:'Race A',category:'Fixture',rating:8};
-  const fixture = await createFixture([first], {observeActivePhoto:true});
-  fixture.state.activePhoto=null; fixture.state.photosList=[];
+  const fixture = await createFixture([first], {observeActivePhoto:true,emptyPlayback:true});
   fixture.collections.Other=[{url:'/fixtures/race-b.svg',title:'Race B',category:'Other',rating:8}];
   const context=await browser.newContext(), page=await context.newPage();
-  let release, reached, heldOnce=false;
-  const held=new Promise(resolve=>{release=resolve;}), requested=new Promise(resolve=>{reached=resolve;});
+  let release, responseReady=false, heldOnce=false;
+  const held=new Promise(resolve=>{release=resolve;});
   try {
     await context.route('**/*',route=>new URL(route.request().url()).origin===fixture.url ? route.continue() : route.abort());
     await page.route('**/api/photos*',async route=>{
       if (heldOnce) return route.continue();
-      heldOnce=true;const response=await route.fetch();reached();await held;await route.fulfill({response});
+      heldOnce=true;const response=await route.fetch();responseReady=true;await held;await route.fulfill({response});
     });
-    await page.goto(fixture.url+'/?mode=tv'); await requested;
+    await page.goto(fixture.url+'/?mode=tv'); await expect.poll(()=>responseReady,{timeout:15000}).toBe(true);
     await fixture.dispatch({type:'select-categories',payload:{categories:['Other']}});
     await expect.poll(()=>page.evaluate(activeBackground)).toContain('/fixtures/race-b.svg');
     const delivered=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/photos');
     release();await delivered;await page.waitForTimeout(500);
     assert.equal(fixture.events.some(event=>event.event==='set-active-photo' && event.payload?.url===first.url),false,
       'a superseded feed response must not select its photo');
+    assert.deepEqual(fixture.errors, []);
   } finally { release();await context.close();await fixture.close(); }
 
-  const normal=await createFixture(landscapePhotos(), {observeActivePhoto:true});
-  normal.state.activePhoto=null;normal.state.photosList=[];
+  const normal=await createFixture(landscapePhotos(), {observeActivePhoto:true,emptyPlayback:true});
   const normalContext=await browser.newContext(), tv=await normalContext.newPage();
   try {
     await normalContext.route('**/*',route=>new URL(route.request().url()).origin===normal.url ? route.continue() : route.abort());
@@ -7471,6 +7483,7 @@ async function runPhotoBootstrapSafety(browser) {
     assert.ok(normal.collections.Fixture.some(photo=>photo.url===selected));
     await expect.poll(()=>normal.state.activePhoto?.url).toBe(selected);
     await expect.poll(()=>tv.evaluate(activeBackground)).toContain(selected);
+    assert.deepEqual(normal.errors, []);
   } finally {await normalContext.close();await normal.close();}
   console.log('PASS: photo bootstrap ignores stale responses and reads the current server feed');
 }
