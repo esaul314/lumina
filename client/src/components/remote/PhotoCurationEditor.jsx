@@ -3,6 +3,12 @@ import { useLayoutEffect, useId, useState } from 'react';
 import { getPhotoCuration, setPhotoCuration, getPhotoOccurrences, setPhotoOccurrence } from '../../api/luminaClient.js';
 import { canRetainCuration, curationSavedValue, findCurationEntry, readCurationResult, updateCurationEntries, CURATION_DRAFT_LIMIT, curationBusy, curationReady, canReconcileCuration, canCancelCuration } from '../../state/permanentGallery.js';
 
+// ponytail: the same rating domain serves individual, quick and full curation.
+const ScoreOptions = ({ unchanged }) => <>
+  <option value="unchanged">{unchanged}</option><option value="null">Unrated</option>
+  {Array.from({length:10},(_,i)=><option key={i+1} value={i+1}>{i+1}{i===0?' · ban':''}</option>)}
+</>;
+
 function CurationOccurrences({occurrences}) {
   return <ul aria-label="Saved curation occurrences">{occurrences.map((row,index)=><li key={index}>{row.pool}{row.position !== undefined && ` · row ${row.position}`}: score {row.scoreState==='scored'?row.savedScore:row.scoreState}, membership {row.membership}</li>)}</ul>;
 }
@@ -69,8 +75,7 @@ function OccurrenceEditor({url, entries, setEntries, onSaved, disabled}) {
     </label>
     <label>Row score
       <select value={data.rating || 'unchanged'} disabled={locked||!selected} onChange={event=>set('rating',event.target.value)}>
-        <option value="unchanged">Leave unchanged</option><option value="null">Unrated</option>
-        {Array.from({length:10},(_,i)=><option key={i+1} value={i+1}>{i+1}{i===0?' · ban':''}</option>)}
+        <ScoreOptions unchanged="Leave unchanged" />
       </select>
     </label>
     <label>Row permanent membership
@@ -100,7 +105,7 @@ export function LegacyExternalCuration({photo, actions}) {
   </details>;
 }
 
-export default function PhotoCurationEditor({url, session, onSaved = () => {}, refreshKey, legacyControls, compactDeck = false}) {
+export default function PhotoCurationEditor({url, session, onSaved = () => {}, refreshKey, legacyControls, compactDeck = false, quickGallery = false, onReview = () => {}}) {
   const id=useId(), [retry,setRetry]=useState(0), [entries,setEntries]=session;
   const entry=findCurationEntry(entries,url), blocked=!canRetainCuration(entries,url);
   const update=action=>setEntries(current=>updateCurationEntries(current,{url,...action}));
@@ -139,6 +144,29 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
   const status=blocked?`Curation draft limit ${CURATION_DRAFT_LIMIT} reached. Save or cancel a retained draft.`
     : saving?'Saving curation…':(entry?.status==='loading'||entry?.request!==undefined)?'Loading saved curation…':entry?.uncertain?'Curation not confirmed':entry?.latest?'Curation conflict · draft retained'
       :entry?.error?'Curation not confirmed':dirty?'Unsaved curation':saved?.editable?'Curation saved locally':saved?.reason??'';
+  if (quickGallery) {
+    const otherDraft=Boolean(entry && Object.keys(entry.draft).some(field=>field!=='rating')
+      || entry?.occurrence?.dirty || entry?.occurrence?.uncertain || entry?.occurrence?.busy);
+    const quickEditable=editable && !otherDraft, quickRetry=retryOriginal && !otherDraft;
+    const ratingDraft=Boolean(entry && Object.hasOwn(entry.draft,'rating'));
+    return <section className="gallery-quick-rating" aria-label="Quick photo rating">
+      <div className="gallery-quick-controls">
+        <label htmlFor={`${id}-quick-rating`}>Score</label>
+        <select id={`${id}-quick-rating`} value={value('rating')} disabled={!quickEditable||saving}
+          onChange={event=>update({type:'edit',field:'rating',value:event.target.value})}>
+          <ScoreOptions unchanged="Mixed / unknown" />
+        </select>
+        <button type="button" className="remote-btn" disabled={busy||(!quickEditable&&!quickRetry)||!ratingDraft} onClick={save}>
+          {quickRetry ? 'Retry save' : 'Save'}
+        </button>
+      </div>
+      <small>All matching local copies · 1 bans playback.</small>
+      <div role="status" aria-live="polite" className="photo-comment-status">{status}</div>
+      {saved&&!saved.editable&&<p role="alert">{saved.reason}</p>}
+      {otherDraft&&<p role="alert">Other edits are retained in the inspector; review them before a quick save.</p>}
+      {(otherDraft||entry?.latest||entry?.uncertain||entry?.error||blocked)&&<button type="button" className="remote-btn" onClick={onReview}>Review in inspector</button>}
+    </section>;
+  }
   return <section aria-label="Single-image curation">
     <details key={url} className="photo-curation-disclosure" open={Boolean(entry?.expanded)}
       onToggle={event=>update({type:'expanded',expanded:event.currentTarget.open})}>
@@ -150,8 +178,7 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
         <label htmlFor={`${id}-rating`}>Saved score</label>
         <select id={`${id}-rating`} value={value('rating')} disabled={!editable||saving}
           onChange={event=>update({type:'edit',field:'rating',value:event.target.value})}>
-          <option value="unchanged">Unknown / mixed · leave unchanged</option><option value="null">Unrated</option>
-          {Array.from({length:10},(_,i)=><option key={i+1} value={i+1}>{i+1}{i===0?' · ban':''}</option>)}
+          <ScoreOptions unchanged="Unknown / mixed · leave unchanged" />
         </select>
         <label htmlFor={`${id}-loved`}>Permanent membership</label>
         <select id={`${id}-loved`} value={value('loved')} disabled={!editable||saving}
