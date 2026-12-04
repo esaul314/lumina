@@ -19,7 +19,7 @@ const {
  *   activeSecondPhoto?: PhotoValue;
  * }} PhotoState */
 /** @typedef {(photo: PhotoRecord) => PhotoRecord} PhotoUpdater */
-/** @typedef {{lastFeedUpdated?: number, throwOnError?: boolean, rejectDuplicateUrls?: boolean}} CollectionSaveOptions */
+/** @typedef {{lastFeedUpdated?: number, throwOnError?: boolean, rejectDuplicateUrls?: boolean, previousCollections?: PhotoCollections}} CollectionSaveOptions */
 
 /**
  * 🖼️ defaultCuratedCollections
@@ -105,7 +105,10 @@ function saveCuratedCollections(collections, state, options = {}) {
     saveCollectionsSnapshot({ jsonPath, collections, state, ...options });
     console.log('[Collections Config] Safely persisted curated_collections.json to disk.');
   } catch (err) {
-    console.error('[Collections Config] Failed to write curated_collections.json:', err.message);
+    // Fixed diagnostics keep private collection content out of logs.
+    console.error(err?.code === 'DUPLICATE_COLLECTION_URLS'
+      ? '[Collections Config] Collection save refused: duplicate photo URLs; changes may be in memory.'
+      : '[Collections Config] Failed to write curated_collections.json.');
     if (options.throwOnError) throw err;
   }
 }
@@ -126,6 +129,10 @@ function updatePhotoField(collections, state, url, updater, optionalRating) {
   const plan = projectPhotoFieldUpdate(collections, state, url, updater, optionalRating);
   if (!plan.changed) return false;
 
+  // Persist the pure projection first: a refused or failed write must not leave
+  // the legacy socket's in-memory view claiming an edit was saved.
+  saveCuratedCollections(plan.collections, state ? { ...state, ...plan.stateUpdates } : state, { throwOnError: true });
+
   // 1. Update collections database in place
   Object.assign(collections, plan.collections);
 
@@ -139,9 +146,6 @@ function updatePhotoField(collections, state, url, updater, optionalRating) {
   if (state && plan.stateUpdates.activeSecondPhoto !== undefined) {
     state.activeSecondPhoto = plan.stateUpdates.activeSecondPhoto;
   }
-
-  // 5. Save to disk
-  saveCuratedCollections(collections, state);
 
   return true;
 }
@@ -161,7 +165,7 @@ function updatePhotoRating(collections, state, url, rating) {
   const updated = updatePhotoField(collections, state, url, updater, numericRating);
   
   if (updated && process.env.NODE_ENV !== 'test') {
-    console.log(`[Collections Config] Saved photo rating ${numericRating} to curated_collections.json for URL: ${url}`);
+    console.log('[Collections Config] Saved photo rating');
   }
   return updated;
 }
@@ -179,7 +183,7 @@ function markPhotoBroken(collections, state, url) {
   const updated = updatePhotoField(collections, state, url, projectBrokenPhoto, 1);
   
   if (updated && process.env.NODE_ENV !== 'test') {
-    console.log(`[Collections Config] Marked photo as broken (rating=1, isBroken=true) for URL: ${url}`);
+    console.log('[Collections Config] Marked photo as broken');
   }
   return updated;
 }
@@ -200,7 +204,7 @@ function updatePhotoCrop(collections, state, url, cropPercent, cropPositionY) {
   const updated = updatePhotoField(collections, state, url, updater);
   
   if (updated && process.env.NODE_ENV !== 'test') {
-    console.log(`[Collections Config] Saved photo crop details for URL: ${url} - cropPercent: ${cropPercent}%, cropPositionY: ${cropPositionY}%`);
+    console.log('[Collections Config] Saved photo crop details');
   }
   return updated;
 }
@@ -220,7 +224,7 @@ function updatePhotoPreventPairing(collections, state, url, preventPairing) {
   const updated = updatePhotoField(collections, state, url, updater);
   
   if (updated && process.env.NODE_ENV !== 'test') {
-    console.log(`[Collections Config] Saved photo preventPairing ${preventPairing} for URL: ${url}`);
+    console.log('[Collections Config] Saved photo pairing preference');
   }
   return updated;
 }

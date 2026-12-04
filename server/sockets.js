@@ -1,9 +1,9 @@
 // @ts-check
 
 const { sendEmailAlert } = require('./services/notifier.js');
-const googlePhotos = require('./services/googlePhotos.js');
 const { getHostDisplayInfo } = require('./services/system.js');
 const { createSocketLegacyCompatibility } = require('./socketLegacyCompatibility.js');
+const { publicPhoto, publicSnapshot } = require('./domain/snapshot.js');
 const {
   SOCKET_COMMAND_LISTENER_SPECS,
 } = require('./domain/commands.js');
@@ -95,9 +95,10 @@ const runWithErrorBoundary = async (handler, onError) => {
 function createCommandListener({ dispatchCommand, decode, fallback, intercept, afterDispatch, onError }) {
   const runCommand = createCommandRunner({ dispatchCommand, fallback });
 
-  return async (payload) => {
+  return async (payload, acknowledge) => {
     const command = decode(payload);
     if (!command) {
+      if (typeof acknowledge === 'function') acknowledge({ success: false });
       return;
     }
 
@@ -111,7 +112,12 @@ function createCommandListener({ dispatchCommand, decode, fallback, intercept, a
       if (typeof afterDispatch === 'function') {
         await afterDispatch(result, command, payload);
       }
-    }, onError ? (error) => onError(error, command, payload) : undefined);
+      if (typeof acknowledge === 'function') acknowledge({ success: true });
+    }, async (error) => {
+      if (typeof acknowledge === 'function') acknowledge({ success: false });
+      if (onError) return onError(error, command, payload);
+      throw error;
+    });
   };
 }
 
@@ -215,15 +221,14 @@ module.exports = function configureSockets({
   broadcastStateSync,
   getLatestJobs = null,
   notifyMediaFailure = sendEmailAlert,
-  resolveTvDisplayInfo = getHostDisplayInfo,
-  refreshGooglePhotoUrl = googlePhotos.refreshMediaItemUrl
+  resolveTvDisplayInfo = getHostDisplayInfo
 }) {
   const broadcast = () => {
     if (typeof broadcastStateSync === 'function') {
       return broadcastStateSync();
     }
 
-    io.emit('state-sync', state);
+    io.emit('state-sync', publicSnapshot(state));
   };
   const compatibility = typeof dispatchCommand === 'function'
     ? null
@@ -245,7 +250,7 @@ module.exports = function configureSockets({
     console.log('Device connected to Lumina network:', socket.id);
 
     // Sync immediately on connect
-    socket.emit('state-sync', state);
+    socket.emit('state-sync', publicSnapshot(state));
     socket.emit('ip-info', {
       localIps: getLocalIpAddresses(),
       port
@@ -256,15 +261,38 @@ module.exports = function configureSockets({
       socket.emit('job-status', job);
     });
 
-    const emitGooglePhotoRefreshResponse = (mediaItemId, /** @type {{url?: string, error?: string}} */ payload) => {
-      socket.emit('active-google-photo-response', { mediaItemId, ...payload });
-    };
-
+    const acknowledgedStrictCommands = new Set(['rate-photo', 'set-photo-crop', 'set-photo-prevent-pairing', 'add-category', 'delete-category', 'update-excluded-keywords']);
     const listenForCommand = (spec) => {
-      registerSocketListeners(socket, [{
-        event: spec.event,
-        handler: createCommandListener({ dispatchCommand, ...spec })
-      }]);
+      const preview = spec.event === 'set-active-photo';
+      const run = createCommandListener({
+        dispatchCommand, ...spec,
+        ...(preview && typeof dispatchCommand === 'function' ? {
+          afterDispatch: (result) => {
+            if (!(result?.reducerResult?.events?.length || result?.reducerResult?.effects?.length)) {
+              throw new Error('Photo is not eligible for playback');
+            }
+          }
+        } : {})
+      });
+      if (preview) {
+        socket.on(spec.event, (payload, acknowledge) => Promise.resolve()
+          .then(() => run(payload, acknowledge))
+          .catch(buildSocketErrorLogger(spec.event)));
+        return;
+      }
+      if (!acknowledgedStrictCommands.has(spec.event)) {
+        registerSocketListeners(socket, [{ event: spec.event, handler: run }]);
+        return;
+      }
+      // The no-dispatch compatibility path cannot confirm storage.
+      socket.on(spec.event, (payload, acknowledge) => Promise.resolve().then(() => {
+        if (typeof dispatchCommand !== 'function') {
+          if (typeof acknowledge === 'function') acknowledge({ success: false });
+          console.error('[SOCKET EVENT] Command unavailable without the persistence dispatcher.');
+          return;
+        }
+        return run(payload, acknowledge);
+      }).catch(buildSocketErrorLogger(spec.event)));
     };
 
     const registerCommands = registerCommandSpecs(listenForCommand);
@@ -292,7 +320,7 @@ module.exports = function configureSockets({
         event: 'set-active-second-photo',
         handler: (photo) => {
           state.activeSecondPhoto = photo;
-          io.emit('second-photo-update', photo);
+          io.emit('second-photo-update', publicPhoto(photo));
         }
       },
       {
@@ -315,19 +343,6 @@ module.exports = function configureSockets({
             }
 
             broadcast();
-          }
-        })
-      },
-      {
-        event: 'get-active-google-photo',
-        handler: createAsyncListener({
-          handler: async ({ mediaItemId } = {}) => {
-            const freshUrl = await refreshGooglePhotoUrl(mediaItemId);
-            emitGooglePhotoRefreshResponse(mediaItemId, { url: freshUrl });
-          },
-          onError: (error, { mediaItemId } = {}) => {
-            console.error(`Socket Event: Failed to refresh Google Photo URL for item ${mediaItemId}:`, error.message);
-            emitGooglePhotoRefreshResponse(mediaItemId, { error: error.message });
           }
         })
       },

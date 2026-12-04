@@ -90,10 +90,11 @@ export function setScreensaverActive(active, { socket } = {}) {
   return runMutationPlan(screensaverMutation, active, { socket });
 }
 
-export function patchPhoto(body) {
+export function patchPhoto(body, { signal } = {}) {
   return requestJson('/api/photos', {
     method: 'PATCH',
-    body
+    body,
+    signal
   });
 }
 
@@ -123,9 +124,9 @@ export function createPool({ name, keywords }) {
   });
 }
 
-export function deletePool(name) {
+export function deletePool(name, options = {}) {
   return requestJson(`/api/pools/${encodeURIComponent(name)}`, {
-    method: 'DELETE'
+    method: 'DELETE', ...options
   });
 }
 
@@ -171,6 +172,14 @@ export function setPhotoComment(url, comment, expected) {
 }
 
 /** @param {string} url */
+export function getPhotoOccurrences(url) {
+  return readJson(`/api/admin/photo-occurrence?url=${encodeURIComponent(url)}`);
+}
+
+export function setPhotoOccurrence(body) {
+  return requestJson('/api/admin/photo-occurrence', {method:'PATCH',body});
+}
+
 export function getPhotoCuration(url) {
   return readJson(`/api/admin/photo-curation?url=${encodeURIComponent(url)}`);
 }

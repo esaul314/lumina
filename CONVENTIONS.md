@@ -134,12 +134,12 @@ and acceptance; Git/tests/reviews prove results.
 
 ### Execution and handoff
 
-First dispatch includes the full standing coding prompt, brief, baseline and
-execution/publication limits. In the same retained session, send only the new
-brief, baseline and changed constraints when continuity and unchanged rules/scope
-are verified. New/reset sessions, missing context or uncertain/changed rules
-require full grounding again. A session label isn't continuity proof. Shorter
-follow-ups never weaken coding standards or Fila's acceptance authority.
+Every coding or code-review delegation, including a follow-up in the same
+retained session, includes the complete standing functional-programming prompt
+from AGENTS.md, together with the relevant brief, baseline and execution/
+publication limits. Alex reaffirmed this on 2026-12-04 so no agent loses the
+primary quality objective. Direct work reads and applies the same prompt.
+Do not substitute ceremony for clear, compositional, tested code.
 
 ### Candidate verification
 

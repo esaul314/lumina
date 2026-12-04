@@ -28,7 +28,7 @@ function loadIsolated(filename, dependencies, globals = {}, onImport = () => {},
 }
 // App is executed with closed fixture imports, fake timers and the actual vision
 // job module. No private config load, history DB, provider or service is touched.
-function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport = false, port, collectionWriter, weatherService = {}, sentimentService = {}, environmentRefreshFactory, initialState, snapshotLoader, environmentSettings, environmentRead, historyStore, curationCodec = {}, consoleSink = quiet } = {}) {
+function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport = false, port, collectionWriter, weatherService = {}, sentimentService = {}, environmentRefreshFactory, initialState, snapshotLoader, environmentSettings, environmentRead, historyStore, curationCodec = {}, consoleSink = quiet, visionRestriction } = {}) {
   const captured = {}, timers = [], intervals = [], effects = [], calls = [], imports = [], history = [];
   const hit = name => { calls.push(name); failAt[name]?.(); };
   const state = initialState ?? {};
@@ -40,7 +40,7 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
   const capture = (name, result) => options => { captured[name] = options; return result; };
   const noop = () => {};
   const app = { use: noop };
-  let io = { emit: (...args) => effects.push(['emit', ...args]), close: async () => hit('io.close') };
+  let io = { engine: { use: noop }, emit: (...args) => effects.push(['emit', ...args]), close: async () => hit('io.close') };
   const server = realTransport
     ? require('node:http').createServer((_request, response) => response.end('fixture'))
     : Object.assign(new (require('node:events').EventEmitter)(), { listening: false });
@@ -65,11 +65,12 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
   const fakeJob = { getLatestJob: () => null };
   const dependencies = {
     express: Object.assign(() => app, { json: noop, static: noop }), http: { createServer: () => server },
-    'socket.io': { Server: function (_server, options) { if (realTransport) io = new (require('socket.io').Server)(server, options); return io; } }, cors: noop, path, os: { networkInterfaces: () => ({}) },
+    'socket.io': { Server: function (_server, options) { if (realTransport) io = new (require('socket.io').Server)(server, options); return io; } }, './accessBoundary.js': require('./accessBoundary.js'), path, os: { networkInterfaces: () => ({}) },
     './config/configLoader.js': { port: port ?? (realTransport ? 0 : undefined), sensorHistory: { enabled: historyEnabled } }, './config/env.js': { readEnvVar: () => '', persistEnvVars: entries => effects.push(['persist-env', entries]) },
     './jobs/recrawl.js': { createRecrawlJobService: capture('recrawl', fakeJob), executeRecrawlPass: capture('recrawlPass', Promise.resolve()) },
+    './jobs/jobService.js': require('./jobs/jobService.js'),
     './jobs/visionAnalysis.js': {
-      createImageAnalysisRunner: options => { captured.runnerOptions = options; captured.runner = vision.createImageAnalysisRunner(options); return captured.runner; },
+      createImageAnalysisRunner: options => { captured.runnerOptions = options; captured.runner = vision.createImageAnalysisRunner({ ...options, analysisRestricted: visionRestriction ?? options.analysisRestricted }); return captured.runner; },
       createVisionAnalysisJobService: capture('manual', fakeJob)
     },
     './services/photoComments.js': { createPhotoCommentStore: capture('comments', { read: () => ({ key: 'url:fixture', comment: '' }), write: (_photo, comment, expected) => { assert.equal(typeof expected,'string'); captured.commentExpected=expected; return { key: 'url:fixture', comment }; } }) },
@@ -80,7 +81,8 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
     './domain/dispatch.js': { createDomainDispatcher: capture('domain', dispatcher) },
     './domain/poolRetention.js': { applyPoolPolicy: () => values => values },
     './domain/selectors.js': { selectSmartPhotoFromFeed: options => require('./domain/selectors.js').selectSmartPhotoFromFeed({ ...options, rng: () => 0.3 }), getPhotoByUrl: require('./domain/selectors.js').getPhotoByUrl, buildBalancedFeed: ({ collections: values }) => values.A },
-    './domain/snapshot.js': { syncLegacySnapshot: (...args) => effects.push(['snapshot', ...args]) },
+    './domain/snapshot.js': { syncLegacySnapshot: (...args) => effects.push(['snapshot', ...args]), publicSnapshot: require('./domain/snapshot.js').publicSnapshot },
+    './runtime/occurrencePublication.js': require('./runtime/occurrencePublication.js'),
     './runtime/activeFeed.js': { createActiveFeedRuntime: () => activeFeed },
     './runtime/poolSchedule.js': { createPoolScheduleRuntime: () => ({ start: () => hit('pool.start'), stop: () => hit('pool.stop') }) },
     './runtime/environmentRefresh.js': { createEnvironmentRefreshRuntime: options => {
@@ -125,19 +127,50 @@ test('app binds and exports the same runner for daily, recrawl, manual and legac
   assert.deepEqual(effects, [], 'NODE_ENV=test must suppress real analysis and every downstream effect');
 });
 
-test('bootstrap10-second callback executes the bound runner with the concrete persistence/refresh/broadcast capabilities', async () => {
-  const { exports, timers, effects, state } = appFixture('production');
+test('bootstrap analysis is restricted before any provider or persistence effect', async () => {
+  const { exports, timers, effects } = appFixture('production');
   exports.startServer();
   const startup = timers.filter(({ delay }) => delay === 10000);
   assert.equal(startup.length, 1);
   startup[0].fn();
   await new Promise(setImmediate);
-  assert.deepEqual(effects.map(([effect]) => effect), ['analyze', 'persist', 'refresh', 'snapshot', 'emit']);
-  assert.equal(effects[1][1], exports.curatedCollections);
-  assert.equal(effects[1][2], state, 'app preserves the original persistence state argument');
-  assert.deepEqual(effects[2], ['refresh', ['A']]);
-  assert.equal(effects[4][1], 'state-sync');
-  assert.equal(effects[4][2], state);
+  assert.deepEqual(effects, []);
+});
+
+test('startup background analysis failure logs no exception details', async () => {
+  const errors = [];
+  const h = appFixture('production', {
+    collectionWriter: () => { throw new Error('https://fixture.invalid/photo?token=SYNTHETIC_SECRET'); },
+    consoleSink: { ...quiet, error: (...args) => errors.push(args) }, visionRestriction: false
+  });
+  const app = h.exports.createApplication();
+  try {
+    app.startServer();
+    h.timers.find(({ delay }) => delay === 10000).fn();
+    await new Promise(setImmediate);
+    assert.deepEqual(errors, [['Error in initial background image analysis.']]);
+  } finally {
+    await app.stopServer();
+  }
+});
+
+test('malformed collections do not disclose parse details at startup or daily timestamp check', () => {
+  const malformed = '{"key":SECRET42}';
+  let parseError;
+  try { JSON.parse(malformed); } catch (error) { parseError = error; }
+  assert.match(parseError.message, /SECRET42/);
+  const errors = [], warnings = [];
+  appFixture('test', {
+    snapshotLoader: () => ({ collections: { A: photos(1) }, persistedState: {}, parseError }),
+    consoleSink: { ...quiet, error: (...args) => errors.push(args) }
+  }).exports.createApplication();
+  const { readLastUpdatedTimestamp } = require('./runtime/environmentRefresh.js');
+  assert.equal(readLastUpdatedTimestamp({ jsonPath: 'fixture', fsImpl: {
+    existsSync: () => true, readFileSync: () => malformed
+  }, log: { warn: (...args) => warnings.push(args) } }), 0);
+  assert.equal(errors.length, 1);
+  assert.equal(warnings.length, 1);
+  assert.doesNotMatch(JSON.stringify([errors, warnings]), /SECRET42/);
 });
 
 
@@ -380,17 +413,17 @@ test('a real occupied loopback port uses a cancellable retry and leaves no liste
 });
 
 
-test('startup warns about duplicate runtime projection without claiming disk safety', () => {
-  for (const duplicatesRemoved of [true, false]) {
+test('startup warns that retained duplicate URLs prevent saves', () => {
+  for (const duplicatesDetected of [true, false]) {
     const warnings = [];
     const h = appFixture('test', {
       snapshotLoader: ({ defaultCollections }) => ({ collections: defaultCollections,
-        persistedState: { visionConfig: { apiUrl: 'https://vision.example.test' } }, duplicatesRemoved }),
+        persistedState: { visionConfig: { apiUrl: 'https://vision.example.test' } }, duplicatesDetected }),
       consoleSink: { ...quiet, warn: (...args) => warnings.push(args.join(' ')) }
     });
     h.exports.createApplication();
-    assert.equal(warnings.length, duplicatesRemoved ? 1 : 0);
-    if (duplicatesRemoved) assert.match(warnings[0], /in-memory.*later collection saves may discard/i);
+    assert.equal(warnings.length, duplicatesDetected ? 1 : 0);
+    if (duplicatesDetected) assert.match(warnings[0], /retained in memory.*saves are refused/i);
   }
 });
 
@@ -417,7 +450,7 @@ test('composition binds private comments to the existing file and known-photo ef
 
 // Reuse real composition adapters, command decoder/reducer and route registration.
 // Only the codec sink is injected; no filesystem, provider or listener is opened.
-test('strict policy failure/retry is narrow; unchanged patch/rating retain best-effort compatibility', async () => {
+test('strict policy and rating failures retry; unchanged widget patch retains legacy behavior', async () => {
   const { createRequire } = require('node:module');
   let unavailable = true, durable = null, writes = 0;
   const writerFile = path.join(__dirname, 'config/collections.js');
@@ -461,20 +494,20 @@ test('strict policy failure/retry is narrow; unchanged patch/rating retain best-
   assert.equal(writes, 1, 'no-op patch keeps legacy behavior, not a new durability guarantee');
   unavailable = true;
   const rating = { type: 'rate-photo', payload: { url: 'photo-0', rating: 4 } };
-  await dispatcher.dispatchCommand(rating);
+  await assert.rejects(dispatcher.dispatchCommand(rating), /saving could not be confirmed/);
   assert.equal(writes, 2);
   unavailable = false;
-  assert.deepEqual((await dispatcher.dispatchCommand(rating)).reducerResult.effects, []);
-  assert.equal(writes, 2, 'unchanged rating does not gain strict retry behavior');
+  assert.ok((await dispatcher.dispatchCommand(rating)).reducerResult.effects.some(effect => effect.type === 'persist'));
+  assert.equal(writes, 3, 'identical rating retry confirms durability');
   unavailable = true;
   const policy = { policy: { maxPhotos: 500 } };
   const failed = await invoke('/api/pools/:name', policy, { name: 'A' });
-  assert.equal(failed.status, 500); assert.match(failed.body.error, /Fixture disk unavailable/);
-  assert.equal(h.state.poolPolicies.A.maxPhotos, 500); assert.equal(writes, 3); assert.equal(durable, null);
+  assert.equal(failed.status, 500); assert.match(failed.body.error, /saving could not be confirmed/);
+  assert.equal(h.state.poolPolicies.A.maxPhotos, 500); assert.equal(writes, 4); assert.equal(durable.poolPolicies.A, undefined);
   unavailable = false;
   const retried = await invoke('/api/pools/:name', policy, { name: 'A' });
   assert.equal(retried.status, 200, JSON.stringify(retried.body));
-  assert.equal(writes, 4); assert.equal(durable.poolPolicies.A.maxPhotos, 500);
+  assert.equal(writes, 5); assert.equal(durable.poolPolicies.A.maxPhotos, 500);
 });
 
 test('actual socket registration contains ignored listener promises; old boundary exits Node', () => {
@@ -642,7 +675,7 @@ test('actual weather composition retains periodic cache, cold HTTP fails/retries
 
 // Badge contract: actual app adapters, REST/socket registration and codec, with
 // only task-owned paths. No daemon, private configuration or provider is opened.
-async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = false, oldDefault = false, oldWeight = false, disableConsentGuard = false, disabledMetadataGuard = false, sharedDir } = {}) {
+async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = false, oldDefault = false, oldWeight = false, disableConsentGuard = false, disabledMetadataGuard = false, sharedDir, socketConsole = quiet } = {}) {
   const os = require('node:os'), http = require('node:http');
   const { createRequire } = require('node:module');
   const dir = sharedDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-badge-'));
@@ -655,8 +688,19 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
   const source = fs.readFileSync(codecFile, 'utf8');
   // Disable only the badge serialization seam to reproduce the old weather-only writer.
   // No Git history/HEAD dependency: the negative control must survive candidate commits.
-  const code = oldWeight ? source.replace('unratedPlaybackWeight: normalizeUnratedPlaybackWeight(unratedPlaybackWeight),', '')
+  let code = oldWeight ? source.replace('unratedPlaybackWeight: normalizeUnratedPlaybackWeight(unratedPlaybackWeight),', '')
     : oldCodec ? source.replace(', qrcode: widgets.qrcode === true', '') : source;
+  if (disabledMetadataGuard) {
+    // Recreate both old layers: legacy adapter and codec without the disk guard.
+    const currentGuard = 'dedupeCollections(current.feeds ?? {}).duplicatesRemoved';
+    assert(code.includes(currentGuard), 'negative control must find disk guard');
+    code = code.replace(currentGuard, 'false');
+    // The current codec also rejects duplicate proposed collections.
+    // Disable both guards only in this old-writer negative control.
+    const proposedGuard = 'dedupeCollections(collections ?? {}).duplicatesRemoved';
+    assert(code.includes(proposedGuard), 'negative control must find proposed guard');
+    code = code.replace(proposedGuard, 'false');
+  }
   if (oldWeight) assert.notEqual(code, source);
   if (oldCodec) assert.notEqual(code, source, 'negative control must disable the writer field');
   compileFunction(code, ['module', 'require', 'process'], { filename: codecFile })(
@@ -685,6 +729,7 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
     const h = appFixture('test', { initialState: defaultState(), collectionWriter: writerModule.exports.saveCuratedCollections,
       snapshotLoader: options => codec.loadCollectionsSnapshot({ ...options, jsonPath }),
       curationCodec:{readPhotoCuration:options=>codec.readPhotoCuration({...options,jsonPath}),
+        commitOccurrenceCuration:(options,payload)=>codec.commitOccurrenceCuration({...options,jsonPath},payload),
         commitPhotoCuration:(options,payload)=>{if(failWrite)throw new Error('Fixture curation disk unavailable');return codec.commitPhotoCuration({...options,jsonPath},payload);}} });
     h.exports.createApplication();
     return h;
@@ -707,7 +752,7 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
   routes.exports({ ...h.captured.routes, app, dispatchCommand: dispatcher.dispatchCommand, broadcastStateSync: dispatcher.broadcastStateSync });
   const socketsFile = path.join(__dirname, 'sockets.js'), sockets = { exports: {} };
   compileFunction(fs.readFileSync(socketsFile, 'utf8'), ['module', 'require', 'console'], { filename: socketsFile })(sockets,
-    name => ['./services/googlePhotos.js', './services/notifier.js', './services/system.js'].includes(name) ? {} : createRequire(socketsFile)(name), quiet);
+    name => ['./services/googlePhotos.js', './services/notifier.js', './services/system.js'].includes(name) ? {} : createRequire(socketsFile)(name), socketConsole);
   let connection;
   const listeners = new Map(), socketEvents = [];
   sockets.exports({ ...h.captured.sockets, io: { on: (_event, callback) => { connection = callback; }, emit() {} },
@@ -745,7 +790,14 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
       });
       return { status: response.status, body: await response.json() };
     };
-    await run({ h, patch, policy, keyword, sourcePatch, consent, reconstruct, jsonPath, listeners, socketEvents, defaultState, dir,
+    const model = async (field, value, expectedRevision = h.state.visionModelRevision) => {
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/api/vision/model`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ field, value, expectedRevision })
+      });
+      return { status: response.status, body: await response.json() };
+    };
+    await run({ h, patch, policy, keyword, sourcePatch, consent, model, reconstruct, jsonPath, listeners, socketEvents, defaultState, dir, baseUrl: `http://127.0.0.1:${server.address().port}`,
       disk: () => JSON.parse(fs.readFileSync(jsonPath, 'utf8')), writes: () => writes,
       fail: value => { failWrite = value; }, onWrite: callback => { afterWrite = callback; } });
   } finally {
@@ -766,68 +818,102 @@ for (const value of [undefined, false, true]) {
   }, value === undefined ? {} : { raw: { widgets: { qrcode: value, weatherLocation: false, clock: false } } }));
 }
 
-test('fallback consent PATCH applies enable and revoke through real server dispatcher', () => withBadgeFixture(async f => {
-  for (const desired of [true, false]) {
-    const result = await f.patch({ allowOpenAiFallback: desired });
-    assert.equal(result.status, 200);
-    assert.equal(result.body.allowOpenAiFallback, desired);
-    assert.equal(f.h.state.allowOpenAiFallback, desired);
-  }
+test('fallback consent allows revocation and rejects remote enable', () => withBadgeFixture(async f => {
+  f.h.state.allowOpenAiFallback = true;
+  assert.equal((await f.patch({ allowOpenAiFallback: false })).status, 200);
+  assert.equal((await f.patch({ allowOpenAiFallback: true })).status, 500);
+  assert.equal((await f.consent({ enabled: true, expectedRevision: f.h.state.fallbackConsentRevision })).status, 403);
+  assert.equal(f.h.state.allowOpenAiFallback, false);
 }));
 
-test('conditional fallback consent fences delayed requests after a legacy no-op revoke', () => withBadgeFixture(async f => {
-  const oldRevision = f.h.state.fallbackConsentRevision;
-  assert.equal(typeof oldRevision, 'string');
+test('guarded Vision model writes reject delayed mutations and consume no-op revisions', () => withBadgeFixture(async f => {
+  const model = f.model;
+  for (const field of ['model', 'fallbackModel']) {
+    const revision = f.h.state.visionModelRevision;
+    let release;
+    const delayed = new Promise(resolve => { release = () => resolve(model(field, 'older', revision)); });
+    const newer = await model(field, 'newer', revision);
+    assert.equal(newer.status, 200);
+    release();
+    assert.equal((await delayed).status, 409);
+    assert.equal(f.h.state.visionConfig[field], 'newer');
+    assert.equal(f.disk().visionConfig[field], 'newer');
+    const beforeNoop = f.h.state.visionModelRevision;
+    assert.equal((await model(field, 'newer', beforeNoop)).status, 200);
+    assert.notEqual(f.h.state.visionModelRevision, beforeNoop);
+    assert.equal((await model(field, 'older', beforeNoop)).status, 409);
+  }
+  const revision = f.h.state.visionModelRevision;
+  await f.listeners.get('update-vision-config')({ model: 'legacy' });
+  assert.equal(f.h.state.visionModelRevision, revision);
+  assert.equal((await model('apiKey', 'SYNTHETIC', f.h.state.visionModelRevision)).status, 400);
+  assert.equal((await model('model', 'stale', '')).status, 400);
+  const beforeRestart = f.h.state.visionModelRevision;
+  require('./domain/dispatch.js').createDomainDispatcher(f.h.captured.domain);
+  assert.notEqual(f.h.state.visionModelRevision, beforeRestart);
+  assert.equal((await model('model', 'stale', beforeRestart)).status, 409);
+}));
+
+test('unguarded delayed and old-tab model writes preserve guarded models and other settings', () => withBadgeFixture(async f => {
+  const { createRequire } = require('node:module');
+  const filename = path.join(__dirname, 'socketLegacyCompatibility.js'), module = { exports: {} };
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['module', 'require'], { filename })(module, name =>
+    name === './config/collections.js' ? { saveCuratedCollections() {} } :
+      ['./services/googlePhotos.js', './config/env.js'].includes(name) ? {} : createRequire(filename)(name));
+  const legacy = module.exports.createSocketLegacyCompatibility({ io: { emit() {} }, state: f.h.state, collections: {}, broadcast() {} });
+  for (const field of ['model', 'fallbackModel']) {
+    const other = field === 'model' ? 'fallbackModel' : 'model';
+    const delayed = { [field]: 'stale', [other]: '' };
+    assert.equal((await f.model(other, `saved-${other}`)).status, 200);
+    assert.equal((await f.model(field, `saved-${field}`)).status, 200);
+    const revision = f.h.state.visionModelRevision;
+    assert.equal((await f.patch({ theme: 'legacy-theme', visionConfig: delayed })).status, 200);
+    await f.listeners.get('update-vision-config')(delayed);
+    await legacy.statePatch({ payload: { theme: 'legacy-compatible', visionConfig: { ...delayed, extra: 'retained' } } });
+    for (const key of ['model', 'fallbackModel']) {
+      assert.equal(f.h.state.visionConfig[key], `saved-${key}`);
+      assert.equal(f.disk().visionConfig[key], `saved-${key}`);
+    }
+    assert.equal(f.h.state.visionModelRevision, revision);
+    assert.equal(f.h.state.theme, 'legacy-compatible');
+    assert.equal(f.h.state.visionConfig.extra, 'retained');
+    const oldTab = { ...delayed, apiUrl: '', apiKey: '', fallbackUrl: '', fallbackApiKey: '' };
+    assert.equal((await f.patch({ theme: 'refused', visionConfig: oldTab })).status, 500);
+    await f.listeners.get('update-vision-config')(oldTab);
+    await assert.rejects(legacy.statePatch({ payload: { visionConfig: oldTab } }), /only be changed in local configuration/);
+    assert.equal(f.h.state.theme, 'legacy-compatible');
+    for (const key of ['model', 'fallbackModel']) {
+      assert.equal(f.h.state.visionConfig[key], `saved-${key}`);
+      assert.equal(f.disk().visionConfig[key], `saved-${key}`);
+    }
+  }
+}, { raw: { feeds: { A: [{ url: 'fixture' }] } } }));
+
+test('consent revisions fence stale revokes after a legacy no-op revoke', () => withBadgeFixture(async f => {
+  const old = f.h.state.fallbackConsentRevision;
   assert.equal((await f.patch({ allowOpenAiFallback: false })).status, 200);
-  const currentRevision = f.h.state.fallbackConsentRevision;
-  const [oldEpoch, oldSequence] = oldRevision.split(':');
-  const [currentEpoch, currentSequence] = currentRevision.split(':');
-  assert.equal(currentEpoch, oldEpoch);
-  assert.ok(BigInt(currentSequence) > BigInt(oldSequence), 'no-op consent intents advance ordering');
-  assert.notEqual(currentRevision, oldRevision);
-  const stale = await f.consent({ enabled: true, expectedRevision: oldRevision });
+  const current = f.h.state.fallbackConsentRevision;
+  assert.notEqual(current, old);
+  const stale = await f.consent({ enabled: false, expectedRevision: old });
   assert.equal(stale.status, 409);
   assert.equal(stale.body.code, 'STALE_CONSENT_REVISION');
-  assert.equal(stale.body.state.allowOpenAiFallback, false);
-  assert.equal(stale.body.state.fallbackConsentRevision, currentRevision);
+  assert.equal((await f.consent({ enabled: false, expectedRevision: current })).status, 200);
   assert.equal(f.h.state.allowOpenAiFallback, false);
-  assert.equal((await f.consent({ enabled: true })).status, 400);
-  assert.equal((await f.consent({ enabled: 'true', expectedRevision: currentRevision })).status, 400);
-  assert.equal(f.h.state.fallbackConsentRevision, currentRevision);
-  const accepted = await f.consent({ enabled: true, expectedRevision: currentRevision });
-  assert.equal(accepted.status, 200);
-  assert.equal(accepted.body.allowOpenAiFallback, true);
-  assert.notEqual(accepted.body.fallbackConsentRevision, currentRevision);
-  assert.equal((await f.consent({ enabled: false, expectedRevision: currentRevision })).status, 409);
 }));
 
-test('disabled consent guard exposes the delayed enable negative control', () => withBadgeFixture(async f => {
+test('legacy socket no-op revoke advances consent revision', () => withBadgeFixture(async f => {
   const stale = f.h.state.fallbackConsentRevision;
-  assert.equal((await f.patch({ allowOpenAiFallback: false })).status, 200);
-  const late = await f.consent({ enabled: true, expectedRevision: stale });
-  assert.equal(late.status, 200);
-  assert.equal(f.h.state.allowOpenAiFallback, true, 'the safety oracle detects a missing guard');
-}, { disableConsentGuard: true }));
-
-test('legacy socket no-op revoke invalidates a delayed conditional enable', () => withBadgeFixture(async f => {
-  const stale = f.h.state.fallbackConsentRevision;
-  assert.equal(f.h.state.allowOpenAiFallback, false);
   f.listeners.get('toggle-allow-openai-fallback')(false);
   await new Promise(setImmediate);
   assert.notEqual(f.h.state.fallbackConsentRevision, stale);
-  const result = await f.consent({ enabled: true, expectedRevision: stale });
-  assert.equal(result.status, 409);
-  assert.equal(f.h.state.allowOpenAiFallback, false);
+  assert.equal((await f.consent({ enabled: true, expectedRevision: stale })).status, 403);
 }));
 
 test('consent revisions change on dispatcher restart', () => withBadgeFixture(async f => {
   const previousBoot = f.h.state.fallbackConsentRevision;
   require('./domain/dispatch.js').createDomainDispatcher(f.h.captured.domain);
-  assert.notEqual(f.h.state.fallbackConsentRevision, previousBoot);
   assert.notEqual(f.h.state.fallbackConsentRevision.split(':')[0], previousBoot.split(':')[0]);
-  const stale = await f.consent({ enabled: true, expectedRevision: previousBoot });
-  assert.equal(stale.status, 409);
-  assert.equal(f.h.state.allowOpenAiFallback, false);
+  assert.equal((await f.consent({ enabled: false, expectedRevision: previousBoot })).status, 409);
 }));
 
 // Characterization, not a promise of durable consent: only revisions are
@@ -839,9 +925,10 @@ test('consent isolated process worker', { skip: !process.env.LUMINA_CONSENT_FIXT
   await withBadgeFixture(async f => {
     const revisionFile = path.join(dir, 'prior-revision');
     if (process.env.LUMINA_CONSENT_FIXTURE_PHASE === 'write') {
-      const result = await f.consent({ enabled: true, expectedRevision: f.h.state.fallbackConsentRevision });
+      f.h.state.allowOpenAiFallback = true; // Synthetic pre-existing grant.
+      const result = await f.consent({ enabled: false, expectedRevision: f.h.state.fallbackConsentRevision });
       assert.equal(result.status, 200);
-      assert.equal(f.h.state.allowOpenAiFallback, true);
+      assert.equal(f.h.state.allowOpenAiFallback, false);
       assert.equal(Object.hasOwn(f.disk(), 'allowOpenAiFallback'), false);
       fs.writeFileSync(revisionFile, result.body.fallbackConsentRevision);
     } else {
@@ -849,7 +936,7 @@ test('consent isolated process worker', { skip: !process.env.LUMINA_CONSENT_FIXT
       const previous = fs.readFileSync(revisionFile, 'utf8');
       assert.equal(f.h.state.allowOpenAiFallback, false);
       assert.notEqual(f.h.state.fallbackConsentRevision.split(':')[0], previous.split(':')[0]);
-      const stale = await f.consent({ enabled: true, expectedRevision: previous });
+      const stale = await f.consent({ enabled: false, expectedRevision: previous });
       assert.equal(stale.status, 409);
       assert.equal(stale.body.code, 'STALE_CONSENT_REVISION');
       assert.equal(f.h.state.allowOpenAiFallback, false);
@@ -877,14 +964,14 @@ test('session-only consent changes leave existing collection bytes untouched', (
   document.feeds.B = [{ ...document.feeds.A[0], title: 'Second occurrence' }];
   fs.writeFileSync(f.jsonPath, JSON.stringify(document));
   const before = fs.readFileSync(f.jsonPath);
-  for (const enabled of [true, false]) {
+  for (const enabled of [false, false]) {
     const result = await f.consent({ enabled, expectedRevision: f.h.state.fallbackConsentRevision });
     assert.equal(result.status, 200);
     assert.equal(result.body.allowOpenAiFallback, enabled);
     assert.equal(f.writes(), 0, 'a session-only change must not invoke the collection writer');
     assert.deepEqual(fs.readFileSync(f.jsonPath), before, 'unrelated duplicate membership remains byte-for-byte');
   }
-  assert.equal((await f.patch({ allowOpenAiFallback: true })).status, 200);
+  assert.equal((await f.patch({ allowOpenAiFallback: true })).status, 500);
   f.listeners.get('toggle-allow-openai-fallback')(false);
   await new Promise(setImmediate);
   assert.equal(f.h.state.allowOpenAiFallback, false);
@@ -910,22 +997,42 @@ test('consent optimisation never hides inherited or non-enumerable mixed setting
   let inspected = 0;
   const other = new Proxy({ theme: 'Different fixture' }, { ownKeys: target => { inspected++; return Reflect.ownKeys(target); } });
   const otherResult = reduceDomainCommand(state, { type: 'patch-state', payload: other }, { now: new Date(0), rng: () => 0 });
-  assert(otherResult.effects.some(effect => effect.type === 'persist'));
-  assert.equal(inspected, 0, 'unrelated patches keep their prior evaluation behavior');
+  assert.equal(otherResult.nextState.config.theme, 'Different fixture');
+  assert(!otherResult.effects.some(effect => effect.type === 'persist'), 'runtime-only theme does not rewrite the library');
+  assert.equal(inspected, 1, 'runtime-only classification inspects own keys');
 }));
+
+test('strict guarded Vision saves sanitize malformed collection errors', async () => {
+  const errors = [];
+  await withBadgeFixture(async f => {
+    const original = fs.readFileSync(f.jsonPath);
+    const malformed = '{"key":SECRET42}';
+    assert.throws(() => JSON.parse(malformed), error => /SECRET42/.test(error.message));
+    fs.writeFileSync(f.jsonPath, malformed);
+    const failed = await f.model('model', 'http-fixture');
+    assert.equal(failed.status, 500);
+    assert.equal(failed.body.error, 'Collection changes may be in memory; saving could not be confirmed.');
+    assert.equal(f.h.state.visionConfig.model, 'http-fixture');
+    assert.doesNotMatch(JSON.stringify([failed, errors]), /SECRET42/);
+    fs.writeFileSync(f.jsonPath, original);
+    assert.equal((await f.model('model', 'http-fixture')).status, 200);
+    assert.equal(f.disk().visionConfig.model, 'http-fixture');
+  }, { raw: { feeds: { A: [{ url: 'fixture' }] } }, socketConsole: { ...quiet, error: (...args) => errors.push(args) } });
+});
 
 test('session-only consent avoids the writer; mixed settings still report its failure', () => withBadgeFixture(async f => {
   f.fail(true); // Inject at the codec boundary, before real filesystem I/O.
   const initial = f.h.state.fallbackConsentRevision;
-  const consent = await f.consent({ enabled: true, expectedRevision: initial });
+  f.h.state.allowOpenAiFallback = true; // Synthetic pre-existing grant.
+  const consent = await f.consent({ enabled: false, expectedRevision: initial });
   assert.equal(consent.status, 200);
-  assert.equal(f.h.state.allowOpenAiFallback, true);
+  assert.equal(f.h.state.allowOpenAiFallback, false);
   assert.notEqual(f.h.state.fallbackConsentRevision, initial);
   assert.equal(f.writes(), 0);
   const revision = f.h.state.fallbackConsentRevision;
   const mixed = await f.patch({ allowOpenAiFallback: false, widgets: { qrcode: true } });
   assert.equal(mixed.status, 500);
-  assert.equal(mixed.body.error, 'Fixture disk unavailable');
+  assert.equal(mixed.body.error, 'Collection changes may be in memory; saving could not be confirmed.');
   assert.equal(f.h.state.allowOpenAiFallback, false);
   assert.equal(f.h.state.widgets.qrcode, true);
   assert.notEqual(f.h.state.fallbackConsentRevision, revision);
@@ -970,6 +1077,179 @@ for (const setting of ['qrcode', 'blueLightFilter', 'unratedPlaybackWeight']) {
     assert.equal(f.writes(), 3, 'identical retry invokes the writer');
   }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode:false, blueLightFilter:false }, unratedPlaybackWeight:10 } }));
 }
+
+test('weather location save protects duplicate memberships and retries after refusal and disk failure', () => withBadgeFixture(async f => {
+  const clean = f.disk(), duplicate = structuredClone(clean);
+  duplicate.feeds.B = [{ ...duplicate.feeds.A[0], title: 'Other occurrence' }];
+  const original = JSON.stringify(duplicate, null, 2) + '\n';
+  fs.writeFileSync(f.jsonPath, original);
+  const patch = { widgets: { weatherLocation: false } };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await f.patch(patch);
+    assert.equal(result.status, 500);
+    assert.match(result.body.error, /duplicate photo urls.*memory/i);
+    assert.equal(f.h.state.widgets.weatherLocation, false);
+    assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), original);
+  }
+  fs.writeFileSync(f.jsonPath, JSON.stringify(clean)); // Fixture-only conflict resolution.
+  f.fail(true);
+  const failed = await f.patch(patch);
+  assert.equal(failed.status, 500);
+  assert.match(failed.body.error, /saving could not be confirmed/i);
+  assert.equal(f.disk().widgets.weatherLocation, true);
+  f.fail(false);
+  assert.equal((await f.patch(patch)).status, 200);
+  assert.equal(f.disk().widgets.weatherLocation, false);
+  assert.equal(f.reconstruct().state.widgets.weatherLocation, false);
+  assert.equal(f.writes(), 4);
+  assert.equal((await f.patch({ widgets: { weatherLocation: true } })).status, 200);
+  assert.equal(f.disk().widgets.weatherLocation, true);
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { weatherLocation: true } } }));
+
+test('weather location save refuses duplicate memberships newly present in memory', () => withBadgeFixture(async f => {
+  const before = fs.readFileSync(f.jsonPath), collections = f.h.captured.domain.collections;
+  collections.B = [{ ...collections.A[0] }];
+  assert.equal((await f.patch({ widgets: { weatherLocation: false } })).status, 500);
+  assert.deepEqual(fs.readFileSync(f.jsonPath), before);
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { weatherLocation: true } } }));
+
+for (const [field, value] of [['rating', 7], ['cropPercent', 30], ['preventPairing', true], ['loved', true]]) {
+  test(`photo edit ${field} refuses duplicates and retries the identical REST request`, () => withBadgeFixture(async f => {
+    const clean = f.disk(), duplicate = structuredClone(clean);
+    duplicate.feeds.B = [{ ...duplicate.feeds.A[0], title: 'Other occurrence' }];
+    const original = JSON.stringify(duplicate, null, 2);
+    fs.writeFileSync(f.jsonPath, original);
+    const body = { url: 'old-fixture', [field]: value };
+    const request = async (payload, endpoint = '/api/photos', method = 'PATCH') => {
+      const response = await fetch(f.baseUrl + endpoint, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      return { status: response.status, body: await response.json() };
+    };
+    assert.equal((await request(body)).status, 500);
+    assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), original);
+    assert.equal(f.h.captured.domain.collections.A[0][field], clean.feeds.A[0][field]);
+    fs.writeFileSync(f.jsonPath, JSON.stringify(clean));
+    f.fail(true);
+    assert.equal((await request(body)).status, 500);
+    assert.equal(f.h.captured.domain.collections.A[0][field], clean.feeds.A[0][field]);
+    f.fail(false);
+    assert.equal((await request(body)).status, 200);
+    assert.equal(f.disk().feeds.A[0][field], value);
+    assert.equal(f.reconstruct().captured.domain.collections.A[0][field], value);
+    assert.equal((await request({ url: 'missing', [field]: value })).status, 404);
+    assert.equal((await request({ url: 'old-fixture' })).status, 404);
+    if (field === 'rating') assert.equal((await request(body, '/api/photos/rate', 'POST')).status, 200);
+  }, { raw: { feeds: { A: [{ url: 'old-fixture', rating: 8 }] } } }));
+}
+
+test('pool creation protects duplicate data and retries through REST and socket', () => withBadgeFixture(async f => {
+  const clean = f.disk(), duplicate = structuredClone(clean);
+  duplicate.feeds.B = [{ ...duplicate.feeds.A[0] }];
+  const original = JSON.stringify(duplicate);
+  fs.writeFileSync(f.jsonPath, original);
+  const body = { name: 'New', keywords: ['forest'] };
+  const request = async () => fetch(`${f.baseUrl}/api/pools`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const emit = () => new Promise(resolve => f.listeners.get('add-category')(body, resolve));
+  assert.equal((await request()).status, 500);
+  assert.deepEqual(await emit(), { success: false });
+  assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), original);
+  assert.equal(f.h.captured.domain.collections.New, undefined);
+  fs.writeFileSync(f.jsonPath, JSON.stringify(clean));
+  f.h.captured.domain.collections.B = [{ ...f.h.captured.domain.collections.A[0] }];
+  assert.equal((await request()).status, 500);
+  delete f.h.captured.domain.collections.B;
+  f.fail(true);
+  assert.equal((await request()).status, 500);
+  assert.equal(f.h.captured.domain.collections.New, undefined);
+  f.fail(false);
+  assert.equal((await request()).status, 201);
+  assert.deepEqual(f.disk().feeds.New, []);
+  assert.deepEqual(f.disk().searchKeywords.New, ['forest']);
+  assert.deepEqual(f.reconstruct().captured.domain.collections.New, []);
+  assert.equal((await request()).status, 409);
+  assert.deepEqual(await emit(), { success: false });
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] } } }));
+
+test('pool creation socket retry commits after a failed save', () => withBadgeFixture(async f => {
+  const body = { name: 'New', keywords: ['forest'] };
+  const emit = () => new Promise(resolve => f.listeners.get('add-category')(body, resolve));
+  f.fail(true);
+  assert.deepEqual(await emit(), { success: false });
+  assert.equal(f.h.captured.domain.collections.New, undefined);
+  f.fail(false);
+  assert.deepEqual(await emit(), { success: true });
+  assert.deepEqual(f.disk().feeds.New, []);
+  assert.deepEqual(f.reconstruct().captured.domain.collections.New, []);
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] } } }));
+
+test('pool deletion preserves disk and original memory duplicates and retries over REST and socket', () => withBadgeFixture(async f => {
+  const clean = f.disk(), duplicate = structuredClone(clean);
+  duplicate.feeds.B = [{ ...duplicate.feeds.Target[0] }];
+  const original = JSON.stringify(duplicate);
+  fs.writeFileSync(f.jsonPath, original);
+  const request = () => fetch(`${f.baseUrl}/api/pools/Target`, { method: 'DELETE' });
+  const emit = () => new Promise(resolve => f.listeners.get('delete-category')('Target', resolve));
+  assert.equal((await request()).status, 500);
+  assert.deepEqual(await emit(), { success: false });
+  assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), original);
+  assert.equal(f.h.captured.domain.collections.Target.length, 1);
+  fs.writeFileSync(f.jsonPath, JSON.stringify(clean));
+  // Both occurrences disappear from the candidate when Target is deleted.
+  f.h.captured.domain.collections.Target.push({ ...f.h.captured.domain.collections.Target[0] });
+  assert.equal((await request()).status, 500);
+  assert.equal(f.h.captured.domain.collections.Target.length, 2);
+  assert.deepEqual(f.disk(), clean);
+  f.h.captured.domain.collections.Target.pop();
+  f.fail(true);
+  assert.deepEqual(await emit(), { success: false });
+  assert.equal(f.h.captured.domain.collections.Target.length, 1);
+  assert.deepEqual(f.disk(), clean);
+  f.fail(false);
+  assert.deepEqual(await emit(), { success: true });
+  assert.equal(f.h.captured.domain.collections.Target, undefined);
+  assert.equal(f.disk().feeds.Target, undefined);
+  assert.equal(f.reconstruct().captured.domain.collections.Target, undefined);
+  assert.equal((await request()).status, 404);
+  assert.deepEqual(await emit(), { success: false });
+}, { raw: { feeds: { Target: [{ url: 'old-fixture' }], Keep: [{ url: 'keep-fixture' }] }, searchKeywords: { Target: ['forest'], Keep: ['keep'] } } }));
+
+test('pool deletion retries the identical REST request after a failed write', () => withBadgeFixture(async f => {
+  const request = () => fetch(`${f.baseUrl}/api/pools/Target`, { method: 'DELETE' });
+  f.fail(true);
+  assert.equal((await request()).status, 500);
+  assert.equal(f.h.captured.domain.collections.Target.length, 1);
+  f.fail(false);
+  assert.equal((await request()).status, 200);
+  assert.equal(f.disk().feeds.Target, undefined);
+}, { raw: { feeds: { Target: [{ url: 'old-fixture' }] }, searchKeywords: { Target: ['forest'] } } }));
+
+test('photo edit socket acknowledges duplicate refusal and identical retry', () => withBadgeFixture(async f => {
+  const clean = f.disk(), duplicate = structuredClone(clean);
+  duplicate.feeds.B = [{ ...duplicate.feeds.A[0] }];
+  const original = JSON.stringify(duplicate);
+  fs.writeFileSync(f.jsonPath, original);
+  const emit = () => new Promise(resolve => f.listeners.get('set-photo-crop')({ url: 'old-fixture', cropPercent: 30 }, resolve));
+  assert.deepEqual(await emit(), { success: false });
+  assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), original);
+  fs.writeFileSync(f.jsonPath, JSON.stringify(clean));
+  assert.deepEqual(await emit(), { success: true });
+  assert.equal(f.disk().feeds.A[0].cropPercent, 30);
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] } } }));
+
+test('photo edit refuses duplicates introduced in memory', () => withBadgeFixture(async f => {
+  const original = fs.readFileSync(f.jsonPath);
+  f.h.captured.domain.collections.B = [{ ...f.h.captured.domain.collections.A[0] }];
+  const response = await fetch(`${f.baseUrl}/api/photos`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: 'old-fixture', rating: 7 }) });
+  assert.equal(response.status, 500);
+  assert.deepEqual(fs.readFileSync(f.jsonPath), original);
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] } } }));
+
+test('photo edit external adapter reports an unconfirmed save without provider details', () => {
+  const h = appFixture('test'); h.exports.createApplication();
+  assert.throws(() => h.captured.domain.persistExternalPhotoEdit({ url: 'non-google-fixture', metadata: { loved: true } }),
+    /^Error: External photo changes may be in memory; saving could not be confirmed\.$/);
+});
 
 test('strict display save refuses proposed in-memory duplicates with clean disk', () => withBadgeFixture(async f => {
   const before = fs.readFileSync(f.jsonPath), collections = f.h.captured.domain.collections;
@@ -1351,7 +1631,7 @@ for (const kind of ['recrawl', 'vision', 'daily']) {
       const { createImageAnalysisRunner, createVisionAnalysisJobService } = require('./jobs/visionAnalysis.js');
       f.h.state.visionConfig = {apiUrl:'http://fixture.invalid'};
       const runner = createImageAnalysisRunner({ ...f.h.captured.runnerOptions,
-        isTestMode:() => false, log:quiet, analyzeImageContent:async () => tags,
+        analysisRestricted:false, isTestMode:() => false, log:quiet, analyzeImageContent:async () => tags,
         broadcastStateSync:() => { broadcasts++; } });
       const service = createVisionAnalysisJobService({state:f.h.state, collections, io:{emit() {}},
         getActiveCategories:() => ['A'], triggerImageAnalysisBackground:runner,
@@ -1433,7 +1713,7 @@ for (const fail of [true, false]) {
     f.h.state.visionConfig = {apiUrl:'http://fixture.invalid'};
     f.fail(fail);
     const runner = createImageAnalysisRunner({ ...f.h.captured.runnerOptions,
-      isTestMode:() => false, log:quiet, broadcastStateSync:() => { broadcasts += 1; } });
+      analysisRestricted:false, isTestMode:() => false, log:quiet, broadcastStateSync:() => { broadcasts += 1; } });
     const service = createVisionAnalysisJobService({state:f.h.state, collections,
       io:{emit:(event,payload) => events.push({event,payload})}, getActiveCategories:() => ['A'],
       triggerImageAnalysisBackground:runner, createJobId:() => 'fixture-vision'});
@@ -1496,7 +1776,7 @@ test('vision retry with no returned tags does not imply an earlier failed save w
   let analyze = true, id = 0;
   f.h.state.visionConfig = {apiUrl:'http://fixture.invalid'};
   const runner = createImageAnalysisRunner({ ...f.h.captured.runnerOptions,
-    isTestMode:() => false, log:quiet, analyzeImageContent:async () => analyze ? tags : null });
+    analysisRestricted:false, isTestMode:() => false, log:quiet, analyzeImageContent:async () => analyze ? tags : null });
   const service = createVisionAnalysisJobService({collections, io:{emit() {}},
     getActiveCategories:() => ['A'], triggerImageAnalysisBackground:runner,
     createJobId:() => `vision-retry-${++id}`});
@@ -1601,7 +1881,7 @@ test('owned daily callbacks log strict save failures without reporting success',
 test('concurrent guarded consent writes admit only one revision owner', () => withBadgeFixture(async f => {
   const revision = f.h.state.fallbackConsentRevision;
   const responses = await Promise.all([
-    f.consent({ enabled: true, expectedRevision: revision }),
+    f.consent({ enabled: false, expectedRevision: revision }),
     f.consent({ enabled: false, expectedRevision: revision })
   ]);
   assert.deepEqual(responses.map(response => response.status).sort(), [200, 409]);
@@ -2100,6 +2380,17 @@ test('assembled curation composition wires current read-only ownership, actual f
 },{raw:{feeds:{A:[{url:'curated-fixture',rating:6,loved:false,title:'Existing',cropPercent:20}]}}}));
 
 
+test('assembled occurrence composition exposes and commits one observed local row',()=>withBadgeFixture(async f=>{
+  const url='curated-fixture', routes=f.h.captured.routes;
+  f.h.state.currentCategory='A'; f.h.state.photosList=[{...f.h.captured.domain.collections.A[0]}]; f.h.state.activePhoto=f.h.state.photosList[0];
+  const view=routes.readOccurrenceCuration(url);
+  assert.equal(view.editable,true,view.reason); assert.equal(view.occurrences.length,2);
+  const target=view.occurrences[1];
+  const result=routes.writeOccurrenceCuration({url,pool:target.pool,index:target.index,expected:target.expected,savedExpected:target.savedExpected,patch:{rating:7}});
+  assert.ok(result);assert.equal(f.disk().feeds.A[0].rating,6);assert.equal(f.disk().feeds.A[1].rating,7);
+  assert.equal(f.h.captured.domain.collections.A[0].rating,6);assert.equal(f.h.captured.domain.collections.A[1].rating,7);
+},{raw:{feeds:{A:[{url:'curated-fixture',rating:6,title:'first'},{url:'curated-fixture',rating:4,title:'second'}]}}}));
+
 test('actual news composition publishes strict status in snapshots and refuses a held legacy completion after stop',async()=>{
   const {createEnvironmentRefreshRuntime}=require('./runtime/environmentRefresh.js');let finish;
   const held=new Promise(resolve=>finish=resolve);let next=Promise.resolve('<rss><channel><item><title>Peace and Innovation</title></item></channel></rss>');
@@ -2180,3 +2471,317 @@ for (const fail of [false,true]) {
     else { assert.equal(f.disk().feeds.A[0].isBroken,true);assert.equal(f.disk().feeds.A[0].rating,1); }
   }, {raw:{feeds:{A:[{url:'broken-fixture',rating:8},{url:'healthy-fixture',rating:8}]}}}));
 }
+
+
+test('public Vision projection excludes URL secrets and unknown fields on HTTP and socket', () => withBadgeFixture(async f => {
+  const config = { apiUrl:'https://SYNTHETIC_USER:SYNTHETIC_PASS@primary.invalid/SYNTHETIC_PATH?token=SYNTHETIC_QUERY#SYNTHETIC_HASH',
+    fallbackUrl:'https://fallback.invalid/SYNTHETIC_FALLBACK_PATH', apiKey:'SYNTHETIC_KEY', fallbackApiKey:'SYNTHETIC_FALLBACK_KEY',
+    model:'https://model.invalid/SYNTHETIC_MODEL', fallbackModel:'SYNTHETIC_FALLBACK_MODEL', extra:{secret:'SYNTHETIC_UNKNOWN'} };
+  f.h.state.visionConfig = { ...config };
+  const expected = {model:'',fallbackModel:'',hasModel:true,hasFallbackModel:true,hasApiUrl:true,hasFallbackUrl:true,
+    hasApiKey:true,hasFallbackApiKey:true,secretUpdateMode:'local-only'};
+  for (const route of ['/api/state','/api/config']) {
+    const response = await fetch(f.baseUrl + route);
+    const body = await response.json();
+    assert.deepEqual((body.state || body).visionConfig, expected);
+    assert.doesNotMatch(JSON.stringify(body), /SYNTHETIC_/);
+  }
+  const before = f.h.effects.length;
+  const saved = await f.model('model', 'fixture-model');
+  assert.equal(saved.status, 200);
+  const broadcasts = f.h.effects.slice(before).filter(([kind, event]) => kind === 'emit' && event === 'state-sync');
+  assert.ok(broadcasts.length > 0, 'Saving a model emits state-sync');
+  for (const [, , snapshot] of broadcasts) {
+    assert.deepEqual(snapshot.visionConfig, expected);
+    assert.doesNotMatch(JSON.stringify(snapshot), /SYNTHETIC_/);
+  }
+  const { publicSnapshot } = require('./domain/snapshot.js');
+  assert.deepEqual(publicSnapshot({visionConfig:config, config:{visionConfig:config}}).config.visionConfig, expected);
+  assert.deepEqual(publicSnapshot({visionConfig:'SYNTHETIC_INVALID'}).visionConfig,
+    {model:'',fallbackModel:'',hasModel:false,hasFallbackModel:false,hasApiUrl:false,hasFallbackUrl:false,hasApiKey:false,hasFallbackApiKey:false,secretUpdateMode:'local-only'});
+  assert.equal(config.extra.secret, 'SYNTHETIC_UNKNOWN');
+}, {raw:{feeds:{A:[{url:'fixture'}]}}}));
+
+test('legacy Socket.IO revoke and re-enable invalidates pending fallback transfers', () => withBadgeFixture(async f => {
+  const http = require('node:http'), { Server } = require('socket.io');
+  const { io: connect } = require('../client/node_modules/socket.io-client');
+  const { createRequire } = require('node:module');
+  const legacyFile = path.join(__dirname, 'socketLegacyCompatibility.js'), legacy = {exports:{}};
+  compileFunction(fs.readFileSync(legacyFile,'utf8'), ['module','require'], {filename:legacyFile})(legacy, name =>
+    name === './config/collections.js' ? {saveCuratedCollections(){}} :
+      ['./services/googlePhotos.js','./config/env.js'].includes(name) ? {} : createRequire(legacyFile)(name));
+  const socketFile = path.join(__dirname,'sockets.js'), sockets = {exports:{}};
+  compileFunction(fs.readFileSync(socketFile,'utf8'), ['module','require','console'], {filename:socketFile})(sockets, name =>
+    name === './socketLegacyCompatibility.js' ? legacy.exports :
+      ['./services/googlePhotos.js','./services/notifier.js','./services/system.js'].includes(name) ? {} : createRequire(socketFile)(name), quiet);
+  let stage = '', release, entered, fallbackPosts = 0;
+  const provider = http.createServer(async (req,res) => {
+    if ((stage === 'discovery' && req.url === '/primary/models') || (stage === 'primary' && req.url === '/primary/chat/completions')) {
+      entered(); await new Promise(resolve => { release = resolve; });
+    }
+    if (req.url === '/primary/models') { res.setHeader('content-type','application/json'); return res.end(JSON.stringify({data:stage === 'discovery' ? [] : [{id:'fixture-vl'}]})); }
+    if (req.url === '/photo') return res.end('SYNTHETIC_PHOTO');
+    if (req.url === '/primary/chat/completions') { req.resume(); res.writeHead(503); return res.end(); }
+    if (req.url === '/fallback/chat/completions') { fallbackPosts++; req.resume(); res.setHeader('content-type','application/json'); return res.end(JSON.stringify({choices:[{message:{content:'{"isSunny":true}'}}]})); }
+    res.writeHead(404); return res.end();
+  });
+  const transport = http.createServer(), io = new Server(transport);
+  let client;
+  try {
+    await new Promise(resolve=>provider.listen(0,'127.0.0.1',resolve));
+    await new Promise(resolve=>transport.listen(0,'127.0.0.1',resolve));
+    const base = `http://127.0.0.1:${provider.address().port}`;
+    f.h.state.visionConfig = {apiUrl:`${base}/primary`,model:'fixture-vl',fallbackUrl:`${base}/fallback`,
+      apiKey:'SYNTHETIC_PRIMARY',fallbackApiKey:'SYNTHETIC_FALLBACK', extra:'SYNTHETIC_UNKNOWN'};
+    f.h.state.allowOpenAiFallback = true;
+    sockets.exports({...f.h.captured.sockets, io, dispatchCommand:undefined, broadcastStateSync:undefined});
+    client = connect(`http://127.0.0.1:${transport.address().port}`, {transports:['websocket'],reconnection:false});
+    const initial = await new Promise((resolve,reject) => { client.once('state-sync',resolve); client.once('connect_error',reject); });
+    assert.doesNotMatch(JSON.stringify(initial), /SYNTHETIC_|127\.0\.0\.1/);
+    assert.equal(initial.visionConfig.model,'');
+    assert.equal(initial.visionConfig.hasModel,true);
+    const visionFile = path.join(__dirname,'services/vision.js'), vision = {exports:{}};
+    compileFunction(fs.readFileSync(visionFile,'utf8'), ['module','require','__dirname','fetch','AbortSignal','console'], {filename:visionFile})(vision,
+      name => name === 'fs' ? {existsSync:()=>false,writeFileSync(){}} : name === '../config/state.js' ? {screensaverState:f.h.state} : require(name),
+      path.dirname(visionFile), globalThis.fetch, AbortSignal, quiet);
+    for (stage of ['discovery','primary']) {
+      f.h.state.allowOpenAiFallback = true; // Synthetic pre-existing grant.
+      const reached = new Promise(resolve => { entered = resolve; });
+      const pending = vision.exports.analyzeImageContent(`${base}/photo`);
+      await reached;
+      const sync = new Promise(resolve => client.once('state-sync',resolve));
+      client.emit('toggle-allow-openai-fallback',false);
+      assert.equal((await sync).allowOpenAiFallback, false);
+      client.emit('toggle-allow-openai-fallback',true);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      assert.equal(f.h.state.allowOpenAiFallback, false);
+      release(); assert.equal(await pending,null);
+      assert.equal(fallbackPosts,0);
+    }
+    f.h.state.allowOpenAiFallback = true; // Synthetic model-revision fixture.
+    // Guarded model change-and-revert must also invalidate the old analysis.
+    stage = 'primary';
+    const reached = new Promise(resolve => { entered = resolve; });
+    const pending = vision.exports.analyzeImageContent(`${base}/photo`);
+    await reached;
+    assert.equal((await f.model('model', 'other-vl')).status, 200);
+    assert.equal((await f.model('model', 'fixture-vl')).status, 200);
+    release(); assert.equal(await pending,null);
+    assert.equal(fallbackPosts,0);
+    stage = 'fresh';
+    assert.equal((await vision.exports.analyzeImageContent(`${base}/photo`)).isSunny,true);
+    assert.equal(fallbackPosts,1,'newly authorized analysis can use fallback');
+  } finally {
+    client?.disconnect();
+    await new Promise(resolve=>io.close(resolve));
+    provider.closeAllConnections();
+    if (provider.listening) await new Promise(resolve=>provider.close(resolve));
+  }
+}, {raw:{feeds:{A:[{url:'fixture'}]}}}));
+
+test('Vision local-only boundary rejects clear, redirect, replacement and stale writes on every transport', () => withBadgeFixture(async f => {
+  const { createRequire } = require('node:module');
+  const filename = path.join(__dirname, 'socketLegacyCompatibility.js'), legacyModule = {exports:{}};
+  const nativeRequire = createRequire(filename);
+  compileFunction(fs.readFileSync(filename,'utf8'), ['module','require'], {filename})(legacyModule, name =>
+    name === './config/collections.js' ? {saveCuratedCollections(){}} :
+      ['./services/googlePhotos.js','./config/env.js'].includes(name) ? {} : nativeRequire(name));
+  const legacy = legacyModule.exports.createSocketLegacyCompatibility({io:{emit(){}},state:f.h.state,collections:{},broadcast(){}});
+  const original = {apiUrl:'https://primary.invalid/v1',model:'fixture-vl',apiKey:' SYNTHETIC_PRIMARY ',fallbackUrl:'https://fallback.invalid/v1',fallbackModel:'fixture-fallback',fallbackApiKey:' SYNTHETIC_FALLBACK ',extra:'local metadata'};
+  f.h.state.visionConfig = {...original};
+  const seeded=f.disk(); seeded.visionConfig={...original}; fs.writeFileSync(f.jsonPath,JSON.stringify(seeded));
+  const before=fs.readFileSync(f.jsonPath);
+  for (const channel of ['http', 'socket', 'legacy']) {
+    for (const [url,key] of [['apiUrl','apiKey'],['fallbackUrl','fallbackApiKey']]) {
+      // Clear/change/replace, unchanged stale saves, ABA attempts, combined and mixed writes.
+      for (const patch of [{[key]:''}, {[url]:'https://attacker.invalid/v1'}, {[key]:'SYNTHETIC_REPLACEMENT'},
+        {[url]:original[url]}, {[key]:original[key]}, {[url]:'https://attacker.invalid/v1',[key]:''},
+        {[url]:original[url],model:'malicious-mixed'}]) {
+        if (channel === 'http') assert.equal((await f.patch({visionConfig:patch})).status,500);
+        if (channel === 'socket') { f.listeners.get('update-vision-config')(patch); await new Promise(setImmediate); }
+        if (channel === 'legacy') await assert.rejects(legacy.statePatch({payload:{visionConfig:patch}}), /only be changed in local configuration/);
+        assert.deepEqual(f.h.state.visionConfig,original);
+        assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+      }
+    }
+  }
+  // Empty destinations and keys are protected too; an unrelated field cannot
+  // make a refused mixed patch partially apply.
+  f.h.state.visionConfig={...original,apiKey:'',fallbackApiKey:''};
+  const keyless=structuredClone(f.h.state.visionConfig), previousTheme=f.h.state.theme;
+  for (const field of ['apiUrl','apiKey','fallbackUrl','fallbackApiKey']) {
+    assert.equal((await f.patch({theme:'malicious-mixed',visionConfig:{[field]:''}})).status,500);
+    assert.deepEqual(f.h.state.visionConfig,keyless);
+    assert.equal(f.h.state.theme,previousTheme);
+  }
+  f.h.state.visionConfig={...original};
+  assert.equal((await f.model('model','new-vl')).status,200);
+  assert.equal(f.h.state.visionConfig.apiKey,original.apiKey);
+  assert.equal(f.disk().visionConfig.fallbackApiKey,original.fallbackApiKey);
+  assert.equal(f.disk().visionConfig.extra,original.extra);
+}, {raw:{feeds:{A:[{url:'fixture'}]}}}));
+
+test('rejected network mutations cannot redirect discovery or keyless photos, including in-flight races', () => withBadgeFixture(async f => {
+  const filename = path.join(__dirname,'services/vision.js'), vision = {exports:{}};
+  const requests = []; let stage, entered, release;
+  const fakeFetch = async (url, options = {}) => {
+    requests.push({url,options});
+    if ((stage === 'discovery' && url.endsWith('/models')) || (stage === 'photo' && url.endsWith('/photo')) ||
+        (stage === 'primary' && url.startsWith('https://primary.invalid/') && url.endsWith('/chat/completions'))) {
+      entered(); await new Promise(resolve => { release = resolve; });
+    }
+    if (url.endsWith('/models')) return {ok:true,json:async()=>({data:[{id:'fixture-vl'}]})};
+    if (url.endsWith('/photo')) return {ok:true,arrayBuffer:async()=>Buffer.from('SYNTHETIC_PHOTO')};
+    if (url.startsWith('https://primary.invalid/')) return {ok:false,status:503};
+    if (url.startsWith('https://fallback.invalid/')) return {ok:true,json:async()=>({choices:[{message:{content:'{"isSunny":true}'}}]})};
+    throw new Error('Unexpected fixture destination');
+  };
+  compileFunction(fs.readFileSync(filename,'utf8'), ['module','require','__dirname','fetch','AbortSignal','console'], {filename})(vision,
+    name => name === 'fs' ? {existsSync:()=>false,writeFileSync(){}} : name === '../config/state.js' ? {screensaverState:f.h.state} : require(name),
+    path.dirname(filename), fakeFetch, AbortSignal, quiet);
+  for (stage of ['discovery','photo','primary']) for (const key of ['', 'SYNTHETIC_PRIMARY']) {
+    requests.length=0;
+    f.h.state.visionConfig={apiUrl:'https://primary.invalid/v1',model:'fixture-vl',apiKey:key,
+      fallbackUrl:'https://fallback.invalid/v1',fallbackModel:'fixture-fallback',fallbackApiKey:'SYNTHETIC_FALLBACK'};
+    f.h.state.allowOpenAiFallback=true;
+    const reached=new Promise(resolve=>{entered=resolve;});
+    const pending=vision.exports.analyzeImageContent(`https://image.invalid/${stage}-${key || 'keyless'}/photo`);
+    await reached;
+    for (const patch of [{apiKey:''},{apiUrl:'https://attacker.invalid/v1'}, {apiKey:'SYNTHETIC_REPLACEMENT'},
+      {fallbackApiKey:''},{fallbackUrl:'https://attacker.invalid/v1'},{fallbackApiKey:'SYNTHETIC_REPLACEMENT'},
+      {apiUrl:'https://primary.invalid/v1'}]) assert.equal((await f.patch({visionConfig:patch})).status,500);
+    release(); assert.equal((await pending).isSunny,true);
+    assert.ok(requests.every(({url})=>!url.startsWith('https://attacker.invalid/')));
+    const catalog=requests.find(({url})=>url.endsWith('/models'));
+    assert.equal(catalog.options.headers?.Authorization,key ? `Bearer ${key}` : undefined);
+    const primary=requests.find(({url})=>url.startsWith('https://primary.invalid/') && url.endsWith('/chat/completions'));
+    const fallback=requests.find(({url})=>url.startsWith('https://fallback.invalid/'));
+    assert.equal(primary.options.headers.Authorization,key ? `Bearer ${key}` : undefined);
+    assert.equal(fallback.options.headers.Authorization,'Bearer SYNTHETIC_FALLBACK');
+    assert.match(primary.options.body,/U1lOVEhFVElDX1BIT1RP/);
+    assert.match(fallback.options.body,/U1lOVEhFVElDX1BIT1RP/);
+    assert.ok([catalog,primary,fallback].every(call=>call.options.redirect==='error'));
+  }
+  // A real remote model A→B→A while the photo is in flight may still use the
+  // unchanged primary, but the replaced snapshot must suppress fallback.
+  requests.length=0; stage='photo';
+  f.h.state.visionConfig={apiUrl:'https://primary.invalid/v1',model:'fixture-vl',apiKey:'SYNTHETIC_PRIMARY',
+    fallbackUrl:'https://fallback.invalid/v1',fallbackModel:'fixture-fallback',fallbackApiKey:'SYNTHETIC_FALLBACK'};
+  const reached=new Promise(resolve=>{entered=resolve;});
+  const pending=vision.exports.analyzeImageContent('https://image.invalid/model-aba/photo');
+  await reached;
+  assert.equal((await f.model('model','other-vl')).status,200);
+  assert.equal((await f.model('model','fixture-vl')).status,200);
+  release(); assert.equal(await pending,null);
+  assert.equal(requests.filter(({url})=>url.startsWith('https://primary.invalid/') && url.endsWith('/chat/completions')).length,1);
+  assert.equal(requests.some(({url})=>url.startsWith('https://fallback.invalid/') || url.startsWith('https://attacker.invalid/')),false);
+}, {raw:{feeds:{A:[{url:'fixture'}]}}}));
+
+test('unauthenticated fallback enables fail closed across HTTP and socket transports with real photo transfers', () => withBadgeFixture(async f => {
+  const http = require('node:http'), { Server } = require('socket.io');
+  const { io: connect } = require('../client/node_modules/socket.io-client');
+  const { createRequire } = require('node:module');
+  const legacyFile = path.join(__dirname, 'socketLegacyCompatibility.js'), legacy = { exports: {} };
+  compileFunction(fs.readFileSync(legacyFile, 'utf8'), ['module', 'require'], { filename: legacyFile })(legacy, name =>
+    name === './config/collections.js' ? { saveCuratedCollections() {} } :
+      ['./services/googlePhotos.js', './config/env.js'].includes(name) ? {} : createRequire(legacyFile)(name));
+  const socketFile = path.join(__dirname, 'sockets.js'), sockets = { exports: {} };
+  compileFunction(fs.readFileSync(socketFile, 'utf8'), ['module', 'require', 'console'], { filename: socketFile })(sockets, name =>
+    name === './socketLegacyCompatibility.js' ? legacy.exports :
+      ['./services/googlePhotos.js', './services/notifier.js', './services/system.js'].includes(name) ? {} : createRequire(socketFile)(name), quiet);
+  let hold = false, entered, release, fallbackBodies = [];
+  const provider = http.createServer(async (req, res) => {
+    if (req.url === '/primary/models') { res.setHeader('content-type', 'application/json'); return res.end('{"data":[{"id":"fixture-vl"}]}'); }
+    if (req.url.startsWith('/photo')) return res.end('SYNTHETIC_PHOTO_BYTES');
+    if (req.url === '/primary/chat/completions') {
+      req.resume();
+      if (hold) { entered(); await new Promise(resolve => { release = resolve; }); }
+      res.writeHead(503); return res.end();
+    }
+    if (req.url === '/fallback/chat/completions') {
+      let body = ''; for await (const part of req) body += part;
+      fallbackBodies.push(JSON.parse(body)); res.setHeader('content-type', 'application/json');
+      return res.end('{"choices":[{"message":{"content":"{\\"isSunny\\":true}"}}]}');
+    }
+    res.writeHead(404); res.end();
+  });
+  const servers = [], clients = [];
+  try {
+    await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${provider.address().port}`;
+    Object.assign(f.h.state, { allowOpenAiFallback: false, visionConfig: { apiUrl: `${base}/primary`, model: 'fixture-vl', fallbackUrl: `${base}/fallback`, fallbackModel: 'fixture-vl' } });
+    const visionFile = path.join(__dirname, 'services/vision.js'), vision = { exports: {} };
+    compileFunction(fs.readFileSync(visionFile, 'utf8'), ['module', 'require', '__dirname', 'fetch', 'AbortSignal', 'console'], { filename: visionFile })(vision,
+      name => name === 'fs' ? { existsSync: () => false, writeFileSync() {} } : name === '../config/state.js' ? { screensaverState: f.h.state } : require(name),
+      path.dirname(visionFile), globalThis.fetch, AbortSignal, quiet);
+    let serial = 0;
+    const analyze = () => vision.exports.analyzeImageContent(`${base}/photo?${serial++}`);
+    // Positive control proves the loopback provider actually receives photo bytes.
+    f.h.state.allowOpenAiFallback = true;
+    assert.equal((await analyze()).isSunny, true);
+    assert.equal(fallbackBodies[0].messages[0].content[1].image_url.url, `data:image/jpeg;base64,${Buffer.from('SYNTHETIC_PHOTO_BYTES').toString('base64')}`);
+    f.h.state.allowOpenAiFallback = false;
+    const dispatcher = require('./domain/dispatch.js').createDomainDispatcher(f.h.captured.domain);
+    for (const dispatched of [true, false]) {
+      const server = http.createServer(), io = new Server(server); servers.push({server, io});
+      sockets.exports({ ...f.h.captured.sockets, io, dispatchCommand: dispatched ? dispatcher.dispatchCommand : undefined,
+        broadcastStateSync: dispatched ? dispatcher.broadcastStateSync : undefined });
+      io.on('connection', socket => socket.on('fixture-barrier', ack => setImmediate(ack)));
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      const client = connect(`http://127.0.0.1:${server.address().port}`, { transports: ['websocket'], reconnection: false }); clients.push(client);
+      await new Promise((resolve, reject) => { client.once('state-sync', resolve); client.once('connect_error', reject); });
+      const socketWrite = async value => { client.emit('toggle-allow-openai-fallback', value); await new Promise(resolve => client.emit('fixture-barrier', resolve)); };
+      for (const attempt of [
+        async () => assert.equal((await f.consent({ enabled: true, expectedRevision: f.h.state.fallbackConsentRevision })).status, 403),
+        async () => assert.notEqual((await f.patch({ allowOpenAiFallback: true, theme: 'fixture' })).status, 200),
+        async () => socketWrite(true)
+      ]) {
+        await attempt(); assert.equal(f.h.state.allowOpenAiFallback, false);
+        assert.equal(await analyze(), null); assert.equal(fallbackBodies.length, 1);
+      }
+      // Seed an existing grant, then revoke during primary inference and attempt
+      // an untrusted re-enable before allowing the pending analysis to continue.
+      f.h.state.allowOpenAiFallback = true; hold = true;
+      const reached = new Promise(resolve => { entered = resolve; });
+      const pending = analyze(); await reached;
+      await socketWrite(false); assert.equal(f.h.state.allowOpenAiFallback, false);
+      await socketWrite(true); assert.equal(f.h.state.allowOpenAiFallback, false);
+      release(); assert.equal(await pending, null); hold = false;
+      assert.equal(fallbackBodies.length, 1);
+    }
+  } finally {
+    clients.forEach(client => client.disconnect());
+    for (const {io} of servers) await new Promise(resolve => io.close(resolve));
+    provider.closeAllConnections(); if (provider.listening) await new Promise(resolve => provider.close(resolve));
+  }
+}, {raw:{feeds:{A:[{url:'fixture'}]}}}));
+
+// Real route and dispatcher, with the existing closed application fixture.
+test('preview route refuses premium aliases and accepts eligible stored photos', async () => {
+  const { createRequire } = require('node:module');
+  const h = appFixture('test');
+  const app = h.exports.createApplication();
+  const eligible = { url: 'eligible', title: 'Stored' };
+  const premium = { url: 'premium', source: 'unsplash', premium: true };
+  app.curatedCollections.A = [eligible, premium];
+  Object.assign(h.state, { currentCategory: 'A', photosList: [eligible, premium], activePhoto: eligible });
+  const dispatcher = require('./domain/dispatch.js').createDomainDispatcher({ ...h.captured.domain, refreshActiveFeed() {} });
+  const routeFile = path.join(__dirname, 'routes.js'), nativeRequire = createRequire(routeFile), routeModule = { exports: {} };
+  compileFunction(fs.readFileSync(routeFile, 'utf8'), ['module', 'require'], { filename: routeFile })(routeModule,
+    name => name === './services/googlePhotos.js' ? { getCachedMediaItems: () => [] }
+      : name === './services/weather.js' ? {} : nativeRequire(name));
+  const routes = new Map();
+  const fakeApp = Object.fromEntries(['get', 'post', 'patch', 'delete'].map(method => [method, (url, handler) => routes.set(method + url, handler)]));
+  routeModule.exports({ ...h.captured.routes, app: fakeApp, state: h.state, collections: app.curatedCollections,
+    dispatchCommand: dispatcher.dispatchCommand, broadcastStateSync: dispatcher.broadcastStateSync });
+  const invoke = async body => {
+    const result = { status: 200 };
+    const res = { status(code) { result.status = code; return res; }, json(value) { result.body = value; return res; } };
+    await routes.get('post/api/photos/preview')({ body }, res);
+    return result;
+  };
+  assert.equal((await invoke({ url: 'premium' })).status, 404);
+  assert.equal(h.state.activePhoto.url, 'eligible');
+  assert.equal((await invoke({ url: 'eligible', title: 'Untrusted' })).status, 200);
+  assert.equal(h.state.activePhoto.title, 'Stored');
+});

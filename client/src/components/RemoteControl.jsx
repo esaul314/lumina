@@ -226,6 +226,8 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
   const [keywordCategory, setKeywordCategory] = useState('Scenic Nature');
   const [poolCreation, setPoolCreation] = useState(emptyPoolCreation);
   const poolCreationBusy = useRef(false);
+  const [poolDeletion, setPoolDeletion] = useState(null);
+  const poolDeletionBusy = useRef(false);
 
   useEffect(() => {
     const validKeys = Object.keys(state.searchKeywords || {});
@@ -558,9 +560,33 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
     if (!poolCreationBusy.current) setPoolCreation(emptyPoolCreation());
   };
 
-  const handleDeleteCategory = (catToDelete) => {
-    if (window.confirm(`Are you sure you want to delete the scenic pool "${catToDelete}"? This cannot be undone.`)) {
-      actions.deleteCategory(catToDelete);
+  const handleDeleteCategory = async (catToDelete) => {
+    if (poolDeletionBusy.current || ['pending', 'uncertain', 'checking', 'read-error'].includes(poolDeletion?.kind)) return;
+    if (!window.confirm(`Are you sure you want to delete the scenic pool "${catToDelete}"? This cannot be undone.`)) return;
+    poolDeletionBusy.current = true;
+    setPoolDeletion({ kind: 'pending', name: catToDelete });
+    try {
+      await actions.deleteCategory(catToDelete, state);
+      setPoolDeletion({ kind: 'reported', name: catToDelete });
+    } catch {
+      setPoolDeletion({ kind: 'uncertain', name: catToDelete });
+    } finally {
+      poolDeletionBusy.current = false;
+    }
+  };
+
+  const handleCheckDeletedPool = async () => {
+    if (!poolDeletion || poolDeletionBusy.current) return;
+    const { name } = poolDeletion;
+    poolDeletionBusy.current = true;
+    setPoolDeletion({ kind: 'checking', name });
+    try {
+      const pools = readPoolCatalogue(await getPools());
+      setPoolDeletion({ kind: pools.some(pool => pool.name === name) ? 'present' : 'absent', name });
+    } catch {
+      setPoolDeletion({ kind: 'read-error', name });
+    } finally {
+      poolDeletionBusy.current = false;
     }
   };
   const categories = [
@@ -724,6 +750,11 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
 
   return (
     <div className={`lumina-remote-container theme-${state.theme.toLowerCase().replace(' ', '-')}`}>
+      {actions.photoEditFailures.map(failure => <div key={failure.id} role="alert">
+        <p>{failure.label} save could not be confirmed. The change may already be in memory. Retrying can replace a newer edit.</p>
+        <button type="button" className="remote-btn" disabled={failure.pending}
+          onClick={() => actions.retryPhotoEdit(failure)}>Retry {failure.label.toLowerCase()} save</button>
+      </div>)}
       {/* 2. Navigation Tabs */}
       <div style={{ display: 'flex', flexWrap: 'wrap', width: '100%', maxWidth: '480px', gap: '8px', marginBottom: '16px' }}>
         <button 
@@ -809,6 +840,8 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
           selectedCategories={selectedCategories}
           handleCategoryChange={handleCategoryChange}
           handleDeleteCategory={handleDeleteCategory}
+          poolDeletion={poolDeletion}
+          handleCheckDeletedPool={handleCheckDeletedPool}
           poolCreation={poolCreation}
           setPoolCreation={setPoolCreation}
           handleCreateCategory={handleCreateCategory}

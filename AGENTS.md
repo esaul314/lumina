@@ -4,7 +4,7 @@
 
 Lumina is much more than a screensaver or ambient-display project. A secondary, possibly primary, objective is to be a shining example of declarative code and expert functional programming using modern language constructs. This is a project-wide design and acceptance objective for all code, not a temporary refactoring phase or a backend-only convention.
 
-Treat the following standing prompt as front-of-mind guidance before every implementation and review. Preserve consistent surrounding conventions; use abstractions and shorthand for clarity, reuse, testability and predictable behavior, not ceremony. This applies to existing and new modules, client, server, tests and tooling. It does not commission a wholesale rewrite or change the current roadmap priorities.
+Treat the following standing prompt as front-of-mind guidance before every implementation and review. Alex reaffirmed on 2026-12-04 that this objective may matter more than screensaver functionality: every coding or code-review delegation, including follow-ups, must include the complete prompt verbatim so no agent loses sight of it. Direct work must read and apply it too. Preserve consistent surrounding conventions; use abstractions and shorthand for clarity, reuse, testability and predictable behavior, not ceremony. This applies to existing and new modules, client, server, tests and tooling. It does not commission a wholesale rewrite.
 
 ```text
 As always, document, create tests, and be a shining example of expert functional programming. Before implementing, consider whether the solution can be expressed through pure functions,

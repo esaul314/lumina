@@ -17,6 +17,15 @@ const STATE_PATCH_FIELDS = [
   'allowOpenAiFallback'
 ];
 
+// Public transports have no authentication. Revocation remains available, but
+// a public revision cannot authorize sending photos to a fallback provider.
+/** @param {Record<string, unknown>} patch */
+function assertFallbackRevokeOnly(patch) {
+  if ('allowOpenAiFallback' in patch && patch.allowOpenAiFallback !== false) {
+    throw new Error('Vision fallback cannot be enabled through the control interface.');
+  }
+}
+
 /** Only primitive strings are trimmed; all other inputs become ''.
  * @param {unknown} value
  * @returns {string}
@@ -66,6 +75,33 @@ const normalizeVisionConfig = (config = {}) => ({
   fallbackModel: trimString(/** @type {Record<string, unknown>} */ (config).fallbackModel)
 });
 
+/** Normalize only fields present in a partial Vision update; omitted values stay untouched.
+ * @param {Record<string, unknown>} config
+ * @returns {NonNullable<StatePatchPayload['visionConfig']>}
+ */
+function normalizeVisionConfigPatch(config) {
+  const normalized = normalizeVisionConfig(config);
+  return Object.fromEntries(Object.entries(normalized).filter(([key]) => key in config));
+}
+
+/** Unguarded transports may apply other settings, but never model writes.
+ * @param {Record<string, unknown>} config
+ */
+const withoutVisionModels = config => Object.fromEntries(
+  Object.entries(config).filter(([field]) => field !== 'model' && field !== 'fallbackModel')
+);
+
+/** Destinations and credentials belong to local configuration, never remote patches.
+ * Refuse the whole patch, including no-ops and mixed model updates, so stale
+ * clients cannot clear, replace, or redirect secrets or photo traffic.
+ * @param {Record<string, unknown>} patch
+ */
+function assertVisionLocalOnly(patch) {
+  if (['apiUrl', 'apiKey', 'fallbackUrl', 'fallbackApiKey'].some(field => field in patch)) {
+    throw new Error('Vision endpoints and keys can only be changed in local configuration.');
+  }
+}
+
 /**
  * Fresh location using existing coordinate/text fallbacks. Destructure all five
  * fields once before conversion; no mutation or range validation. Only undefined
@@ -95,6 +131,7 @@ const hasDurableDisplayPreference = (patch) => {
   const widgets = /** @type {{widgets?: unknown} | null | undefined} */ (patch)?.widgets;
   return widgets !== null && typeof widgets === 'object' && !Array.isArray(widgets)
     && (Object.prototype.propertyIsEnumerable.call(widgets, 'qrcode')
+      || Object.prototype.propertyIsEnumerable.call(widgets, 'weatherLocation')
       || (Object.prototype.propertyIsEnumerable.call(widgets, 'blueLightFilter')
         && typeof /** @type {Record<string, unknown>} */ (widgets).blueLightFilter === 'boolean'));
 };
@@ -121,13 +158,28 @@ const hasDurableExclusions = patch => patch !== null && typeof patch === 'object
   && Object.prototype.propertyIsEnumerable.call(patch, 'excludedKeywords')
   && Array.isArray(/** @type {{excludedKeywords?: unknown}} */ (patch).excludedKeywords);
 
+// ponytail: explicit Vision saves reuse the existing strict, retryable writer.
+/** @param {unknown} patch */
+const hasDurableVision = patch => {
+  if (!patch || typeof patch !== 'object') return false;
+  const config = /** @type {{visionConfig?: unknown}} */ (patch).visionConfig;
+  return Boolean(config && typeof config === 'object' && !Array.isArray(config)
+    && ['apiUrl', 'apiKey', 'model', 'fallbackUrl', 'fallbackApiKey', 'fallbackModel']
+      .some(key => Object.prototype.propertyIsEnumerable.call(config, key)));
+};
+
 module.exports = {
+  assertFallbackRevokeOnly,
+  assertVisionLocalOnly,
+  hasDurableVision,
   hasDurableLayoutPreference,
   hasDurableExclusions,
   hasDurablePlaybackPreference,
   hasDurableDisplayPreference,
   normalizeManualLocation,
   normalizeVisionConfig,
+  normalizeVisionConfigPatch,
+  withoutVisionModels,
   pickStatePatchFields,
   STATE_PATCH_FIELDS
 };

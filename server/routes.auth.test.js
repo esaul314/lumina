@@ -27,6 +27,7 @@ function loadRoutes(googlePhotos) {
 async function withAuthServer(run, {
   configuredRedirectUri = trustedRedirectUri,
   providerConfigured = true,
+  savedPicker = async () => ({ id: 'picker-session', pickerUri: 'https://photos.google.com/picker/session' }),
   now = () => Date.now()
 } = {}) {
   const calls = { auth: [], exchanges: [], picker: 0, sandboxSyncs: 0 };
@@ -43,6 +44,7 @@ async function withAuthServer(run, {
       calls.picker += 1;
       return { id: 'picker-session', pickerUri: 'https://photos.google.com/picker/session' };
     },
+    async createPickerSessionUsingSavedAuthorization() { calls.picker += 1; return savedPicker(); },
     async syncGoogleAlbum() { calls.sandboxSyncs += 1; },
     async getPickerSession() { return { mediaItemsSet: false }; },
     async deletePickerSession() {}
@@ -80,10 +82,10 @@ async function withAuthServer(run, {
       server.listen(0, '127.0.0.1', resolve);
     });
     const address = server.address();
-    const request = (requestPath, headers = {}) => new Promise((resolve, reject) => {
+    const request = (requestPath, headers = {}, method = 'GET') => new Promise((resolve, reject) => {
       const req = http.request({
         hostname: '127.0.0.1', port: address.port, path: requestPath,
-        method: 'GET', headers
+        method, headers
       }, response => {
         const chunks = [];
         response.on('data', chunk => chunks.push(chunk));
@@ -305,3 +307,38 @@ test('Google Photos service carries OAuth state only in the real provider author
     fs.rmSync(cacheRoot, { recursive: true, force: true });
   }
 });
+
+
+test('saved authorization starts Picker only on explicit POST and schedules existing sync', () => withAuthServer(async f => {
+  const noPost = await f.request('/api/auth/google/picker');
+  assert.equal(noPost.status,404); assert.equal(f.calls.picker,0);
+  const result = await f.request('/api/auth/google/picker', {}, 'POST');
+  assert.equal(result.status,303);
+  assert.equal(result.headers.location,'https://photos.google.com/picker/session/autoclose');
+  assert.equal(f.calls.picker,1); assert.equal(f.intervalHandles.size,1);
+}));
+
+test('saved Picker rejects untrusted redirect and provider failure without leaking details', async () => {
+  for (const savedPicker of [
+    async()=>({id:'valid',pickerUri:'https://photos.google.com.evil.test/picker/x'}),
+    async()=>({id:'valid',pickerUri:'http://photos.google.com/picker/x'}),
+    async()=>({id:'valid',pickerUri:'https://user@photos.google.com/picker/x'}),
+    async()=>({id:'valid',pickerUri:'https://photos.google.com/picker/x?next=evil'}),
+    async()=>({id:'valid',pickerUri:'https://photos.google.com/'}),
+    async()=>{throw new Error('fixture secret');}
+  ]) {
+    await withAuthServer(async f=>{
+      const result=await f.request('/api/auth/google/picker',{},'POST');
+      assert.equal(result.status,503);assert.equal(result.headers.location,undefined);
+      assert.doesNotMatch(result.body,/fixture secret/);assert.equal(f.intervalHandles.size,0);
+    },{savedPicker});
+  }
+});
+
+
+test('saved Picker accepts a trusted Google Photos non-root path without assuming its layout',()=>withAuthServer(async f=>{
+  const result=await f.request('/api/auth/google/picker',{},'POST');
+  assert.equal(result.status,303);
+  assert.equal(result.headers.location,'https://photos.google.com/other/layout/session/autoclose');
+  assert.equal(f.intervalHandles.size,1);
+},{savedPicker:async()=>({id:'fixture-session',pickerUri:'https://photos.google.com/other/layout/session'})}));

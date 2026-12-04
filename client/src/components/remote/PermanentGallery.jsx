@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { permanentGalleryRequest, readPermanentGallery, galleryThumbnailUrl, emptyGallerySelection, updateGallerySelection, GALLERY_SELECTION_LIMIT } from '../../state/permanentGallery.js';
+import { permanentGalleryRequest, readPermanentGallery, readGallerySelectionPreview, galleryThumbnailUrl, emptyGallerySelection, updateGallerySelection, GALLERY_SELECTION_LIMIT } from '../../state/permanentGallery.js';
 import './permanentGallery.css';
 import PhotoCommentEditor from './PhotoCommentEditor';
 import PhotoCurationEditor from './PhotoCurationEditor';
@@ -20,32 +20,39 @@ function GalleryImage({ photo, expanded = false }) {
   </div>;
 }
 
-const defaultQuery = { q: '', sort: 'stored', score: 'any', membership: 'any', orientation: 'any', exclusion: 'all' };
+const defaultQuery = { q: '', sort: 'stored', score: 'any', scoreMin: 'any', scoreMax: 'any', membership: 'any', orientation: 'any', source: 'any', exclusion: 'all', commentPresence: 'any' };
 const sortOptions = [['stored','Stored order'],['title','Title A–Z'],['title-desc','Title Z–A'],['author','Author A–Z'],['author-desc','Author Z–A'],['pool','Pool A–Z'],['pool-desc','Pool Z–A'],['score','Saved score low–high'],['score-desc','Saved score high–low'],['added','Added to Lumina: oldest first'],['added-desc','Added to Lumina: newest first']];
 const scoreOptions = [['any','Any score state'],['scored','Scored'],['unrated','Unrated'],['unknown','Unknown / invalid'],...Array.from({length:10},(_,i)=>[String(i+1),String(i+1)])];
 const membershipOptions = [['any','Any membership'],['true','Permanent'],['false','Not permanent'],['unknown','Unknown membership']];
 const orientationOptions = [['any','Any orientation'],['portrait','Recorded portrait'],['landscape','Recorded landscape'],['unknown','Unknown / invalid']];
+const sourceOptions = [['any','Any source field'],['curated','Curated / default'],['google_photos','Google Photos'],['unsplash','Unsplash'],['wallhaven','Wallhaven'],['reddit','Reddit'],['picsum','Picsum'],['bing','Bing'],['tumblr','Tumblr'],['tumblr_tagged','Tumblr tagged'],['metmuseum','Met Museum'],['artic','Art Institute'],['nasa_apod','NASA APOD'],['midjourney_useapi','Midjourney'],['lexica','Lexica'],['ai','Midjourney or Lexica'],['other','Other recorded value'],['unknown','Missing / invalid']];
 const exclusionOptions = [['all','Any exclusion state'],['any','Any known exclusion'],['none','No known exclusions'],['banned','Banned rating'],['broken','Marked broken'],['keyword','Excluded keyword']];
 
 function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
-  const [request, setRequest] = useState({ page: 1, focus: Boolean(scopeRequest), scope: scopeRequest?.scope ?? 'permanent', ...defaultQuery });
+  const [request, setRequest] = useState({ page: 1, focus: Boolean(scopeRequest), scope: scopeRequest?.scope ?? 'permanent', ...defaultQuery, ...(scopeRequest?.source ? {source:scopeRequest.source} : {}) });
   const lastScopeRequest = useRef(scopeRequest);
   const [result, setResult] = useState({ status: 'loading' });
   const [draftQuery, setDraftQuery] = useState('');
   const [selected, setSelected] = useState(null);
   const [selection, setSelection] = useState(emptyGallerySelection);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [matchPreview, setMatchPreview] = useState(null);
+  const pendingPreview = useRef(null);
   const inspectedUrl = useRef(null), pendingRead = useRef(null);
   const reviewHeading = useRef(null), reviewButton = useRef(null);
   const heading = useRef(null), expandedHeading = useRef(null), thumbnails = useRef([]);
   const returnIndex = useRef(0), returnScroll = useRef(null), inspectorHistory = useRef(null);
+  // ponytail: a query transition invalidates the only pending observation, without a second store.
+  const cancelPreview = () => { pendingPreview.current?.abort(); pendingPreview.current = null; setMatchPreview(null); };
+  useEffect(() => () => pendingPreview.current?.abort(), []);
+  const queryContext = value => ({ scope: value.scope, q: value.q, sort: value.sort, score: value.score, scoreMin: value.scoreMin, scoreMax: value.scoreMax, membership: value.membership, orientation: value.orientation, source: value.source, exclusion: value.exclusion, commentPresence: value.commentPresence });
 
   useEffect(() => {
     const controller = new AbortController();
     pendingRead.current = controller;
     let current = true;
     setResult(previous => ({ status: 'loading', data: previous.data }));
-    const { path, options } = permanentGalleryRequest(request.page, { scope: request.scope, q: request.q, sort: request.sort, score: request.score, membership: request.membership, orientation: request.orientation, exclusion: request.exclusion });
+    const { path, options } = permanentGalleryRequest(request.page, queryContext(request));
     fetch(path, { ...options, signal: controller.signal })
       .then(response => {
         if (!response.ok) throw new Error('Permanent collection could not be loaded.');
@@ -54,8 +61,18 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
       .then(readPermanentGallery)
       .then(data => {
         if (!current || controller.signal.aborted) return;
+        if ((request.scoreMin !== 'any' && data.scoreMin !== request.scoreMin)
+          || (request.scoreMax !== 'any' && data.scoreMax !== request.scoreMax)) {
+          throw new Error('Saved-score range is unavailable on this server.');
+        }
         if (request.orientation !== 'any' && data.orientation !== request.orientation) {
           throw new Error('Recorded orientation filter is unavailable on this server.');
+        }
+        if (request.source !== 'any' && data.source !== request.source) {
+          throw new Error('Source-field filter is unavailable on this server.');
+        }
+        if (request.commentPresence !== 'any' && data.commentPresence !== request.commentPresence) {
+          throw new Error('Comment-presence filter is unavailable on this server.');
         }
         pendingRead.current = null;
         setResult({ status: 'ready', data });
@@ -100,6 +117,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
   // One transition marks old rows inert immediately, before the fetch effect starts.
   const loadGallery = (patch, keepInspector = false) => {
     pendingRead.current?.abort();
+    cancelPreview();
     returnScroll.current = null;
     if (!keepInspector) { setSelected(null); inspectedUrl.current = null; }
     setResult(previous => ({ status: 'loading', data: previous.data }));
@@ -109,7 +127,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
   useLayoutEffect(() => {
     if (lastScopeRequest.current === scopeRequest) return;
     lastScopeRequest.current = scopeRequest;
-    if (scopeRequest) loadGallery({ scope: scopeRequest.scope, page: 1, expand: undefined });
+    if (scopeRequest) loadGallery({ scope: scopeRequest.scope, page: 1, expand: undefined, ...(scopeRequest.source ? {source:scopeRequest.source} : {}) });
   }, [scopeRequest]);
 
   const changePage = (next, expand) => loadGallery({ page: next, expand }, expand !== undefined);
@@ -182,6 +200,12 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
   };
   const busy = result.status !== 'ready';
   const readyPage = !busy && page && !['unknown', 'unavailable'].includes(page.status);
+  const titleKey = title => title.normalize('NFKC').toLowerCase().replace(/\s+/gu,' ').trim();
+  // ponytail: the bounded current page is enough to distinguish visible controls.
+  const titleCounts = (page?.photos ?? []).reduce((counts,photo) => {
+    const key=titleKey(photo.title);counts.set(key,(counts.get(key) ?? 0)+1);return counts;
+  },new Map());
+  const controlName = (action,photo,index) => `${action} ${photo.title}${titleCounts.get(titleKey(photo.title)) > 1 ? ` · item ${index+1} on this page` : ''}`;
   const selectedUrls = new Set(selection.items.map(photo => photo.url));
   const onPageCount = readyPage ? page.photos.filter(photo => selectedUrls.has(photo.url)).length : null;
   const observedScope = page?.scopes?.find(scope => scope.id === request.scope)?.label ?? request.scope;
@@ -189,13 +213,38 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
     if (readyPage) setSelection(previous => updateGallerySelection(previous, { type: 'add', photos, scope: observedScope }));
   };
   const removeObserved = url => setSelection(previous => updateGallerySelection(previous, { type: 'remove', url }));
+  const previewMatching = async () => {
+    if (!readyPage) return;
+    cancelPreview();
+    const controller = new AbortController(); pendingPreview.current = controller;
+    setMatchPreview({status:'loading'});
+    const context = queryContext(request), expected = {...context, q:page.q};
+    const {path,options} = permanentGalleryRequest(1, context);
+    try {
+      const response = await fetch(path.replace('/permanent-gallery?', '/permanent-gallery-selection?'), {...options,signal:controller.signal});
+      if (!response.ok) throw new Error(response.status === 409 ? 'Cannot preview all matches: narrow the query or choose an available library.' : 'Complete selection preview is unavailable.');
+      const data = readGallerySelectionPreview(await response.json(), expected);
+      if (pendingPreview.current === controller && !controller.signal.aborted) setMatchPreview({status:'ready', data, observedScope});
+    } catch (error) {
+      if (pendingPreview.current === controller && !controller.signal.aborted) setMatchPreview({status:'error', message:error.message});
+    }
+  };
+  const confirmMatching = () => {
+    if (matchPreview?.status !== 'ready' || !readyPage) return;
+    setSelection(previous => updateGallerySelection(previous, {type:'add', photos:matchPreview.data.photos, scope:matchPreview.observedScope}));
+    cancelPreview();
+  };
   const appliedQuery = [
     request.q && ['Search', request.q],
     request.sort !== defaultQuery.sort && ['Sort', sortOptions.find(([value])=>value===request.sort)?.[1] ?? request.sort],
     request.score !== defaultQuery.score && ['Score', scoreOptions.find(([value])=>value===request.score)?.[1] ?? request.score],
+    request.scoreMin !== 'any' && ['Minimum score', request.scoreMin],
+    request.scoreMax !== 'any' && ['Maximum score', request.scoreMax],
     request.membership !== defaultQuery.membership && ['Membership', membershipOptions.find(([value])=>value===request.membership)?.[1] ?? request.membership],
     request.orientation !== defaultQuery.orientation && ['Orientation', orientationOptions.find(([value])=>value===request.orientation)?.[1] ?? request.orientation],
-    request.exclusion !== defaultQuery.exclusion && ['Exclusions', exclusionOptions.find(([value])=>value===request.exclusion)?.[1] ?? request.exclusion]
+    request.source !== defaultQuery.source && ['Source field', sourceOptions.find(([value])=>value===request.source)?.[1] ?? request.source],
+    request.exclusion !== defaultQuery.exclusion && ['Exclusions', exclusionOptions.find(([value])=>value===request.exclusion)?.[1] ?? request.exclusion],
+    request.commentPresence !== 'any' && ['Private comment', request.commentPresence]
   ].filter(Boolean);
   const filterCount = appliedQuery.filter(([label])=>label!=='Search').length;
   const resultScope = page?.scopes?.find(scope=>scope.id===page.scope)?.label ?? page?.scope;
@@ -226,12 +275,28 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
           <label>Saved score<select aria-label="Saved score" value={request.score} onChange={event => changeContext({ score: event.target.value })}>
             {scoreOptions.map(([value,label])=><option key={value} value={value}>{label}</option>)}
           </select></label>
+          <label>Minimum saved score<select aria-label="Minimum saved score" value={request.scoreMin} onChange={event => changeContext({scoreMin:event.target.value})}>
+            <option value="any">No minimum</option>
+            {Array.from({length:10},(_,i)=><option key={i+1} value={String(i+1)} disabled={request.scoreMax !== 'any' && i+1 > Number(request.scoreMax)}>{i+1}</option>)}
+          </select></label>
+          <label>Maximum saved score<select aria-label="Maximum saved score" value={request.scoreMax} onChange={event => changeContext({scoreMax:event.target.value})}>
+            <option value="any">No maximum</option>
+            {Array.from({length:10},(_,i)=><option key={i+1} value={String(i+1)} disabled={request.scoreMin !== 'any' && i+1 < Number(request.scoreMin)}>{i+1}</option>)}
+          </select></label>
+          <small>Score ranges include valid saved scores only; unrated or invalid scores are excluded.</small>
           <label>Permanent membership<select aria-label="Permanent membership" value={request.membership} onChange={event => changeContext({ membership: event.target.value })}>
             {membershipOptions.map(([value,label])=><option key={value} value={value}>{label}</option>)}
           </select></label>
           <label>Recorded orientation<select aria-label="Recorded orientation" value={request.orientation} onChange={event => changeContext({ orientation: event.target.value })}>
             {orientationOptions.map(([value,label])=><option key={value} value={value}>{label}</option>)}
           </select></label>
+          <label>Source field<select aria-label="Source field" value={request.source} onChange={event => changeContext({ source: event.target.value })}>
+            {sourceOptions.map(([value,label])=><option key={value} value={value}>{label}</option>)}
+          </select></label>
+          <label>Private comment presence<select aria-label="Private comment presence" value={request.commentPresence} onChange={event => changeContext({ commentPresence: event.target.value })}>
+            <option value="any">Any</option><option value="present">Present</option><option value="absent">Absent</option><option value="unknown">Unknown identity</option>
+          </select></label>
+          <small>Filters by local private-comment presence, not comment text.</small>
           <label>Known exclusions<select aria-label="Known exclusions" value={request.exclusion} onChange={event => changeContext({ exclusion: event.target.value })}>
             {exclusionOptions.map(([value,label])=><option key={value} value={value}>{label}</option>)}
           </select></label>
@@ -242,12 +307,21 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
         <div className="gallery-secondary-actions">
           <button disabled={busy} onClick={() => loadGallery({ expand: undefined })}>Refresh collection</button>
           <button disabled={!readyPage || !page.photos.length} onClick={() => addObserved(page.photos)}>Add current page to selection</button>
+          <button disabled={!readyPage || matchPreview?.status === 'loading'} onClick={previewMatching}>Preview all matching images</button>
         </div>
-        <small>Adds only the current page, not all matches. Selection limit {GALLERY_SELECTION_LIMIT}.</small>
+        <small>Page selection adds only the current page. All-matching preview is limited to {GALLERY_SELECTION_LIMIT} and observes the current query once.</small>
+        {matchPreview?.status === 'loading' && <p role="status">Loading matching-image preview…</p>}
+        {matchPreview?.status === 'error' && <p role="alert">{matchPreview.message}</p>}
+        {matchPreview?.status === 'ready' && <section aria-label="Matching image preview">
+          <p>{matchPreview.data.matching} observed matches. This is a point-in-time preview, not a live feed; availability may change.</p>
+          <ol>{matchPreview.data.photos.map(photo => <li key={photo.url}>{photo.title} · {photo.pool}</li>)}</ol>
+          <button disabled={!matchPreview.data.photos.length || !readyPage} onClick={confirmMatching}>Add previewed matches to selection</button>
+          <button onClick={cancelPreview}>Cancel preview</button>
+        </section>}
         <details className="gallery-help">
           <summary>About this library</summary>
           <p>Browsing and selection never change playback or saved images. Explicit inspector saves can edit supported local curation.</p>
-          <p>Search matches saved title, author, pool and recorded source; all words must match (up to 12). Source may be missing or unverified, and is never inferred from URLs. No private comment/date search. Added dates describe recorded Lumina acquisition, not when a photo was taken; missing sort values appear last.</p>
+          <p>Search matches saved title, author, pool and recorded source; all words must match (up to 12). The source field may be defaulted, missing or unverified; it is never inferred from URLs and does not establish provider availability. No private comment/date search. Added dates describe recorded Lumina acquisition, not when a photo was taken; missing sort values appear last.</p>
           <p>Saved scores do not establish human provenance. Orientation is recorded metadata, not a fresh image measurement; square images may be recorded as landscape, and unknown does not imply a shape. Membership uses strict booleans. Known exclusions are not complete playback eligibility. Google cache presence is not connectivity.</p>
           <p>Selection lasts while Gallery is open. Closing it or reloading clears selection. Exact URLs are temporary keys, not durable identities; no feed is created.</p>
         </details>
@@ -289,12 +363,12 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
         <ul className="permanent-gallery-grid" aria-label="Gallery thumbnails">
           {page.photos.map((photo, index) => <li key={photo.url}>
             <button ref={node => { thumbnails.current[index] = node; }} onClick={() => openImage(index)}
-              disabled={busy} aria-label={`Open ${photo.title}`} aria-expanded={selected === index}>
+              disabled={busy} aria-label={controlName('Open',photo,index)} aria-expanded={selected === index}>
               <GalleryImage photo={photo} /><span className="gallery-card-title"><span title={photo.title}>{photo.title}</span></span>
             </button>
             <label className="gallery-select-image">
               <input type="checkbox" checked={selectedUrls.has(photo.url)} disabled={!readyPage}
-                aria-label={`Select ${photo.title}`} onChange={event => {
+                aria-label={controlName('Select',photo,index)} onChange={event => {
                   if (!readyPage) return;
                   if (event.target.checked) addObserved([photo]); else removeObserved(photo.url);
                 }} />
@@ -376,7 +450,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
 export default function PermanentGallery({ commentSession, curationSession, children }) {
   const [open, setOpen] = useState(false);
   const [scopeRequest, setScopeRequest] = useState(null);
-  const openScope = scope => { setScopeRequest({ scope }); setOpen(true); };
+  const openScope = (scope, source) => { setScopeRequest({ scope, ...(source ? {source} : {}) }); setOpen(true); };
   return <><section className="permanent-gallery">
     <button className="permanent-gallery-toggle" aria-expanded={open} aria-controls="permanent-gallery-content"
       aria-label="Gallery" onClick={() => { if (open) setScopeRequest(null); setOpen(!open); }}><strong>Gallery</strong><span>{open ? 'Hide' : 'Browse libraries'}</span></button>

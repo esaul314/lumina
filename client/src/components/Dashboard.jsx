@@ -86,6 +86,7 @@ function Dashboard({ state, socket, setClientState, connectionInfo, fallbackAvai
   const [activeSlides, setActiveSlides] = useState([]);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const badgeSave = useBadgeSave();
+  const locationSave = useBadgeSave('weatherLocation');
   const actions = useLuminaActions(socket, setClientState);
   const layoutSave = useLayoutSave(actions, state);
   const [showCursor, setShowCursor] = useState(true);
@@ -1180,9 +1181,10 @@ function Dashboard({ state, socket, setClientState, connectionInfo, fallbackAvai
                       role="switch"
                       aria-label={widget.label}
                       aria-checked={Boolean(visible)}
-                      aria-disabled={widget.name === 'qrcode' ? badgeSave.pending : undefined}
+                      aria-disabled={widget.name === 'qrcode' ? badgeSave.pending : widget.name === 'weatherLocation' ? locationSave.pending : undefined}
                       key={widget.name}
                       onClick={() => widget.name === 'qrcode' ? badgeSave.save(!visible)
+                        : widget.name === 'weatherLocation' ? locationSave.save(!visible)
                         : patchState({ widgets: { [widget.name]: !visible } })
                           .catch(error => console.error('Failed to update widget visibility', error))}
                       className={`desktop-settings-item ${visible ? 'active' : ''}`}
@@ -1196,6 +1198,10 @@ function Dashboard({ state, socket, setClientState, connectionInfo, fallbackAvai
                   ? 'Saving QR badge…' : 'Save not confirmed. The server may have changed it in memory; retry sends the same value and may replace newer changes.'}</span>}
                 {badgeSave.retry !== null && <button type="button" className="desktop-settings-item" style={{ minHeight: 44 }}
                   aria-label="Retry QR badge save" onClick={() => badgeSave.save(badgeSave.retry)}>Retry save</button>}
+                {(locationSave.pending || locationSave.retry !== null) && <span role="status">{locationSave.pending
+                  ? 'Saving weather location…' : 'Save not confirmed. The server may have changed it in memory; retry sends the same value and may replace newer changes.'}</span>}
+                {locationSave.retry !== null && <button type="button" className="desktop-settings-item" style={{ minHeight: 44 }}
+                  aria-label="Retry weather location save" onClick={() => locationSave.save(locationSave.retry)}>Retry save</button>}
               </div>
             </div>
 
@@ -1306,7 +1312,7 @@ function Dashboard({ state, socket, setClientState, connectionInfo, fallbackAvai
                       aria-label="Allow Vision Fallback"
                       aria-checked={!!state.allowOpenAiFallback}
                       aria-describedby="dashboard-fallback-description"
-                      disabled={!fallbackAvailable || !parseConsentRevision(state.fallbackConsentRevision) || consentChange.phase !== 'ready'}
+                      disabled={!state.allowOpenAiFallback || !fallbackAvailable || !parseConsentRevision(state.fallbackConsentRevision) || consentChange.phase !== 'ready'}
                       onClick={changeFallbackConsent}
                       className={`desktop-settings-item ${state.allowOpenAiFallback ? 'active' : ''}`}
                       style={{ marginLeft: '12px', opacity: 0.95, borderLeft: '2px solid rgba(255,255,255,0.1)', width: 'calc(100% - 12px)', textAlign: 'left' }}
@@ -1314,7 +1320,7 @@ function Dashboard({ state, socket, setClientState, connectionInfo, fallbackAvai
                       <span style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
                         <span style={{ fontSize: '0.8rem' }}>Allow Vision Fallback</span>
                         <span id="dashboard-fallback-description" style={{ fontSize: '0.8rem', color: '#fca5a5', lineHeight: '1.2', maxWidth: '300px' }}>
-                          If enabled, photos may be sent to the fallback provider (OpenAI by default) when the primary API cannot analyze them. {!fallbackAvailable && 'Unavailable until connected and settings are refreshed. The displayed setting may be out of date.'} {fallbackAvailable && !parseConsentRevision(state.fallbackConsentRevision) && 'Unavailable: this server does not support protected consent changes.'} {consentChange.phase === 'uncertain' && 'Change not confirmed; it may still apply. This switch remains locked in this tab, including after reload.'} {['pending', 'confirmed'].includes(consentChange.phase) && 'Waiting for confirmation and synchronized settings.'} {consentNotice}
+                          Fallback enabling is unavailable until a trusted consent mechanism is added. If already enabled, turn it off here; photos may otherwise be sent to the fallback provider. Fallback API URL: {typeof state.visionConfig?.hasFallbackUrl !== 'boolean' ? 'status unavailable' : state.visionConfig.hasFallbackUrl ? 'configured locally' : 'default (OpenAI)'}. {!fallbackAvailable && 'Unavailable until connected and settings are refreshed. The displayed setting may be out of date.'} {fallbackAvailable && !parseConsentRevision(state.fallbackConsentRevision) && 'Unavailable: this server does not support protected consent changes.'} {consentChange.phase === 'uncertain' && 'Change not confirmed; it may still apply. This switch remains locked in this tab, including after reload.'} {['pending', 'confirmed'].includes(consentChange.phase) && 'Waiting for confirmation and synchronized settings.'} {consentNotice}
                         </span>
                       </span>
                       <span aria-hidden="true" style={{ fontSize: '0.8rem', opacity: 0.6 }}>{state.allowOpenAiFallback ? 'ON' : 'OFF'}</span>

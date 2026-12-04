@@ -63,12 +63,19 @@ test('durable create/read/edit/clear survives reconstruction without changing ph
   assert.ok(!fs.existsSync(jsonPath + '.tmp'));
 }));
 
-test('normal collection save/load, pruning and duplicate cleanup retain private dictionary', () => fixture(({ jsonPath, store }) => {
+test('duplicate refusal and subsequent unique saves retain private dictionary', () => fixture(({ jsonPath, store }) => {
   write(store, photo, 'Retained');
-  saveCollectionsSnapshot({ jsonPath, collections: { A: [photo], B: [photo] }, state: {}, lastFeedUpdated: 456 });
+  const before = fs.readFileSync(jsonPath);
+  assert.throws(() => saveCollectionsSnapshot({ jsonPath, collections: { A: [photo], B: [photo] }, state: {} }), { code: 'DUPLICATE_COLLECTION_URLS' });
+  assert.deepEqual(fs.readFileSync(jsonPath), before);
+  assert.equal(store.read(photo).comment, 'Retained');
+  // Synthetic repair only: retain private metadata while removing one duplicate.
+  const repaired = JSON.parse(before);
+  repaired.feeds.B = [];
+  fs.writeFileSync(jsonPath, JSON.stringify(repaired));
+  saveCollectionsSnapshot({ jsonPath, collections: { A: [photo], B: [] }, state: {}, lastFeedUpdated: 456 });
   const snapshot = loadCollectionsSnapshot({ jsonPath, defaultCollections: {}, defaultState: {}, buildFeedConfigsFromKeywords: () => ({}) });
   assert.ok(!JSON.stringify(snapshot).includes('Retained'));
-  assert.equal(store.read(photo).comment, 'Retained');
   saveCollectionsSnapshot({ jsonPath, collections: { A: [] }, state: {} });
   assert.equal(createPhotoCommentStore({ jsonPath }).read(photo).comment, 'Retained');
   assert.equal(JSON.parse(fs.readFileSync(jsonPath)).lastFeedUpdated, 456);
@@ -123,6 +130,10 @@ test('generated identity keys round-trip for encoded line breaks and reserved na
 
 test('normal-save and startup-dedup partial-write/rename failures preserve original', () => fixture(({ jsonPath, store }) => {
   write(store, photo, 'Private');
+  // This fault-injection test needs an unambiguous file to reach the write path.
+  const unique = JSON.parse(fs.readFileSync(jsonPath));
+  unique.feeds.B = [];
+  fs.writeFileSync(jsonPath, JSON.stringify(unique));
   const before = fs.readFileSync(jsonPath);
   // Isolate the codec filesystem dependency; never patch global fs.
   const { compileFunction } = require('node:vm');
@@ -183,3 +194,12 @@ test('pure bounded comment drafts retain navigation, isolate stale completions a
   assert.equal(canRetainComment(full,'new'),false);assert.equal(reduce(full,{type:'read',url:'new',request:token}),full);
   const clean=reduce(full,{type:'cancel',url:'0'});assert(canRetainComment(clean,'new'));assert.equal(reduce(clean,{type:'read',url:'new',request:token}).length,COMMENT_DRAFT_LIMIT);
 });
+
+
+test('presence keys validate one private snapshot and never mutate it', () => fixture(({jsonPath,store})=>{
+  assert.deepEqual([...store.keys()],[]);write(store,photo,'private sentinel');
+  const before=fs.readFileSync(jsonPath,'utf8');assert.deepEqual([...store.keys()],['url:'+photo.url]);
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),before);
+  const doc=JSON.parse(before);doc.privatePhotoComments={version:2,entries:{}};fs.writeFileSync(jsonPath,JSON.stringify(doc));
+  assert.throws(()=>store.keys(),/Private photo comments/);
+}));

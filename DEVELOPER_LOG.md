@@ -1,5 +1,7 @@
 # 📖 Lumina Developer Log & AI Learnings Journal
 
+> Detailed entries below were last synchronized with the public 1.1.81 baseline. See the README and roadmap for current public release status.
+
 ## 2026-11-27 — elapsed comparisons require observation provenance
 
 An hourly row timestamp may describe a different sensor's poll, not the age of

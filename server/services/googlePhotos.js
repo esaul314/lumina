@@ -146,28 +146,26 @@ function readCachedMediaItemsRaw() {
   }
 }
 
-/**
- * Serialize the supplied value and synchronously replace the cache file.
- *
- * Uses native JSON.stringify with no replacer and two-space indentation, then
- * writes once as UTF-8 without an added newline. No normalization, validation,
- * deduplication, equality check, or test-mode guard occurs here; callers own
- * those policies. Native getters/toJSON hooks run before the write and may
- * have effects. An undefined serialization result reaches the filesystem,
- * whose real adapter rejects it rather than writing an empty cache.
- *
- * Serialization and filesystem failures propagate unchanged without logging,
- * retry, or rollback. This is a direct write, not an atomic file replacement;
- * a failed write can leave a changed file. No cache read, authentication,
- * network, or clock work occurs. Successful calls return undefined regardless
- * of the filesystem adapter's result.
- *
- * @param {unknown} items Value to serialize; row policy belongs to callers.
+/** Serialize before staging, then atomically replace the cache in its directory.
+ * A failed stage or rename leaves the previous cache intact. This does not
+ * coordinate concurrent writers or guarantee persistence across power loss.
+ * @param {unknown} items Value to serialize.
  * @returns {void}
- * @throws {unknown} Serialization-hook, JSON encoding, or filesystem failure.
  */
 function writeCachedMediaItems(items) {
-  fs.writeFileSync(CACHE_PATH, JSON.stringify(items, null, 2), 'utf8');
+  const serialized = JSON.stringify(items, null, 2);
+  if (serialized === undefined) throw new TypeError('Cache value is not serializable');
+  const temporaryPath = `${CACHE_PATH}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temporaryPath, serialized, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    fs.renameSync(temporaryPath, CACHE_PATH);
+  } catch (error) {
+    // An exclusive-create collision belongs to someone else, never remove it.
+    if (error?.code !== 'EEXIST') {
+      try { fs.rmSync(temporaryPath, { force: true }); } catch { /* preserve original error */ }
+    }
+    throw error;
+  }
 }
 
 /**
@@ -255,6 +253,23 @@ function updateCachedMediaItemMetadata(mediaIdentifier, metadata = {}) {
     writeCachedMediaItems(merged.items);
   }
 
+  return merged.updatedItem;
+}
+
+/** Strict edit of one raw cache occurrence without normalization or repair.
+ * Fail closed on malformed/missing data or ambiguous IDs; preserve all other rows.
+ * Atomic replacement is single-file only and does not coordinate other writers.
+ */
+function commitCachedMediaItemMetadata(mediaIdentifier, metadata = {}) {
+  const items = JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8'));
+  if (!Array.isArray(items)) throw new Error('Invalid photo cache');
+  const id = getGooglePhotoMediaItemId(mediaIdentifier) || String(mediaIdentifier || '').trim();
+  if (!id || items.filter(item => item && item.id === id).length !== 1) {
+    throw new Error('Photo cache occurrence unavailable or ambiguous');
+  }
+  const merged = mergeCachedMediaItemMetadata(items, mediaIdentifier, metadata);
+  if (!merged.updatedItem) throw new Error('Photo metadata patch unavailable');
+  if (merged.changed) writeCachedMediaItems(merged.items);
   return merged.updatedItem;
 }
 
@@ -808,7 +823,7 @@ async function syncGoogleAlbum(sessionId, {
 
     // Clean orphaned files and kick off background download of new files
     cleanMediaFiles(cachedItemsToKeep);
-    downloadMediaItems(cachedItemsToKeep).catch((err) => {
+    downloadMediaItems(cachedItemsToKeep, new Set(syncedItems.map((item) => item.id))).catch((err) => {
       console.error('Google Photos Service: Error in background downloader:', err.message);
     });
 
@@ -873,6 +888,16 @@ async function createPickerSession() {
     console.error('Google Photos Service: Failed to create picker session:', err.message);
     throw err;
   }
+}
+
+/** Start a Picker session on an explicit request using the saved authorization.
+ * Refresh only the short-lived access token when needed; never persist or rotate
+ * the saved refresh token. The ordinary Picker creator keeps its own contract.
+ * @returns {Promise<unknown>} Picker session returned by the provider.
+ */
+async function createPickerSessionUsingSavedAuthorization() {
+  if (!tokens.accessToken) await getValidToken();
+  return createPickerSession();
 }
 
 /**
@@ -1432,8 +1457,23 @@ const MEDIA_CONTENT_TIMEOUT_MS = 15_000;
 // Content only: existing token/Picker control-plane calls retain their contracts.
 // Race bounds abort-ignoring transports; late reads have no file/cache effects.
 /** @typedef {{ok: false, status: number} | {ok: true, buffer: Buffer, response: Response}} MediaContentResult */
+// Only send Google OAuth credentials to the Picker image-serving hosts.
+function isTrustedGoogleMediaUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && /^lh[0-9]+\.googleusercontent\.com$/i.test(url.hostname)
+      && !url.username && !url.password && !url.port && !url.hash;
+  } catch {
+    return false;
+  }
+}
+
 /** @param {string} url @param {Record<string, string>} [headers] @returns {Promise<MediaContentResult>} */
 async function fetchMediaContent(url, headers = {}) {
+  const credentialed = Boolean(headers.Authorization);
+  if (credentialed && !isTrustedGoogleMediaUrl(url)) {
+    throw new Error('Untrusted Google Photos media host');
+  }
   const controller = new AbortController();
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
@@ -1447,7 +1487,7 @@ async function fetchMediaContent(url, headers = {}) {
     });
     /** @returns {Promise<MediaContentResult>} */
     const read = async () => {
-      const response = await fetch(url, { headers, signal: controller.signal });
+      const response = await fetch(url, { headers, signal: controller.signal, ...(credentialed ? { redirect: 'error' } : {}) });
       controller.signal.throwIfAborted();
       if (!response.ok) return { ok: false, status: response.status };
       const buffer = Buffer.from(await response.arrayBuffer());
@@ -1464,7 +1504,7 @@ async function fetchMediaContent(url, headers = {}) {
 }
 
 /**
- * Pre-download selected media into the local image cache in input order.
+ * Pre-download selected media into the local image cache, prioritizing fresh selections.
  *
  * Test mode is a no-op. Nonempty safe regular files are skipped; empty or missing files use the supplied base URL with the default render dimensions.
  * A missing base URL or non-OK response is silently skipped. URL construction,
@@ -1474,18 +1514,21 @@ async function fetchMediaContent(url, headers = {}) {
  * Completion does not guarantee every item was saved.
  *
  * URL construction stays pure; sequential network requests, synchronous file
- * access, and logging remain in this service shell. No Picker refresh or
- * authentication is performed here.
+ * access, and logging remain in this service shell. No Picker refresh is attempted.
+ * Authenticated requests use the existing token only for trusted Google media hosts.
  *
  * @param {ReadonlyArray<{id?: unknown, googleBaseUrl?: string} | null | undefined>} items Untrusted selected media; valid later items still run.
+ * @param {Set<unknown>} [priorityIds] Freshly selected IDs to attempt before older retained rows.
  * @returns {Promise<void>} Resolves after the sequential download attempts.
  */
-const downloadSyncMediaItems = async (items) => {
+const downloadSyncMediaItems = async (items, priorityIds = new Set()) => {
   if (process.env.NODE_ENV === 'test') {
     return;
   }
   console.log(`Google Photos Service: Starting background download of ${items.length} media items...`);
-  for (const item of items) {
+  // ponytail: prioritize fresh Picker URLs before they expire without a job queue.
+  const queue = priorityIds.size ? [...items.filter(item => priorityIds.has(item?.id)), ...items.filter(item => !priorityIds.has(item?.id))] : items;
+  for (const item of queue) {
     try {
       const id = item?.id;
       const filePath = getLocalMediaFilePath(id);
@@ -1493,7 +1536,10 @@ const downloadSyncMediaItems = async (items) => {
       if (fs.existsSync(filePath) && withLocalMediaFile(filePath, fs.constants.O_RDONLY, fd => fs.fstatSync(fd).size > 0)) continue;
       const url = buildGooglePhotoContentUrl(item?.googleBaseUrl);
       if (!url) continue;
-      const media = await fetchMediaContent(url);
+      const requiresAuth = !id.startsWith('MOCK_');
+      if (requiresAuth && !isTrustedGoogleMediaUrl(url)) continue;
+      const token = requiresAuth ? await getValidToken() : null;
+      const media = await fetchMediaContent(url, requiresAuth ? { Authorization: `Bearer ${token}` } : {});
       if (!media.ok) continue;
       writeLocalMediaFile(filePath, media.buffer);
       console.log(`Google Photos Service: Successfully pre-downloaded item: ${id}`);
@@ -1571,6 +1617,7 @@ module.exports = {
   exchangeGoogleCode,
   syncGoogleAlbum,
   createPickerSession,
+  createPickerSessionUsingSavedAuthorization,
   getPickerSession,
   listPickerMediaItems,
   deletePickerSession,
@@ -1588,6 +1635,7 @@ module.exports = {
   dedupeMediaItemsById,
   mergeSyncedMediaItems,
   updateCachedMediaItemMetadata,
+  commitCachedMediaItemMetadata,
   difference,
   getOrphanedFiles,
   getLocalMediaFilePath,

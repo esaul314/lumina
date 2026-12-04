@@ -1,4 +1,5 @@
 // @ts-check
+const { photoCommentKey } = require('./photoComments.js');
 const { matchesExcludedKeywords } = require('./selectors.js');
 const { normalizePhotoAddedAt } = require('./photoTimestamps.js');
 
@@ -8,15 +9,25 @@ const pageInteger = (value, fallback) => value === undefined ? fallback
     ? Number(value) : null;
 /** @param {string} value */
 const normalize = value => value.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
+/** Search folds Latin diacritics only; preserve marks in other writing systems.
+ * @param {string} value */
+const searchKey = value => normalize(value).normalize('NFD')
+  .replace(/(\p{Script=Latin})\p{M}+/gu, '$1').normalize('NFC');
+
 const sorts = ['stored', 'title', 'title-desc', 'author', 'author-desc', 'pool', 'pool-desc', 'score', 'score-desc', 'added', 'added-desc'];
 
 const { savedScore, scoreState, membershipState } = require('./photoCuration.js');
 const exclusionLabels = { banned: 'Banned rating', broken: 'Marked broken', keyword: 'Excluded keyword' };
+const recordedSources = ['curated','google_photos','unsplash','wallhaven','reddit','picsum','bing','tumblr','tumblr_tagged','metmuseum','artic','nasa_apod','midjourney_useapi','lexica'];
 const filterOptions = {
   score: ['any', 'scored', 'unrated', 'unknown', ...Array.from({ length: 10 }, (_, i) => String(i + 1))],
+  scoreMin: ['any', ...Array.from({ length: 10 }, (_, i) => String(i + 1))],
+  scoreMax: ['any', ...Array.from({ length: 10 }, (_, i) => String(i + 1))],
   membership: ['any', 'true', 'false', 'unknown'],
   orientation: ['any', 'portrait', 'landscape', 'unknown'],
-  exclusion: ['all', 'any', 'none', ...Object.keys(exclusionLabels)]
+  source: ['any', ...recordedSources, 'ai', 'other', 'unknown'],
+  exclusion: ['all', 'any', 'none', ...Object.keys(exclusionLabels)],
+  commentPresence: ['any', 'present', 'absent', 'unknown']
 };
 /** @param {Record<string, unknown>} query */
 const decodeFilters = query => {
@@ -33,6 +44,7 @@ const galleryPageRequest = query => {
   if (!filters || page === null || pageSize === null || pageSize > 60 || typeof scope !== 'string' || scope.length > 1024
     || typeof q !== 'string' || q.length > 200 || normalize(q).length > 200
     || normalize(q).split(' ').length > 12 || typeof sort !== 'string' || !sorts.includes(sort)) return null;
+  if (filters.scoreMin !== 'any' && filters.scoreMax !== 'any' && Number(filters.scoreMin) > Number(filters.scoreMax)) return null;
   return { page, pageSize, scope, q: normalize(q), sort, ...filters };
 };
 
@@ -48,15 +60,23 @@ const galleryScopes = (collections, googlePhotos) => [
 
 /** @param {unknown} value @returns {string|null} */
 const savedText = value => typeof value === 'string' && value.trim() ? value.trim() : null;
+/** Classify only recorded values; never infer provider from a URL. @param {unknown} value */
+const sourceClass = value => {
+  const text=savedText(value);
+  if (!text) return 'unknown';
+  const key=normalize(text);
+  return recordedSources.includes(key) ? key : 'other';
+};
 /** @param {string} a @param {string} b */
 const lexical = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
 /**
  * Shared scope/query projection; never playback filtering or durable identities.
- * @param {{collections: Record<string, unknown>, googlePhotos?: unknown[], excludedKeywords?: unknown, page: number, pageSize: number, scope?: string, q?: string, sort?: string, score?: string, membership?: string, orientation?: string, exclusion?: string}} input
+ * @param {{collections: Record<string, unknown>, googlePhotos?: unknown[], excludedKeywords?: unknown, page: number, pageSize: number, scope?: string, q?: string, sort?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, commentKeys?: Set<string>}} input
  */
 const projectPermanentGallery = ({ collections, googlePhotos = [], excludedKeywords, page, pageSize,
-  scope = 'permanent', q = '', sort = 'stored', score = 'any', membership = 'any', orientation = 'any', exclusion = 'all' }) => {
+  scope = 'permanent', q = '', sort = 'stored', score = 'any', scoreMin = 'any', scoreMax = 'any', membership = 'any', orientation = 'any', source:sourceFilter = 'any', exclusion = 'all', commentPresence = 'any', commentKeys }) => {
+  if (commentPresence !== 'any' && !(commentKeys instanceof Set)) throw new Error('Comment presence unavailable.');
   const scopes = galleryScopes(collections, googlePhotos);
   const source = scopes.find(item => item.id === scope);
   const status = source?.status ?? 'unavailable';
@@ -72,17 +92,26 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], excludedKeywo
       url: photo.url, title: savedText(photo.title) ?? 'Untitled image', pool: String(pool),
       author: savedText(photo.author), savedScore: savedScore(photo.rating), scoreState: scoreState(photo.rating), membership: membershipState(photo.loved), sortTitle: savedText(photo.title),
       searchSource: savedText(photo.source), rawAddedAt: photo.addedAt,
+      sourceClass: sourceClass(photo.source),
       ...(photo.orientation === 'portrait' || photo.orientation === 'landscape' ? { orientation: photo.orientation } : {}),
       exclusions: [photo.rating === 1 && 'Banned rating', photo.isBroken && 'Marked broken',
         matchesExcludedKeywords(excludedKeywords, photo) && 'Excluded keyword'].filter(Boolean)
     })) : []);
-  const tokens = normalize(q).split(' ').filter(Boolean);
+  const tokens = searchKey(q).split(' ').filter(Boolean);
   const filtered = rows.filter(row => {
-    const text = normalize([row.sortTitle, row.author, row.pool, row.searchSource].filter(Boolean).join(' '));
-    return tokens.every(token => text.includes(token))
+    // ponytail: avoid Unicode folding for the common unfiltered gallery.
+    const text = tokens.length ? searchKey([row.sortTitle, row.author, row.pool, row.searchSource].filter(Boolean).join(' ')) : '';
+    const commentKey = commentPresence === 'any' ? null : photoCommentKey(row);
+    const presence = commentKey === null ? 'unknown' : commentKeys?.has(commentKey) ? 'present' : 'absent';
+    return (commentPresence === 'any' || commentPresence === presence)
+      && tokens.every(token => text.includes(token))
       && (score === 'any' || score === row.scoreState || score === String(row.savedScore))
+      && (scoreMin === 'any' && scoreMax === 'any' || row.savedScore !== null
+        && (scoreMin === 'any' || row.savedScore >= Number(scoreMin))
+        && (scoreMax === 'any' || row.savedScore <= Number(scoreMax)))
       && (membership === 'any' || membership === row.membership)
       && (orientation === 'any' || orientation === (row.orientation ?? 'unknown'))
+      && (sourceFilter === 'any' || (sourceFilter === 'ai' ? row.sourceClass === 'midjourney_useapi' || row.sourceClass === 'lexica' : sourceFilter === row.sourceClass))
       && (exclusion === 'all' || (exclusion === 'any' ? row.exclusions.length > 0
         : exclusion === 'none' ? row.exclusions.length === 0
           : row.exclusions.includes(exclusionLabels[/** @type {keyof typeof exclusionLabels} */ (exclusion)])));
@@ -110,9 +139,9 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], excludedKeywo
   const total = rows.length, matching = sorted.length, pages = Math.max(1, Math.ceil(matching / pageSize));
   const currentPage = Math.min(page, pages);
   return {
-    scope, status, scopes, q, sort, score, membership, orientation, exclusion, page: currentPage, pageSize, total, matching, pages,
+    scope, status, scopes, q, sort, score, scoreMin, scoreMax, membership, orientation, source:sourceFilter, exclusion, commentPresence, page: currentPage, pageSize, total, matching, pages,
     photos: sorted.slice((currentPage - 1) * pageSize, currentPage * pageSize)
-      .map(({ sortTitle: _sortTitle, searchSource: _searchSource, rawAddedAt, ...photo }) => {
+      .map(({ sortTitle: _sortTitle, searchSource: _searchSource, sourceClass: _sourceClass, rawAddedAt, ...photo }) => {
         const addedAt = normalizePhotoAddedAt(rawAddedAt);
         return addedAt ? { ...photo, addedAt } : photo;
       })

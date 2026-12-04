@@ -5,7 +5,7 @@ const {compileFunction}=require('node:vm'),{createRequire}=require('node:module'
 const filename=path.join(__dirname,'googlePhotos.js');
 const source=fs.readFileSync(filename,'utf8');
 const bytes=Buffer.from('Fixture media bytes');
-function fixture(t,{serviceSource=source,onOpen=()=>{},disableDeadline=false,deadlineMs=40,ioEffects={},fetchImpl=async()=>({ok:true,arrayBuffer:async()=>bytes,headers:{get:()=> 'image/jpeg'}})}={}){
+function fixture(t,{serviceSource=source,tokensState={accessToken:'fixture-access',expiry:Number.MAX_SAFE_INTEGER},onOpen=()=>{},disableDeadline=false,deadlineMs=40,ioEffects={},fetchImpl=async()=>({ok:true,arrayBuffer:async()=>bytes,headers:{get:()=> 'image/jpeg'}})}={}){
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-media-containment-'));
   const media=path.join(directory,'google_photos_media'),cache=path.join(directory,'google_photos_cache.json');
   fs.mkdirSync(media);fs.writeFileSync(cache,'[]');
@@ -34,7 +34,7 @@ function fixture(t,{serviceSource=source,onOpen=()=>{},disableDeadline=false,dea
   fixtureFs.ftruncateSync=(fd,length)=>{inside(fd);return fs.ftruncateSync(fd,length);};
   fixtureFs.closeSync=fd=>{inside(fd);try{return fs.closeSync(fd);}finally{descriptors.delete(fd);}};
   const moduleFixture={exports:{}},nativeRequire=createRequire(filename);
-  compileFunction(serviceSource+"\n;tokens={accessToken:'fixture-access',expiry:Number.MAX_SAFE_INTEGER};",
+  compileFunction(serviceSource+'\n;tokens='+JSON.stringify(tokensState)+';',
     ['module','require','__dirname','process','fetch','console','setTimeout','clearTimeout'],{filename})(
     moduleFixture,name=>name==='fs'?fixtureFs:name==='../config/env.js'
       ?{readEnvVar:()=>'',persistEnvVars:()=>assert.fail('Unexpected credential write')}:nativeRequire(name),
@@ -48,6 +48,19 @@ function fixture(t,{serviceSource=source,onOpen=()=>{},disableDeadline=false,dea
   return {...moduleFixture.exports,directory,media,cache,calls,io,warnings,descriptors,timers};
 }
 
+test('non-mock media lazy download preserves content type and caches bytes',async t=>{
+  const payload=Buffer.from('mocked-png-bytes');
+  const f=fixture(t,{fetchImpl:async url=>{
+    assert.match(url,/^https:\/\/lh3\.googleusercontent\.com\/content/);
+    return {ok:true,headers:{get:()=> 'image/png'},arrayBuffer:async()=>payload};
+  }});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'test-non-mock-id',googleBaseUrl:'https://lh3.googleusercontent.com/content',mimeType:'image/png'}]));
+  const result=await f.fetchMediaItemBytes('test-non-mock-id');
+  assert.deepEqual(result.buffer,payload);assert.equal(result.contentType,'image/png');
+  assert.deepEqual(fs.readFileSync(path.join(f.media,'test-non-mock-id.jpg')),payload);
+  assert.equal(f.calls.length,1);
+});
+
 test('proxy service refuses traversal before cache/network and leaves outside sentinel unread',async t=>{
   const f=fixture(t),sentinel=path.join(f.directory,'outside.jpg');
   fs.writeFileSync(sentinel,'Outside secret fixture');
@@ -59,7 +72,7 @@ test('proxy service refuses traversal before cache/network and leaves outside se
 
 test('invalid downloader item does not escape cache or block a later valid item',async t=>{
   const f=fixture(t);
-  await f.downloadSyncMediaItems([{id:'../outside-created',googleBaseUrl:'https://fixture.test/bad'},{id:'valid_1-A',googleBaseUrl:'https://fixture.test/good'}]);
+  await f.downloadSyncMediaItems([{id:'../outside-created',googleBaseUrl:'https://lh3.googleusercontent.com/bad'},{id:'valid_1-A',googleBaseUrl:'https://lh3.googleusercontent.com/good'}]);
   assert.equal(fs.existsSync(path.join(f.directory,'outside-created.jpg')),false);
   assert.deepEqual(fs.readFileSync(path.join(f.media,'valid_1-A.jpg')),bytes);
   assert.equal(f.calls.length,1);
@@ -102,7 +115,7 @@ for(const target of ['symlink','dangling symlink','directory','hardlink']){
     else if(target==='hardlink')fs.linkSync(outside,local);
     else fs.symlinkSync(target==='dangling symlink'?path.join(f.directory,'not-created.jpg'):outside,local);
     await assert.rejects(f.fetchMediaItemBytes('unsafe'),/Unsafe Google Photos local media path/);
-    await f.downloadSyncMediaItems([{id:'unsafe',googleBaseUrl:'https://fixture.test/bad'},{id:'later',googleBaseUrl:'https://fixture.test/good'}]);
+    await f.downloadSyncMediaItems([{id:'unsafe',googleBaseUrl:'https://lh3.googleusercontent.com/bad'},{id:'later',googleBaseUrl:'https://lh3.googleusercontent.com/good'}]);
     assert.equal(f.calls.length,1);assert.match(f.calls[0][0],/good/);
     assert.deepEqual(fs.readFileSync(path.join(f.media,'later.jpg')),bytes);
     assert.equal(fs.readFileSync(outside,'utf8'),'Outside protected bytes');
@@ -115,13 +128,13 @@ test('symlinked media root blocks proxy, download and orphan cleanup, then recov
   fs.mkdirSync(outside);fs.writeFileSync(path.join(outside,'sentinel.jpg'),'Root outside bytes');
   fs.rmdirSync(f.media);fs.symlinkSync(outside,f.media,'dir');
   await assert.rejects(f.fetchMediaItemBytes('sentinel'),/Unsafe Google Photos local media path/);
-  await f.downloadSyncMediaItems([{id:'created',googleBaseUrl:'https://fixture.test/image'}]);
+  await f.downloadSyncMediaItems([{id:'created',googleBaseUrl:'https://lh3.googleusercontent.com/image'}]);
   f.cleanOrphanedMediaFiles([]);
   assert.equal(f.calls.length,0);
   assert.deepEqual(fs.readdirSync(outside),['sentinel.jpg']);
   assert.equal(fs.readFileSync(path.join(outside,'sentinel.jpg'),'utf8'),'Root outside bytes');
   fs.unlinkSync(f.media);fs.mkdirSync(f.media);
-  await f.downloadSyncMediaItems([{id:'recovered',googleBaseUrl:'https://fixture.test/image'}]);
+  await f.downloadSyncMediaItems([{id:'recovered',googleBaseUrl:'https://lh3.googleusercontent.com/image'}]);
   assert.deepEqual(fs.readFileSync(path.join(f.media,'recovered.jpg')),bytes);
 });
 test('target planted after fetch is revalidated before download write',async t=>{
@@ -131,7 +144,7 @@ test('target planted after fetch is revalidated before download write',async t=>
     return {ok:true,arrayBuffer:async()=>bytes};
   }});
   const outside=path.join(f.directory,'outside.jpg');fs.writeFileSync(outside,'Unchanged after await');
-  await f.downloadSyncMediaItems([{id:'late',googleBaseUrl:'https://fixture.test/image'}]);
+  await f.downloadSyncMediaItems([{id:'late',googleBaseUrl:'https://lh3.googleusercontent.com/image'}]);
   assert.equal(f.calls.length,1);assert.equal(f.warnings.length,1);
   assert.equal(fs.readFileSync(outside,'utf8'),'Unchanged after await');
 });
@@ -142,7 +155,7 @@ test('proxy remote-write path revalidates a target planted during body consumpti
     return bytes;
   }})});
   const outside=path.join(f.directory,'outside.jpg');fs.writeFileSync(outside,'Outside stays intact');
-  fs.writeFileSync(f.cache,JSON.stringify([{id:'late',googleBaseUrl:'https://fixture.test/image'}]));
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'late',googleBaseUrl:'https://lh3.googleusercontent.com/image'}]));
   await assert.rejects(f.fetchMediaItemBytes('late'),/Unsafe Google Photos local media path/);
   assert.equal(f.calls.length,1);assert.equal(fs.readFileSync(outside,'utf8'),'Outside stays intact');
 });
@@ -160,7 +173,7 @@ test('exclusive creation refuses a hardlink planted at open without changing its
   let f;
   f=fixture(t,{onOpen:file=>fs.linkSync(path.join(f.directory,'outside.jpg'),file)});
   const outside=path.join(f.directory,'outside.jpg');fs.writeFileSync(outside,'Do not truncate');
-  await f.downloadSyncMediaItems([{id:'race',googleBaseUrl:'https://fixture.test/image'}]);
+  await f.downloadSyncMediaItems([{id:'race',googleBaseUrl:'https://lh3.googleusercontent.com/image'}]);
   assert.equal(fs.readFileSync(outside,'utf8'),'Do not truncate');assert.equal(f.warnings.length,1);
   assert.equal(f.descriptors.size,0);
 });
@@ -171,7 +184,7 @@ test('null/throwing batch items and network rejection do not stop later valid re
     return {ok:true,arrayBuffer:async()=>bytes};
   }});
   const throwing=Object.defineProperty({},'id',{get:()=>{throw new Error('Fixture bad item');}});
-  await f.downloadSyncMediaItems([null,undefined,throwing,{id:'failed',googleBaseUrl:'https://fixture.test/fail'},{id:'later',googleBaseUrl:'https://fixture.test/good'}]);
+  await f.downloadSyncMediaItems([null,undefined,throwing,{id:'failed',googleBaseUrl:'https://lh3.googleusercontent.com/fail'},{id:'later',googleBaseUrl:'https://lh3.googleusercontent.com/good'}]);
   assert.equal(attempts,2);assert.equal(f.warnings.length,4);
   assert.deepEqual(fs.readFileSync(path.join(f.media,'later.jpg')),bytes);
 });
@@ -197,11 +210,19 @@ test('actual proxy HTTP rejects encoded path vocabulary and serves a valid later
   for(const id of ['../outside','a\\b','/absolute','C:\\outside','%2e%2e%2foutside','%252e%252e%252foutside','nul\0id']){
     const response=await request(id);
     assert.equal(response.status,502);
-    assert.match(JSON.parse(response.body).message,/Invalid Google Photos media id/);
+    assert.deepEqual(JSON.parse(response.body),{error:'Failed to proxy Google Photos media item.'});
   }
   const valid=await request('valid');assert.equal(valid.status,200);assert.deepEqual(valid.body,bytes);
   assert.equal(valid.headers['cache-control'],'private, max-age=300');
   assert.equal(f.calls.length,0);assert.equal(fs.readFileSync(outside,'utf8'),'HTTP outside sentinel');
+});
+
+test('proxy HTTP hides provider error details that may contain a signed URL',async t=>{
+  const request=await proxyServer(t,{fetchMediaItemBytes:async()=>{throw new Error('https://lh3.googleusercontent.com/SYNTHETIC_SECRET');}});
+  const response=await request('valid');
+  assert.equal(response.status,502);
+  assert.deepEqual(JSON.parse(response.body),{error:'Failed to proxy Google Photos media item.'});
+  assert.doesNotMatch(response.body.toString(),/SYNTHETIC_SECRET|fixture\.test/);
 });
 
 const removeContainment=text=>{
@@ -218,12 +239,12 @@ test('boundary-disabled negative controls demonstrably leak HTTP bytes and creat
   const leaked=await request('../outside');
   assert.equal(leaked.status,200);assert.equal(leaked.body.toString(),'Negative control bytes');
   assert.throws(()=>assert.notEqual(leaked.body.toString(),'Negative control bytes'),assert.AssertionError);
-  await f.downloadSyncMediaItems([{id:'../outside-created',googleBaseUrl:'https://fixture.test/image'}]);
+  await f.downloadSyncMediaItems([{id:'../outside-created',googleBaseUrl:'https://lh3.googleusercontent.com/image'}]);
   assert.throws(()=>assert.equal(fs.existsSync(path.join(f.directory,'outside-created.jpg')),false),assert.AssertionError);
 });
 
 // Actual public entrypoints, with only the owned15s content timer shortened.
-const remoteItem=(f,id)=>fs.writeFileSync(f.cache,JSON.stringify([{id,googleBaseUrl:'https://fixture.test/content'}]));
+const remoteItem=(f,id)=>fs.writeFileSync(f.cache,JSON.stringify([{id,googleBaseUrl:'https://lh3.googleusercontent.com/content'}]));
 const response=body=>({ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>body});
 for(const [label,query] of [['small','?w=320&h=180'],['crop','?w=2560&h=1440&c=1'],['large','?w=3000&h=2000']]){
   test(`render cache: ${label} first cannot replace later canonical playback`,async t=>{
@@ -242,11 +263,11 @@ for(const [label,query] of [['small','?w=320&h=180'],['crop','?w=2560&h=1440&c=1
 test('render cache: fallback Picker refresh cannot cache a noncanonical response',async t=>{
   const variant=Buffer.from('variant fixture'),canonical=Buffer.from('canonical fixture');
   const f=fixture(t,{fetchImpl:async url=>{
-    if(url.startsWith('https://photospicker.googleapis.com/'))return {ok:true,json:async()=>({mediaItems:[{id:'fallback',baseUrl:'https://fixture.test/new',mimeType:'image/jpeg'}]})};
-    if(url.startsWith('https://fixture.test/old'))return {ok:false,status:403};
+    if(url.startsWith('https://photospicker.googleapis.com/'))return {ok:true,json:async()=>({mediaItems:[{id:'fallback',baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}]})};
+    if(url.startsWith('https://lh3.googleusercontent.com/old'))return {ok:false,status:403};
     return response(url.includes('=w2560-h1440')?canonical:variant);
   }});
-  fs.writeFileSync(f.cache,JSON.stringify([{id:'fallback',googleBaseUrl:'https://fixture.test/old',googleBaseUrlFetchedAt:Date.now(),googlePickerSessionId:'fixture-session'}]));
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'fallback',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:Date.now(),googlePickerSessionId:'fixture-session'}]));
   const request=await proxyServer(t,f),file=path.join(f.media,'fallback.jpg');
   const first=await request('fallback','?w=320&h=180');
   assert.equal(first.status,200);assert.deepEqual(first.body,variant);
@@ -259,12 +280,12 @@ test('render cache: eligibility follows the successful fallback URL, not earlier
   let reads=0;
   const variant=Buffer.from('variant fixture');
   const f=fixture(t,{fetchImpl:async url=>{
-    if(url.startsWith('https://photospicker.googleapis.com/'))return {ok:true,json:async()=>({mediaItems:[{id:'changing',baseUrl:'https://fixture.test/new',mimeType:'image/jpeg'}]})};
-    if(url.startsWith('https://fixture.test/old'))return {ok:false,status:403};
+    if(url.startsWith('https://photospicker.googleapis.com/'))return {ok:true,json:async()=>({mediaItems:[{id:'changing',baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}]})};
+    if(url.startsWith('https://lh3.googleusercontent.com/old'))return {ok:false,status:403};
     assert.match(url,/=w320-h1440$/);
     return response(variant);
   }});
-  fs.writeFileSync(f.cache,JSON.stringify([{id:'changing',googleBaseUrl:'https://fixture.test/old',googleBaseUrlFetchedAt:Date.now(),googlePickerSessionId:'fixture-session'}]));
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'changing',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:Date.now(),googlePickerSessionId:'fixture-session'}]));
   const options={get width(){return ++reads===1?2560:320;}};
   assert.deepEqual((await f.fetchMediaItemBytes('changing',options)).buffer,variant);
   assert.equal(reads,2);
@@ -311,7 +332,7 @@ for(const stage of ['headers','body']){
       return {...response(bytes),arrayBuffer:()=>held.then(()=>bytes)};
     }});
     remoteItem(f,'bounded');const request=await proxyServer(t,f);
-    const first=await request('bounded');assert.equal(first.status,502);assert.match(first.body.toString(),/deadline/);
+    const first=await request('bounded');assert.equal(first.status,502);assert.deepEqual(JSON.parse(first.body),{error:'Failed to proxy Google Photos media item.'});
     assert(signal.aborted);assert.equal(f.timers.size,0);release();
     await new Promise(setImmediate);assert.equal(lateBodyReads,0,'Late headers do not start body consumption');assert(!fs.existsSync(path.join(f.media,'bounded.jpg')),'No late cache write');
     const recovered=await request('bounded');assert.equal(recovered.status,200);assert.deepEqual(recovered.body,bytes);
@@ -352,7 +373,7 @@ for(const kind of ['headers','body','empty','reject','http']){
       return response(Buffer.alloc(0));
     }});
     fs.writeFileSync(path.join(f.media,'failed.jpg'),'');
-    const items=[{id:'failed',googleBaseUrl:'https://fixture.test/failed'},{id:'later',googleBaseUrl:'https://fixture.test/later'}];
+    const items=[{id:'failed',googleBaseUrl:'https://lh3.googleusercontent.com/failed'},{id:'later',googleBaseUrl:'https://lh3.googleusercontent.com/later'}];
     await f.downloadSyncMediaItems(items);assert.deepEqual(fs.readFileSync(path.join(f.media,'later.jpg')),bytes);
     assert.equal(fs.statSync(path.join(f.media,'failed.jpg')).size,0);release();await new Promise(setImmediate);
     assert.equal(fs.statSync(path.join(f.media,'failed.jpg')).size,0,'Late completion cannot write');
@@ -395,20 +416,20 @@ for(const kind of ['empty','body']){
  test(`final Picker content attempt rejects ${kind} without a byte cache write`,{timeout:5000},async t=>{
   let requests=0,release;const held=new Promise(resolve=>{release=resolve;});
   const f=fixture(t,{fetchImpl:async url=>{
-    if(url.startsWith('https://photospicker.googleapis.com/'))return {ok:true,json:async()=>({mediaItems:[{id:'final',baseUrl:'https://fixture.test/refreshed'}]})};
+    if(url.startsWith('https://photospicker.googleapis.com/'))return {ok:true,json:async()=>({mediaItems:[{id:'final',baseUrl:'https://lh3.googleusercontent.com/refreshed'}]})};
     if(++requests===1)return {ok:false,status:403};
     return kind==='empty'?response(Buffer.alloc(0)):{...response(bytes),arrayBuffer:()=>held.then(()=>bytes)};
   }});
-  fs.writeFileSync(f.cache,JSON.stringify([{id:'final',googleBaseUrl:'https://fixture.test/original',googleBaseUrlFetchedAt:Date.now(),googlePickerSessionId:'fixture-session'}]));
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'final',googleBaseUrl:'https://lh3.googleusercontent.com/original',googleBaseUrlFetchedAt:Date.now(),googlePickerSessionId:'fixture-session'}]));
   const request=await proxyServer(t,f);const failed=await request('final');assert.equal(failed.status,502);
-  assert.match(failed.body.toString(),kind==='empty'?/Empty/:/deadline/);release();await new Promise(setImmediate);
+  assert.deepEqual(JSON.parse(failed.body),{error:'Failed to proxy Google Photos media item.'});release();await new Promise(setImmediate);
   assert(!fs.existsSync(path.join(f.media,'final.jpg')));assert.equal(requests,2);assert.equal(f.timers.size,0);
  });
 }
 test('negative control: disabled downloader deadline blocks next item until late bytes are released',{timeout:5000},async t=>{
  let release;const held=new Promise(resolve=>{release=resolve;});let attempts=0;
  const f=fixture(t,{disableDeadline:true,fetchImpl:async()=>++attempts===1?{...response(bytes),arrayBuffer:()=>held.then(()=>bytes)}:response(bytes)});
- const pending=f.downloadSyncMediaItems([{id:'blocked',googleBaseUrl:'https://fixture.test/blocked'},{id:'later',googleBaseUrl:'https://fixture.test/later'}]);
+ const pending=f.downloadSyncMediaItems([{id:'blocked',googleBaseUrl:'https://lh3.googleusercontent.com/blocked'},{id:'later',googleBaseUrl:'https://lh3.googleusercontent.com/later'}]);
  await new Promise(resolve=>setTimeout(resolve,90));assert.equal(attempts,1);assert(!fs.existsSync(path.join(f.media,'later.jpg')));
  release();await pending;assert.equal(attempts,2);assert(fs.existsSync(path.join(f.media,'blocked.jpg')));
 });
@@ -432,12 +453,12 @@ for(const entry of ['proxy','downloader'])for(const failure of ['write','rename'
   let fail=true;
   const f=fixture(t,{ioEffects:{
     writeFileSync:(perform,...args)=>fail&&failure==='write'?partialWrite(perform,...args):perform(),
-    renameSync:perform=>{if(fail&&failure==='rename')throw new Error('Fixture rename failure');return perform();}
+    renameSync:(perform,_from,to)=>{if(to.endsWith('.jpg')&&fail&&failure==='rename')throw new Error('Fixture rename failure');return perform();}
   }});
   remoteItem(f,'atomic');const target=path.join(f.media,'atomic.jpg');
   if(initial==='empty')fs.writeFileSync(target,'');
   const request=entry==='proxy'?await proxyServer(t,f):null;
-  const items=[{id:'atomic',googleBaseUrl:'https://fixture.test/content'}];
+  const items=[{id:'atomic',googleBaseUrl:'https://lh3.googleusercontent.com/content'}];
   if(request)assert.equal((await request('atomic')).status,502);
   else await f.downloadSyncMediaItems(items);
   assert.equal(fs.existsSync(target),initial==='empty');
@@ -454,7 +475,7 @@ for(const failure of ['write','rename']){
   const f=fixture(t,{ioEffects:{
     readFileSync:(perform,fd)=>{if(typeof fd==='number'&&++reads<=2)throw new Error('Fixture local read unavailable');return perform();},
     writeFileSync:(perform,...args)=>fail&&failure==='write'?partialWrite(perform,...args):perform(),
-    renameSync:perform=>{if(fail&&failure==='rename')throw new Error('Fixture rename failure');return perform();}
+    renameSync:(perform,_from,to)=>{if(to.endsWith('.jpg')&&fail&&failure==='rename')throw new Error('Fixture rename failure');return perform();}
   }});
   remoteItem(f,'replace');const target=path.join(f.media,'replace.jpg'),prior=Buffer.from('Prior complete cache');
   fs.writeFileSync(target,prior);const request=await proxyServer(t,f);
@@ -468,7 +489,7 @@ test('atomic downloader rename failure does not block later item or next existin
  const f=fixture(t,{ioEffects:{renameSync:(perform,_from,to)=>{
   if(to.endsWith('/failed.jpg')&&fail)throw new Error('Fixture failed publication');return perform();
  }}});
- const items=[{id:'failed',googleBaseUrl:'https://fixture.test/failed'},{id:'later',googleBaseUrl:'https://fixture.test/later'}];
+ const items=[{id:'failed',googleBaseUrl:'https://lh3.googleusercontent.com/failed'},{id:'later',googleBaseUrl:'https://lh3.googleusercontent.com/later'}];
  await f.downloadSyncMediaItems(items);
  assert(!fs.existsSync(path.join(f.media,'failed.jpg')));assert.deepEqual(fs.readFileSync(path.join(f.media,'later.jpg')),bytes);noStages(f);
  fail=false;await f.downloadSyncMediaItems(items);
@@ -477,6 +498,7 @@ test('atomic downloader rename failure does not block later item or next existin
 test('atomic publication exposes only complete old/new bytes, retains open-reader inode and validates target again',async t=>{
  let f,priorFd,renames=0;
  f=fixture(t,{ioEffects:{renameSync:(perform,stage,target)=>{
+  if(!target.endsWith('.jpg'))return perform();
   renames++;assert.deepEqual(fs.readFileSync(stage),bytes);
   assert.equal(fs.statSync(stage).mode&0o777,0o600);assert.equal(fs.statSync(stage).nlink,1);
   if(renames===1){
@@ -535,7 +557,7 @@ for(const entry of ['proxy','downloader']){
   let fail=true;
   const f=fixture(t,{serviceSource:noAtomic,ioEffects:{writeFileSync:(perform,...args)=>fail?partialWrite(perform,...args):perform()}});
   remoteItem(f,'negative-atomic');const target=path.join(f.media,'negative-atomic.jpg'),request=entry==='proxy'?await proxyServer(t,f):null;
-  const items=[{id:'negative-atomic',googleBaseUrl:'https://fixture.test/content'}];
+  const items=[{id:'negative-atomic',googleBaseUrl:'https://lh3.googleusercontent.com/content'}];
   if(request)assert.equal((await request('negative-atomic')).status,502);else await f.downloadSyncMediaItems(items);
   assert.equal(fs.readFileSync(target,'utf8'),'Fix');fail=false;
   if(request)assert.equal((await request('negative-atomic')).body.toString(),'Fix');else await f.downloadSyncMediaItems(items);
@@ -603,4 +625,144 @@ test('opt-in gallery membership preserves saved booleans/unknown without writes;
   assert.deepEqual(f.getCachedMediaItems({readOnly:true,includeUnavailable:true}).map(p=>p.loved),[true,false,false,false,false,false,false]);
   f.getCachedMediaItems({includeUnavailable:true,preserveMembership:true});
   assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')).map(p=>p.loved),[true,false,false,false,false,false,false]);
+});
+
+
+test('cache replacement preserves original bytes on partial stage or rename failure',t=>{
+  for (const failure of ['writeFileSync','renameSync']) {
+    let enabled=false;
+    const f=fixture(t,{ioEffects:{[failure]:(perform,...args)=>{
+      if(!enabled)return perform();
+      if(failure==='writeFileSync')fs.writeFileSync(args[0],'{partial', {flag:'wx'});
+      throw Object.assign(new Error('injected failure'),{code:'EIO'});
+    }}});
+    const original=JSON.stringify([{id:'CACHE',url:'legacy',loved:true}]);
+    fs.writeFileSync(f.cache,original);enabled=true;
+    assert.throws(()=>f.getCachedMediaItems(),/injected failure/);
+    assert.equal(fs.readFileSync(f.cache,'utf8'),original);
+    assert.deepEqual(fs.readdirSync(f.directory).filter(name=>name.endsWith('.tmp')),[]);
+    enabled=false;f.getCachedMediaItems();
+    assert.notEqual(fs.readFileSync(f.cache,'utf8'),original);
+  }
+});
+
+
+test('cache stage failures preserve nullish thrown values and prior bytes',t=>{
+  for (const operation of ['writeFileSync', 'renameSync']) {
+    for (const failure of [null, undefined]) {
+      let enabled=false;
+      const f=fixture(t,{ioEffects:{[operation]:(perform,...args)=>{
+        if(!enabled)return perform();
+        if(operation==='writeFileSync')fs.writeFileSync(args[0],'{partial',{flag:'wx'});
+        throw failure;
+      }}});
+      const original=JSON.stringify([{id:'CACHE',url:'legacy',loved:true}]);
+      fs.writeFileSync(f.cache,original);enabled=true;
+      let caught=false;
+      try { f.getCachedMediaItems(); } catch (error) { caught=true;assert.equal(error,failure); }
+      assert.equal(caught,true);
+      assert.equal(fs.readFileSync(f.cache,'utf8'),original);
+      assert.deepEqual(fs.readdirSync(f.directory).filter(name=>name.endsWith('.tmp')),[]);
+    }
+  }
+});
+
+test('strict cache edits preserve raw unrelated rows and refuse ambiguous or corrupt input',t=>{
+  const f=fixture(t);
+  const rows=[{id:'EDIT',loved:false,legacy:'keep'},{id:'OTHER',url:'legacy',extra:42},{id:'OTHER',extra:43}];
+  fs.writeFileSync(f.cache,JSON.stringify(rows));
+  f.commitCachedMediaItemMetadata('EDIT',{loved:true});
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')),[{...rows[0],loved:true},...rows.slice(1)]);
+  const before=fs.readFileSync(f.cache,'utf8');
+  assert.throws(()=>f.commitCachedMediaItemMetadata('OTHER',{loved:true}),/ambiguous/);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);
+  fs.writeFileSync(f.cache,'{bad');
+  assert.throws(()=>f.commitCachedMediaItemMetadata('EDIT',{loved:true}));
+  assert.equal(fs.readFileSync(f.cache,'utf8'),'{bad');
+});
+
+ test('strict cache edit leaves raw bytes intact on failed replacement',t=>{
+  let fail=false;
+  const f=fixture(t,{ioEffects:{renameSync:(perform)=>{if(fail)throw new Error('rename failed');return perform();}}});
+  const before=JSON.stringify([{id:'EDIT',loved:false},{id:'OTHER',url:'legacy'}]);
+  fs.writeFileSync(f.cache,before);fail=true;
+  assert.throws(()=>f.commitCachedMediaItemMetadata('EDIT',{loved:true}),/rename failed/);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);
+  fail=false;f.commitCachedMediaItemMetadata('EDIT',{loved:true});
+  assert.equal(JSON.parse(fs.readFileSync(f.cache,'utf8'))[0].loved,true);
+});
+
+
+test('prefetch sends a bearer only to trusted Google media and rejects redirects',async t=>{
+  const f=fixture(t,{fetchImpl:async (url,options)=>{
+    assert.match(url,/^https:\/\/lh3\.googleusercontent\.com\//);
+    assert.equal(options.headers.Authorization,'Bearer fixture-access');
+    assert.equal(options.redirect,'error');
+    return response(bytes);
+  }});
+  await f.downloadSyncMediaItems([{id:'safe',googleBaseUrl:'https://lh3.googleusercontent.com/image'}]);
+  assert.deepEqual(fs.readFileSync(path.join(f.media,'safe.jpg')),bytes);
+});
+
+test('untrusted media URLs never receive a bearer or create a cached file',async t=>{
+  const f=fixture(t);
+  const bad=['http://lh3.googleusercontent.com/image','https://lh3.googleusercontent.com.evil.test/image',
+    'https://lh3.googleusercontent.com@evil.test/image','https://evil.test/image','https://lh3.googleusercontent.com:8443/image'];
+  for (const [i,url] of bad.entries()) {
+    await f.downloadSyncMediaItems([{id:`bad_${i}`,googleBaseUrl:url}]);
+    fs.writeFileSync(f.cache,JSON.stringify([{id:`proxy_${i}`,googleBaseUrl:url,googleBaseUrlFetchedAt:Date.now()}]));
+    await assert.rejects(f.fetchMediaItemBytes(`proxy_${i}`),/Untrusted Google Photos media host/);
+  }
+  assert.equal(f.calls.length,0);
+  assert.equal(fs.readdirSync(f.media).length,0);
+});
+
+test('mock prefetch remains unauthenticated',async t=>{
+  const f=fixture(t,{fetchImpl:async (url,options)=>{
+    assert.match(url,/^https:\/\/picsum\.photos\//);
+    assert.equal(options.headers.Authorization,undefined);
+    return response(bytes);
+  }});
+  await f.downloadSyncMediaItems([{id:'MOCK_MEDIA_ITEM_1',googleBaseUrl:'https://picsum.photos/image/1'}]);
+  assert.equal(f.calls.length,1);
+});
+
+
+test('prefetch attempts fresh selected media before retained expired rows',async t=>{
+  const f=fixture(t,{fetchImpl:async url=>response(Buffer.from(url.includes('/fresh')?'fresh':'old'))});
+  await f.downloadSyncMediaItems([{id:'old',googleBaseUrl:'https://lh3.googleusercontent.com/old'},
+    {id:'fresh',googleBaseUrl:'https://lh3.googleusercontent.com/fresh'}],new Set(['fresh']));
+  assert.match(f.calls[0][0],/\/fresh/);
+  assert.match(f.calls[1][0],/\/old/);
+  assert.deepEqual(fs.readFileSync(path.join(f.media,'fresh.jpg')),Buffer.from('fresh'));
+});
+
+
+test('Picker sync passes fresh IDs to the existing retained-union downloader',async t=>{
+  const f=fixture(t);let retained,priority;
+  await f.syncGoogleAlbum('fixture-session',{
+    listMediaItems:async()=>({mediaItems:[{id:'fresh',baseUrl:'https://lh3.googleusercontent.com/fresh'}]}),
+    readCache:()=>[{id:'old',googleBaseUrl:'https://lh3.googleusercontent.com/old'}],
+    writeCache:items=>{retained=items;},cleanMediaFiles:()=>{},
+    downloadMediaItems:async (items,ids)=>{assert.equal(items,retained);priority=ids;}
+  });
+  assert.equal(priority.has('fresh'),true);assert.equal(priority.has('old'),false);
+});
+
+
+test('saved authorization refreshes access in memory and creates Picker without writing credentials',async t=>{
+  const f=fixture(t,{tokensState:{accessToken:'',refreshToken:'fixture-refresh',expiry:0},fetchImpl:async (url,options)=>{
+    if (url==='https://oauth2.googleapis.com/token') return {ok:true,json:async()=>({access_token:'fixture-refreshed',expires_in:3600})};
+    assert.equal(url,'https://photospicker.googleapis.com/v1/sessions');
+    assert.equal(options.headers.Authorization,'Bearer fixture-refreshed');
+    return {ok:true,json:async()=>({id:'fixture-session',pickerUri:'https://photos.google.com/picker/fixture'})};
+  }});
+  assert.equal((await f.createPickerSessionUsingSavedAuthorization()).id,'fixture-session');
+  assert.equal(f.calls.length,2);
+});
+
+test('saved authorization without a refresh credential does not contact Google',async t=>{
+  const f=fixture(t,{tokensState:{accessToken:'',refreshToken:'',expiry:0}});
+  await assert.rejects(f.createPickerSessionUsingSavedAuthorization(),/Not authenticated/);
+  assert.equal(f.calls.length,0);
 });

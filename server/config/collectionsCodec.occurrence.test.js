@@ -1,0 +1,390 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { loadCollectionsSnapshot, saveCollectionsSnapshot } = require('./collectionsCodec.js');
+
+test('occurrence curation plans one duplicate and refuses stale observations', () => {
+  const {observeOccurrence, planOccurrenceCuration} = require('../domain/occurrenceCuration.js');
+  const feeds = {A:[{url:'same',rating:3,title:'first'}, {url:'same',rating:3,title:'second'}], B:[{url:'same',rating:8}]};
+  const target = {url:'same',pool:'A',index:1};
+  const expected = observeOccurrence(feeds,target);
+  const request = {...target,expected,patch:{rating:1,loved:true}};
+  const before = structuredClone(feeds), next = planOccurrenceCuration(feeds,request);
+  assert.deepEqual(feeds,before);
+  assert.deepEqual(next.A, [feeds.A[0], {...feeds.A[1],rating:1,loved:true}]);
+  assert.deepEqual(next.B,feeds.B);
+  const reordered = {...feeds,A:[...feeds.A].reverse()};
+  assert.equal(planOccurrenceCuration(reordered,request),null,'same URL and score do not authorize a reordered row');
+  assert.equal(planOccurrenceCuration({...feeds,B:[{...feeds.B[0],title:'changed'}]},request),null);
+  assert.equal(planOccurrenceCuration(feeds,{...request,index:0}),null);
+  assert.equal(planOccurrenceCuration(feeds,{...request,patch:{title:'not allowed'}}),null);
+  assert.equal(planOccurrenceCuration(feeds,{...request,extra:true}),null);
+  assert.equal(observeOccurrence(feeds,{...target,pool:'missing'}),null);
+});
+
+test('occurrence curation owner writes one row and fails closed on divergence or uncertain rename', t => {
+  const previousEnv=process.env.NODE_ENV;
+  delete process.env.NODE_ENV;
+  t.after(()=>{if(previousEnv===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previousEnv;});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-occurrence-curation-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json');
+  const feeds={A:[{url:'same',rating:3,title:'first'},{url:'same',rating:3,title:'second'}],B:[{url:'same',rating:8}]};
+  const snapshot={feeds,privatePhotoComments:{entries:{same:'private'}},settings:{keep:true}};
+  fs.writeFileSync(jsonPath,JSON.stringify(snapshot));
+  const {observeOccurrence}=require('../domain/occurrenceCuration.js');
+  const {commitOccurrenceCuration}=require('./collectionsCodec.js');
+  const target={url:'same',pool:'A',index:1};
+  const request={...target,expected:observeOccurrence(feeds,target),patch:{rating:1,loved:true}};
+  const options={jsonPath,collections:structuredClone(feeds)};
+  const original=fs.readFileSync(jsonPath,'utf8');
+  assert.equal(commitOccurrenceCuration({...options,externalCollections:{remote:[{url:'same'}]}},request),null);
+  assert.equal(commitOccurrenceCuration({...options,collections:{...feeds,A:[...feeds.A].reverse()}},request),null);
+  const noWrite={...fs,renameSync(){throw new Error('no-op must not write');}};
+  assert.deepEqual(commitOccurrenceCuration({...options,fsImpl:noWrite},{...request,patch:{rating:3}}),feeds);
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),original);
+  const next=commitOccurrenceCuration(options,request), disk=JSON.parse(fs.readFileSync(jsonPath));
+  assert.deepEqual(disk.feeds,next);assert.equal(disk.feeds.A[0].rating,3);assert.equal(disk.feeds.A[1].rating,1);
+  assert.equal(disk.feeds.B[0].rating,8);assert.deepEqual(disk.privatePhotoComments,snapshot.privatePhotoComments);
+  assert.deepEqual(disk.settings,snapshot.settings);assert.deepEqual(options.collections,feeds,'owner does not publish runtime');
+  const committed=fs.readFileSync(jsonPath,'utf8');
+  const refuseWrites={...fs,writeFileSync(){throw new Error('reconciliation must not write');}};
+  assert.deepEqual(commitOccurrenceCuration({...options,fsImpl:refuseWrites},request),next,'original request reconciles without rewriting');
+  assert.equal(commitOccurrenceCuration({...options,collections:next},request),null,'old token cannot repeat a write');
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),committed);
+  const nextRequest={...target,expected:observeOccurrence(next,target),patch:{rating:9,loved:false}};
+  const failAfterRename={...fs,renameSync(...args){fs.renameSync(...args);throw new Error('lost acknowledgement');}};
+  assert.throws(()=>commitOccurrenceCuration({...options,collections:next,fsImpl:failAfterRename},nextRequest),/not confirmed/);
+  assert.equal(JSON.parse(fs.readFileSync(jsonPath)).feeds.A[1].rating,9);
+  const withOtherChanges=JSON.parse(fs.readFileSync(jsonPath));
+  withOtherChanges.settings.keep='changed independently';
+  fs.writeFileSync(jsonPath,JSON.stringify(withOtherChanges));
+  const uncertain=fs.readFileSync(jsonPath,'utf8');
+  const recovered=commitOccurrenceCuration({...options,collections:next,fsImpl:refuseWrites},nextRequest);
+  assert.deepEqual(recovered,JSON.parse(uncertain).feeds);
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),uncertain,'unconfirmed retry does not rewrite');
+  assert.equal(commitOccurrenceCuration({...options,collections:next,externalCollections:{remote:[{url:'same'}]}},nextRequest),null);
+  assert.equal(commitOccurrenceCuration({...options,collections:next,googleProxy:true},nextRequest),null);
+  assert.equal(commitOccurrenceCuration({...options,collections:next},{...nextRequest,patch:{rating:8}}),null);
+  assert.equal(commitOccurrenceCuration({...options,collections:next},{...nextRequest,index:0}),null);
+  assert.equal(commitOccurrenceCuration({...options,collections:{...next,B:[{...next.B[0],title:'changed'}]}},nextRequest),null);
+  for (const changed of [
+    {...recovered,A:[recovered.A[0],{...recovered.A[1],loved:true}]},
+    {...recovered,A:[recovered.A[0],{...recovered.A[1],title:'changed'}]},
+    {...recovered,A:[...recovered.A].reverse()},
+    {...recovered,B:[{...recovered.B[0],rating:7}]},
+    {...recovered,B:[]}
+  ]) {
+    const divergent=JSON.stringify({...snapshot,feeds:changed});
+    fs.writeFileSync(jsonPath,divergent);
+    assert.equal(commitOccurrenceCuration({...options,collections:next,fsImpl:refuseWrites},nextRequest),null);
+    assert.equal(fs.readFileSync(jsonPath,'utf8'),divergent);
+  }
+  fs.writeFileSync(jsonPath,uncertain);
+  const fresh={...nextRequest,expected:observeOccurrence(recovered,target)};
+  assert.equal(commitOccurrenceCuration({...options,collections:next,fsImpl:refuseWrites},fresh),null,'fresh disk observation does not authorize stale runtime');
+  process.env.NODE_ENV='test';
+  assert.throws(()=>commitOccurrenceCuration(options,request),/disabled in test mode/);
+});
+
+test('unavailable unique entries survive load, strict save, and reload', (t) => {
+  // Exercise real file persistence even when the parent test runner uses NODE_ENV=test.
+  const previousEnv = process.env.NODE_ENV;
+  delete process.env.NODE_ENV;
+  t.after(() => {
+    if (previousEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousEnv;
+  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-occurrence-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const jsonPath = path.join(dir, 'collections.json');
+  const rows = [{ url: 'unavailable', rating: 1, isBroken: true, title: 'retained' }];
+  fs.writeFileSync(jsonPath, JSON.stringify({ feeds: { pool: rows } }));
+  const options = { jsonPath, defaultCollections: { pool: [{ url: 'default' }] }, defaultState: {}, buildFeedConfigsFromKeywords: () => ({}) };
+  const loaded = loadCollectionsSnapshot(options);
+  assert.equal(loaded.duplicatesRemoved, false);
+  assert.deepEqual(loaded.collections.pool.map(({url, rating, isBroken, title}) => ({url, rating, isBroken, title})), rows);
+  saveCollectionsSnapshot({ jsonPath, collections: loaded.collections, state: loaded.persistedState, rejectDuplicateUrls: true });
+  const reloaded = loadCollectionsSnapshot(options);
+  assert.deepEqual(reloaded.collections.pool.map(({url, rating, isBroken, title}) => ({url, rating, isBroken, title})), rows);
+});
+
+test('empty categories still receive defaults', () => {
+  const { normalizePersistedSnapshot } = require('./collectionsCodec.js');
+  const result = normalizePersistedSnapshot({feeds: {pool: []}}, {defaultCollections: {pool: [{url: 'default'}]}, defaultState: {}, buildFeedConfigsFromKeywords: () => ({})});
+  assert.equal(result.collections.pool[0].url, 'default');
+});
+
+test('unavailable-only persisted pool remains stored but produces no playback candidates', () => {
+  const { normalizePersistedSnapshot } = require('./collectionsCodec.js');
+  const { buildBalancedFeed, selectSmartPhotoFromFeed } = require('../domain/selectors.js');
+  const rows = [{ url: 'banned', rating: 1 }, { url: 'broken', isBroken: true }];
+  const { collections } = normalizePersistedSnapshot({ feeds: { pool: rows } }, {
+    defaultCollections: { pool: [{ url: 'default' }] }, defaultState: {}, buildFeedConfigsFromKeywords: () => ({})
+  });
+  assert.deepEqual(collections.pool.map(({ url }) => url), ['banned', 'broken']);
+  const photos = buildBalancedFeed({ selectedCategories: ['pool'], collections, rng: () => 0 });
+  assert.deepEqual(photos, []);
+  assert.equal(selectSmartPhotoFromFeed({ photos, now: new Date(2026, 0, 1), rng: () => 0 }), null);
+});
+
+// Legacy callers may swallow this error, but the saved file must remain intact.
+test('legacy save refuses to erase duplicate occurrences already on disk', (t) => {
+  const previousEnv = process.env.NODE_ENV;
+  delete process.env.NODE_ENV;
+  t.after(() => { if (previousEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = previousEnv; });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-legacy-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const jsonPath = path.join(dir, 'collections.json');
+  const original = JSON.stringify({ feeds: { A: [{ url: 'same', title: 'first' }], B: [{ url: 'same', title: 'second' }] } }, null, 2);
+  fs.writeFileSync(jsonPath, original);
+  for (const options of [{}, { rejectDuplicateUrls: false }]) {
+    assert.throws(() => saveCollectionsSnapshot({ jsonPath, collections: { A: [{ url: 'same' }] }, state: {}, ...options }), { code: 'DUPLICATE_COLLECTION_URLS' });
+    assert.equal(fs.readFileSync(jsonPath, 'utf8'), original);
+  }
+  fs.writeFileSync(jsonPath, JSON.stringify({ feeds: { A: [{ url: 'same' }] } }));
+  saveCollectionsSnapshot({ jsonPath, collections: { A: [{ url: 'same', title: 'updated' }] }, state: {} });
+  assert.equal(JSON.parse(fs.readFileSync(jsonPath)).feeds.A[0].title, 'updated');
+});
+
+
+test('legacy save refuses newly proposed duplicate occurrences without modifying disk', (t) => {
+  const previousEnv = process.env.NODE_ENV;
+  delete process.env.NODE_ENV;
+  t.after(() => { if (previousEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = previousEnv; });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-proposed-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const jsonPath = path.join(dir, 'collections.json');
+  const original = JSON.stringify({ feeds: { A: [{ url: 'existing' }] } });
+  fs.writeFileSync(jsonPath, original);
+  const collections = { A: [{ url: 'same', title: 'first' }], B: [{ url: 'same', title: 'second' }] };
+  for (const options of [{}, { rejectDuplicateUrls: false }, { rejectDuplicateUrls: true }]) {
+    assert.throws(() => saveCollectionsSnapshot({ jsonPath, collections, state: {}, ...options }), { code: 'DUPLICATE_COLLECTION_URLS' });
+    assert.equal(fs.readFileSync(jsonPath, 'utf8'), original);
+  }
+});
+
+
+test('save refuses malformed persisted feeds without changing the file', (t) => {
+  const previousEnv = process.env.NODE_ENV;
+  delete process.env.NODE_ENV;
+  t.after(() => { if (previousEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = previousEnv; });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-invalid-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const jsonPath = path.join(dir, 'collections.json');
+  for (const snapshot of [null, [], {feeds: null}, {feeds: []}, {feeds: {pool: {unexpected: 'data'}}}, {feeds: {pool: [null]}}, {feeds: {pool: [{}]}}, {feeds: {pool: [{url: ''}]}}, {feeds: {pool: ['row']}}]) {
+    const original = JSON.stringify(snapshot);
+    fs.writeFileSync(jsonPath, original);
+    assert.throws(() => saveCollectionsSnapshot({jsonPath, collections: {pool: [{url: 'valid'}]}, state: {}}), {code: 'INVALID_COLLECTIONS_SNAPSHOT'});
+    assert.equal(fs.readFileSync(jsonPath, 'utf8'), original);
+  }
+  fs.writeFileSync(jsonPath, JSON.stringify({feeds: {pool: []}}));
+  saveCollectionsSnapshot({jsonPath, collections: {pool: [{url: 'valid'}]}, state: {}});
+  assert.equal(JSON.parse(fs.readFileSync(jsonPath)).feeds.pool[0].url, 'valid');
+});
+
+// Proposed malformed rows must not be silently dropped by the serializer.
+test('save refuses malformed proposed feeds without changing disk', (t) => {
+  const previousEnv = process.env.NODE_ENV;
+  delete process.env.NODE_ENV;
+  t.after(() => { if (previousEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = previousEnv; });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-invalid-proposed-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const jsonPath = path.join(dir, 'collections.json');
+  const original = JSON.stringify({ feeds: { pool: [{ url: 'existing' }] } });
+  fs.writeFileSync(jsonPath, original);
+  for (const collections of [null, [], {pool: null}, {pool: [null]}, {pool: [{}]}, {pool: [{url: ''}]}, {pool: ['row']}]) {
+    assert.throws(() => saveCollectionsSnapshot({jsonPath, collections, state: {}}), {code: 'INVALID_COLLECTIONS_SNAPSHOT'});
+    assert.equal(fs.readFileSync(jsonPath, 'utf8'), original);
+  }
+  saveCollectionsSnapshot({jsonPath, collections: {pool: [{url: 'valid'}]}, state: {}});
+  assert.equal(JSON.parse(fs.readFileSync(jsonPath)).feeds.pool[0].url, 'valid');
+});
+
+// Storage and playback are separate: excluded provider rows must survive writes.
+test('premium Unsplash rows survive a save but never enter the balanced feed', (t) => {
+  const previousEnv = process.env.NODE_ENV;
+  delete process.env.NODE_ENV;
+  t.after(() => { if (previousEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = previousEnv; });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-premium-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const jsonPath = path.join(dir, 'collections.json');
+  const rows = [
+    { url: 'https://plus.unsplash.com/example', source: 'unsplash', title: 'keep' },
+    { url: 'https://example.invalid/premium', source: 'unsplash', premium: true, title: 'also keep' }
+  ];
+  fs.writeFileSync(jsonPath, JSON.stringify({ feeds: { pool: rows } }));
+  const options = { jsonPath, defaultCollections: { pool: [{ url: 'default' }] }, defaultState: {}, buildFeedConfigsFromKeywords: () => ({}) };
+  const loaded = loadCollectionsSnapshot(options);
+  assert.deepEqual(loaded.collections.pool.map(({url, title}) => ({url, title})), rows.map(({url, title}) => ({url, title})));
+  const { buildBalancedFeed, selectSmartPhotoFromFeed } = require('../domain/selectors.js');
+  const photos = buildBalancedFeed({ selectedCategories: ['pool'], collections: loaded.collections, rng: () => 0 });
+  assert.deepEqual(photos, []);
+  assert.equal(selectSmartPhotoFromFeed({ photos, now: new Date(2026, 0, 1), rng: () => 0 }), null);
+  saveCollectionsSnapshot({ jsonPath, collections: loaded.collections, state: loaded.persistedState, rejectDuplicateUrls: true });
+  assert.deepEqual(loadCollectionsSnapshot(options).collections.pool.map(({url, title}) => ({url, title})), rows.map(({url, title}) => ({url, title})));
+});
+
+
+test('balanced playback excludes a known premium alias in another pool', () => {
+  const { buildBalancedFeed } = require('../domain/selectors.js');
+  const collections = { chosen: [{url: 'shared'}, {url: 'allowed'}] };
+  const externalCollections = { unselected: [{url: 'shared', source: 'unsplash', premium: true}] };
+  const feed = buildBalancedFeed({selectedCategories: ['chosen'], collections, externalCollections, rng: () => 0});
+  assert.deepEqual(feed.map(({url}) => url), ['allowed']);
+});
+
+
+test('load retains duplicate aliases and blocks premium playback without rewriting disk', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-alias-load-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const jsonPath = path.join(dir, 'collections.json');
+  const original = JSON.stringify({feeds: {A: [{url: 'shared', title: 'first'}], B: [{url: 'shared', title: 'premium', source: 'unsplash', premium: true}]}});
+  fs.writeFileSync(jsonPath, original);
+  const result = loadCollectionsSnapshot({jsonPath, defaultCollections: {}, defaultState: {}, buildFeedConfigsFromKeywords: () => ({})});
+  assert.equal(result.duplicatesDetected, true);
+  assert.equal(result.duplicatesRemoved, false);
+  assert.equal(result.collections.A[0].title, 'first');
+  assert.equal(result.collections.B[0].title, 'premium');
+  const { buildBalancedFeed } = require('../domain/selectors.js');
+  assert.deepEqual(buildBalancedFeed({ selectedCategories: ['A'], collections: result.collections, rng: () => 0 }), []);
+  assert.equal(fs.readFileSync(jsonPath, 'utf8'), original);
+});
+
+
+test('new default snapshot preserves duplicate occurrences on disk and reload', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-default-occurrence-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const jsonPath = path.join(dir, 'collections.json');
+  const options = { jsonPath, defaultCollections: { A: [{url: 'same', title: 'first'}], B: [{url: 'same', title: 'second'}] }, defaultState: {}, buildFeedConfigsFromKeywords: () => ({}) };
+  const created = loadCollectionsSnapshot(options);
+  const disk = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+  assert.equal(created.createdFile, true);
+  assert.equal(disk.feeds.A[0].title, 'first');
+  assert.equal(disk.feeds.B[0].title, 'second');
+  const reloaded = loadCollectionsSnapshot(options);
+  assert.equal(reloaded.duplicatesDetected, true);
+  assert.equal(reloaded.collections.B[0].title, 'second');
+});
+
+
+test('overlapping collection stages are isolated and preserve an unrelated legacy temporary file', (t) => {
+  const { writeCollectionsFile } = require('./collectionsCodec.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-stages-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const target = path.join(dir, 'collections.json');
+  fs.writeFileSync(target, 'original');
+  fs.writeFileSync(target + '.tmp', 'other writer');
+  let nested = false;
+  const interleaved = { ...fs, writeFileSync(file, data, options) {
+    fs.writeFileSync(file, data, options);
+    if (!nested) {
+      nested = true;
+      writeCollectionsFile(target, 'second');
+    }
+  }};
+  writeCollectionsFile(target, 'first', interleaved);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'first'); // Last rename wins; not a transaction.
+  assert.equal(fs.readFileSync(target + '.tmp', 'utf8'), 'other writer');
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['collections.json', 'collections.json.tmp']);
+});
+
+test('failed collection stage or rename leaves original bytes and removes its own stage', (t) => {
+  const { writeCollectionsFile } = require('./collectionsCodec.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-stage-failure-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const target = path.join(dir, 'collections.json');
+  fs.writeFileSync(target, 'original');
+  for (const operation of ['writeFileSync', 'renameSync']) {
+    const failing = { ...fs, [operation](...args) {
+      if (operation === 'writeFileSync') fs.writeFileSync(args[0], 'partial', args[2]);
+      throw new Error('injected failure');
+    }};
+    assert.throws(() => writeCollectionsFile(target, 'new', failing), /injected failure/);
+    assert.equal(fs.readFileSync(target, 'utf8'), 'original');
+    assert.deepEqual(fs.readdirSync(dir), ['collections.json']);
+  }
+});
+
+test('nullish collection stage failures retain the original value and clean up', (t) => {
+  const { writeCollectionsFile } = require('./collectionsCodec.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-nullish-stage-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const target = path.join(dir, 'collections.json');
+  fs.writeFileSync(target, 'original');
+  for (const operation of ['writeFileSync', 'renameSync']) {
+    for (const failure of [null, undefined]) {
+      const failing = { ...fs, [operation](...args) {
+        if (operation === 'writeFileSync') fs.writeFileSync(args[0], 'partial', args[2]);
+        throw failure;
+      } };
+      let caught = false;
+      try { writeCollectionsFile(target, 'new', failing); } catch (error) { caught = true; assert.equal(error, failure); }
+      assert.equal(caught, true);
+      assert.equal(fs.readFileSync(target, 'utf8'), 'original');
+      assert.deepEqual(fs.readdirSync(dir), ['collections.json']);
+    }
+  }
+});
+
+test('exclusive stage collision never removes another writer’s file', (t) => {
+  const { writeCollectionsFile } = require('./collectionsCodec.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-stage-collision-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const target = path.join(dir, 'collections.json');
+  fs.writeFileSync(target, 'original');
+  let colliding;
+  const collision = { ...fs, writeFileSync(file) {
+    colliding = file;
+    fs.writeFileSync(file, 'other writer', { flag: 'wx' });
+    throw Object.assign(new Error('collision'), { code: 'EEXIST' });
+  }};
+  assert.throws(() => writeCollectionsFile(target, 'new', collision), {code:'EEXIST'});
+  assert.equal(fs.readFileSync(target, 'utf8'), 'original');
+  assert.equal(fs.readFileSync(colliding, 'utf8'), 'other writer');
+});
+
+// These TODO oracles simulate an uncooperative independent writer, not a
+// participating lock client. Advisory locks alone cannot make them pass.
+test('occurrence save retains an independent writer update before rename', { todo: 'cross-process writer coordination' }, t => {
+  const previous = process.env.NODE_ENV;
+  delete process.env.NODE_ENV;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-occurrence-race-'));
+  t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); if (previous === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = previous; });
+  const jsonPath = path.join(dir, 'collections.json');
+  const feeds = { A: [{ url: 'synthetic', rating: 3 }] };
+  fs.writeFileSync(jsonPath, JSON.stringify({ feeds, settings: { label: 'before' } }));
+  const { observeOccurrence } = require('../domain/occurrenceCuration.js');
+  const { commitOccurrenceCuration } = require('./collectionsCodec.js');
+  const target = { url: 'synthetic', pool: 'A', index: 0 };
+  const request = { ...target, expected: observeOccurrence(feeds, target), patch: { rating: 7 } };
+  const fsImpl = { ...fs, renameSync(from, to) {
+    const independent = JSON.parse(fs.readFileSync(to, 'utf8'));
+    independent.settings.label = 'other-writer';
+    fs.writeFileSync(to, JSON.stringify(independent));
+    fs.renameSync(from, to);
+  } };
+  commitOccurrenceCuration({ jsonPath, collections: structuredClone(feeds), fsImpl }, request);
+  const saved = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+  assert.equal(saved.feeds.A[0].rating, 7);
+  assert.equal(saved.settings.label, 'other-writer');
+});
+
+test('comment save retains an independent feed update before rename', { todo: 'cross-process writer coordination' }, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-comment-race-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const jsonPath = path.join(dir, 'collections.json');
+  const photo = { url: 'https://example.invalid/synthetic.jpg' };
+  fs.writeFileSync(jsonPath, JSON.stringify({ feeds: { A: [{ ...photo, rating: 3 }] } }));
+  const fsImpl = { ...fs, renameSync(from, to) {
+    const independent = JSON.parse(fs.readFileSync(to, 'utf8'));
+    independent.feeds.A[0].rating = 9;
+    fs.writeFileSync(to, JSON.stringify(independent));
+    fs.renameSync(from, to);
+  } };
+  const { createPhotoCommentStore } = require('../services/photoComments.js');
+  assert.equal(createPhotoCommentStore({ jsonPath, fsImpl }).write(photo, 'synthetic note', '').comment, 'synthetic note');
+  assert.equal(JSON.parse(fs.readFileSync(jsonPath, 'utf8')).feeds.A[0].rating, 9);
+});

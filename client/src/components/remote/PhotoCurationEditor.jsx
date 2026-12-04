@@ -1,7 +1,88 @@
 import PhotoRatingControl from './PhotoRatingControl';
 import { useLayoutEffect, useId, useState } from 'react';
-import { getPhotoCuration, setPhotoCuration } from '../../api/luminaClient.js';
+import { getPhotoCuration, setPhotoCuration, getPhotoOccurrences, setPhotoOccurrence } from '../../api/luminaClient.js';
 import { canRetainCuration, curationSavedValue, findCurationEntry, readCurationResult, updateCurationEntries, CURATION_DRAFT_LIMIT, curationBusy, curationReady, canReconcileCuration, canCancelCuration } from '../../state/permanentGallery.js';
+
+function CurationOccurrences({occurrences}) {
+  return <ul aria-label="Saved curation occurrences">{occurrences.map((row,index)=><li key={index}>{row.pool}{row.position !== undefined && ` · row ${row.position}`}: score {row.scoreState==='scored'?row.savedScore:row.scoreState}, membership {row.membership}</li>)}</ul>;
+}
+
+// A position is a short-lived observation, never a durable photo identity.
+function OccurrenceEditor({url, entries, setEntries, onSaved, disabled}) {
+  const entry = findCurationEntry(entries,url), data = entry?.occurrence || {};
+  const update = fn => setEntries(current => current.map(row => row.url !== url ? row : {...row,occurrence:fn(row.occurrence || {})}));
+  const load = async () => {
+    const request = Symbol('occurrence read');
+    update(old => ({...old,busy:true,request,error:''}));
+    try {
+      const value = await getPhotoOccurrences(url);
+      if (value?.url !== url || typeof value.editable !== 'boolean' || typeof value.reason !== 'string'
+        || value.reason.length > 300 || !Number.isSafeInteger(value.count) || value.count < 0
+        || !Array.isArray(value.occurrences) || value.occurrences.length !== Math.min(20,value.count)
+        || !value.occurrences.every(row => row && typeof row.pool === 'string' && row.pool.length <= 1024
+          && Number.isSafeInteger(row.index) && row.index >= 0 && ['scored','unrated','unknown'].includes(row.scoreState)
+          && ['true','false','unknown'].includes(row.membership)
+          && (row.scoreState === 'scored' ? Number.isInteger(row.savedScore) && row.savedScore >= 1 && row.savedScore <= 10 : row.savedScore === null)
+          && (value.editable ? [row.expected,row.savedExpected].every(token => typeof token === 'string' && /^[a-f0-9]{64}$/.test(token)) : row.expected === null && row.savedExpected === null))) {
+        throw new Error('Invalid occurrence response.');
+      }
+      update(old => old.request !== request ? old : {...old,busy:false,request:undefined,observed:value,
+        selected:'',review:!!old.dirty || !!old.uncertain,error:''});
+    } catch (error) {
+      update(old => old.request !== request ? old : {...old,busy:false,request:undefined,error:error.message});
+    }
+  };
+  const discard = () => update(old => ({...old,dirty:false,uncertain:false,review:false,observed:undefined,selected:'',rating:'unchanged',loved:'unchanged',error:''}));
+  const set = (field,value) => update(old => ({...old,[field]:value,dirty:true}));
+  const selected = data.selected !== undefined && data.selected !== '' ? data.observed?.occurrences?.[Number(data.selected)] : undefined;
+  const save = async () => {
+    if (disabled || data.busy || data.review || data.uncertain || !data.dirty || !selected || !data.observed?.editable) return;
+    const patch = {};
+    if (data.rating && data.rating !== 'unchanged') patch.rating = data.rating === 'null' ? null : Number(data.rating);
+    if (data.loved && data.loved !== 'unchanged') patch.loved = data.loved === 'true';
+    if (!Object.keys(patch).length) return;
+    const request=Symbol('occurrence save');
+    update(old=>({...old,busy:true,request,error:''}));
+    try {
+      const result=await setPhotoOccurrence({url,pool:selected.pool,index:selected.index,expected:selected.expected,savedExpected:selected.savedExpected,patch});
+      if (result?.saved !== true || !Array.isArray(result.failedAnnouncements)) throw new Error('Save was not confirmed.');
+      update(old=>old.request !== request ? old : {...old,busy:false,request:undefined,dirty:false,selected:'',rating:'unchanged',loved:'unchanged',observed:undefined,
+        error:result.failedAnnouncements.length ? 'Saved, but some updates were not announced. Refresh other clients.' : ''});
+      onSaved(url);
+    } catch(error) {
+      update(old=>old.request !== request ? old : {...old,busy:false,request:undefined,uncertain:true,
+        error:error.status === 409 ? 'The selected observation is stale or ambiguous. Reload and review.' : 'Save not confirmed. Reload and review; it may already have been applied.'});
+    }
+  };
+  const locked=disabled || data.busy || data.review || data.uncertain || !data.observed?.editable;
+  return <details className="photo-curation-disclosure">
+    <summary>Edit one observed local row</summary>
+    <p>Positions can change. This edits one observed row, not every copy; ambiguous playback or mixed ownership is refused. Discarding a draft cannot undo an unconfirmed save.</p>
+    <button type="button" className="remote-btn" disabled={disabled||data.busy} onClick={load}>Load / review individual rows</button>
+    {data.observed && <p>{data.observed.reason || `Showing ${data.observed.occurrences.length} of ${data.observed.count} matching rows.`}</p>}
+    {data.review && <p role="alert">The draft is retained. Discard it before selecting a fresh observed row; positions may have changed.</p>}
+    <label>Select observed row
+      <select value={data.selected ?? ''} disabled={locked} onChange={event=>set('selected',event.target.value)}>
+        <option value="">Choose a row</option>
+        {(data.observed?.occurrences || []).map((row,index)=><option key={index} value={String(index)}>{row.pool} · row {row.index+1} · score {row.scoreState==='scored'?row.savedScore:row.scoreState} · membership {row.membership}</option>)}
+      </select>
+    </label>
+    <label>Row score
+      <select value={data.rating || 'unchanged'} disabled={locked||!selected} onChange={event=>set('rating',event.target.value)}>
+        <option value="unchanged">Leave unchanged</option><option value="null">Unrated</option>
+        {Array.from({length:10},(_,i)=><option key={i+1} value={i+1}>{i+1}{i===0?' · ban':''}</option>)}
+      </select>
+    </label>
+    <label>Row permanent membership
+      <select value={data.loved || 'unchanged'} disabled={locked||!selected} onChange={event=>set('loved',event.target.value)}>
+        <option value="unchanged">Leave unchanged</option><option value="true">Included</option><option value="false">Not included</option>
+      </select>
+    </label>
+    <button type="button" className="remote-btn" disabled={locked||!selected||!data.dirty||(!data.rating || data.rating==='unchanged')&&(!data.loved || data.loved==='unchanged')} onClick={save}>Save this row</button>
+    <button type="button" className="remote-btn" disabled={data.busy||!data.dirty&&!data.uncertain} onClick={discard}>Discard row draft</button>
+    {data.error && <p role="alert">{data.error}</p>}
+  </details>;
+}
 
 // Deliberately separate legacy provider entry; never a fallback for strict failures.
 export function LegacyExternalCuration({photo, actions}) {
@@ -34,7 +115,7 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
     return ()=>{active=false;};
   },[url,retry,blocked,refreshKey,entry?.settlement??0]);
   const saved=entry?.saved, busy=curationBusy(entry), saving=entry?.status==='saving'||entry?.saveRequest!==undefined, dirty=Boolean(entry&&Object.keys(entry.draft).length);
-  const editable=saved?.editable && curationReady(entry) && !entry?.latest && !entry?.uncertain;
+  const editable=saved?.editable && curationReady(entry) && !entry?.latest && !entry?.uncertain && !entry?.occurrence?.dirty && !entry?.occurrence?.uncertain && !entry?.occurrence?.busy;
   const retryOriginal=entry?.uncertain && curationReady(entry) && saved?.editable && dirty;
   const save=async()=>{
     if(busy||(!editable&&!retryOriginal)||!dirty)return;
@@ -65,7 +146,7 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
       <div id={`${id}-fields`}>
         {compactDeck ? <p>Saving updates all local copies with this URL. External or mixed sources are read-only.</p> : <p>Explicit saves affect all matching curated-local occurrences of this exact URL. External/Google or mixed rows are read-only. Up to 16 session drafts survive gallery, Direct Control and Rating Deck navigation, including closing the gallery; reload clears them.</p>}
         {saved&&!saved.editable&&<p role="alert">{saved.reason}</p>}
-        {saved&&!compactDeck&&<p>{saved.count} matching saved local occurrences · showing {saved.occurrences.length}. No URL merging or deletion.</p>}
+        {saved&&!compactDeck&&<p>{saved.count} matching saved local occurrences · showing {saved.occurrences.length}. Row positions are observations and can change; saves affect all matching rows.</p>}
         <label htmlFor={`${id}-rating`}>Saved score</label>
         <select id={`${id}-rating`} value={value('rating')} disabled={!editable||saving}
           onChange={event=>update({type:'edit',field:'rating',value:event.target.value})}>
@@ -80,13 +161,14 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
         {compactDeck ? <>
           <small>Score 1 bans playback and may advance the active image. Removing membership does not delete the photo.</small>
           <details className="deck-curation-help"><summary>Save details{saved ? ` · ${saved.count} local copies` : ''}</summary>
-            <p>Up to 16 session drafts survive Gallery, Direct Control and Rating Deck navigation, including closing the gallery. Reloading the page clears them. Saves do not merge URLs or delete photos.</p>
+            <p>Up to 16 session drafts survive Gallery, Direct Control and Rating Deck navigation, including closing the gallery. Reloading the page clears them. Row positions are observations and can change; saves affect all matching rows.</p>
             <small>Unrating does not repair a broken image or change global playback weight. Provider facts and exclusions stay read-only.</small>
-            {saved&&<ul aria-label="Saved curation occurrences">{saved.occurrences.map((row,index)=><li key={index}>{row.pool}: score {row.scoreState==='scored'?row.savedScore:row.scoreState}, membership {row.membership}</li>)}</ul>}
+            {saved&&<small>Showing {saved.occurrences.length} of {saved.count} matching saved local occurrences.</small>}
+            {saved&&<CurationOccurrences occurrences={saved.occurrences} />}
           </details>
         </> : <>
           <small>Score 1 bans playback and may advance the active image. Unrating does not repair a broken image or change global playback weight. Membership removal does not delete the photo. Provider facts and exclusions stay read-only.</small>
-          {saved&&<ul aria-label="Saved curation occurrences">{saved.occurrences.map((row,index)=><li key={index}>{row.pool}: score {row.scoreState==='scored'?row.savedScore:row.scoreState}, membership {row.membership}</li>)}</ul>}
+          {saved&&<CurationOccurrences occurrences={saved.occurrences} />}
         </>}
         <div className="photo-comment-actions">
           <button className="remote-btn" disabled={(!editable&&!retryOriginal)||busy||!dirty} onClick={save}>Save curation</button>
@@ -97,7 +179,7 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
         {entry?.latest&&<div className="photo-comment-conflict">
           <p>{entry.uncertain?'Observed after an unconfirmed save:':'Changed elsewhere. Latest saved curation:'}</p>
           <p>{entry.latest.reason}</p>
-          <ul>{entry.latest.occurrences.map((row,index)=><li key={index}>{row.pool}: score {row.scoreState==='scored'?row.savedScore:row.scoreState}, membership {row.membership}</li>)}</ul>
+          <CurationOccurrences occurrences={entry.latest.occurrences} />
           <button className="remote-btn" disabled={!canReconcileCuration(entry)} onClick={()=>reconcile(false)}>Use latest curation</button>
           <button className="remote-btn" disabled={!canReconcileCuration(entry,true)} onClick={()=>reconcile(true)}>Keep curation draft against latest</button>
           <small>Review, then save explicitly. A newer edit may conflict again.</small>
@@ -105,8 +187,10 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
       </div>
     </details>
     <div role="status" aria-live="polite" className="photo-comment-status">{status}</div>
+    {saved?.editable && <OccurrenceEditor url={url} entries={entries} setEntries={setEntries} onSaved={onSaved}
+      disabled={busy || dirty || Boolean(entry?.uncertain || entry?.latest)} />}
     {saved?.legacyEditable && curationReady(entry) && !entry.error && !entry.latest && legacyControls}
-    {entry?.uncertain&&<small>Fields are locked. Save curation retries the exact original draft and precondition, not the latest observation. The server rechecks ownership; or use deliberate reconciliation.</small>}
+    {entry?.uncertain&&<small>Fields are locked. Save curation retries the same draft and precondition. You can also reload and review the latest curation before reconciling, or cancel; cancel cannot undo a save that may have succeeded.</small>}
     {entry?.error&&(!entry?.latest||entry?.uncertain)&&<p role="alert">{entry.error} Cancel reloads latest; it cannot undo an uncertain successful save.</p>}
   </section>;
 }

@@ -8,19 +8,21 @@ function createApplication() {
   const express = require('express');
   const http = require('http');
   const { Server } = require('socket.io');
-  const cors = require('cors');
+  const { createAccessBoundary } = require('./accessBoundary.js');
   const path = require('path');
   const os = require('os');
   const config = require('./config/configLoader.js');
   const { readEnvVar, persistEnvVars } = require('./config/env.js');
   const { createRecrawlJobService, executeRecrawlPass } = require('./jobs/recrawl.js');
+  const { createJobFailure } = require('./jobs/jobService.js');
   const { createImageAnalysisRunner, createVisionAnalysisJobService } = require('./jobs/visionAnalysis.js');
 
   // Modular config and service imports
   const { sendEmailAlert } = require('./services/notifier.js');
   const { screensaverState, buildFeedConfigsFromKeywords } = require('./config/state.js');
   const { defaultCuratedCollections, saveCuratedCollections } = require('./config/collections.js');
-  const { loadCollectionsSnapshot, readPhotoCuration, commitPhotoCuration } = require('./config/collectionsCodec.js');
+  const { loadCollectionsSnapshot, readPhotoCuration, commitPhotoCuration, commitOccurrenceCuration } = require('./config/collectionsCodec.js');
+  const { publishOccurrenceCuration, readOccurrenceView } = require('./runtime/occurrencePublication.js');
   const {
     createActiveCategoryDispatcher,
     loadActiveCategories,
@@ -36,7 +38,7 @@ function createApplication() {
     selectSmartPhotoFromFeed,
     isTimeInSchedule
   } = require('./domain/selectors.js');
-  const { syncLegacySnapshot } = require('./domain/snapshot.js');
+  const { syncLegacySnapshot, publicSnapshot } = require('./domain/snapshot.js');
   const { createActiveFeedRuntime } = require('./runtime/activeFeed.js');
   const { createPoolScheduleRuntime } = require('./runtime/poolSchedule.js');
   const { createEnvironmentRefreshRuntime } = require('./runtime/environmentRefresh.js');
@@ -161,16 +163,16 @@ function createApplication() {
     return { valid: true, settings: config.ecowitt };
   };
 
+  let PORT = config.port ?? 5000;
+  const access = createAccessBoundary({ getPort: () => server.address?.()?.port ?? PORT, remote: process.env.LUMINA_REMOTE_ORIGIN });
   const app = express();
   const server = http.createServer(app);
   const io = new Server(server, {
-    cors: {
-      origin: '*',
-      methods: ['GET', 'POST']
-    }
+    allowRequest: (req, done) => done(null, access.allows(req))
   });
+  io.engine.use(access.middleware);
 
-  app.use(cors());
+  app.use(access.middleware);
   app.use(express.json());
 
   // Serve client built static production files
@@ -188,7 +190,7 @@ function createApplication() {
   let curatedCollections = loadedCollectionsSnapshot.collections;
 
   if (loadedCollectionsSnapshot.parseError) {
-    console.error('Failed to parse curated_collections.json, falling back to normalized defaults:', loadedCollectionsSnapshot.parseError.message);
+    console.error('Failed to parse curated_collections.json, falling back to normalized defaults.');
   } else {
     console.log('Successfully loaded persisted curated collections from file!');
   }
@@ -197,8 +199,8 @@ function createApplication() {
     console.log('Created new curated_collections.json file from seed data.');
   }
 
-  if (loadedCollectionsSnapshot.duplicatesRemoved) {
-    console.warn('Duplicate photo URLs were omitted from the in-memory snapshot. Later collection saves may discard duplicate occurrences from disk.');
+  if (loadedCollectionsSnapshot.duplicatesDetected) {
+    console.warn('Duplicate photo URLs were retained in memory. Collection saves are refused until duplicates are resolved.');
   }
 
   const {
@@ -382,9 +384,19 @@ function createApplication() {
       return saveCuratedCollections(collections, state, { ...options, throwOnError: true, rejectDuplicateUrls: true });
     } catch (error) {
       if (error?.code === 'DUPLICATE_COLLECTION_URLS') {
-        throw new Error('Duplicate photo URLs prevented saving. Changes may be in memory and were not saved.');
+        throw createJobFailure('duplicateCollections');
       }
-      throw new Error('Collection changes may be in memory; saving could not be confirmed.');
+      throw createJobFailure('collectionsUnconfirmed');
+    }
+  };
+  // Strict settings saves expose only fixed persistence failures to transports.
+  const persistStrictSettings = (collections, state, previousCollections) => {
+    try {
+      return saveCuratedCollections(collections, state, { throwOnError: true, rejectDuplicateUrls: true, ...(previousCollections ? { previousCollections } : {}) });
+    } catch (error) {
+      throw new Error(error?.code === 'DUPLICATE_COLLECTION_URLS'
+        ? 'Duplicate photo URLs prevent this collection save. Changes may already be in memory.'
+        : 'Collection changes may be in memory; saving could not be confirmed.');
     }
   };
   const triggerImageAnalysisBackground = createImageAnalysisRunner({
@@ -393,15 +405,15 @@ function createApplication() {
     persistCollections: (collections) => persistJobCollections(collections, screensaverState),
     refreshActiveFeedIfIncluded: activeFeedRuntime.refreshActiveFeedIfIncluded,
     broadcastStateSync: emitStateSync,
+    // Temporary server-side restriction; no remote setting can enable analysis.
+    analysisRestricted: true,
     getVisionConfig: () => screensaverState.visionConfig
   });
 
   // Subprocess State Management helpers for Sockets
-  let PORT = config.port ?? 5000;
-
   function emitStateSync() {
     syncLegacySnapshot(screensaverState, curatedCollections, getRuntimeContext());
-    io.emit('state-sync', screensaverState);
+    io.emit('state-sync', publicSnapshot(screensaverState));
   }
 
   const environmentRefreshRuntime = createEnvironmentRefreshRuntime({
@@ -491,15 +503,24 @@ function createApplication() {
   let recrawlJobService = null;
   let visionAnalysisJobService = null;
   const persistExternalPhotoMetadata = ({ url, metadata }) => {
-    if (!googlePhotos.isGooglePhotoProxyUrl(url)) {
-      return null;
-    }
-
+    if (!googlePhotos.isGooglePhotoProxyUrl(url)) return null;
     return googlePhotos.updateCachedMediaItemMetadata(url, metadata || {});
+  };
+  const persistExternalPhotoEdit = ({ url, metadata }) => {
+    try {
+      const saved = googlePhotos.isGooglePhotoProxyUrl(url)
+        ? googlePhotos.commitCachedMediaItemMetadata(url, metadata || {}) : null;
+      if (!saved) throw new Error('External photo unavailable');
+      return saved;
+    } catch {
+      throw new Error('External photo changes may be in memory; saving could not be confirmed.');
+    }
   };
 
   /** @param {string} url */
   const curationContext = url => ({jsonPath, collections:curatedCollections,
+    normalizeFeeds:feeds => Object.fromEntries(Object.entries(feeds).map(([category, rows]) =>
+      [category, tagPhotosWithKeywords(rows, category === 'Cosmic Space')])),
     externalCollections:{'Google Photos':googlePhotos.getCachedMediaItems({readOnly:true, includeUnavailable:true})},
     googleProxy:googlePhotos.isGooglePhotoProxyUrl(url)});
   const { dispatchCommand, broadcastStateSync, refreshSnapshot } = createDomainDispatcher({
@@ -509,8 +530,15 @@ function createApplication() {
     persistCollections: saveCuratedCollections,
     // Automatic slideshow observations stay best-effort without discarding duplicate memberships.
     persistPhotoMetadata: (collections, state) => saveCuratedCollections(collections, state, { rejectDuplicateUrls: true }),
-    persistPoolPolicy: (collections, state) => saveCuratedCollections(collections, state, { throwOnError: true, rejectDuplicateUrls: true }),
-    persistDisplayPreference: (collections, state) => saveCuratedCollections(collections, state, { throwOnError: true, rejectDuplicateUrls: true }),
+    persistPhotoEdit: persistStrictSettings,
+    commitLocalPhotoEdit: persistStrictSettings,
+    commitExternalPhotoEdit: persistExternalPhotoEdit,
+    commitPoolCreation: persistStrictSettings,
+    commitPoolDeletion: persistStrictSettings,
+    persistPhotoEditNoops: true,
+    persistExternalPhotoEdit,
+    persistPoolPolicy: persistStrictSettings,
+    persistDisplayPreference: persistStrictSettings,
     persistEnvVars,
     io,
     getRuntimeContext,
@@ -585,6 +613,17 @@ function createApplication() {
     state: screensaverState,
     collections: curatedCollections,
     readPhotoComment: (photo) => photoComments.read(photo),
+    readPhotoCommentKeys: () => photoComments.keys(),
+    readOccurrenceCuration: url => readOccurrenceView({...curationContext(url),url},readPhotoCuration),
+    writeOccurrenceCuration: input => {
+      if (!input || typeof input !== 'object' || typeof input.savedExpected !== 'string'
+        || !/^[a-f0-9]{64}$/.test(input.savedExpected)) return null;
+      const {savedExpected, ...request} = input;
+      return publishOccurrenceCuration({state:screensaverState,collections:curatedCollections,
+        context:getRuntimeContext({readOnly:true}),request,
+        commit:payload => commitOccurrenceCuration({...curationContext(payload.url),savedExpected},payload),
+        emit:(event,payload) => io.emit(event,payload)});
+    },
     readPhotoCuration: (/** @type {string} */ url) => readPhotoCuration({...curationContext(url), url}).current,
     getWeatherData,
     setWeatherData,
@@ -652,7 +691,7 @@ function createApplication() {
       );
       PORT = fallbackPort;
       ownedTimeout(() => {
-        server.listen(PORT, '0.0.0.0');
+        server.listen(PORT, '127.0.0.1');
       }, 1000);
     } else {
       console.error('Core Server Error:', err.message);
@@ -714,7 +753,7 @@ function createApplication() {
       }, 5000);
 
       ownedTimeout(() => {
-        triggerImageAnalysisBackground().catch(err => console.error('Error in initial background image analysis:', err));
+        triggerImageAnalysisBackground().catch(() => console.error('Error in initial background image analysis.'));
       }, 10000);
 
       ownedInterval(() => {
@@ -723,10 +762,8 @@ function createApplication() {
       idleDaemonRuntime.start();
       poolScheduleRuntime.start();
       sensorPlatform.start();
-      server.listen(PORT, '0.0.0.0', () => {
+      server.listen(PORT, '127.0.0.1', () => {
         console.log(`Lumina Core backend running at http://localhost:${PORT}`);
-        console.log('Mobile Remote accessible at your local network IPs:');
-        getLocalIpAddresses().forEach(ip => console.log(`  http://${ip}:${PORT}`));
       });
     } catch (error) {
       void stopServer().catch(cleanupError => console.error('Startup cleanup failed:', cleanupError));

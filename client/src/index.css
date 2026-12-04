@@ -603,7 +603,7 @@ body {
 
 .image-feed-category-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
   gap: 10px;
 }
 
@@ -1038,10 +1038,25 @@ body {
   text-transform: uppercase;
 }
 
+/* ponytail: reserve a full-width label row; actions cannot squeeze names. */
+.image-feed-category-card {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-content: start;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 8px;
+  background: transparent;
+}
+.image-feed-category-card.is-active {
+  border-color: var(--accent-color);
+  background: rgba(255, 255, 255, 0.08);
+}
+
 .image-feed-category-select {
   min-width: 0;
   min-height: 56px;
-  flex: 1;
+  grid-column: 1 / -1;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1072,6 +1087,18 @@ body {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+.image-feed-category-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.image-feed-category-title {
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 
@@ -1097,12 +1124,14 @@ body {
 }
 
 .image-feed-category-browse {
+  grid-column: 2;
   padding: 0 8px;
   color: var(--accent-color);
   font: inherit;
 }
 
 .image-feed-category-delete {
+  grid-column: 3;
   width: 44px;
   color: rgba(255, 255, 255, 0.4);
 }
@@ -2748,6 +2777,11 @@ summary.remote-section-title::-webkit-details-marker {
 .vision-api-fields { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .vision-api-input { width: 100%; min-width: 0; min-height: 44px; box-sizing: border-box; background: rgba(0,0,0,.3); border: 1px solid rgba(255,255,255,.1); border-radius: 6px; color: #fff; padding: 6px 8px; font-size: .8rem; }
 .vision-api-input:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
+.vision-api-fields > .vision-secret { flex: 1 1 9rem; }
+.vision-secret { min-width: 0; }
+.vision-secret-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.vision-secret-actions .remote-btn { min-width: 0; min-height: 44px; flex: 1 1 8rem; white-space: normal; overflow-wrap: anywhere; }
+
 .vision-fallback-privacy { margin: 0; font-size: .8rem; line-height: 1.4; color: rgba(255,255,255,.75); }
 .vision-api-fallback-toggle { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: .8rem; }
 .vision-api-fallback { background: rgba(0,0,0,.15); padding: 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.03); }

@@ -160,6 +160,8 @@ function ImageFeedsTab({
   selectedCategories,
   handleCategoryChange,
   handleDeleteCategory,
+  poolDeletion,
+  handleCheckDeletedPool,
   poolCreation,
   setPoolCreation,
   handleCreateCategory,
@@ -481,17 +483,7 @@ function ImageFeedsTab({
             const usableImageCount = formatUsableImageCount(usablePhotoCounts[cat]);
             const accessibleUsableImageCount = formatAccessibleUsableImageCount(usablePhotoCounts[cat]);
             return (
-              <div
-                key={cat}
-                style={{
-                  background: isActive ? 'rgba(255, 255, 255, 0.08)' : 'transparent',
-                  border: `1px solid ${isActive ? 'var(--accent-color)' : 'rgba(255, 255, 255, 0.06)'}`,
-                  borderRadius: '8px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  width: '100%'
-                }}
-              >
+              <div key={cat} className={`image-feed-category-card${isActive ? ' is-active' : ''}`}>
                 <button
                   type="button"
                   className="image-feed-category-select"
@@ -508,8 +500,10 @@ function ImageFeedsTab({
                        cat === 'AI Creations' ? '🤖' :
                        cat === 'Google Photos' ? '📸' : '🖼️'}
                     </span>
-                    <span style={{ fontWeight: 500 }}>{cat} Feed</span>
-                    {usableImageCount && <span className="image-feed-category-count">· {usableImageCount}</span>}
+                    <span className="image-feed-category-text">
+                      <span className="image-feed-category-title">{cat} Feed</span>
+                      {usableImageCount && <span className="image-feed-category-count">{usableImageCount}</span>}
+                    </span>
                   </span>
                   {isActive && <Check size={18} style={{ color: 'var(--accent-color)' }} aria-hidden="true" />}
                 </button>
@@ -527,6 +521,7 @@ function ImageFeedsTab({
                     type="button"
                     className="image-feed-category-delete"
                     onClick={() => handleDeleteCategory(cat)}
+                    disabled={['pending', 'uncertain', 'checking', 'read-error'].includes(poolDeletion?.kind)}
                     title={`Delete ${cat} Pool`}
                     aria-label={`Delete ${cat} Pool`}
                   >
@@ -537,6 +532,19 @@ function ImageFeedsTab({
             );
           })}
         </div>
+
+        {poolDeletion && <div role="status">
+          {({
+            pending: `Deleting “${poolDeletion.name}”…`,
+            reported: `Server reported “${poolDeletion.name}” deleted.`,
+            uncertain: `Deletion of “${poolDeletion.name}” was not confirmed and may have completed. Check pool status before retrying.`,
+            checking: `Checking “${poolDeletion.name}”…`,
+            'read-error': 'Pool status could not be checked. Check again before retrying.',
+            present: `“${poolDeletion.name}” is present on the server. You may choose to retry deletion. Disk storage is not verified.`,
+            absent: `“${poolDeletion.name}” is absent on the server. Disk storage is not verified.`
+          })[poolDeletion.kind]}
+          {['uncertain', 'read-error'].includes(poolDeletion.kind) && <button type="button" onClick={handleCheckDeletedPool}>Check pool status</button>}
+        </div>}
 
         <section className="pool-lifecycle-section" aria-labelledby="pool-lifecycle-title">
           <span id="pool-lifecycle-title" className="remote-section-title">Pool Lifecycle</span>
@@ -1048,6 +1056,7 @@ function ImageFeedsTab({
             {categories.filter(cat => cat !== 'Google Photos').map(cat => <option key={cat} value={cat}>{cat} Pool</option>)}
           </select>
           <p>Configure sources for <strong>{keywordCategory || 'a scenic pool'}</strong>. On means enabled for future crawls, not verified provider availability. This panel does not start a crawl.</p>
+          <p>Browse stored images filters the pool by its recorded source field, which may be defaulted or unverified; it does not contact a provider or prove availability.</p>
           <small>Server receipts describe current runtime settings; disk storage is not verified. Drafts stay in this admin session until reload.</small>
         </div>
         {!categories.includes(keywordCategory) || keywordCategory === 'Google Photos'
@@ -1067,6 +1076,7 @@ function ImageFeedsTab({
             { key: 'midjourney', name: 'Midjourney & Lexica AI', param: null }
           ].map(src => {
             const config = getFeedSourceConfig(state, keywordCategory, src.key);
+            const observedSource = ({tumblrTags:'tumblr_tagged',nasaApod:'nasa_apod',midjourney:'ai'})[src.key] ?? src.key;
             const key = sourceKey(keywordCategory, src.key), entry = sourceEdits[key] ?? { text: '', revision: 0 };
             const isEnabled = Boolean(config?.enabled), hasParams = src.param !== null;
             const params = hasParams ? config?.[src.param] ?? [] : [];
@@ -1093,6 +1103,8 @@ function ImageFeedsTab({
                   {isEnabled ? 'On' : 'Off'}
                 </button>
               </header>
+              <button type="button" aria-label={`Browse stored images · ${src.name} · ${keywordCategory}`}
+                onClick={() => {setPanelState(exitImageFeedsPanelFocus);openGalleryScope(`local:${keywordCategory}`,observedSource);}}>Browse stored images</button>
               {src.key === 'tumblrTags' && <p className="source-availability">Requires TUMBLR_API_KEY in the server environment. Without it, recrawls skip Tumblr tag lookups safely.</p>}
               {hasParams && <details className="source-parameter-editor" open={Boolean(entry.expanded)}>
                 <summary aria-label={`Edit ${src.param} · ${validParams ? params.length : 'unknown'} for ${src.name}`} onClick={event => { event.preventDefault(); setSourceEntry(key, { expanded: !sourceEntry(key).expanded }); }}>
@@ -1142,6 +1154,10 @@ function ImageFeedsTab({
             <p style={{ fontSize: '0.85rem', lineHeight: 1.4, color: 'rgba(255,255,255,0.7)', marginBottom: '8px' }}>
               {googlePhotosPickerStatus.description}
             </p>
+            <form method="post" action="/api/auth/google/picker" target="_blank" className="google-picker-form">
+              <button type="submit" className="remote-btn google-picker-continue">{GOOGLE_PHOTOS_PICKER_COPY.readyActionLabel}</button>
+            </form>
+            <p>Uses saved Google authorization and opens a new tab. Sign in with the same Google account and finish within five minutes; choose in batches if needed.</p>
             {!isSavedEnv && (
               <p style={{ fontSize: '0.75rem', lineHeight: 1.4, color: 'rgba(255,255,255,0.5)', marginBottom: '16px' }}>
                 {GOOGLE_PHOTOS_PICKER_COPY.credentialNote}

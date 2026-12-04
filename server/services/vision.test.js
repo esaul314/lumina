@@ -7,9 +7,9 @@ const path = require('node:path');
 const http = require('node:http');
 const source = readFileSync(path.join(__dirname, 'vision.js'), 'utf8');
 
-function fixture({ ids = [], config = {}, catalogStatus = 200, fetchImpl, allowFallback = false, sourceCode = source } = {}) {
+function fixture({ ids = [], config = {}, catalogStatus = 200, fetchImpl, allowFallback = false, sourceCode = source, log = { log() {}, warn() {}, error() {} }, fsOverrides = {} } = {}) {
   const calls = [], writes = [], state = { visionConfig: config, allowOpenAiFallback: allowFallback };
-  const fakeFs = { existsSync: () => false, writeFileSync: (_path, body) => writes.push(JSON.parse(body)) };
+  const fakeFs = { existsSync: () => false, writeFileSync: (_path, body) => writes.push(JSON.parse(body)), ...fsOverrides };
   const fetch = async (url, options = {}) => {
     calls.push({ url, options });
     if (fetchImpl) return fetchImpl(url, options);
@@ -20,7 +20,7 @@ function fixture({ ids = [], config = {}, catalogStatus = 200, fetchImpl, allowF
   };
   const module = { exports: {} };
   const requireFixture = name => name === 'fs' ? fakeFs : name === '../config/state.js' ? { screensaverState: state } : name === 'path' ? path : assert.fail('Unexpected dependency');
-  compileFunction(sourceCode, ['module', 'require', '__dirname', 'fetch', 'AbortSignal', 'console'])(module, requireFixture, __dirname, fetch, AbortSignal, { log() {}, warn() {}, error() {} });
+  compileFunction(sourceCode, ['module', 'require', '__dirname', 'fetch', 'AbortSignal', 'console'])(module, requireFixture, __dirname, fetch, AbortSignal, log);
   return { ...module.exports, calls, writes, state };
 }
 
@@ -36,6 +36,7 @@ test('automatic discovery remains conservative and does not invent absent models
   const f = fixture({ ids: ['plain-model', 'model-vl'] });
   assert.equal(await f.discoverVisionModel('https://fixture.invalid/v1', 'missing'), 'model-vl');
   assert.equal(f.calls[0].options.headers, undefined);
+  assert.equal(f.calls[0].options.redirect, 'error');
   const empty = fixture({ ids: ['plain-model'] });
   assert.equal(await empty.discoverVisionModel('https://fixture.invalid/v1', 'missing'), null);
   const denied = fixture({ catalogStatus: 401 });
@@ -240,6 +241,28 @@ test('fallback is suppressed when settings or consent change during discovery or
   }
 });
 
+test('pending primary inference checks current values while allowing equivalent snapshots', async () => {
+  for (const change of ['equivalent', 'key', 'url', 'model']) {
+    let release, entered;
+    const reached = new Promise(resolve => { entered = resolve; });
+    const gate = new Promise(resolve => { release = resolve; });
+    const config = {apiUrl:'https://primary.invalid/v1',model:'fixture-vl',apiKey:'fixture-key'};
+    const f = fixture({config, fetchImpl: async url => {
+      if (url.endsWith('/models')) return {ok:true,json:async()=>({data:[{id:'fixture-vl'}]})};
+      if (url === 'https://fixture.invalid/photo.jpg') { entered(); await gate; return {ok:true,arrayBuffer:async()=>Buffer.from('fixture')}; }
+      return {ok:true,json:async()=>({choices:[{message:{content:'{"isSunny":true}'}}]})};
+    }});
+    const pending = f.analyzeImageContent('https://fixture.invalid/photo.jpg'); await reached;
+    if (change === 'equivalent') f.state.visionConfig = {...config};
+    if (change === 'key') config.apiKey = 'other-key';
+    if (change === 'url') config.apiUrl = 'https://other.invalid/v1';
+    if (change === 'model') config.model = 'other-vl';
+    release(); const result = await pending;
+    assert.equal(result?.isSunny ?? null, change === 'equivalent' ? true : null);
+    assert.equal(f.calls.filter(call => call.url.endsWith('/chat/completions')).length, change === 'equivalent' ? 1 : 0);
+  }
+});
+
 test('malformed fallback fields cannot break an available primary', async () => {
   for (const field of ['fallbackUrl', 'fallbackModel', 'fallbackApiKey']) {
     const f = fixture({ ids: ['fixture-vl'], config: { apiUrl: 'https://primary.invalid/v1', [field]: 7 } });
@@ -254,5 +277,146 @@ test('blank fallback model and keyless dotted OpenAI hostname never fetch photo'
     assert.equal(await f.analyzeImageContent('https://fixture.invalid/photo.jpg'), null);
     assert.equal(f.calls.length, 1);
     assert.equal(f.writes.length, 0);
+  }
+});
+
+
+test('provider endpoint and model secrets stay out of logs on success and failure', async () => {
+  const entries = [], log = Object.fromEntries(['log', 'warn', 'error'].map(level => [level, (...args) => entries.push(args.join(' '))]));
+  for (const fail of [false, true]) {
+    const f = fixture({ allowFallback: true, log, config: { apiUrl:'https://primary.invalid/SYNTHETIC_ENDPOINT',
+      model:'SYNTHETIC_MODEL-vl', fallbackUrl:'https://fallback.invalid/SYNTHETIC_FALLBACK', fallbackModel:'SYNTHETIC_FALLBACK_MODEL' },
+      fetchImpl: async url => {
+        if (url.endsWith('/models')) return {ok:true,json:async()=>({data:[{id:'SYNTHETIC_MODEL-vl'}]})};
+        if (url === 'https://fixture.invalid/photo.jpg') return {ok:true,arrayBuffer:async()=>Buffer.from('fixture')};
+        if (fail) throw new Error('SYNTHETIC_ENDPOINT SYNTHETIC_FALLBACK');
+        if (url.startsWith('https://primary.invalid/')) return {ok:false,status:503};
+        return {ok:true,json:async()=>({choices:[{message:{content:'{"isSunny":true}'}}]})};
+      }});
+    await f.analyzeImageContent('https://fixture.invalid/photo.jpg', 'fixture');
+  }
+  assert.doesNotMatch(entries.join(' '), /SYNTHETIC_/);
+});
+
+test('signed photo URLs and fetch exceptions stay out of Vision logs', async () => {
+  for (const title of ['', 'SYNTHETIC_TITLE']) for (const fail of [false, true]) {
+    const entries = [], log = Object.fromEntries(['log', 'warn', 'error'].map(level => [level, (...args) => entries.push(args.join(' '))]));
+    const photoUrl = 'https://fixture.invalid/photo.jpg?token=SYNTHETIC_PHOTO_TOKEN';
+    const f = fixture({ log, config: { apiUrl: 'https://primary.invalid/v1' },
+      fetchImpl: async url => {
+        if (url.endsWith('/models')) return { ok: true, json: async () => ({ data: [{ id: 'fixture-vl' }] }) };
+        if (url === photoUrl) {
+          if (fail) throw new Error(`SYNTHETIC_FETCH_ERROR ${photoUrl}`);
+          return { ok: true, arrayBuffer: async () => Buffer.from('fixture') };
+        }
+        assert.ok(url.endsWith('/chat/completions'));
+        return { ok: true, json: async () => ({ choices: [{ message: { content: '{"isSunny":true}' } }] }) };
+      } });
+    const result = await f.analyzeImageContent(photoUrl, title);
+    assert.equal(result?.isSunny ?? null, fail ? null : true);
+    assert.match(entries.join(' '), fail ? /Failed to fetch image/ : /Analysis success/);
+    assert.doesNotMatch(entries.join(' '), /SYNTHETIC_|fixture\.invalid/);
+    assert.equal(f.writes.length, fail ? 0 : 1);
+  }
+});
+
+test('malformed provider responses and parse errors stay out of Vision logs', async () => {
+  for (const fallback of [false, true]) {
+    const entries = [], log = Object.fromEntries(['log', 'warn', 'error'].map(level => [level, (...args) => entries.push(args.join(' '))]));
+    const f = fixture({ log, allowFallback: fallback, config: { apiUrl: 'https://primary.invalid/v1', fallbackUrl: 'https://fallback.invalid/v1' },
+      fetchImpl: async url => {
+        if (url.endsWith('/models')) return { ok: true, json: async () => ({ data: [{ id: 'fixture-vl' }] }) };
+        if (url === 'https://fixture.invalid/photo.jpg') return { ok: true, arrayBuffer: async () => Buffer.from('fixture') };
+        if (fallback && url.startsWith('https://primary.invalid/')) return { ok: false, status: 503 };
+        return { ok: true, json: async () => ({ choices: [{ message: { content: 'SYNTHETIC_PROVIDER_SECRET invalid JSON' } }] }) };
+      } });
+    assert.equal(await f.analyzeImageContent('https://fixture.invalid/photo.jpg', 'SYNTHETIC_TITLE'), null);
+    assert.match(entries.join(' '), /JSON parsing failed/);
+    assert.doesNotMatch(entries.join(' '), /SYNTHETIC_/);
+    assert.equal(f.writes.length, 0);
+  }
+});
+
+test('cache read and write failures do not disclose signed URLs or exception text', async () => {
+  const entries = [], log = Object.fromEntries(['log', 'warn', 'error'].map(level => [level, (...args) => entries.push(args.join(' '))]));
+  const signedUrl = 'https://fixture.invalid/photo.jpg?token=SYNTHETIC_CACHE_TOKEN';
+  const f = fixture({ log, ids: ['fixture-vl'], config: { apiUrl: 'https://fixture.invalid/v1' },
+    fsOverrides: {
+      existsSync: () => true,
+      readFileSync: () => `{"${signedUrl}": invalid}`,
+      writeFileSync: () => { throw new Error(`SYNTHETIC_WRITE_ERROR ${signedUrl}`); }
+    },
+    fetchImpl: async url => {
+      if (url.endsWith('/models')) return { ok: true, json: async () => ({ data: [{ id: 'fixture-vl' }] }) };
+      if (url === signedUrl) return { ok: true, arrayBuffer: async () => Buffer.from('fixture') };
+      return { ok: true, json: async () => ({ choices: [{ message: { content: '{"isSunny":true}' } }] }) };
+    }
+  });
+  assert.equal((await f.analyzeImageContent(signedUrl)).isSunny, true);
+  assert.match(entries.join(' '), /Could not load analysis cache/);
+  assert.match(entries.join(' '), /Failed to write analysis cache/);
+  assert.doesNotMatch(entries.join(' '), /SYNTHETIC_|fixture\.invalid/);
+});
+
+test('equivalent snapshot permits fallback; consent and settings revisions fence ABA', async () => {
+  for (const stage of ['discovery', 'primary']) for (const change of ['snapshot', 'consent', 'settings']) {
+    let release, entered;
+    const reached = new Promise(resolve => { entered = resolve; });
+    const gate = new Promise(resolve => { release = resolve; });
+    const f = fixture({allowFallback:true, config:{apiUrl:'https://primary.invalid/v1',fallbackUrl:'https://fallback.invalid/v1'},
+      fetchImpl: async url => {
+        if (url.endsWith('/models')) { if (stage === 'discovery') { entered(); await gate; } return {ok:true,json:async()=>({data:stage === 'primary' ? [{id:'fixture-vl'}] : []})}; }
+        if (url === 'https://fixture.invalid/photo.jpg') return {ok:true,arrayBuffer:async()=>Buffer.from('fixture')};
+        if (url.startsWith('https://primary.invalid/')) { entered(); await gate; return {ok:false,status:503}; }
+        return {ok:true,json:async()=>({choices:[{message:{content:'{"isSunny":true}'}}]})};
+      }});
+    f.state.fallbackConsentRevision = 'initial'; f.state.visionSettingsRevision = 0;
+    const pending = f.analyzeImageContent('https://fixture.invalid/photo.jpg'); await reached;
+    if (change === 'snapshot') {
+      const { syncLegacySnapshot } = require('../domain/snapshot.js');
+      Object.assign(f.state, {currentCategory:'A',photosList:[],widgets:{},searchKeywords:{},feedConfigs:{},poolPolicies:{},excludedKeywords:[]});
+      syncLegacySnapshot(f.state, {A:[]});
+    }
+    if (change === 'consent') { f.state.allowOpenAiFallback = false; f.state.fallbackConsentRevision = 'changed'; f.state.allowOpenAiFallback = true; }
+    if (change === 'settings') { f.state.visionConfig.model = 'changed'; f.state.visionSettingsRevision++; delete f.state.visionConfig.model; f.state.visionSettingsRevision++; }
+    release(); const result = await pending;
+    assert.equal(result?.isSunny ?? null, change === 'snapshot' ? true : null);
+    assert.equal(f.calls.some(call => call.url.startsWith('https://fallback.invalid/')), change === 'snapshot');
+  }
+});
+
+test('public Vision models are always private even when they resemble credentials', () => {
+  const { publicSnapshot } = require('../domain/snapshot.js');
+  const config = {model:'https://host.invalid/SYNTHETIC_SECRET',fallbackModel:'SYNTHETIC_TOKEN'};
+  const projected = publicSnapshot({visionConfig:config,config:{visionConfig:config}});
+  assert.doesNotMatch(JSON.stringify(projected), /SYNTHETIC_/);
+  assert.equal(projected.visionConfig.hasModel, true);
+  assert.equal(projected.config.visionConfig.hasFallbackModel, true);
+  assert.equal(config.fallbackModel, 'SYNTHETIC_TOKEN');
+});
+
+// A response arriving after revocation must never become a cached or returned tag.
+test('in-flight fallback response is discarded after consent or settings changes', async () => {
+  for (const change of ['none', 'revoke', 'aba', 'settings']) {
+    let release, entered;
+    const reached = new Promise(resolve => { entered = resolve; });
+    const gate = new Promise(resolve => { release = resolve; });
+    const f = fixture({ allowFallback: true, config: { apiUrl: 'https://primary.invalid/v1', fallbackUrl: 'https://fallback.invalid/v1' },
+      fetchImpl: async url => {
+        if (url.endsWith('/models')) return { ok: true, json: async () => ({ data: [] }) };
+        if (url === 'https://fixture.invalid/photo.jpg') return { ok: true, arrayBuffer: async () => Buffer.from('fixture') };
+        entered(); await gate;
+        return { ok: true, json: async () => ({ choices: [{ message: { content: '{"isSunny":true}' } }] }) };
+      } });
+    f.state.fallbackConsentRevision = 'initial'; f.state.visionSettingsRevision = 0;
+    const pending = f.analyzeImageContent('https://fixture.invalid/photo.jpg');
+    await reached;
+    if (change === 'revoke' || change === 'aba') { f.state.allowOpenAiFallback = false; f.state.fallbackConsentRevision = 'changed'; }
+    if (change === 'aba') f.state.allowOpenAiFallback = true;
+    if (change === 'settings') f.state.visionSettingsRevision++;
+    release();
+    const result = await pending;
+    assert.equal(result?.isSunny ?? null, change === 'none' ? true : null);
+    assert.equal(f.writes.length, change === 'none' ? 1 : 0);
   }
 });
