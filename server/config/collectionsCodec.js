@@ -346,24 +346,38 @@ function buildPersistedSnapshot(collections, state = {}, timestamp = Date.now())
   return payload;
 }
 
-/** Replace a snapshot only after its complete temporary write succeeds.
- * Distinct stages prevent writers from corrupting each other; this does not
- * serialize read-modify-write operations or prevent lost updates.
+/** Publish only after the complete temporary write succeeds. Exclusive
+ * creation uses a hard link so another creator's target is never replaced.
+ * Other replacements do not serialize read-modify-write operations.
  * @param {string} jsonPath @param {string} serialized
  * @param {typeof import('node:fs')} [fsImpl]
+ * @param {{createOnly?: boolean}} [options]
  */
-function writeCollectionsFile(jsonPath, serialized, fsImpl = fs) {
+function writeCollectionsFile(jsonPath, serialized, fsImpl = fs, { createOnly = false } = {}) {
   const temporaryPath = `${jsonPath}.${randomUUID()}.tmp`;
+  let ownsStage = false;
   try {
     fsImpl.writeFileSync(temporaryPath, serialized, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    fsImpl.renameSync(temporaryPath, jsonPath);
+    ownsStage = true;
+    if (createOnly) {
+      fsImpl.linkSync(temporaryPath, jsonPath);
+      fsImpl.rmSync(temporaryPath);
+    } else {
+      fsImpl.renameSync(temporaryPath, jsonPath);
+    }
   } catch (error) {
-    // Preserve the write failure even if cleanup is also unavailable.
-    if (error?.code !== 'EEXIST') {
+    // Never delete an EEXIST stage owned by another writer.
+    if (ownsStage || error?.code !== 'EEXIST') {
       try { fsImpl.rmSync(temporaryPath, { force: true }); } catch { /* original error wins */ }
     }
     throw error;
   }
+}
+
+/** Publish a complete initial snapshot only if no other creator won the race. */
+function createInitialCollectionsSnapshot(jsonPath, snapshot, fsImpl = fs) {
+  const serialized = JSON.stringify(buildPersistedSnapshot(snapshot.collections, snapshot.persistedState, 0), null, 2);
+  writeCollectionsFile(jsonPath, serialized, fsImpl, { createOnly: true });
 }
 
 function loadCollectionsSnapshot({ jsonPath, defaultCollections, defaultState, buildFeedConfigsFromKeywords }) {
@@ -374,11 +388,8 @@ function loadCollectionsSnapshot({ jsonPath, defaultCollections, defaultState, b
       buildFeedConfigsFromKeywords
     });
 
-    writeCollectionsFile(jsonPath, JSON.stringify(buildPersistedSnapshot(snapshot.collections, snapshot.persistedState, 0), null, 2));
-    return {
-      ...snapshot,
-      createdFile: true
-    };
+    // ponytail: construction is read-only; the bound owner publishes defaults.
+    return { ...snapshot, needsInitialFile: true };
   }
 
   try {
@@ -530,6 +541,7 @@ module.exports = {
   occurrenceRuntimeFeeds,
   buildPersistedSnapshot,
   writeCollectionsFile,
+  createInitialCollectionsSnapshot,
   loadCollectionsSnapshot,
   normalizePersistedSnapshot,
   saveCollectionsSnapshot

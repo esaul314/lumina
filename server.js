@@ -29,7 +29,7 @@ const shutdown = (code = 0) => {
 if (isEntryPoint) {
   process.once('SIGTERM', () => shutdown());
   process.once('SIGINT', () => shutdown());
-  server.on('error', error => { if (error.code !== 'EADDRINUSE') shutdown(1); });
+  server.on('error', () => shutdown(1));
 }
 try {
   startServer();
