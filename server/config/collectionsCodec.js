@@ -1,7 +1,7 @@
 // @ts-check
 
 const fs = require('fs');
-const { randomUUID } = require('node:crypto');
+const { writeAtomicFile: writeCollectionsFile } = require('./atomicFile.js');
 const { normalizeKeywordEntries } = require('../utils/keywordSpecs.js');
 const { normalizeUnratedPlaybackWeight } = require('../utils/photoPolicy.js');
 const { normalizePhotoTimestamp } = require('../domain/photoTimestamps.js');
@@ -346,33 +346,6 @@ function buildPersistedSnapshot(collections, state = {}, timestamp = Date.now())
   return payload;
 }
 
-/** Publish only after the complete temporary write succeeds. Exclusive
- * creation uses a hard link so another creator's target is never replaced.
- * Other replacements do not serialize read-modify-write operations.
- * @param {string} jsonPath @param {string} serialized
- * @param {typeof import('node:fs')} [fsImpl]
- * @param {{createOnly?: boolean}} [options]
- */
-function writeCollectionsFile(jsonPath, serialized, fsImpl = fs, { createOnly = false } = {}) {
-  const temporaryPath = `${jsonPath}.${randomUUID()}.tmp`;
-  let ownsStage = false;
-  try {
-    fsImpl.writeFileSync(temporaryPath, serialized, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    ownsStage = true;
-    if (createOnly) {
-      fsImpl.linkSync(temporaryPath, jsonPath);
-      fsImpl.rmSync(temporaryPath);
-    } else {
-      fsImpl.renameSync(temporaryPath, jsonPath);
-    }
-  } catch (error) {
-    // Never delete an EEXIST stage owned by another writer.
-    if (ownsStage || error?.code !== 'EEXIST') {
-      try { fsImpl.rmSync(temporaryPath, { force: true }); } catch { /* original error wins */ }
-    }
-    throw error;
-  }
-}
 
 /** Publish a complete initial snapshot only if no other creator won the race. */
 function createInitialCollectionsSnapshot(jsonPath, snapshot, fsImpl = fs) {
@@ -443,7 +416,8 @@ function saveCollectionsSnapshot({ jsonPath, collections, state, lastFeedUpdated
 
   writeCollectionsFile(
     jsonPath,
-    JSON.stringify({ ...buildPersistedSnapshot(collections, stateWithFeedTimestamp(state, persistedFeedTimestamp)), ...privateMetadata }, null, 2)
+    JSON.stringify({ ...buildPersistedSnapshot(collections, stateWithFeedTimestamp(state, persistedFeedTimestamp)), ...privateMetadata }, null, 2),
+    fs
   );
 }
 

@@ -73,7 +73,12 @@ function upsertEnvVarInContent(content, name, value) {
  * @returns {void}
  */
 function persistEnvVars(entries) {
-  let nextContent = fs.existsSync(ENV_PATH) ? fs.readFileSync(ENV_PATH, 'utf8') : '';
+  let existing;
+  try { existing = fs.lstatSync(ENV_PATH); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (existing && (!existing.isFile() || existing.nlink !== 1)) throw new Error('Unsafe environment file.');
+  // Rename needs directory permission, so retain the old file-writability check.
+  if (existing) fs.accessSync(ENV_PATH, fs.constants.W_OK);
+  let nextContent = existing ? fs.readFileSync(ENV_PATH, 'utf8') : '';
 
   Object.entries(entries).forEach(([name, value]) => {
     const normalized = normalizeEnvValue(value);
@@ -81,7 +86,8 @@ function persistEnvVars(entries) {
     process.env[name] = normalized;
   });
 
-  fs.writeFileSync(ENV_PATH, `${nextContent.trimEnd()}\n`, 'utf8');
+  // ponytail: reuse the existing private, exclusive same-directory staging writer.
+  require('./atomicFile.js').writeAtomicFile(ENV_PATH, `${nextContent.trimEnd()}\n`, fs, { createOnly: !existing });
 }
 
 module.exports = {
