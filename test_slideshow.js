@@ -6078,11 +6078,35 @@ async function runGalleryBatchRating(browser) {
       let calls=0;
       await remote.route('**/api/admin/photo-curation',async route=>{
         if(route.request().method()!=='PATCH')return route.continue();
-        calls++;await route.fetch();return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Lost acknowledgement"}'});
+        calls++;if(calls===1)return route.continue();await route.fetch();return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Lost acknowledgement"}'});
       });
       await apply();await expect(batch.getByRole('status')).toContainText('Batch stopped or finished');
-      await expect(row('p1')).toContainText('Unconfirmed');await expect(row('p2')).toContainText('Not attempted');
-      assert.equal(calls,1);assert.deepEqual(fixture.readPersisted().feeds.Fixture.map(item=>item.rating),[7,9,10]);
+      await expect(row('p1')).toContainText('Saved');await expect(row('p2')).toContainText('Unconfirmed');await expect(row('p3')).toContainText('Not attempted');
+      assert.equal(calls,2);assert.deepEqual(fixture.readPersisted().feeds.Fixture.map(item=>item.rating),[7,7,10]);
+      await remote.unroute('**/api/admin/photo-curation');
+      const retryWrites=[];
+      await remote.route('**/api/admin/photo-curation',route=>{
+        if(route.request().method()==='PATCH') retryWrites.push(route.request().postDataJSON().url);
+        return route.continue();
+      });
+      let delayedReview;
+      await remote.route('**/api/admin/photo-curation?*',route=>{delayedReview=route;});
+      await batch.getByRole('button',{name:'Review remaining items'}).click();
+      await expect.poll(()=>Boolean(delayedReview)).toBe(true);
+      await batch.getByRole('button',{name:'Stop after current request'}).click();
+      await delayedReview.continue();
+      await expect(batch.getByRole('status')).toContainText('earlier batch results remain');
+      await expect(row('p1')).toContainText('Saved');
+      await remote.unroute('**/api/admin/photo-curation?*');
+      await batch.getByRole('button',{name:'Review remaining items'}).click();
+      await expect(batch.getByRole('status')).toContainText('Review the results');
+      await expect(row('p1')).toContainText('Saved');
+      await expect(row('p2')).toContainText('Matched when reviewed');
+      await expect(row('p3')).toContainText('Ready');
+      assert.deepEqual(retryWrites,[],'review must never write');
+      await apply();await expect(batch.getByRole('status')).toContainText('Batch stopped or finished');
+      assert.deepEqual(retryWrites,[fixture.collections.Fixture[2].url]);
+      assert.deepEqual(fixture.readPersisted().feeds.Fixture.map(item=>item.rating),[7,7,7]);
       await remote.unroute('**/api/admin/photo-curation');
       await batch.getByLabel('Batch score').selectOption('6');await review();
       let release;calls=0;
@@ -6094,7 +6118,7 @@ async function runGalleryBatchRating(browser) {
       await batch.getByRole('button',{name:'Stop after current request'}).click();release();
       await expect(batch.getByRole('status')).toContainText('Batch stopped or finished');
       await expect(row('p1')).toContainText('Saved');await expect(row('p2')).toContainText('Not attempted');
-      assert.equal(calls,1);assert.deepEqual(fixture.readPersisted().feeds.Fixture.map(item=>item.rating),[6,9,10]);
+      assert.equal(calls,1);assert.deepEqual(fixture.readPersisted().feeds.Fixture.map(item=>item.rating),[6,7,7]);
       await remote.unroute('**/api/admin/photo-curation');
       await batch.getByLabel('Batch score').selectOption('5');await review();
       release=undefined;calls=0;
@@ -6106,7 +6130,7 @@ async function runGalleryBatchRating(browser) {
       await batch.locator('summary').click();await expect(batch).not.toHaveAttribute('open','');release();
       await batch.locator('summary').click();await expect(batch.getByRole('status')).toContainText('Batch stopped or finished');
       await expect(row('p2')).toContainText('Not attempted');assert.equal(calls,1);
-      assert.deepEqual(fixture.readPersisted().feeds.Fixture.map(item=>item.rating),[5,9,10]);
+      assert.deepEqual(fixture.readPersisted().feeds.Fixture.map(item=>item.rating),[5,7,7]);
       await remote.unroute('**/api/admin/photo-curation');
       await gallery.getByRole('button',{name:'Back to photos'}).click();
       await gallery.getByRole('button',{name:'Open p3',exact:true}).click();
@@ -6119,7 +6143,7 @@ async function runGalleryBatchRating(browser) {
       await batch.getByLabel('Batch score').selectOption('4');await review();
       await expect(row('p3')).toContainText('curation draft');await apply();
       await expect(batch.getByRole('status')).toContainText('Batch stopped or finished');
-      assert.deepEqual(fixture.readPersisted().feeds.Fixture.map(item=>item.rating),[4,4,10]);
+      assert.deepEqual(fixture.readPersisted().feeds.Fixture.map(item=>item.rating),[4,4,7]);
       await gallery.getByRole('button',{name:'Back to photos'}).click();
       await gallery.getByRole('button',{name:'Open p3',exact:true}).click();
       if(!await editor.locator('details').first().evaluate(el=>el.open)) await editor.locator('summary').first().click();
