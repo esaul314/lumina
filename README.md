@@ -91,6 +91,9 @@ Git. A fresh configuration can be explored without enabling every integration.
 > served by that installation. Build separately for testing and use a planned
 > deployment rather than overwriting a live display.
 
+An experimental manual-feed pilot is available only with explicit configuration; see the
+[manual-feed pilot notes](docs/manual-feed-pilot.md) before using real data.
+
 ## Remote access and security
 
 The server listens on **loopback only** and does not have its own user login.
