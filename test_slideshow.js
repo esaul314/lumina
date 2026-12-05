@@ -4257,7 +4257,16 @@ async function runGalleryManualFeeds(browser) {
         let scopedFeed=scopedCreator.getByRole('listitem').filter({hasText:'From scoped set'});
         await scopedFeed.getByRole('button',{name:'Rename From scoped set'}).click();
         await scopedFeed.getByLabel('New name for From scoped set').fill('Scoped copy renamed');
+        let heldRenameCatalog;
+        await scoped.route('**/api/admin/manual-feeds',route=>{
+          if(route.request().method()==='GET') heldRenameCatalog=route; else void route.continue();
+        });
         await scopedFeed.getByRole('button',{name:'Save name'}).click();
+        await expect.poll(()=>Boolean(heldRenameCatalog)).toBe(true);
+        scopedFeed=scopedCreator.getByRole('listitem').filter({hasText:'Scoped copy renamed'});
+        await expect(scopedFeed.getByRole('button',{name:'Rename Scoped copy renamed'})).toBeEnabled({timeout:5000});
+        await expect(scopedFeed.getByRole('status')).toContainText('Feed renamed');
+        await heldRenameCatalog.continue(); await scoped.unroute('**/api/admin/manual-feeds');
         await expect(libraries.locator('option[value="manual:'+scopedCopy.id+'"]')).toContainText('Scoped copy renamed');
         scopedFeed=scopedCreator.getByRole('listitem').filter({hasText:'Scoped copy renamed'});
         await scopedFeed.getByText('Delete saved feed').click();
