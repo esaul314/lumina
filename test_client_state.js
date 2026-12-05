@@ -829,7 +829,6 @@ async function runClientStateTests({
       statePatch: compatibilityFallback,
       categorySelection: () => 'legacy-category'
     },
-    emitSecretSaveResult: () => {},
     socket: {
       emit: (...args) => socketFamilyEmits.push(args)
     }
@@ -890,9 +889,8 @@ async function runClientStateTests({
     }
   });
   await dispatchHarness.socketHandlers['update-excluded-keywords'](['forest', ' mist ']);
-  await dispatchHarness.socketHandlers['save-useapi-token']({ token: 'secret-123' });
 
-  assertTest('socket category, pool, photo, excluded-keyword, Google Photos, and admin compatibility events dispatch shared domain commands when available', () => {
+  assertTest('socket category, pool, photo and excluded-keyword events dispatch shared domain commands', () => {
     assert.deepStrictEqual(dispatchedCommands, [
       {
         type: 'select-categories',
@@ -943,20 +941,8 @@ async function runClientStateTests({
         payload: {
           keywords: ['forest', ' mist ']
         }
-      },
-      {
-        type: 'save-env-secret',
-        payload: {
-          envKey: 'USEAPI_TOKEN',
-          runtimeFlag: 'hasUseApiToken',
-          value: 'secret-123'
-        }
       }
     ]);
-    assert.deepStrictEqual(
-      dispatchHarness.socketEmits.find(([event]) => event === 'useapi-token-saved'),
-      ['useapi-token-saved', { success: true }]
-    );
   });
 
   assertTest('socket shared listener-spec table registers every shared command handler', () => {
@@ -1311,22 +1297,6 @@ async function runClientStateTests({
     );
   });
 
-  const secretFailureHarness = createSocketHarness({
-    dispatchCommand: async (command) => {
-      if (command.type === 'save-env-secret') {
-        throw new Error('persist failed');
-      }
-      return null;
-    }
-  });
-  await secretFailureHarness.socketHandlers['save-tumblr-api-key']({ value: 'tumblr-secret' });
-
-  assertTest('socket secret-save listener specs acknowledge shared command failures without throwing', () => {
-    assert.deepStrictEqual(
-      secretFailureHarness.socketEmits.findLast(([event]) => event === 'tumblr-api-key-saved'),
-      ['tumblr-api-key-saved', { success: false, error: 'persist failed' }]
-    );
-  });
 }
 
 module.exports = { runClientStateTests };

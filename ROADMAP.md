@@ -16,10 +16,13 @@ pure transformations and composition while keeping side effects explicit.
 
 Lumina currently has one user. Compatibility with old Lumina clients and
 versions is not a goal; remove obsolete compatibility paths while preserving
-current data, current features and required provider interoperability. Reload
-stale browser tabs after an update. The source candidate removes six REST-to-
-legacy-socket mutation retries and their client-only credential acknowledgements;
-server-side legacy paths and other compatibility code still need review. The
+current data, current features and required provider interoperability. Regularly
+review and remove obsolete or redundant code as part of roadmap work, with
+proportionate tests and review. Reload stale browser tabs after an update. The
+source candidate removes six REST-to-legacy-socket mutation retries and their
+client-only credential acknowledgements;
+obsolete socket credential-write handlers are also removed; REST remains the
+current credential path. Other compatibility code still needs review. The
 current recrawl service and client use identified job-status events instead of a
 duplicate unscoped completion; warning, count and failure status are retained.
 The separate no-dispatch socket shell remains. A new feed also invalidates older

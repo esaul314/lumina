@@ -9,7 +9,6 @@ const {
   SOCKET_ASYNC_JOB_COMMAND_SPECS,
   SOCKET_COMMAND_LISTENER_SPECS,
   SOCKET_DURABLE_COMMAND_SPECS,
-  SOCKET_SECRET_COMMAND_SPECS,
   SOCKET_STATE_PATCH_SPECS,
   REST_ADMIN_SECRET_ROUTE_SPECS,
   REST_ASYNC_JOB_ROUTE_SPECS,
@@ -90,7 +89,6 @@ const findSocketStatePatchDecode = (event) => SOCKET_STATE_PATCH_SPECS.find((spe
 const findSocketCommandSpec = (event) => SOCKET_DURABLE_COMMAND_SPECS.find((spec) => spec.event === event) ?? null;
 const findSocketAsyncJobSpec = (event) => SOCKET_ASYNC_JOB_COMMAND_SPECS.find((spec) => spec.event === event) ?? null;
 const findSocketListenerSpec = (event) => SOCKET_COMMAND_LISTENER_SPECS.find((spec) => spec.event === event) ?? null;
-const findSocketSecretSpec = (event) => SOCKET_SECRET_COMMAND_SPECS.find((spec) => spec.event === event) ?? null;
 const findRestAdminSecretRouteSpec = (path) => REST_ADMIN_SECRET_ROUTE_SPECS.find((spec) => spec.path === path) ?? null;
 const findRestAsyncJobRouteSpec = (path) => REST_ASYNC_JOB_ROUTE_SPECS.find((spec) => spec.path === path) ?? null;
 const findRestAdvanceRouteSpec = (path) => REST_ADVANCE_PHOTO_ROUTE_SPECS.find((spec) => spec.path === path) ?? null;
@@ -3614,10 +3612,9 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     assert.strictEqual(brokenPhotoSpec?.fallbackKey, 'brokenPhoto');
   });
 
-  assertTest('shared async-job and secret socket specs keep their command and acknowledgement metadata declarative', () => {
+  assertTest('async-job socket and REST secret specs retain their current contracts', () => {
     const recrawlSpec = findSocketAsyncJobSpec('trigger-recrawl');
     const visionSpec = findSocketAsyncJobSpec('trigger-vision-analysis');
-    const useApiSpec = findSocketSecretSpec('save-useapi-token');
     const useApiRouteSpec = findRestAdminSecretRouteSpec('/api/admin/secrets/useapi-token');
 
     assert.deepStrictEqual(recrawlSpec?.decode({ categories: [' Scenic Nature ', ''] }), {
@@ -3632,7 +3629,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
       status: 'failed',
       error: 'Vision-analysis dispatcher unavailable.'
     });
-    assert.deepStrictEqual(useApiSpec?.decode({ token: ' secret-123 ' }), {
+    assert.deepStrictEqual(useApiRouteSpec?.decode({ token: ' secret-123 ' }), {
       type: 'save-env-secret',
       payload: {
         envKey: 'USEAPI_TOKEN',
@@ -3640,8 +3637,6 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
         value: 'secret-123'
       }
     });
-    assert.deepStrictEqual(useApiSpec?.decode({ token: ' secret-123 ' }), useApiRouteSpec?.decode({ token: ' secret-123 ' }));
-    assert.strictEqual(useApiSpec?.successEvent, 'useapi-token-saved');
   });
 
   assertTest('shared socket listener specs collapse registration families onto one declarative table', () => {
@@ -3649,15 +3644,15 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     const expectedEvents = [
       ...SOCKET_STATE_PATCH_SPECS,
       ...SOCKET_DURABLE_COMMAND_SPECS,
-      ...SOCKET_ASYNC_JOB_COMMAND_SPECS,
-      ...SOCKET_SECRET_COMMAND_SPECS
+      ...SOCKET_ASYNC_JOB_COMMAND_SPECS
     ].map(({ event }) => event);
 
     assert.deepStrictEqual(listenerEvents, expectedEvents);
     assert.strictEqual(findSocketListenerSpec('change-theme')?.family, 'state-patch');
     assert.strictEqual(findSocketListenerSpec('next-photo')?.family, 'durable-command');
     assert.strictEqual(findSocketListenerSpec('trigger-recrawl')?.family, 'async-job');
-    assert.strictEqual(findSocketListenerSpec('save-useapi-token')?.family, 'secret-save');
+    assert.strictEqual(findSocketListenerSpec('save-useapi-token'), null);
+    assert.strictEqual(findSocketListenerSpec('save-tumblr-api-key'), null);
   });
 
   assertTest('screensaver decoder requires an explicit boolean active flag', () => {

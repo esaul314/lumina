@@ -8,7 +8,6 @@ const {
   updatePhotoRating,
   markPhotoBroken
 } = require('./config/collections.js');
-const { persistEnvVars } = require('./config/env.js');
 const { STATE_PATCH_FIELDS } = require('./domain/commands.js');
 const { assertFallbackRevokeOnly, assertVisionLocalOnly, withoutVisionModels } = require('./domain/statePatch.js');
 const { publicPhoto } = require('./domain/snapshot.js');
@@ -400,13 +399,6 @@ function createSocketLegacyCompatibility({
     broadcast();
   };
 
-  const envSecret = ({ envKey, runtimeFlag }) => (command) => {
-    const value = String(command.payload?.value || '');
-    persistEnvVars({ [envKey]: value });
-    state[runtimeFlag] = Boolean(value);
-    broadcast();
-  };
-
   const excludedKeywords = (command) => {
     const keywords = normalizeKeywordList(command.payload?.keywords);
     state.excludedKeywords = keywords;
@@ -480,7 +472,6 @@ function createSocketLegacyCompatibility({
     poolPolicy,
     addPool,
     deletePool,
-    envSecret,
     excludedKeywords,
     brokenPhoto,
     advancePhoto,
