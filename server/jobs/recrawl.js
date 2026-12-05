@@ -86,13 +86,15 @@ async function executeRecrawlPass({
     persistCollections(collections, state);
   }
 
-  const affectsActiveFeed = activeCategories.some((category) => scopedCategories.includes(category));
+  // ponytail: scope is fixed at start; playback follows the current selection.
+  const currentCategories = getActiveCategories();
+  const affectsActiveFeed = currentCategories.some((category) => scopedCategories.includes(category));
   if (affectsActiveFeed) {
     emitProgress({
       phase: 'syncing',
       message: 'Refreshing the active balanced feed...'
     });
-    state.photosList = buildActiveFeed(activeCategories, collections);
+    state.photosList = buildActiveFeed(currentCategories, collections);
   }
 
   if (broadcast) {

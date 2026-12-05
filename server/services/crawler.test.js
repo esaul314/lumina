@@ -725,3 +725,51 @@ test('lowered crawl target does not publish a shrink without growth; age expiry 
   assert.equal(result.updatedAny, true, 'Age expiry is published even without crawl growth');
   assert.equal(input.A.length, 25);
 });
+
+for (const [before, after, expected] of [['A', 'B', 'b'], ['B', 'A', 'a']]) {
+  test(`recrawl refresh respects selection changed from ${before} to ${after} during crawl`, async () => {
+    const { executeRecrawlPass } = require('../jobs/recrawl.js');
+    const collections = { A: [{ url: 'a' }], B: [{ url: 'b' }] };
+    const state = { feedConfigs: {}, searchKeywords: {}, photosList: collections[before] };
+    let selected = [before], release;
+    const pending = new Promise(resolve => { release = resolve; });
+    const run = executeRecrawlPass({ state, collections, categories: ['A'],
+      getActiveCategories: () => selected,
+      crawlCollections: async rows => { await pending; return { updatedCollections: { A: [...rows.A, { url: 'new-a' }] }, updatedAny: true }; },
+      persistCollections() {}, buildActiveFeed: (categories, rows) => categories.flatMap(category => rows[category]),
+      broadcastStateSync() {}, triggerImageAnalysisBackground: async () => {} });
+    selected = [after];
+    state.photosList = collections[after];
+    release();
+    await run;
+    assert.equal(state.photosList[0].url, expected);
+    assert.equal(state.photosList.some(photo => photo.url === 'new-a'), after === 'A');
+  });
+}
+
+
+test('recrawl completion preserves selection made by the real dispatcher', async () => {
+  const { executeRecrawlPass } = require('../jobs/recrawl.js');
+  const { createDomainDispatcher } = require('../domain/dispatch.js');
+  const collections = { A: [{ url: 'fixture-a', category: 'A', rating: 8 }],
+    B: [{ url: 'fixture-b', category: 'B', rating: 8 }] };
+  const state = { currentCategory: 'A', photosList: [...collections.A], activePhoto: collections.A[0],
+    widgets: {}, poolPolicies: {}, feedConfigs: {}, searchKeywords: {}, excludedKeywords: [] };
+  const dispatcher = createDomainDispatcher({ state, collections, io: { emit() {} },
+    persistCollections() {}, persistEnvVars() {} });
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const run = executeRecrawlPass({ state, collections, categories: ['A'],
+    getActiveCategories: () => state.currentCategory.split(','),
+    crawlCollections: async rows => { await pending; return { updatedCollections: rows, updatedAny: false }; },
+    persistCollections() {}, buildActiveFeed: (categories, rows) => categories.flatMap(category => rows[category]),
+    broadcastStateSync() {}, triggerImageAnalysisBackground: async () => {} });
+  await dispatcher.dispatchCommand({ type: 'select-categories', payload: { categories: ['B'] } }, { rng: () => 0 });
+  assert.equal(state.currentCategory, 'B');
+  assert.equal(state.activePhoto.url, 'fixture-b');
+  release();
+  await run;
+  assert.equal(state.currentCategory, 'B');
+  assert.equal(state.activePhoto.url, 'fixture-b');
+  assert.deepEqual(state.photosList.map(photo => photo.url), ['fixture-b']);
+});
