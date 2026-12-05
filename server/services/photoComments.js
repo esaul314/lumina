@@ -1,6 +1,6 @@
 // @ts-check
 const fs = require('node:fs');
-const { writeCollectionsFile } = require('../config/collectionsCodec.js');
+const { writeCollectionsFile, serializeWithOpaqueExtensions } = require('../config/collectionsCodec.js');
 const { photoCommentKey, normalizePhotoComment, comparePhotoComment, readPhotoComments, withPhotoComment } = require('../domain/photoComments.js');
 
 /** Local-only metadata in the existing collection file, never live photo rows.
@@ -8,14 +8,15 @@ const { photoCommentKey, normalizePhotoComment, comparePhotoComment, readPhotoCo
  * @param {{jsonPath: string, fsImpl?: typeof fs}} options
  */
 function createPhotoCommentStore({ jsonPath, fsImpl = fs }) {
-  const readSnapshot = () => {
-    const raw = fsImpl.readFileSync(jsonPath, 'utf8');
-    const snapshot = JSON.parse(raw);
+  const readDocument = () => {
+    const raw = fsImpl.readFileSync(jsonPath);
+    const snapshot = JSON.parse(raw.toString('utf8'));
     if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
       throw new Error('Collection snapshot is not a record.');
     }
-    return snapshot;
+    return { snapshot, raw };
   };
+  const readSnapshot = () => readDocument().snapshot;
   /** @param {{url?: unknown} | null | undefined} photo */
   const requireKey = (photo) => {
     const key = photoCommentKey(photo);
@@ -40,14 +41,14 @@ function createPhotoCommentStore({ jsonPath, fsImpl = fs }) {
       const comment = normalizePhotoComment(value);
       if (comment === null) throw new Error('Invalid photo comment.');
       if (typeof expected !== 'string' || normalizePhotoComment(expected) !== expected) throw new Error('A last-read comment precondition is required.');
-      const snapshot = readSnapshot();
+      const { snapshot, raw } = readDocument();
       const previous = readPhotoComments(snapshot.privatePhotoComments);
       const current = previous.entries[key] ?? '';
       const decision = comparePhotoComment(expected, comment, current);
       if (decision === 'unchanged') return { key, comment, precondition: 'exact-comment-v1' };
       if (decision === 'conflict') return { key, comment: current, precondition: 'exact-comment-v1', conflict: true };
       const next = { ...snapshot, privatePhotoComments: withPhotoComment(key, comment, previous) };
-      writeCollectionsFile(jsonPath, `${JSON.stringify(next, null, 2)}\n`, fsImpl);
+      writeCollectionsFile(jsonPath, `${serializeWithOpaqueExtensions(raw, snapshot, next)}\n`, fsImpl);
       return { key, comment, precondition: 'exact-comment-v1' };
     }
   };

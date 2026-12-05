@@ -205,3 +205,32 @@ test('presence keys validate one private snapshot and never mutate it', () => fi
   const doc=JSON.parse(before);doc.privatePhotoComments={version:2,entries:{}};fs.writeFileSync(jsonPath,JSON.stringify(doc));
   assert.throws(()=>store.keys(),/Private photo comments/);
 }));
+
+
+test('comment writes preserve opaque top-level extensions and reject invalid UTF-8',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-comment-opaque-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json'),url='synthetic';
+  const first='"extension":{"integer":9007199254740993,"nested":{"k":1,"k":2}}';
+  const second='"extension":{"overflow":1e400}';
+  const feeds={A:[{url,rating:3}]};
+  fs.writeFileSync(jsonPath,`{${first},"feeds":${JSON.stringify(feeds)},${second}}`);
+  const store=createPhotoCommentStore({jsonPath});store.write({url},'fixture note','');
+  const after=fs.readFileSync(jsonPath,'utf8');
+  assert(after.includes(first),'first opaque member lost');assert(after.includes(second),'second opaque member lost');
+  assert.equal(store.read({url}).comment,'fixture note');assert.equal(JSON.parse(after).feeds.A[0].rating,3);
+  const invalid=Buffer.concat([Buffer.from('{"extension":"'),Buffer.from([0xff]),Buffer.from(`","feeds":${JSON.stringify(feeds)}}`)]);
+  fs.writeFileSync(jsonPath,invalid);assert.throws(()=>store.write({url},'fixture note',''));
+  assert.deepEqual(fs.readFileSync(jsonPath),invalid,'invalid UTF-8 was replaced');
+});
+
+
+test('comment writes do not replace invalid UTF-8 in known sections',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-comment-known-invalid-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json'),url='synthetic';
+  const raw=Buffer.concat([Buffer.from('{"feeds":{"A":[{"url":"synthetic","title":"'),Buffer.from([0xff]),Buffer.from('"}]}}')]);
+  fs.writeFileSync(jsonPath,raw);const store=createPhotoCommentStore({jsonPath});
+  assert.throws(()=>store.write({url},'fixture note',''));
+  assert.deepEqual(fs.readFileSync(jsonPath),raw);
+});

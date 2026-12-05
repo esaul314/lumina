@@ -546,6 +546,77 @@ test('unknown extensions in invalid UTF-8 never replace the saved collection',t=
   assert.deepEqual(fs.readFileSync(jsonPath),original);
 });
 
+test('collection writers do not replace invalid UTF-8 in known sections',t=>{
+  const previous=process.env.NODE_ENV;delete process.env.NODE_ENV;
+  t.after(()=>{if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-known-invalid-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const {saveCollectionsSnapshot,commitPhotoCuration,commitOccurrenceCuration}=require('./collectionsCodec.js');
+  const {projectPhotoCuration}=require('../domain/photoCuration.js');
+  const {observeOccurrence}=require('../domain/occurrenceCuration.js');
+  const url='synthetic',feeds={A:[{url,rating:3,title:'\ufffd'}]};
+  const raw=Buffer.concat([Buffer.from('{"feeds":{"A":[{"url":"synthetic","rating":3,"title":"'),Buffer.from([0xff]),Buffer.from('"}]}}')]);
+  ['generic','url','occurrence'].forEach(kind=>{
+    const jsonPath=path.join(dir,`${kind}.json`);fs.writeFileSync(jsonPath,raw);
+    const options={jsonPath,url,collections:structuredClone(feeds)};
+    const action=()=>{
+      if(kind==='generic')return saveCollectionsSnapshot({...options,state:{}});
+      if(kind==='url'){
+        const current=projectPhotoCuration({url,collections:feeds,persisted:feeds});
+        return commitPhotoCuration(options,{url,expected:current.expected,capability:current.capability,patch:{rating:7}});
+      }
+      const target={url,pool:'A',index:0};
+      return commitOccurrenceCuration(options,{...target,expected:observeOccurrence(feeds,target),patch:{rating:7}});
+    };
+    assert.throws(action,`${kind} must reject invalid UTF-8`);
+    assert.deepEqual(fs.readFileSync(jsonPath),raw,`${kind} replaced the invalid bytes`);
+  });
+});
+
+test('opaque serializer retains new supplied fields and an opaque-only record',()=>{
+  const {serializeWithOpaqueExtensions}=require('./collectionsCodec.js');
+  const raw=Buffer.from('{"extension":9007199254740993}');
+  const current=JSON.parse(raw.toString('utf8'));
+  const withNew=serializeWithOpaqueExtensions(raw,current,{...current,newSupportedField:'new'});
+  assert(withNew.includes('"extension":9007199254740993'));
+  assert.equal(JSON.parse(withNew).newSupportedField,'new');
+  const withoutNew=serializeWithOpaqueExtensions(raw,current,current);
+  assert.equal(withoutNew,'{"extension":9007199254740993}');
+});
+
+test('both guarded curation writers preserve opaque top-level extensions',t=>{
+  const previous=process.env.NODE_ENV; delete process.env.NODE_ENV;
+  t.after(()=>{if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-curation-opaque-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const {commitPhotoCuration,commitOccurrenceCuration}=require('./collectionsCodec.js');
+  const {projectPhotoCuration}=require('../domain/photoCuration.js');
+  const {observeOccurrence}=require('../domain/occurrenceCuration.js');
+  const url='synthetic',feeds={A:[{url,rating:3}]};
+  const first='"extension":{"integer":9007199254740993,"nested":{"k":1,"k":2}}';
+  const second='"extension":{"overflow":1e400,"text":"retained"}';
+  const source=`{${first},"feeds":${JSON.stringify(feeds)},${second},"privatePhotoComments":{"version":1,"entries":{}}}`;
+  const write=(kind,jsonPath)=>{
+    const options={jsonPath,url,collections:structuredClone(feeds)};
+    if(kind==='url'){
+      const current=projectPhotoCuration({url,collections:feeds,persisted:feeds});
+      return commitPhotoCuration(options,{url,expected:current.expected,capability:current.capability,patch:{rating:7}});
+    }
+    const target={url,pool:'A',index:0};
+    return commitOccurrenceCuration(options,{...target,expected:observeOccurrence(feeds,target),patch:{rating:7}});
+  };
+  ['url','occurrence'].forEach(kind=>{
+    const jsonPath=path.join(dir,`${kind}.json`);fs.writeFileSync(jsonPath,source);
+    write(kind,jsonPath);const after=fs.readFileSync(jsonPath,'utf8');
+    assert(after.includes(first),`${kind} lost the first opaque member`);
+    assert(after.includes(second),`${kind} lost the second opaque member`);
+    assert.equal(JSON.parse(after).feeds.A[0].rating,7);
+    const invalid=Buffer.concat([Buffer.from('{"extension":"'),Buffer.from([0xff]),Buffer.from(`","feeds":${JSON.stringify(feeds)}}`)]);
+    fs.writeFileSync(jsonPath,invalid);assert.throws(()=>write(kind,jsonPath));
+    assert.deepEqual(fs.readFileSync(jsonPath),invalid,`${kind} replaced invalid UTF-8`);
+  });
+});
+
 test('process exit after missing required parser releases its admitted writer lock',t=>{
   const {spawnSync}=require('node:child_process');
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-missing-parser-owner-'));
