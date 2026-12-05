@@ -394,6 +394,53 @@ const managedSnapshotKeys = new Set(['unratedPlaybackWeight', 'lastUpdated', 'la
   'widgets', 'searchKeywords', 'feedConfigs', 'poolPolicies', 'locationSettings', 'visionConfig',
   'scaleMode', 'splitPortrait', 'splitCropPercent', 'excludedKeywords']);
 
+const isOwnedSnapshotKey = key => managedSnapshotKeys.has(key) || key === 'privatePhotoComments';
+
+// ponytail: all collection writers share the existing opaque-extension boundary.
+function serializeWithOpaqueExtensions(currentBytes, current, next) {
+  let currentText = null;
+  try { if (currentBytes !== null) currentText = new TextDecoder('utf-8', {fatal:true}).decode(currentBytes); }
+  catch { throw new Error('Cannot safely preserve collection fields.'); }
+  const unownedKeys = Object.keys(current).filter(key => !isOwnedSnapshotKey(key));
+  let unownedMembers = [];
+  if (unownedKeys.length) {
+    const errors = [];
+    const tree = parseTree(currentText, errors, {disallowComments:true,allowTrailingComma:false});
+    if (errors.length || tree?.type !== 'object' || !Array.isArray(tree.children)) throw new Error('Cannot safely preserve unknown collection fields.');
+    const members = tree.children.filter(property => property.type === 'property' && property.children?.length === 2);
+    if (members.length !== tree.children.length) throw new Error('Cannot safely preserve unknown collection fields.');
+    const unowned = members.filter(property => !isOwnedSnapshotKey(property.children[0].value));
+    const found = new Set(unowned.map(property => property.children[0].value));
+    if (unownedKeys.some(key => !found.has(key))) throw new Error('Cannot safely preserve unknown collection fields.');
+    try {
+      unownedMembers = unowned.map(property => {
+        const [keyNode, valueNode] = property.children;
+        const end = property.offset + property.length;
+        if (typeof keyNode.value !== 'string' || !Number.isSafeInteger(property.offset) || !Number.isSafeInteger(property.length)
+          || !Number.isSafeInteger(keyNode.offset) || !Number.isSafeInteger(keyNode.length)
+          || !Number.isSafeInteger(valueNode.offset) || !Number.isSafeInteger(valueNode.length)
+          || property.offset < 0 || property.length < 1 || end > currentText.length
+          || keyNode.offset !== property.offset || valueNode.offset < keyNode.offset + keyNode.length
+          || valueNode.offset + valueNode.length !== end
+          || !/^[\t\n\r ]*[,}]/.test(currentText.slice(end))
+          || JSON.parse(currentText.slice(keyNode.offset, keyNode.offset + keyNode.length)) !== keyNode.value) {
+          throw new Error('Invalid source range.');
+        }
+        const member = currentText.slice(property.offset, end), checked = JSON.parse(`{${member}}`);
+        if (Object.keys(checked).length !== 1 || !Object.hasOwn(checked, keyNode.value)) throw new Error('Invalid source member.');
+        return member;
+      });
+    } catch { throw new Error('Cannot safely preserve unknown collection fields.'); }
+  }
+  const opaqueKeys = new Set(unownedKeys);
+  const owned = JSON.stringify(Object.fromEntries(Object.entries(next).filter(([key]) => !opaqueKeys.has(key))), null, 2);
+  const serialized = unownedMembers.length ? `{${unownedMembers.join(',')}${owned === '{}' ? '}' : `,${owned.slice(1)}`}` : owned;
+  if (unownedMembers.length) {
+    try { JSON.parse(serialized); } catch { throw new Error('Cannot safely preserve unknown collection fields.'); }
+  }
+  return serialized;
+}
+
 function saveCollectionsSnapshot({ jsonPath, collections, state, lastFeedUpdated, rejectDuplicateUrls = false, previousCollections }) {
   if (process.env.NODE_ENV === 'test') {
     return;
@@ -426,45 +473,8 @@ function saveCollectionsSnapshot({ jsonPath, collections, state, lastFeedUpdated
   // ranges: JSON.parse would round large numbers and collapse duplicate keys.
   const privateMetadata = Object.hasOwn(current, 'privatePhotoComments')
     ? { privatePhotoComments: current.privatePhotoComments } : {};
-  const unownedKeys = Object.keys(current).filter(key => !managedSnapshotKeys.has(key) && key !== 'privatePhotoComments');
-  let unownedMembers = [];
-  if (unownedKeys.length) {
-    try { new TextDecoder('utf-8', {fatal:true}).decode(currentBytes); }
-    catch { throw new Error('Cannot safely preserve unknown collection fields.'); }
-    const errors = [];
-    const tree = parseTree(currentText, errors, {disallowComments:true,allowTrailingComma:false});
-    if (errors.length || tree?.type !== 'object' || !Array.isArray(tree.children)) throw new Error('Cannot safely preserve unknown collection fields.');
-    const members = tree.children.filter(property => property.type === 'property' && property.children?.length === 2);
-    if (members.length !== tree.children.length) throw new Error('Cannot safely preserve unknown collection fields.');
-    const unowned = members.filter(property => !managedSnapshotKeys.has(property.children[0].value)
-      && property.children[0].value !== 'privatePhotoComments');
-    const found = new Set(unowned.map(property => property.children[0].value));
-    if (unownedKeys.some(key => !found.has(key))) throw new Error('Cannot safely preserve unknown collection fields.');
-    try {
-      unownedMembers = unowned.map(property => {
-        const [keyNode, valueNode] = property.children;
-        const end = property.offset + property.length;
-        if (typeof keyNode.value !== 'string' || !Number.isSafeInteger(property.offset) || !Number.isSafeInteger(property.length)
-          || !Number.isSafeInteger(keyNode.offset) || !Number.isSafeInteger(keyNode.length)
-          || !Number.isSafeInteger(valueNode.offset) || !Number.isSafeInteger(valueNode.length)
-          || property.offset < 0 || property.length < 1 || end > currentText.length
-          || keyNode.offset !== property.offset || valueNode.offset < keyNode.offset + keyNode.length
-          || valueNode.offset + valueNode.length !== end
-          || !/^[\t\n\r ]*[,}]/.test(currentText.slice(end))
-          || JSON.parse(currentText.slice(keyNode.offset, keyNode.offset + keyNode.length)) !== keyNode.value) {
-          throw new Error('Invalid source range.');
-        }
-        const member = currentText.slice(property.offset, end), checked = JSON.parse(`{${member}}`);
-        if (Object.keys(checked).length !== 1 || !Object.hasOwn(checked, keyNode.value)) throw new Error('Invalid source member.');
-        return member;
-      });
-    } catch { throw new Error('Cannot safely preserve unknown collection fields.'); }
-  }
-  const owned = JSON.stringify({ ...buildPersistedSnapshot(collections, stateWithFeedTimestamp(state, persistedFeedTimestamp)), ...privateMetadata }, null, 2);
-  const serialized = unownedMembers.length ? `{${unownedMembers.join(',')},${owned.slice(1)}` : owned;
-  if (unownedMembers.length) {
-    try { JSON.parse(serialized); } catch { throw new Error('Cannot safely preserve unknown collection fields.'); }
-  }
+  const next = { ...buildPersistedSnapshot(collections, stateWithFeedTimestamp(state, persistedFeedTimestamp)), ...privateMetadata };
+  const serialized = serializeWithOpaqueExtensions(currentBytes, current, next);
   writeCollectionsFile(jsonPath, serialized, fs);
 
 }
@@ -486,27 +496,27 @@ function stateWithFeedTimestamp(state = {}, lastFeedUpdated) {
  */
 function readPhotoCuration({jsonPath, url, collections, externalCollections = {}, googleProxy = false, fsImpl = fs}) {
   const { projectPhotoCuration } = require('../domain/photoCuration.js');
-  let snapshot;
-  try { snapshot = JSON.parse(fsImpl.readFileSync(jsonPath, 'utf8')); }
+  let snapshot, raw;
+  try { raw = fsImpl.readFileSync(jsonPath); snapshot = JSON.parse(raw.toString('utf8')); }
   catch { throw new Error('Saved curation could not be read. No edit applied.'); }
   if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)
     || !snapshot.feeds || typeof snapshot.feeds !== 'object' || Array.isArray(snapshot.feeds)
     || !Object.values(snapshot.feeds).every(Array.isArray)) throw new Error('Saved collections unavailable.');
-  return {snapshot, current:projectPhotoCuration({url, collections, persisted:snapshot.feeds, externalCollections, googleProxy})};
+  return {snapshot, raw, current:projectPhotoCuration({url, collections, persisted:snapshot.feeds, externalCollections, googleProxy})};
 }
 /** @param {CurationFileOptions} options @param {import('../domain/photoCuration.js').CurationPayload} payload */
 function commitPhotoCuration(options, payload) {
   if (process.env.NODE_ENV === 'test') throw new Error('Curation persistence is disabled in test mode.');
   const { curationPatchRequest, decidePhotoCuration, patchCuratedRows, projectPhotoCuration, confirmCommittedPhotoCuration } = require('../domain/photoCuration.js');
   if (!curationPatchRequest(payload)) throw new Error('Invalid curation precondition or fields.');
-  const {snapshot, current} = readPhotoCuration({...options, url:payload.url});
+  const {snapshot, raw, current} = readPhotoCuration({...options, url:payload.url});
   const recovered = !current.editable && confirmCommittedPhotoCuration({...options,url:payload.url,persisted:snapshot.feeds},payload);
   if (recovered) return recovered; // Disk already committed; reconcile the planned memory without rewriting it.
   const decision = decidePhotoCuration(current, snapshot.feeds, payload);
   if (decision === 'conflict') return {...current, conflict:true};
   if (decision === 'confirmed') return current;
   const feeds = patchCuratedRows(snapshot.feeds, payload.url, payload.patch);
-  try { writeCollectionsFile(options.jsonPath, JSON.stringify({...snapshot, feeds}, null, 2) + '\n', options.fsImpl ?? fs); }
+  try { writeCollectionsFile(options.jsonPath, serializeWithOpaqueExtensions(raw, snapshot, {...snapshot, feeds}) + '\n', options.fsImpl ?? fs); }
   catch { throw new Error('Curation save not confirmed. Retry the identical edit before discarding its original observation.'); }
   return projectPhotoCuration({url:payload.url, collections:patchCuratedRows(options.collections, payload.url, payload.patch), persisted:feeds});
 }
@@ -533,7 +543,7 @@ function commitOccurrenceCuration(options, payload) {
   if (process.env.NODE_ENV === 'test') throw new Error('Curation persistence is disabled in test mode.');
   const { planOccurrenceCuration, observeOccurrence } = require('../domain/occurrenceCuration.js');
   const { projectPhotoCuration } = require('../domain/photoCuration.js');
-  const {snapshot, current} = readPhotoCuration({...options, url:payload.url});
+  const {snapshot, raw, current} = readPhotoCuration({...options, url:payload.url});
   // The public adapter requires both tokens. This optional owner check keeps
   // legacy internal callers compatible while the public path fails closed.
   if (options.savedExpected && observeOccurrence(snapshot.feeds, payload) !== options.savedExpected) return null;
@@ -551,7 +561,7 @@ function commitOccurrenceCuration(options, payload) {
   if (require('node:util').isDeepStrictEqual(planned, options.collections)) return planned;
   const feeds = {...snapshot.feeds, [payload.pool]:snapshot.feeds[payload.pool]
     .map((item,index) => index === payload.index ? {...item,...payload.patch} : item)};
-  try { writeCollectionsFile(options.jsonPath, JSON.stringify({...snapshot, feeds}, null, 2) + '\n', options.fsImpl ?? fs); }
+  try { writeCollectionsFile(options.jsonPath, serializeWithOpaqueExtensions(raw, snapshot, {...snapshot, feeds}) + '\n', options.fsImpl ?? fs); }
   catch { throw new Error('Occurrence curation save not confirmed. Reload and review before another edit.'); }
   return planned;
 }
@@ -563,6 +573,7 @@ module.exports = {
   occurrenceRuntimeFeeds,
   buildPersistedSnapshot,
   writeCollectionsFile,
+  serializeWithOpaqueExtensions,
   createInitialCollectionsSnapshot,
   loadCollectionsSnapshot,
   normalizePersistedSnapshot,
