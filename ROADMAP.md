@@ -1,8 +1,8 @@
 # Lumina Product Roadmap
 
-## Public release and direction — 1.1.101
+## Public release and direction — 1.1.102
 
-The latest released source is 1.1.101. The server binds
+The latest released source is 1.1.102. The server binds
 to loopback; remote administration requires a separately authenticated HTTPS
 proxy. Google Photos Picker access depends on a valid user grant and provider
 availability. Recovering missing cached images is not guaranteed.
@@ -14,10 +14,12 @@ pure transformations and composition while keeping side effects explicit.
 
 ### Opt-in manual-feed pilot
 
-Development source 1.1.102-dev.0 allows Google-photo selections observed in a
-saved manual-feed Gallery to use the existing feed creation and maintenance
-flows. The owner rechecks current membership and Google identity; this is not a
-cross-feed atomic transaction. This development increment is not deployed.
+Version 1.1.102 allows Google-photo selections observed in a saved manual-feed
+Gallery to use the existing feed creation and maintenance flows. The owner
+rechecks current membership and Google identity; this is not a cross-feed atomic
+transaction. Gallery refreshes its saved-feed scopes after catalogue changes,
+and an initial catalogue failure offers a retry. The release is deployed on the
+reference installation; physical-client and provider journeys remain unverified.
 
 Version 1.1.101 adds a Gallery scope for saved manual feeds, including feeds
 with playback disabled. Unavailable or ambiguous references make the scope
