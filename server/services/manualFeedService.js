@@ -12,8 +12,8 @@ const validExclusionReasons = (value, expected) => isRecord(value)
 /** Coordinate current source observations with the transactional owner.
  * Source snapshots and SQLite are not a cross-process transaction; callers
  * must supply synchronous current observations and enforce writer ownership.
- * @param {{store: {create: Function, read: Function, list: Function, readEnabled?: Function, readPlaybackControl?: Function, setPlaybackControl?: Function, rename?: Function, append?: Function, removeMembers?: Function, moveMember?: Function, deleteFeed?: Function}, observeOwners: (options?: {skipGoogle?: boolean, preserveMembership?: boolean}) => unknown, previewVisibility?: (id:string, rows:any[]) => unknown, canDeleteFeed?: (id:string) => unknown}} options */
-const createManualFeedService = ({ store, observeOwners, previewVisibility, canDeleteFeed }) => {
+ * @param {{store: {create: Function, read: Function, list: Function, readEnabled?: Function, readPlaybackControl?: Function, setPlaybackControl?: Function, rename?: Function, append?: Function, removeMembers?: Function, moveMember?: Function, deleteFeed?: Function}, observeOwners: (options?: {skipGoogle?: boolean, preserveMembership?: boolean}) => unknown, previewVisibility?: (id:string, rows:any[]) => unknown, inspectCachedMedia?: (id:string) => unknown, canDeleteFeed?: (id:string) => unknown}} options */
+const createManualFeedService = ({ store, observeOwners, previewVisibility, inspectCachedMedia, canDeleteFeed }) => {
   const nameProblem = (nameKey, owners) => {
     const local = isRecord(owners) ? owners.local : undefined;
     const collections = isRecord(local) && local.status === 'available' && isRecord(local.collections)
@@ -88,6 +88,26 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, canD
       if (!current.canCreate) throw Object.assign(new Error('Manual feed selection is no longer ready.'), { code: current.reason });
       return true;
     });
+  };
+  /** Explicit local-file observation; does not read photo content or query owners.
+   * @param {string} id */
+  const inspectCache = id => {
+    const saved = store.read(id);
+    if (!saved) return null;
+    if (!Array.isArray(saved.members) || saved.members.length < 1 || saved.members.length > 200
+      || !saved.members.every(isManualReference)) throw new Error('Invalid saved feed.');
+    const counts = saved.members.reduce((result, member) => {
+      let status = 'unavailable';
+      if (member.source === 'google' && typeof inspectCachedMedia === 'function') {
+        try {
+          const observed = inspectCachedMedia(member.id);
+          if (observed && typeof /** @type {{then?:unknown}} */ (observed).then === 'function') Promise.resolve(observed).catch(() => {});
+          if (observed === 'nonempty' || observed === 'missing') status = observed;
+        } catch { /* An unreadable or unsafe local file is unavailable. */ }
+      }
+      return {...result,[status]:result[status] + 1};
+    }, {nonempty:0,missing:0,unavailable:0});
+    return {id,total:saved.members.length,...counts};
   };
   /** Summaries contain only stored counts; they do not assert source health. */
   const list = () => store.list();
@@ -238,7 +258,7 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, canD
     if (typeof store.deleteFeed !== 'function' || typeof canDeleteFeed !== 'function') throw new Error('Manual feed deletion unavailable.');
     return store.deleteFeed(id, expected, () => canDeleteFeed(id));
   };
-  return { resolveGoogleSelection, preview, create, list, read, gallerySnapshot, playbackSnapshot, readPlaybackControl, setPlaybackControl, rename, append, removeMembers, moveMember, deleteFeed };
+  return { resolveGoogleSelection, preview, create, list, read, inspectCache, gallerySnapshot, playbackSnapshot, readPlaybackControl, setPlaybackControl, rename, append, removeMembers, moveMember, deleteFeed };
 };
 
 module.exports = { createManualFeedService, validExclusionReasons };

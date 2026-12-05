@@ -158,6 +158,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
       return result;
     } };
     const service = createManualFeedService({store:initializeManualFeedStore(adapter),
+      inspectCachedMedia:id=>manualControl.cache?.[id] ?? 'unavailable',
       canDeleteFeed:id=>!String(state.currentCategory??'').split(',').map(name=>name.trim()).includes(`manual:${id}`),
       previewVisibility:(id,rows)=>{
         const category=`manual:${id}`,{buildBalancedFeed,photoVisibilityExclusion}=require('./server/domain/selectors.js');
@@ -4097,6 +4098,9 @@ async function runGalleryManualFeeds(browser) {
   ];
   await withFixture(browser,async({page,fixture})=>{
     const remote=await page.context().newPage();await remote.setViewportSize({width:320,height:800});
+    let cacheChecks=0;
+    remote.on('request',request=>{const pathname=new URL(request.url()).pathname;
+      if(pathname.startsWith('/api/admin/manual-feeds/') && pathname.endsWith('/cache')) cacheChecks++;});
     try {
       await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
       let failCatalogue = true;
@@ -4381,9 +4385,22 @@ async function runGalleryManualFeeds(browser) {
       await gallery.getByRole('button',{name:'Review selection'}).click();
       await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
       await expect(feed.getByRole('status')).toContainText('3 of 3 references resolved');
+      assert.equal(cacheChecks,0,'Gallery and reference review do not inspect cache files');
       await expect(feed.getByRole('status')).toContainText('Missing: 0 · ambiguous: 0 · source unavailable: 0');
       await expect(feed.getByRole('status')).toContainText('3 of 3 currently visible in this feed alone');
       await expect(feed.getByRole('status')).toContainText('does not verify photo files');
+      fixture.manualControl.cache={'pilot-one':'nonempty','pilot-two':'missing','pilot-three':'unavailable'};
+      const beforeCacheCategory=fixture.state.currentCategory;
+      await feed.getByRole('button',{name:'Check local cache for Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('1 of 3 references have nonempty local cache files');
+      await expect(feed.getByRole('status')).toContainText('Missing or empty: 1 · check unavailable: 1');
+      await expect(feed.getByRole('status')).toContainText('does not validate image content');
+      assert.equal(cacheChecks,1,'cache inspection is explicitly requested once');
+      assert.equal(fixture.state.currentCategory,beforeCacheCategory,'cache check never selects playback');
+      await remote.route('**/api/admin/manual-feeds/*/cache',route=>route.fulfill({json:{capability:'manual-feed-cache-v1',id:'bad',total:3,nonempty:99,missing:0,unavailable:0}}));
+      await feed.getByRole('button',{name:'Check local cache for Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('Local cache status unavailable');
+      await remote.unroute('**/api/admin/manual-feeds/*/cache');
       rows[0].rating=1;
       await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
       await expect(feed.getByRole('status')).toContainText('2 of 3 currently visible in this feed alone');
@@ -4619,6 +4636,7 @@ async function runGalleryManualFeeds(browser) {
       await expect(copy).toContainText('Choose a different restart category');
       await remote.unroute(deletionPath);
       await copy.getByRole('button',{name:'Review deletion of Final copy'}).click();
+      await expect(copy.getByRole('button',{name:'Confirm deletion of Final copy'})).toBeVisible();
       fixture.manualControl.failCommit=true;
       await copy.getByRole('button',{name:'Confirm deletion of Final copy'}).click();
       await expect(copy).toHaveCount(0);

@@ -247,6 +247,19 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
       return res.json({capability:'manual-feed-delete-v1', id:result.id});
     } catch (error) { return fail(res, error); }
   });
+  router.get('/:id/cache', (req, res) => {
+    if (!available('inspectCache', res)) return;
+    if (!isManualFeedId(req.params.id)) return res.status(400).json({ code:'invalid', error:'Invalid manual feed identifier.' });
+    try {
+      const result = requireSynchronous(service.inspectCache(req.params.id));
+      if (!result) return res.status(404).json({ code:'not-found', error:'Manual feed not found.' });
+      if (!isRecord(result) || result.id !== req.params.id || !validCount(result.total) || result.total < 1
+        || ![result.nonempty,result.missing,result.unavailable].every(value => Number.isSafeInteger(value) && value >= 0 && value <= 200)
+        || result.nonempty + result.missing + result.unavailable !== result.total) throw new Error('Invalid local cache observation.');
+      return res.json({capability:'manual-feed-cache-v1',id:result.id,total:result.total,
+        nonempty:result.nonempty,missing:result.missing,unavailable:result.unavailable});
+    } catch (error) { return fail(res, error); }
+  });
   router.get('/:id', (req, res) => {
     if (!available('read', res)) return;
     if (!isManualFeedId(req.params.id)) {

@@ -318,7 +318,7 @@ function createApplication() {
       if (owner) return owner;
       const store = openPrivateManualFeedStore(manualDirectory);
       try {
-        owner = createManualFeedService({ store, canDeleteFeed: id => {
+        owner = createManualFeedService({ store, inspectCachedMedia: id => googlePhotos.inspectLocalMedia(id), canDeleteFeed: id => {
           const category = `manual:${id}`;
           if (splitCategorySelection(screensaverState.currentCategory).includes(category)) return false;
           try {
@@ -374,6 +374,11 @@ function createApplication() {
     };
     const service = Object.fromEntries(['list', 'read', 'preview', 'create', 'resolveGoogleSelection', 'readPlaybackControl', 'setPlaybackControl', 'rename', 'append', 'removeMembers', 'moveMember', 'deleteFeed']
       .map(method => [method, (...args) => getManualFeedOwner()[method](...args)]));
+    // ponytail: an observation must not initialize a previously unopened store.
+    service.inspectCache = id => {
+      if (!owner) throw Object.assign(new Error('Manual feed owner unavailable.'), {code:'owner-unavailable'});
+      return getManualFeedOwner().inspectCache(id);
+    };
     app.use('/api/admin/manual-feeds', createManualFeedRouter({
       service, accessMiddleware: access.middleware, onPlaybackChange: id => onManualPlaybackChange(id)
     }));
