@@ -3564,3 +3564,49 @@ test('manual-feed configuration requires successful lock admission before any sn
   assert.throws(() => h.exports.createApplication(), error => error === busy);
   assert.equal(reads, 0); assert.deepEqual(h.imports, ['./config/env.js', './runtime/writerOwnership.js']);
 });
+
+test('Gallery browses a disabled manual feed through the real application owner and route', async t => {
+  const os = require('node:os'), { randomUUID } = require('node:crypto');
+  const { createRequire } = require('node:module');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-manual-gallery-'));
+  const rows = [
+    {id:'g1',url:'/api/google-photos/media/g1?w=2560',title:'One',rating:8,privateNote:'secret'},
+    {id:'g2',url:'/api/google-photos/media/g2?w=2560',title:'Two',rating:6}
+  ];
+  let observed = rows;
+  const dispatches = [];
+  const h = appFixture('test', {realTransport:true,realApp:true,port:0,realPlayback:true,
+    extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
+    googleIdentityReader:()=>observed,manualDispatch:command=>dispatches.push(command)});
+  const app = h.exports.createApplication();
+  await new Promise(resolve=>app.server.listen(0,resolve));
+  t.after(async()=>{await app.stopServer();fs.rmSync(directory,{recursive:true,force:true});});
+  const origin='http://127.0.0.1:'+app.server.address().port;
+  const routeFile=path.join(__dirname,'routes.js'),nativeRequire=createRequire(routeFile),routeModule={exports:{}};
+  compileFunction(fs.readFileSync(routeFile,'utf8'),['module','require'],{filename:routeFile})(routeModule,
+    name=>name==='./services/googlePhotos.js' ? {getCachedMediaItems:()=>[]} : name==='./services/weather.js' ? {} : nativeRequire(name));
+  routeModule.exports({...h.captured.routes,app:app.app});
+  const create=await fetch(origin+'/api/admin/manual-feeds',{method:'POST',
+    headers:{Origin:origin,'Content-Type':'application/json'},
+    body:JSON.stringify({requestId:randomUUID(),name:'Saved set',members:[{source:'google',id:'g2'},{source:'google',id:'g1'}]})});
+  assert.equal(create.status,201);
+  const feed=await create.json(), scope='manual:'+feed.id;
+  assert.equal(feed.playbackEnabled,false);
+  const read=()=>fetch(origin+'/api/admin/permanent-gallery?scope='+encodeURIComponent(scope));
+  let response=await read(), body=await response.json();
+  assert.equal(response.status,200); assert.equal(body.status,'available');
+  assert.deepEqual(body.photos.map(photo=>photo.title),['Two','One']);
+  assert(!JSON.stringify(body).includes('secret'));
+  assert.deepEqual(dispatches,[]);
+  observed=[...rows,rows[0]];
+  response=await read(); body=await response.json();
+  assert.equal(body.status,'unavailable'); assert.deepEqual(body.photos,[]);
+  observed=rows;
+  const control=await (await fetch(origin+'/api/admin/manual-feeds/'+feed.id+'/playback')).json();
+  const deleted=await fetch(origin+'/api/admin/manual-feeds/'+feed.id,{method:'DELETE',
+    headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({expectedRevision:control.revision})});
+  assert.equal(deleted.status,200);
+  response=await read(); body=await response.json();
+  assert.equal(body.status,'unavailable'); assert.deepEqual(body.photos,[]);
+  assert.deepEqual(dispatches,[]);
+});

@@ -12,7 +12,7 @@ const validExclusionReasons = (value, expected) => isRecord(value)
 /** Coordinate current source observations with the transactional owner.
  * Source snapshots and SQLite are not a cross-process transaction; callers
  * must supply synchronous current observations and enforce writer ownership.
- * @param {{store: {create: Function, read: Function, list: Function, readEnabled?: Function, readPlaybackControl?: Function, setPlaybackControl?: Function, rename?: Function, append?: Function, removeMembers?: Function, moveMember?: Function, deleteFeed?: Function}, observeOwners: (options?: {skipGoogle?: boolean}) => unknown, previewVisibility?: (id:string, rows:any[]) => unknown, canDeleteFeed?: (id:string) => unknown}} options */
+ * @param {{store: {create: Function, read: Function, list: Function, readEnabled?: Function, readPlaybackControl?: Function, setPlaybackControl?: Function, rename?: Function, append?: Function, removeMembers?: Function, moveMember?: Function, deleteFeed?: Function}, observeOwners: (options?: {skipGoogle?: boolean, preserveMembership?: boolean}) => unknown, previewVisibility?: (id:string, rows:any[]) => unknown, canDeleteFeed?: (id:string) => unknown}} options */
 const createManualFeedService = ({ store, observeOwners, previewVisibility, canDeleteFeed }) => {
   const nameProblem = (nameKey, owners) => {
     const local = isRecord(owners) ? owners.local : undefined;
@@ -144,6 +144,30 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, canD
     }
     return { collections, availability };
   };
+  // Gallery resolves the saved references without enabling or selecting playback.
+  const gallerySnapshot = scope => {
+    const inventory = store.list();
+    if (!inventory.complete || !Array.isArray(inventory.feeds)
+      || inventory.feeds.some(feed => !isRecord(feed) || !isManualFeedId(feed.id)
+        || typeof feed.name !== 'string' || !feed.name.trim() || feed.name.length > 80)) {
+      throw new Error('Manual feed inventory unavailable.');
+    }
+    const scopes = inventory.feeds.map(feed => ({
+      id: `manual:${feed.id}`, label: `${feed.name} · manual feed`, status: 'available'
+    }));
+    const selected = scopes.find(item => item.id === scope);
+    if (!selected) return { scopes, photos: [] };
+    try {
+      const feed = store.read(scope.slice('manual:'.length));
+      if (!feed) throw new Error('Manual feed unavailable.');
+      // Reuse the same pure identity projection; this copy does not enable playback.
+      const projection = projectPlayback([{ ...feed, playbackEnabled: true }], observeOwners({ preserveMembership: true }));
+      if (projection.availability[scope] !== 'resolved') throw new Error('Manual feed source unavailable.');
+      return { scopes, photos: projection.collections[scope] };
+    } catch {
+      return { scopes: scopes.map(item => item.id === scope ? { ...item, status: 'unavailable' } : item), photos: [] };
+    }
+  };
   const playbackSnapshot = selectedIds => {
     if (typeof store.readEnabled !== 'function') throw new Error('Manual feed inventory unavailable.');
     return projectPlayback(store.readEnabled(selectedIds));
@@ -198,7 +222,7 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, canD
     if (typeof store.deleteFeed !== 'function' || typeof canDeleteFeed !== 'function') throw new Error('Manual feed deletion unavailable.');
     return store.deleteFeed(id, expected, () => canDeleteFeed(id));
   };
-  return { resolveGoogleSelection, preview, create, list, read, playbackSnapshot, readPlaybackControl, setPlaybackControl, rename, append, removeMembers, moveMember, deleteFeed };
+  return { resolveGoogleSelection, preview, create, list, read, gallerySnapshot, playbackSnapshot, readPlaybackControl, setPlaybackControl, rename, append, removeMembers, moveMember, deleteFeed };
 };
 
 module.exports = { createManualFeedService, validExclusionReasons };

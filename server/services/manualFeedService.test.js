@@ -459,3 +459,40 @@ test('saved-feed visibility fails closed on unsupported sources and evaluator fa
   assert.equal(service.read(local.id).visibleCount,null);assert.equal(localEvaluations,0);
   assert.equal(store.read(local.id).playbackEnabled,false);
 });
+
+test('gallery snapshot resolves a disabled feed in stored order and refuses incomplete source', t => {
+  const f = fixture(t), a = '/api/google-photos/media/g1?w=2560', b = '/api/google-photos/media/g2?w=2560';
+  const google = [{ id:'g1', url:a, rating:8 }, { id:'g2', url:b, rating:6 }];
+  const owners = { local:{status:'available',collections:{}}, google:{status:'available',items:google} };
+  f.update(owners);
+  const input = { requestId:'75f2a975-826c-4cb2-8813-f30c94ff7031', name:'Saved set',
+    members:[{source:'google',id:'g2'},{source:'google',id:'g1'}] };
+  const created = f.service.create(input), scope = 'manual:' + created.id;
+  assert.equal(created.playbackEnabled,false);
+  const before=structuredClone(owners), snapshot=f.service.gallerySnapshot(scope);
+  assert.deepEqual(snapshot.scopes,[{id:scope,label:'Saved set · manual feed',status:'available'}]);
+  assert.deepEqual(snapshot.photos.map(photo=>photo.url),[b,a]);
+  assert.deepEqual(owners,before);
+  f.update({ ...owners, google:{status:'available',items:[...google,google[0]]} });
+  const ambiguous=f.service.gallerySnapshot(scope);
+  assert.equal(ambiguous.scopes[0].status,'unavailable'); assert.deepEqual(ambiguous.photos,[]);
+  f.update({ ...owners, google:{status:'unavailable'} });
+  const unavailable=f.service.gallerySnapshot(scope);
+  assert.equal(unavailable.scopes[0].status,'unavailable'); assert.deepEqual(unavailable.photos,[]);
+  assert.deepEqual(f.service.gallerySnapshot('manual:00000000-0000-4000-8000-000000000000').photos,[]);
+});
+
+test('manual Gallery requests source membership fidelity without changing playback observations', () => {
+  const id='00000000-0000-4000-8000-000000000001', scope='manual:'+id, requests=[];
+  const feed={id,name:'Saved',playbackEnabled:false,members:[{source:'google',id:'g1'}]};
+  const store={list:()=>({complete:true,feeds:[feed]}),read:()=>feed,readEnabled:()=>[{...feed,playbackEnabled:true}]};
+  const service=createManualFeedService({store,observeOwners:options=>{
+    requests.push(options);
+    return {local:{status:'available',collections:{}},google:{status:'available',items:[
+      {id:'g1',url:'/api/google-photos/media/g1?w=2560',loved:options?.preserveMembership ? undefined : false}
+    ]}};
+  }});
+  assert.equal(service.gallerySnapshot(scope).photos[0].loved,undefined);
+  assert.equal(service.playbackSnapshot([id]).collections[scope][0].loved,false);
+  assert.deepEqual(requests,[{preserveMembership:true},{skipGoogle:false}]);
+});

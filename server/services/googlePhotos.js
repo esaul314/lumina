@@ -1657,13 +1657,19 @@ function getCachedMediaItems({ readOnly = false, includeUnavailable = false, pre
 /** Strict, non-deduplicating identity observation for explicit manual-feed
  * selection. Unlike the legacy gallery getter, missing or unreadable cache,
  * non-array input and unnormalizable rows are errors, never an empty owner.
- * Retains duplicate IDs so the consumer can refuse ambiguity. No repair writes
- * or provider requests occur; an observed row is not proof of cached bytes.
+ * Retains duplicate IDs so the consumer can refuse ambiguity. The optional
+ * Gallery projection preserves recorded membership without changing playback
+ * defaults. No repair writes or provider requests occur; an observed row is not
+ * proof of cached bytes.
+ * @param {{preserveMembership?: boolean}} [options]
  */
-function getCachedMediaItemsForIdentity() {
+function getCachedMediaItemsForIdentity({ preserveMembership = false } = {}) {
   const raw = JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8'));
   if (!Array.isArray(raw)) throw new Error('Google photo cache unavailable.');
-  const rows = raw.map(item => normalizeCachedMediaItem(item));
+  const rows = raw.map(item => {
+    const normalized = normalizeCachedMediaItem(item);
+    return normalized && preserveMembership ? { ...normalized, loved: item?.loved } : normalized;
+  });
   if (rows.some(item => !item || typeof item.id !== 'string' || !item.id
     || typeof item.url !== 'string' || !item.url)) throw new Error('Google photo cache unavailable.');
   return rows;

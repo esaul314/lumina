@@ -210,6 +210,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
   }) : dispatch;
   routeModule.exports({ app, state, collections, io, port: 0, dispatchCommand: remoteDispatch,
     ...(manualFeeds ? {getExternalCollections:()=>manualExternal(),
+      readManualGallery:scope=>manualService.gallerySnapshot(scope),
       isManualCategory:value=>value.startsWith('manual:') && require('./server/services/manualFeedStore.js').isManualFeedId(value.slice(7))} : {}),
     readOccurrenceCuration:url => require('./server/runtime/occurrencePublication.js').readOccurrenceView({...curationOptions(url),url},fixtureCodec.readPhotoCuration),
     writeOccurrenceCuration:input => {
@@ -4134,6 +4135,23 @@ async function runGalleryManualFeeds(browser) {
       await creator.getByText('Saved manual feeds').click();
       await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
       await expect(creator).toContainText('Pilot set · 1 references · playback disabled');
+      const manualId=fixture.manualDb.prepare('SELECT id FROM manual_feeds WHERE name=?').get('Pilot set').id;
+      const scoped=await remote.context().newPage();
+      try {
+        await scoped.setViewportSize({width:320,height:800});
+        await scoped.goto(fixture.url+'/?mode=remote');
+        await scoped.getByRole('button',{name:'Image Feeds',exact:true}).click();
+        await scoped.getByRole('button',{name:'Gallery',exact:true}).click();
+        const scopedGallery=scoped.locator('.permanent-gallery');
+        await scopedGallery.getByLabel('Library').selectOption('manual:'+manualId);
+        const scopedGrid=scopedGallery.getByRole('list',{name:'Gallery thumbnails'});
+        await expect(scopedGrid.getByRole('checkbox',{name:'Select Pilot Google',exact:true})).toBeVisible();
+        await scopedGrid.getByRole('checkbox',{name:'Select Pilot Google',exact:true}).check();
+        await scopedGallery.getByRole('button',{name:'Review selection'}).click();
+        await expect(scopedGallery.getByRole('button',{name:'Preview manual feed'})).toBeDisabled();
+        assert.equal(fixture.manualDb.prepare('SELECT playback_enabled FROM manual_feeds WHERE id=?').get(manualId).playback_enabled,0);
+        assert.equal(fixture.state.currentCategory,'Fixture');
+      } finally { await scoped.close(); }
       let feed=creator.getByRole('listitem').filter({hasText:'Pilot set'});
       await feed.getByRole('button',{name:'Rename Pilot set'}).click();
       await feed.getByLabel('New name for Pilot set').fill('Renamed set');
