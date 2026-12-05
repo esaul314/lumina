@@ -90,7 +90,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
           || current.enabled !== enabled || typeof current.revision !== 'string' || !current.revision) throw new Error('Control unconfirmed.');
       }
       onObserved(feed.id,enabled);
-      await refresh();
+      void refresh();
       setStatus(enabled ? 'Playback enabled. Choose the feed to use it.' : 'Playback disabled.');
     } catch { setStatus('Change not confirmed. Refresh the saved-feed list and check the setting before trying again.'); }
   });
@@ -116,7 +116,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         || typeof result.revision !== 'string' || !result.revision) throw new Error('Rename unconfirmed.');
       onRenamed(feed.id, result.name);
       setRenameObservation(null);
-      await refresh();
+      void refresh();
       setStatus('Feed renamed. Its photos and playback setting are unchanged.');
     } catch { setStatus('Rename not confirmed. The name may be taken or changed; refresh before trying again.'); }
   });

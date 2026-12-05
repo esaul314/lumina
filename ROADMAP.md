@@ -14,6 +14,10 @@ pure transformations and composition while keeping side effects explicit.
 
 ### Opt-in manual-feed pilot
 
+Development source 1.1.103-dev.0 makes confirmed feed rename and playback
+changes responsive even if the follow-up catalogue refresh is delayed. This
+is not yet deployed; a failed refresh still warns that the list may be stale.
+
 Version 1.1.102 allows Google-photo selections observed in a saved manual-feed
 Gallery to use the existing feed creation and maintenance flows. The owner
 rechecks current membership and Google identity; this is not a cross-feed atomic
