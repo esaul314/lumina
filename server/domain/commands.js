@@ -128,8 +128,6 @@ const createEnvSecretTransportSpec = ({
     envKey,
     runtimeFlag,
     decode,
-    socketEvent: `save-${secretName}`,
-    successEvent: `${secretName}-saved`,
     restPath: `/api/admin/secrets/${secretName}`
   };
 };
@@ -873,18 +871,6 @@ const SOCKET_ASYNC_JOB_COMMAND_SPECS = ASYNC_JOB_TRANSPORT_SPECS.map(({
   unavailablePayload
 }));
 
-const SOCKET_SECRET_COMMAND_SPECS = ENV_SECRET_TRANSPORT_SPECS.map(({
-  socketEvent,
-  decode,
-  envKey,
-  runtimeFlag,
-  successEvent
-}) => createSocketCommandSpec(socketEvent, decode, {
-  envKey,
-  runtimeFlag,
-  successEvent
-}));
-
 const REST_ADMIN_SECRET_ROUTE_SPECS = ENV_SECRET_TRANSPORT_SPECS.map(({
   restPath,
   decode,
@@ -936,8 +922,7 @@ const createSocketListenerSpec = curry((family, spec) => ({
 const SOCKET_COMMAND_LISTENER_SPECS = [
   ...SOCKET_STATE_PATCH_SPECS.map(createSocketListenerSpec('state-patch')),
   ...SOCKET_DURABLE_COMMAND_SPECS.map(createSocketListenerSpec('durable-command')),
-  ...SOCKET_ASYNC_JOB_COMMAND_SPECS.map(createSocketListenerSpec('async-job')),
-  ...SOCKET_SECRET_COMMAND_SPECS.map(createSocketListenerSpec('secret-save'))
+  ...SOCKET_ASYNC_JOB_COMMAND_SPECS.map(createSocketListenerSpec('async-job'))
 ];
 
 /** Strict private-text boundary; no coercion of URLs or comment values.
@@ -985,7 +970,6 @@ module.exports = {
   SOCKET_ASYNC_JOB_COMMAND_SPECS,
   SOCKET_COMMAND_LISTENER_SPECS,
   SOCKET_DURABLE_COMMAND_SPECS,
-  SOCKET_SECRET_COMMAND_SPECS,
   decodeTumblrApiKeyCommand,
   decodeStatePatchCommand,
   decodeUnguardedStatePatchCommand,

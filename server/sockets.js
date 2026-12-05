@@ -153,30 +153,7 @@ const registerSocketListeners = (socket, listeners) => listeners.forEach(({ even
     .then(() => handler(payload))
     .catch(buildSocketErrorLogger(event)));
 });
-const createSecretSaveResultEmitter = (socket) => (eventName, success, error) => {
-  socket.emit(eventName, success ? { success: true } : { success: false, error });
-};
-const createSecretSaveListenerSpec = ({ compatibility, emitSecretSaveResult }) => ({
-  event,
-  decode,
-  envKey,
-  runtimeFlag,
-  successEvent
-}) => ({
-  event,
-  decode: resolveCommandDecode({ decode }),
-  fallback: compatibility?.envSecret({ envKey, runtimeFlag }),
-  afterDispatch: () => {
-    console.log(`[SOCKET EVENT] Successfully persisted ${envKey} through the shared admin command path`);
-    emitSecretSaveResult(successEvent, true);
-  },
-  onError: (error) => {
-    console.error(`[SOCKET EVENT] Failed to save ${envKey}:`, error.message);
-    emitSecretSaveResult(successEvent, false, error.message);
-  }
-});
-const createSocketCommandSpecInterpreter = ({ compatibility, emitSecretSaveResult, socket }) => {
-  const interpretSecretSave = createSecretSaveListenerSpec({ compatibility, emitSecretSaveResult });
+const createSocketCommandSpecInterpreter = ({ compatibility, socket }) => {
   const interpretFamily = createClosedInterpreter({
     'state-patch': (spec) => ({
       ...spec,
@@ -191,8 +168,7 @@ const createSocketCommandSpecInterpreter = ({ compatibility, emitSecretSaveResul
       ...spec,
       decode: resolveCommandDecode(spec),
       fallback: createSocketEmitFallback(socket, spec.unavailableEvent, spec.unavailablePayload)
-    }),
-    'secret-save': interpretSecretSave
+    })
   }, (interpret, spec) => interpret(spec), (spec) => spec);
 
   return ({ family, ...spec }) => interpretFamily(family, spec);
@@ -354,10 +330,8 @@ module.exports = function configureSockets({
       }
     ]);
 
-    const emitSecretSaveResult = createSecretSaveResultEmitter(socket);
     const interpretSocketCommandSpec = createSocketCommandSpecInterpreter({
       compatibility,
-      emitSecretSaveResult,
       socket
     });
 

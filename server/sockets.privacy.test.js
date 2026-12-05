@@ -63,6 +63,31 @@ test('unauthenticated legacy photo request cannot disclose a provider URL', asyn
   assert.equal(JSON.stringify(received).includes(fixtureUrl), false);
 });
 
+test('retired credential socket events cannot dispatch or acknowledge secret writes', async t => {
+  const commands = [], responses = [], registered = [];
+  const server = http.createServer(), io = new Server(server);
+  loadSockets(async () => '')({
+    io, state: {}, getLocalIpAddresses: () => [], port: 0,
+    dispatchCommand: async command => { commands.push(command); }
+  });
+  io.on('connection', socket => {
+    registered.push(socket.listenerCount('save-useapi-token'), socket.listenerCount('save-tumblr-api-key'));
+    socket.on('fixture-barrier', ack => setImmediate(ack));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const client = connect(`http://127.0.0.1:${server.address().port}`, { reconnection: false });
+  t.after(async () => { client.disconnect(); await new Promise(resolve => io.close(resolve)); });
+  client.onAny((event, value) => responses.push([event, value]));
+  await new Promise((resolve, reject) => { client.once('connect', resolve); client.once('connect_error', reject); });
+  client.emit('save-useapi-token', { token: 'synthetic-secret' });
+  client.emit('save-tumblr-api-key', { value: 'synthetic-secret' });
+  await new Promise((resolve, reject) => client.timeout(2000).emit('fixture-barrier', error => error ? reject(error) : resolve()));
+  assert.deepEqual(registered, [0, 0]);
+  assert.deepEqual(commands, []);
+  assert.equal(responses.some(([event]) => event === 'useapi-token-saved' || event === 'tumblr-api-key-saved'), false);
+  assert.doesNotMatch(JSON.stringify(responses), /synthetic-secret/);
+});
+
 test('strict socket mutations without dispatcher fail closed without invoking legacy writers', async t => {
   const calls = [];
   const server = http.createServer(), io = new Server(server);
