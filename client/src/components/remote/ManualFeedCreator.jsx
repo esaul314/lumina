@@ -209,19 +209,20 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       const missing = current.members.flatMap(({reference,status}, index) =>
         status === 'missing' && reference.source === 'google' ? [{reference, position:index + 1}] : []);
       if (!missing.length) { setStatus('No missing Google references are currently observed.'); return; }
-      if (missing.length === current.count) { setStatus('Keep at least one reference in this feed.'); return; }
-      setMissingReview({revision:control.revision, count:current.count, missing});
+      setMissingReview({revision:control.revision, count:current.count, missing, selected:[]});
     } catch { setStatus('Missing references could not be reviewed. Refresh and try again.'); }
   });
   const removeMissing = () => perform(async () => {
     try {
+      const members = missingReview.missing.filter(({reference}) => missingReview.selected.includes(reference.id))
+        .map(({reference}) => reference);
+      if (!members.length || members.length >= missingReview.count) return;
       const current = await checkReferences();
       const stillMissing = new Set(current.members.filter(({status}) => status === 'missing')
         .map(({reference}) => JSON.stringify(reference)));
-      if (missingReview.missing.some(({reference}) => !stillMissing.has(JSON.stringify(reference)))) {
+      if (members.some(reference => !stillMissing.has(JSON.stringify(reference)))) {
         setMissingReview(null); setStatus('References changed or became unavailable. Review again.'); return;
       }
-      const members = missingReview.missing.map(({reference}) => reference);
       const result = await request(path + '/members/remove', {method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({members,expectedRevision:missingReview.revision})});
       if (result?.capability !== 'manual-feed-remove-v1' || result.id !== feed.id || result.removed !== members.length
@@ -268,10 +269,17 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     {missingReview ? <div>
       <p>These references were not found in Lumina’s retained cache. This can be temporary and does not prove the photos are deleted.</p>
       <ul>{missingReview.missing.map(({reference,position}) => <li key={reference.id} style={{overflowWrap:'anywhere'}}>
-        Position {position} · Google ID: {reference.id}
+        <label><input type="checkbox" aria-label={`Select missing reference ${position}`} disabled={pending}
+          checked={missingReview.selected.includes(reference.id)} onChange={event => {
+            const checked = event.target.checked;
+            setMissingReview(current => ({...current, selected:checked ? [...current.selected,reference.id]
+              : current.selected.filter(id => id !== reference.id)}));
+          }} />
+          Position {position} · Google ID: {reference.id}</label>
       </li>)}</ul>
-      <p>Remove only these references from this feed; original photos, ratings and comments stay unchanged.</p>
-      <button type="button" disabled={pending} onClick={removeMissing}>Remove reviewed missing references</button>
+      <p>{missingReview.selected.length} selected. Keep at least one reference in this feed. Original photos, ratings and comments stay unchanged.</p>
+      <button type="button" disabled={pending || !missingReview.selected.length || missingReview.selected.length >= missingReview.count}
+        onClick={removeMissing}>Remove selected missing references</button>
       <button type="button" disabled={pending} onClick={() => setMissingReview(null)}>Cancel missing reference review</button>
     </div> : <button type="button" disabled={pending} aria-label={`Review missing references for ${feed.name}`}
       onClick={reviewMissing}>Review missing references</button>}

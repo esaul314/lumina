@@ -14,6 +14,10 @@ pure transformations and composition while keeping side effects explicit.
 
 ### Opt-in manual-feed pilot
 
+Development source 1.1.104-dev.0 lets a curator choose which missing Google
+references to remove, including when all are missing, while keeping at least one
+reference. It remains source-only and does not change photos or metadata.
+
 Version 1.1.103 makes confirmed feed rename and playback changes responsive
 even if the follow-up catalogue refresh is delayed; a failed refresh still warns
 that the list may be stale. It also offers an explicit review and removal of

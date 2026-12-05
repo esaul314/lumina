@@ -4687,7 +4687,7 @@ async function runGalleryManualFeeds(browser) {
       });
       await feed.getByRole('button',{name:'Review missing references for Recovery set'}).click();
       await expect(feed.getByRole('status')).toContainText('No missing Google references');
-      await expect(feed.getByRole('button',{name:'Remove reviewed missing references'})).toHaveCount(0);
+      await expect(feed.getByRole('button',{name:'Remove selected missing references'})).toHaveCount(0);
       await remote.unroute(feedRead);
       const missingRow=recoveryRows.pop();
       await feed.getByRole('button',{name:'Review missing references for Recovery set'}).click();
@@ -4696,31 +4696,35 @@ async function runGalleryManualFeeds(browser) {
       await feed.getByRole('button',{name:'Cancel missing reference review'}).click();
       assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(id).n,2);
       await feed.getByRole('button',{name:'Review missing references for Recovery set'}).click();
-      await expect(feed.getByRole('button',{name:'Remove reviewed missing references'})).toBeVisible();
+      await expect(feed.getByRole('button',{name:'Remove selected missing references'})).toBeDisabled();
+      await feed.getByRole('checkbox',{name:'Select missing reference 2'}).check();
       recoveryRows.push(missingRow);
-      await feed.getByRole('button',{name:'Remove reviewed missing references'}).click();
+      await feed.getByRole('button',{name:'Remove selected missing references'}).click();
       await expect(feed.getByRole('status')).toContainText('References changed or became unavailable');
       assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(id).n,2);
       recoveryRows.pop();
       await feed.getByRole('button',{name:'Review missing references for Recovery set'}).click();
-      await expect(feed.getByRole('button',{name:'Remove reviewed missing references'})).toBeVisible();
+      await feed.getByRole('checkbox',{name:'Select missing reference 2'}).check();
       const conflict=await remote.evaluate(async id=>{
         const control=await (await fetch(`/api/admin/manual-feeds/${id}/playback`)).json();
         return (await fetch(`/api/admin/manual-feeds/${id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({name:'Recovery renamed',expectedRevision:control.revision})})).status;
       },id);
       assert.equal(conflict,200);
-      await feed.getByRole('button',{name:'Remove reviewed missing references'}).click();
+      await feed.getByRole('button',{name:'Remove selected missing references'}).click();
       await expect(feed.getByRole('status')).toContainText('Removal not confirmed');
       assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(id).n,2);
       await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
       const renamed=creator.getByRole('listitem').filter({hasText:'Recovery renamed'});
       recoveryRows.pop();
       await renamed.getByRole('button',{name:'Review missing references for Recovery renamed'}).click();
-      await expect(renamed.getByRole('status')).toContainText('Keep at least one reference');
-      recoveryRows.push({id:'recovery-a',url:'/api/google-photos/media/recovery-a?w=2560',title:'Recovery A',loved:true});
-      await renamed.getByRole('button',{name:'Review missing references for Recovery renamed'}).click();
-      await renamed.getByRole('button',{name:'Remove reviewed missing references'}).click();
+      await renamed.getByRole('checkbox',{name:'Select missing reference 1'}).check();
+      await renamed.getByRole('checkbox',{name:'Select missing reference 2'}).check();
+      await expect(renamed.getByRole('button',{name:'Remove selected missing references'})).toBeDisabled();
+      await renamed.getByRole('checkbox',{name:'Select missing reference 1'}).uncheck();
+      await expect(renamed.getByRole('button',{name:'Remove selected missing references'})).toBeEnabled();
+      // The unselected reference is still missing; only the selected one may be removed.
+      await renamed.getByRole('button',{name:'Remove selected missing references'}).click();
       await expect(renamed.getByRole('status')).toContainText('Removed 1 missing reference');
       assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(id).map(row=>row.source_id),['recovery-a']);
       assert.equal(fixture.state.currentCategory,'Fixture');
