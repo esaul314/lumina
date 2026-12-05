@@ -37,33 +37,41 @@ export default function BatchRating({items, session, active, onUpdated}) {
   const changed = key => selectionKey(itemsRef.current) !== key;
   const invalidate = url => setEntries(current => current.map(entry => entry.url === url
     ? {...entry,settlement:(entry.settlement ?? 0) + 1} : entry));
-  const review = async () => {
+  const review = async (remaining = false) => {
     if (busy.current || !items.length || items.length > LIMIT) return;
+    if (remaining && (!['done','stopped'].includes(view?.phase) || !view.target || changed(view.key)
+      || view.target.field !== field || view.target.value !== value)) return;
     busy.current = true; stop.current = false;
-    const key = selectionKey(items), rows = items.map(({url,title}) => ({url,title,status:'waiting'}));
-    update({phase:'reviewing',key,rows:[...rows]});
+    const key = selectionKey(items), target = remaining ? view.target : undefined;
+    const rows = remaining ? view.rows.map(row => ['saved','matching'].includes(row.status) ? {...row} : {...row,status:'waiting'})
+      : items.map(({url,title}) => ({url,title,status:'waiting'}));
+    update({phase:'reviewing',key,target,rows:[...rows]});
     try {
       for (const [index,row] of rows.entries()) {
         if (stop.current || changed(key) || !mounted.current) break;
+        if (row.status !== 'waiting') continue;
         if (hasPendingWork(entriesRef.current,row.url)) rows[index] = {...row,status:'protected'};
         else {
           try {
             const observed = readCurationResult(await getPhotoCuration(row.url), row.url);
-            rows[index] = {...row, observed, status:observed.editable && observed.count > 0 && observed.count <= 20 ? 'ready' : 'unsupported'};
+            const editable = observed.editable && observed.count > 0 && observed.count <= LIMIT;
+            const matching = editable && target && confirmsValue(observed,observed,target.field,target.value);
+            rows[index] = {...row, observed, status:matching ? 'matching' : editable ? 'ready' : 'unsupported'};
           } catch { rows[index] = {...row,status:'unavailable'}; }
         }
-        update({phase:'reviewing',key,rows:[...rows]});
+        update({phase:'reviewing',key,target,rows:[...rows]});
       }
       const stopped = stop.current || changed(key) || !mounted.current;
-      update({phase:stopped ? 'stopped' : 'ready',key,rows:[...rows]});
+      update({phase:stopped ? 'stopped' : 'ready',key,target,rows:[...rows]});
     } finally { busy.current = false; }
   };
   const apply = async () => {
-    if (busy.current || view?.phase !== 'ready' || changed(view.key) || !validValue(field,value)) return;
-    const key=view.key, rows=view.rows.map(row=>({...row}));
+    if (busy.current || view?.phase !== 'ready' || changed(view.key) || !validValue(field,value)
+      || view.target && (view.target.field !== field || view.target.value !== value)) return;
+    const key=view.key, rows=view.rows.map(row=>({...row})), target={field,value};
     const patch = field === 'rating' ? {rating: value === 'null' ? null : Number(value)} : {loved: value === 'true'};
     if (!rows.some(row=>row.status==='ready')) return;
-    busy.current=true;stop.current=false;update({phase:'applying',key,rows:[...rows]});
+    busy.current=true;stop.current=false;update({phase:'applying',key,target,rows:[...rows]});
     let touched=false;
     try {
       for (const [index,row] of rows.entries()) {
@@ -85,14 +93,17 @@ export default function BatchRating({items, session, active, onUpdated}) {
             else {rows[index]={...row,status:'unconfirmed'};touched=true;invalidate(row.url);stop.current=true;}
           }
         }
-        update({phase:'applying',key,rows:[...rows]});
+        update({phase:'applying',key,target,rows:[...rows]});
       }
-      update({phase:'done',key,rows:[...rows]});
+      update({phase:'done',key,target,rows:[...rows]});
       if (mounted.current && touched) onUpdated();
     } finally { busy.current=false; }
   };
   const running = view?.phase === 'reviewing' || view?.phase === 'applying';
-  const ready = view?.phase === 'ready' && !changed(view.key);
+  const ready = view?.phase === 'ready' && !changed(view.key)
+    && (!view.target || view.target.field === field && view.target.value === value);
+  const canReviewRemaining = ['done','stopped'].includes(view?.phase) && view.target && !changed(view.key) && view.target.field === field && view.target.value === value
+    && view.rows.some(row => !['saved','matching'].includes(row.status));
   return <details className="gallery-batch-rating" onToggle={event => { if (!event.currentTarget.open) stop.current = true; }}>
     <summary onClick={event => { if (event.currentTarget.parentElement.open) stop.current = true; }}>Curate selected local images</summary>
     <p>Review up to {LIMIT} selected images before applying one change. Each save updates every matching local copy; Google and mixed owners stay read-only. Score 1 bans playback. Removing permanent membership does not delete photos or ratings.</p>
@@ -106,15 +117,16 @@ export default function BatchRating({items, session, active, onUpdated}) {
     </select></label> : <label>Permanent membership <select aria-label="Batch membership" value={membership} disabled={running} onChange={event=>setMembership(event.target.value)}>
       <option value="">Choose membership</option><option value="true">Permanent</option><option value="false">Not permanent</option>
     </select></label>}
-    <button type="button" disabled={running || !items.length || items.length > LIMIT} onClick={review}>{field === 'rating' ? 'Review selected ratings' : 'Review selected membership'}</button>
+    <button type="button" disabled={running || !items.length || items.length > LIMIT} onClick={()=>review()}>{field === 'rating' ? 'Review selected ratings' : 'Review selected membership'}</button>
     {items.length > LIMIT && <p role="alert">Select at most {LIMIT} images for one review.</p>}
     {view && <>
       <p role="status">{view.phase === 'reviewing' ? 'Reviewing saved curation…' : view.phase === 'applying' ? 'Applying reviewed changes…'
-        : view.phase === 'stopped' ? 'Review stopped; no changes were made.' : view.phase === 'done' ? 'Batch stopped or finished. Review each result below.'
+        : view.phase === 'stopped' ? view.target ? 'Review stopped; earlier batch results remain. No changes were made by this review.' : 'Review stopped; no changes were made.' : view.phase === 'done' ? 'Batch stopped or finished. Review each result below.'
           : changed(view.key) ? 'Selection changed. Review again before applying.' : 'Review the results below before applying.'}</p>
       <ol>{view.rows.map(row=><li key={row.url}>{row.title} · {row.status === 'ready'
         ? view.phase === 'done' ? 'Not attempted' : `Ready · ${row.observed.count} local copies · current ${currentValue(row.observed,field)}`
-        : ({waiting:'Not attempted',protected:'Skipped · curation draft or save in progress',unsupported:'Skipped · not safely editable or over 20 copies',unavailable:'Review unavailable',saved:'Saved',conflict:'Conflict · not saved',unconfirmed:'Unconfirmed · review before retrying'}[row.status] ?? row.status)}</li>)}</ol>
+        : ({waiting:'Not attempted',protected:'Skipped · curation draft or save in progress',unsupported:'Skipped · not safely editable or over 20 copies',unavailable:'Review unavailable',saved:'Saved',matching:'Matched when reviewed · not retried',conflict:'Conflict · not saved',unconfirmed:'Unconfirmed · review before retrying'}[row.status] ?? row.status)}</li>)}</ol>
+      {canReviewRemaining && <button type="button" onClick={()=>review(true)}>Review remaining items</button>}
       {running ? <button type="button" onClick={()=>{stop.current=true;}}>Stop after current request</button>
         : <button type="button" disabled={!ready || !validValue(field,value) || !view.rows.some(row=>row.status==='ready')} onClick={apply}>{field === 'rating' ? 'Apply reviewed score' : 'Apply reviewed membership'}</button>}
     </>}
