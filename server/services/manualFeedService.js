@@ -101,7 +101,7 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, canD
     let visibleCount = null, exclusionReasons = null;
     try {
       const key = `manual:${id}`;
-      const projection = projectPlayback([{ ...saved, playbackEnabled:true }], owners);
+      const projection = projectFeedSources([saved], owners);
       if (projection.availability[key] === 'resolved' && typeof previewVisibility === 'function') {
         const preview = previewVisibility(id, projection.collections[key]);
         // ponytail: preview is synchronous; contain an unexpected async rejection.
@@ -120,7 +120,7 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, canD
   /** Resolve a single synchronous owner observation for the Google-only pilot.
    * An empty registered category is unavailable, never a partial feed or a
    * proof that media bytes exist. Local-reference playback is not qualified. */
-  const projectPlayback = (feeds, observedOwners = undefined) => {
+  const projectFeedSources = (feeds, observedOwners = undefined) => {
     if (!Array.isArray(feeds)) throw new Error('Manual feed inventory unavailable.');
     if (!feeds.length) return { collections: {}, availability: {} };
     const loaded = feeds.filter(feed => Array.isArray(feed?.members));
@@ -134,7 +134,7 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, canD
     const localCollections = local.collections, googleItems = Array.isArray(google.items) ? google.items : [];
     if (feeds.some(feed => !isRecord(feed) || !isManualFeedId(feed.id)
       || !(feed.members === null || (Array.isArray(feed.members) && feed.members.length > 0 && feed.members.length <= 200))
-      || feed.playbackEnabled !== true || Object.hasOwn(localCollections, `manual:${feed.id}`))
+      || Object.hasOwn(localCollections, `manual:${feed.id}`))
       || new Set(feeds.map(feed => feed.id)).size !== feeds.length) throw new Error('Manual feed inventory unavailable.');
     const resolved = loaded.length ? resolveManualMembers(loaded.flatMap(feed => feed.members), owners) : [];
     let offset = 0;
@@ -172,17 +172,21 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, canD
     try {
       const feed = store.read(scope.slice('manual:'.length));
       if (!feed) throw new Error('Manual feed unavailable.');
-      // Reuse the same pure identity projection; this copy does not enable playback.
-      const projection = projectPlayback([{ ...feed, playbackEnabled: true }], observeOwners({ preserveMembership: true }));
+      const projection = projectFeedSources([feed], observeOwners({ preserveMembership: true }));
       if (projection.availability[scope] !== 'resolved') throw new Error('Manual feed source unavailable.');
       return { scopes, photos: projection.collections[scope] };
     } catch {
       return { scopes: scopes.map(item => item.id === scope ? { ...item, status: 'unavailable' } : item), photos: [] };
     }
   };
+  // ponytail: resolving a saved feed does not imply permission to play it.
   const playbackSnapshot = selectedIds => {
     if (typeof store.readEnabled !== 'function') throw new Error('Manual feed inventory unavailable.');
-    return projectPlayback(store.readEnabled(selectedIds));
+    const feeds = store.readEnabled(selectedIds);
+    if (!Array.isArray(feeds) || feeds.some(feed => feed?.playbackEnabled !== true)) {
+      throw new Error('Manual feed inventory unavailable.');
+    }
+    return projectFeedSources(feeds);
   };
   const readPlaybackControl = id => {
     if (typeof store.readPlaybackControl !== 'function') throw new Error('Manual feed control unavailable.');
@@ -193,7 +197,7 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, canD
     return store.setPlaybackControl(id, enabled, expected, () => {
       const feed = store.read(id);
       if (!feed) throw Object.assign(new Error('Manual feed not found.'), { code: 'not-found' });
-      const result = projectPlayback([{ ...feed, playbackEnabled: true }]);
+      const result = projectFeedSources([feed]);
       if (result.availability[`manual:${id}`] !== 'resolved') {
         throw Object.assign(new Error('Manual feed source unavailable.'), { code: 'unresolved-members' });
       }
