@@ -4099,6 +4099,14 @@ async function runGalleryManualFeeds(browser) {
     const remote=await page.context().newPage();await remote.setViewportSize({width:320,height:800});
     try {
       await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      let failCatalogue = true;
+      await remote.route('**/api/admin/manual-feeds',route => {
+        if (route.request().method() === 'GET' && failCatalogue) {
+          failCatalogue = false;
+          return route.fulfill({status:503,body:''});
+        }
+        return route.continue();
+      });
       await remote.getByRole('button',{name:'Gallery',exact:true}).click();
       const gallery=remote.locator('.permanent-gallery');
       await gallery.getByLabel('Library').selectOption('local:Fixture');
@@ -4109,7 +4117,32 @@ async function runGalleryManualFeeds(browser) {
       await grid.getByRole('checkbox',{name:'Select Pilot Google',exact:true}).check();
       await gallery.getByRole('button',{name:'Review selection'}).click();
       const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await expect(creator.getByRole('alert')).toContainText('Manual feeds unavailable');
+      await remote.unroute('**/api/admin/manual-feeds');
+      let oldRetry;
+      await remote.route('**/api/admin/manual-feeds', route => {
+        if (!oldRetry) { oldRetry = route; return; }
+        return route.continue();
+      });
+      await creator.getByRole('button',{name:'Retry manual feeds'}).click();
+      await expect.poll(() => Boolean(oldRetry)).toBe(true);
+      await creator.getByRole('button',{name:'Retry manual feeds'}).click();
+      await expect(creator.getByLabel('Feed name')).toBeVisible();
+      await oldRetry.fulfill({status:404,body:''});
+      await remote.waitForTimeout(250); // Let the obsolete response reach React.
+      await expect(creator.getByLabel('Feed name')).toBeVisible();
+      await remote.unroute('**/api/admin/manual-feeds');
       await expect(creator).toBeVisible();
+      const disabled = await remote.context().newPage();
+      try {
+        await disabled.route('**/api/admin/manual-feeds', route => route.fulfill({status:404,body:''}));
+        await disabled.goto(fixture.url+'/?mode=remote');
+        await disabled.getByRole('button',{name:'Image Feeds',exact:true}).click();
+        const unavailable = disabled.waitForResponse(response => new URL(response.url()).pathname === '/api/admin/manual-feeds');
+        await disabled.getByRole('button',{name:'Gallery',exact:true}).click();
+        assert.equal((await unavailable).status(), 404);
+        await expect(disabled.getByRole('region',{name:'Create manual feed'})).toHaveCount(0);
+      } finally { await disabled.close(); }
       await expect(creator.getByRole('button',{name:'Preview manual feed'})).toBeDisabled();
       await gallery.getByRole('button',{name:'Remove selection 1'}).click();
       await creator.getByLabel('Feed name').fill('Pilot set');
@@ -4135,6 +4168,11 @@ async function runGalleryManualFeeds(browser) {
       await creator.getByText('Saved manual feeds').click();
       await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
       await expect(creator).toContainText('Pilot set · 1 references · playback disabled');
+      await remote.route('**/api/admin/manual-feeds', route => route.fulfill({status:404,body:''}));
+      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
+      await expect(creator.getByText('Feed list could not be refreshed; the previous list may be stale.')).toBeVisible();
+      await expect(creator).toContainText('Pilot set · 1 references · playback disabled');
+      await remote.unroute('**/api/admin/manual-feeds');
       const manualId=fixture.manualDb.prepare('SELECT id FROM manual_feeds WHERE name=?').get('Pilot set').id;
       const scoped=await remote.context().newPage();
       try {
