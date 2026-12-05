@@ -27,6 +27,22 @@ UTF-8. Legacy best-effort callers may swallow a failed save after memory changed
 this does not make managed sections lossless or coordinate independent writers.
 This is source-only until the runtime dependency and rollback are qualified.
 
+### Local-reference design prerequisite
+
+A local manual-feed reference identifies a retained row occurrence, not a
+URL or globally unique asset. The current pilot remains Google-only: Gallery
+selection is URL-deduplicated, manual-scope labeling assumes Google, and
+playback deduplicates URLs. Local assignment must be explicit, collision-
+checked and separate from SQLite feed creation; an unused ID must not be
+automatically removed. Existing local comments remain URL-keyed.
+
+A synthetic file-backed fixture exercised two already-assigned references
+through curation, comment and generic saves and SQLite close/reopen. A missing
+reference did not reattach to a later same-URL row, while its URL-keyed comment
+remained. The fixture does not test real assignment, HTTP/runtime publication,
+provider behavior, a native process restart or independent writers. Local
+playback and durable identity remain open; no milestone is accepted here.
+
 ### Local curation in 1.1.105
 
 The Gallery can review a batch rating or unrating for up to 20 selected local
