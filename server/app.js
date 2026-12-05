@@ -296,6 +296,7 @@ function createApplication() {
   let manualFeedStore = null;
   let onManualPlaybackChange = async _id => {};
   let readManualProjection = () => ({ collections: {} });
+  let readManualGallery = () => ({ scopes: [], photos: [] });
   let isManualCategory = _value => false;
   if (process.env.LUMINA_MANUAL_FEEDS_DIR) {
     const fs = require('fs');
@@ -330,10 +331,10 @@ function createApplication() {
             return { ...counts, [reason]:(counts[reason] ?? 0) + 1 };
           }, {});
           return { count:visible.length, reasons };
-        }, observeOwners: ({ skipGoogle = false } = {}) => {
+        }, observeOwners: ({ skipGoogle = false, preserveMembership = false } = {}) => {
           let google = { status: 'unavailable' };
           if (!skipGoogle) {
-            try { google = { status: 'available', items: googlePhotos.getCachedMediaItemsForIdentity() }; }
+            try { google = { status: 'available', items: googlePhotos.getCachedMediaItemsForIdentity({ preserveMembership }) }; }
             catch { /* unavailable is explicit to the resolver */ }
           }
           return { local: { status: 'available', collections: curatedCollections }, google };
@@ -352,6 +353,16 @@ function createApplication() {
         return getManualFeedOwner().playbackSnapshot(selectedIds);
       } catch {
         return { collections: {} };
+      }
+    };
+    readManualGallery = scope => {
+      try {
+        if (!manualFeedStore && !fs.existsSync(path.join(manualDirectory, 'manual-feeds.sqlite3'))) {
+          return { scopes: [], photos: [] };
+        }
+        return getManualFeedOwner().gallerySnapshot(scope);
+      } catch {
+        return { scopes: [], photos: [] };
       }
     };
     const service = Object.fromEntries(['list', 'read', 'preview', 'create', 'resolveGoogleSelection', 'readPlaybackControl', 'setPlaybackControl', 'rename', 'append', 'removeMembers', 'moveMember', 'deleteFeed']
@@ -713,7 +724,7 @@ function createApplication() {
     app,
     state: screensaverState,
     collections: curatedCollections,
-    ...(process.env.LUMINA_MANUAL_FEEDS_DIR ? { getExternalCollections, isManualCategory } : {}),
+    ...(process.env.LUMINA_MANUAL_FEEDS_DIR ? { getExternalCollections, isManualCategory, readManualGallery } : {}),
     readPhotoComment: (photo) => photoComments.read(photo),
     readPhotoCommentKeys: () => photoComments.keys(),
     readOccurrenceCuration: url => readOccurrenceView({...curationContext(url),url},readPhotoCuration),

@@ -815,3 +815,19 @@ test('lexical search folds Latin accents without changing queries, sorting, priv
   assert.deepEqual(projectPermanentGallery({ ...base, sort: 'title' }).photos.map(photo => photo.url),
     ['a', 'b', 'e', 'c', 'd'], 'sorting remains based on existing normalization');
 });
+
+test('manual feed scope keeps source order without changing normal owner scopes', () => {
+  const scope='manual:00000000-0000-4000-8000-000000000001';
+  const manualGallery={scopes:[{id:scope,label:'Saved set · manual feed',status:'available'}],
+    photos:[{url:'g2',title:'Second',rating:7},{url:'g1',title:'First',rating:9}]};
+  const input={collections:{A:[{url:'local',loved:true}]},googlePhotos:[{url:'other',loved:true}],
+    manualGallery,page:1,pageSize:1,scope};
+  const before=structuredClone(input),first=projectPermanentGallery(input);
+  assert.equal(first.status,'available'); assert.equal(first.matching,2);
+  assert.equal(first.photos[0].url,'g2'); assert.equal(first.photos[0].pool,'Google Photos');
+  assert.equal(projectPermanentGallery({...input,page:2}).photos[0].url,'g1');
+  assert.equal(projectPermanentGallery({...input,scope:'permanent'}).matching,2);
+  assert.equal(projectPermanentGallery({...input,scope,manualGallery:{...manualGallery,
+    scopes:[{...manualGallery.scopes[0],status:'unavailable'}],photos:[]}}).status,'unavailable');
+  assert.deepEqual(input,before);
+});

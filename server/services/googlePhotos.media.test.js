@@ -1214,3 +1214,39 @@ test('cooperating crash recovery fences a coherent synthetic SQLite and media ba
     assert.equal(recovered.calls.length,0);
   }finally{restored.close();}
 });
+
+test('strict identity gallery option preserves raw membership without changing playback defaults or duplicate evidence',t=>{
+  const f=fixture(t), values=[true,false,undefined,null,'true',1,{}];
+  const items=values.map((loved,i)=>({id:'MEM'+i,loved})).concat([{id:'MEM0',loved:false}]);
+  fs.writeFileSync(f.cache,JSON.stringify(items));const before=fs.readFileSync(f.cache,'utf8');
+  const identity=f.getCachedMediaItemsForIdentity({preserveMembership:true});
+  assert.deepEqual(identity.map(row=>row.loved),items.map(row=>row.loved));
+  assert.equal(identity.filter(row=>row.id==='MEM0').length,2);
+  assert.deepEqual(f.getCachedMediaItemsForIdentity().map(row=>row.loved),[true,false,false,false,false,false,false,false]);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);assert.equal(f.calls.length,0);
+});
+
+test('manual Gallery and Google-cache scope agree on recorded membership',t=>{
+  const {DatabaseSync}=require('node:sqlite'),{randomUUID}=require('node:crypto');
+  const {initializeManualFeedStore}=require('./manualFeedStore.js'),{createManualFeedService}=require('./manualFeedService.js');
+  const {projectPermanentGallery}=require('../domain/permanentGallery.js');
+  const f=fixture(t),db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  const values=[true,false,undefined,null,'invalid'];
+  const rows=values.map((loved,i)=>({id:'MEMPARITY'+i,loved}));
+  fs.writeFileSync(f.cache,JSON.stringify(rows));const before=fs.readFileSync(f.cache,'utf8');
+  const store=initializeManualFeedStore(db);
+  const service=createManualFeedService({store,observeOwners:({preserveMembership=false}={})=>({
+    local:{status:'available',collections:{}},
+    google:{status:'available',items:f.getCachedMediaItemsForIdentity({preserveMembership})}
+  })});
+  const feed=service.create({requestId:randomUUID(),name:'Gallery parity',
+    members:rows.map(row=>({source:'google',id:row.id}))});
+  const manualScope='manual:'+feed.id;
+  const common={collections:{},googlePhotos:f.getCachedMediaItems({readOnly:true,includeUnavailable:true,preserveMembership:true}),
+    manualGallery:service.gallerySnapshot(manualScope),page:1,pageSize:24};
+  const manual=projectPermanentGallery({...common,scope:manualScope});
+  const original=projectPermanentGallery({...common,scope:'google-cache'});
+  assert.deepEqual(manual.photos.map(row=>row.membership),['true','false','unknown','unknown','unknown']);
+  assert.deepEqual(manual.photos.map(row=>row.membership),original.photos.map(row=>row.membership));
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);assert.equal(f.calls.length,0);
+});
