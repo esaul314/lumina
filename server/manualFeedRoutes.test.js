@@ -408,3 +408,63 @@ test('explicit local cache check returns bounded aggregate without private ident
   assert.equal((await f.request('GET','/unknown/cache')).status,400);
   assert.equal((await f.request('GET','/1d850243-3496-41ed-872b-33845b0980e2/cache')).status,404);
 });
+
+test('identity journey keeps source-qualified references distinct across projections and refreshed observations',async t=>{
+  const {normalizePersistedSnapshot}=require('./config/collectionsCodec.js');
+  const {galleryPageRequest,projectPermanentGallery}=require('./domain/permanentGallery.js');
+  const {projectPhotoCuration}=require('./domain/photoCuration.js');
+  const {photoCommentKey,readPhotoComments}=require('./domain/photoComments.js');
+  const f=await fixture(t), oldUrl='/api/google-photos/media/g1?w=100', freshUrl='/api/google-photos/media/g1?w=200';
+  const shared='https://images.example.test/shared.jpg', other='https://images.example.test/other.jpg';
+  const raw={feeds:{A:[{url:shared,title:'Same title',rating:3,loved:true,localReferenceId:'row-a',comment:'PRIVATE-ROW-COMMENT',extra:{preserve:'fixture'}}],
+    B:[{url:shared,title:'Same title',rating:8,loved:true,localReferenceId:'row-b'},
+      {url:other,title:'Same title',rating:6,loved:true,localReferenceId:'row-c'}]},
+    privatePhotoComments:{version:1,entries:{'google:g1':'PRIVATE-COMMENT'}},custom:{preserve:true}};
+  const rawBefore=structuredClone(raw);
+  const normalized=normalizePersistedSnapshot(raw,{defaultCollections:{},defaultState:{},buildFeedConfigsFromKeywords:()=>({})});
+  assert.equal(normalized.duplicatesDetected,true);
+  const normalizedBefore=structuredClone(normalized.collections);
+  assert.deepEqual(normalized.collections.A[0].extra,{preserve:'fixture'});
+  assert.deepEqual(normalized.collections.A.map(row=>row.localReferenceId),['row-a']);
+  assert.deepEqual(normalized.collections.B.map(row=>row.localReferenceId),['row-b','row-c']);
+  const current=projectPhotoCuration({url:shared,collections:normalized.collections,persisted:normalized.collections});
+  assert.equal(current.count,2);assert.deepEqual(current.occurrences.map(row=>row.savedScore),[3,8]);
+  const gallery=projectPermanentGallery({collections:normalized.collections,...galleryPageRequest({scope:'permanent'})});
+  assert.equal(gallery.matching,2,'exact URL duplicates collapse for browsing, same title alone does not');
+  assert.deepEqual(new Set(gallery.photos.map(row=>row.url)),new Set([shared,other]));
+  const key=photoCommentKey({url:oldUrl});assert.equal(key,photoCommentKey({url:freshUrl}));
+  assert.equal(readPhotoComments(raw.privatePhotoComments).entries[key],'PRIVATE-COMMENT');
+  assert.deepEqual(raw,rawBefore,'raw snapshot remains unchanged');
+  assert.deepEqual(normalized.collections,normalizedBefore,'identity projections do not mutate normalized rows');
+
+  const owners={local:{status:'available',collections:structuredClone(normalized.collections)},
+    google:{status:'available',items:[{id:'g1',url:oldUrl,secret:'PRIVATE-GOOGLE'}]}};
+  f.update(owners);
+  const payload={requestId:'75f2a975-826c-4cb2-8813-f30c94ff7031',name:'Integrated fixture',
+    members:[{source:'local',id:'row-a'},{source:'local',id:'row-b'},{source:'google',id:'g1'}]};
+  const beforeSelection={observations:[{scope:'google-cache',url:oldUrl}]};
+  const resolved=await f.request('POST','/resolve-google-selection',beforeSelection);
+  assert.equal(resolved.status,200);
+  const created=await f.request('POST','',payload);assert.equal(created.status,201);
+  const id=created.body.id;
+  const stored=JSON.stringify(f.db.prepare('SELECT source,source_id,ordinal FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(id));
+  const changes=f.db.prepare('SELECT total_changes() AS count').get().count;
+  owners.google.items[0].url=freshUrl;
+  const stale=await f.request('POST','/resolve-google-selection',beforeSelection);
+  assert.equal(stale.status,409,'new selections revalidate the exact observed URL');
+  let read=await f.request('GET','/'+id);
+  assert.equal(read.status,200);assert.deepEqual(read.body.members.map(row=>row.status),['resolved','resolved','resolved']);
+  assert(!read.raw.includes('PRIVATE-ROW-COMMENT')&&!read.raw.includes('PRIVATE-GOOGLE'));
+  owners.google.items.push({id:'g1',url:freshUrl});
+  read=await f.request('GET','/'+id);
+  assert.deepEqual(read.body.members.map(row=>row.status),['resolved','resolved','ambiguous']);
+  owners.google.items.pop();
+  owners.local.collections.A[0]={...owners.local.collections.A[0],localReferenceId:undefined};
+  read=await f.request('GET','/'+id);
+  assert.deepEqual(read.body.members.map(row=>row.status),['missing','resolved','resolved'],
+    'matching URL without the expired reference cannot silently re-associate');
+  assert.equal(JSON.stringify(f.db.prepare('SELECT source,source_id,ordinal FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(id)),stored,
+    'observation never rewrites saved feed membership');
+  assert.equal(f.db.prepare('SELECT total_changes() AS count').get().count,changes,'subsequent observations issue no SQLite row writes');
+  assert.deepEqual(raw,rawBefore);
+});
