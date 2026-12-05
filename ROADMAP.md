@@ -12,6 +12,15 @@ trustworthy image identity and Gallery curation, and durable manual feeds. Exemp
 functional and declarative implementation is a central objective: favor clear
 pure transformations and composition while keeping side effects explicit.
 
+### Snapshot-extension preservation — source increment
+
+The collection snapshot writer now preserves unowned top-level JSON member source
+ranges, including large numeric lexemes and duplicate names. Managed sections,
+including private comments, retain their existing serialization behavior. This
+does not preserve unknown fields inside managed sections or fence independent
+writers. The pinned parser must be installed and native startup and rollback
+qualified before deployment; an isolated dependency install is not that proof.
+
 ### Local curation in 1.1.105
 
 The Gallery can review a batch rating or unrating for up to 20 selected local

@@ -4,6 +4,20 @@ Use the declared Node runtime on the authoritative host. This helper is a small
 stdlib-only input check, not a test runner, approval gate, deployment tool or
 replacement for the candidate-verification policy in CONVENTIONS.md.
 
+## Runtime dependency handoff for collection preservation
+
+The collection codec requires the lockfile-pinned `jsonc-parser` at module load.
+Before deploying source that contains this dependency, stage and verify the
+production dependency set from the same package/lockfile; source-and-assets-only
+promotion is insufficient. A missing dependency prevents normal application
+startup. Keep a verified path to restore the prior source and its compatible
+node_modules without overwriting newer user data. A clean isolated `npm ci
+--omit=dev --ignore-scripts` is useful evidence, but does not by itself prove the
+live service's resolution, actual startup or rollback. For unknown top-level JSON
+extensions the codec uses source ranges; known sections, including the existing
+private-comment document, retain their established serialization semantics.
+Direct or older writers that ignore the shared owner remain outside its guarantee.
+
 ## Capture and verify
 
 From the repository root, after required checks pass and before review:

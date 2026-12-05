@@ -1,6 +1,8 @@
 // @ts-check
 
 const fs = require('fs');
+const { parseTree } = require('jsonc-parser');
+if (typeof parseTree !== 'function') throw new Error('Collection JSON parser unavailable.');
 const { writeAtomicFile: writeCollectionsFile } = require('./atomicFile.js');
 const { normalizeKeywordEntries } = require('../utils/keywordSpecs.js');
 const { normalizeUnratedPlaybackWeight } = require('../utils/photoPolicy.js');
@@ -386,13 +388,21 @@ function loadCollectionsSnapshot({ jsonPath, defaultCollections, defaultState, b
   }
 }
 
+// Keys owned by buildPersistedSnapshot; everything else belongs to another owner.
+// Keep this list aligned with the fully populated snapshot contract test.
+const managedSnapshotKeys = new Set(['unratedPlaybackWeight', 'lastUpdated', 'lastFeedUpdated', 'feeds',
+  'widgets', 'searchKeywords', 'feedConfigs', 'poolPolicies', 'locationSettings', 'visionConfig',
+  'scaleMode', 'splitPortrait', 'splitCropPercent', 'excludedKeywords']);
+
 function saveCollectionsSnapshot({ jsonPath, collections, state, lastFeedUpdated, rejectDuplicateUrls = false, previousCollections }) {
   if (process.env.NODE_ENV === 'test') {
     return;
   }
 
   // ponytail: retain private annotations in this existing store, not state/rows.
-  const current = fs.existsSync(jsonPath) ? JSON.parse(fs.readFileSync(jsonPath, 'utf8')) : {};
+  const currentBytes = fs.existsSync(jsonPath) ? fs.readFileSync(jsonPath) : null;
+  const currentText = currentBytes === null ? null : currentBytes.toString('utf8');
+  const current = currentText === null ? {} : JSON.parse(currentText);
   // ponytail: one shape check protects both persisted and proposed rows from lossy projection.
   const validFeeds = (feeds) => feeds && typeof feeds === 'object' && !Array.isArray(feeds)
     && Object.values(feeds).every((photos) => Array.isArray(photos)
@@ -411,14 +421,52 @@ function saveCollectionsSnapshot({ jsonPath, collections, state, lastFeedUpdated
     throw Object.assign(new Error('Duplicate photo URLs prevent this collection save. Changes may already be in memory.'), { code: 'DUPLICATE_COLLECTION_URLS' });
   }
   const persistedFeedTimestamp = lastFeedUpdated ?? current.lastFeedUpdated ?? 0;
+  // ponytail: preserve the existing comment-owner semantics without parsing
+  // an AST on ordinary saves. Truly unowned fields require original source
+  // ranges: JSON.parse would round large numbers and collapse duplicate keys.
   const privateMetadata = Object.hasOwn(current, 'privatePhotoComments')
     ? { privatePhotoComments: current.privatePhotoComments } : {};
+  const unownedKeys = Object.keys(current).filter(key => !managedSnapshotKeys.has(key) && key !== 'privatePhotoComments');
+  let unownedMembers = [];
+  if (unownedKeys.length) {
+    try { new TextDecoder('utf-8', {fatal:true}).decode(currentBytes); }
+    catch { throw new Error('Cannot safely preserve unknown collection fields.'); }
+    const errors = [];
+    const tree = parseTree(currentText, errors, {disallowComments:true,allowTrailingComma:false});
+    if (errors.length || tree?.type !== 'object' || !Array.isArray(tree.children)) throw new Error('Cannot safely preserve unknown collection fields.');
+    const members = tree.children.filter(property => property.type === 'property' && property.children?.length === 2);
+    if (members.length !== tree.children.length) throw new Error('Cannot safely preserve unknown collection fields.');
+    const unowned = members.filter(property => !managedSnapshotKeys.has(property.children[0].value)
+      && property.children[0].value !== 'privatePhotoComments');
+    const found = new Set(unowned.map(property => property.children[0].value));
+    if (unownedKeys.some(key => !found.has(key))) throw new Error('Cannot safely preserve unknown collection fields.');
+    try {
+      unownedMembers = unowned.map(property => {
+        const [keyNode, valueNode] = property.children;
+        const end = property.offset + property.length;
+        if (typeof keyNode.value !== 'string' || !Number.isSafeInteger(property.offset) || !Number.isSafeInteger(property.length)
+          || !Number.isSafeInteger(keyNode.offset) || !Number.isSafeInteger(keyNode.length)
+          || !Number.isSafeInteger(valueNode.offset) || !Number.isSafeInteger(valueNode.length)
+          || property.offset < 0 || property.length < 1 || end > currentText.length
+          || keyNode.offset !== property.offset || valueNode.offset < keyNode.offset + keyNode.length
+          || valueNode.offset + valueNode.length !== end
+          || !/^[\t\n\r ]*[,}]/.test(currentText.slice(end))
+          || JSON.parse(currentText.slice(keyNode.offset, keyNode.offset + keyNode.length)) !== keyNode.value) {
+          throw new Error('Invalid source range.');
+        }
+        const member = currentText.slice(property.offset, end), checked = JSON.parse(`{${member}}`);
+        if (Object.keys(checked).length !== 1 || !Object.hasOwn(checked, keyNode.value)) throw new Error('Invalid source member.');
+        return member;
+      });
+    } catch { throw new Error('Cannot safely preserve unknown collection fields.'); }
+  }
+  const owned = JSON.stringify({ ...buildPersistedSnapshot(collections, stateWithFeedTimestamp(state, persistedFeedTimestamp)), ...privateMetadata }, null, 2);
+  const serialized = unownedMembers.length ? `{${unownedMembers.join(',')},${owned.slice(1)}` : owned;
+  if (unownedMembers.length) {
+    try { JSON.parse(serialized); } catch { throw new Error('Cannot safely preserve unknown collection fields.'); }
+  }
+  writeCollectionsFile(jsonPath, serialized, fs);
 
-  writeCollectionsFile(
-    jsonPath,
-    JSON.stringify({ ...buildPersistedSnapshot(collections, stateWithFeedTimestamp(state, persistedFeedTimestamp)), ...privateMetadata }, null, 2),
-    fs
-  );
 }
 
 /**
