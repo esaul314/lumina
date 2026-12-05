@@ -2916,6 +2916,19 @@ exact URL, and are not returned in gallery rows. The multi-owner fixture in
 `server/domain/permanentGallery.test.js` characterizes these read-only boundaries;
 it does not establish provider health, durable identity or manual-feed readiness.
 
+**Cross-owner synthetic identity journey:** The manual-feed HTTP/SQLite owner,
+snapshot normalization and Gallery, curation and comment-key projections were
+exercised together. A saved Google ID survives a changed proxy query, but an old
+observed URL cannot authorize a new selection; duplicate Google IDs are ambiguous.
+Distinct local occurrence references sharing a URL retain conflicting scores,
+while Gallery deduplicates that URL for browsing and URL-wide curation observes
+both. A matching URL cannot silently replace a missing local reference. The
+fixture checks source immutability, response redaction and no subsequent SQLite
+row writes. This is not provider refresh, crawler or comment-store integration,
+durable identity, cross-writer safety or a real-data migration. Local occurrence
+references are not cross-pool asset IDs; shared-versus-occurrence semantics and
+all-writer/rollback custody remain open.
+
 **G0.2 — Preserve image identity and human work.** As a curator, retain comments,
 selection and manual-feed membership through refresh, duplicates and changed URLs.
 NOT implementation-ready until a bounded identity decision is accepted. Current
