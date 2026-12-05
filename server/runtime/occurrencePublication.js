@@ -13,7 +13,8 @@ function readOccurrenceView(options, read = readPhotoCuration) {
   const runtime = occurrenceRuntimeFeeds(options.collections, options.normalizeFeeds);
   const persisted = occurrenceRuntimeFeeds(snapshot.feeds, options.normalizeFeeds);
   const editable = current.editable && runtime !== null && persisted !== null && isDeepStrictEqual(runtime, persisted);
-  const rows = Object.entries(options.collections).sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0)
+  // Saved positions and saved curation values must come from the same owner.
+  const rows = Object.entries(snapshot.feeds).sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0)
     .flatMap(([pool, values]) => values.flatMap((row,index) => row?.url === options.url ? [{pool,index}] : []));
   // ponytail: hash a large feed once per bounded read, not once per row.
   const observe = editable ? createOccurrenceObserver(options.collections) : null;

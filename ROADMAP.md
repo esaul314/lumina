@@ -12,6 +12,12 @@ trustworthy image identity and Gallery curation, and durable manual feeds. Exemp
 functional and declarative implementation is a central objective: favor clear
 pure transformations and composition while keeping side effects explicit.
 
+### In development
+
+Version 1.1.105-dev.0 aligns saved occurrence positions and values when runtime
+and saved collections diverge. Such views remain read-only; this does not add
+external-writer coordination or durable photo identity. Not deployed.
+
 ### Opt-in manual-feed pilot
 
 Version 1.1.104 lets a curator choose which missing Google references to remove,

@@ -137,6 +137,22 @@ test('uncertain disk/runtime divergence stays read-only and does not rewrite', t
   assert.equal(fs.readFileSync(f.jsonPath,'utf8'),bytes);assert.deepEqual(f.state,original);assert.deepEqual(f.events,[]);
 });
 
+for (const [name, change] of [
+  ['extra runtime row', feeds => feeds.A.push({url:'same',rating:9})],
+  ['missing runtime row', feeds => feeds.A.splice(1,1)],
+  ['reordered runtime rows', feeds => feeds.A.reverse()],
+  ['malformed unrelated runtime pool', feeds => { feeds.B=null; }]
+]) test(`divergent ${name} displays saved occurrences without authorizing edits`, t => {
+  const f=fixture(t), before=fs.readFileSync(f.jsonPath,'utf8');
+  change(f.collections);
+  const view=readOccurrenceView({jsonPath:f.jsonPath,url:'same',collections:f.collections});
+  assert.equal(view.editable,false);assert.equal(view.count,2);
+  assert.deepEqual(view.occurrences.map(({pool,index,savedScore})=>({pool,index,savedScore})),[
+    {pool:'A',index:0,savedScore:5},{pool:'A',index:1,savedScore:6}]);
+  assert.ok(view.occurrences.every(row=>row.expected===null && row.savedExpected===null));
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),before);assert.deepEqual(f.events,[]);
+});
+
 test('bounded occurrence reads fingerprint the full feed once', () => {
   const {createOccurrenceObserver} = require('../domain/occurrenceCuration.js');
   let serializations=0;
