@@ -694,3 +694,172 @@ test('feed deletion refuses an async selection check without an unhandled reject
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(store.read(made.id), before);
 });
+
+test('reserved local-reference inventory includes shared and missing members, not Google IDs',t=>{
+  const {db,store}=fixture(t), input=sample();
+  store.create(input,allowFixtureSources);
+  store.create({...input,requestId:'1d850243-3496-41ed-872b-33845b0980e2',name:'Another set',
+    members:[{source:'local',id:'local-1'},{source:'local',id:'missing-local'},{source:'google',id:'local-1'}]},allowFixtureSources);
+  const before=db.prepare('SELECT total_changes() AS count').get().count;
+  const result=store.withLocalReferenceInventory(inventory=>{
+    assert.deepEqual(inventory,{status:'available',complete:true,ids:['local-1','missing-local']});
+    return 'observed';
+  });
+  assert.equal(result,'observed');assert.equal(db.prepare('SELECT total_changes() AS count').get().count,before);
+  db.exec("PRAGMA foreign_keys=OFF; INSERT INTO manual_feed_members(feed_id,ordinal,source,source_id) VALUES('2d850243-3496-41ed-872b-33845b0980e2',0,'local','orphan-local'); PRAGMA foreign_keys=ON;");
+  let invoked=false;
+  assert.throws(()=>store.withLocalReferenceInventory(()=>{invoked=true;}),/inventory/i);
+  assert.equal(invoked,false,'orphaned rows must be detected before callback');
+});
+
+test('reserved local-reference inventory holds SQLite writer admission only during synchronous callback',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-inventory-lock-'));
+  const first=new DatabaseSync(path.join(dir,'feeds.sqlite3')),second=new DatabaseSync(path.join(dir,'feeds.sqlite3'));
+  t.after(()=>{second.close();first.close();fs.rmSync(dir,{recursive:true,force:true});});
+  second.exec('PRAGMA busy_timeout=0');const store=initializeManualFeedStore(first);
+  store.withLocalReferenceInventory(inventory=>{
+    assert.deepEqual(inventory,{status:'available',complete:true,ids:[]});
+    assert.throws(()=>second.exec('BEGIN IMMEDIATE'),/locked|busy/i);
+  });
+  second.exec('BEGIN IMMEDIATE');second.exec('ROLLBACK');
+  assert.throws(()=>store.withLocalReferenceInventory(()=>{throw new Error('fixture failure');}),{code:'unconfirmed'});
+  assert.throws(()=>store.withLocalReferenceInventory(()=>store.withLocalReferenceInventory(()=>{})),{code:'unconfirmed'});
+  second.exec('BEGIN IMMEDIATE');second.exec('ROLLBACK');
+});
+
+test('reserved local-reference inventory refuses malformed or oversized data before callback',t=>{
+  const {db,store}=fixture(t), input=sample();let invoked=false;
+  assert.equal(typeof store.withLocalReferenceInventory,'function');
+  store.create(input,allowFixtureSources);
+  db.exec("PRAGMA ignore_check_constraints=ON; UPDATE manual_feed_members SET source='unknown' WHERE ordinal=0; PRAGMA ignore_check_constraints=OFF;");
+  assert.throws(()=>store.withLocalReferenceInventory(()=>{invoked=true;}),/inventory/i);assert.equal(invoked,false);
+  db.exec("PRAGMA ignore_check_constraints=ON; UPDATE manual_feed_members SET source='local',source_id='' WHERE ordinal=0; PRAGMA ignore_check_constraints=OFF;");
+  assert.throws(()=>store.withLocalReferenceInventory(()=>{invoked=true;}),/inventory/i);assert.equal(invoked,false);
+  db.exec("UPDATE manual_feed_members SET source_id=CAST(X'80' AS TEXT) WHERE ordinal=0;");
+  assert.throws(()=>store.withLocalReferenceInventory(()=>{invoked=true;}),/inventory/i);assert.equal(invoked,false);
+  db.exec("BEGIN; DELETE FROM manual_feed_members; WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<40000) INSERT INTO manual_feed_members(feed_id,ordinal,source,source_id) SELECT (SELECT id FROM manual_feeds LIMIT 1),i,'local',printf('row-%d',i) FROM n; COMMIT;");
+  assert.throws(()=>store.withLocalReferenceInventory(()=>{invoked=true;}),/inventory/i);assert.equal(invoked,false);
+  db.exec('DELETE FROM manual_feed_members WHERE ordinal=40000');
+  assert.equal(store.withLocalReferenceInventory(inventory=>inventory.ids.length),40000,'the exact supported bound remains complete');
+});
+
+test('reserved local-reference inventory refuses asynchronous callbacks and releases its transaction',async t=>{
+  const {db,store}=fixture(t);
+  assert.throws(()=>store.withLocalReferenceInventory(()=>Promise.reject(new Error('fixture rejected'))),{code:'unconfirmed'});
+  await new Promise(resolve=>setImmediate(resolve));
+  db.exec('BEGIN IMMEDIATE');db.exec('ROLLBACK');
+  assert.throws(()=>store.withLocalReferenceInventory(null),/callback/i);
+});
+
+test('reserved local-reference inventory preserves an uncertain JSON assignment and later feed retry',t=>{
+  const {assignLocalReference}=require('../config/collectionsCodec.js');
+  const {observeOccurrence,observeSavedDocument}=require('../domain/occurrenceCuration.js');
+  const previous=process.env.NODE_ENV;delete process.env.NODE_ENV;
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-inventory-partial-'));
+  const jsonPath=path.join(dir,'collections.json'),db=new DatabaseSync(path.join(dir,'feeds.sqlite3'));
+  t.after(()=>{db.close();fs.rmSync(dir,{recursive:true,force:true});if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;});
+  let loseCommit=false;
+  const adapter={prepare:db.prepare.bind(db),exec(sql){const result=db.exec(sql);
+    if(sql==='COMMIT'&&loseCommit){loseCommit=false;throw new Error('fixture lost commit acknowledgement');}return result;}};
+  const store=initializeManualFeedStore(adapter),url='fixture-photo',feeds={A:[{url,rating:7,title:'PRIVATE-FIXTURE'},{url:'other-photo',rating:4}]};
+  const raw=Buffer.from(JSON.stringify({feeds}));fs.writeFileSync(jsonPath,raw);
+  const target={url,pool:'A',index:0},id='75f2a975-826c-4cb2-8813-f30c94ff7031';
+  const request={...target,id,expected:observeOccurrence(feeds,target),savedExpected:observeSavedDocument(raw)};
+  const options={jsonPath,collections:feeds,externalCollections:{},externalSourcesComplete:true,googleProxy:false};
+  const prior=store.create({requestId:'9d850243-3496-41ed-872b-33845b0980e2',name:'Missing reference',members:[{source:'local',id}]},allowFixtureSources);
+  assert.equal(store.withLocalReferenceInventory(referenceInventory=>assignLocalReference({...options,referenceInventory},request)),null,
+    'a reference retained by a feed must not be assigned to another row');
+  assert.deepEqual(fs.readFileSync(jsonPath),raw);
+  const priorControl=store.readPlaybackControl(prior.id);store.deleteFeed(prior.id,priorControl.revision,()=>true);
+  loseCommit=true;
+  assert.throws(()=>store.withLocalReferenceInventory(referenceInventory=>assignLocalReference({...options,referenceInventory},request)),{code:'unconfirmed'});
+  const saved=fs.readFileSync(jsonPath);assert.equal(JSON.parse(saved).feeds.A[0].localReferenceId,id);
+  const recovered=store.withLocalReferenceInventory(referenceInventory=>assignLocalReference({...options,referenceInventory},request));
+  assert.equal(recovered.status,'confirmed');assert.deepEqual(fs.readFileSync(jsonPath),saved);
+  const target2={url:'other-photo',pool:'A',index:1},id2='3d850243-3496-41ed-872b-33845b0980e2';
+  const request2={...target2,id:id2,expected:observeOccurrence(recovered.collections,target2),savedExpected:observeSavedDocument(saved)};
+  const options2={...options,collections:recovered.collections};
+  const lostRename={...fs,renameSync(from,to){fs.renameSync(from,to);throw new Error('fixture lost rename acknowledgement');}};
+  assert.throws(()=>store.withLocalReferenceInventory(referenceInventory=>assignLocalReference({...options2,referenceInventory,fsImpl:lostRename},request2)),{code:'unconfirmed'});
+  const saved2=fs.readFileSync(jsonPath);assert.equal(JSON.parse(saved2).feeds.A[1].localReferenceId,id2);
+  assert.equal(store.withLocalReferenceInventory(referenceInventory=>assignLocalReference({...options2,referenceInventory},request2)).status,'confirmed');
+  assert.deepEqual(fs.readFileSync(jsonPath),saved2);
+  const feed={requestId:'1d850243-3496-41ed-872b-33845b0980e2',name:'Fixture',members:[{source:'local',id}]};
+  db.exec("CREATE TRIGGER fail_fixture BEFORE INSERT ON manual_feed_members BEGIN SELECT RAISE(ABORT,'fixture failure'); END;");
+  assert.throws(()=>store.create(feed,allowFixtureSources),/fixture failure/);
+  assert.deepEqual(fs.readFileSync(jsonPath),saved2,'failed SQLite creation must not remove either assigned ID');
+  db.exec('DROP TRIGGER fail_fixture');const created=store.create(feed,allowFixtureSources);
+  assert.deepEqual(store.read(created.id).members,feed.members);
+  assert.deepEqual(store.create(feed,allowFixtureSources),{...created,reconciled:true});
+  assert.deepEqual(fs.readFileSync(jsonPath),saved2);
+});
+
+
+test('reserved local-reference inventory query failure refuses the callback and releases admission',t=>{
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());let fail=false,invoked=false;
+  const adapter={exec:db.exec.bind(db),prepare(sql){if(fail && sql.includes('FROM manual_feed_members m LEFT JOIN'))throw new Error('fixture query failure');return db.prepare(sql);}};
+  const store=initializeManualFeedStore(adapter);fail=true;
+  assert.throws(()=>store.withLocalReferenceInventory(()=>{invoked=true;}),/fixture query failure/);
+  assert.equal(invoked,false);fail=false;db.exec('BEGIN IMMEDIATE');db.exec('ROLLBACK');
+});
+
+test('reserved local-reference inventory composes with a synthetic process-lifetime flock',t=>{
+  const {spawnSync}=require('node:child_process');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-inventory-flock-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const lock=path.join(dir,'writer.lock');
+  const program=`const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+    const {spawnSync}=require('node:child_process'),{DatabaseSync}=require('node:sqlite');
+    const {acquireWriterOwnership}=require('./server/runtime/writerOwnership.js');
+    const {initializeManualFeedStore}=require('./server/services/manualFeedStore.js');
+    const {assignLocalReference}=require('./server/config/collectionsCodec.js');
+    const {observeOccurrence,observeSavedDocument}=require('./server/domain/occurrenceCuration.js');
+    const dir=process.argv[1],lock=path.join(dir,'writer.lock'),jsonPath=path.join(dir,'collections.json');
+    acquireWriterOwnership(lock);
+    const db=new DatabaseSync(path.join(dir,'feeds.sqlite3')),other=new DatabaseSync(path.join(dir,'feeds.sqlite3'));
+    try {
+      other.exec('PRAGMA busy_timeout=0');const store=initializeManualFeedStore(db),url='fixture';
+      const feeds={A:[{url,rating:6}]},raw=Buffer.from(JSON.stringify({feeds}));fs.writeFileSync(jsonPath,raw);
+      const target={url,pool:'A',index:0},id='75f2a975-826c-4cb2-8813-f30c94ff7031';
+      const request={...target,id,expected:observeOccurrence(feeds,target),savedExpected:observeSavedDocument(raw)};
+      const options={jsonPath,collections:feeds,externalCollections:{},externalSourcesComplete:true,googleProxy:false};
+      const result=store.withLocalReferenceInventory(referenceInventory=>{
+        assert.equal(spawnSync('/usr/bin/flock',['--nonblock',lock,'/usr/bin/true']).status,1);
+        assert.throws(()=>other.exec('BEGIN IMMEDIATE'),/locked|busy/i);
+        return assignLocalReference({...options,referenceInventory},request);
+      });
+      assert.equal(result.status,'assigned');assert.equal(JSON.parse(fs.readFileSync(jsonPath)).feeds.A[0].localReferenceId,id);
+      other.exec('BEGIN IMMEDIATE');other.exec('ROLLBACK');process.stdout.write('verified');
+    } finally {other.close();db.close();}`;
+  const environment={...process.env};delete environment.NODE_ENV;
+  const child=spawnSync(process.execPath,['-e',program,dir],{cwd:path.join(__dirname,'../..'),env:environment,encoding:'utf8'});
+  assert.equal(child.status,0,child.stderr);assert.equal(child.stdout,'verified');
+  assert.equal(spawnSync('/usr/bin/flock',['--nonblock',lock,'/usr/bin/true']).status,0,'the process exit releases the synthetic lock');
+});
+
+test('deleted feed receipt cannot prevent a stale create from binding a recycled local ID',t=>{
+  const {assignLocalReference}=require('../config/collectionsCodec.js');
+  const {observeOccurrence,observeSavedDocument}=require('../domain/occurrenceCuration.js');
+  const {createManualFeedService}=require('./manualFeedService.js');
+  const previous=process.env.NODE_ENV;delete process.env.NODE_ENV;
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-deleted-receipt-')),jsonPath=path.join(dir,'collections.json');
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>{db.close();fs.rmSync(dir,{recursive:true,force:true});if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;});
+  const store=initializeManualFeedStore(db),id='75f2a975-826c-4cb2-8813-f30c94ff7031';
+  const original={requestId:'1d850243-3496-41ed-872b-33845b0980e2',name:'Old feed',members:[{source:'local',id}]};
+  fs.writeFileSync(jsonPath,JSON.stringify({feeds:{A:[{url:'old-row',localReferenceId:id}]}}));
+  const service=createManualFeedService({store,observeOwners:()=>({local:{status:'available',collections:JSON.parse(fs.readFileSync(jsonPath)).feeds},
+    google:{status:'available',items:[]}})});
+  const old=service.create(original);assert.equal(service.read(old.id).members[0].status,'resolved');
+  assert.equal(JSON.parse(fs.readFileSync(jsonPath)).feeds.A[0].url,'old-row');
+  const control=store.readPlaybackControl(old.id);store.deleteFeed(old.id,control.revision,()=>true);
+  const feeds={A:[{url:'different-row'}]},raw=Buffer.from(JSON.stringify({feeds}));fs.writeFileSync(jsonPath,raw);
+  const target={url:'different-row',pool:'A',index:0};
+  const request={...target,id,expected:observeOccurrence(feeds,target),savedExpected:observeSavedDocument(raw)};
+  const options={jsonPath,collections:feeds,externalCollections:{},externalSourcesComplete:true,googleProxy:false};
+  const assigned=store.withLocalReferenceInventory(referenceInventory=>assignLocalReference({...options,referenceInventory},request));
+  assert.equal(assigned.status,'assigned','current inventory no longer contains the deleted feed reference');
+  const replay=service.create(original);
+  assert.equal(replay.reconciled,false,'deletion removed the old request receipt');assert.notEqual(replay.id,old.id);
+  assert.equal(service.read(replay.id).members[0].status,'resolved','the recycled ID now points at the different row');
+});
