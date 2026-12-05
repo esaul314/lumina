@@ -5,7 +5,7 @@ const {compileFunction}=require('node:vm'),{createRequire}=require('node:module'
 const filename=path.join(__dirname,'googlePhotos.js');
 const source=fs.readFileSync(filename,'utf8');
 const bytes=Buffer.from('Fixture media bytes');
-function fixture(t,{serviceSource=source,tokensState={accessToken:'fixture-access',expiry:Number.MAX_SAFE_INTEGER},onOpen=()=>{},disableDeadline=false,deadlineMs=40,ioEffects={},fetchImpl=async()=>({ok:true,arrayBuffer:async()=>bytes,headers:{get:()=> 'image/jpeg'}})}={}){
+function fixture(t,{manualFeeds=false,nodeEnv='isolated-media-fixture',serviceSource=source,tokensState={accessToken:'fixture-access',expiry:Number.MAX_SAFE_INTEGER},onOpen=()=>{},disableDeadline=false,deadlineMs=40,ioEffects={},fetchImpl=async()=>({ok:true,arrayBuffer:async()=>bytes,headers:{get:()=> 'image/jpeg'}})}={}){
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-media-containment-'));
   const media=path.join(directory,'google_photos_media'),cache=path.join(directory,'google_photos_cache.json');
   fs.mkdirSync(media);fs.writeFileSync(cache,'[]');
@@ -38,7 +38,7 @@ function fixture(t,{serviceSource=source,tokensState={accessToken:'fixture-acces
     ['module','require','__dirname','process','fetch','console','setTimeout','clearTimeout'],{filename})(
     moduleFixture,name=>name==='fs'?fixtureFs:name==='../config/env.js'
       ?{readEnvVar:()=>'',persistEnvVars:()=>assert.fail('Unexpected credential write')}:nativeRequire(name),
-    __dirname,{env:{NODE_ENV:'isolated-media-fixture',LUMINA_GOOGLE_PHOTOS_CACHE_PATH:cache}},
+    __dirname,{env:{NODE_ENV:nodeEnv,LUMINA_GOOGLE_PHOTOS_CACHE_PATH:cache,...(manualFeeds?{LUMINA_MANUAL_FEEDS_DIR:directory}:{})}},
     (...args)=>{calls.push(args);return fetchImpl(...args);},
     {log(){},warn:(...args)=>warnings.push(args),error(){}},schedule,cancel);
   t.after(()=>{
@@ -189,9 +189,9 @@ test('null/throwing batch items and network rejection do not stop later valid re
   assert.deepEqual(fs.readFileSync(path.join(f.media,'later.jpg')),bytes);
 });
 
-async function proxyServer(t,f){
+async function proxyServer(t,f,{routeSource}={}){
   const routesFile=path.resolve(__dirname,'../routes.js'),nativeRequire=createRequire(routesFile),moduleFixture={exports:{}};
-  compileFunction(fs.readFileSync(routesFile,'utf8'),['module','require'],{filename:routesFile})(
+  compileFunction(routeSource??fs.readFileSync(routesFile,'utf8'),['module','require'],{filename:routesFile})(
     moduleFixture,name=>name==='./services/googlePhotos.js'?f:name==='./services/weather.js'?{}:nativeRequire(name));
   const app=require('express')();
   moduleFixture.exports({app,state:{},collections:{},getWeatherData:()=>null,setWeatherData(){}});
@@ -232,7 +232,7 @@ test('actual proxy HTTP rejects encoded path vocabulary and serves a valid later
   fs.writeFileSync(outside,'HTTP outside sentinel');fs.writeFileSync(path.join(f.media,'valid.jpg'),bytes);
   for(const id of ['../outside','a\\b','/absolute','C:\\outside','%2e%2e%2foutside','%252e%252e%252foutside','nul\0id']){
     const response=await request(id);
-    assert.equal(response.status,502);
+    assert.equal(response.status,502);assert.equal(response.headers['cache-control'],'no-store');
     assert.deepEqual(JSON.parse(response.body),{error:'Failed to proxy Google Photos media item.'});
   }
   const valid=await request('valid');assert.equal(valid.status,200);assert.deepEqual(valid.body,bytes);
@@ -240,18 +240,27 @@ test('actual proxy HTTP rejects encoded path vocabulary and serves a valid later
   assert.equal(f.calls.length,0);assert.equal(fs.readFileSync(outside,'utf8'),'HTTP outside sentinel');
 });
 
-test('failed media responses are not cached and successful media remains private-cacheable',async t=>{
-  let fail=true;
+test('failed media response is no-store and a later successful response keeps private caching',async t=>{
+  let fail=true,calls=0;
   const request=await proxyServer(t,{fetchMediaItemBytes:async()=>{
-    if(fail)throw new Error('synthetic provider failure');
+    calls++;if(fail)throw new Error('PRIVATE-URL');
     return {buffer:bytes,contentType:'image/jpeg'};
   }});
-  const failed=await request('fixture');
-  assert.equal(failed.status,502);assert.equal(failed.headers['cache-control'],'no-store');
-  fail=false;
-  const recovered=await request('fixture');
+  const failed=await request('same');assert.equal(failed.status,502);assert.equal(failed.headers['cache-control'],'no-store');
+  assert.doesNotMatch(failed.body.toString(),/PRIVATE-URL/);
+  fail=false;const recovered=await request('same');
   assert.equal(recovered.status,200);assert.equal(recovered.headers['cache-control'],'private, max-age=300');
-  assert.deepEqual(recovered.body,bytes);
+  assert.equal(recovered.headers['content-type'],'image/jpeg');assert.deepEqual(recovered.body,bytes);assert.equal(calls,2);
+});
+
+test('pre-fix media error path fails the no-store oracle',async t=>{
+  const routeFile=path.resolve(__dirname,'../routes.js'),current=fs.readFileSync(routeFile,'utf8');
+  const modern="    (res) => {\n      res.setHeader('Cache-Control', 'no-store');\n      return sendError(res, 502, 'Failed to proxy Google Photos media item.');\n    }";
+  const old="    (res) => sendError(res, 502, 'Failed to proxy Google Photos media item.')";
+  const previous=current.replace(modern,old);assert.notEqual(previous,current);
+  const request=await proxyServer(t,{fetchMediaItemBytes:async()=>{throw new Error('fixture');}},{routeSource:previous});
+  const failed=await request('same');assert.equal(failed.status,502);
+  assert.notEqual(failed.headers['cache-control'],'no-store');
 });
 
 test('proxy HTTP hides provider error details that may contain a signed URL',async t=>{
@@ -718,6 +727,156 @@ test('strict cache edits preserve raw unrelated rows and refuse ambiguous or cor
   assert.equal(fs.readFileSync(f.cache,'utf8'),'{bad');
 });
 
+test('manual-feed metadata updates preserve unrelated ambiguous and unavailable rows',t=>{
+  const f=fixture(t,{manualFeeds:true});
+  const rows=[{id:'EDIT',rating:4,legacy:'keep'},{id:'DUP',rating:8},{id:'DUP',rating:9},{id:'UNAVAILABLE',rating:2}];
+  fs.writeFileSync(f.cache,JSON.stringify(rows));
+  assert.equal(f.updateCachedMediaItemMetadata('EDIT',{rating:7}).rating,7);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')),[{...rows[0],rating:7},...rows.slice(1)]);
+  const before=fs.readFileSync(f.cache,'utf8');
+  assert.throws(()=>f.updateCachedMediaItemMetadata('DUP',{rating:5}),/ambiguous/);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);
+  assert.equal(f.updateCachedMediaItemMetadata('MISSING',{rating:5}),null);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);
+});
+
+test('manual-feed refresh preserves unrelated rows and never guesses an ambiguous ID',t=>{
+  const exposing=source.replace('module.exports = {','module.exports = { updateCachedMediaItem, findCachedMediaItem,');
+  assert.notEqual(exposing,source);
+  const f=fixture(t,{manualFeeds:true,serviceSource:exposing});
+  const rows=[{id:'DUP',rating:8},{id:'DUP',rating:9},{id:'UNAVAILABLE',rating:4,loved:true}];
+  fs.writeFileSync(f.cache,JSON.stringify(rows));
+  assert.throws(()=>f.findCachedMediaItem('DUP'),/ambiguous/);
+  const recovered=f.findCachedMediaItem('UNAVAILABLE');
+  assert.equal(recovered.rating,4);assert.equal(recovered.loved,true);
+  f.updateCachedMediaItem({...recovered,googleBaseUrl:'https://lh3.googleusercontent.com/recovered'});
+  const saved=JSON.parse(fs.readFileSync(f.cache,'utf8'));
+  assert.deepEqual(saved.slice(0,2),rows.slice(0,2));assert.equal(saved[2].rating,4);assert.equal(saved[2].loved,true);
+  const before=fs.readFileSync(f.cache,'utf8');
+  assert.throws(()=>f.updateCachedMediaItem({id:'DUP',rating:10}),/ambiguous/);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);
+});
+
+test('manual-feed individual paths refuse padded-ID collisions without blocking unrelated edits',t=>{
+  const exposing=source.replace('module.exports = {','module.exports = { updateCachedMediaItem, findCachedMediaItem,');
+  assert.notEqual(exposing,source);
+  const f=fixture(t,{manualFeeds:true,serviceSource:exposing});
+  const rows=[{id:'DUP',rating:8},{id:' DUP ',rating:9},{id:'OK',rating:4}];
+  const before=JSON.stringify(rows), operations=[
+    ()=>f.findCachedMediaItem('DUP'),
+    ()=>f.updateCachedMediaItemMetadata('DUP',{rating:5}),
+    ()=>f.updateCachedMediaItem({id:'DUP',rating:5})
+  ];
+  const observations=operations.map(operation=>{
+    fs.writeFileSync(f.cache,before);
+    let error;try{operation();}catch(caught){error=caught;}
+    return {ambiguous:/ambiguous/.test(error?.message??''), unchanged:fs.readFileSync(f.cache,'utf8')===before};
+  });
+  assert.deepEqual(observations,operations.map(()=>({ambiguous:true,unchanged:true})));
+  assert.equal(f.updateCachedMediaItemMetadata('OK',{rating:7}).rating,7);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')),[...rows.slice(0,2),{...rows[2],rating:7}]);
+});
+
+test('manual-feed metadata path respects test-mode write suppression',t=>{
+  const f=fixture(t,{manualFeeds:true,nodeEnv:'test'});
+  const before=JSON.stringify([{id:'EDIT',rating:4},{id:'DUP',rating:8},{id:'DUP',rating:9}]);
+  fs.writeFileSync(f.cache,before);
+  assert.equal(f.updateCachedMediaItemMetadata('EDIT',{rating:7}).rating,7);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);
+});
+
+test('manual-feed real refresh repairs a unique source without collapsing other identities',async t=>{
+  const exposing=source.replace('module.exports = {','module.exports = { refreshCachedMediaItem,');
+  assert.notEqual(exposing,source);
+  const f=fixture(t,{manualFeeds:true,serviceSource:exposing,fetchImpl:async()=>({
+    ok:true,json:async()=>({mediaItems:[{id:'REPAIR',baseUrl:'https://lh3.googleusercontent.com/repaired',mimeType:'image/jpeg'}]})
+  })});
+  const rows=[{id:'DUP',rating:8},{id:'DUP',rating:9},{id:'REPAIR',rating:4,loved:true,isBroken:true,custom:'keep',googlePickerSessionId:'fixture-session'}];
+  fs.writeFileSync(f.cache,JSON.stringify(rows));
+  await assert.rejects(f.refreshCachedMediaItem('DUP'),/ambiguous/);
+  assert.equal(f.calls.length,0);
+  const repaired=await f.refreshCachedMediaItem('REPAIR');
+  assert.equal(repaired.rating,4);assert.equal(repaired.loved,true);
+  const saved=JSON.parse(fs.readFileSync(f.cache,'utf8'));
+  assert.deepEqual(saved.slice(0,2),rows.slice(0,2));assert.equal(saved[2].rating,4);assert.equal(saved[2].loved,true);
+  assert.equal(saved[2].isBroken,true);assert.equal(saved[2].custom,'keep');assert.equal(f.calls.length,1);
+});
+
+test('manual-feed Picker sync preserves ambiguous rows while repairing a unique photo',async t=>{
+  const f=fixture(t,{manualFeeds:true});
+  const rows=[{id:'DUP',rating:8},{id:'DUP',rating:9},{id:'REPAIR',rating:4,loved:true,custom:'keep'},
+    {id:'UNAVAILABLE',rating:2},{malformed:'retain'}];
+  fs.writeFileSync(f.cache,JSON.stringify(rows));
+  let cleaned=0,downloaded;
+  await f.syncGoogleAlbum('fixture-session',{
+    now:new Date('2026-12-04T00:00:00Z'),
+    listMediaItems:async()=>({mediaItems:[
+      {id:'REPAIR',baseUrl:'https://lh3.googleusercontent.com/repaired',mimeType:'image/jpeg'},
+      {id:'NEW',baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}]}),
+    cleanMediaFiles:()=>{cleaned++;},downloadMediaItems:async items=>{downloaded=items;}
+  });
+  const saved=JSON.parse(fs.readFileSync(f.cache,'utf8'));
+  assert.deepEqual(saved.filter(row=>row?.id==='DUP'),rows.slice(0,2));
+  assert.deepEqual(saved.find(row=>row?.id==='UNAVAILABLE'),rows[3]);
+  assert.deepEqual(saved.find(row=>row?.malformed),rows[4]);
+  const repaired=saved.find(row=>row?.id==='REPAIR');
+  assert.equal(repaired.rating,4);assert.equal(repaired.loved,true);assert.equal(repaired.custom,'keep');
+  assert.equal(repaired.googleBaseUrl,'https://lh3.googleusercontent.com/repaired');
+  assert.ok(saved.some(row=>row?.id==='NEW'));
+  assert.equal(cleaned,0,'unknown raw rows cannot authorize orphan deletion');
+  assert.deepEqual(downloaded.map(row=>row.id).sort(),['NEW','REPAIR']);assert.equal(f.calls.length,0);
+});
+
+test('manual-feed Picker sync refuses a selected ambiguous ID without changing the cache',async t=>{
+  const f=fixture(t,{manualFeeds:true});
+  const before=JSON.stringify([{id:'DUP',rating:8},{id:'DUP',rating:9},{id:'OTHER',rating:4}]);
+  fs.writeFileSync(f.cache,before);
+  let effects=0;
+  await assert.rejects(f.syncGoogleAlbum('fixture-session',{
+    listMediaItems:async()=>({mediaItems:[{id:'DUP',baseUrl:'https://lh3.googleusercontent.com/new'}]}),
+    cleanMediaFiles:()=>{effects++;},downloadMediaItems:async()=>{effects++;}
+  }),/ambiguous/);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);assert.equal(effects,0);
+});
+
+test('manual-feed sync applies retention to ordinary photos and retains unresolved evidence',async t=>{
+  const f=fixture(t,{manualFeeds:true});
+  const ordinary=Array.from({length:14},(_,i)=>({id:'PHOTO_'+i,googleBaseUrl:'https://lh3.googleusercontent.com/'+i}));
+  const anomalies=[{id:'DUP',rating:8},{id:'DUP',rating:9},{id:'UNAVAILABLE',rating:4}];
+  fs.writeFileSync(f.cache,JSON.stringify([...ordinary,...anomalies]));
+  let cleaned=0,downloaded;
+  await f.syncGoogleAlbum('fixture-session',{
+    now:new Date('2026-12-04T00:00:00Z'),poolPolicy:{maxPhotos:12},
+    listMediaItems:async()=>({mediaItems:[{id:'NEW',baseUrl:'https://lh3.googleusercontent.com/new'}]}),
+    cleanMediaFiles:()=>{cleaned++;},downloadMediaItems:async items=>{downloaded=items;}
+  });
+  const saved=JSON.parse(fs.readFileSync(f.cache,'utf8'));
+  assert.equal(saved.filter(row=>row?.id?.startsWith('PHOTO_')||row?.id==='NEW').length,12);
+  assert.deepEqual(saved.filter(row=>row?.id==='DUP'),anomalies.slice(0,2));
+  assert.deepEqual(saved.find(row=>row?.id==='UNAVAILABLE'),anomalies[2]);
+  assert.equal(cleaned,0,'unresolved rows defer orphan cleanup');assert.equal(downloaded.length,12);
+  // An explicit fixture repair clears the condition; no failure latch survives.
+  fs.writeFileSync(f.cache,JSON.stringify(saved.filter(row=>!['DUP','UNAVAILABLE'].includes(row.id))));
+  await f.syncGoogleAlbum('fixture-session',{
+    now:new Date('2026-12-04T00:00:00Z'),poolPolicy:{maxPhotos:12},
+    listMediaItems:async()=>({mediaItems:[]}),
+    cleanMediaFiles:()=>{cleaned++;},downloadMediaItems:async()=>{}
+  });
+  assert.equal(cleaned,1,'cleanup resumes after the underlying anomalies are repaired');
+});
+
+test('manual-feed sync refuses a padded-ID collision and preserves corrupt cache bytes',async t=>{
+  const f=fixture(t,{manualFeeds:true});
+  const before=JSON.stringify([{id:' DUP ',rating:8}]);fs.writeFileSync(f.cache,before);
+  const options={listMediaItems:async()=>({mediaItems:[{id:'DUP',baseUrl:'https://lh3.googleusercontent.com/new'}]}),
+    cleanMediaFiles:()=>assert.fail('unexpected cleanup'),downloadMediaItems:async()=>assert.fail('unexpected download')};
+  await assert.rejects(f.syncGoogleAlbum('fixture-session',options),/ambiguous/);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);
+  fs.writeFileSync(f.cache,'{bad');
+  await assert.rejects(f.syncGoogleAlbum('fixture-session',options));
+  assert.equal(fs.readFileSync(f.cache,'utf8'),'{bad');
+});
+
  test('strict cache edit leaves raw bytes intact on failed replacement',t=>{
   let fail=false;
   const f=fixture(t,{ioEffects:{renameSync:(perform)=>{if(fail)throw new Error('rename failed');return perform();}}});
@@ -802,4 +961,256 @@ test('saved authorization without a refresh credential does not contact Google',
   const f=fixture(t,{tokensState:{accessToken:'',refreshToken:'',expiry:0}});
   await assert.rejects(f.createPickerSessionUsingSavedAuthorization(),/Not authenticated/);
   assert.equal(f.calls.length,0);
+});
+
+test('strict identity observations retain duplicates and fail closed without cache repair',t=>{
+  const f=fixture(t),{createManualFeedService}=require('./manualFeedService.js');
+  const items=[{id:'DUP',url:'old-a',loved:true},{id:'DUP',url:'old-b',loved:false},{id:'UNIQUE',url:'old-c'}];
+  fs.writeFileSync(f.cache,JSON.stringify(items));
+  const before=fs.readFileSync(f.cache,'utf8'),ioBefore=f.io.length;
+  const rows=f.getCachedMediaItemsForIdentity();
+  assert.deepEqual(rows.map(row=>row.id),['DUP','DUP','UNIQUE']);
+  assert.equal(f.getCachedMediaItems({readOnly:true,includeUnavailable:true}).length,2,'legacy gallery projection hides duplicate');
+  const service=createManualFeedService({store:{},observeOwners:()=>({google:{status:'available',items:f.getCachedMediaItemsForIdentity()}})});
+  const observation=id=>({observations:[{scope:'google-cache',url:rows.find(row=>row.id===id).url}]});
+  assert.throws(()=>service.resolveGoogleSelection(observation('DUP')),{code:'unresolved-members'});
+  assert.deepEqual(service.resolveGoogleSelection(observation('UNIQUE')),[{source:'google',id:'UNIQUE'}]);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);assert.equal(f.calls.length,0);
+  assert.equal(f.io.slice(ioBefore).filter(([method])=>['writeFileSync','renameSync','unlinkSync'].includes(method)).length,0);
+  for(const invalid of ['{bad','{}','[null]']) {
+    fs.writeFileSync(f.cache,invalid);
+    assert.throws(()=>f.getCachedMediaItemsForIdentity());
+    assert.equal(fs.readFileSync(f.cache,'utf8'),invalid);
+  }
+  fs.unlinkSync(f.cache);
+  assert.throws(()=>f.getCachedMediaItemsForIdentity(),{code:'ENOENT'});
+  assert.equal(f.calls.length,0);
+});
+
+test('selected Gallery observation reaches strict Google owner and persists through the private API fixture',async t=>{
+  const f=fixture(t),express=require('express'),{randomUUID}=require('node:crypto');
+  const {pathToFileURL}=require('node:url'),{DatabaseSync}=require('node:sqlite');
+  const {createAccessBoundary}=require('../accessBoundary.js'),{createManualFeedRouter}=require('../manualFeedRoutes.js');
+  const {createManualFeedService}=require('./manualFeedService.js'),{initializeManualFeedStore}=require('./manualFeedStore.js');
+  const {emptyGallerySelection,updateGallerySelection}=await import(pathToFileURL(path.join(__dirname,'../../client/src/state/permanentGallery.js')));
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'FIXTURE',url:'legacy'}]));
+  const [row]=f.getCachedMediaItemsForIdentity();
+  const selected=updateGallerySelection(emptyGallerySelection(),{type:'add',scope:'Google Photos · retained cache',scopeId:'google-cache',
+    photos:[{url:row.url,title:'Fixture',pool:'Google Photos',exclusions:[]}]});
+  const db=new DatabaseSync(':memory:'),app=express(),server=http.createServer(app);
+  const access=createAccessBoundary({getPort:()=>server.address().port});
+  const service=createManualFeedService({store:initializeManualFeedStore(db),
+    observeOwners:()=>({local:{status:'available',collections:{}},google:{status:'available',items:f.getCachedMediaItemsForIdentity()}})});
+  app.use(access.middleware);app.use(express.json());app.use('/api/admin/manual-feeds',createManualFeedRouter({accessMiddleware:access.middleware,service}));
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));db.close();});
+  const origin='http://127.0.0.1:'+server.address().port;
+  const post=async (suffix,body)=>fetch(origin+'/api/admin/manual-feeds'+suffix,{method:'POST',
+    headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const observations=selected.items.map(item=>({scope:item.observedScopeId,url:item.url}));
+  const resolved=await post('/resolve-google-selection',{observations});
+  assert.equal(resolved.status,200);const {members}=await resolved.json();
+  assert.deepEqual(members,[{source:'google',id:'FIXTURE'}]);
+  const input={requestId:randomUUID(),name:'Fixture set',members};
+  const preview=await post('/preview',input);assert.equal(preview.status,200);assert.equal((await preview.json()).canCreate,true);
+  const created=await post('',input);assert.equal(created.status,201);const saved=await created.json();
+  assert.equal(saved.playbackEnabled,false);
+  const read=await fetch(origin+'/api/admin/manual-feeds/'+saved.id);
+  assert.equal(read.status,200);assert.equal((await read.json()).members[0].status,'resolved');
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'FIXTURE'},{id:'FIXTURE'}]));
+  assert.equal((await post('/resolve-google-selection',{observations})).status,409);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n,1);
+  assert.equal(f.calls.length,0);
+});
+
+test('quiescent synthetic backup restores manual membership, Google metadata and local bytes together',async t=>{
+  const {DatabaseSync,backup}=require('node:sqlite'),{randomUUID}=require('node:crypto');
+  const {initializeManualFeedStore}=require('./manualFeedStore.js');
+  const {createManualFeedService}=require('./manualFeedService.js');
+  const source=fixture(t),restored=fixture(t);
+  const rows=[
+    {id:'fixture_first',googleBaseUrl:'https://lh3.googleusercontent.com/fixture-first',rating:7,loved:true,cropPercent:35,mimeType:'image/jpeg'},
+    {id:'fixture_second',googleBaseUrl:'https://lh3.googleusercontent.com/fixture-second',rating:4,loved:false,mimeType:'image/jpeg'}
+  ];
+  const originals=[Buffer.from('synthetic first bytes'),Buffer.from('synthetic second bytes')];
+  fs.writeFileSync(source.cache,JSON.stringify(rows));
+  rows.forEach((row,index)=>fs.writeFileSync(path.join(source.media,row.id+'.jpg'),originals[index]));
+  const live=new DatabaseSync(path.join(source.directory,'feeds.sqlite'));
+  let recovered;
+  try{
+    live.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0');
+    const store=initializeManualFeedStore(live);
+    const owner=createManualFeedService({store,observeOwners:()=>({
+      local:{status:'available',collections:{}},google:{status:'available',items:source.getCachedMediaItemsForIdentity()}
+    })});
+    const created=owner.create({requestId:randomUUID(),name:'Recovery fixture',members:rows.map(({id})=>({source:'google',id}))});
+    owner.setPlaybackControl(created.id,true,owner.readPlaybackControl(created.id).revision);
+    const snapshot=path.join(source.directory,'snapshot');fs.mkdirSync(snapshot,{mode:0o700});
+    const savedDb=path.join(snapshot,'feeds.sqlite');fs.closeSync(fs.openSync(savedDb,'wx',0o600));
+    // No fixture writer runs while this metadata/media/SQLite snapshot is captured.
+    fs.copyFileSync(source.cache,path.join(snapshot,'google_photos_cache.json'));
+    rows.forEach(row=>fs.copyFileSync(path.join(source.media,row.id+'.jpg'),path.join(snapshot,row.id+'.jpg')));
+    await backup(live,savedDb);
+    rows[0].rating=2;fs.writeFileSync(source.cache,JSON.stringify(rows));
+    fs.writeFileSync(path.join(source.media,rows[0].id+'.jpg'),'later original bytes');
+    const later=owner.create({requestId:randomUUID(),name:'Later feed',members:[{source:'google',id:rows[1].id}]});
+
+    fs.copyFileSync(path.join(snapshot,'google_photos_cache.json'),restored.cache);
+    rows.forEach(row=>fs.copyFileSync(path.join(snapshot,row.id+'.jpg'),path.join(restored.media,row.id+'.jpg')));
+    const restoredDb=path.join(restored.directory,'feeds.sqlite');fs.copyFileSync(savedDb,restoredDb);
+    recovered=new DatabaseSync(restoredDb);
+    const restoreStore=initializeManualFeedStore(recovered);
+    const restoreOwner=createManualFeedService({store:restoreStore,observeOwners:()=>({
+      local:{status:'available',collections:{}},google:{status:'available',items:restored.getCachedMediaItemsForIdentity()}
+    })});
+    assert.equal(recovered.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+    assert.equal(restoreStore.read(later.id),null);
+    assert.equal(store.read(later.id).name,'Later feed');
+    const projection=restoreOwner.playbackSnapshot([created.id]);
+    const photos=projection.collections['manual:'+created.id];
+    assert.equal(projection.availability['manual:'+created.id],'resolved');
+    assert.deepEqual(photos.map(row=>row.id),['fixture_first','fixture_second']);
+    assert.deepEqual(photos.map(row=>row.rating),[7,4]);
+    assert.equal(photos[0].loved,true);assert.equal(photos[0].cropPercent,35);
+    assert.deepEqual((await restored.fetchMediaItemBytes(rows[0].id)).buffer,originals[0]);
+    assert.deepEqual((await restored.fetchMediaItemBytes(rows[1].id)).buffer,originals[1]);
+    assert.equal(restored.calls.length,0);assert.equal(source.calls.length,0);
+    assert.equal(JSON.parse(fs.readFileSync(source.cache,'utf8'))[0].rating,2);
+    assert.equal(fs.readFileSync(path.join(source.media,rows[0].id+'.jpg'),'utf8'),'later original bytes');
+  }finally{recovered?.close();live.close();}
+});
+
+test('cooperating crash recovery fences a coherent synthetic SQLite and media backup', {timeout:30000}, async t=>{
+  const {spawn,spawnSync}=require('node:child_process'),{once}=require('node:events');
+  const {DatabaseSync}=require('node:sqlite');
+  const {initializeManualFeedStore}=require('./manualFeedStore.js');
+  const {createManualFeedService}=require('./manualFeedService.js');
+  let writer,backupProcess;
+  t.after(async()=>{
+    for(const child of [writer,backupProcess])if(child && child.exitCode===null && child.signalCode===null){child.kill('SIGKILL');await once(child,'exit');}
+  });
+  const input=fixture(t),recovered=fixture(t),lock=path.join(input.directory,'writer.lock');
+  fs.chmodSync(input.cache,0o600);fs.chmodSync(recovered.cache,0o600);
+  const database=path.join(input.directory,'feeds.sqlite'),history=path.join(input.directory,'sensor_history.db'),snapshot=path.join(input.directory,'snapshot');
+  const ownerModule=path.join(__dirname,'../runtime/writerOwnership.js'),storeModule=path.join(__dirname,'manualFeedStore.js');
+  const historyModule=path.join(__dirname,'sensorHistory.js');
+  const originals=['first fixture bytes','second fixture bytes'];
+  const fixtureFiles={
+    'curated_collections.json':JSON.stringify({feeds:{Fixture:[{url:'fixture-local',rating:7}]},privatePhotoComments:{'url:fixture-local':'fixture comment'}}),
+    'active_categories.json':JSON.stringify({categories:['Fixture']}),
+    'config.json':JSON.stringify({fixture:true}),
+    'analysis_cache.json':JSON.stringify({fixture:'prior'}),
+    '.env':'FIXTURE_TOKEN=synthetic-only\n'
+  };
+  const childOptions={stdio:['pipe','pipe','pipe']};
+  const start=(script,args)=>spawn(process.execPath,['-e',script,...args],childOptions);
+  const line=async child=>(await once(child.stdout,'data'))[0].toString().trim();
+  const tryWriter=`const fs=require('node:fs'),path=require('node:path'),{DatabaseSync}=require('node:sqlite');
+    const [owner,lock,marker,store,dbPath,cache,media,historyModule,historyPath,root]=process.argv.slice(1);
+    try{require(owner).acquireWriterOwnership(lock);}catch(e){process.exit(73)};
+    const db=new DatabaseSync(dbPath),feeds=require(store).initializeManualFeedStore(db);
+    const later=feeds.create({requestId:'1d850243-3496-41ed-872b-33845b0980e2',name:'Later feed',
+      members:[{source:'google',id:'fixture_second'}]},()=>true);
+    const rows=JSON.parse(fs.readFileSync(cache,'utf8'));rows[0].rating=2;fs.writeFileSync(cache,JSON.stringify(rows));
+    fs.writeFileSync(path.join(media,'fixture_first.jpg'),'later bytes');fs.writeFileSync(marker,'later');
+    for(const name of Object.keys(${JSON.stringify(fixtureFiles)}))fs.writeFileSync(path.join(root,name),'later fixture state');
+    const historyDb=new DatabaseSync(historyPath),hist=require(historyModule).createSensorHistoryStore({database:historyDb});
+    hist.record({environment:{observedAt:'2026-12-04T11:30:00.000Z',indoor:{temperatureC:31}}});
+    historyDb.close();db.close();console.log(later.id);`;
+  const marker=path.join(input.directory,'later');
+  const attempt=()=>spawnSync(process.execPath,['-e',tryWriter,ownerModule,lock,marker,storeModule,database,input.cache,input.media,historyModule,history,input.directory],{timeout:5000,encoding:'utf8'});
+  const writerScript=`const fs=require('node:fs'),path=require('node:path'),{DatabaseSync}=require('node:sqlite');
+    const [owner,store,pathLock,dbPath,cache,media,historyModule,historyPath,root]=process.argv.slice(1);
+    require(owner).acquireWriterOwnership(pathLock);
+    const db=new DatabaseSync(dbPath);db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0');
+    const feeds=require(store).initializeManualFeedStore(db);
+    const rows=[{id:'fixture_first',googleBaseUrl:'https://lh3.googleusercontent.com/one',rating:7,loved:true,mimeType:'image/jpeg'},
+      {id:'fixture_second',googleBaseUrl:'https://lh3.googleusercontent.com/two',rating:4,mimeType:'image/jpeg'}];
+    fs.writeFileSync(cache,JSON.stringify(rows));
+    rows.forEach((row,i)=>fs.writeFileSync(path.join(media,row.id+'.jpg'),['first fixture bytes','second fixture bytes'][i]));
+    const created=feeds.create({requestId:'75f2a975-826c-4cb2-8813-f30c94ff7031',name:'Recovery fixture',
+      members:rows.map(({id})=>({source:'google',id}))},()=>true);
+    feeds.setPlaybackControl(created.id,true,feeds.readPlaybackControl(created.id).revision,()=>true);
+    for(const [name,data] of Object.entries(${JSON.stringify(fixtureFiles)}))fs.writeFileSync(path.join(root,name),data,{mode:0o600});
+    const historyDb=new DatabaseSync(historyPath);historyDb.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0');
+    const hist=require(historyModule).createSensorHistoryStore({database:historyDb});
+    hist.record({environment:{observedAt:'2026-12-04T10:30:00.000Z',indoor:{temperatureC:21}}});
+    console.log(created.id);process.stdin.resume();`;
+  writer=start(writerScript,[ownerModule,storeModule,lock,database,input.cache,input.media,historyModule,history,input.directory]);
+  const id=await line(writer);
+  assert.match(id,/^[a-f0-9-]{36}$/);
+  assert.equal(attempt().status,73);assert.equal(fs.existsSync(marker),false);
+  const backupMarker=path.join(input.directory,'backup-must-not-start');
+  const denied=spawnSync('/usr/bin/flock',['--nonblock',lock,process.execPath,'-e',
+    "require('node:fs').writeFileSync(process.argv[1],'unexpected')",backupMarker],{timeout:5000});
+  assert.equal(denied.status,1);assert.equal(fs.existsSync(backupMarker),false);
+  writer.kill('SIGKILL');await once(writer,'exit');writer=null;
+  assert.equal(fs.existsSync(database+'-wal'),true,'crashed fixture retains its manual-feed WAL');
+  assert.equal(fs.existsSync(history+'-wal'),true,'crashed fixture retains its history WAL');
+  fs.mkdirSync(snapshot,{mode:0o700});
+  const backupScript=`const fs=require('node:fs'),path=require('node:path'),{DatabaseSync,backup}=require('node:sqlite');
+    const [owner,lock,source,cache,media,out,history,root]=process.argv.slice(1);require(owner).acquireWriterOwnership(lock);
+    fs.copyFileSync(cache,path.join(out,'google_photos_cache.json'));
+    for(const id of ['fixture_first','fixture_second'])fs.copyFileSync(path.join(media,id+'.jpg'),path.join(out,id+'.jpg'));
+    for(const name of Object.keys(${JSON.stringify(fixtureFiles)}))fs.copyFileSync(path.join(root,name),path.join(out,name));
+    console.log('copied');process.stdin.once('data',async()=>{
+      for(const [sourcePath,name] of [[source,'feeds.sqlite'],[history,'sensor_history.db']]){
+        const db=new DatabaseSync(sourcePath,{readOnly:true}),dest=path.join(out,name);
+        fs.closeSync(fs.openSync(dest,'wx',0o600));await backup(db,dest);db.close();
+      }
+      console.log('done');process.stdin.resume();
+    });`;
+  backupProcess=start(backupScript,[ownerModule,lock,database,input.cache,input.media,snapshot,history,input.directory]);
+  assert.equal(await line(backupProcess),'copied');
+  assert.equal(attempt().status,73,'writer cannot begin during multi-file backup');
+  assert.equal(fs.existsSync(marker),false);
+  const done=line(backupProcess);backupProcess.stdin.write('go\n');assert.equal(await done,'done');
+  backupProcess.stdin.end();await once(backupProcess,'exit');assert.equal(backupProcess.exitCode,0);backupProcess=null;
+  const failingBackup=`require(process.argv[1]).acquireWriterOwnership(process.argv[2]);
+    require('node:fs').copyFileSync(process.argv[3],process.argv[4]);`;
+  const failed=spawnSync(process.execPath,['-e',failingBackup,ownerModule,lock,
+    path.join(input.directory,'missing-fixture'),path.join(input.directory,'failed-copy')],{timeout:5000});
+  assert.equal(failed.status,1);assert.match(failed.stderr.toString(),/ENOENT/);
+  assert.equal(fs.existsSync(path.join(input.directory,'failed-copy')),false);
+  // Both success and failure release the lock on exit, admitting a later writer.
+  const later=attempt();assert.equal(later.status,0,later.stderr);assert.equal(fs.existsSync(marker),true);
+  const laterId=later.stdout.trim();assert.match(laterId,/^[a-f0-9-]{36}$/);
+  const laterHistory=new DatabaseSync(history,{readOnly:true});
+  try{assert.equal(laterHistory.prepare('SELECT count(*) AS n FROM sensor_history').get().n,2);}finally{laterHistory.close();}
+  assert.equal(fs.statSync(snapshot).mode & 0o077,0);
+  assert.equal(fs.statSync(path.join(snapshot,'google_photos_cache.json')).mode & 0o077,0);
+  assert.equal(JSON.parse(fs.readFileSync(input.cache,'utf8'))[0].rating,2);
+  assert.equal(fs.readFileSync(path.join(input.media,'fixture_first.jpg'),'utf8'),'later bytes');
+  for(const [name,contents] of Object.entries(fixtureFiles)){
+    assert.equal(fs.readFileSync(path.join(input.directory,name),'utf8'),'later fixture state');
+    fs.copyFileSync(path.join(snapshot,name),path.join(recovered.directory,name));
+    assert.equal(fs.readFileSync(path.join(recovered.directory,name),'utf8'),contents);
+  }
+  assert.equal(fs.statSync(path.join(recovered.directory,'.env')).mode & 0o077,0);
+  const restoredHistoryPath=path.join(recovered.directory,'sensor_history.db');
+  fs.copyFileSync(path.join(snapshot,'sensor_history.db'),restoredHistoryPath);
+  const restoredHistory=new DatabaseSync(restoredHistoryPath);
+  try{
+    assert.equal(restoredHistory.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+    const hist=require('./sensorHistory.js').createSensorHistoryStore({database:restoredHistory});
+    const rows=hist.history();assert.equal(rows.length,1);assert.equal(rows[0].indoor_temperature_c,21);
+  }finally{restoredHistory.close();}
+  fs.copyFileSync(path.join(snapshot,'google_photos_cache.json'),recovered.cache);
+  for(const mediaId of ['fixture_first','fixture_second'])fs.copyFileSync(path.join(snapshot,mediaId+'.jpg'),path.join(recovered.media,mediaId+'.jpg'));
+  const restoredPath=path.join(recovered.directory,'feeds.sqlite');
+  fs.copyFileSync(path.join(snapshot,'feeds.sqlite'),restoredPath);
+  const restored=new DatabaseSync(restoredPath);
+  try{
+    assert.equal(restored.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+    const store=initializeManualFeedStore(restored),service=createManualFeedService({store,observeOwners:()=>({
+      local:{status:'available',collections:{}},google:{status:'available',items:recovered.getCachedMediaItemsForIdentity()}
+    })});
+    assert.equal(store.read(laterId),null,'later source feed is not present in the backup');
+    const projection=service.playbackSnapshot([id]),photos=projection.collections['manual:'+id];
+    assert.equal(projection.availability['manual:'+id],'resolved');
+    assert.deepEqual(photos.map(row=>row.id),['fixture_first','fixture_second']);
+    assert.deepEqual(photos.map(row=>row.rating),[7,4]);assert.equal(photos[0].loved,true);
+    for(const [index,photo] of photos.entries())assert.equal((await recovered.fetchMediaItemBytes(photo.id)).buffer.toString(),originals[index]);
+    assert.equal(recovered.calls.length,0);
+  }finally{restored.close();}
 });

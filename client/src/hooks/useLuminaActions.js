@@ -14,6 +14,7 @@ import {
   saveTumblrApiKey,
   saveUseApiToken,
   selectCategories,
+  selectManualCategories,
   setScreensaverActive,
   startRecrawlJob,
   startVisionAnalysisJob
@@ -33,6 +34,7 @@ import {
   readFeedSourceSnapshot,
   serializeCategorySelection
 } from '../state/feedMutations';
+import { getSelectedCategories, normalizeCategorySelection } from '../state/categorySelection';
 import {
   buildFieldPatch,
   buildWidgetVisibilityPatch
@@ -187,6 +189,17 @@ export function useLuminaActions(socket, setState) {
           applyStateResponse(nextState);
         }
       }, refreshState);
+    },
+    // Explicit REST-only selection: do not fall back to an unacknowledged socket.
+    selectCategoriesConfirmed: async (categories, observedState) => {
+      const expected = normalizeCategorySelection(categories);
+      if (!expected.length) throw new Error('A category is required.');
+      const response = await selectManualCategories(expected, getSelectedCategories(observedState));
+      const snapshot = normalizeSnapshotResponse(response);
+      const actual = getSelectedCategories(snapshot);
+      if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error('Selection not confirmed.');
+      setState(current => current === observedState ? snapshot : current);
+      return { hasPhotos: Array.isArray(snapshot?.photosList) && snapshot.photosList.length > 0 };
     },
     // Never replace unrelated/newer canonical state with a creation envelope.
     addCategory: async (category, keywords, expected) => {

@@ -4,8 +4,7 @@
  * Re-structured as a thin bootstrapper facade. Sets up environment
  * parameters and launches the modular server application.
  */
-require('dotenv').config();
-
+// ponytail: app construction loads the project-root environment before ownership.
 const {
   startServer,
   stopServer,

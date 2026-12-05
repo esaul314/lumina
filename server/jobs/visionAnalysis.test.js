@@ -493,6 +493,7 @@ test('detached recrawl, daily and legacy analysis failures log only a generic me
   const entries = [], log = { ...quiet, error: (...args) => entries.push(args) };
   const fail = async () => { throw new Error('https://fixture.invalid/photo?token=SYNTHETIC_SECRET'); };
   const { executeRecrawlPass: recrawl } = loadIsolated(path.join(__dirname, 'recrawl.js'), {
+    '../domain/crawlRebase.js': require('../domain/crawlRebase.js'),
     '../utils/fn.js': require('../utils/fn.js'), './jobService.js': require('./jobService.js')
   }, { console: log });
   await recrawl({ state: { feedConfigs: {}, searchKeywords: {}, photosList: [] }, collections: { A: [] },
@@ -536,3 +537,27 @@ for (const scenario of [
     assert.equal(h.events.filter(([event]) => event === 'persist').length, Number(scenario.responses.some(Boolean)));
   });
 }
+
+
+test('queued vision work fails closed when its application lifetime has stopped', async () => {
+  let active = false, calls = 0;
+  const h = harness(undefined, { isActive: () => active, analyzeImageContent: async () => { calls++; return tags; } });
+  const service = createVisionAnalysisJobService({ collections: h.collections, io: { emit() {} },
+    getActiveCategories: () => ['A'], triggerImageAnalysisBackground: h.runner });
+  await service.submit();
+  await service.waitForIdle();
+  assert.equal(service.getLatestJob().status, 'failed');
+  assert.equal(service.getLatestJob().error, 'Vision analysis failed.');
+  assert.equal(calls, 0);
+  assert.deepEqual(h.events, []);
+  active = true;
+  assert.equal((await h.run()).taggedCount, 1, 'default success path remains usable in a live lifetime');
+});
+
+test('shutdown from a progress callback prevents provider calls and later persistence', async () => {
+  let active = true, calls = 0;
+  const h = harness(undefined, { isActive: () => active, analyzeImageContent: async () => { calls++; return tags; } });
+  await assert.rejects(h.run({ emitProgress: () => { active = false; } }), /stopped/i);
+  assert.equal(calls, 0);
+  assert.deepEqual(h.events, []);
+});

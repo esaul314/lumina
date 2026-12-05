@@ -5,6 +5,15 @@
  * it is an effectful composition boundary, not a pure multi-instance container.
  */
 function createApplication() {
+  // Load the existing dotenv boundary before deciding whether ownership is required.
+  const { readEnvVar, persistEnvVars } = require('./config/env.js');
+  // ponytail: the manual-feed pilot cannot start without an explicit owner.
+  const lockPath = process.env.LUMINA_WRITER_LOCK_FILE;
+  if (process.env.LUMINA_MANUAL_FEEDS_DIR && !lockPath) {
+    throw new Error('Manual feeds require a shared writer lock.');
+  }
+  // All writers and backup must use the same stable inode.
+  if (lockPath) require('./runtime/writerOwnership.js').acquireWriterOwnership(lockPath);
   const express = require('express');
   const http = require('http');
   const { Server } = require('socket.io');
@@ -12,7 +21,6 @@ function createApplication() {
   const path = require('path');
   const os = require('os');
   const config = require('./config/configLoader.js');
-  const { readEnvVar, persistEnvVars } = require('./config/env.js');
   const { createRecrawlJobService, executeRecrawlPass } = require('./jobs/recrawl.js');
   const { createJobFailure } = require('./jobs/jobService.js');
   const { createImageAnalysisRunner, createVisionAnalysisJobService } = require('./jobs/visionAnalysis.js');
@@ -33,12 +41,13 @@ function createApplication() {
   const { applyPoolPolicy } = require('./domain/poolRetention.js');
   const {
     buildBalancedFeed,
+    photoVisibilityExclusion,
     getPhotoByUrl,
     selectSmartPhotoFromFeed,
     isTimeInSchedule
   } = require('./domain/selectors.js');
   const { syncLegacySnapshot, publicSnapshot } = require('./domain/snapshot.js');
-  const { createActiveFeedRuntime } = require('./runtime/activeFeed.js');
+  const { createActiveFeedRuntime, splitCategorySelection } = require('./runtime/activeFeed.js');
   const { createPoolScheduleRuntime } = require('./runtime/poolSchedule.js');
   const { createEnvironmentRefreshRuntime } = require('./runtime/environmentRefresh.js');
   const { createIdleDaemonRuntime, getNextScreensaverState } = require('./runtime/idleDaemon.js');
@@ -282,6 +291,76 @@ function createApplication() {
     curatedCollections[category] = tagPhotosWithKeywords(photos, category === 'Cosmic Space');
   });
 
+  // ponytail: the private owner is absent unless explicitly configured.
+  // Playback and deployment remain disabled until the complete journey is qualified.
+  let manualFeedStore = null;
+  let onManualPlaybackChange = async _id => {};
+  let readManualProjection = () => ({ collections: {} });
+  let isManualCategory = _value => false;
+  if (process.env.LUMINA_MANUAL_FEEDS_DIR) {
+    const fs = require('fs');
+    const manualDirectory = process.env.LUMINA_MANUAL_FEEDS_DIR;
+    const { openPrivateManualFeedStore, isManualFeedId } = require('./services/manualFeedStore.js');
+    isManualCategory = value => typeof value === 'string' && value.startsWith('manual:') && isManualFeedId(value.slice(7));
+    const { createManualFeedService } = require('./services/manualFeedService.js');
+    const { createManualFeedRouter } = require('./manualFeedRoutes.js');
+    let owner;
+    const getManualFeedOwner = () => {
+      if (lifecycle === 'stopped') throw new Error('Manual feeds unavailable.');
+      if (owner) return owner;
+      const store = openPrivateManualFeedStore(manualDirectory);
+      try {
+        owner = createManualFeedService({ store, canDeleteFeed: id => {
+          const category = `manual:${id}`;
+          if (splitCategorySelection(screensaverState.currentCategory).includes(category)) return false;
+          try {
+            const saved = JSON.parse(fs.readFileSync(activeCategoriesPath, 'utf8'));
+            return !normalizeActiveCategories(saved, Object.keys(curatedCollections), initialCategory, isManualCategory).includes(category);
+          } catch (error) {
+            // A missing choice falls back at startup; an unreadable choice is uncertain.
+            return error?.code === 'ENOENT';
+          }
+        }, previewVisibility: (id, rows) => {
+          const category = `manual:${id}`;
+          const visible = combineFeedsBalanced([category], curatedCollections,
+            { ...getExternalCollections({readOnly:true, requestedCategories:[category]}), [category]:rows });
+          const urls = new Set(visible.map(photo => photo.url));
+          const reasons = rows.filter(photo => !urls.has(photo.url)).reduce((counts, photo) => {
+            const reason = photoVisibilityExclusion(photo, screensaverState.excludedKeywords) ?? 'other';
+            return { ...counts, [reason]:(counts[reason] ?? 0) + 1 };
+          }, {});
+          return { count:visible.length, reasons };
+        }, observeOwners: ({ skipGoogle = false } = {}) => {
+          let google = { status: 'unavailable' };
+          if (!skipGoogle) {
+            try { google = { status: 'available', items: googlePhotos.getCachedMediaItemsForIdentity() }; }
+            catch { /* unavailable is explicit to the resolver */ }
+          }
+          return { local: { status: 'available', collections: curatedCollections }, google };
+        } });
+        manualFeedStore = store;
+        return owner;
+      } catch (error) {
+        store.close();
+        throw error;
+      }
+    };
+    readManualProjection = selectedIds => {
+      try {
+        // Preserve lazy creation: an empty configured directory is not a store.
+        if (!manualFeedStore && !fs.existsSync(path.join(manualDirectory, 'manual-feeds.sqlite3'))) return { collections: {} };
+        return getManualFeedOwner().playbackSnapshot(selectedIds);
+      } catch {
+        return { collections: {} };
+      }
+    };
+    const service = Object.fromEntries(['list', 'read', 'preview', 'create', 'resolveGoogleSelection', 'readPlaybackControl', 'setPlaybackControl', 'rename', 'append', 'removeMembers', 'moveMember', 'deleteFeed']
+      .map(method => [method, (...args) => getManualFeedOwner()[method](...args)]));
+    app.use('/api/admin/manual-feeds', createManualFeedRouter({
+      service, accessMiddleware: access.middleware, onPlaybackChange: id => onManualPlaybackChange(id)
+    }));
+  }
+
   const initialCategory = Object.keys(curatedCollections)[0] ?? 'Scenic Nature';
   const activeCategoriesPath = path.join(rootDir, 'active_categories.json');
   const startupCategories = process.env.NODE_ENV === 'test'
@@ -289,7 +368,8 @@ function createApplication() {
     : loadActiveCategories({
         path: activeCategoriesPath,
         availableCategories: Object.keys(curatedCollections),
-        fallbackCategory: initialCategory
+        fallbackCategory: initialCategory,
+        ...(process.env.LUMINA_MANUAL_FEEDS_DIR ? { retainUnavailable: isManualCategory } : {})
       });
   screensaverState.currentCategory = startupCategories.join(',');
   const initialPhotos = combineFeedsBalanced(startupCategories, curatedCollections);
@@ -302,24 +382,38 @@ function createApplication() {
    * 🔄 combineFeedsBalanced
    * Combines active image feeds using a balanced round-robin interleave layout.
    */
-  function combineFeedsBalanced(categories, collections) {
+  function combineFeedsBalanced(categories, collections, externalCollections = undefined) {
     return buildBalancedFeed({
       selectedCategories: categories,
       collections,
-      externalCollections: getExternalCollections(),
+      externalCollections: externalCollections ?? getExternalCollections(process.env.LUMINA_MANUAL_FEEDS_DIR ? { requestedCategories: categories } : undefined),
       excludedKeywords: screensaverState.excludedKeywords
     });
   }
 
-  /** @param {{readOnly?:boolean}|undefined} [cacheOptions] */
+  /** @param {{readOnly?:boolean, requestedCategories?:unknown}|undefined} [cacheOptions] */
   function getExternalCollections(cacheOptions = undefined) {
+    const { requestedCategories, ...otherOptions } = cacheOptions ?? {};
+    const legacyOptions = requestedCategories === undefined ? cacheOptions : Object.keys(otherOptions).length ? otherOptions : undefined;
+    // ponytail: manual-feed identity must observe raw cache evidence before any repair.
+    const googleOptions = process.env.LUMINA_MANUAL_FEEDS_DIR ? { ...legacyOptions, readOnly: true } : legacyOptions;
     const googlePhotosPolicy = screensaverState.poolPolicies?.['Google Photos'];
     const googlePhotosItems = applyPoolPolicy(new Date(), googlePhotosPolicy)(
-      googlePhotos.getCachedMediaItems(cacheOptions)
+      googlePhotos.getCachedMediaItems(googleOptions)
     );
 
+    // Include explicit next selection so the reducer receives its real members.
+    const selected = splitCategorySelection(screensaverState.currentCategory).filter(isManualCategory);
+    const requested = splitCategorySelection(requestedCategories).filter(isManualCategory);
+    const selectedIds = [...new Set([...selected, ...requested])].map(category => category.slice(7));
+    const manual = readManualProjection(selectedIds).collections;
+    // Keep a selected missing/disabled manual owner registered and empty; it
+    // must not fall through to an unrelated local pool.
+    const placeholders = Object.fromEntries(selected.filter(name => !Object.hasOwn(manual, name)).map(name => [name, []]));
     return {
-      'Google Photos': googlePhotosItems.map((photo) => ({ ...photo, category: 'Google Photos' }))
+      'Google Photos': googlePhotosItems.map((photo) => ({ ...photo, category: 'Google Photos' })),
+      ...manual,
+      ...placeholders
     };
   }
 
@@ -402,6 +496,7 @@ function createApplication() {
     broadcastStateSync: emitStateSync,
     // Temporary server-side restriction; no remote setting can enable analysis.
     analysisRestricted: true,
+    isActive: () => lifecycle !== 'stopped',
     getVisionConfig: () => screensaverState.visionConfig
   });
 
@@ -446,7 +541,7 @@ function createApplication() {
     launchChromiumKiosk
   });
 
-  /** @param {{readOnly?:boolean}|undefined} [cacheOptions] */
+  /** @param {{readOnly?:boolean, requestedCategories?:unknown}|undefined} [cacheOptions] */
   function getRuntimeContext(cacheOptions = undefined) {
     return {
       weather: serverWeatherData,
@@ -492,7 +587,8 @@ function createApplication() {
       broadcastStateSync: emitStateSync,
       triggerImageAnalysisBackground,
       categories,
-      broadcast: false
+      broadcast: false,
+      isActive: () => lifecycle !== 'stopped'
     });
   };
   let recrawlJobService = null;
@@ -554,11 +650,19 @@ function createApplication() {
     triggerWeatherUpdate
   });
 
+  onManualPlaybackChange = async id => {
+    const selected = splitCategorySelection(screensaverState.currentCategory);
+    if (selected.includes(`manual:${id}`)) {
+      // Re-select the same explicit categories after the committed control change.
+      await dispatchCommand({ type: 'select-categories', payload: { categories: selected } });
+    }
+  };
+
   const dispatchRemoteCommand = createActiveCategoryDispatcher({
     dispatchCommand,
     getCategories: () => normalizeActiveCategories(
       screensaverState.currentCategory,
-      Object.keys(curatedCollections),
+      [...Object.keys(curatedCollections), ...(process.env.LUMINA_MANUAL_FEEDS_DIR ? Object.keys(getExternalCollections()) : [])],
       initialCategory
     ),
     save: (categories) => {
@@ -570,6 +674,7 @@ function createApplication() {
         });
       } catch (error) {
         console.error('[Active Categories] Failed to persist selection:', error.message);
+        throw new Error('Selection may have changed; saving the restart choice was not confirmed.');
       }
     }
   });
@@ -590,7 +695,8 @@ function createApplication() {
     buildActiveFeed: combineFeedsBalanced,
     getActiveCategories,
     broadcastStateSync,
-    triggerImageAnalysisBackground
+    triggerImageAnalysisBackground,
+    isActive: () => lifecycle !== 'stopped'
   });
 
   visionAnalysisJobService = createVisionAnalysisJobService({
@@ -607,6 +713,7 @@ function createApplication() {
     app,
     state: screensaverState,
     collections: curatedCollections,
+    ...(process.env.LUMINA_MANUAL_FEEDS_DIR ? { getExternalCollections, isManualCategory } : {}),
     readPhotoComment: (photo) => photoComments.read(photo),
     readPhotoCommentKeys: () => photoComments.keys(),
     readOccurrenceCuration: url => readOccurrenceView({...curationContext(url),url},readPhotoCuration),
@@ -702,6 +809,7 @@ function createApplication() {
       () => sensorPlatform.stop(),
       () => kioskControlRuntime.killKioskBrowser(true),
       () => { if (sensorHistoryStore) { sensorHistoryStore.close(); sensorHistoryStore = null; } },
+      () => { if (manualFeedStore) { manualFeedStore.close(); manualFeedStore = null; } },
       () => server.removeListener('error', onServerError),
       () => io.close(),
       closeHttp

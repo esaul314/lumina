@@ -11,6 +11,7 @@ const failureMessages = Object.freeze({
   visionRestricted: 'Vision analysis is temporarily unavailable pending a secure authentication boundary.',
   visionNotConfigured: 'Vision API is not configured.',
   visionUnavailable: 'Aborting background analysis after 3 consecutive API failures. The Vision API server is likely offline or misconfigured.',
+  recrawlConflict: 'Collections changed during the crawl. Review and retry.',
   duplicateCollections: 'Duplicate photo URLs prevented saving. Changes may be in memory and were not saved.',
   collectionsUnconfirmed: 'Collection changes may be in memory; saving could not be confirmed.'
 });

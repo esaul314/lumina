@@ -53,7 +53,7 @@ function createFixtureCodec(directory, control = {}) {
   return module.exports;
 }
 
-async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, actualLayoutSockets = false, strictPhotoEdits = false, strictPoolDeletion = false, googlePhotos = [], observeActivePhoto = false, emptyPlayback = false } = {}) {
+async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, actualLayoutSockets = false, strictPhotoEdits = false, strictPoolDeletion = false, manualFeeds = false, googlePhotos = [], observeActivePhoto = false, emptyPlayback = false } = {}) {
   const app = express();
   const server = http.createServer(app);
   // Clock jumps must not simulate Socket.IO heartbeat failure.
@@ -92,10 +92,19 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     writerModule.exports.saveCuratedCollections(savedCollections, savedState, options);
   };
   const curationExternal = [];
+  let manualService;
+  const manualExternal = options => {
+    const split = value => String(value ?? '').split(',').map(name=>name.trim()).filter(Boolean);
+    const selected = [...split(state.currentCategory),...split(options?.requestedCategories)].filter(name=>name.startsWith('manual:'));
+    const projection = manualService ? manualService.playbackSnapshot(selected.map(name=>name.slice(7))).collections : {};
+    const placeholders = Object.fromEntries(split(state.currentCategory).filter(name=>name.startsWith('manual:') && !Object.hasOwn(projection,name)).map(name=>[name,[]]));
+    return {'Google Photos':googlePhotos,...projection,...placeholders};
+  };
   const curationOptions = url => ({jsonPath:commentPath,collections,externalCollections:{external:curationExternal},
     googleProxy:Boolean(require('./server/services/googlePhotosCache.js').getGooglePhotoMediaItemId(url))});
   const dispatcher = createDomainDispatcher({
     state, collections, io,
+    ...(manualFeeds ? {getRuntimeContext:options=>({externalCollections:manualExternal(options)})} : {}),
     commitPhotoCuration: payload => fixtureCodec.commitPhotoCuration(curationOptions(payload.url),payload),
     savePhotoComment: ({ url, comment, expected }) => commentStore.write({ url }, comment, expected),
     persistCollections: persistFixtureCollections,
@@ -126,6 +135,49 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     }
   };
   app.use(express.json());
+  let manualDb;
+  const manualControl = { failCommit: false, failPlaybackCommit: false, playbackUpdated: false, failCategorySave: false };
+  if (manualFeeds) {
+    const { DatabaseSync } = require('node:sqlite');
+    const { initializeManualFeedStore } = require('./server/services/manualFeedStore.js');
+    const { createManualFeedService } = require('./server/services/manualFeedService.js');
+    const { createManualFeedRouter } = require('./server/manualFeedRoutes.js');
+    const { createAccessBoundary } = require('./server/accessBoundary.js');
+    manualDb = new DatabaseSync(':memory:');
+    const adapter = { prepare(sql) {
+      const statement=manualDb.prepare(sql);
+      if (!sql.startsWith('UPDATE manual_feeds SET playback_enabled')) return statement;
+      return {run(...args) { const result=statement.run(...args); manualControl.playbackUpdated=true; return result; }};
+    }, exec(sql) {
+      const result = manualDb.exec(sql);
+      if (sql === 'COMMIT') {
+        const fail = manualControl.failCommit || (manualControl.failPlaybackCommit && manualControl.playbackUpdated);
+        manualControl.failCommit = false; manualControl.playbackUpdated = false;
+        if (fail) { manualControl.failPlaybackCommit = false; throw new Error('lost acknowledgement'); }
+      }
+      return result;
+    } };
+    const service = createManualFeedService({store:initializeManualFeedStore(adapter),
+      canDeleteFeed:id=>!String(state.currentCategory??'').split(',').map(name=>name.trim()).includes(`manual:${id}`),
+      previewVisibility:(id,rows)=>{
+        const category=`manual:${id}`,{buildBalancedFeed,photoVisibilityExclusion}=require('./server/domain/selectors.js');
+        const visible=buildBalancedFeed({selectedCategories:[category],collections,
+          externalCollections:{...manualExternal({requestedCategories:[category]}),[category]:rows},excludedKeywords:state.excludedKeywords});
+        const urls=new Set(visible.map(photo=>photo.url));
+        const reasons=rows.filter(photo=>!urls.has(photo.url)).reduce((counts,photo)=>{
+          const reason=photoVisibilityExclusion(photo,state.excludedKeywords)??'other';
+          return {...counts,[reason]:(counts[reason]??0)+1};
+        },{});
+        return {count:visible.length,reasons};
+      }, observeOwners:()=>({local:{status:'available',collections},google:{status:'available',items:googlePhotos}})});
+    manualService=service;
+    const access = createAccessBoundary({getPort:()=>server.address().port});
+    app.use('/api/admin/manual-feeds',createManualFeedRouter({service,accessMiddleware:access.middleware,
+      onPlaybackChange:async id=>{
+        const selected=String(state.currentCategory??'').split(',').map(name=>name.trim()).filter(Boolean);
+        if(selected.includes(`manual:${id}`)) await dispatch({type:'select-categories',payload:{categories:selected}});
+      }}));
+  }
   app.head('/', (_req, res) => res.sendStatus(200));
   app.get('/api/weather', (_req, res) => res.json(weatherControl ? weatherControl.current : weather));
   if (!actualStateRoute) app.patch('/api/state', async (req, res, next) => {
@@ -146,7 +198,19 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     routeModule, name => name === './services/googlePhotos.js' ? { getCachedMediaItems: () => googlePhotos }
       : name === './services/weather.js' ? {} : nativeRequire(name)
   );
-  routeModule.exports({ app, state, collections, io, port: 0, dispatchCommand: dispatch,
+  const remoteDispatch = manualFeeds ? require('./server/config/activeCategories.js').createActiveCategoryDispatcher({
+    dispatchCommand: dispatch,
+    getCategories: () => String(state.currentCategory).split(','),
+    save: () => {
+      if (manualControl.failCategorySave) {
+        manualControl.failCategorySave = false;
+        throw new Error('Selection may have changed; saving the restart choice was not confirmed.');
+      }
+    }
+  }) : dispatch;
+  routeModule.exports({ app, state, collections, io, port: 0, dispatchCommand: remoteDispatch,
+    ...(manualFeeds ? {getExternalCollections:()=>manualExternal(),
+      isManualCategory:value=>value.startsWith('manual:') && require('./server/services/manualFeedStore.js').isManualFeedId(value.slice(7))} : {}),
     readOccurrenceCuration:url => require('./server/runtime/occurrencePublication.js').readOccurrenceView({...curationOptions(url),url},fixtureCodec.readPhotoCuration),
     writeOccurrenceCuration:input => {
       if (!input || typeof input.savedExpected !== 'string' || !/^[a-f0-9]{64}$/.test(input.savedExpected)) return null;
@@ -182,6 +246,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
   if (!observeActivePhoto) io.on('connection', socket => {
     socket.on('report-tv-viewport', payload => { reportedViewport = payload; });
     socket.on('trigger-recrawl', payload => events.push({ event: 'trigger-recrawl', payload }));
+    if (observeActivePhoto) socket.on('set-active-photo', payload => events.push({ event: 'set-active-photo', payload }));
     socket.on('toggle-allow-openai-fallback', payload => events.push({ event: 'toggle-allow-openai-fallback', payload }));
     for (const event of ['change-scale-mode', 'toggle-split-portrait', 'toggle-align-time', 'toggle-align-weather', 'change-split-crop', 'change-night-percentage', 'change-theme', 'change-category']) {
       socket.on(event, payload => events.push({ event, payload }));
@@ -225,11 +290,12 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
       defaultCollections: {}, defaultState: {}, buildFeedConfigsFromKeywords: () => ({}) }).collections,
     ...dispatcher,
     url: `http://127.0.0.1:${server.address().port}`,
+    manualControl, manualDb,
     get slowPending() { return Boolean(slowResponse); },
     releaseSlow: () => slowResponse(),
     select: id => dispatch({ type: 'set-active-photo', payload: { url: `/fixtures/${id}.svg` } }),
     count: event => events.filter(entry => entry.event === event).length,
-    close: () => new Promise(resolve => io.close(() => { sensorHistory?.close(); fs.rmSync(commentDir, { recursive: true, force: true }); resolve(); }))
+    close: () => new Promise(resolve => io.close(() => { sensorHistory?.close(); manualDb?.close(); fs.rmSync(commentDir, { recursive: true, force: true }); resolve(); }))
   };
 }
 
@@ -4022,6 +4088,436 @@ async function runGalleryMatchingSelection(browser) {
   console.log('PASS: bounded matching preview, explicit confirmation, old server, stale response and overflow');
 }
 
+async function runGalleryManualFeeds(browser) {
+  const rows=[
+    {id:'pilot-one',url:'/api/google-photos/media/pilot-one?w=2560&h=1440',title:'Pilot Google',loved:true},
+    {id:'pilot-two',url:'/api/google-photos/media/pilot-two?w=2560&h=1440',title:'Pilot Google 2',loved:true},
+    {id:'pilot-three',url:'/api/google-photos/media/pilot-three?w=2560&h=1440',title:'Pilot Google 3',loved:true}
+  ];
+  await withFixture(browser,async({page,fixture})=>{
+    const remote=await page.context().newPage();await remote.setViewportSize({width:320,height:800});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      const grid=gallery.getByRole('list',{name:'Gallery thumbnails'});
+      await grid.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await gallery.getByLabel('Library').selectOption('google-cache');
+      await expect(grid.getByRole('checkbox',{name:'Select Pilot Google',exact:true})).toBeVisible();
+      await grid.getByRole('checkbox',{name:'Select Pilot Google',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await expect(creator).toBeVisible();
+      await expect(creator.getByRole('button',{name:'Preview manual feed'})).toBeDisabled();
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await creator.getByLabel('Feed name').fill('Pilot set');
+      await creator.getByLabel('Feed name').press('Tab');
+      await expect(creator.getByRole('button',{name:'Preview manual feed'})).toBeFocused();
+      let held;
+      await remote.route('**/api/admin/manual-feeds/resolve-google-selection',route=>{held=route;});
+      await creator.getByRole('button',{name:'Preview manual feed'}).click();await expect.poll(()=>Boolean(held)).toBe(true);
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await held.continue();await remote.unroute('**/api/admin/manual-feeds/resolve-google-selection');
+      await expect(creator.getByRole('alert')).toContainText('Selection changed');
+      await grid.getByRole('checkbox',{name:'Select Pilot Google',exact:true}).check();
+      await creator.getByRole('button',{name:'Preview manual feed'}).click();
+      await expect(creator.getByRole('status')).toContainText('1 selected');
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await expect(creator.getByRole('button',{name:'Save manual feed'})).toBeDisabled();
+      await grid.getByRole('checkbox',{name:'Select Pilot Google',exact:true}).check();
+      await expect(creator.getByRole('button',{name:'Save manual feed'})).toBeEnabled();
+      fixture.manualControl.failCommit=true;
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator.getByRole('alert')).toContainText('Save not confirmed');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,1);
+      await creator.getByText('Saved manual feeds').click();
+      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
+      await expect(creator).toContainText('Pilot set · 1 references · playback disabled');
+      let feed=creator.getByRole('listitem').filter({hasText:'Pilot set'});
+      await feed.getByRole('button',{name:'Rename Pilot set'}).click();
+      await feed.getByLabel('New name for Pilot set').fill('Renamed set');
+      fixture.manualControl.failCommit=true;
+      await feed.getByRole('button',{name:'Save name'}).click();
+      await expect(feed.getByRole('status')).toContainText('Rename not confirmed');
+      assert.equal(fixture.manualDb.prepare('SELECT name FROM manual_feeds').get().name,'Renamed set');
+      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
+      feed=creator.getByRole('listitem').filter({hasText:'Renamed set'});
+      await feed.getByRole('button',{name:'Cancel rename'}).click();
+      await feed.getByRole('button',{name:'Enable playback for Renamed set'}).click();
+      await expect(feed.getByRole('button',{name:'Disable playback for Renamed set'})).toBeVisible();
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await expect(creator.getByRole('alert')).toContainText('Save not confirmed');
+      await creator.getByRole('button',{name:'Retry exact save'}).click();
+      await expect(creator.getByText('Renamed set saved with playback enabled.')).toBeVisible();
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,1);
+
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      await grid.getByRole('checkbox',{name:'Select Pilot Google',exact:true}).check();
+      await grid.getByRole('checkbox',{name:'Select Pilot Google 2',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      let heldAppend;
+      await remote.route('**/api/admin/manual-feeds/resolve-google-selection',route=>{heldAppend=route;});
+      await feed.getByRole('button',{name:'Review adding selection to Renamed set'}).click();
+      await expect.poll(()=>Boolean(heldAppend)).toBe(true);
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await heldAppend.continue();await remote.unroute('**/api/admin/manual-feeds/resolve-google-selection');
+      await expect(feed.getByRole('status')).toContainText('Selection changed');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members').get().n,1);
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      await grid.getByRole('checkbox',{name:'Select Pilot Google',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await feed.getByRole('button',{name:'Review adding selection to Renamed set'}).click();
+      await expect(feed).toContainText('1 new · 1 already in this feed');
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await expect(feed.getByRole('button',{name:'Add reviewed photos'})).toBeDisabled();
+      await expect(feed.getByRole('alert')).toContainText('Selection changed');
+      await feed.getByRole('button',{name:'Cancel add'}).click();
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      await grid.getByRole('checkbox',{name:'Select Pilot Google 2',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await feed.getByRole('button',{name:'Review adding selection to Renamed set'}).click();
+      await expect(feed).toContainText('1 new · 1 already in this feed');
+      fixture.manualControl.failCommit=true;
+      await feed.getByRole('button',{name:'Add reviewed photos'}).click();
+      await expect(feed.getByRole('status')).toContainText('Add not confirmed');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members').get().n,2);
+      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
+      await expect(feed).toContainText('2 references');
+      await feed.getByRole('button',{name:'Review adding selection to Renamed set'}).click();
+      await expect(feed).toContainText('0 new · 2 already in this feed');
+      await expect(feed.getByRole('button',{name:'Add reviewed photos'})).toBeDisabled();
+      await feed.getByRole('button',{name:'Cancel add'}).click();
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      await grid.getByRole('checkbox',{name:'Select Pilot Google 3',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await feed.getByRole('button',{name:'Review adding selection to Renamed set'}).click();
+      await expect(feed).toContainText('1 new · 2 already in this feed');
+      await feed.getByRole('button',{name:'Add reviewed photos'}).click();
+      await expect(feed.getByRole('status')).toContainText('Added 1 photo reference');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members').get().n,3);
+      await expect(feed.getByRole('button',{name:'Review ordering selection in Renamed set'})).toBeDisabled();
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      await grid.getByRole('checkbox',{name:'Select Pilot Google',exact:true}).uncheck();
+      await grid.getByRole('checkbox',{name:'Select Pilot Google 2',exact:true}).uncheck();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await feed.getByRole('button',{name:'Review ordering selection in Renamed set'}).click();
+      await expect(feed).toContainText('Selected photo: position 3 of 3');
+      await expect(feed).toContainText('smart playback remains weighted');
+      await expect(feed.getByRole('button',{name:'Save photo order'})).toBeDisabled();
+      await feed.getByLabel('Move to position').fill('4');
+      await expect(feed.getByRole('button',{name:'Save photo order'})).toBeDisabled();
+      await feed.getByLabel('Move to position').fill('1');
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await expect(feed.getByRole('button',{name:'Save photo order'})).toBeDisabled();
+      await expect(feed.getByRole('alert')).toContainText('Selection changed');
+      await feed.getByRole('button',{name:'Cancel order'}).click();
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      await grid.getByRole('checkbox',{name:'Select Pilot Google 3',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await feed.getByRole('button',{name:'Review ordering selection in Renamed set'}).click();
+      await feed.getByLabel('Move to position').fill('1');
+      if (process.env.LUMINA_TEST_ARTIFACTS) await creator.screenshot({path:path.join(process.env.LUMINA_TEST_ARTIFACTS,'manual-feed-order-review.png')});
+      fixture.manualControl.failCommit=true;
+      await feed.getByRole('button',{name:'Save photo order'}).click();
+      await expect(feed.getByRole('status')).toContainText('Move not confirmed');
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members ORDER BY ordinal').all().map(row=>row.source_id),['pilot-three','pilot-one','pilot-two']);
+      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
+      await feed.getByRole('button',{name:'Review ordering selection in Renamed set'}).click();
+      await expect(feed).toContainText('Selected photo: position 1 of 3');
+      await feed.getByLabel('Move to position').fill('2');
+      await feed.getByRole('button',{name:'Save photo order'}).click();
+      await expect(feed.getByRole('status')).toContainText('Moved the selected reference to position 2');
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members ORDER BY ordinal').all().map(row=>row.source_id),['pilot-one','pilot-three','pilot-two']);
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      await grid.getByRole('checkbox',{name:'Select Pilot Google',exact:true}).check();
+      await grid.getByRole('checkbox',{name:'Select Pilot Google 2',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('3 of 3 references resolved');
+      await expect(feed.getByRole('status')).toContainText('Missing: 0 · ambiguous: 0 · source unavailable: 0');
+      await expect(feed.getByRole('status')).toContainText('3 of 3 currently visible in this feed alone');
+      await expect(feed.getByRole('status')).toContainText('does not verify photo files');
+      rows[0].rating=1;
+      await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('2 of 3 currently visible in this feed alone');
+      await expect(feed.getByRole('status')).toContainText('Excluded: 1 rated 1');
+      rows[1].isBroken=true;const oldTitle=rows[2].title;rows[2].title='Blocked fixture';fixture.state.excludedKeywords=['Blocked'];
+      await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('0 of 3 currently visible');
+      await expect(feed.getByRole('status')).toContainText('1 rated 1');
+      await expect(feed.getByRole('status')).toContainText('1 marked broken');
+      await expect(feed.getByRole('status')).toContainText('1 excluded keyword');
+      assert.equal(await feed.evaluate(element=>element.scrollWidth<=element.clientWidth),true,'reason summary fits narrow feed');
+      assert.equal(fixture.state.currentCategory,'Fixture');rows[0].rating=undefined;
+      delete rows[1].isBroken;rows[2].title=oldTitle;fixture.state.excludedKeywords=[];
+      const savedRow=rows.pop();
+      await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('2 of 3 references resolved. Missing: 1');
+      assert.equal(fixture.state.currentCategory,'Fixture');
+      rows.push(savedRow, {...savedRow});
+      await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('2 of 3 references resolved. Missing: 0 · ambiguous: 1');
+      rows.pop(); rows.pop();
+      await feed.getByRole('button',{name:'Play only Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('references are unavailable');
+      assert.equal(fixture.state.currentCategory,'Fixture');
+      rows.push(savedRow);
+      const savedFeedRead=/\/api\/admin\/manual-feeds\/[a-f0-9-]+$/;
+      await remote.route(savedFeedRead,async route=>{
+        const response=await route.fetch(),body=await response.json();
+        body.members[0].reference={source:'local',id:'synthetic-local'};body.visibleCount=null;body.exclusionReasons=null;
+        await route.fulfill({response,json:body});
+      });
+      await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('1 local reference not supported for playback');
+      await feed.getByRole('button',{name:'Play only Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('Local references are not supported for playback; nothing selected');
+      assert.equal(fixture.state.currentCategory,'Fixture'); assert.equal(fixture.count('change-category'),0);
+      await remote.unroute(savedFeedRead);
+      await remote.route(savedFeedRead,async route=>{
+        const response=await route.fetch(),body=await response.json();
+        body.members[0]={reference:body.members[0].reference,status:'unavailable'};body.visibleCount=null;body.exclusionReasons=null;
+        await route.fulfill({response,json:body});
+      });
+      await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('source unavailable: 1');
+      await feed.getByRole('button',{name:'Play only Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('references are unavailable');
+      assert.equal(fixture.state.currentCategory,'Fixture'); assert.equal(fixture.count('change-category'),0);
+      await remote.unroute(savedFeedRead);
+      await remote.route(savedFeedRead,async route=>{
+        const response=await route.fetch(),body=await response.json();body.members[0].reference=null;
+        await route.fulfill({response,json:body});
+      });
+      await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('Reference status unavailable');
+      await remote.unroute(savedFeedRead);
+      await remote.route(savedFeedRead,async route=>{
+        const response=await route.fetch(),body=await response.json();body.exclusionReasons={rating:1};
+        await route.fulfill({response,json:body});
+      });
+      await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('Reference status unavailable');
+      await remote.unroute(savedFeedRead);
+      let observedSelection;
+      await remote.route('**/api/state/categories',async route=>{
+        observedSelection=route.request().postDataJSON().expectedCategories;
+        fixture.state.currentCategory='Google Photos';
+        await route.continue();
+      });
+      await feed.getByRole('button',{name:'Play only Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('Selection changed elsewhere. Reload this page and review');
+      assert.deepEqual(observedSelection,['Fixture']);assert.equal(fixture.state.currentCategory,'Google Photos');
+      assert.equal(fixture.count('change-category'),0);
+      await remote.unroute('**/api/state/categories');fixture.state.currentCategory='Fixture';
+      await remote.route('**/api/state/categories',route=>route.fulfill({status:404,contentType:'application/json',body:'{}'}));
+      await feed.getByRole('button',{name:'Play only Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('Selection not confirmed');
+      assert.equal(fixture.state.currentCategory,'Fixture');assert.equal(fixture.count('change-category'),0);
+      await remote.unroute('**/api/state/categories');
+      fixture.manualControl.failCategorySave=true;
+      await feed.getByRole('button',{name:'Play only Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('Selection not confirmed');
+      await expect(feed.getByRole('button',{name:'Stop using Renamed set'})).toBeVisible();
+      await expect.poll(()=>rows.some(row=>row.url===fixture.state.activePhoto?.url)).toBe(true);
+      await feed.getByRole('button',{name:'Stop using Renamed set'}).click();
+      await expect.poll(()=>fixture.state.currentCategory).toBe('Google Photos');
+      await feed.getByRole('button',{name:'Play only Renamed set'}).click();
+      await expect(feed.getByRole('button',{name:'Stop using Renamed set'})).toBeVisible();
+      await feed.getByText('Delete saved feed').click();
+      await feed.getByRole('button',{name:'Review deletion of Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('Stop using this feed');
+      await expect.poll(()=>rows.some(row=>row.url===fixture.state.activePhoto?.url)).toBe(true);
+
+      await feed.getByRole('button',{name:'Review removing selection from Renamed set'}).click();
+      await expect(feed).toContainText('3 in this feed · 0 not in this feed');
+      await expect(feed.getByRole('alert')).toContainText('Keep at least one photo');
+      await expect(feed.getByRole('button',{name:'Remove from this feed'})).toBeDisabled();
+      await feed.getByRole('button',{name:'Cancel remove'}).click();
+      const active=rows.find(row=>row.url===fixture.state.activePhoto?.url), sourceBefore=structuredClone(rows);
+      assert.ok(active);
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      for(const row of rows.filter(row=>row.id!==active.id))
+        await grid.getByRole('checkbox',{name:`Select ${row.title}`,exact:true}).uncheck();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await feed.getByRole('button',{name:'Review removing selection from Renamed set'}).click();
+      await expect(feed).toContainText('1 in this feed · 0 not in this feed');
+      await expect(feed).toContainText('original photos, ratings and comments stay unchanged');
+      if (process.env.LUMINA_TEST_ARTIFACTS) await creator.screenshot({path:path.join(process.env.LUMINA_TEST_ARTIFACTS,'manual-feed-remove-review.png')});
+      fixture.manualControl.failCommit=true;
+      await feed.getByRole('button',{name:'Remove from this feed'}).click();
+      await expect(feed.getByRole('status')).toContainText('Remove not confirmed');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members').get().n,2);
+      await expect.poll(()=>rows.some(row=>row.id!==active.id && row.url===fixture.state.activePhoto?.url)).toBe(true);
+      assert.equal(fixture.state.currentCategory.startsWith('manual:'),true);
+      assert.deepEqual(rows,sourceBefore);
+      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
+      await expect(feed).toContainText('2 references');
+      await feed.getByRole('button',{name:'Review removing selection from Renamed set'}).click();
+      await expect(feed).toContainText('0 in this feed · 1 not in this feed');
+      await expect(feed.getByRole('button',{name:'Remove from this feed'})).toBeDisabled();
+      await feed.getByRole('button',{name:'Cancel remove'}).click();
+      const next=rows.find(row=>row.id!==active.id);
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      await grid.getByRole('checkbox',{name:`Select ${active.title}`,exact:true}).uncheck();
+      await grid.getByRole('checkbox',{name:`Select ${next.title}`,exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await feed.getByRole('button',{name:'Review removing selection from Renamed set'}).click();
+      await feed.getByRole('button',{name:'Remove from this feed'}).click();
+      await expect(feed.getByRole('status')).toContainText('Removed 1 photo reference from this feed');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members').get().n,1);
+      assert.deepEqual(rows,sourceBefore);
+      const survivorId=fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members').get().source_id;
+      rows.splice(rows.findIndex(row=>row.id===survivorId),1);
+      fixture.manualControl.failPlaybackCommit=true;
+      await feed.getByRole('button',{name:'Disable playback for Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('Change not confirmed');
+      assert.equal(fixture.manualDb.prepare('SELECT playback_enabled n FROM manual_feeds').get().n,0);
+      await expect.poll(()=>fixture.state.activePhoto).toBe(null);
+      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
+      await expect(feed.getByRole('button',{name:'Enable playback for Renamed set'})).toBeVisible();
+      await feed.getByRole('button',{name:'Stop using Renamed set'}).click();
+      await expect.poll(()=>fixture.state.currentCategory).toBe('Google Photos');
+      await remote.addStyleTag({content:'html { font-size: 200% !important; }'});
+      assert.equal(await remote.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true);
+    } finally {await remote.close();}
+  },landscapePhotos(),{manualFeeds:true,googlePhotos:rows});
+  const duplicateRows = [
+    {id:'copy-a',url:'/api/google-photos/media/copy-a?w=2560&h=1440',title:'Copy A',loved:true,rating:4},
+    {id:'copy-b',url:'/api/google-photos/media/copy-b?w=2560&h=1440',title:'Copy B',loved:true,rating:2},
+    {id:'copy-c',url:'/api/google-photos/media/copy-c?w=2560&h=1440',title:'Copy C',loved:true,rating:5}
+  ];
+  await withFixture(browser,async({page,fixture})=>{
+    const remote=await page.context().newPage(); await remote.setViewportSize({width:320,height:800});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      const original=await remote.evaluate(async members=>{
+        const response=await fetch('/api/admin/manual-feeds',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({requestId:crypto.randomUUID(),name:'Original set',members})});
+        if(!response.ok)throw new Error('Fixture creation failed');return response.json();
+      },duplicateRows.map(({id})=>({source:'google',id})));
+      const sourceBefore=structuredClone(duplicateRows);
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByText('Saved manual feeds').click();
+      const feed=creator.getByRole('listitem').filter({hasText:'Original set'});
+      const removed=duplicateRows.pop();
+      await feed.getByRole('button',{name:'Duplicate Original set'}).click();
+      await expect(creator.getByRole('alert')).toContainText('references must be available');
+      duplicateRows.push(removed);
+      await feed.getByRole('button',{name:'Duplicate Original set'}).click();
+      await expect(creator).toContainText('Snapshot of Original set: 3 references in saved order');
+      await expect(creator).toContainText('Later membership or order changes to the original feed will not update this copy');
+      await expect(creator).toContainText('Photos and ratings remain shared');
+      await expect(creator.getByLabel('Feed name')).toHaveValue('Original set copy');
+      await creator.getByLabel('Feed name').fill('Original set');
+      await creator.getByRole('button',{name:'Preview manual feed'}).click();
+      await expect(creator.getByRole('alert')).toContainText('already has that name');
+      await creator.getByLabel('Feed name').fill('Personal duplicate');
+      duplicateRows.pop();
+      await creator.getByRole('button',{name:'Preview manual feed'}).click();
+      await expect(creator.getByRole('alert')).toContainText('Preview unavailable');
+      duplicateRows.push(removed);
+      if (process.env.LUMINA_TEST_ARTIFACTS) await creator.screenshot({path:path.join(process.env.LUMINA_TEST_ARTIFACTS,'manual-feed-duplicate-review.png')});
+      await creator.getByRole('button',{name:'Preview manual feed'}).click();
+      await expect(creator.getByRole('status')).toContainText('3 references in snapshot');
+      duplicateRows.pop();
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator.getByRole('alert')).toContainText('Photo references changed');
+      duplicateRows.push(removed);
+      await creator.getByRole('button',{name:'Preview manual feed'}).click();
+      await expect(creator.getByRole('status')).toContainText('3 references in snapshot');
+      await remote.evaluate(async members=>{
+        const response=await fetch('/api/admin/manual-feeds',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({requestId:crypto.randomUUID(),name:'Personal duplicate',members})});
+        if(!response.ok)throw new Error('Competing fixture creation failed');
+      },duplicateRows.map(({id})=>({source:'google',id})));
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator.getByRole('alert')).toContainText('That name was taken');
+      await creator.getByLabel('Feed name').fill('Final copy');
+      await creator.getByRole('button',{name:'Preview manual feed'}).click();
+      await expect(creator.getByRole('status')).toContainText('3 references in snapshot');
+      assert.deepEqual(duplicateRows,sourceBefore);
+      const change=fixture.manualDb.prepare('UPDATE manual_feed_members SET ordinal=? WHERE feed_id=? AND ordinal=?');
+      change.run(99,original.id,0);change.run(0,original.id,1);change.run(1,original.id,99);
+      fixture.manualControl.failCommit=true;
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator.getByRole('alert')).toContainText('Save not confirmed');
+      await remote.route('**/api/admin/manual-feeds',route=>route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({code:'name-conflict'})}));
+      await creator.getByRole('button',{name:'Retry exact save'}).click();
+      await expect(creator.getByRole('alert')).toContainText('Save not confirmed');
+      await expect(creator.getByRole('button',{name:'Retry exact save'})).toBeEnabled();
+      await remote.unroute('**/api/admin/manual-feeds');
+      await creator.getByRole('button',{name:'Retry exact save'}).click();
+      await expect(creator.getByText('Final copy saved with playback disabled.')).toBeVisible();
+      const copies=fixture.manualDb.prepare('SELECT id,playback_enabled FROM manual_feeds WHERE name=?').all('Final copy');
+      assert.equal(copies.length,1);assert.equal(copies[0].playback_enabled,0);
+      const ordered=id=>fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(id).map(row=>row.source_id);
+      assert.deepEqual(ordered(copies[0].id),['copy-a','copy-b','copy-c']);
+      assert.deepEqual(ordered(original.id),['copy-b','copy-a','copy-c']);
+      assert.deepEqual(duplicateRows,sourceBefore);
+      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
+      const copy=creator.getByRole('listitem').filter({hasText:'Final copy'});
+      await copy.getByText('Delete saved feed').click();
+      await expect(copy).toContainText('not the original photos, ratings or comments');
+      await copy.getByRole('button',{name:'Review deletion of Final copy'}).click();
+      await expect(copy.getByRole('button',{name:'Confirm deletion of Final copy'})).toBeVisible();
+      const deletionPath = `**/api/admin/manual-feeds/${copies[0].id}`;
+      await remote.route(deletionPath, route => route.request().method() === 'DELETE'
+        ? route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({code:'feed-in-use'})}) : route.continue());
+      await copy.getByRole('button',{name:'Confirm deletion of Final copy'}).click();
+      await expect(copy).toContainText('Choose a different restart category');
+      await remote.unroute(deletionPath);
+      await copy.getByRole('button',{name:'Review deletion of Final copy'}).click();
+      fixture.manualControl.failCommit=true;
+      await copy.getByRole('button',{name:'Confirm deletion of Final copy'}).click();
+      await expect(copy).toHaveCount(0);
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds WHERE id=?').get(copies[0].id).n,0);
+      assert.deepEqual(ordered(original.id),['copy-b','copy-a','copy-c']);
+      assert.deepEqual(duplicateRows,sourceBefore);
+      await remote.addStyleTag({content:'html { font-size: 200% !important; }'});
+      assert.equal(await remote.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true);
+    } finally {await remote.close();}
+  },landscapePhotos(),{manualFeeds:true,googlePhotos:duplicateRows});
+
+  await withFixture(browser,async({page,fixture})=>{
+    const remote=await page.context().newPage();await remote.setViewportSize({width:320,height:800});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('google-cache');
+      await gallery.getByRole('list',{name:'Gallery thumbnails'}).getByRole('checkbox',{name:'Select Pilot Google',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByLabel('Feed name').fill('Capacity fixture');
+      await creator.getByRole('button',{name:'Preview manual feed'}).click();
+      await remote.route('**/api/admin/manual-feeds',route=>route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({code:'feed-limit'})}));
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator.getByRole('alert')).toContainText('limit of 200 saved feeds');
+      await remote.unroute('**/api/admin/manual-feeds');
+      await creator.getByRole('button',{name:'Preview manual feed'}).click();
+      await remote.route('**/api/admin/manual-feeds',route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({code:'unconfirmed'})}));
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator.getByRole('alert')).toContainText('Save not confirmed');
+      await remote.unroute('**/api/admin/manual-feeds');
+      await remote.route('**/api/admin/manual-feeds',route=>route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({code:'feed-limit'})}));
+      await creator.getByRole('button',{name:'Retry exact save'}).click();
+      await expect(creator.getByRole('alert')).toContainText('Save not confirmed');
+      await expect(creator.getByRole('button',{name:'Retry exact save'})).toBeEnabled();
+      await remote.unroute('**/api/admin/manual-feeds');
+    } finally {await remote.close();}
+  },landscapePhotos(),{manualFeeds:true,googlePhotos:rows});
+
+  console.log('PASS: manual-feed add/remove/order and duplicate snapshot review, playback and uncertain commits');
+}
+
 async function runGalleryCommentPresence(browser) {
   const photos=Array.from({length:52},(_,i)=>({...photo('comment-filter-'+i),title:'Comment image '+String(i).padStart(3,'0'),loved:true}));
   await withFixture(browser,async({page,fixture})=>{
@@ -7680,6 +8176,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SOURCE==='1'){await runGallerySourceFilter(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SOURCE_ENTRY==='1'){await runGallerySourceEntry(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_MATCHING_SELECTION==='1'){await runGalleryMatchingSelection(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_MANUAL_FEEDS==='1'){await runGalleryManualFeeds(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_COMMENT_PRESENCE==='1'){await runGalleryCommentPresence(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SCORE_RANGE==='1'){await runGalleryScoreRange(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_IMAGE_RETRY==='1'){await runGalleryImageRetry(browser);return;}

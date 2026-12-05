@@ -1,6 +1,7 @@
 // @ts-check
 
 const fs = require('fs');
+const { captureCrawlRows, resolveCrawlResult } = require('../domain/crawlRebase.js');
 const { curry } = require('../utils/fn.js');
 
 const NEWS_RSS_URL = 'https://news.google.com/rss?hl=en-CA&gl=CA&ceid=CA:en';
@@ -218,6 +219,7 @@ function createEnvironmentRefreshRuntime({
   };
 
   const updateFeedsDaily = async () => {
+    if (!isActive()) throw new Error('Daily feed refresh stopped before completion.');
     log.log('Checking for daily dynamic feed updates...');
 
     const lastUpdated = readLastUpdatedTimestamp({
@@ -235,13 +237,20 @@ function createEnvironmentRefreshRuntime({
       };
     }
 
-    const { updatedCollections, updatedAny, providerFailures = [] } = await crawlCollections(
+    const observedCollections = structuredClone(collections);
+    const originalRows = captureCrawlRows(collections);
+    const { updatedCollections: crawledCollections, updatedAny, providerFailures = [] } = await crawlCollections(
       collections,
       state.feedConfigs,
       state.searchKeywords,
       state.excludedKeywords,
       state.poolPolicies
     );
+
+    // ponytail: do not publish results from a disposed app lifetime.
+    if (!isActive()) throw new Error('Daily feed refresh stopped before completion.');
+    const updatedCollections = resolveCrawlResult(observedCollections, originalRows, collections, crawledCollections);
+    if (!updatedCollections) throw new Error('Collections changed during the crawl. Review and retry.');
 
     if (providerFailures.length) {
       log.warn('Daily feed refresh completed with provider warnings:', providerFailures);

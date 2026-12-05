@@ -103,3 +103,9 @@ body:has(.permanent-gallery-dialog[open]) { overflow: hidden; }
 
 .photo-curation-disclosure button { min-height: 44px; min-width: 44px; white-space: normal; overflow-wrap: normal; }
 .photo-curation-disclosure .photo-comment-actions > button { flex: 1 1 140px; }
+
+.gallery-manual-feed { display: grid; gap: 8px; margin-top: 16px; }
+.gallery-manual-feed label { display: grid; gap: 4px; }
+.gallery-manual-feed input { max-width: 100%; }
+.gallery-manual-feed p, .gallery-manual-feed h4 { margin: 0; }
+.gallery-manual-feed button { justify-self: start; }

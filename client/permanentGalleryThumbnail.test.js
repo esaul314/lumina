@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { galleryThumbnailUrl } from './src/state/permanentGallery.js';
+import { galleryThumbnailUrl, emptyGallerySelection, updateGallerySelection } from './src/state/permanentGallery.js';
 
 test('thumbnail projection changes only the known Unsplash display variant', () => {
   const base = 'https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?q=80&w=2560&auto=format&fit=crop';
@@ -26,4 +26,19 @@ test('Wallhaven projection uses only matching full-path IDs and preserves ambigu
       original.replace('abcdef', 'ABCDEF'), original.replace(extension, 'gif')
     ]) assert.equal(galleryThumbnailUrl(unchanged), unchanged, unchanged);
   }
+});
+
+
+test('selection retains canonical scope separately from its display label', () => {
+  const photo = { url: '/api/google-photos/media/abc?w=2560', title: 'Photo', pool: 'Google Photos', exclusions: [] };
+  const first = updateGallerySelection(emptyGallerySelection(), { type: 'add', photos: [photo],
+    scope: 'Google Photos · retained cache', scopeId: 'google-cache' });
+  assert.equal(first.items[0].observedScope, 'Google Photos · retained cache');
+  assert.equal(first.items[0].observedScopeId, 'google-cache');
+  const duplicate = updateGallerySelection(first, { type: 'add', photos: [photo], scope: 'Local', scopeId: 'local:Scenic' });
+  assert.equal(duplicate.items.length, 1);
+  assert.equal(duplicate.items[0].observedScopeId, 'google-cache');
+  const second = updateGallerySelection(duplicate, { type: 'add', photos: [{ ...photo, url: '/local' }],
+    scope: 'Local', scopeId: 'local:Scenic' });
+  assert.deepEqual(second.items.map(item => item.observedScopeId), ['google-cache', 'local:Scenic']);
 });

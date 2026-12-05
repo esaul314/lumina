@@ -165,3 +165,127 @@ test('a non-Error CPU rejection is contained without losing owned teardown', asy
   runtime.launchKioskBrowser(); await flush(); runtime.killKioskBrowser(); await flush();
   assert.equal(kills, 1); assert.equal(warnings[0][1], 'null');
 });
+
+// Real kernel flock and private temp paths, no application data or display.
+test('process-lifetime writer fence excludes other owners and releases on SIGKILL', async t => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { spawn, spawnSync } = require('node:child_process');
+  const { once } = require('node:events');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-owner-'));
+  const lock = path.join(directory, 'owner.lock'), modulePath = path.join(__dirname, 'writerOwnership.js');
+  const script = `const fs=require('node:fs');
+    try { require(process.argv[1]).acquireWriterOwnership(process.argv[2]); }
+    catch(e) { console.error(e.message); process.exit(7); }
+    const fd=fs.openSync(process.argv[2],'r'); fs.closeSync(fd);
+    console.log('locked'); process.stdin.resume();`;
+  const start = () => spawn(process.execPath, ['-e', script, modulePath, lock], { stdio: ['pipe', 'pipe', 'pipe'] });
+  let owner = start();
+  t.after(async () => {
+    if (owner && owner.exitCode === null && owner.signalCode === null) { owner.kill('SIGKILL'); await once(owner, 'exit'); }
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  assert.match((await once(owner.stdout, 'data'))[0].toString(), /locked/);
+  const contender = spawnSync(process.execPath, ['-e', script, modulePath, lock], { encoding: 'utf8', timeout: 5000 });
+  assert.equal(contender.status, 7);
+  assert.match(contender.stderr, /unavailable/);
+  const backup = spawnSync('/usr/bin/flock', ['--nonblock', lock, 'true'], { encoding: 'utf8', timeout: 5000 });
+  assert.equal(backup.status, 1, 'independent backup cannot enter while owner lives');
+  owner.kill('SIGKILL'); await once(owner, 'exit'); owner = null;
+  assert.equal(spawnSync('/usr/bin/flock', ['--nonblock', lock, 'true'], { timeout: 5000 }).status, 0);
+  owner = start(); assert.match((await once(owner.stdout, 'data'))[0].toString(), /locked/);
+});
+
+test('writer fence refuses unsafe directories, permissions, relative paths and symlinks', t => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { acquireWriterOwnership } = require('./writerOwnership.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-owner-invalid-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const lock = path.join(dir, 'owner.lock');
+  assert.throws(() => acquireWriterOwnership('relative'), /absolute/);
+  fs.chmodSync(dir, 0o777);
+  assert.throws(() => acquireWriterOwnership(lock), /directory/);
+  fs.chmodSync(dir, 0o700);
+  fs.writeFileSync(lock, '', { mode: 0o644 }); fs.chmodSync(lock, 0o644);
+  assert.throws(() => acquireWriterOwnership(lock), /private/);
+  fs.chmodSync(lock, 0o600); fs.linkSync(lock, path.join(dir, 'second-name'));
+  assert.throws(() => acquireWriterOwnership(lock), /singly linked/);
+  fs.unlinkSync(path.join(dir, 'second-name')); fs.unlinkSync(lock); fs.symlinkSync('/dev/null', lock);
+  assert.throws(() => acquireWriterOwnership(lock));
+});
+
+test('server entrypoint reads the project environment, not the caller working directory', t => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { spawnSync } = require('node:child_process');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-entry-env-'));
+  const project = path.join(root, 'project'), foreign = path.join(root, 'foreign');
+  fs.mkdirSync(path.join(project, 'server/config'), { recursive: true, mode: 0o700 });
+  fs.mkdirSync(foreign, { mode: 0o700 });
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const canonical = path.join(project, 'owner.lock'), other = path.join(foreign, 'owner.lock');
+  const inherited = path.join(project, 'inherited.lock');
+  fs.writeFileSync(path.join(project, '.env'), `LUMINA_WRITER_LOCK_FILE=${canonical}\n`, { mode: 0o600 });
+  fs.writeFileSync(path.join(foreign, '.env'), `LUMINA_WRITER_LOCK_FILE=${other}\n`, { mode: 0o600 });
+  fs.copyFileSync(path.join(__dirname, '../../server.js'), path.join(project, 'server.js'));
+  const dotenv = require.resolve('dotenv'), owner = path.join(__dirname, 'writerOwnership.js');
+  fs.copyFileSync(path.join(__dirname, '../config/env.js'), path.join(project, 'server/config/env.js'));
+  // The actual entrypoint, environment loader and lock owner run; the app is a disposable shim.
+  fs.writeFileSync(path.join(project, 'server/app.js'), `
+    require('./config/env.js');
+    require(${JSON.stringify(owner)}).acquireWriterOwnership(process.env.LUMINA_WRITER_LOCK_FILE);
+    module.exports = { server: new (require('node:events').EventEmitter)(),
+      startServer() { console.log('LOCK=' + process.env.LUMINA_WRITER_LOCK_FILE); },
+      stopServer() { return Promise.resolve(); } };
+  `);
+  const nodePath = path.dirname(path.dirname(path.dirname(dotenv)));
+  const run = (args, extraEnv = {}) => spawnSync(process.execPath, args, {
+    cwd: foreign, env: { PATH: process.env.PATH, NODE_PATH: nodePath, ...extraEnv }, encoding: 'utf8', timeout: 10000
+  });
+  for (const args of [[path.join(project, 'server.js')], ['-e', `require(${JSON.stringify(path.join(project, 'server.js'))})`]]) {
+    const result = run(args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout.includes(`LOCK=${canonical}\n`), 'project lock wins over unrelated cwd dotenv');
+    const overridden = run(args, { LUMINA_WRITER_LOCK_FILE: inherited });
+    assert.equal(overridden.status, 0, overridden.stderr);
+    assert.ok(overridden.stdout.includes(`LOCK=${inherited}\n`), 'explicit inherited environment wins');
+  }
+});
+
+test('graphical launcher propagates a shared dotenv fence across separate wrapper locks', { timeout: 20000 }, async t => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { spawn } = require('node:child_process'), { once } = require('node:events');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-launch-owner-'));
+  const bin = path.join(directory, 'bin'), runtimeA = path.join(directory, 'runtime-a'), runtimeB = path.join(directory, 'runtime-b');
+  [bin, runtimeA, runtimeB].forEach(dir => fs.mkdirSync(dir, { mode: 0o700 }));
+  let first, second, third;
+  t.after(async () => {
+    for (const child of [first, second, third]) {
+      if (child && child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await once(child, 'exit'); }
+    }
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const launcher = path.join(directory, 'launch.sh'), lock = path.join(directory, 'writer.lock');
+  fs.copyFileSync(path.join(__dirname, '../../launch.sh'), launcher);
+  fs.writeFileSync(path.join(directory, '.nvmrc'), process.version.slice(1) + '\n');
+  fs.writeFileSync(path.join(directory, '.env'), `LUMINA_WRITER_LOCK_FILE=${lock}\n`, { mode: 0o600 });
+  fs.writeFileSync(path.join(bin, 'ss'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  const owner = path.join(__dirname, 'writerOwnership.js'), dotenv = require.resolve('dotenv');
+  // Only the launcher is real here; this server never loads real app/user state.
+  fs.writeFileSync(path.join(directory, 'server.js'), `
+    require(${JSON.stringify(dotenv)}).config({ quiet: true });
+    try { require(${JSON.stringify(owner)}).acquireWriterOwnership(process.env.LUMINA_WRITER_LOCK_FILE); }
+    catch (e) { process.exit(e.message === 'Writer ownership unavailable.' ? 73 : 74); }
+    require('node:fs').writeSync(3, 'ready\\n'); process.stdin.resume();
+  `);
+  const start = runtime => spawn('/bin/bash', [launcher], { cwd: directory,
+    env: { HOME: directory, PATH: `${bin}:/usr/bin:/bin`, XDG_RUNTIME_DIR: runtime, NODE_BIN: process.execPath },
+    stdio: ['pipe', 'pipe', 'pipe', 'pipe'] });
+  first = start(runtimeA);
+  assert.match((await once(first.stdio[3], 'data'))[0].toString(), /ready/);
+  second = start(runtimeB);
+  const [secondCode] = await once(second, 'exit'); assert.equal(secondCode, 73);
+  assert.ok(fs.existsSync(path.join(runtimeA, 'lumina-launch.lock')));
+  assert.ok(fs.existsSync(path.join(runtimeB, 'lumina-launch.lock')), 'distinct wrapper lock did not cause the refusal');
+  first.stdin.end(); const [firstCode] = await once(first, 'exit'); assert.equal(firstCode, 0); first = null;
+  third = start(runtimeB); assert.match((await once(third.stdio[3], 'data'))[0].toString(), /ready/);
+  third.stdin.end(); const [thirdCode] = await once(third, 'exit'); assert.equal(thirdCode, 0); third = null;
+});

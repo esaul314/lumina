@@ -1,0 +1,398 @@
+// Real loopback HTTP and SQLite; synthetic data only, no app config or user files.
+const test = require('node:test'), assert = require('node:assert/strict');
+const http = require('node:http'), express = require('express');
+const { DatabaseSync } = require('node:sqlite');
+const { createAccessBoundary } = require('./accessBoundary.js');
+const { createManualFeedRouter } = require('./manualFeedRoutes.js');
+const { initializeManualFeedStore } = require('./services/manualFeedStore.js');
+const { createManualFeedService } = require('./services/manualFeedService.js');
+
+const input = () => ({ requestId: '75f2a975-826c-4cb2-8813-f30c94ff7031', name: 'Private set',
+  members: [{ source: 'local', id: 'l1' }, { source: 'google', id: 'g1' }] });
+const sources = () => ({
+  local: { status: 'available', collections: { Scenic: [{ localReferenceId: 'l1', url: 'secret-url', comment: 'PRIVATE-COMMENT' }] } },
+  google: { status: 'available', items: [{ id: 'g1', url: 'private-google-url' }] }
+});
+const fixture = async (t, { missing = false, loseCommit = false, onPlaybackChange } = {}) => {
+  const db = new DatabaseSync(':memory:'); let fault = false, selected = false, owners = sources();
+  const adapter = { prepare: db.prepare.bind(db), exec(sql) {
+    const result = db.exec(sql);
+    if (sql === 'COMMIT' && fault) { fault = false; throw new Error('PRIVATE-INTERNAL-ERROR'); }
+    return result;
+  } };
+  const store = initializeManualFeedStore(adapter);
+  const service = createManualFeedService({ store, observeOwners: () => owners, canDeleteFeed: () => !selected });
+  const app = express(), server = http.createServer(app);
+  const access = createAccessBoundary({ getPort: () => server.address().port });
+  app.use(access.middleware); app.use(express.json());
+  app.use('/api/admin/manual-feeds', createManualFeedRouter({ accessMiddleware: access.middleware, onPlaybackChange, ...(missing ? {} : { service }) }));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); db.close(); });
+  return { db, origin, update: value => { owners = value; }, select: value => { selected = value; }, fault: () => { fault = loseCommit; },
+    request: async (method, suffix = '', body, source = origin) => {
+      const response = await fetch(origin + '/api/admin/manual-feeds' + suffix, {
+        method, ...(source === null ? {} : { headers: { Origin: source, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) } }),
+        ...(body === undefined ? {} : { body: JSON.stringify(body) })
+      });
+      const raw = await response.text();
+      return { status: response.status, cache: response.headers.get('cache-control'), raw,
+        body: response.headers.get('content-type')?.includes('json') ? JSON.parse(raw) : null };
+    }
+  };
+};
+
+test('manual-feed router requires the real access boundary', () => {
+  assert.throws(() => createManualFeedRouter({}), /access boundary required/);
+});
+
+test('missing service fails closed and foreign or absent Origin cannot mutate', async t => {
+  const f = await fixture(t, { missing: true });
+  const missing = await f.request('GET');
+  assert.equal(missing.status, 503); assert.equal(missing.cache, 'no-store');
+  assert.equal((await f.request('POST', '', input(), null)).status, 403);
+  assert.equal((await f.request('POST', '', input(), 'https://foreign.example')).status, 403);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 0);
+});
+
+test('admin previews, creates, lists and reads without leaking source metadata', async t => {
+  const f = await fixture(t), data = input();
+  const preview = await f.request('POST', '/preview', data);
+  assert.equal(preview.status, 200); assert.equal(preview.cache, 'no-store'); assert.equal(preview.body.capability, 'manual-feeds-v1');
+  assert.equal(preview.body.canCreate, true); assert(!preview.raw.includes('PRIVATE-COMMENT')); assert(!preview.raw.includes('secret-url'));
+  const created = await f.request('POST', '', data);
+  assert.equal(created.status, 201); assert.equal(created.body.playbackEnabled, false);
+  const list = await f.request('GET');
+  assert.equal(list.status, 200); assert.equal(list.body.feeds.length, 1); assert.equal(list.body.feeds[0].memberCount, 2);
+  assert(!list.raw.includes('g1')); assert(!list.raw.includes('l1'));
+  const read = await f.request('GET', '/' + created.body.id);
+  assert.equal(read.status, 200); assert.equal(read.cache, 'no-store');
+  assert.deepEqual(read.body.members.map(member => member.status), ['resolved', 'resolved']);
+  assert(!read.raw.includes('PRIVATE-COMMENT')); assert(!read.raw.includes('private-google-url'));
+  assert.equal((await f.request('GET', '/unknown')).status, 400);
+  assert.equal((await f.request('GET', '/1d850243-3496-41ed-872b-33845b0980e2')).status, 404);
+  assert.equal((await f.request('POST', '', { ...data, members: [] })).status, 400);
+});
+
+test('stale selection and name conflicts fail closed without inserting', async t => {
+  const f = await fixture(t), data = input();
+  assert.equal((await f.request('POST', '/preview', data)).body.canCreate, true);
+  const changed = sources(); changed.local.collections.Scenic = []; f.update(changed);
+  const stale = await f.request('POST', '', data);
+  assert.equal(stale.status, 409); assert.equal(stale.body.code, 'unresolved-members');
+  f.update(sources());
+  const collision = await f.request('POST', '', { ...data, name: 'SCENIC' });
+  assert.equal(collision.status, 409); assert.equal(collision.body.code, 'name-conflict');
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 0);
+});
+
+test('uncertain commit is sanitized; identical retry reconciles without source availability', async t => {
+  const f = await fixture(t, { loseCommit: true }), data = input();
+  f.fault();
+  const uncertain = await f.request('POST', '', data);
+  assert.equal(uncertain.status, 503); assert.equal(uncertain.body.code, 'unconfirmed');
+  assert(!uncertain.raw.includes('PRIVATE-INTERNAL-ERROR'));
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 1);
+  f.update({});
+  const retry = await f.request('POST', '', data);
+  assert.equal(retry.status, 200); assert.equal(retry.body.reconciled, true);
+  const conflict = await f.request('POST', '', { ...data, name: 'Changed' });
+  assert.equal(conflict.status, 409); assert.equal(conflict.body.code, 'request-conflict');
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 1);
+});
+
+
+test('invalid or asynchronous service results never become success or leak extra fields', async t => {
+  const app = express(), server = http.createServer(app);
+  const access = createAccessBoundary({ getPort: () => server.address().port });
+  app.use(access.middleware); app.use(express.json());
+  const fake = { create: () => Promise.resolve({}), list: () => ({ feeds: [], complete: true, secret: 'PRIVATE-EXTRA' }),
+    resolveGoogleSelection: () => [{ source: 'google', id: 'g1' }] };
+  app.use('/api/admin/manual-feeds', createManualFeedRouter({ accessMiddleware: access.middleware, service: fake }));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const list = await fetch(origin + '/api/admin/manual-feeds');
+  assert.equal(list.status, 200);
+  assert(!(await list.text()).includes('PRIVATE-EXTRA'));
+  const result = await fetch(origin + '/api/admin/manual-feeds', { method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(input()) });
+  assert.equal(result.status, 503);
+  assert.equal((await result.json()).code, 'unconfirmed');
+  const incomplete = await fetch(origin + '/api/admin/manual-feeds/resolve-google-selection', { method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ observations: [{ scope: 'google-cache', url: 'a' }, { scope: 'google-cache', url: 'b' }] }) });
+  assert.equal(incomplete.status, 503); assert.equal((await incomplete.json()).code, 'unconfirmed');
+});
+
+
+test('a rejected asynchronous adapter is contained and never acknowledged as saved', async t => {
+  const app = express(), server = http.createServer(app);
+  const access = createAccessBoundary({ getPort: () => server.address().port });
+  app.use(access.middleware); app.use(express.json());
+  const fake = { create: () => Promise.reject(new Error('PRIVATE-ASYNC-ERROR')) };
+  app.use('/api/admin/manual-feeds', createManualFeedRouter({ accessMiddleware: access.middleware, service: fake }));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const result = await fetch(origin + '/api/admin/manual-feeds', { method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(input()) });
+  assert.equal(result.status, 503);
+  const raw = await result.text();
+  assert(!raw.includes('PRIVATE-ASYNC-ERROR'));
+  assert.equal(JSON.parse(raw).code, 'unconfirmed');
+  await new Promise(setImmediate);
+});
+
+test('preview strips unexpected adapter fields and refuses an inconsistent ready claim', async t => {
+  const app = express(), server = http.createServer(app);
+  const access = createAccessBoundary({ getPort: () => server.address().port });
+  let inconsistent = false;
+  const fake = { preview: () => ({
+    name: 'Private set', canCreate: true, reason: null, secret: 'PRIVATE-ROOT',
+    members: [
+      { reference: { source: 'local', id: 'l1' }, status: inconsistent ? 'missing' : 'resolved',
+        observation: { pool: 'Scenic', position: 0, secret: 'PRIVATE-ROW' }, secret: 'PRIVATE-MEMBER' },
+      { reference: { source: 'google', id: 'g1' }, status: 'resolved', observation: { position: 0, url: 'PRIVATE-URL' } }
+    ]
+  }) };
+  app.use(access.middleware); app.use(express.json());
+  app.use('/api/admin/manual-feeds', createManualFeedRouter({ accessMiddleware: access.middleware, service: fake }));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const preview = () => fetch(origin + '/api/admin/manual-feeds/preview', { method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(input()) });
+  const valid = await preview(), raw = await valid.text();
+  assert.equal(valid.status, 200); assert(!raw.includes('PRIVATE-'));
+  inconsistent = true;
+  const invalid = await preview();
+  assert.equal(invalid.status, 503); assert.equal((await invalid.json()).code, 'unconfirmed');
+});
+
+test('Google selection bridge validates current cache owner and never exposes source rows', async t => {
+  const f = await fixture(t);
+  const owners = sources();
+  owners.google.items = [{ id: 'g1', url: '/api/google-photos/media/g1?w=100', secret: 'PRIVATE-ROW' }];
+  f.update(owners);
+  const body = { observations: [{ scope: 'google-cache', url: owners.google.items[0].url }] };
+  assert.equal((await f.request('POST', '/resolve-google-selection', body, null)).status, 403);
+  const resolved = await f.request('POST', '/resolve-google-selection', body);
+  assert.equal(resolved.status, 200); assert.equal(resolved.cache, 'no-store');
+  assert.deepEqual(resolved.body, { capability: 'google-selection-v1', members: [{ source: 'google', id: 'g1' }] });
+  assert(!resolved.raw.includes('PRIVATE-ROW')); assert(!resolved.raw.includes('/api/'));
+  owners.google.items[0].url = '/api/google-photos/media/g1?w=200';
+  const stale = await f.request('POST', '/resolve-google-selection', body);
+  assert.equal(stale.status, 409); assert.equal(stale.body.code, 'unresolved-members');
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 0);
+});
+
+test('playback control uses origin and fresh revision; uncertain commit requires a fresh read', async t => {
+  const f=await fixture(t,{loseCommit:true}), owners=sources();
+  owners.google.items=[{id:'g1',url:'/api/google-photos/media/g1?w=100'}];f.update(owners);
+  const payload={...input(),members:[{source:'google',id:'g1'}]};
+  const created=await f.request('POST','',payload), id=created.body.id, suffix='/'+id+'/playback';
+  assert.equal(created.status,201);
+  const control=await f.request('GET',suffix);assert.equal(control.status,200);assert.equal(control.cache,'no-store');
+  assert.equal(control.body.enabled,false);
+  const set={enabled:true,expectedRevision:control.body.revision};
+  assert.equal((await f.request('PATCH',suffix,set,null)).status,403);
+  assert.equal((await f.request('PATCH',suffix,{...set,extra:true})).status,400);
+  f.fault();const uncertain=await f.request('PATCH',suffix,set);
+  assert.equal(uncertain.status,503);assert.equal(uncertain.body.code,'unconfirmed');
+  const after=await f.request('GET',suffix);assert.equal(after.body.enabled,true);
+  assert.notEqual(after.body.revision,control.body.revision);
+  const stale=await f.request('PATCH',suffix,{enabled:false,expectedRevision:control.body.revision});
+  assert.equal(stale.status,409);assert.equal(stale.body.code,'playback-conflict');
+  f.update({...owners,google:{status:'unavailable'}});
+  const disabled=await f.request('PATCH',suffix,{enabled:false,expectedRevision:after.body.revision});
+  assert.equal(disabled.status,200);assert.equal(disabled.body.enabled,false);
+  const refused=await f.request('PATCH',suffix,{enabled:true,expectedRevision:disabled.body.revision});
+  assert.equal(refused.status,409);assert.equal(refused.body.code,'unresolved-members');
+  assert.equal((await f.request('GET','/not-an-id/playback')).status,400);
+});
+
+
+test('post-commit playback refresh failure is unconfirmed, even if it carries a conflict code', async t => {
+  let calls=0;
+  const f=await fixture(t,{onPlaybackChange:()=>{calls++;throw Object.assign(new Error('private'),{code:'playback-conflict'});}});
+  const owners=sources();owners.google.items=[{id:'g1',url:'/api/google-photos/media/g1?w=100'}];f.update(owners);
+  const created=await f.request('POST','',{...input(),members:[{source:'google',id:'g1'}]});
+  const suffix='/'+created.body.id+'/playback',before=await f.request('GET',suffix);
+  const changed=await f.request('PATCH',suffix,{enabled:true,expectedRevision:before.body.revision});
+  assert.equal(changed.status,503);assert.equal(changed.body.code,'unconfirmed');assert(!changed.raw.includes('private'));assert.equal(calls,1);
+  const after=await f.request('GET',suffix);assert.equal(after.body.enabled,true);
+  assert.notEqual(after.body.revision,before.body.revision);
+});
+
+
+test('lost playback acknowledgement refreshes the committed state exactly once before returning unconfirmed', async t => {
+  let calls=0;
+  const f=await fixture(t,{loseCommit:true,onPlaybackChange:()=>{calls++;}});
+  const owners=sources();owners.google.items=[{id:'g1',url:'/api/google-photos/media/g1?w=100'}];f.update(owners);
+  const created=await f.request('POST','',{...input(),members:[{source:'google',id:'g1'}]});
+  const suffix='/'+created.body.id+'/playback',before=await f.request('GET',suffix);f.fault();
+  const changed=await f.request('PATCH',suffix,{enabled:true,expectedRevision:before.body.revision});
+  assert.equal(changed.status,503);assert.equal(changed.body.code,'unconfirmed');assert.equal(calls,1);
+  const after=await f.request('GET',suffix);assert.equal(after.body.enabled,true);
+  const stale=await f.request('PATCH',suffix,{enabled:false,expectedRevision:before.body.revision});
+  assert.equal(stale.status,409);assert.equal(calls,1,'definitive conflicts do not refresh');
+});
+
+test('rename requires an observed revision and preserves the creation retry result', async t => {
+  const f = await fixture(t);
+  const created = await f.request('POST', '', input());
+  assert.equal(created.status, 201);
+  const id = created.body.id, control = await f.request('GET', `/${id}/playback`);
+  const changed = await f.request('PATCH', `/${id}`, {name:'  Renamed  ',expectedRevision:control.body.revision});
+  assert.equal(changed.status, 200);
+  assert.equal(changed.body.name, 'Renamed');
+  const stale = await f.request('PATCH', `/${id}`, {name:'Other',expectedRevision:control.body.revision});
+  assert.equal(stale.status, 409);
+  const retry = await f.request('POST', '', input());
+  assert.equal(retry.status, 200);
+  assert.equal(retry.body.reconciled, true);
+  assert.equal(retry.body.name, 'Renamed');
+  const read = await f.request('GET', `/${id}`);
+  assert.deepEqual(read.body.members.map(item=>item.reference), input().members);
+});
+
+test('append requires current revision and origin, preserves membership and reports a lost commit honestly', async t => {
+  let refreshes=0;const f=await fixture(t,{loseCommit:true,onPlaybackChange:()=>{refreshes++;}}),owners=sources();
+  owners.google.items=[{id:'g1',url:'/api/google-photos/media/g1?w=100'},{id:'g2',url:'/api/google-photos/media/g2?w=100',secret:'PRIVATE'}];
+  f.update(owners);
+  const created=await f.request('POST','',{...input(),members:[{source:'google',id:'g1'}]});
+  const id=created.body.id, control=await f.request('GET',`/${id}/playback`);
+  const body={members:[{source:'google',id:'g2'}],expectedRevision:control.body.revision}, suffix=`/${id}/members`;
+  assert.equal((await f.request('POST',suffix,body,null)).status,403);
+  assert.equal((await f.request('POST',suffix,{...body,extra:true})).status,400);
+  assert.equal((await f.request('POST',suffix,{...body,members:[{source:'local',id:'l1'}]})).status,400);
+  assert.equal((await f.request('POST',suffix,{...body,members:[body.members[0],body.members[0]]})).status,400);
+  f.fault();const uncertain=await f.request('POST',suffix,body);
+  assert.equal(uncertain.status,503);assert.equal(uncertain.body.code,'unconfirmed');assert(!uncertain.raw.includes('PRIVATE'));
+  assert.equal(refreshes,1);
+  const read=await f.request('GET',`/${id}`);
+  assert.deepEqual(read.body.members.map(row=>row.reference),[{source:'google',id:'g1'},{source:'google',id:'g2'}]);
+  assert.equal((await f.request('POST',suffix,body)).body.code,'playback-conflict');
+  assert.equal(refreshes,1,'a definitive conflict must not refresh or retry');
+  const now=await f.request('GET',`/${id}/playback`);
+  assert.equal((await f.request('POST',suffix,{...body,expectedRevision:now.body.revision})).body.code,'member-conflict');
+});
+
+test('append returns unconfirmed if projection refresh fails after a committed write', async t => {
+  let calls=0;
+  const f=await fixture(t,{onPlaybackChange:()=>{calls++;throw new Error('PRIVATE-REFRESH');}}),owners=sources();
+  owners.google.items=[{id:'g1',url:'/api/google-photos/media/g1?w=100'},{id:'g2',url:'/api/google-photos/media/g2?w=100'}];f.update(owners);
+  const created=await f.request('POST','',{...input(),members:[{source:'google',id:'g1'}]});
+  const id=created.body.id, control=await f.request('GET',`/${id}/playback`), suffix=`/${id}/members`;
+  const body={members:[{source:'google',id:'g2'}],expectedRevision:control.body.revision};
+  const result=await f.request('POST',suffix,body);
+  assert.equal(result.status,503);assert.equal(result.body.code,'unconfirmed');assert(!result.raw.includes('PRIVATE'));
+  assert.equal(calls,1);
+  assert.equal((await f.request('GET',`/${id}`)).body.members.length,2);
+  assert.equal((await f.request('POST',suffix,body)).body.code,'playback-conflict');
+  assert.equal(calls,1);
+});
+
+test('removal requires a current revision, never deletes source data, and reports lost commit honestly', async t => {
+  let refreshes=0;const f=await fixture(t,{loseCommit:true,onPlaybackChange:()=>{refreshes++;}}),owners=sources();
+  owners.google.items=[{id:'g1',url:'/api/google-photos/media/g1?w=100',rating:7},{id:'g2',url:'/api/google-photos/media/g2?w=100',comment:'PRIVATE'}];
+  f.update(owners);const before=structuredClone(owners);
+  const created=await f.request('POST','',{...input(),members:[{source:'google',id:'g1'},{source:'google',id:'g2'}]});
+  const id=created.body.id,control=await f.request('GET',`/${id}/playback`),suffix=`/${id}/members/remove`;
+  const body={members:[{source:'google',id:'g1'}],expectedRevision:control.body.revision};
+  assert.equal((await f.request('POST',suffix,body,null)).status,403);
+  assert.equal((await f.request('POST',suffix,{...body,extra:true})).status,400);
+  assert.equal((await f.request('POST',suffix,{...body,members:[{source:'local',id:'x'}]})).status,400);
+  f.fault();const uncertain=await f.request('POST',suffix,body);
+  assert.equal(uncertain.status,503);assert.equal(uncertain.body.code,'unconfirmed');assert(!uncertain.raw.includes('PRIVATE'));
+  assert.equal(refreshes,1);assert.deepEqual(owners,before);
+  const current=await f.request('GET',`/${id}`);
+  assert.deepEqual(current.body.members.map(row=>row.reference),[{source:'google',id:'g2'}]);
+  assert.equal((await f.request('POST',suffix,body)).body.code,'playback-conflict');assert.equal(refreshes,1);
+  const now=await f.request('GET',`/${id}/playback`);
+  assert.equal((await f.request('POST',suffix,{members:[{source:'google',id:'g2'}],expectedRevision:now.body.revision})).body.code,'empty-feed');
+});
+
+test('moving a reference requires origin and fresh revision and reports lost commit without replay', async t => {
+  let refreshes=0;const f=await fixture(t,{loseCommit:true,onPlaybackChange:()=>{refreshes++;}});
+  const made=await f.request('POST','',input()),id=made.body.id,control=await f.request('GET',`/${id}/playback`),suffix=`/${id}/members/move`;
+  const body={member:{source:'google',id:'g1'},position:1,expectedRevision:control.body.revision};
+  assert.equal((await f.request('POST',suffix,body,null)).status,403);
+  assert.equal((await f.request('POST',suffix,{...body,extra:true})).status,400);
+  for(const bad of [0,201,1.5,'1']) assert.equal((await f.request('POST',suffix,{...body,position:bad})).status,400);
+  f.fault();const uncertain=await f.request('POST',suffix,body);
+  assert.equal(uncertain.status,503);assert.equal(uncertain.body.code,'unconfirmed');assert.equal(refreshes,1);
+  const saved=await f.request('GET',`/${id}`);
+  assert.deepEqual(saved.body.members.map(row=>row.reference),[input().members[1],input().members[0]]);
+  assert.equal((await f.request('POST',suffix,body)).body.code,'playback-conflict');assert.equal(refreshes,1);
+  const now=await f.request('GET',`/${id}/playback`);
+  assert.equal((await f.request('POST',suffix,{...body,expectedRevision:now.body.revision})).body.code,'position-unchanged');
+});
+
+test('saved-feed preview refuses inconsistent reason counts and never exposes source rows', async t => {
+  const app=express(),server=http.createServer(app),access=createAccessBoundary({getPort:()=>server.address().port});
+  const id='1d850243-3496-41ed-872b-33845b0980e2';
+  const result={id,name:'Fixture',playbackEnabled:false,visibleCount:0,exclusionReasons:{rating:1},
+    members:[{reference:{source:'google',id:'g1'},status:'resolved',observation:{position:0,private:'PRIVATE-ROW'}}]};
+  app.use(access.middleware);app.use(express.json());
+  app.use('/api/admin/manual-feeds',createManualFeedRouter({accessMiddleware:access.middleware,service:{read:()=>result}}));
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));});
+  const url='http://127.0.0.1:'+server.address().port+'/api/admin/manual-feeds/'+id;
+  let response=await fetch(url),raw=await response.text();
+  assert.equal(response.status,200);assert(!raw.includes('PRIVATE-ROW'));
+  assert.deepEqual(JSON.parse(raw).exclusionReasons,{rating:1});
+  for(const reasons of [{rating:2},{bogus:1},{rating:-1},null]){
+    result.exclusionReasons=reasons;response=await fetch(url);assert.equal(response.status,503);
+  }
+  result.visibleCount=null;result.exclusionReasons=null;response=await fetch(url);assert.equal(response.status,200);
+  result.visibleCount=0;result.exclusionReasons={rating:1};result.members[0].status='missing';
+  response=await fetch(url);assert.equal(response.status,503);
+});
+
+
+test('creation at the feed limit returns a clear conflict', async t => {
+  const { randomUUID } = require('node:crypto'), f = await fixture(t);
+  const insert = f.db.prepare('INSERT INTO manual_feeds (id,name,name_key,request_id,request_hash) VALUES (?,?,?,?,?)');
+  for (let i = 0; i < 200; i++) insert.run(randomUUID(), `Set ${i}`, `set ${i}`, randomUUID(), 'fixture');
+  const response = await f.request('POST', '', input());
+  assert.equal(response.status, 409);
+  assert.equal(response.body.code, 'feed-limit');
+  assert.match(response.body.error, /200/);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 200);
+});
+
+test('feed deletion is origin-checked and refuses selected, enabled or stale feeds', async t => {
+  const f=await fixture(t), owners=sources();
+  owners.google.items=[{id:'g1',url:'/api/google-photos/media/g1?w=100'}]; f.update(owners);
+  const payload={...input(),members:[{source:'google',id:'g1'}]};
+  const created=await f.request('POST','',payload), id=created.body.id;
+  const other=await f.request('POST','',{...payload,requestId:'1d850243-3496-41ed-872b-33845b0980e2',name:'Other'});
+  const control=await f.request('GET',`/${id}/playback`), body={expectedRevision:control.body.revision};
+  assert.equal((await f.request('DELETE',`/${id}`,body,'https://foreign.example')).status,403);
+  f.select(true);
+  const selected=await f.request('DELETE',`/${id}`,body);
+  assert.equal(selected.status,409); assert.equal(selected.body.code,'feed-in-use');
+  f.select(false);
+  const enabled=await f.request('PATCH',`/${id}/playback`,{enabled:true,expectedRevision:body.expectedRevision});
+  assert.equal(enabled.status,200);
+  assert.equal((await f.request('DELETE',`/${id}`,body)).body.code,'playback-conflict');
+  assert.equal((await f.request('DELETE',`/${id}`,{expectedRevision:enabled.body.revision})).body.code,'feed-in-use');
+  const disabled=await f.request('PATCH',`/${id}/playback`,{enabled:false,expectedRevision:enabled.body.revision});
+  const removed=await f.request('DELETE',`/${id}`,{expectedRevision:disabled.body.revision});
+  assert.equal(removed.status,200); assert.deepEqual(removed.body,{capability:'manual-feed-delete-v1',id});
+  assert.equal((await f.request('GET',`/${id}`)).status,404);
+  assert.equal((await f.request('GET',`/${other.body.id}`)).status,200);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feed_members').get().n,1);
+});
+
+test('a lost deletion acknowledgement leaves the committed absence visible', async t => {
+  const f=await fixture(t,{loseCommit:true}), made=await f.request('POST','',input()), id=made.body.id;
+  const control=await f.request('GET',`/${id}/playback`);
+  f.fault();
+  const uncertain=await f.request('DELETE',`/${id}`,{expectedRevision:control.body.revision});
+  assert.equal(uncertain.status,503);assert.equal(uncertain.body.code,'unconfirmed');
+  assert.equal((await f.request('GET',`/${id}`)).status,404);
+  assert.equal((await f.request('GET')).body.feeds.length,0);
+});

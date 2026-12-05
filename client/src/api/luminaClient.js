@@ -86,6 +86,11 @@ export function selectCategories(categories, { socket } = {}) {
   return runMutationPlan(selectCategoriesMutation, categories, { socket });
 }
 
+// Explicit selection uses REST only, so a failure is never silently retried.
+export function selectManualCategories(categories, expectedCategories) {
+  return requestJson('/api/state/categories', { method: 'POST', body: { categories, expectedCategories }, requireJson: true });
+}
+
 export function setScreensaverActive(active, { socket } = {}) {
   return runMutationPlan(screensaverMutation, active, { socket });
 }

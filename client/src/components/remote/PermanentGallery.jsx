@@ -3,6 +3,7 @@ import { permanentGalleryRequest, readPermanentGallery, readGallerySelectionPrev
 import './permanentGallery.css';
 import PhotoCommentEditor from './PhotoCommentEditor';
 import PhotoCurationEditor from './PhotoCurationEditor';
+import ManualFeedCreator from './ManualFeedCreator';
 
 // Image failure is presentation state, never the slideshow's broken-photo effect.
 function GalleryImage({ photo, expanded = false }) {
@@ -33,7 +34,7 @@ const quickRatingCue = entry => entry?.uncertain ? 'unconfirmed'
   : entry?.latest ? 'conflict' : entry && Object.keys(entry.draft).length ? 'unsaved' : '';
 const quickRatingScore = photo => photo.scoreState === 'scored' ? String(photo.savedScore) : 'Rate';
 
-function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
+function GalleryBrowser({ commentSession, curationSession, scopeRequest, selectedCategories, onPlayManual, onStopManual, fallbackCategory }) {
   const [request, setRequest] = useState({ page: 1, focus: Boolean(scopeRequest), scope: scopeRequest?.scope ?? 'permanent', ...defaultQuery, ...(scopeRequest?.source ? {source:scopeRequest.source} : {}) });
   const lastScopeRequest = useRef(scopeRequest);
   const [result, setResult] = useState({ status: 'loading' });
@@ -226,7 +227,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
   const onPageCount = readyPage ? page.photos.filter(photo => selectedUrls.has(photo.url)).length : null;
   const observedScope = page?.scopes?.find(scope => scope.id === request.scope)?.label ?? request.scope;
   const addObserved = photos => {
-    if (readyPage) setSelection(previous => updateGallerySelection(previous, { type: 'add', photos, scope: observedScope }));
+    if (readyPage) setSelection(previous => updateGallerySelection(previous, { type: 'add', photos, scope: observedScope, scopeId: request.scope }));
   };
   const removeObserved = url => setSelection(previous => updateGallerySelection(previous, { type: 'remove', url }));
   const previewMatching = async () => {
@@ -240,14 +241,14 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
       const response = await fetch(path.replace('/permanent-gallery?', '/permanent-gallery-selection?'), {...options,signal:controller.signal});
       if (!response.ok) throw new Error(response.status === 409 ? 'Cannot preview all matches: narrow the query or choose an available library.' : 'Complete selection preview is unavailable.');
       const data = readGallerySelectionPreview(await response.json(), expected);
-      if (pendingPreview.current === controller && !controller.signal.aborted) setMatchPreview({status:'ready', data, observedScope});
+      if (pendingPreview.current === controller && !controller.signal.aborted) setMatchPreview({status:'ready', data, observedScope, scopeId:request.scope});
     } catch (error) {
       if (pendingPreview.current === controller && !controller.signal.aborted) setMatchPreview({status:'error', message:error.message});
     }
   };
   const confirmMatching = () => {
     if (matchPreview?.status !== 'ready' || !readyPage) return;
-    setSelection(previous => updateGallerySelection(previous, {type:'add', photos:matchPreview.data.photos, scope:matchPreview.observedScope}));
+    setSelection(previous => updateGallerySelection(previous, {type:'add', photos:matchPreview.data.photos, scope:matchPreview.observedScope, scopeId:matchPreview.scopeId}));
     cancelPreview();
   };
   const appliedQuery = [
@@ -339,7 +340,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
           <p>Browsing and selection never change playback or saved images. Explicit inspector saves can edit supported local curation.</p>
           <p>Search matches saved title, author, pool and recorded source; all words must match (up to 12). The source field may be defaulted, missing or unverified; it is never inferred from URLs and does not establish provider availability. No private comment/date search. Added dates describe recorded Lumina acquisition, not when a photo was taken; missing sort values appear last.</p>
           <p>Saved scores do not establish human provenance. Orientation is recorded metadata, not a fresh image measurement; square images may be recorded as landscape, and unknown does not imply a shape. Membership uses strict booleans. Known exclusions are not complete playback eligibility. Google cache presence is not connectivity.</p>
-          <p>Selection lasts while Gallery is open. Closing it or reloading clears selection. Exact URLs are temporary keys, not durable identities; no feed is created.</p>
+          <p>Selection lasts while Gallery is open. Closing it or reloading clears selection. Exact URLs are temporary keys, not durable identities; selecting alone does not create a feed.</p>
         </details>
       </details>
     </div>
@@ -475,17 +476,18 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest }) {
           </li>)}
         </ol>
       </>}
+      <ManualFeedCreator items={selection.items} selectedCategories={selectedCategories} onPlayManual={onPlayManual} onStopManual={onStopManual} fallbackCategory={fallbackCategory} />
     </section>
   </div>;
 }
 
-export default function PermanentGallery({ commentSession, curationSession, children }) {
+export default function PermanentGallery({ commentSession, curationSession, selectedCategories, onPlayManual, onStopManual, fallbackCategory, children }) {
   const [open, setOpen] = useState(false);
   const [scopeRequest, setScopeRequest] = useState(null);
   const openScope = (scope, source) => { setScopeRequest({ scope, ...(source ? {source} : {}) }); setOpen(true); };
   return <><section className="permanent-gallery">
     <button className="permanent-gallery-toggle" aria-expanded={open} aria-controls="permanent-gallery-content"
       aria-label="Gallery" onClick={() => { if (open) setScopeRequest(null); setOpen(!open); }}><strong>Gallery</strong><span>{open ? 'Hide' : 'Browse libraries'}</span></button>
-    {open && <div id="permanent-gallery-content"><GalleryBrowser commentSession={commentSession} curationSession={curationSession} scopeRequest={scopeRequest} /></div>}
+    {open && <div id="permanent-gallery-content"><GalleryBrowser commentSession={commentSession} curationSession={curationSession} scopeRequest={scopeRequest} selectedCategories={selectedCategories} onPlayManual={onPlayManual} onStopManual={onStopManual} fallbackCategory={fallbackCategory} /></div>}
   </section>{children?.(open, openScope)}</>;
 }

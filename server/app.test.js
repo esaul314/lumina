@@ -28,21 +28,27 @@ function loadIsolated(filename, dependencies, globals = {}, onImport = () => {},
 }
 // App is executed with closed fixture imports, fake timers and the actual vision
 // job module. No private config load, history DB, provider or service is touched.
-function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport = false, port, collectionWriter, weatherService = {}, sentimentService = {}, environmentRefreshFactory, initialState, snapshotLoader, environmentSettings, environmentRead, historyStore, curationCodec = {}, consoleSink = quiet, visionRestriction } = {}) {
+function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport = false, port, collectionWriter, weatherService = {}, sentimentService = {}, environmentRefreshFactory, initialState, snapshotLoader, environmentSettings, environmentRead, historyStore, curationCodec = {}, consoleSink = quiet, visionRestriction, realApp = false, extraEnv = {}, googleIdentityReader, googleAdapter, activeCategoriesLoader, activeCategoryWriter, activeCategoryRead, manualDispatch, realPlayback = false, realDispatcher = false, recrawlModule, crawlFn, visionAnalyze, writerOwner = () => {}, envOnConfigImport = {}, dotenvFile } = {}) {
   const captured = {}, timers = [], intervals = [], effects = [], calls = [], imports = [], history = [];
   const hit = name => { calls.push(name); failAt[name]?.(); };
   const state = initialState ?? {};
   const collections = { A: photos(1) };
-  const processFixture = { env: { NODE_ENV: mode } };
+  const processFixture = { env: { NODE_ENV: mode, ...extraEnv } };
   const vision = loadIsolated(path.join(__dirname, 'jobs/visionAnalysis.js'), {
     './jobService.js': require('./jobs/jobService.js'), '../utils/asyncReduce.js': require('./utils/asyncReduce.js')
   }, { process: processFixture, console: quiet });
   const capture = (name, result) => options => { captured[name] = options; return result; };
   const noop = () => {};
-  const app = { use: noop };
+  const express = require('express');
+  const fixtureFs = { ...fs, readFileSync: (file, ...args) => {
+    if (file !== path.join(__dirname, '../active_categories.json')) return fs.readFileSync(file, ...args);
+    if (activeCategoryRead) return activeCategoryRead();
+    throw Object.assign(new Error('No saved selection in fixture.'), { code: 'ENOENT' });
+  } };
+  const app = realApp ? express() : { use: noop };
   let io = { engine: { use: noop }, emit: (...args) => effects.push(['emit', ...args]), close: async () => hit('io.close') };
   const server = realTransport
-    ? require('node:http').createServer((_request, response) => response.end('fixture'))
+    ? require('node:http').createServer(realApp ? app : (_request, response) => response.end('fixture'))
     : Object.assign(new (require('node:events').EventEmitter)(), { listening: false });
   const nativeListen = realTransport ? server.listen.bind(server) : null;
   const nativeClose = realTransport ? server.close.bind(server) : null;
@@ -60,14 +66,14 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
     server.listening = false; callback?.(); return server;
   };
   server.closeAllConnections = () => { hit('http.connections.close'); nativeCloseConnections?.(); };
-  const dispatcher = { dispatchCommand: noop, broadcastStateSync: noop, refreshSnapshot: noop };
+  const dispatcher = { dispatchCommand: manualDispatch ?? noop, broadcastStateSync: noop, refreshSnapshot: noop };
   const activeFeed = { getActiveCategories: () => ['A'], refreshActiveFeedIfIncluded: categories => effects.push(['refresh', categories]) };
   const fakeJob = { getLatestJob: () => null };
   const dependencies = {
-    express: Object.assign(() => app, { json: noop, static: noop }), http: { createServer: () => server },
+    express: Object.assign(() => app, { json: realApp ? express.json : noop, static: realApp ? () => (_req, _res, next) => next() : noop }), fs: fixtureFs, http: { createServer: () => server },
     'socket.io': { Server: function (_server, options) { if (realTransport) io = new (require('socket.io').Server)(server, options); return io; } }, './accessBoundary.js': require('./accessBoundary.js'), path, os: { networkInterfaces: () => ({}) },
     './config/configLoader.js': { port: port ?? (realTransport ? 0 : undefined), sensorHistory: { enabled: historyEnabled } }, './config/env.js': { readEnvVar: () => '', persistEnvVars: entries => effects.push(['persist-env', entries]) },
-    './jobs/recrawl.js': { createRecrawlJobService: capture('recrawl', fakeJob), executeRecrawlPass: capture('recrawlPass', Promise.resolve()) },
+    './jobs/recrawl.js': recrawlModule ?? { createRecrawlJobService: capture('recrawl', fakeJob), executeRecrawlPass: capture('recrawlPass', Promise.resolve()) },
     './jobs/jobService.js': require('./jobs/jobService.js'),
     './jobs/visionAnalysis.js': {
       createImageAnalysisRunner: options => { captured.runnerOptions = options; captured.runner = vision.createImageAnalysisRunner({ ...options, analysisRestricted: visionRestriction ?? options.analysisRestricted }); return captured.runner; },
@@ -77,13 +83,20 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
     './services/notifier.js': { sendEmailAlert: () => hit('email') }, './config/state.js': { screensaverState: state, buildFeedConfigsFromKeywords: () => ({}) },
     './config/collections.js': { defaultCuratedCollections: collections, saveCuratedCollections: collectionWriter ?? ((...args) => effects.push(['persist', ...args])) },
     './config/collectionsCodec.js': { ...curationCodec, loadCollectionsSnapshot: snapshotLoader ?? (() => ({ collections, persistedState: { visionConfig: { apiUrl: 'https://vision.example.test' } } })) },
-    './config/activeCategories.js': { loadActiveCategories: () => ['A'], createActiveCategoryDispatcher: ({ dispatchCommand }) => dispatchCommand },
-    './domain/dispatch.js': { createDomainDispatcher: capture('domain', dispatcher) },
+    './config/activeCategories.js': activeCategoryWriter
+      ? { ...require('./config/activeCategories.js'), loadActiveCategories: activeCategoriesLoader ?? (() => ['A']), saveActiveCategories: activeCategoryWriter }
+      : { loadActiveCategories: activeCategoriesLoader ?? (() => ['A']), normalizeActiveCategories: require('./config/activeCategories.js').normalizeActiveCategories, createActiveCategoryDispatcher: ({ dispatchCommand }) => dispatchCommand },
+    './domain/dispatch.js': { createDomainDispatcher: options => {
+      captured.domain=options;
+      if (realDispatcher) { captured.actualDispatcher=require('./domain/dispatch.js').createDomainDispatcher(options); return captured.actualDispatcher; }
+      return dispatcher;
+    } },
     './domain/poolRetention.js': { applyPoolPolicy: () => values => values },
-    './domain/selectors.js': { selectSmartPhotoFromFeed: options => require('./domain/selectors.js').selectSmartPhotoFromFeed({ ...options, rng: () => 0.3 }), getPhotoByUrl: require('./domain/selectors.js').getPhotoByUrl, buildBalancedFeed: ({ collections: values }) => values.A },
+    './domain/selectors.js': realPlayback ? require('./domain/selectors.js') : { selectSmartPhotoFromFeed: options => require('./domain/selectors.js').selectSmartPhotoFromFeed({ ...options, rng: () => 0.3 }), getPhotoByUrl: require('./domain/selectors.js').getPhotoByUrl, buildBalancedFeed: ({ collections: values }) => values.A },
     './domain/snapshot.js': { syncLegacySnapshot: (...args) => effects.push(['snapshot', ...args]), publicSnapshot: require('./domain/snapshot.js').publicSnapshot },
+    './runtime/writerOwnership.js': { acquireWriterOwnership: writerOwner },
     './runtime/occurrencePublication.js': require('./runtime/occurrencePublication.js'),
-    './runtime/activeFeed.js': { createActiveFeedRuntime: () => activeFeed },
+    './runtime/activeFeed.js': { createActiveFeedRuntime: () => activeFeed, splitCategorySelection: require('./runtime/activeFeed.js').splitCategorySelection },
     './runtime/poolSchedule.js': { createPoolScheduleRuntime: () => ({ start: () => hit('pool.start'), stop: () => hit('pool.stop') }) },
     './runtime/environmentRefresh.js': { createEnvironmentRefreshRuntime: options => {
       captured.daily = options;
@@ -92,13 +105,16 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
     } },
     './runtime/idleDaemon.js': { createIdleDaemonRuntime: () => ({ notifyActivity: noop, start: () => hit('idle.start'), stop: () => hit('idle.stop') }) },
     './runtime/kioskControl.js': { createKioskControlRuntime: () => ({ getRuntimeContext: () => ({}), killKioskBrowser: () => hit('kiosk.stop') }) },
-    './services/system.js': {}, './services/weather.js': weatherService, './services/googlePhotos.js': { isGooglePhotoProxyUrl:value=>Boolean(require('./services/googlePhotosCache.js').getGooglePhotoMediaItemId(value)), getCachedMediaItems: options => { captured.googleReadOptions=options; return []; } },
+    './services/system.js': {}, './services/weather.js': weatherService, './services/googlePhotos.js': googleAdapter ?? { isGooglePhotoProxyUrl:value=>Boolean(require('./services/googlePhotosCache.js').getGooglePhotoMediaItemId(value)), getCachedMediaItems: options => { captured.googleReadOptions=options; return []; }, getCachedMediaItemsForIdentity: googleIdentityReader },
     './services/sentiment.js': sentimentService, './services/ecowitt.js': { createEcowittRuntime: capture('ecowitt', {}) }, './services/sensorHistory.js': { ...require('./services/sensorHistory.js'), createSensorHistoryStore: options => { hit('history.open'); history.push(options); return historyStore ?? { close: () => hit('history.close'), record: () => hit('history.record') }; } },
     './config/localSettings.js': {}, './services/sensorPlatform.js': { createSensorPlatform: () => ({ read: async () => environmentRead?.(), start: () => hit('sensor.start'), stop: () => hit('sensor.stop') }) },
     './domain/environmentSettings.js': { normalizeEnvironmentSettings: () => environmentSettings ?? ({}), toRuntimeSettings: () => ({}) },
-    './services/crawler.js': {}, './utils/fn.js': require('./utils/fn.js'),
-    './services/vision.js': { analyzeImageContent: async (...args) => { effects.push(['analyze', ...args]); return tags; } },
-    './routes.js': capture('routes'), './sockets.js': capture('sockets')
+    './services/crawler.js': { crawlAllCollections: crawlFn }, './utils/fn.js': require('./utils/fn.js'),
+    './services/vision.js': { analyzeImageContent: visionAnalyze ?? (async (...args) => { effects.push(['analyze', ...args]); return tags; }) },
+    './routes.js': capture('routes'), './sockets.js': capture('sockets'),
+    './services/manualFeedStore.js': require('./services/manualFeedStore.js'),
+    './services/manualFeedService.js': require('./services/manualFeedService.js'),
+    './manualFeedRoutes.js': require('./manualFeedRoutes.js')
   };
   const exports = loadIsolated(path.join(__dirname, 'app.js'), dependencies, {
     process: processFixture, console: consoleSink, __dirname,
@@ -106,7 +122,13 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
     setInterval: (fn, delay) => { const handle = { fn, delay }; intervals.push(handle); return handle; },
     clearTimeout: handle => { hit('timeout.clear'); handle.cleared = true; },
     clearInterval: handle => { hit('interval.clear'); handle.cleared = true; }
-  }, request => imports.push(request));
+  }, request => {
+    imports.push(request);
+    if (request === './config/configLoader.js' || request === './config/env.js') {
+      if (dotenvFile) require('dotenv').config({ path: dotenvFile, processEnv: processFixture.env, quiet: true });
+      Object.entries(envOnConfigImport).forEach(([key, value]) => { processFixture.env[key] ??= value; });
+    }
+  });
   return { exports, captured, timers, intervals, effects, state, calls, imports, history };
 }
 
@@ -2891,4 +2913,654 @@ test('preview route refuses premium aliases and accepts eligible stored photos',
   assert.equal(h.state.activePhoto.url, 'eligible');
   assert.equal((await invoke({ url: 'eligible', title: 'Untrusted' })).status, 200);
   assert.equal(h.state.activePhoto.title, 'Stored');
+});
+
+
+test('real app owns optional private manual feeds, origin boundary and shutdown', async t => {
+  const os = require('node:os'), { randomUUID } = require('node:crypto');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-app-manual-'));
+  const url = '/api/google-photos/media/fixture?w=2560&h=1440';
+  let unavailable = false, lastHarness;
+  const dispatched=[];
+  const options = { realTransport: true, realApp: true, port: 0, realPlayback:true,
+    manualDispatch: command => { dispatched.push(command); },
+    extraEnv: { LUMINA_MANUAL_FEEDS_DIR: directory, LUMINA_WRITER_LOCK_FILE: '/fixture/owner.lock' },
+    googleIdentityReader: () => { if (unavailable) throw new Error('private file error'); return [
+      { id:'fixture', url, rating:8 }, {id:'fixture-two',url:'/api/google-photos/media/fixture-two?w=100',rating:6}
+    ]; } };
+  const build = async () => {
+    lastHarness=appFixture('test', options);
+    const instance = lastHarness.exports.createApplication();
+    await new Promise(resolve => instance.server.listen(0, resolve));
+    return instance;
+  };
+  let app = await build();
+  t.after(async () => { if (app) await app.stopServer(); fs.rmSync(directory, { recursive:true, force:true }); });
+  const endpoint = () => 'http://127.0.0.1:' + app.server.address().port;
+  assert.equal(fs.existsSync(path.join(directory,'manual-feeds.sqlite3')),false,'construction must not open a store');
+  const post = (suffix, body, origin = endpoint()) => fetch(endpoint()+'/api/admin/manual-feeds'+suffix, {
+    method:'POST', headers:{Origin:origin, 'Content-Type':'application/json'}, body:JSON.stringify(body)
+  });
+  const observations = { observations:[{scope:'google-cache',url}] };
+  assert.equal((await post('/resolve-google-selection', observations, 'https://foreign.example')).status, 403);
+  let response = await post('/resolve-google-selection', observations);
+  assert.equal(response.status,200); const {members}=await response.json();
+  const input={requestId:randomUUID(),name:'Fixture set',members};
+  response=await post('',input); assert.equal(response.status,201); const {id,playbackEnabled}=await response.json();
+  assert.equal(playbackEnabled,false);
+  response=await post('',{requestId:randomUUID(),name:'Disposable feed',members});
+  assert.equal(response.status,201);const disposable=(await response.json()).id;
+  response=await fetch(endpoint()+'/api/admin/manual-feeds/'+disposable+'/playback');
+  const disposableRevision=(await response.json()).revision;
+  const removeDisposable=()=>fetch(endpoint()+'/api/admin/manual-feeds/'+disposable,{method:'DELETE',
+    headers:{Origin:endpoint(),'Content-Type':'application/json'},body:JSON.stringify({expectedRevision:disposableRevision})});
+  app.screensaverState.currentCategory='manual:'+disposable;
+  response=await removeDisposable();assert.equal(response.status,409);assert.equal((await response.json()).code,'feed-in-use');
+  app.screensaverState.currentCategory='A';
+  response=await removeDisposable();assert.equal(response.status,200);
+  assert.equal((await response.json()).id,disposable);
+  assert.equal(options.googleIdentityReader()[0].rating,8,'deleting a feed never changes source photos');
+  response=await fetch(endpoint()+'/api/admin/manual-feeds/'+id+'/playback');
+  assert.equal(response.status,200);const initialControl=await response.json();
+  const patch=body=>fetch(endpoint()+'/api/admin/manual-feeds/'+id+'/playback',{method:'PATCH',
+    headers:{Origin:endpoint(),'Content-Type':'application/json'},body:JSON.stringify(body)});
+  response=await patch({enabled:true,expectedRevision:initialControl.revision});
+  assert.equal(response.status,200);const enabled=await response.json();assert.equal(enabled.enabled,true);
+  response=await fetch(endpoint()+'/api/admin/manual-feeds/'+id,{method:'PATCH',
+    headers:{Origin:endpoint(),'Content-Type':'application/json'},
+    body:JSON.stringify({name:'Renamed fixture',expectedRevision:enabled.revision})});
+  assert.equal(response.status,200);const renamed=await response.json();assert.equal(renamed.name,'Renamed fixture');
+  response=await post('',input);assert.equal(response.status,200);const replay=await response.json();
+  assert.equal(replay.name,'Renamed fixture');assert.equal(replay.playbackEnabled,true);assert.equal(replay.reconciled,true);
+  enabled.revision=renamed.revision;
+  const category='manual:'+id;
+  let external=lastHarness.captured.domain.getRuntimeContext({readOnly:true}).externalCollections;
+  assert.deepEqual(external[category],[],'unselected feed is registered without loading its members');
+  external=lastHarness.captured.domain.getRuntimeContext({readOnly:true,requestedCategories:[category]}).externalCollections;
+  assert.equal(external[category][0].url,url);
+  assert.equal(app.combineFeedsBalanced([category],app.curatedCollections)[0].url,url);
+  // Mount the real route over the existing closed app adapters; never load the live Google provider.
+  const routeFile=path.join(__dirname,'routes.js'), nativeRequire=require('node:module').createRequire(routeFile), routeModule={exports:{}};
+  compileFunction(fs.readFileSync(routeFile,'utf8'),['module','require'],{filename:routeFile})(routeModule,
+    name=>name==='./services/googlePhotos.js' ? {getCachedMediaItems:()=>[]} : name==='./services/weather.js' ? {} : nativeRequire(name));
+  routeModule.exports({...lastHarness.captured.routes,app:app.app});
+  const beforeReadCategory=app.screensaverState.currentCategory, beforeReadDispatches=dispatched.length;
+  response=await fetch(endpoint()+'/api/photos?category='+encodeURIComponent(category),{headers:{Origin:endpoint(),'Sec-Fetch-Site':'same-origin'}});
+  assert.equal(response.status,200);assert.deepEqual((await response.json()).map(photo=>photo.url),[url]);
+  assert.equal(app.screensaverState.currentCategory,beforeReadCategory);assert.equal(dispatched.length,beforeReadDispatches);
+  const unknown='manual:'+randomUUID();
+  for (const requested of [unknown,'A,'+unknown]) {
+    response=await fetch(endpoint()+'/api/photos?category='+encodeURIComponent(requested),{headers:{Origin:endpoint(),'Sec-Fetch-Site':'same-origin'}});
+    assert.equal(response.status,200);assert.deepEqual(await response.json(),[]);
+    assert.equal(app.screensaverState.currentCategory,beforeReadCategory);assert.equal(dispatched.length,beforeReadDispatches);
+  }
+  app.screensaverState.currentCategory=category;
+  response=await post('/'+id+'/members',{members:[{source:'google',id:'fixture-two'}],expectedRevision:enabled.revision});
+  assert.equal(response.status,200);const added=await response.json();
+  assert.equal(added.added,1);assert.equal(added.total,2);enabled.revision=added.revision;
+  assert.deepEqual(dispatched.at(-1),{type:'select-categories',payload:{categories:[category]}});
+  external=lastHarness.captured.domain.getRuntimeContext({readOnly:true,requestedCategories:[category]}).externalCollections;
+  assert.deepEqual(external[category].map(row=>row.id),['fixture','fixture-two']);
+  unavailable=true;
+  external=lastHarness.captured.domain.getRuntimeContext({readOnly:true}).externalCollections;
+  assert.deepEqual(external[category],[]);
+  response=await post('/resolve-google-selection',observations);
+  assert.equal(response.status,503); assert.equal((await response.json()).code,'owner-unavailable');
+  response=await patch({enabled:false,expectedRevision:enabled.revision});
+  assert.equal(response.status,200);assert.equal((await response.json()).enabled,false);
+  assert.deepEqual(dispatched.at(-1),{type:'select-categories',payload:{categories:[category]}});
+  external=lastHarness.captured.domain.getRuntimeContext({readOnly:true}).externalCollections;
+  assert.deepEqual(external[category],[],'disabled selected feed remains a safe placeholder');
+  const pathToDb=path.join(directory,'manual-feeds.sqlite3');
+  assert.equal(fs.statSync(pathToDb).mode & 0o777,0o600);
+  await app.stopServer(); app=null;
+  unavailable=false; app=await build();
+  response=await fetch(endpoint()+'/api/admin/manual-feeds/'+id);
+  assert.equal(response.status,200); const saved=await response.json();
+  assert.equal(saved.members[0].status,'resolved');
+  assert.deepEqual(saved.members.map(member=>member.reference.id),['fixture','fixture-two']);
+
+  const { DatabaseSync } = require('node:sqlite'), fixtureDb = new DatabaseSync(pathToDb);
+  try {
+    const addFeed = fixtureDb.prepare('INSERT INTO manual_feeds (id,name,name_key,request_id,request_hash) VALUES (?,?,?,?,?)');
+    const addMember = fixtureDb.prepare('INSERT INTO manual_feed_members (feed_id,ordinal,source,source_id) VALUES (?,0,?,?)');
+    fixtureDb.exec('BEGIN');
+    for (let i = 0; i < 199; i++) {
+      const fixtureId = randomUUID();
+      addFeed.run(fixtureId, `Set ${i}`, `set ${i}`, randomUUID(), 'fixture');
+      addMember.run(fixtureId, 'google', 'fixture');
+    }
+    fixtureDb.exec('COMMIT');
+  } finally { fixtureDb.close(); }
+  response=await fetch(endpoint()+'/api/admin/manual-feeds/'+id+'/playback');
+  const refreshed=await response.json();
+  response=await patch({enabled:true,expectedRevision:refreshed.revision});assert.equal(response.status,200);
+  response=await post('',{...input,requestId:randomUUID(),name:'Overflow fixture'});
+  assert.equal(response.status,409);assert.equal((await response.json()).code,'feed-limit');
+  response=await post('',input);assert.equal(response.status,200);assert.equal((await response.json()).reconciled,true);
+  external=lastHarness.captured.domain.getRuntimeContext({readOnly:true,requestedCategories:[category]}).externalCollections;
+  assert.deepEqual(external[category].map(row=>row.id),['fixture','fixture-two']);
+});
+
+test('manual feed reads preserve Google identity evidence through startup and media lookup', async t => {
+  const os = require('node:os'), { createRequire } = require('node:module');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-google-owner-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const cache = path.join(directory, 'cache.json'), media = path.join(directory, 'google_photos_media');
+  const raw = [
+    { id:'DUP', googleBaseUrl:'https://lh3.googleusercontent.com/one', rating:8 },
+    { id:'DUP', googleBaseUrl:'https://lh3.googleusercontent.com/two', rating:9 },
+    { id:'UNAVAILABLE', url:'legacy', rating:4 }
+  ];
+  const before=JSON.stringify(raw); fs.writeFileSync(cache,before);
+  const filename=path.join(__dirname,'services/googlePhotos.js'), nativeRequire=createRequire(filename), module={exports:{}};
+  compileFunction(fs.readFileSync(filename,'utf8'),['module','require','__dirname','process','console'],{filename})(
+    module, name => name==='../config/env.js' ? {readEnvVar:()=>'',persistEnvVars:()=>assert.fail('unexpected credential write')} : nativeRequire(name),
+    path.dirname(filename), {env:{NODE_ENV:'production',LUMINA_GOOGLE_PHOTOS_CACHE_PATH:cache,LUMINA_MANUAL_FEEDS_DIR:directory}}, quiet);
+  const google=module.exports;
+  fs.writeFileSync(path.join(media,'UNAVAILABLE.jpg'),Buffer.from('fixture bytes'));
+  const h=appFixture('production',{googleAdapter:google,extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}});
+  const app=h.exports.createApplication();
+  t.after(()=>app.stopServer());
+  const afterStartup=fs.readFileSync(cache,'utf8');
+  fs.writeFileSync(cache,before);
+  const result=await google.fetchMediaItemBytes('UNAVAILABLE');
+  const afterMedia=fs.readFileSync(cache,'utf8');
+  assert.equal(result.buffer.toString(),'fixture bytes');
+  assert.deepEqual({afterStartup,afterMedia},{afterStartup:before,afterMedia:before});
+  assert.deepEqual(google.getCachedMediaItemsForIdentity().map(row=>row.id),['DUP','DUP','UNAVAILABLE']);
+});
+
+test('configured unavailable manual store fails closed; unconfigured app does not mount it', async t => {
+  const missing=path.join(require('node:os').tmpdir(),'missing-lumina-'+require('node:crypto').randomUUID());
+  for (const extraEnv of [{},{LUMINA_MANUAL_FEEDS_DIR:missing,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}]) {
+    const app=appFixture('test',{realTransport:true,realApp:true,port:0,extraEnv}).exports.createApplication();
+    t.after(()=>app.stopServer());
+    await new Promise(resolve=>app.server.listen(0,resolve));
+    const response=await fetch('http://127.0.0.1:'+app.server.address().port+'/api/admin/manual-feeds');
+    assert.equal(response.status,extraEnv.LUMINA_MANUAL_FEEDS_DIR ? 503 : 404);
+  }
+});
+
+
+test('manual deletion preserves a feed selected for restart during a temporary category', async t => {
+  const os = require('node:os'), { randomUUID } = require('node:crypto');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-saved-feed-'));
+  const url = '/api/google-photos/media/fixture?w=2560';
+  let saved = JSON.stringify({ categories: ['A'] });
+  const h = appFixture('test', { realTransport: true, realApp: true, port: 0,
+    extraEnv: { LUMINA_MANUAL_FEEDS_DIR: directory, LUMINA_WRITER_LOCK_FILE: '/fixture/owner.lock' },
+    googleIdentityReader: () => [{ id: 'fixture', url, rating: 8 }], activeCategoryRead: () => { if (saved instanceof Error) throw saved; return saved; } });
+  const app = h.exports.createApplication();
+  t.after(async () => { await app.stopServer(); fs.rmSync(directory, { recursive: true, force: true }); });
+  await new Promise(resolve => app.server.listen(0, resolve));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const api = base + '/api/admin/manual-feeds';
+  const headers = { Origin: base, 'Content-Type': 'application/json' };
+  const create = await fetch(api, { method: 'POST', headers, body: JSON.stringify({
+    requestId: randomUUID(), name: 'Restart fixture', members: [{ source: 'google', id: 'fixture' }]
+  }) });
+  assert.equal(create.status, 201); const { id } = await create.json();
+  const control = await (await fetch(`${api}/${id}/playback`)).json();
+  const remove = () => fetch(`${api}/${id}`, { method: 'DELETE', headers, body: JSON.stringify({ expectedRevision: control.revision }) });
+  app.screensaverState.currentCategory = 'A'; // scheduler's temporary selection
+  saved = JSON.stringify({ categories: [`manual:${id}`] });
+  let response = await remove();
+  assert.equal(response.status, 409, 'saved restart selection must prevent deletion');
+  assert.equal((await response.json()).code, 'feed-in-use');
+  assert.equal((await fetch(`${api}/${id}`)).status, 200);
+  saved = '{invalid';
+  response = await remove(); assert.equal(response.status, 409, 'invalid restart choice must fail closed');
+  saved = Object.assign(new Error('private'), { code: 'EACCES' });
+  response = await remove(); assert.equal(response.status, 409, 'unreadable restart choice must fail closed');
+  saved = JSON.stringify({ categories: ['A'] });
+  response = await remove(); assert.equal(response.status, 200);
+  assert.equal((await fetch(`${api}/${id}`)).status, 404);
+  const second = await fetch(api, { method: 'POST', headers, body: JSON.stringify({
+    requestId: randomUUID(), name: 'Missing choice fixture', members: [{ source: 'google', id: 'fixture' }]
+  }) });
+  const secondId = (await second.json()).id;
+  const secondControl = await (await fetch(`${api}/${secondId}/playback`)).json();
+  saved = Object.assign(new Error('missing'), { code: 'ENOENT' });
+  response = await fetch(`${api}/${secondId}`, { method: 'DELETE', headers, body: JSON.stringify({ expectedRevision: secondControl.revision }) });
+  assert.equal(response.status, 200, 'missing restart file permits deletion');
+});
+
+test('restored manual feed and source metadata reconstruct the saved playback selection', async t => {
+  const os = require('node:os'), { randomUUID } = require('node:crypto');
+  const { DatabaseSync, backup } = require('node:sqlite');
+  const { openPrivateManualFeedStore } = require('./services/manualFeedStore.js');
+  const { createManualFeedService } = require('./services/manualFeedService.js');
+  const { loadActiveCategories } = require('./config/activeCategories.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-app-restore-'));
+  const live = path.join(root, 'live'), restored = path.join(root, 'restored');
+  fs.mkdirSync(live, { mode: 0o700 }); fs.mkdirSync(restored, { mode: 0o700 });
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const photo = (id, rating) => ({ id, url: `/api/google-photos/media/${id}?w=2560`, rating });
+  const liveMetadata = path.join(live, 'google.json'), restoredMetadata = path.join(restored, 'google.json');
+  const liveSelection = path.join(live, 'selection.json'), restoredSelection = path.join(restored, 'selection.json');
+  const rows = [photo('fixture-one', 8), photo('fixture-two', 6)];
+  fs.writeFileSync(liveMetadata, JSON.stringify(rows), { mode: 0o600 });
+  const store = openPrivateManualFeedStore(live);
+  t.after(() => store.close());
+  const service = createManualFeedService({ store, observeOwners: () => ({
+    local: { status: 'available', collections: { A: [] } },
+    google: { status: 'available', items: JSON.parse(fs.readFileSync(liveMetadata, 'utf8')) }
+  }) });
+  const feed = service.create({ requestId: randomUUID(), name: 'Restore fixture',
+    members: rows.map(({ id }) => ({ source: 'google', id })) });
+  service.setPlaybackControl(feed.id, true, service.readPlaybackControl(feed.id).revision);
+  const category = `manual:${feed.id}`;
+  fs.writeFileSync(liveSelection, JSON.stringify({ categories: [category] }), { mode: 0o600 });
+  store.close();
+
+  // Snapshot only after this fixture's writer has stopped; do not copy a live WAL.
+  fs.copyFileSync(liveMetadata, restoredMetadata); fs.copyFileSync(liveSelection, restoredSelection);
+  const source = new DatabaseSync(path.join(live, 'manual-feeds.sqlite3'), { readOnly: true });
+  try {
+    const target = path.join(restored, 'manual-feeds.sqlite3');
+    fs.closeSync(fs.openSync(target, 'wx', 0o600));
+    await backup(source, target);
+  } finally { source.close(); }
+  fs.writeFileSync(liveMetadata, JSON.stringify([photo('later', 2)]));
+
+  const build = () => appFixture('production', { realPlayback: true,
+    extraEnv: { LUMINA_MANUAL_FEEDS_DIR: restored, LUMINA_WRITER_LOCK_FILE: '/fixture/owner.lock' },
+    activeCategoriesLoader: options => loadActiveCategories({ ...options, path: restoredSelection }),
+    googleIdentityReader: () => JSON.parse(fs.readFileSync(restoredMetadata, 'utf8'))
+  }).exports.createApplication();
+  let app = build();
+  assert.equal(app.screensaverState.currentCategory, category);
+  assert.deepEqual(app.screensaverState.photosList.map(({ id, rating }) => ({ id, rating })), rows.map(({ id, rating }) => ({ id, rating })));
+  assert.equal(app.screensaverState.activePhoto.id, 'fixture-one');
+  await app.stopServer();
+  assert.equal(JSON.parse(fs.readFileSync(liveMetadata, 'utf8'))[0].id, 'later');
+
+  fs.writeFileSync(restoredMetadata, JSON.stringify([photo('unrelated', 9)]));
+  app = build();
+  assert.equal(app.screensaverState.currentCategory, category);
+  assert.deepEqual(app.screensaverState.photosList, []);
+  assert.equal(app.screensaverState.activePhoto, null, 'mismatched source cannot substitute an image');
+  await app.stopServer();
+});
+
+test('startup restores a saved manual ID without substituting a local pool when its source or store is unavailable', async t => {
+  const os=require('node:os'), {randomUUID}=require('node:crypto');
+  const {openPrivateManualFeedStore}=require('./services/manualFeedStore.js');
+  const {createManualFeedService}=require('./services/manualFeedService.js');
+  const {normalizeActiveCategories}=require('./config/activeCategories.js');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-manual-startup-'));
+  const store=openPrivateManualFeedStore(directory);
+  let unavailable=false;
+  const google=()=>{if(unavailable) throw new Error('private');return [{id:'fixture',url:'/api/google-photos/media/fixture?w=2560',rating:8}];};
+  const owners=()=>({local:{status:'available',collections:{A:[]}},google:{status:'available',items:google()}});
+  const service=createManualFeedService({store,observeOwners:owners});
+  const feed=service.create({requestId:randomUUID(),name:'Fixture set',members:[{source:'google',id:'fixture'}]});
+  const ctl=service.readPlaybackControl(feed.id);service.setPlaybackControl(feed.id,true,ctl.revision);store.close();
+  const category='manual:'+feed.id;
+  const activeCategoriesLoader=options=>normalizeActiveCategories({categories:[category]},options.availableCategories,options.fallbackCategory,options.retainUnavailable);
+  const build=()=>appFixture('production',{realPlayback:true,extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
+    activeCategoriesLoader,googleIdentityReader:google}).exports.createApplication();
+  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  let app=build();
+  assert.equal(app.screensaverState.currentCategory,category);
+  assert.equal(app.screensaverState.activePhoto.url,'/api/google-photos/media/fixture?w=2560');
+  await app.stopServer();
+  unavailable=true;app=build();
+  assert.equal(app.screensaverState.currentCategory,category);
+  assert.deepEqual(app.screensaverState.photosList,[]);assert.equal(app.screensaverState.activePhoto,null);
+  await app.stopServer();
+  fs.renameSync(path.join(directory,'manual-feeds.sqlite3'),path.join(directory,'retained.sqlite3'));
+  app=build();
+  assert.equal(app.screensaverState.currentCategory,category);
+  assert.deepEqual(app.screensaverState.photosList,[]);assert.equal(app.screensaverState.activePhoto,null);
+  assert.equal(fs.existsSync(path.join(directory,'manual-feeds.sqlite3')),false,'missing store is not silently recreated');
+  await app.stopServer();
+});
+
+
+test('real app dispatcher plays an enabled manual feed and clears it when disabled during source loss', async t => {
+  const os=require('node:os'),{randomUUID}=require('node:crypto');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-manual-real-dispatch-'));
+  const url='/api/google-photos/media/fixture?w=2560', url2='/api/google-photos/media/fixture-two?w=2560';let unavailable=false;
+  const rows=[{id:'fixture',url,title:'Fixture',rating:8},{id:'fixture-two',url:url2,title:'Second',rating:6}];
+  const initialState={currentCategory:'A',photosList:[],activePhoto:null,widgets:{},poolPolicies:{},searchKeywords:{},
+    feedConfigs:{},excludedKeywords:[],hasUseApiToken:false};
+  const h=appFixture('test',{realApp:true,realTransport:true,realPlayback:true,realDispatcher:true,port:0,initialState,
+    extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
+    googleIdentityReader:()=>{if(unavailable) throw new Error('private');return rows;}});
+  const app=h.exports.createApplication();
+  const {createRequire}=require('node:module'), routeFile=path.join(__dirname,'routes.js'), nativeRequire=createRequire(routeFile), routeModule={exports:{}};
+  compileFunction(fs.readFileSync(routeFile,'utf8'),['module','require'],{filename:routeFile})(
+    routeModule,name=>name==='./services/googlePhotos.js'?{getCachedMediaItems:()=>[]}
+      :name==='./services/weather.js'?{}:nativeRequire(name));
+  routeModule.exports(h.captured.routes);
+  t.after(async()=>{await app.stopServer();fs.rmSync(directory,{recursive:true,force:true});});
+  await new Promise(resolve=>app.server.listen(0,resolve));
+  const origin='http://127.0.0.1:'+app.server.address().port, base=origin+'/api/admin/manual-feeds';
+  const write=(method,suffix,body)=>fetch(base+suffix,{method,headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  let response=await write('POST','',{requestId:randomUUID(),name:'Fixture set',members:[{source:'google',id:'fixture'},{source:'google',id:'fixture-two'}]});
+  assert.equal(response.status,201);const {id}=await response.json(),category='manual:'+id;
+  const playbackBefore=structuredClone({category:app.screensaverState.currentCategory,active:app.screensaverState.activePhoto,photos:app.screensaverState.photosList});
+  const effectsBefore=h.effects.length, sourceBeforePreview=structuredClone(rows);
+  response=await fetch(base+'/'+id);let preview=await response.json();
+  assert.equal(response.status,200);assert.equal(preview.playbackEnabled,false);assert.equal(preview.visibleCount,2);assert.deepEqual(preview.exclusionReasons,{});
+  rows[0].rating=1;rows[1].title='Excluded fixture';app.screensaverState.excludedKeywords=['Excluded'];
+  response=await fetch(base+'/'+id);preview=await response.json();assert.equal(preview.visibleCount,0);
+  assert.deepEqual(preview.exclusionReasons,{rating:1,keyword:1});
+  rows[0].rating=8;rows[1].title='Second';app.screensaverState.excludedKeywords=[];
+  app.curatedCollections.A.push({url:rows[0].url,source:'unsplash',plus:true});
+  response=await fetch(base+'/'+id);preview=await response.json();assert.equal(preview.visibleCount,1);
+  assert.deepEqual(preview.exclusionReasons,{other:1});app.curatedCollections.A.pop();
+  unavailable=true;response=await fetch(base+'/'+id);preview=await response.json();assert.equal(preview.visibleCount,null);assert.equal(preview.exclusionReasons,null);
+  unavailable=false;
+  assert.deepEqual(rows,sourceBeforePreview);assert.equal(h.effects.length,effectsBefore);
+  assert.deepEqual({category:app.screensaverState.currentCategory,active:app.screensaverState.activePhoto,photos:app.screensaverState.photosList},playbackBefore);
+  response=await fetch(base+'/'+id+'/playback');const control=await response.json();
+  response=await write('PATCH','/'+id+'/playback',{enabled:true,expectedRevision:control.revision});
+  assert.equal(response.status,200);const enabled=await response.json();
+  const choose=body=>fetch(origin+'/api/state/categories',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const initial=app.screensaverState.currentCategory;
+  response=await choose({categories:[category],expectedCategories:null});assert.equal(response.status,400);
+  response=await choose({categories:[category],expectedCategories:['Google Photos']});assert.equal(response.status,409);
+  assert.equal(app.screensaverState.currentCategory,initial);
+  const choices=[[category],['A',category]];
+  const raced=await Promise.all(choices.map(categories=>choose({categories,expectedCategories:['A']})));
+  assert.deepEqual(raced.map(item=>item.status).sort(),[200,409]);
+  assert.equal(app.screensaverState.currentCategory,choices[raced.findIndex(item=>item.status===200)].join(','));
+  await h.captured.actualDispatcher.dispatchCommand({type:'select-categories',payload:{categories:['A']}},{rng:()=>0});
+  response=await choose({categories:[category],expectedCategories:choices[raced.findIndex(item=>item.status===200)]});
+  assert.equal(response.status,409);assert.equal(app.screensaverState.currentCategory,'A');
+  await h.captured.actualDispatcher.dispatchCommand({type:'select-categories',payload:{categories:[category]}},{rng:()=>0});
+  assert.equal(app.screensaverState.currentCategory,category);
+  const active=rows.find(row=>row.url===app.screensaverState.activePhoto?.url);
+  assert.ok(active);const remaining=rows.find(row=>row.id!==active.id), sourceBefore=structuredClone(rows);
+  response=await write('POST','/'+id+'/members/remove',{members:[{source:'google',id:active.id}],expectedRevision:enabled.revision});
+  assert.equal(response.status,200);const removed=await response.json();assert.equal(removed.total,1);
+  enabled.revision=removed.revision;
+  assert.equal(app.screensaverState.currentCategory,category);
+  assert.deepEqual(app.screensaverState.photosList.map(photo=>photo.url),[remaining.url]);
+  assert.equal(app.screensaverState.activePhoto.url,remaining.url);
+  assert.deepEqual(rows,sourceBefore,'removing a reference must not alter source rows');
+  unavailable=true;
+  response=await write('PATCH','/'+id+'/playback',{enabled:true,expectedRevision:enabled.revision});
+  assert.equal(response.status,200);assert.deepEqual(app.screensaverState.photosList,[]);
+  assert.equal(app.screensaverState.activePhoto,null);
+  unavailable=false;
+  response=await write('PATCH','/'+id+'/playback',{enabled:true,expectedRevision:enabled.revision});
+  assert.equal(response.status,200);assert.equal(app.screensaverState.activePhoto.url,remaining.url);
+  unavailable=true;
+  response=await write('PATCH','/'+id+'/playback',{enabled:false,expectedRevision:enabled.revision});
+  assert.equal(response.status,200);
+  assert.equal(app.screensaverState.currentCategory,category);
+  assert.deepEqual(app.screensaverState.photosList,[]);assert.equal(app.screensaverState.activePhoto,null);
+  assert.deepEqual(Object.keys(app.curatedCollections),['A']);
+});
+
+
+test('manual reference order drives real next/previous playback without changing source rows', async t => {
+  const os=require('node:os'),{randomUUID}=require('node:crypto');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-manual-order-'));
+  const rows=['first','second','third'].map(id=>({id,url:`/api/google-photos/media/${id}?w=2560`,title:id,rating:8}));
+  const original=structuredClone(rows),initialState={currentCategory:'A',photosList:[],activePhoto:null,widgets:{},poolPolicies:{},searchKeywords:{},
+    feedConfigs:{},excludedKeywords:[],hasUseApiToken:false};
+  const h=appFixture('test',{realApp:true,realTransport:true,realPlayback:true,realDispatcher:true,port:0,initialState,
+    extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},googleIdentityReader:()=>rows});
+  const app=h.exports.createApplication();
+  t.after(async()=>{await app.stopServer();fs.rmSync(directory,{recursive:true,force:true});});
+  await new Promise(resolve=>app.server.listen(0,resolve));
+  const origin='http://127.0.0.1:'+app.server.address().port,base=origin+'/api/admin/manual-feeds';
+  const write=(method,suffix,body)=>fetch(base+suffix,{method,headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  let response=await write('POST','',{requestId:randomUUID(),name:'Ordered fixture',members:rows.map(row=>({source:'google',id:row.id}))});
+  assert.equal(response.status,201);const {id}=await response.json(),category='manual:'+id;
+  response=await fetch(base+'/'+id+'/playback');const initial=await response.json();
+  response=await write('PATCH','/'+id+'/playback',{enabled:true,expectedRevision:initial.revision});assert.equal(response.status,200);
+  const enabled=await response.json();
+  await h.captured.actualDispatcher.dispatchCommand({type:'select-categories',payload:{categories:[category]}});
+  assert.deepEqual(app.screensaverState.photosList.map(photo=>photo.url),rows.map(row=>row.url));
+  response=await write('POST','/'+id+'/members/move',{member:{source:'google',id:'third'},position:1,expectedRevision:enabled.revision});
+  assert.equal(response.status,200);const moved=await response.json();assert.equal(moved.from,3);
+  const ordered=[rows[2].url,rows[0].url,rows[1].url];
+  assert.deepEqual(app.screensaverState.photosList.map(photo=>photo.url),ordered);
+  const start=app.screensaverState.activePhoto.url,index=ordered.indexOf(start);assert.notEqual(index,-1);
+  for(let step=1;step<=3;step++) {
+    await h.captured.actualDispatcher.dispatchCommand({type:'advance-photo',payload:{direction:'next',strategy:'sequence'}});
+    assert.equal(app.screensaverState.activePhoto.url,ordered[(index+step)%ordered.length]);
+  }
+  await h.captured.actualDispatcher.dispatchCommand({type:'advance-photo',payload:{direction:'prev',strategy:'sequence'}});
+  assert.equal(app.screensaverState.activePhoto.url,ordered[(index+ordered.length-1)%ordered.length]);
+  assert.deepEqual(rows,original);
+});
+
+test('category save failure reports uncertainty after memory changed without exposing I/O details', async () => {
+  const state = { currentCategory:'A', searchKeywords:{A:[]} }, errors = [];
+  let fail = true, writes = 0;
+  const h = appFixture('production', {
+    initialState: state,
+    manualDispatch: async command => {
+      state.currentCategory = command.payload.categories.join(',');
+      return { snapshot: { playback: { selectedCategories: [...command.payload.categories] } } };
+    },
+    activeCategoryWriter: () => { writes++; if (fail) throw new Error('PRIVATE-DISK-DETAIL'); },
+    consoleSink: { ...quiet, error: (...args) => errors.push(args) }
+  });
+  h.exports.createApplication();
+  const command = { type:'select-categories', payload:{ categories:['B'] } };
+  await assert.rejects(h.captured.routes.dispatchCommand(command), error =>
+    /may have changed/.test(error.message) && /not confirmed/.test(error.message) && !error.message.includes('PRIVATE-DISK-DETAIL'));
+  assert.equal(state.currentCategory, 'B');
+  assert.equal(writes, 1);
+  assert.equal(errors.length, 1);
+  fail = false;
+  await h.captured.routes.dispatchCommand(command);
+  assert.equal(writes, 2);
+});
+
+
+test('late direct recrawl after stop rejects without publishing its result', async () => {
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const h = appFixture('production', { recrawlModule: require('./jobs/recrawl.js'), crawlFn: () => pending });
+  const app = h.exports.createApplication();
+  app.startServer();
+  const before = structuredClone(app.curatedCollections);
+  const run = h.captured.domain.runCrawler({ categories: ['A'] });
+  const rejected = assert.rejects(run, /Recrawl stopped before completion/);
+  await app.stopServer();
+  const effects = h.effects.length;
+  finish({ updatedCollections: { A: [{ url: 'synthetic-fresh' }] }, updatedAny: true });
+  await rejected;
+  assert.deepEqual(app.curatedCollections, before);
+  assert.equal(h.effects.length, effects, 'no persistence, feed refresh or state broadcast after stop');
+  await assert.rejects(h.captured.domain.runCrawler({ categories: ['A'] }), /Recrawl stopped before completion/);
+});
+
+test('late recrawl job fails rather than publishing after the app stops', async () => {
+  let finish, service;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const recrawl = require('./jobs/recrawl.js');
+  const h = appFixture('production', { crawlFn: () => pending, recrawlModule: { ...recrawl,
+    createRecrawlJobService: options => (service = recrawl.createRecrawlJobService(options)) } });
+  const app = h.exports.createApplication();
+  app.startServer();
+  const before = structuredClone(app.curatedCollections);
+  await service.submit({ categories: ['A'] });
+  await app.stopServer();
+  finish({ updatedCollections: { A: [{ url: 'synthetic-fresh' }] }, updatedAny: true });
+  await service.waitForIdle();
+  assert.equal(service.getLatestJob().status, 'failed');
+  assert.deepEqual(app.curatedCollections, before);
+  assert.equal(h.effects.some(effect => effect[0] === 'persist'), false);
+  assert.equal(h.effects.some(effect => effect[0] === 'refresh'), false);
+});
+
+for (const changed of [true, false]) {
+  test(`daily refresh ${changed ? 'update' : 'no-update'} rejects a late result after stop`, async () => {
+    let finish, daily, calls = 0;
+    const pending = new Promise(resolve => { finish = resolve; }), effects = [];
+    const { createEnvironmentRefreshRuntime } = require('./runtime/environmentRefresh.js');
+    const h = appFixture('production', { environmentRefreshFactory: options => (
+      daily = createEnvironmentRefreshRuntime({ ...options,
+        fsImpl: { existsSync: () => false }, now: () => 123456, log: quiet,
+        crawlCollections: () => { calls++; return pending; },
+        activeFeedRuntime: { refreshActiveFeed: () => effects.push('refresh') },
+        broadcastStateSync: () => effects.push('broadcast'),
+        triggerImageAnalysisBackground: async () => { effects.push('analysis'); }
+      })
+    ) });
+    const app = h.exports.createApplication(); app.startServer();
+    const before = structuredClone(app.curatedCollections);
+    const run = daily.updateFeedsDaily();
+    const rejected = assert.rejects(run, /Daily feed refresh stopped before completion/);
+    await app.stopServer();
+    finish({ updatedCollections: { A: [{ url: 'synthetic-fresh' }] }, updatedAny: changed });
+    await rejected;
+    assert.deepEqual(app.curatedCollections, before);
+    assert.equal(h.effects.some(effect => effect[0] === 'persist'), false);
+    assert.deepEqual(effects, []);
+    await assert.rejects(daily.updateFeedsDaily(), /Daily feed refresh stopped before completion/);
+    assert.equal(calls, 1, 'a stopped lifetime cannot start a new crawl');
+  });
+}
+
+
+test('actual app drops vision results after shutdown without saving partial work', async () => {
+  const { createEnvironmentRefreshRuntime } = require('./runtime/environmentRefresh.js');
+  let entered, release, calls = 0;
+  const started = new Promise(resolve => { entered = resolve; });
+  const held = new Promise(resolve => { release = resolve; });
+  const h = appFixture('production', { visionRestriction: false, environmentRefreshFactory: createEnvironmentRefreshRuntime,
+    visionAnalyze: async () => { calls++; if (calls === 2) { entered(); await held; } return tags; } });
+  const app = h.exports.createApplication(), collection = h.captured.daily.collections.A;
+  collection.push({ url: 'fixture-second', title: 'Fixture second' });
+  const pending = app.triggerImageAnalysisBackground();
+  await started;
+  assert.equal(collection[0].isRain, true, 'first completed result was applied before shutdown');
+  await app.stopServer();
+  const before = h.effects.length;
+  release();
+  await assert.rejects(pending, /stopped/i);
+  assert.equal(collection[1].isRain, undefined, 'late result is not applied');
+  assert.equal(h.effects.length, before, 'late result causes no persistence, refresh or state emission');
+  await assert.rejects(app.triggerImageAnalysisBackground(), /stopped/i);
+  assert.equal(calls, 2, 'stopped app does not start provider work');
+});
+
+
+test('opt-in writer admission precedes config and snapshot loading', () => {
+  const failure = new Error('fixture owner busy'); let loads = 0;
+  const h = appFixture('production', { extraEnv: { LUMINA_WRITER_LOCK_FILE: '/fixture/lock' },
+    writerOwner: path => { assert.equal(path, '/fixture/lock'); throw failure; },
+    snapshotLoader: () => { loads++; throw new Error('must not load'); } });
+  assert.throws(() => h.exports.createApplication(), error => error === failure);
+  assert.equal(loads, 0);
+  assert.deepEqual(h.imports, ['./config/env.js', './runtime/writerOwnership.js']);
+});
+
+test('isolated app holder fences a second app through shutdown', { skip: !process.env.LUMINA_OWNER_CHILD_LOCK }, async () => {
+  const { spawnSync } = require('node:child_process');
+  const lock = process.env.LUMINA_OWNER_CHILD_LOCK, manualDir = path.join(path.dirname(lock), 'manual');
+  fs.mkdirSync(manualDir, { mode: 0o700 });
+  const owner = require('./runtime/writerOwnership.js').acquireWriterOwnership;
+  let reads = 0;
+  const fixture = () => appFixture('production', { realTransport: true, realApp: true, port: 0,
+    extraEnv: { LUMINA_WRITER_LOCK_FILE: lock, LUMINA_MANUAL_FEEDS_DIR: manualDir }, writerOwner: owner,
+    snapshotLoader: () => { reads++; return { collections: { A: photos(1) }, persistedState: {} }; } });
+  const app = fixture().exports.createApplication();
+  assert.equal(reads, 1);
+  await new Promise(resolve => app.server.listen(0, resolve));
+  const response = await fetch('http://127.0.0.1:' + app.server.address().port + '/api/admin/manual-feeds');
+  assert.equal(response.status, 200);
+  assert.equal(fs.statSync(path.join(manualDir, 'manual-feeds.sqlite3')).mode & 0o077, 0);
+  assert.throws(() => fixture().exports.createApplication(), /ownership unavailable/);
+  assert.equal(reads, 1, 'second app must fail before reading its snapshot');
+  const unguarded = appFixture('production', { snapshotLoader: () => {
+    reads++; return { collections: { A: photos(1) }, persistedState: {} };
+  } }).exports.createApplication();
+  assert.equal(reads, 2, 'an app without either setting still bypasses this advisory lock');
+  await unguarded.stopServer();
+  await app.stopServer();
+  assert.equal(spawnSync('/usr/bin/flock', ['--nonblock', lock, 'true']).status, 1,
+    'stopServer cannot release a lock while asynchronous work may remain');
+});
+
+test('real opt-in app construction retains the shared lock until process exit', t => {
+  const os = require('node:os'), { spawnSync } = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-app-owner-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const lock = path.join(dir, 'owner.lock');
+  const environment = { ...process.env }; delete environment.NODE_TEST_CONTEXT;
+  const child = spawnSync(process.execPath, ['--test', '--test-name-pattern', '^isolated app holder fences', __filename], {
+    env: { ...environment, LUMINA_OWNER_CHILD_LOCK: lock }, encoding: 'utf8', timeout: 15000
+  });
+  assert.equal(child.status, 0, child.stdout + child.stderr);
+  assert.match(child.stdout, /pass 1/);
+  assert.equal(spawnSync('/usr/bin/flock', ['--nonblock', lock, 'true']).status, 0, 'process exit releases ownership');
+});
+
+
+test('direct app construction applies dotenv writer admission before snapshot loading', () => {
+  const failure = new Error('fixture lock occupied'); let reads = 0;
+  const h = appFixture('production', { envOnConfigImport: { LUMINA_WRITER_LOCK_FILE: '/fixture/from-env' },
+    writerOwner: lock => { assert.equal(lock, '/fixture/from-env'); throw failure; },
+    snapshotLoader: () => { reads++; throw new Error('snapshot must remain unread'); } });
+  assert.throws(() => h.exports.createApplication(), error => error === failure);
+  assert.equal(reads, 0);
+  assert.deepEqual(h.imports, ['./config/env.js', './runtime/writerOwnership.js']);
+});
+
+test('inherited lock setting takes precedence over a dotenv setting', () => {
+  const failure = new Error('fixture lock occupied');
+  const h = appFixture('production', { extraEnv: { LUMINA_WRITER_LOCK_FILE: '/fixture/inherited' },
+    envOnConfigImport: { LUMINA_WRITER_LOCK_FILE: '/fixture/from-env' },
+    writerOwner: lock => { assert.equal(lock, '/fixture/inherited'); throw failure; } });
+  assert.throws(() => h.exports.createApplication(), error => error === failure);
+  assert.deepEqual(h.imports, ['./config/env.js', './runtime/writerOwnership.js']);
+});
+
+
+test('direct app admission observes the real dotenv parser with a private fixture file', t => {
+  const os = require('node:os'), directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-dotenv-owner-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const dotenvFile = path.join(directory, '.env'), lock = path.join(directory, 'writer.lock');
+  fs.writeFileSync(dotenvFile, `LUMINA_WRITER_LOCK_FILE=${lock}\n`, { mode: 0o600 });
+  const failure = new Error('fixture lock occupied'); let reads = 0;
+  const h = appFixture('production', { dotenvFile,
+    writerOwner: input => { assert.equal(input, lock); throw failure; },
+    snapshotLoader: () => { reads++; throw new Error('snapshot must remain unread'); } });
+  assert.throws(() => h.exports.createApplication(), error => error === failure);
+  assert.equal(reads, 0);
+  assert.deepEqual(h.imports, ['./config/env.js', './runtime/writerOwnership.js']);
+});
+
+test('configured manual feeds refuse startup without a shared writer lock', () => {
+  for (const lock of [undefined, '']) {
+    let loads = 0, admissions = 0;
+    const extraEnv = { LUMINA_MANUAL_FEEDS_DIR: '/fixture/manual' };
+    if (lock !== undefined) extraEnv.LUMINA_WRITER_LOCK_FILE = lock;
+    const h = appFixture('production', { extraEnv,
+      writerOwner: () => { admissions++; },
+      snapshotLoader: () => { loads++; throw new Error('snapshot must not load'); } });
+    assert.throws(() => h.exports.createApplication(), /manual feeds require.*writer lock/i);
+    assert.equal(loads, 0); assert.equal(admissions, 0);
+    assert.deepEqual(h.imports, ['./config/env.js']);
+  }
+});
+
+
+test('manual-feed configuration from dotenv still requires a lock before any snapshot', () => {
+  let reads = 0;
+  const h = appFixture('production', { envOnConfigImport: { LUMINA_MANUAL_FEEDS_DIR: '/fixture/manual' },
+    snapshotLoader: () => { reads++; throw new Error('snapshot must not load'); } });
+  assert.throws(() => h.exports.createApplication(), /manual feeds require.*writer lock/i);
+  assert.equal(reads, 0); assert.deepEqual(h.imports, ['./config/env.js']);
+});
+
+test('manual-feed configuration requires successful lock admission before any snapshot', () => {
+  const busy = new Error('fixture writer busy'); let reads = 0;
+  const h = appFixture('production', { extraEnv: { LUMINA_MANUAL_FEEDS_DIR: '/fixture/manual', LUMINA_WRITER_LOCK_FILE: '/fixture/owner.lock' },
+    writerOwner: lock => { assert.equal(lock, '/fixture/owner.lock'); throw busy; },
+    snapshotLoader: () => { reads++; throw new Error('snapshot must not load'); } });
+  assert.throws(() => h.exports.createApplication(), error => error === busy);
+  assert.equal(reads, 0); assert.deepEqual(h.imports, ['./config/env.js', './runtime/writerOwnership.js']);
 });
