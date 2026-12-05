@@ -8,6 +8,8 @@ const validMembers = (members, count) => Array.isArray(members) && members.lengt
   && new Set(members.map(member => member.id)).size === members.length;
 
 const validId = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+const validSelectionScope = scope => scope === 'google-cache' || typeof scope === 'string'
+  && scope.startsWith('manual:') && validId(scope.slice('manual:'.length));
 const request = async (path, options = {}) => {
   const response = await fetch(path, { cache:'no-store', ...options });
   if (!response.ok) throw new Error('Request unconfirmed.');
@@ -321,7 +323,7 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
   const onDeleted = id => setCatalog(current => current && ({ ...current,
     feeds: current.feeds.filter(feed => feed.id !== id) }));
 
-  const eligible = items.length > 0 && items.length <= 200 && items.every(item => item.observedScopeId === 'google-cache');
+  const eligible = items.length > 0 && items.length <= 200 && items.every(item => validSelectionScope(item.observedScopeId));
   const post = async (suffix, body) => {
     const response = await fetch(endpoint + suffix, { method: 'POST', cache: 'no-store',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -415,7 +417,7 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
           onDuplicate={duplicate} duplicateLocked={locked || state.kind === 'duplicate'} refresh={refresh} items={items} eligible={eligible} currentKey={currentKey} />)}
       </ul>}
     </details>
-    {!eligible && state.kind !== 'duplicate' && <p>Select one or more images from the Google Photos retained-cache library.</p>}
+    {!eligible && state.kind !== 'duplicate' && <p>Select Google photos from the retained cache or a saved manual feed.</p>}
     <label>Feed name <input value={name} maxLength={80} disabled={locked} onChange={event => setName(event.target.value)} /></label>
     {state.kind === 'duplicate' && <>
       <p>Snapshot of {state.source}: {state.members.length} references in saved order. Later membership or order changes to the original feed will not update this copy. Photos and ratings remain shared; playback starts disabled.</p>

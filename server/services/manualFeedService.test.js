@@ -496,3 +496,47 @@ test('manual Gallery requests source membership fidelity without changing playba
   assert.equal(service.playbackSnapshot([id]).collections[scope][0].loved,false);
   assert.deepEqual(requests,[{preserveMembership:true},{skipGoogle:false}]);
 });
+
+test('manual-scope selections recheck exact feed membership and Google identity', t => {
+  const f = fixture(t);
+  const a = {id:'g1',url:'/api/google-photos/media/g1?w=2560'};
+  const b = {id:'g2',url:'/api/google-photos/media/g2?w=2560'};
+  const owners={local:{status:'available',collections:{}},google:{status:'available',items:[a,b]}};
+  f.update(owners);
+  const created=f.service.create({requestId:'75f2a975-826c-4cb2-8813-f30c94ff7031',name:'Scoped set',
+    members:[{source:'google',id:'g1'}]});
+  const scope='manual:'+created.id;
+  const observation=(url,source=scope)=>({scope:source,url});
+  const before=structuredClone(owners);
+  assert.deepEqual(f.service.resolveGoogleSelection({observations:[observation(a.url)]}),[{source:'google',id:'g1'}]);
+  assert.deepEqual(f.service.resolveGoogleSelection({observations:[observation(a.url),observation(b.url,'google-cache')]}),
+    [{source:'google',id:'g1'},{source:'google',id:'g2'}]);
+  assert.throws(()=>f.service.resolveGoogleSelection({observations:[observation(b.url)]}),{code:'unresolved-members'});
+  assert.throws(()=>f.service.resolveGoogleSelection({observations:[observation(a.url),observation(a.url,'google-cache')]}),{code:'unresolved-members'});
+  assert.throws(()=>f.service.resolveGoogleSelection({observations:[observation(a.url,'manual:not-an-id')]}),{code:'invalid'});
+  f.update({...owners,google:{status:'available',items:[a,b,a]}});
+  assert.throws(()=>f.service.resolveGoogleSelection({observations:[observation(a.url)]}),{code:'unresolved-members'});
+  f.update(owners);
+  const revision=f.store.readPlaybackControl(created.id).revision;
+  f.store.deleteFeed(created.id,revision,()=>true);
+  assert.throws(()=>f.service.resolveGoogleSelection({observations:[observation(a.url)]}),{code:'unresolved-members'});
+  assert.deepEqual(owners,before);
+});
+
+test('manual-scope resolution reads each source feed once and rejects removed members', t => {
+  const f=fixture(t);
+  const rows=['g1','g2'].map(id=>({id,url:`/api/google-photos/media/${id}?w=2560`}));
+  const owners={local:{status:'available',collections:{}},google:{status:'available',items:rows}};
+  f.update(owners);
+  const created=f.service.create({requestId:'75f2a975-826c-4cb2-8813-f30c94ff7031',name:'Two photos',
+    members:rows.map(row=>({source:'google',id:row.id}))});
+  const scope='manual:'+created.id,read=f.store.read;let reads=0;
+  f.store.read=id=>{reads++;return read(id);};
+  const observations=rows.map(row=>({scope,url:row.url}));
+  assert.deepEqual(f.service.resolveGoogleSelection({observations}),rows.map(row=>({source:'google',id:row.id})));
+  assert.equal(reads,1);
+  const revision=f.store.readPlaybackControl(created.id).revision;
+  f.store.removeMembers(created.id,[{source:'google',id:'g1'}],revision);
+  assert.throws(()=>f.service.resolveGoogleSelection({observations:[observations[0]]}),{code:'unresolved-members'});
+  assert.deepEqual(owners.google.items,rows);
+});

@@ -4148,7 +4148,46 @@ async function runGalleryManualFeeds(browser) {
         await expect(scopedGrid.getByRole('checkbox',{name:'Select Pilot Google',exact:true})).toBeVisible();
         await scopedGrid.getByRole('checkbox',{name:'Select Pilot Google',exact:true}).check();
         await scopedGallery.getByRole('button',{name:'Review selection'}).click();
-        await expect(scopedGallery.getByRole('button',{name:'Preview manual feed'})).toBeDisabled();
+        const scopedCreator=scopedGallery.getByRole('region',{name:'Create manual feed'});
+        await scopedCreator.getByLabel('Feed name').fill('From scoped set');
+        await scopedCreator.getByRole('button',{name:'Preview manual feed'}).click();
+        await expect(scopedCreator.getByRole('status')).toContainText('1 selected');
+        await scopedCreator.getByRole('button',{name:'Save manual feed'}).click();
+        await expect(scopedCreator.getByText('From scoped set saved with playback disabled.')).toBeVisible();
+        const scopedCopy=fixture.manualDb.prepare('SELECT id,playback_enabled FROM manual_feeds WHERE name=?').get('From scoped set');
+        assert.equal(scopedCopy.playback_enabled,0);
+        assert.equal(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=?').get(scopedCopy.id).source_id,'pilot-one');
+        const targetId=await scoped.evaluate(async()=>{
+          const response=await fetch('/api/admin/manual-feeds',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({requestId:crypto.randomUUID(),name:'Scoped target',members:[{source:'google',id:'pilot-two'}]})});
+          if(!response.ok)throw new Error('Could not create synthetic target');
+          return (await response.json()).id;
+        });
+        const sourceBefore=structuredClone(rows);
+        await scopedCreator.getByText('Saved manual feeds').click();
+        await scopedCreator.getByRole('button',{name:'Refresh saved feeds'}).click();
+        const target=scopedCreator.getByRole('listitem').filter({hasText:'Scoped target'});
+        await target.getByRole('button',{name:'Review adding selection to Scoped target'}).click();
+        await expect(target).toContainText('1 new · 0 already in this feed');
+        await target.getByRole('button',{name:'Add reviewed photos'}).click();
+        await expect(target.getByRole('status')).toContainText('Added 1 photo reference');
+        assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal')
+          .all(targetId).map(row=>row.source_id),['pilot-two','pilot-one']);
+        await target.getByRole('button',{name:'Review removing selection from Scoped target'}).click();
+        await target.getByRole('button',{name:'Remove from this feed'}).click();
+        await expect(target.getByRole('status')).toContainText('Removed 1 photo reference');
+        assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal')
+          .all(targetId).map(row=>row.source_id),['pilot-two']);
+        assert.deepEqual(rows,sourceBefore);
+        await target.getByText('Delete saved feed').click();
+        await target.getByRole('button',{name:'Review deletion of Scoped target'}).click();
+        await target.getByRole('button',{name:'Confirm deletion of Scoped target'}).click();
+        await expect(target).toHaveCount(0);
+        const scopedFeed=scopedCreator.getByRole('listitem').filter({hasText:'From scoped set'});
+        await scopedFeed.getByText('Delete saved feed').click();
+        await scopedFeed.getByRole('button',{name:'Review deletion of From scoped set'}).click();
+        await scopedFeed.getByRole('button',{name:'Confirm deletion of From scoped set'}).click();
+        await expect(scopedFeed).toHaveCount(0);
         assert.equal(fixture.manualDb.prepare('SELECT playback_enabled FROM manual_feeds WHERE id=?').get(manualId).playback_enabled,0);
         assert.equal(fixture.state.currentCategory,'Fixture');
       } finally { await scoped.close(); }
