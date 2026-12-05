@@ -289,12 +289,14 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
 export default function ManualFeedCreator({ items, selectedCategories = [], onPlayManual, onStopManual, fallbackCategory, onCatalogRefresh }) {
   const [catalog, setCatalog] = useState(null);
   const [catalogError, setCatalogError] = useState(false);
+  const catalogRequest = useRef(0);
   const [name, setName] = useState('');
   const [state, setState] = useState({ kind: 'idle' });
   const key = selectionKey(items), currentKey = useRef(key), busy = useRef(false);
   currentKey.current = key;
   const readCatalog = async signal => {
     const response = await fetch(endpoint, { cache: 'no-store', signal });
+    if (response.status === 404) return null; // Pilot not enabled on this server.
     if (!response.ok) throw new Error('Manual feeds unavailable.');
     const data = await response.json();
     if (data?.capability !== 'manual-feeds-v1' || !Array.isArray(data.feeds) || data.feeds.length > 200
@@ -305,14 +307,24 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
   };
   useEffect(() => {
     const controller = new AbortController();
-    readCatalog(controller.signal).then(setCatalog).catch(() => {});
+    readCatalog(controller.signal).then(setCatalog).catch(() => {
+      if (!controller.signal.aborted) setCatalogError(true);
+    });
     return () => controller.abort();
   }, []);
-  if (!catalog) return null;
   const refresh = async () => {
-    try { setCatalog(await readCatalog()); setCatalogError(false); onCatalogRefresh?.(); }
-    catch { setCatalogError(true); }
+    const request = ++catalogRequest.current;
+    try {
+      const next = await readCatalog();
+      if (request !== catalogRequest.current) return;
+      if (!next) throw new Error('Manual feeds unavailable.');
+      setCatalog(next); setCatalogError(false); if (next) onCatalogRefresh?.();
+    } catch { if (request === catalogRequest.current) setCatalogError(true); }
   };
+  if (!catalog) return catalogError ? <section className="gallery-manual-feed" aria-label="Create manual feed">
+    <p role="alert">Manual feeds unavailable. Your selection is unchanged.</p>
+    <button type="button" onClick={refresh}>Retry manual feeds</button>
+  </section> : null;
 
   const onObserved = (id, enabled) => setCatalog(current => current && ({ ...current,
     feeds: current.feeds.map(feed => feed.id === id ? { ...feed, playbackEnabled: enabled } : feed) }));
