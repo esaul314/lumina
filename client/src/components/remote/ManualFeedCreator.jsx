@@ -49,6 +49,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
   const [renameObservation, setRenameObservation] = useState(null);
   const [membershipReview, setMembershipReview] = useState(null);
   const [deleteRevision, setDeleteRevision] = useState(null);
+  const [missingReview, setMissingReview] = useState(null);
   const busy = useRef(false), path = `${endpoint}/${encodeURIComponent(feed.id)}`;
   const readControl = async () => {
     const data = await request(path + '/playback');
@@ -69,7 +70,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       throw new Error('References unavailable.');
     }
     const countStatus = status => data.members.filter(member => member.status === status).length;
-    return { count:data.members.length, resolved:countStatus('resolved'), missing:countStatus('missing'),
+    return { members:data.members, count:data.members.length, resolved:countStatus('resolved'), missing:countStatus('missing'),
       ambiguous:countStatus('ambiguous'), unavailable:countStatus('unavailable'),
       local:data.members.filter(member => member.reference.source === 'local').length, visibleCount:data.visibleCount,
       exclusionReasons:data.exclusionReasons };
@@ -202,6 +203,38 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       setStatus(`${moving ? 'Move' : adding ? 'Add' : 'Remove'} not confirmed. Refresh the feed and review its members before trying again.`);
     }
   });
+  const reviewMissing = () => perform(async () => {
+    try {
+      const control = await readControl(), current = await checkReferences();
+      const missing = current.members.flatMap(({reference,status}, index) =>
+        status === 'missing' && reference.source === 'google' ? [{reference, position:index + 1}] : []);
+      if (!missing.length) { setStatus('No missing Google references are currently observed.'); return; }
+      if (missing.length === current.count) { setStatus('Keep at least one reference in this feed.'); return; }
+      setMissingReview({revision:control.revision, count:current.count, missing});
+    } catch { setStatus('Missing references could not be reviewed. Refresh and try again.'); }
+  });
+  const removeMissing = () => perform(async () => {
+    try {
+      const current = await checkReferences();
+      const stillMissing = new Set(current.members.filter(({status}) => status === 'missing')
+        .map(({reference}) => JSON.stringify(reference)));
+      if (missingReview.missing.some(({reference}) => !stillMissing.has(JSON.stringify(reference)))) {
+        setMissingReview(null); setStatus('References changed or became unavailable. Review again.'); return;
+      }
+      const members = missingReview.missing.map(({reference}) => reference);
+      const result = await request(path + '/members/remove', {method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({members,expectedRevision:missingReview.revision})});
+      if (result?.capability !== 'manual-feed-remove-v1' || result.id !== feed.id || result.removed !== members.length
+        || result.total !== missingReview.count - members.length || typeof result.revision !== 'string' || !result.revision) {
+        throw new Error('Removal unconfirmed.');
+      }
+      setMissingReview(null); void refresh();
+      setStatus(`Removed ${members.length} missing reference${members.length === 1 ? '' : 's'} from this feed. Original photos are unchanged.`);
+    } catch {
+      setMissingReview(null);
+      setStatus('Removal not confirmed. Refresh the feed and review its references before trying again.');
+    }
+  });
   const inspect = () => perform(async () => {
     try {
       const result = await checkReferences();
@@ -232,6 +265,16 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     <button type="button" disabled={pending} aria-label={`${feed.playbackEnabled ? 'Disable' : 'Enable'} playback for ${feed.name}`}
       onClick={() => change(!feed.playbackEnabled)}>{feed.playbackEnabled ? 'Disable playback' : 'Enable playback'}</button>
     <button type="button" disabled={pending} aria-label={`Check references for ${feed.name}`} onClick={inspect}>Check references</button>
+    {missingReview ? <div>
+      <p>These references were not found in Lumina’s retained cache. This can be temporary and does not prove the photos are deleted.</p>
+      <ul>{missingReview.missing.map(({reference,position}) => <li key={reference.id} style={{overflowWrap:'anywhere'}}>
+        Position {position} · Google ID: {reference.id}
+      </li>)}</ul>
+      <p>Remove only these references from this feed; original photos, ratings and comments stay unchanged.</p>
+      <button type="button" disabled={pending} onClick={removeMissing}>Remove reviewed missing references</button>
+      <button type="button" disabled={pending} onClick={() => setMissingReview(null)}>Cancel missing reference review</button>
+    </div> : <button type="button" disabled={pending} aria-label={`Review missing references for ${feed.name}`}
+      onClick={reviewMissing}>Review missing references</button>}
     <button type="button" disabled={pending || duplicateLocked} aria-label={`Duplicate ${feed.name}`} onClick={() => onDuplicate(feed.id)}>Duplicate</button>
     {renameObservation ? <div>
       <label>New feed name <input aria-label={`New name for ${renameObservation.name}`} value={renameDraft}
