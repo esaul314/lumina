@@ -122,6 +122,8 @@ const initializeManualFeedStore = db => {
         .run(id, name, nameKey, requestId, fingerprint);
       const insert = db.prepare('INSERT INTO manual_feed_members (feed_id, ordinal, source, source_id) VALUES (?, ?, ?, ?)');
       members.forEach((member, ordinal) => insert.run(id, ordinal, member.source, member.id));
+      // Invalidate old controls even if COMMIT succeeds but its acknowledgement is lost.
+      controlSequence += 1;
       db.exec('COMMIT');
       return { id, name, playbackEnabled: false, reconciled: false };
     } catch (error) {
