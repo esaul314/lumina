@@ -4,6 +4,7 @@ import './permanentGallery.css';
 import PhotoCommentEditor from './PhotoCommentEditor';
 import PhotoCurationEditor from './PhotoCurationEditor';
 import ManualFeedCreator from './ManualFeedCreator';
+import BatchRating from './BatchRating';
 
 // Image failure is presentation state, never the slideshow's broken-photo effect.
 function GalleryImage({ photo, expanded = false }) {
@@ -486,6 +487,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
           </li>)}
         </ol>
       </>}
+      <BatchRating items={selection.items} session={curationSession} active={reviewOpen} onUpdated={() => refreshCuration(null)} />
       <ManualFeedCreator items={selection.items} selectedCategories={selectedCategories} onPlayManual={onPlayManual} onStopManual={onStopManual} fallbackCategory={fallbackCategory}
         onCatalogRefresh={refreshCatalog} />
     </section>

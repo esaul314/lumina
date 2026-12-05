@@ -6014,6 +6014,96 @@ async function runGalleryQuickRating(browser) {
   console.log('PASS: compact Gallery rating, duplicate ownership, uncertain retry, drafts, source boundary and narrow layout');
 }
 
+async function runGalleryBatchRating(browser) {
+  await withFixture(browser, async ({page, fixture}) => {
+    const remote = await page.context().newPage();
+    const gallery = remote.locator('.permanent-gallery');
+    const batch = gallery.locator('.gallery-batch-rating');
+    const row = name => batch.getByRole('listitem').filter({hasText: name + ' ·'});
+    const review = async () => {
+      await batch.getByRole('button', {name:'Review selected ratings'}).click();
+      await expect(batch.getByRole('status')).toContainText('Review the results');
+    };
+    const apply = async () => batch.getByRole('button', {name:'Apply reviewed score'}).click();
+    try {
+      await remote.setViewportSize({width:375,height:850});
+      await remote.goto(fixture.url + '/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      for (const name of ['p1','p2','p3']) await gallery.getByRole('checkbox',{name:'Select '+name,exact:true}).check();
+      fixture.curationExternal.push({...fixture.collections.Fixture[2]});
+      await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+      await batch.locator('summary').click();
+      await batch.getByLabel('Batch score').selectOption('9');
+      await review();
+      await expect(row('p1')).toContainText('Ready');
+      await expect(row('p2')).toContainText('Ready');
+      await expect(row('p3')).toContainText('Skipped');
+      assert.deepEqual(fixture.readPersisted().feeds.Fixture.map(item=>item.rating),[10,10,10]);
+      const url=fixture.collections.Fixture[0].url;
+      const current=await (await page.request.get(fixture.url+'/api/admin/photo-curation?url='+encodeURIComponent(url))).json();
+      const concurrent=await page.request.patch(fixture.url+'/api/admin/photo-curation',{data:{url,patch:{rating:8},expected:current.expected,capability:'curated-fields-v1'}});
+      assert.equal(concurrent.status(),200);
+      await apply();await expect(batch.getByRole('status')).toContainText('Batch stopped or finished');
+      await expect(row('p1')).toContainText('Conflict');await expect(row('p2')).toContainText('Saved');
+      assert.deepEqual(fixture.readPersisted().feeds.Fixture.map(item=>item.rating),[8,9,10]);
+      fixture.curationExternal.length=0;
+      await batch.getByLabel('Batch score').selectOption('7');await review();
+      let calls=0;
+      await remote.route('**/api/admin/photo-curation',async route=>{
+        if(route.request().method()!=='PATCH')return route.continue();
+        calls++;await route.fetch();return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Lost acknowledgement"}'});
+      });
+      await apply();await expect(batch.getByRole('status')).toContainText('Batch stopped or finished');
+      await expect(row('p1')).toContainText('Unconfirmed');await expect(row('p2')).toContainText('Not attempted');
+      assert.equal(calls,1);assert.deepEqual(fixture.readPersisted().feeds.Fixture.map(item=>item.rating),[7,9,10]);
+      await remote.unroute('**/api/admin/photo-curation');
+      await batch.getByLabel('Batch score').selectOption('6');await review();
+      let release;calls=0;
+      await remote.route('**/api/admin/photo-curation',async route=>{
+        if(route.request().method()!=='PATCH')return route.continue();
+        calls++;const response=await route.fetch();await new Promise(resolve=>{release=resolve;});await route.fulfill({response});
+      });
+      await apply();await expect.poll(()=>typeof release).toBe('function');
+      await batch.getByRole('button',{name:'Stop after current request'}).click();release();
+      await expect(batch.getByRole('status')).toContainText('Batch stopped or finished');
+      await expect(row('p1')).toContainText('Saved');await expect(row('p2')).toContainText('Not attempted');
+      assert.equal(calls,1);assert.deepEqual(fixture.readPersisted().feeds.Fixture.map(item=>item.rating),[6,9,10]);
+      await remote.unroute('**/api/admin/photo-curation');
+      await batch.getByLabel('Batch score').selectOption('5');await review();
+      release=undefined;calls=0;
+      await remote.route('**/api/admin/photo-curation',async route=>{
+        if(route.request().method()!=='PATCH')return route.continue();
+        calls++;const response=await route.fetch();await new Promise(resolve=>{release=resolve;});await route.fulfill({response});
+      });
+      await apply();await expect.poll(()=>typeof release).toBe('function');
+      await batch.locator('summary').click();await expect(batch).not.toHaveAttribute('open','');release();
+      await batch.locator('summary').click();await expect(batch.getByRole('status')).toContainText('Batch stopped or finished');
+      await expect(row('p2')).toContainText('Not attempted');assert.equal(calls,1);
+      assert.deepEqual(fixture.readPersisted().feeds.Fixture.map(item=>item.rating),[5,9,10]);
+      await remote.unroute('**/api/admin/photo-curation');
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      await gallery.getByRole('button',{name:'Open p3',exact:true}).click();
+      const dialog=remote.getByRole('dialog',{name:'Collection image inspector'});
+      const editor=dialog.getByRole('region',{name:'Single-image curation',exact:true});
+      await editor.locator('summary').first().click();
+      await editor.getByLabel('Saved score',{exact:true}).selectOption('3');
+      await remote.keyboard.press('Escape');
+      await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+      await batch.getByLabel('Batch score').selectOption('4');await review();
+      await expect(row('p3')).toContainText('curation draft');await apply();
+      await expect(batch.getByRole('status')).toContainText('Batch stopped or finished');
+      assert.deepEqual(fixture.readPersisted().feeds.Fixture.map(item=>item.rating),[4,4,10]);
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      await gallery.getByRole('button',{name:'Open p3',exact:true}).click();
+      if(!await editor.locator('details').first().evaluate(el=>el.open)) await editor.locator('summary').first().click();
+      await expect(editor.getByLabel('Saved score',{exact:true})).toHaveValue('3');
+    } finally { await remote.close(); }
+  }, portraitPhotos().filter(row=>!row.url.includes('broken')));
+  console.log('PASS: batch rating reviews ownership and reports conflict, unconfirmed save and stop without replay');
+}
+
 async function runGalleryCurationEdit(browser) {
   await withFixture(browser,async({page,fixture})=>{
     fixture.collections.Edits=Array.from({length:72},(_,i)=>({...photo('edit-'+i),title:'Edit '+String(i+1).padStart(3,'0'),loved:true}));
@@ -8425,6 +8515,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_PENDING_CURATION==='1'){await runPendingCurationRefresh(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DIRECT_CURATION==='1'){await runDirectQuickRating(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_QUICK_RATING==='1'){await runGalleryQuickRating(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_BATCH_RATING==='1'){await runGalleryBatchRating(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_CURATION_EDIT==='1'){await runGalleryCurationEdit(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_COMMENTS==='1'){await runGalleryComments(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_COMMENTS==='1'){
@@ -8553,6 +8644,7 @@ async function main() {
     await runWeatherPanelContinuity(browser);
     await runWeatherReceiptRaces(browser);
     await runGalleryComments(browser);
+    await runGalleryBatchRating(browser);
     await runGalleryCurationEdit(browser);
     await runDeckSelectionAndFailure(browser,'selection');
     await runDeckSelectionAndFailure(browser,'failure');
