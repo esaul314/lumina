@@ -1,9 +1,11 @@
 // @ts-check
 
 const { curry } = require('../utils/fn.js');
+const { captureCrawlRows, resolveCrawlResult } = require('../domain/crawlRebase.js');
 const {
   JOB_STATUS_EVENT,
   createAsyncJobService,
+  createJobFailure,
   normalizeScopeCategories
 } = require('./jobService.js');
 
@@ -53,11 +55,15 @@ async function executeRecrawlPass({
   triggerImageAnalysisBackground,
   categories,
   emitProgress = () => {},
-  broadcast = true
+  broadcast = true,
+  isActive = () => true
 }) {
+  if (!isActive()) throw new Error('Recrawl stopped before completion.');
   const activeCategories = getActiveCategories();
   const scopedCategories = normalizeScopeCategories(categories, collections, activeCategories);
   const scopedCollections = pickRecord(scopedCategories, collections);
+  const observedCollections = structuredClone(scopedCollections);
+  const originalRows = captureCrawlRows(scopedCollections);
   const scopedFeedConfigs = pickRecord(scopedCategories, state.feedConfigs || {});
   const scopedKeywords = pickRecord(scopedCategories, state.searchKeywords || {});
 
@@ -66,13 +72,20 @@ async function executeRecrawlPass({
     message: `Recrawling ${scopedCategories.length} feed pool${scopedCategories.length === 1 ? '' : 's'}...`
   });
 
-  const { updatedCollections, updatedAny, providerFailures = [] } = await crawlCollections(
+  const { updatedCollections: crawledCollections, updatedAny, providerFailures = [] } = await crawlCollections(
     scopedCollections,
     scopedFeedConfigs,
     scopedKeywords,
     state.excludedKeywords,
     state.poolPolicies
   );
+
+  // ponytail: a disposed owner must not publish an asynchronous result.
+  if (!isActive()) throw new Error('Recrawl stopped before completion.');
+  // ponytail: only rebase proven playback metadata; otherwise reject stale results.
+  const current = pickRecord(scopedCategories, collections);
+  const updatedCollections = resolveCrawlResult(observedCollections, originalRows, current, crawledCollections);
+  if (!updatedCollections) throw createJobFailure('recrawlConflict');
 
   emitProgress({
     phase: 'persisting',
@@ -132,6 +145,7 @@ function createRecrawlJobService({
   getActiveCategories,
   broadcastStateSync,
   triggerImageAnalysisBackground,
+  isActive = () => true,
   now,
   createJobId
 }) {
@@ -172,7 +186,8 @@ function createRecrawlJobService({
       broadcastStateSync,
       triggerImageAnalysisBackground,
       categories: job.scope.categories,
-      emitProgress
+      emitProgress,
+      isActive
     })
   });
 }

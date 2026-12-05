@@ -1,0 +1,461 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { DatabaseSync } = require('node:sqlite');
+const { initializeManualFeedStore } = require('./manualFeedStore.js');
+const { createManualFeedService } = require('./manualFeedService.js');
+
+const request = () => ({ requestId: '75f2a975-826c-4cb2-8813-f30c94ff7031', name: 'Personal set',
+  members: [{ source: 'local', id: 'l1' }, { source: 'google', id: 'g1' }] });
+const sourceOwners = () => ({
+  local: { status: 'available', collections: { Scenic: [{ localReferenceId: 'l1', url: 'local', comment: 'PRIVATE' }] } },
+  google: { status: 'available', items: [{ id: 'g1', url: 'signed-secret' }] }
+});
+const fixture = t => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const store = initializeManualFeedStore(db);
+  let owners = sourceOwners(), reads = 0;
+  const service = createManualFeedService({ store, observeOwners: () => { reads++; return owners; } });
+  return { db, store, service, update: value => { owners = value; }, reads: () => reads };
+};
+
+test('preview and create use source-qualified members, disabled default and no private rows', t => {
+  const f = fixture(t), input = request(), before = structuredClone(input);
+  const preview = f.service.preview(input);
+  assert.equal(preview.canCreate, true);
+  assert.deepEqual(preview.members.map(row => row.status), ['resolved', 'resolved']);
+  assert(!JSON.stringify(preview).includes('PRIVATE'));
+  assert(!JSON.stringify(preview).includes('signed-secret'));
+  const created = f.service.create(input);
+  assert.equal(created.playbackEnabled, false);
+  assert.deepEqual(f.store.read(created.id).members, input.members);
+  assert.deepEqual(input, before);
+});
+
+test('creation re-observes current source after preview and rolls back on missing or ambiguous identity', t => {
+  for (const scenario of ['missing', 'ambiguous', 'unavailable']) {
+    const f = fixture(t), input = request();
+    assert.equal(f.service.preview(input).canCreate, true);
+    const owners = sourceOwners();
+    if (scenario === 'missing') owners.local.collections.Scenic = [{ localReferenceId: 'different', url: 'local' }];
+    if (scenario === 'ambiguous') owners.local.collections.Other = [{ localReferenceId: 'l1' }];
+    if (scenario === 'unavailable') owners.google.status = 'unknown';
+    f.update(owners);
+    assert.throws(() => f.service.create(input), { code: 'unresolved-members' });
+    assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 0);
+  }
+});
+
+test('pool inventory unavailable or colliding names fail closed without modifying membership', t => {
+  const f = fixture(t), input = request();
+  f.update({ local: { status: 'unknown' }, google: { status: 'available', items: [{ id: 'g1' }] } });
+  assert.equal(f.service.preview(input).reason, 'owner-unavailable');
+  assert.throws(() => f.service.create(input), { code: 'owner-unavailable' });
+  f.update(sourceOwners());
+  for (const name of [' scenic ', 'ＳＣＥＮＩＣ', 'Google Photos']) {
+    assert.equal(f.service.preview({ ...input, name }).reason, 'name-conflict');
+    assert.throws(() => f.service.create({ ...input, name }), { code: 'name-conflict' });
+  }
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 0);
+});
+
+test('identical committed retry reconciles even after sources become unavailable', t => {
+  const f = fixture(t), input = request(), created = f.service.create(input), reads = f.reads();
+  f.update({});
+  assert.deepEqual(f.service.create(input), { ...created, reconciled: true });
+  assert.equal(f.reads(), reads, 'committed retry does not ask an unavailable source');
+  assert.throws(() => f.service.create({ ...input, name: 'Changed' }), /conflicts/);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 1);
+});
+
+test('validator failure and non-synchronous validation roll back the entire new create', t => {
+  const f = fixture(t), input = request();
+  assert.throws(() => f.store.create(input, () => false), /validation failed/);
+  assert.throws(() => f.store.create(input, () => Promise.resolve(true)), /validation failed/);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 0);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feed_members').get().n, 0);
+});
+
+test('lost acknowledgement after actual commit reconciles without re-reading unavailable sources', t => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const failure = new Error('injected lost response');
+  let failCommit = false, owners = sourceOwners(), reads = 0;
+  const adapter = {
+    prepare: db.prepare.bind(db),
+    exec(sql) {
+      const result = db.exec(sql);
+      if (sql === 'COMMIT' && failCommit) { failCommit = false; throw failure; }
+      return result;
+    }
+  };
+  const store = initializeManualFeedStore(adapter);
+  const service = createManualFeedService({ store, observeOwners: () => { reads++; return owners; } });
+  failCommit = true;
+  assert.throws(() => service.create(request()), error => error === failure);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 1);
+  owners = {};
+  const readCount = reads, recovered = service.create(request());
+  assert.equal(recovered.reconciled, true);
+  assert.equal(reads, readCount);
+  assert.deepEqual(store.read(recovered.id).members, request().members);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 1);
+});
+
+test('a storage adapter that skips validation fails the stale-source oracle', t => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const store = initializeManualFeedStore(db);
+  let owners = sourceOwners();
+  const insecure = { create: input => store.create(input, () => true) };
+  const service = createManualFeedService({ store: insecure, observeOwners: () => owners });
+  assert.equal(service.preview(request()).canCreate, true);
+  owners = { ...owners, local: { status: 'available', collections: { Scenic: [] } } };
+  const safeOracle = () => assert.throws(() => service.create(request()), { code: 'unresolved-members' });
+  assert.throws(safeOracle, assert.AssertionError, 'the oracle detects a disabled revalidation seam');
+});
+
+test('list exposes bounded summaries and read re-observes missing members without leaking source rows', t => {
+  const f = fixture(t), created = f.service.create(request());
+  const summary = f.service.list();
+  assert.deepEqual(summary, { feeds: [{ id: created.id, name: created.name, playbackEnabled: false, memberCount: 2 }], complete: true });
+  assert(!JSON.stringify(summary).includes('g1'));
+  assert(!JSON.stringify(summary).includes('PRIVATE'));
+  const owners = sourceOwners();
+  owners.local.collections.Renamed = owners.local.collections.Scenic;
+  delete owners.local.collections.Scenic;
+  owners.google.items = [];
+  f.update(owners);
+  const result = f.service.read(created.id);
+  assert.deepEqual(result.members.map(row => row.status), ['resolved', 'missing']);
+  assert.equal(result.members[0].observation.pool, 'Renamed');
+  assert(!JSON.stringify(result).includes('PRIVATE'));
+  assert(!JSON.stringify(result).includes('signed-secret'));
+  f.update({});
+  assert.deepEqual(f.service.read(created.id).members.map(row => row.status), ['unavailable', 'unavailable']);
+  assert.equal(f.service.read('unknown'), null);
+});
+
+test('Google-scope observations resolve only exact current owner rows, preserving order and privacy', t => {
+  const f = fixture(t);
+  const owners = sourceOwners();
+  owners.google.items = [
+    { id: 'g1', url: '/api/google-photos/media/g1?w=100', secret: 'PRIVATE' },
+    { id: 'g2', url: '/api/google-photos/media/g2?w=200', secret: 'PRIVATE' }
+  ];
+  f.update(owners);
+  const observations = [
+    { scope: 'google-cache', url: owners.google.items[1].url },
+    { scope: 'google-cache', url: owners.google.items[0].url }
+  ];
+  const refs = f.service.resolveGoogleSelection({ observations });
+  assert.deepEqual(refs, [{ source: 'google', id: 'g2' }, { source: 'google', id: 'g1' }]);
+  assert(!JSON.stringify(refs).includes('PRIVATE'));
+  assert(!JSON.stringify(refs).includes('/api/'));
+  assert.deepEqual(observations.map(item => item.url), owners.google.items.map(item => item.url).reverse());
+});
+
+test('Google selection refuses stale, ambiguous, duplicate, mixed and unavailable sources', t => {
+  const f = fixture(t);
+  const owners = sourceOwners();
+  owners.google.items = [{ id: 'g1', url: '/api/google-photos/media/g1?w=100' }];
+  f.update(owners);
+  const observation = { scope: 'google-cache', url: owners.google.items[0].url };
+  for (const value of [null, {}, { observations: [] }, { observations: Array(201).fill(observation) },
+    { observations: [{ ...observation, scope: 'local:Scenic' }] },
+    { observations: [{ ...observation, extra: true }] }]) {
+    assert.throws(() => f.service.resolveGoogleSelection(value), { code: 'invalid' });
+  }
+  for (const observations of [[observation, observation],
+    [{ ...observation, url: '/api/google-photos/media/g1?w=999' }],
+    [{ ...observation, url: '/api/google-photos/media/%ZZ' }],
+    [{ ...observation, url: 'https://lh3.googleusercontent.com/secret' }]]) {
+    assert.throws(() => f.service.resolveGoogleSelection({ observations }), { code: 'unresolved-members' });
+  }
+  owners.google.items = Array.from({ length: 2000 }, () => ({ id: 'g1', url: observation.url }));
+  assert.throws(() => f.service.resolveGoogleSelection({ observations: [observation] }), { code: 'unresolved-members' });
+  owners.google.items = [{ id: '', url: observation.url }];
+  assert.throws(() => f.service.resolveGoogleSelection({ observations: [observation] }), { code: 'owner-unavailable' });
+  f.update({ google: { status: 'unknown', items: [] } });
+  assert.throws(() => f.service.resolveGoogleSelection({ observations: [observation] }), { code: 'owner-unavailable' });
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 0);
+});
+
+test('enabled Google manual feed projects stable membership into the real dispatcher without modifying owners', async t => {
+  const {randomUUID}=require('node:crypto');
+  const {createDomainDispatcher}=require('../domain/dispatch.js');
+  const {publicSnapshot}=require('../domain/snapshot.js');
+  const f=fixture(t),beforeOwners=sourceOwners();
+  beforeOwners.google.items=[
+    {id:'g1',url:'/api/google-photos/media/g1?w=100',title:'First',rating:8,googleBaseUrl:'PRIVATE-PROVIDER'},
+    {id:'g2',url:'/api/google-photos/media/g2?w=100',title:'Second',rating:8}
+  ];
+  f.update(beforeOwners);const untouched=structuredClone(beforeOwners);
+  const input={requestId:randomUUID(),name:'Fixture set',members:[{source:'google',id:'g2'},{source:'google',id:'g1'}]};
+  const made=f.service.create(input), disabled=f.service.create({...input,requestId:randomUUID(),name:'Another set'});
+  f.db.prepare('UPDATE manual_feeds SET playback_enabled=1 WHERE id=?').run(made.id);
+  const snapshot=f.service.playbackSnapshot(),category='manual:'+made.id;
+  assert.deepEqual(Object.keys(snapshot.collections),[category]);
+  assert.equal(snapshot.availability[category],'resolved');
+  assert.deepEqual(snapshot.collections[category].map(row=>row.id),['g2','g1']);
+  assert.equal(snapshot.collections['manual:'+disabled.id],undefined);
+  assert.deepEqual(beforeOwners,untouched);
+  const localPhoto={url:'local',title:'Local',rating:8,category:'Scenic'};
+  const state={currentCategory:'Scenic',photosList:[localPhoto],activePhoto:localPhoto,widgets:{},poolPolicies:{},searchKeywords:{},feedConfigs:{},excludedKeywords:[]};
+  const collections={Scenic:[localPhoto]}, original=structuredClone(collections);
+  const dispatcher=createDomainDispatcher({state,collections,io:{emit(){}},persistCollections(){},
+    getRuntimeContext:()=>({externalCollections:f.service.playbackSnapshot().collections})});
+  await dispatcher.dispatchCommand({type:'select-categories',payload:{categories:[category]}},{rng:()=>0});
+  assert.equal(state.currentCategory,category);
+  assert(['g1','g2'].some(id=>state.activePhoto.url.startsWith('/api/google-photos/media/'+id)));
+  assert.deepEqual(collections,original);
+  assert(!JSON.stringify(publicSnapshot(state)).includes('PRIVATE-PROVIDER'));
+  beforeOwners.google.items[0].url='/api/google-photos/media/g1?w=200';
+  assert.equal(f.service.playbackSnapshot().collections[category][1].url,'/api/google-photos/media/g1?w=200');
+});
+
+test('unavailable, missing, ambiguous, malformed or mixed members never become a partial manual feed', t => {
+  const {randomUUID}=require('node:crypto'), f=fixture(t);
+  const owners=sourceOwners();
+  owners.google.items=[{id:'g1',url:'/api/google-photos/media/g1?w=100'},{id:'g2',url:'/api/google-photos/media/g2?w=100'}];
+  f.update(owners);
+  const input={requestId:randomUUID(),name:'Fixture set',members:[{source:'google',id:'g1'},{source:'google',id:'g2'}]};
+  const {id}=f.service.create(input), category='manual:'+id;
+  f.db.prepare('UPDATE manual_feeds SET playback_enabled=1 WHERE id=?').run(id);
+  for(const google of [
+    {status:'unavailable'},
+    {status:'available',items:[owners.google.items[0]]},
+    {status:'available',items:[...owners.google.items,owners.google.items[0]]},
+    {status:'available',items:[owners.google.items[0],{id:'g2',url:'https://invalid.example/'}]}
+  ]) {
+    f.update({...owners,google});
+    const result=f.service.playbackSnapshot();
+    assert.deepEqual(result.collections[category],[]);assert.equal(result.availability[category],'unavailable');
+  }
+  f.update(owners);
+  f.db.prepare("UPDATE manual_feed_members SET source='local',source_id='l1' WHERE feed_id=? AND ordinal=1").run(id);
+  assert.deepEqual(f.service.playbackSnapshot().collections[category],[]);
+  owners.local.collections[category]=[];f.update(owners);
+  assert.throws(()=>f.service.playbackSnapshot(),/inventory unavailable/);
+});
+
+test('incomplete or invalid playback inventory fails closed, and empty inventory never reads sources', () => {
+  const unavailable=createManualFeedService({store:{readEnabled:()=>{throw new Error('incomplete');}},observeOwners:()=>assert.fail('must not read')});
+  assert.throws(()=>unavailable.playbackSnapshot(),/incomplete/);
+  const empty=createManualFeedService({store:{readEnabled:()=>[]},observeOwners:()=>assert.fail('must not read')});
+  assert.deepEqual(empty.playbackSnapshot(),{collections:{},availability:{}});
+});
+
+test('explicit enable revalidates Google ownership; disable remains available when the source fails', t => {
+  const {randomUUID}=require('node:crypto'),f=fixture(t),owners=sourceOwners();
+  owners.google.items=[{id:'g1',url:'/api/google-photos/media/g1?w=100'}];f.update(owners);
+  const made=f.service.create({requestId:randomUUID(),name:'Fixture set',members:[{source:'google',id:'g1'}]});
+  const original=f.service.readPlaybackControl(made.id);assert.equal(original.enabled,false);
+  f.update({...owners,google:{status:'unavailable'}});
+  assert.throws(()=>f.service.setPlaybackControl(made.id,true,original.revision),{code:'unresolved-members'});
+  assert.equal(f.service.readPlaybackControl(made.id).enabled,false);
+  f.update(owners);
+  const enabled=f.service.setPlaybackControl(made.id,true,original.revision);assert.equal(enabled.enabled,true);
+  f.update({...owners,google:{status:'unavailable'}});
+  assert.equal(f.service.playbackSnapshot().availability['manual:'+made.id],'unavailable');
+  const disabled=f.service.setPlaybackControl(made.id,false,enabled.revision);assert.equal(disabled.enabled,false);
+  assert.deepEqual(f.service.playbackSnapshot().collections,{});
+});
+
+test('selected playback loads only requested enabled feed and leaves others explicitly not loaded', t => {
+  const {randomUUID}=require('node:crypto'),db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  const store=initializeManualFeedStore(db);
+  let sourceReads=0, skippedReads=0;
+  const google={status:'available',items:[{id:'g1',url:'/api/google-photos/media/g1?w=100'}]};
+  const service=createManualFeedService({store,observeOwners:options=>{
+    if(options?.skipGoogle){skippedReads++;return {local:{status:'available',collections:{A:[]}},google:{status:'unavailable'}};}
+    sourceReads++;return {local:{status:'available',collections:{A:[]}},google};
+  }});
+  const input={requestId:randomUUID(),name:'First',members:[{source:'google',id:'g1'}]};
+  const first=service.create(input),second=service.create({...input,requestId:randomUUID(),name:'Second'});
+  db.exec('UPDATE manual_feeds SET playback_enabled=1');sourceReads=0;
+  let result=service.playbackSnapshot([second.id]);
+  assert.equal(result.availability['manual:'+second.id],'resolved');
+  assert.equal(result.availability['manual:'+first.id],'not-loaded');
+  assert.deepEqual(result.collections['manual:'+first.id],[]);
+  assert.equal(result.collections['manual:'+second.id][0].id,'g1');assert.equal(sourceReads,1);
+  result=service.playbackSnapshot([]);
+  assert.equal(result.availability['manual:'+first.id],'not-loaded');
+  assert.equal(result.availability['manual:'+second.id],'not-loaded');
+  assert.equal(sourceReads,1);assert.equal(skippedReads,1);
+  result=service.playbackSnapshot([first.id,second.id]);
+  assert.equal(result.availability['manual:'+first.id],'resolved');
+  assert.equal(result.availability['manual:'+second.id],'resolved');
+  assert.equal(sourceReads,2);
+  assert.equal(service.playbackSnapshot().availability['manual:'+first.id],'resolved');
+});
+
+test('a quiescent source-and-membership backup restores playback without changing later originals', async t => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { backup } = require('node:sqlite');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-feed-recovery-'));
+  const source = path.join(dir, 'source.json'), sourceBackup = path.join(dir, 'source-backup.json');
+  const livePath = path.join(dir, 'live.sqlite'), backupPath = path.join(dir, 'backup.sqlite'), restoredPath = path.join(dir, 'restored.sqlite');
+  for (const file of [source, sourceBackup, livePath, backupPath, restoredPath]) fs.closeSync(fs.openSync(file, 'wx', 0o600));
+  const live = new DatabaseSync(livePath);
+  let copy, restored;
+  t.after(() => {
+    restored?.close(); copy?.close(); live.close();
+    fs.rmSync(dir, { recursive:true, force:true });
+  });
+  live.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0');
+  const photo = (id, rating) => ({ id, url:`/api/google-photos/media/${id}?w=100`, rating, loved:true });
+  const writeSource = rows => fs.writeFileSync(source, JSON.stringify(rows));
+  const observe = file => () => ({
+    local:{ status:'available', collections:{Scenic:[]} },
+    google:{ status:'available', items:JSON.parse(fs.readFileSync(file, 'utf8')) }
+  });
+  writeSource([photo('g1', 8)]);
+  const owner = createManualFeedService({ store:initializeManualFeedStore(live), observeOwners:observe(source) });
+  const input = { ...request(), members:[{source:'google',id:'g1'}] };
+  const first = owner.create(input);
+  owner.setPlaybackControl(first.id, true, owner.readPlaybackControl(first.id).revision);
+  const key = `manual:${first.id}`;
+  assert.equal(owner.playbackSnapshot([first.id]).availability[key], 'resolved');
+
+  // The fixture has no source or DB writer between these two snapshot operations.
+  fs.copyFileSync(source, sourceBackup);
+  await backup(live, backupPath);
+  writeSource([photo('g2', 6)]);
+  const later = owner.create({ ...input, requestId:'1d850243-3496-41ed-872b-33845b0980e2', name:'Later set', members:[{source:'google',id:'g2'}] });
+
+  copy = new DatabaseSync(backupPath);
+  await backup(copy, restoredPath);
+  restored = new DatabaseSync(restoredPath);
+  assert.equal(restored.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  const restoredStore = initializeManualFeedStore(restored);
+  const recovered = createManualFeedService({ store:restoredStore, observeOwners:observe(sourceBackup) });
+  const playback = recovered.playbackSnapshot([first.id]);
+  assert.equal(playback.availability[key], 'resolved');
+  assert.equal(playback.collections[key][0].id, 'g1');
+  assert.equal(playback.collections[key][0].rating, 8);
+  assert.equal(playback.collections[key][0].loved, true);
+  assert.equal(recovered.read(later.id), null, 'the earlier backup must not include later writes');
+  assert.equal(owner.read(later.id).name, 'Later set', 'restoring elsewhere must not change the original');
+
+  const mismatched = createManualFeedService({ store:restoredStore, observeOwners:observe(source) }).playbackSnapshot([first.id]);
+  assert.equal(mismatched.availability[key], 'unavailable');
+  assert.deepEqual(mismatched.collections[key], [], 'mismatched sources must not substitute another image');
+  for (const file of [source, sourceBackup, livePath, backupPath, restoredPath]) {
+    assert.equal(fs.statSync(file).mode & 0o077, 0);
+  }
+});
+
+test('rename preserves identity, members and playback and creation retry reports the current state', t => {
+  const f = fixture(t), input = request(), created = f.service.create(input);
+  const control = f.store.readPlaybackControl(created.id);
+  f.store.setPlaybackControl(created.id, true, control.revision, () => true);
+  const revision = f.service.readPlaybackControl(created.id).revision;
+  const before = f.store.read(created.id);
+  const renamed = f.service.rename(created.id, '  Ｎew name  ', revision);
+  assert.equal(renamed.name, 'New name');
+  assert.notEqual(renamed.revision, revision);
+  const after = f.store.read(created.id);
+  assert.deepEqual(after, { ...before, name:'New name' });
+  assert.deepEqual(f.service.create(input), { id:created.id, name:'New name', playbackEnabled:true, reconciled:true });
+  assert.throws(() => f.service.rename(created.id, 'Stale name', revision), { code:'playback-conflict' });
+  assert.deepEqual(f.store.read(created.id), after);
+});
+
+test('rename refuses invalid, occupied and uncheckable names without touching membership', t => {
+  const f = fixture(t), created = f.service.create(request());
+  const input2 = { ...request(), requestId:'1d850243-3496-41ed-872b-33845b0980e2', name:'Another set' };
+  f.service.create(input2);
+  const revision = f.service.readPlaybackControl(created.id).revision;
+  const before = f.store.read(created.id);
+  for (const value of ['', 'x'.repeat(81), 'line\nbreak']) {
+    assert.throws(() => f.service.rename(created.id, value, revision), { code:'invalid' });
+  }
+  for (const value of [' scenic ', 'Ｇoogle Photos', 'ANOTHER SET']) {
+    assert.throws(() => f.service.rename(created.id, value, revision), { code:'name-conflict' });
+  }
+  f.update({local:{status:'unknown'},google:{status:'unknown'}});
+  assert.throws(() => f.service.rename(created.id, 'New label', revision), { code:'owner-unavailable' });
+  assert.deepEqual(f.store.read(created.id), before);
+});
+
+test('a lost rename acknowledgement leaves the new name and rejects the stale revision', t => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  let loseCommit = false;
+  const adapter = { prepare:db.prepare.bind(db), exec(sql) {
+    const value = db.exec(sql);
+    if (sql === 'COMMIT' && loseCommit) { loseCommit = false; throw new Error('lost acknowledgement'); }
+    return value;
+  } };
+  const store = initializeManualFeedStore(adapter);
+  const service = createManualFeedService({ store, observeOwners:sourceOwners });
+  const created = service.create(request()), revision = service.readPlaybackControl(created.id).revision;
+  loseCommit = true;
+  assert.throws(() => service.rename(created.id, 'New label', revision), /lost acknowledgement/);
+  assert.equal(store.read(created.id).name, 'New label');
+  assert.throws(() => service.rename(created.id, 'New label', revision), { code:'playback-conflict' });
+  assert.deepEqual(store.read(created.id).members, request().members);
+});
+
+test('append rechecks Google identity and preserves source metadata without requiring existing bytes', t => {
+  const f=fixture(t), owners=sourceOwners(), made=f.service.create(request());
+  owners.google.items.push({id:'g2',url:'/api/google-photos/media/g2?w=100',rating:9,comment:'PRIVATE'});
+  f.update(owners);const before=structuredClone(owners), rev=f.service.readPlaybackControl(made.id).revision;
+  const result=f.service.append(made.id,[{source:'google',id:'g2'}],rev);
+  assert.equal(result.total,3);assert.deepEqual(owners,before);
+  assert.deepEqual(f.store.read(made.id).members,[...request().members,{source:'google',id:'g2'}]);
+  const duplicate={id:'g3',url:'/api/google-photos/media/g3?w=100'};
+  for(const bad of [
+    {...owners,google:{status:'unavailable'}},
+    {...owners,google:{status:'available',items:[...owners.google.items,duplicate,duplicate]}},
+    {...owners,google:{status:'available',items:[...owners.google.items,{id:'g3',url:'https://example.invalid/g3'}]}}
+  ]) {
+    f.update(bad);
+    assert.throws(()=>f.service.append(made.id,[{source:'google',id:'g3'}],result.revision),{code:'unresolved-members'});
+  }
+  assert.equal(f.store.read(made.id).members.length,3);
+});
+
+test('removing a feed reference does not read or alter unavailable photo sources', t => {
+  const f=fixture(t),made=f.service.create(request()),before=f.store.read(made.id),revision=f.service.readPlaybackControl(made.id).revision,reads=f.reads();
+  f.update({local:{status:'unavailable'},google:{status:'unavailable'}});
+  const result=f.service.removeMembers(made.id,[{source:'google',id:'g1'}],revision);
+  assert.equal(result.removed,1);assert.equal(result.total,1);assert.equal(f.reads(),reads);
+  assert.deepEqual(f.store.read(made.id),{...before,members:[{source:'local',id:'l1'}]});
+});
+
+test('moving a feed reference requires no provider access and preserves unrelated metadata', t => {
+  const f=fixture(t),made=f.service.create(request()),before=f.store.read(made.id),revision=f.service.readPlaybackControl(made.id).revision,reads=f.reads();
+  f.update({local:{status:'unavailable'},google:{status:'unavailable'}});
+  const result=f.service.moveMember(made.id,{source:'google',id:'g1'},1,revision);
+  assert.equal(result.from,2);assert.equal(result.position,1);assert.equal(f.reads(),reads);
+  assert.deepEqual(f.store.read(made.id),{...before,members:[before.members[1],before.members[0]]});
+});
+
+
+test('saved-feed visibility fails closed on unsupported sources and evaluator failure without changing storage', async t => {
+  const {randomUUID}=require('node:crypto'), db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  const store=initializeManualFeedStore(db);
+  let owners={local:{status:'available',collections:{}},google:{status:'available',items:[
+    {id:'g1',url:'/api/google-photos/media/g1?w=100',rating:1},
+    {id:'g2',url:'/api/google-photos/media/g2?w=100',rating:5}]}};
+  let observations=0, evaluate=rows=>({count:rows.filter(row=>row.rating!==1).length,reasons:{rating:1}});
+  const service=createManualFeedService({store,observeOwners:()=>{observations++;return owners;},previewVisibility:(_id,rows)=>evaluate(rows)});
+  const made=service.create({requestId:randomUUID(),name:'Fixture',members:[{source:'google',id:'g1'},{source:'google',id:'g2'}]});
+  const before=structuredClone(store.read(made.id)), observedBefore=observations;
+  const observed=service.read(made.id);assert.equal(observed.visibleCount,1);assert.deepEqual(observed.exclusionReasons,{rating:1});assert.equal(observations-observedBefore,1);
+  assert.equal(store.read(made.id).playbackEnabled,false);
+  evaluate=()=>{throw new Error('PRIVATE');};assert.equal(service.read(made.id).visibleCount,null);
+  evaluate=()=>({count:3,reasons:{}});assert.equal(service.read(made.id).visibleCount,null);
+  evaluate=()=>({count:1,reasons:{bogus:1}});assert.equal(service.read(made.id).visibleCount,null);
+  evaluate=()=>({count:1,reasons:{rating:2}});assert.equal(service.read(made.id).visibleCount,null);
+  evaluate=()=>({count:1,reasons:{rating:'1'}});assert.equal(service.read(made.id).visibleCount,null);
+  evaluate=()=>Promise.reject(new Error('PRIVATE-ASYNC'));assert.equal(service.read(made.id).visibleCount,null);
+  evaluate=()=>Promise.resolve({count:1,reasons:{rating:1}});assert.equal(service.read(made.id).visibleCount,null);
+  await new Promise(setImmediate);assert.deepEqual(store.read(made.id),before);
+  evaluate=()=>({count:1,reasons:{rating:1}});owners={...owners,google:{status:'unavailable'}};
+  assert.equal(service.read(made.id).visibleCount,null);
+  assert.deepEqual(store.read(made.id),before);
+  owners.local.collections.Pool=[{localReferenceId:'local-1',url:'local-url'}];
+  const local=service.create({requestId:randomUUID(),name:'Local',members:[{source:'local',id:'local-1'}]});
+  let localEvaluations=0;evaluate=()=>{localEvaluations++;return {count:0,reasons:{}};};
+  assert.equal(service.read(local.id).visibleCount,null);assert.equal(localEvaluations,0);
+  assert.equal(store.read(local.id).playbackEnabled,false);
+});

@@ -726,6 +726,263 @@ test('lowered crawl target does not publish a shrink without growth; age expiry 
   assert.equal(input.A.length, 25);
 });
 
+test('crawler preserves retained row metadata but cannot carry a row reference through expiry and rediscovery', async () => {
+  const saved = { url: 'https://example.test/old.jpg', title: 'Human title', rating: 8,
+    localReferenceId: 'synthetic-reference', addedAt: '2026-11-01T00:00:00Z' };
+  const policy = { A: { retentionDays: 1, maxPhotos: 100 } };
+  const config = { A: { reddit: { enabled: true, subreddits: ['fixture'] } } };
+  const run = collections => crawlAllCollections(collections, config, null, [], policy,
+    () => new Date('2026-12-04T00:00:00Z'), { fetchImpl: async () => reddit('old'), requestTimeoutMs: 1000 });
+
+  const retained = { A: [{ ...saved, loved: true }] };
+  const before = structuredClone(retained);
+  const sameUrl = await run(retained);
+  assert.deepEqual(sameUrl.updatedCollections.A, retained.A, 'existing loved row wins over the returned URL');
+  assert.equal(sameUrl.updatedCollections.A[0].localReferenceId, 'synthetic-reference');
+  assert.equal(sameUrl.updatedCollections.A[0].rating, 8);
+  assert.deepEqual(retained, before, 'input rows remain unchanged');
+
+  const expired = await run({ A: [saved] });
+  assert.deepEqual(expired.updatedCollections.A, [], 'expired row is removed and the original URL is still deduplicated in this pass');
+  assert.equal(expired.updatedAny, true);
+  const rediscovered = await run(expired.updatedCollections);
+  assert.equal(rediscovered.updatedCollections.A.length, 1);
+  assert.equal(rediscovered.updatedCollections.A[0].url, saved.url);
+  assert.equal(rediscovered.updatedCollections.A[0].localReferenceId, undefined, 'the new row is not the old reference');
+  assert.equal(rediscovered.updatedCollections.A[0].rating, null, 'the old rating is not inferred after removal');
+  assert.equal(saved.localReferenceId, 'synthetic-reference');
+});
+
+for (const seam of ['direct recrawl', 'recrawl job', 'daily refresh']) {
+  for (const edit of ['replace', 'in-place']) {
+    test(`${seam} refuses ${edit} edit racing an actual deferred crawler`, async () => {
+      const { executeRecrawlPass, createRecrawlJobService } = require('../jobs/recrawl.js');
+      const { createEnvironmentRefreshRuntime } = require('../runtime/environmentRefresh.js');
+      let finish, started, persisted = 0, broadcasts = 0;
+      const pending = new Promise(resolve => { finish = resolve; });
+      const fetching = new Promise(resolve => { started = resolve; });
+      const collections = { A: [{ url: 'https://example.test/original', rating: 3 }] };
+      const state = { feedConfigs: { A: { reddit: { enabled: true, subreddits: ['fixture'] } } }, searchKeywords: {}, excludedKeywords: [], poolPolicies: {} };
+      const options = { state, collections, getActiveCategories: () => ['A'], categories: ['A'],
+        crawlCollections: (rows, configs, keywords, excluded, policies) => crawlAllCollections(rows, configs, keywords, excluded, policies,
+          () => new Date('2026-12-04T00:00:00Z'), { requestTimeoutMs: 5000, fetchImpl: () => { started(); return pending; } }),
+        persistCollections: () => { persisted++; }, buildActiveFeed: (_categories, rows) => rows.A,
+        broadcastStateSync: () => { broadcasts++; }, triggerImageAnalysisBackground: async () => {},
+        activeFeedRuntime: { refreshActiveFeed: () => { broadcasts++; } },
+        fsImpl: { existsSync: () => false }, now: () => 2000000000000, log: { log() {}, warn() {}, error() {} } };
+      let run, service, rejected;
+      if (seam === 'recrawl job') {
+        service = createRecrawlJobService({ ...options, io: { emit() {} } });
+        await service.submit({ categories: ['A'] });
+      } else {
+        run = seam === 'direct recrawl' ? executeRecrawlPass(options) : createEnvironmentRefreshRuntime(options).updateFeedsDaily();
+        rejected = assert.rejects(run, /changed during.*crawl/i);
+      }
+      await fetching;
+      if (edit === 'replace') collections.A = collections.A.map(row => ({ ...row, rating: 9 }));
+      else collections.A[0].rating = 9;
+      finish(reddit('concurrent-new'));
+      if (service) {
+        await service.waitForIdle();
+        assert.equal(service.getLatestJob().status, 'failed');
+        assert.match(service.getLatestJob().error, /changed during.*crawl/i);
+      } else await rejected;
+      assert.equal(collections.A[0].rating, 9, 'newer in-memory rating survives');
+      assert.equal(collections.A.length, 1, 'stale crawl result not merged');
+      assert.equal(persisted, 0);
+      assert.equal(broadcasts, 0);
+    });
+  }
+}
+
+test('scoped recrawl retains an unrelated pool edit made during the crawler', async () => {
+  const { executeRecrawlPass } = require('../jobs/recrawl.js');
+  let finish, started, saved;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const fetching = new Promise(resolve => { started = resolve; });
+  const collections = { A: [{ url: 'https://example.test/a', rating: 3 }], B: [{ url: 'https://example.test/b', rating: 1 }] };
+  const state = { feedConfigs: { A: { reddit: { enabled: true, subreddits: ['fixture'] } } }, searchKeywords: {} };
+  const run = executeRecrawlPass({ state, collections, categories: ['A'], getActiveCategories: () => ['A'],
+    crawlCollections: (rows, configs, keywords, excluded, policies) => crawlAllCollections(rows, configs, keywords, excluded, policies,
+      () => new Date('2026-12-04T00:00:00Z'), { fetchImpl: () => { started(); return pending; }, requestTimeoutMs: 5000 }),
+    persistCollections: rows => { saved = structuredClone(rows); }, buildActiveFeed: (_categories, rows) => rows.A,
+    broadcastStateSync() {}, triggerImageAnalysisBackground: async () => {} });
+  await fetching;
+  collections.B = [{ ...collections.B[0], rating: 9 }];
+  finish(reddit('scoped-new'));
+  const result = await run;
+  assert.equal(result.updatedAny, true);
+  assert.equal(saved.B[0].rating, 9);
+  assert.equal(saved.A.length, 2);
+});
+
+test('racing recrawl preserves a newer edit in the actual collection file', async t => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { executeRecrawlPass } = require('../jobs/recrawl.js');
+  const { saveCollectionsSnapshot } = require('../config/collectionsCodec.js');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-recrawl-conflict-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const jsonPath = path.join(directory, 'collections.json');
+  const collections = { A: [{ url: 'https://example.test/original', rating: 3 }] };
+  const state = { widgets: {}, feedConfigs: { A: { reddit: { enabled: true, subreddits: ['fixture'] } } }, searchKeywords: {} };
+  fs.writeFileSync(jsonPath, JSON.stringify({ feeds: collections }));
+  let finish, started;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const fetching = new Promise(resolve => { started = resolve; });
+  const run = executeRecrawlPass({ state, collections, categories: ['A'], getActiveCategories: () => ['A'],
+    crawlCollections: (rows, configs, keywords, excluded, policies) => crawlAllCollections(rows, configs, keywords, excluded, policies,
+      () => new Date('2026-12-04T00:00:00Z'), { fetchImpl: () => { started(); return pending; }, requestTimeoutMs: 5000 }),
+    persistCollections: rows => saveCollectionsSnapshot({ jsonPath, collections: rows, state }),
+    buildActiveFeed: (_categories, rows) => rows.A, broadcastStateSync() {}, triggerImageAnalysisBackground: async () => {} });
+  const rejected = assert.rejects(run, /changed during.*crawl/i);
+  await fetching;
+  collections.A = collections.A.map(row => ({ ...row, rating: 9 }));
+  saveCollectionsSnapshot({ jsonPath, collections, state });
+  const newer = fs.readFileSync(jsonPath, 'utf8');
+  finish(reddit('stale-new'));
+  await rejected;
+  assert.equal(JSON.parse(newer).feeds.A[0].rating, 9);
+  assert.equal(fs.readFileSync(jsonPath, 'utf8'), newer, 'the new save is not overwritten');
+});
+
+for (const metadata of ['unchanged', 'new']) {
+  test(`scoped recrawl handles ${metadata} playback metadata from the real dispatcher`, async () => {
+    const { executeRecrawlPass } = require('../jobs/recrawl.js');
+    const { createDomainDispatcher } = require('../domain/dispatch.js');
+    const photo = { url: 'https://example.test/original', category: 'A', rating: 3,
+      ...(metadata === 'unchanged' ? { orientation: 'landscape', width: 1200, height: 800 } : {}) };
+    const collections = { A: [photo] };
+    const state = { currentCategory: 'A', photosList: [photo], activePhoto: photo, widgets: {}, poolPolicies: {},
+      feedConfigs: { A: { reddit: { enabled: true, subreddits: ['fixture'] } } }, searchKeywords: {}, excludedKeywords: [] };
+    let finish, started, crawlerSaves = 0, metadataSaves = 0;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const fetching = new Promise(resolve => { started = resolve; });
+    const dispatcher = createDomainDispatcher({ state, collections, io: { emit() {} },
+      persistCollections() {}, persistPhotoMetadata() { metadataSaves++; }, persistEnvVars() {} });
+    const run = executeRecrawlPass({ state, collections, categories: ['A'], getActiveCategories: () => ['A'],
+      crawlCollections: (rows, configs, keywords, excluded, policies) => crawlAllCollections(rows, configs, keywords, excluded, policies,
+        () => new Date('2026-12-04T00:00:00Z'), { fetchImpl: () => { started(); return pending; }, requestTimeoutMs: 5000 }),
+      persistCollections() { crawlerSaves++; }, buildActiveFeed: (_categories, rows) => rows.A,
+      broadcastStateSync() {}, triggerImageAnalysisBackground: async () => {} });
+    const outcome = run;
+    await fetching;
+    await dispatcher.dispatchCommand({ type: 'report-photo-metadata',
+      payload: { url: photo.url, orientation: 'landscape', width: 1200, height: 800 } });
+    finish(reddit('metadata-new'));
+    await outcome;
+    assert.equal(collections.A[0].width, 1200);
+    assert.equal(metadataSaves, metadata === 'new' ? 1 : 0);
+    assert.equal(crawlerSaves, 1);
+    assert.equal(collections.A.length, 2);
+  });
+}
+
+for (const change of ['duplicate', 'reorder', 'prune', 'cloned-result', 'rating', 'membership', 'duplicate-new']) {
+  test(`metadata rebase rejects ${change} ambiguity`, () => {
+    const { captureCrawlRows, rebaseCrawlMetadata } = require('../domain/crawlRebase.js');
+    const source = { A: [{ url: 'https://example.test/a', rating: 3 }, { url: 'https://example.test/b', rating: 7 }] };
+    if (change === 'duplicate') source.A[1].url = source.A[0].url;
+    const observed = structuredClone(source), original = captureCrawlRows(source), current = structuredClone(source);
+    current.A[0].width = 1200;
+    const result = { A: [...original.A, { url: 'https://example.test/new' }] };
+    if (change === 'reorder') current.A.reverse();
+    if (change === 'prune') result.A.shift();
+    if (change === 'cloned-result') result.A[0] = { ...result.A[0] };
+    if (change === 'rating') current.A[0].rating = 9;
+    if (change === 'membership') current.A.push({ url: 'https://example.test/other' });
+    if (change === 'duplicate-new') result.A.push({ url: source.A[0].url });
+    assert.equal(rebaseCrawlMetadata(observed, original, current, result), null);
+  });
+}
+
+test('metadata rebase preserves absent, undefined and special pool keys without mutation', () => {
+  const { captureCrawlRows, rebaseCrawlMetadata } = require('../domain/crawlRebase.js');
+  const source = JSON.parse('{"__proto__":[{"url":"synthetic","width":99,"height":1,"orientation":"portrait"}]}');
+  const observed = structuredClone(source), original = captureCrawlRows(source), current = structuredClone(source);
+  delete current.__proto__[0].width; current.__proto__[0].height = undefined;
+  const output = Object.fromEntries([['__proto__', [...original.__proto__, { url: 'new' }]]]);
+  const result = rebaseCrawlMetadata(observed, original, current, output);
+  assert.equal(Object.hasOwn(result, '__proto__'), true);
+  assert.equal(Object.hasOwn(result.__proto__[0], 'width'), false);
+  assert.equal(Object.hasOwn(result.__proto__[0], 'height'), true);
+  assert.equal(result.__proto__[0].height, undefined);
+  assert.equal(source.__proto__[0].width, 99);
+  assert.equal(result.__proto__[1].url, 'new');
+});
+
+for (const seam of ['recrawl', 'recrawl job', 'daily']) {
+  test(`${seam} durably preserves concurrent playback metadata and fetched photos`, async t => {
+    const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+    const { executeRecrawlPass, createRecrawlJobService } = require('../jobs/recrawl.js');
+    const { createEnvironmentRefreshRuntime } = require('../runtime/environmentRefresh.js');
+    const { createDomainDispatcher } = require('../domain/dispatch.js');
+    const { saveCollectionsSnapshot } = require('../config/collectionsCodec.js');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-metadata-rebase-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const jsonPath = path.join(directory, 'collections.json');
+    const photo = { url: 'https://example.test/original', category: 'A', rating: 3 };
+    const collections = { A: [photo] };
+    const state = { currentCategory: 'A', photosList: [photo], activePhoto: photo, widgets: {}, poolPolicies: {},
+      feedConfigs: { A: { reddit: { enabled: true, subreddits: ['fixture'] } } }, searchKeywords: {}, excludedKeywords: [] };
+    fs.writeFileSync(jsonPath, JSON.stringify({ feeds: collections }));
+    let finish, started;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const fetching = new Promise(resolve => { started = resolve; });
+    const persist = rows => saveCollectionsSnapshot({ jsonPath, collections: rows, state });
+    const dispatcher = createDomainDispatcher({ state, collections, io: { emit() {} },
+      persistCollections: persist, persistPhotoMetadata: persist, persistEnvVars() {} });
+    const options = { state, collections, jsonPath, categories: ['A'], getActiveCategories: () => ['A'],
+      crawlCollections: (rows, configs, keywords, excluded, policies) => crawlAllCollections(rows, configs, keywords, excluded, policies,
+        () => new Date('2026-12-04T00:00:00Z'), { fetchImpl: () => { started(); return pending; }, requestTimeoutMs: 5000 }),
+      persistCollections: persist, buildActiveFeed: (_categories, rows) => rows.A,
+      activeFeedRuntime: { refreshActiveFeed() {} }, broadcastStateSync() {}, triggerImageAnalysisBackground: async () => {},
+      fsImpl: { existsSync: () => false }, now: () => 2000000000000, log: { log() {}, warn() {}, error() {} } };
+    const service = seam === 'recrawl job' ? createRecrawlJobService({ ...options, io: { emit() {} } }) : null;
+    const run = service ? service.submit({ categories: ['A'] })
+      : seam === 'recrawl' ? executeRecrawlPass(options) : createEnvironmentRefreshRuntime(options).updateFeedsDaily();
+    await fetching;
+    await dispatcher.dispatchCommand({ type: 'report-photo-metadata', payload: { url: photo.url, orientation: 'landscape', width: 1200, height: 800 } });
+    finish(reddit('newly-fetched'));
+    await run;
+    if (service) { await service.waitForIdle(); assert.equal(service.getLatestJob().status, 'succeeded'); }
+    const disk = JSON.parse(fs.readFileSync(jsonPath, 'utf8')).feeds.A;
+    assert.equal(disk[0].width, 1200);
+    assert.equal(disk[0].height, 800);
+    assert.equal(disk[0].orientation, 'landscape');
+    assert.equal(disk[0].rating, 3);
+    assert.ok(disk.some(row => row.url.endsWith('/newly-fetched.jpg')));
+  });
+}
+
+test('metadata rebase handles a retained photo modified in place', () => {
+  const { captureCrawlRows, rebaseCrawlMetadata } = require('../domain/crawlRebase.js');
+  const source = { A: [{ url: 'https://example.test/a', rating: 3 }] };
+  const observed = structuredClone(source), original = captureCrawlRows(source);
+  source.A[0].width = 1200; source.A[0].height = 800;
+  const result = rebaseCrawlMetadata(observed, original, source, { A: [...original.A, { url: 'new' }] });
+  assert.equal(result.A[0].width, 1200);
+  assert.equal(result.A[0].height, 800);
+  assert.equal(result.A[0].rating, 3);
+  assert.equal(result.A.length, 2);
+});
+
+test('metadata rebase takes latest values even when detached old result changed in place', () => {
+  const { captureCrawlRows, rebaseCrawlMetadata } = require('../domain/crawlRebase.js');
+  const source = { A: [{ url: 'https://example.test/a', rating: 3 }] };
+  const observed = structuredClone(source), original = captureCrawlRows(source), current = structuredClone(source);
+  original.A[0].width = 1200;
+  const result = rebaseCrawlMetadata(observed, original, current, { A: [...original.A, { url: 'new' }] });
+  assert.equal(Object.hasOwn(result.A[0], 'width'), false);
+  assert.equal(result.A[0].rating, 3);
+});
+
+test('metadata rebase rejects array-shaped photo records', () => {
+  const { captureCrawlRows, rebaseCrawlMetadata } = require('../domain/crawlRebase.js');
+  const row = []; row.url = 'synthetic';
+  const source = { A: [row] }, observed = { A: [row] }, original = captureCrawlRows(source), current = { A: [row] };
+  assert.equal(rebaseCrawlMetadata(observed, original, current, { A: [row] }), null);
+});
+
 for (const [before, after, expected] of [['A', 'B', 'b'], ['B', 'A', 'a']]) {
   test(`recrawl refresh respects selection changed from ${before} to ${after} during crawl`, async () => {
     const { executeRecrawlPass } = require('../jobs/recrawl.js');

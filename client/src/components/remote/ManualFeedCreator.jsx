@@ -1,0 +1,441 @@
+import { useEffect, useRef, useState } from 'react';
+
+const endpoint = '/api/admin/manual-feeds';
+const selectionKey = items => JSON.stringify(items.map(({ observedScopeId, url }) => [observedScopeId, url]));
+const validMembers = (members, count) => Array.isArray(members) && members.length === count
+  && members.every(member => member && member.source === 'google' && typeof member.id === 'string'
+    && member.id.length > 0 && member.id.length <= 1024 && member.id.trim() === member.id)
+  && new Set(members.map(member => member.id)).size === members.length;
+
+const validId = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+const request = async (path, options = {}) => {
+  const response = await fetch(path, { cache:'no-store', ...options });
+  if (!response.ok) throw new Error('Request unconfirmed.');
+  return response.json();
+};
+
+const resolveSelection = async items => {
+  const observations = items.map(item => ({scope:item.observedScopeId, url:item.url}));
+  const result = await request(endpoint + '/resolve-google-selection', {method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({observations})});
+  if (result?.capability !== 'google-selection-v1' || !validMembers(result.members, observations.length)) {
+    throw new Error('Selection unavailable.');
+  }
+  return result.members;
+};
+const validStoredReferences = members => Array.isArray(members) && members.length > 0 && members.length <= 200
+  && members.every(({reference}) => reference && ['local','google'].includes(reference.source)
+    && typeof reference.id === 'string' && reference.id.length > 0 && reference.id.length <= 1024
+    && reference.id.trim() === reference.id)
+  && new Set(members.map(({reference}) => JSON.stringify([reference.source,reference.id]))).size === members.length;
+
+const exclusionLabels = {'missing-url':'missing URL',rating:'rated 1',broken:'marked broken',
+  source:'source policy',keyword:'excluded keyword',other:'other policy or duplicate'};
+const validExclusionReasons = (value, expected) => value && typeof value === 'object' && !Array.isArray(value)
+  && Object.entries(value).every(([key,count]) => Object.hasOwn(exclusionLabels,key) && Number.isSafeInteger(count) && count > 0)
+  && Object.values(value).reduce((total,count) => total + count,0) === expected;
+
+const validMovePosition = ({position,from,total}) => {
+  const value = Number(position);
+  return Number.isSafeInteger(value) && value >= 1 && value <= total && value !== from;
+};
+
+function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, onObserved, onRenamed, onDeleted, onDuplicate, duplicateLocked, refresh, items, eligible, currentKey }) {
+  const [status, setStatus] = useState('');
+  const [pending, setPending] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renameObservation, setRenameObservation] = useState(null);
+  const [membershipReview, setMembershipReview] = useState(null);
+  const [deleteRevision, setDeleteRevision] = useState(null);
+  const busy = useRef(false), path = `${endpoint}/${encodeURIComponent(feed.id)}`;
+  const readControl = async () => {
+    const data = await request(path + '/playback');
+    if (data?.capability !== 'manual-feed-playback-v1' || data.id !== feed.id
+      || typeof data.enabled !== 'boolean' || typeof data.revision !== 'string'
+      || !data.revision || data.revision.length > 128) throw new Error('Control unavailable.');
+    return data;
+  };
+  const checkReferences = async () => {
+    const data = await request(path);
+    if (data?.capability !== 'manual-feeds-v1' || data.id !== feed.id
+      || !Array.isArray(data.members) || data.members.some(member => !member || typeof member !== 'object'
+        || !['resolved','missing','ambiguous','unavailable'].includes(member.status))
+      || !validStoredReferences(data.members) || !(data.visibleCount === null && data.exclusionReasons === null
+        || (Number.isSafeInteger(data.visibleCount) && data.visibleCount >= 0 && data.visibleCount <= data.members.length
+          && data.members.every(member => member.status === 'resolved' && member.reference.source === 'google')
+          && validExclusionReasons(data.exclusionReasons, data.members.length - data.visibleCount)))) {
+      throw new Error('References unavailable.');
+    }
+    const countStatus = status => data.members.filter(member => member.status === status).length;
+    return { count:data.members.length, resolved:countStatus('resolved'), missing:countStatus('missing'),
+      ambiguous:countStatus('ambiguous'), unavailable:countStatus('unavailable'),
+      local:data.members.filter(member => member.reference.source === 'local').length, visibleCount:data.visibleCount,
+      exclusionReasons:data.exclusionReasons };
+  };
+  const perform = async action => {
+    if (busy.current) return;
+    busy.current = true; setPending(true); setStatus('');
+    try { await action(); }
+    finally { busy.current = false; setPending(false); }
+  };
+  const change = enabled => perform(async () => {
+    try {
+      let current = await readControl();
+      if (current.enabled !== enabled) {
+        current = await request(path + '/playback', {method:'PATCH',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({enabled,expectedRevision:current.revision})});
+        if (current?.capability !== 'manual-feed-playback-v1' || current.id !== feed.id
+          || current.enabled !== enabled || typeof current.revision !== 'string' || !current.revision) throw new Error('Control unconfirmed.');
+      }
+      onObserved(feed.id,enabled);
+      await refresh();
+      setStatus(enabled ? 'Playback enabled. Choose the feed to use it.' : 'Playback disabled.');
+    } catch { setStatus('Change not confirmed. Refresh the saved-feed list and check the setting before trying again.'); }
+  });
+  const beginRename = () => perform(async () => {
+    try {
+      const control = await readControl(), current = await request(path);
+      if (current?.capability !== 'manual-feeds-v1' || current.id !== feed.id || current.name !== feed.name) {
+        setStatus('Feed changed. Refresh the list before renaming.'); return;
+      }
+      setRenameDraft(current.name);
+      setRenameObservation({ name:current.name, revision:control.revision });
+    } catch { setStatus('Feed name could not be read. Refresh and try again.'); }
+  });
+  const rename = () => perform(async () => {
+    const name = renameDraft.normalize('NFKC').trim();
+    if (!name || name.length > 80 || /[\p{Cc}]/u.test(name)) {
+      setStatus('Enter a valid name of up to 80 characters.'); return;
+    }
+    try {
+      const result = await request(path, {method:'PATCH',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({name,expectedRevision:renameObservation.revision})});
+      if (result?.capability !== 'manual-feed-rename-v1' || result.id !== feed.id || result.name !== name
+        || typeof result.revision !== 'string' || !result.revision) throw new Error('Rename unconfirmed.');
+      onRenamed(feed.id, result.name);
+      setRenameObservation(null);
+      await refresh();
+      setStatus('Feed renamed. Its photos and playback setting are unchanged.');
+    } catch { setStatus('Rename not confirmed. The name may be taken or changed; refresh before trying again.'); }
+  });
+  const beginDelete = () => perform(async () => {
+    if (selected) { setStatus('Stop using this feed before deleting it.'); return; }
+    try {
+      const control = await readControl(), current = await request(path);
+      if (control.enabled) { setStatus('Disable playback before deleting this feed.'); return; }
+      if (current?.capability !== 'manual-feeds-v1' || current.id !== feed.id || current.name !== feed.name) {
+        setStatus('Feed changed. Refresh the list before deleting.'); return;
+      }
+      setDeleteRevision(control.revision);
+    } catch { setStatus('Feed could not be reviewed. Refresh and try again.'); }
+  });
+  const deleteFeed = () => perform(async () => {
+    try {
+      const result = await request(path, {method:'DELETE',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({expectedRevision:deleteRevision})});
+      if (result?.capability !== 'manual-feed-delete-v1' || result.id !== feed.id) throw new Error('Deletion unconfirmed.');
+      onDeleted(feed.id);
+      await refresh();
+    } catch {
+      setDeleteRevision(null);
+      setStatus('Deletion not confirmed. Choose a different restart category, then refresh and review before trying again.');
+      await refresh();
+    }
+  });
+  const reviewMembership = mode => perform(async () => {
+    const key = selectionKey(items);
+    try {
+      const control = await readControl(), current = await request(path), selectedMembers = await resolveSelection(items);
+      if (current?.capability !== 'manual-feeds-v1' || current.id !== feed.id || !validStoredReferences(current.members)) {
+        throw new Error('Feed unavailable.');
+      }
+      if (currentKey.current !== key) { setStatus('Selection changed. Review it again.'); return; }
+      const present = new Set(current.members.map(({reference}) => JSON.stringify([reference.source,reference.id])));
+      if (mode === 'move') {
+        const member = selectedMembers[0], from = current.members.findIndex(({reference}) =>
+          reference.source === member.source && reference.id === member.id) + 1;
+        if (!from) { setStatus('The selected photo is not in this feed.'); return; }
+        setMembershipReview({mode, key, revision:control.revision, member, from, position:String(from), total:current.members.length});
+        return;
+      }
+      const members = selectedMembers.filter(member =>
+        present.has(JSON.stringify([member.source,member.id])) === (mode === 'remove'));
+      const total = current.members.length + (mode === 'add' ? members.length : -members.length);
+      if (total > 200) { setStatus('This feed would exceed the 200-photo limit.'); return; }
+      setMembershipReview({mode, key, revision:control.revision, members, other:selectedMembers.length - members.length, total});
+    } catch { setStatus('Could not review this selection. Refresh the feed and try again.'); }
+  });
+  const changeMembership = () => perform(async () => {
+    if (!membershipReview || !eligible || currentKey.current !== membershipReview.key) {
+      setStatus('Selection changed. Review it again.'); return;
+    }
+    const {mode,revision,total} = membershipReview, moving = mode === 'move', adding = mode === 'add';
+    const position = Number(membershipReview.position);
+    if (moving && !validMovePosition(membershipReview)) {
+      setStatus('Choose a different position within this feed.'); return;
+    }
+    try {
+      const suffix = moving ? '/members/move' : adding ? '/members' : '/members/remove';
+      const payload = moving ? {member:membershipReview.member,position,expectedRevision:revision}
+        : {members:membershipReview.members,expectedRevision:revision};
+      const result = await request(path + suffix,
+        {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      if (moving) {
+        if (result?.capability !== 'manual-feed-move-v1' || result.id !== feed.id || result.from !== membershipReview.from
+          || result.position !== position || result.total !== total || typeof result.revision !== 'string' || !result.revision) {
+          throw new Error('Order change unconfirmed.');
+        }
+      } else {
+        const count = adding ? result.added : result.removed;
+        if (result?.capability !== (adding ? 'manual-feed-append-v1' : 'manual-feed-remove-v1') || result.id !== feed.id
+          || count !== membershipReview.members.length || result.total !== total
+          || typeof result.revision !== 'string' || !result.revision) throw new Error('Membership change unconfirmed.');
+      }
+      setMembershipReview(null);
+      await refresh();
+      setStatus(moving ? `Moved the selected reference to position ${position}. Original photos are unchanged.`
+        : `${adding ? 'Added' : 'Removed'} ${membershipReview.members.length} photo reference${membershipReview.members.length === 1 ? '' : 's'}${adding ? '' : ' from this feed'}. Original photos are unchanged.`);
+    } catch {
+      setMembershipReview(null);
+      setStatus(`${moving ? 'Move' : adding ? 'Add' : 'Remove'} not confirmed. Refresh the feed and review its members before trying again.`);
+    }
+  });
+  const inspect = () => perform(async () => {
+    try {
+      const result = await checkReferences();
+      const reasons = result.exclusionReasons && Object.entries(result.exclusionReasons)
+        .map(([reason,count]) => `${count} ${exclusionLabels[reason]}`).join(' · ');
+      setStatus(`${result.resolved} of ${result.count} references resolved. Missing: ${result.missing} · ambiguous: ${result.ambiguous} · source unavailable: ${result.unavailable}.${result.local ? ` ${result.local} local reference${result.local === 1 ? '' : 's'} not supported for playback.` : ''} ${result.visibleCount === null ? 'Feed visibility unavailable.' : `${result.visibleCount} of ${result.count} currently visible in this feed alone.`}${reasons ? ` Excluded: ${reasons}.` : ''} This does not verify photo files or provider connectivity; time, preferences and other feeds can change playback.`);
+    } catch { setStatus('Reference status unavailable.'); }
+  });
+  const play = () => perform(async () => {
+    try {
+      const result = await checkReferences();
+      if (result.resolved !== result.count) { setStatus('Some references are unavailable or ambiguous; nothing selected.'); return; }
+      if (result.local) { setStatus('Local references are not supported for playback; nothing selected.'); return; }
+      const selection = await onPlay(feed.id);
+      setStatus(selection.hasPhotos
+        ? 'Selected for this session. Photo files and restart persistence are not confirmed.'
+        : 'Selected, but no playable photos are currently observed. Restart persistence is not confirmed.');
+    } catch (error) { setStatus(error?.status === 409 ? 'Selection changed elsewhere. Reload this page and review before trying again.'
+      : 'Selection not confirmed. Check current playback before trying again; it may have changed.'); }
+  });
+  const stop = () => perform(async () => {
+    try { await onStop(feed.id); setStatus('Selection changed for this session; restart persistence is not confirmed.'); }
+    catch (error) { setStatus(error?.status === 409 ? 'Selection changed elsewhere. Reload this page and review before trying again.'
+      : 'Selection not confirmed. Check current playback before trying again; it may have changed.'); }
+  });
+  return <li>
+    <p>{feed.name} · {feed.memberCount} references · {feed.playbackEnabled ? 'playback enabled' : 'playback disabled'}</p>
+    <button type="button" disabled={pending} aria-label={`${feed.playbackEnabled ? 'Disable' : 'Enable'} playback for ${feed.name}`}
+      onClick={() => change(!feed.playbackEnabled)}>{feed.playbackEnabled ? 'Disable playback' : 'Enable playback'}</button>
+    <button type="button" disabled={pending} aria-label={`Check references for ${feed.name}`} onClick={inspect}>Check references</button>
+    <button type="button" disabled={pending || duplicateLocked} aria-label={`Duplicate ${feed.name}`} onClick={() => onDuplicate(feed.id)}>Duplicate</button>
+    {renameObservation ? <div>
+      <label>New feed name <input aria-label={`New name for ${renameObservation.name}`} value={renameDraft}
+        maxLength={80} disabled={pending} onChange={event => setRenameDraft(event.target.value)} /></label>
+      <button type="button" disabled={pending} onClick={rename}>Save name</button>
+      <button type="button" disabled={pending} onClick={() => setRenameObservation(null)}>Cancel rename</button>
+    </div> : <button type="button" disabled={pending} onClick={beginRename} aria-label={`Rename ${feed.name}`}>Rename</button>}
+    <details>
+      <summary>Delete saved feed</summary>
+      <p>Deletes only this feed and its references, not the original photos, ratings or comments.
+        Stop using it, choose a different restart category and disable playback first.</p>
+      {deleteRevision ? <>
+        <button type="button" disabled={pending || duplicateLocked} onClick={deleteFeed} aria-label={`Confirm deletion of ${feed.name}`}>Confirm delete feed</button>
+        <button type="button" disabled={pending} onClick={() => setDeleteRevision(null)}>Cancel deletion</button>
+      </> : <button type="button" disabled={pending || duplicateLocked} onClick={beginDelete} aria-label={`Review deletion of ${feed.name}`}>Review deletion</button>}
+    </details>
+    {membershipReview ? <div>
+      {membershipReview.mode === 'move' ? <>
+        <p>Selected photo: position {membershipReview.from} of {membershipReview.total}.</p>
+        <label>Move to position <input type="number" min="1" max={membershipReview.total} value={membershipReview.position}
+          disabled={pending} onChange={event => setMembershipReview({...membershipReview,position:event.target.value})} /></label>
+        <p>Previous/Next use stored order for visible photos; smart playback remains weighted. Saving may change the current photo.</p>
+      </> : membershipReview.mode === 'add'
+        ? <p>{membershipReview.members.length} new · {membershipReview.other} already in this feed. Photo files are not checked.</p>
+        : <p>{membershipReview.members.length} in this feed · {membershipReview.other} not in this feed.
+          Removes only references from this feed; original photos, ratings and comments stay unchanged.</p>}
+      {currentKey.current !== membershipReview.key && <p role="alert">Selection changed; cancel and review again.</p>}
+      {membershipReview.mode === 'remove' && membershipReview.total === 0 && <p role="alert">Keep at least one photo in this feed.</p>}
+      <button type="button" disabled={pending || !eligible || currentKey.current !== membershipReview.key
+        || (membershipReview.mode === 'move' ? !validMovePosition(membershipReview)
+          : !membershipReview.members.length || membershipReview.total === 0)} onClick={changeMembership}>
+        {membershipReview.mode === 'move' ? 'Save photo order' : membershipReview.mode === 'add' ? 'Add reviewed photos' : 'Remove from this feed'}
+      </button>
+      <button type="button" disabled={pending} onClick={() => setMembershipReview(null)}>
+        {membershipReview.mode === 'move' ? 'Cancel order' : membershipReview.mode === 'add' ? 'Cancel add' : 'Cancel remove'}
+      </button>
+    </div> : <>
+      <button type="button" disabled={pending || !eligible} onClick={() => reviewMembership('add')}
+        aria-label={`Review adding selection to ${feed.name}`}>Review adding selected</button>
+      <button type="button" disabled={pending || !eligible} onClick={() => reviewMembership('remove')}
+        aria-label={`Review removing selection from ${feed.name}`}>Review removing selected</button>
+      <button type="button" disabled={pending || !eligible || items.length !== 1} onClick={() => reviewMembership('move')}
+        aria-label={`Review ordering selection in ${feed.name}`}>Move one selected photo</button>
+      {eligible && items.length !== 1 && <small>Select exactly one photo to change its position.</small>}
+    </>}
+    {selected ? <button type="button" disabled={pending || typeof onStop !== 'function'} onClick={stop}
+      aria-label={`Stop using ${feed.name}`}>Stop using{fallbackCategory ? ` · switch to ${fallbackCategory} if needed` : ''}</button>
+      : <button type="button" disabled={pending || !feed.playbackEnabled || typeof onPlay !== 'function'} onClick={play}
+        aria-label={`Play only ${feed.name}`}>Play only this feed</button>}
+    {status && <p role="status">{status}</p>}
+  </li>;
+}
+
+// ponytail: a closed/unavailable API adds no alternate selection or persistence store.
+export default function ManualFeedCreator({ items, selectedCategories = [], onPlayManual, onStopManual, fallbackCategory }) {
+  const [catalog, setCatalog] = useState(null);
+  const [catalogError, setCatalogError] = useState(false);
+  const [name, setName] = useState('');
+  const [state, setState] = useState({ kind: 'idle' });
+  const key = selectionKey(items), currentKey = useRef(key), busy = useRef(false);
+  currentKey.current = key;
+  const readCatalog = async signal => {
+    const response = await fetch(endpoint, { cache: 'no-store', signal });
+    if (!response.ok) throw new Error('Manual feeds unavailable.');
+    const data = await response.json();
+    if (data?.capability !== 'manual-feeds-v1' || !Array.isArray(data.feeds) || data.feeds.length > 200
+      || typeof data.complete !== 'boolean' || data.feeds.some(feed => !validId(feed.id) || typeof feed.name !== 'string'
+        || !Number.isSafeInteger(feed.memberCount) || feed.memberCount < 1 || feed.memberCount > 200
+        || typeof feed.playbackEnabled !== 'boolean')) throw new Error('Manual feeds unavailable.');
+    return data;
+  };
+  useEffect(() => {
+    const controller = new AbortController();
+    readCatalog(controller.signal).then(setCatalog).catch(() => {});
+    return () => controller.abort();
+  }, []);
+  if (!catalog) return null;
+  const refresh = async () => {
+    try { setCatalog(await readCatalog()); setCatalogError(false); }
+    catch { setCatalogError(true); }
+  };
+
+  const onObserved = (id, enabled) => setCatalog(current => current && ({ ...current,
+    feeds: current.feeds.map(feed => feed.id === id ? { ...feed, playbackEnabled: enabled } : feed) }));
+
+  const onRenamed = (id, name) => setCatalog(current => current && ({ ...current,
+    feeds: current.feeds.map(feed => feed.id === id ? { ...feed, name } : feed) }));
+
+  const onDeleted = id => setCatalog(current => current && ({ ...current,
+    feeds: current.feeds.filter(feed => feed.id !== id) }));
+
+  const eligible = items.length > 0 && items.length <= 200 && items.every(item => item.observedScopeId === 'google-cache');
+  const post = async (suffix, body) => {
+    const response = await fetch(endpoint + suffix, { method: 'POST', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      const error = new Error('Request could not be confirmed.');
+      if (response.status === 409 && ['name-conflict','unresolved-members','feed-limit'].includes(body?.code)) error.code = body.code;
+      throw error;
+    }
+    return response.json();
+  };
+  const duplicate = async id => {
+    if (busy.current) return;
+    busy.current = true; setState({kind:'preparing'});
+    try {
+      const feed = await request(`${endpoint}/${encodeURIComponent(id)}`);
+      if (feed?.capability !== 'manual-feeds-v1' || feed.id !== id || typeof feed.name !== 'string'
+        || !validStoredReferences(feed.members) || feed.members.some(member => member.status !== 'resolved'
+          || member.reference.source !== 'google')) throw new Error('Feed unavailable.');
+      // ponytail: an explicit snapshot reuses the existing create and retry path.
+      setName(feed.name.length <= 75 ? `${feed.name} copy` : '');
+      setState({kind:'duplicate', source:feed.name, members:feed.members.map(member => member.reference)});
+    } catch { setState({kind:'error', message:'Cannot duplicate this feed: its Google photo references must be available and unambiguous.'}); }
+    finally { busy.current = false; }
+  };
+  const prepare = async () => {
+    const draft = state.kind === 'duplicate' ? state : null;
+    if (busy.current || (!draft && !eligible)) return;
+    const cleanName = name.normalize('NFKC').trim();
+    if (!cleanName || cleanName.length > 80 || /[\p{Cc}]/u.test(cleanName) || !globalThis.crypto?.randomUUID) {
+      const message = 'Enter a valid name of up to 80 characters in a secure browser.';
+      setState(draft ? {...draft, message} : {kind:'error', message}); return;
+    }
+    if (draft && catalog.feeds.some(feed => feed.name.normalize('NFKC').trim().toLowerCase() === cleanName.toLowerCase())) {
+      setState({...draft, message:'A saved feed already has that name. Choose another.'}); return;
+    }
+    busy.current = true; setState({kind:'preparing'});
+    const preparedKey = draft ? null : key;
+    try {
+      const members = draft ? draft.members : await resolveSelection(items);
+      const payload = { requestId: globalThis.crypto.randomUUID(), name: cleanName, members };
+      const preview = await post('/preview', payload);
+      if (preview?.capability !== 'manual-feeds-v1' || preview.name !== cleanName || preview.canCreate !== true
+        || preview.reason !== null || !Array.isArray(preview.members) || preview.members.length !== payload.members.length
+        || preview.members.some((row, index) => row.status !== 'resolved' || row.reference?.source !== 'google'
+          || row.reference?.id !== payload.members[index].id)) throw new Error('Selection unavailable.');
+      if (preparedKey !== null && currentKey.current !== preparedKey) throw new Error('Selection changed.');
+      setState({kind:'ready', payload, key:preparedKey, draft});
+    } catch {
+      const message = preparedKey !== null && currentKey.current !== preparedKey
+        ? 'Selection changed. Review it and preview again.' : 'Preview unavailable. Check the name and photo references, then retry.';
+      setState(draft ? {...draft, message} : {kind:'error', message});
+    } finally { busy.current = false; }
+  };
+  const save = async () => {
+    if (busy.current || !['ready','uncertain'].includes(state.kind)) return;
+    if (state.kind === 'ready' && state.key !== null && currentKey.current !== state.key) {
+      setState({kind:'error', message:'Selection changed. Review it and preview again.'}); return;
+    }
+    const {payload, key:preparedKey, draft} = state;
+    busy.current = true; setState({kind:'saving', payload, key:preparedKey, draft});
+    try {
+      const result = await post('', payload);
+      if (result?.capability !== 'manual-feeds-v1' || !validId(result.id) || typeof result.name !== 'string'
+        || !result.name.trim() || result.name.length > 80 || typeof result.playbackEnabled !== 'boolean'
+        || typeof result.reconciled !== 'boolean'
+        || (!result.reconciled && (result.name !== payload.name || result.playbackEnabled))) throw new Error('Save unconfirmed.');
+      setState({kind:'saved', name:result.name, playbackEnabled:result.playbackEnabled});
+    } catch (error) {
+      if (state.kind !== 'uncertain' && error?.code === 'feed-limit') {
+        const message = 'The limit of 200 saved feeds has been reached.';
+        setState(draft ? {...draft, message} : {kind:'error', message});
+      } else if (draft && state.kind !== 'uncertain' && ['name-conflict','unresolved-members'].includes(error?.code)) {
+        const message = error.code === 'name-conflict' ? 'That name was taken. Choose another.' : 'Photo references changed. Check them and preview again.';
+        setState({...draft, message});
+      } else setState({kind:'uncertain', payload, key:preparedKey, draft});
+    } finally { busy.current = false; }
+  };
+  const locked = ['preparing','ready','saving','uncertain'].includes(state.kind);
+  return <section className="gallery-manual-feed" aria-label="Create manual feed">
+    <h4>Create a manual feed</h4>
+    <p>Google-cache selections only. Saving stores references, not photo files; new feeds start with playback disabled.</p>
+    <details><summary>Saved manual feeds</summary>
+      <button type="button" onClick={refresh}>Refresh saved feeds</button>
+      {catalogError && <p role="alert">Feed list could not be refreshed; the previous list may be stale.</p>}
+      {!catalog.complete && <p>Only the first 200 saved feeds are shown.</p>}
+      {!catalog.feeds.length ? <p>No saved feeds in this list.</p> : <ul>
+        {catalog.feeds.map(feed => <ManualFeedControl key={feed.id} feed={feed}
+          selected={selectedCategories.includes(`manual:${feed.id}`)} onPlay={onPlayManual} onStop={onStopManual}
+          fallbackCategory={selectedCategories.length <= 1 ? fallbackCategory : null} onObserved={onObserved} onRenamed={onRenamed} onDeleted={onDeleted}
+          onDuplicate={duplicate} duplicateLocked={locked || state.kind === 'duplicate'} refresh={refresh} items={items} eligible={eligible} currentKey={currentKey} />)}
+      </ul>}
+    </details>
+    {!eligible && state.kind !== 'duplicate' && <p>Select one or more images from the Google Photos retained-cache library.</p>}
+    <label>Feed name <input value={name} maxLength={80} disabled={locked} onChange={event => setName(event.target.value)} /></label>
+    {state.kind === 'duplicate' && <>
+      <p>Snapshot of {state.source}: {state.members.length} references in saved order. Later membership or order changes to the original feed will not update this copy. Photos and ratings remain shared; playback starts disabled.</p>
+      {state.message && <p role="alert">{state.message}</p>}
+      <button type="button" onClick={() => setState({kind:'idle'})}>Cancel duplicate</button>
+    </>}
+    {!locked && <button type="button" disabled={state.kind !== 'duplicate' && !eligible} onClick={prepare}>Preview manual feed</button>}
+    {state.kind === 'preparing' && <p role="status">Checking current selection…</p>}
+    {state.kind === 'ready' && <>
+      <p role="status">{state.payload.name}: {state.payload.members.length} {state.key === null ? 'references in snapshot' : 'selected'}. Image availability is not verified.</p>
+      {state.key !== null && key !== state.key && <p role="alert">Selection changed; preview again before saving.</p>}
+      <button type="button" disabled={state.key !== null && key !== state.key} onClick={save}>Save manual feed</button>
+      <button type="button" onClick={() => setState({kind:'idle'})}>Discard preview</button>
+    </>}
+    {state.kind === 'saving' && <p role="status">Saving…</p>}
+    {state.kind === 'uncertain' && <>
+      <p role="alert">Save not confirmed. Retry this exact request; it may already be saved. Closing Gallery or reloading loses this retry state—check the feed list before creating another.</p>
+      <button type="button" onClick={save}>Retry exact save</button>
+    </>}
+    {state.kind === 'error' && <p role="alert">{state.message}</p>}
+    {state.kind === 'saved' && <p role="status">{state.name} saved with playback {state.playbackEnabled ? 'enabled' : 'disabled'}.</p>}
+  </section>;
+}

@@ -670,6 +670,52 @@ function mergeSyncedItemWithExistingMetadata(existing, synced) {
   return merged;
 }
 
+/** Find duplicate or noncanonical string IDs without changing source rows.
+ * @param {Array<GooglePhotoMediaItem | null | undefined>} items
+ * @returns {Set<string>} */
+function ambiguousManualIds(items) {
+  const seen = new Set(), ambiguous = new Set();
+  items.forEach(row => {
+    const id = typeof row?.id === 'string' ? row.id.trim() : '';
+    if (!id) return;
+    if (seen.has(id) || row?.id !== id) ambiguous.add(id);
+    seen.add(id);
+  });
+  return ambiguous;
+}
+
+/**
+ * Split raw cache rows for a manual-feed Picker sync. Ambiguous, invalid and
+ * unavailable rows retain their JSON values outside retention until
+ * explicitly repaired. Unique unavailable IDs selected by the user can be
+ * refreshed normally. No I/O or mutation; selected ambiguous IDs fail closed.
+ * @param {Array<GooglePhotoMediaItem | null | undefined>} items
+ * @param {ReadonlySet<string>} selectedIds
+ * @returns {{active: Array<GooglePhotoMediaItem>, preserved: Array<GooglePhotoMediaItem | null | undefined>}}
+ */
+function partitionManualSync(items, selectedIds) {
+  if (!Array.isArray(items)) throw new Error('Invalid photo cache');
+  /** @param {GooglePhotoMediaItem | null | undefined} row */
+  const key = row => typeof row?.id === 'string' ? row.id.trim() : '';
+  const ambiguous = ambiguousManualIds(items);
+  if ([...selectedIds].some(id => ambiguous.has(id))) throw new Error('Photo cache occurrence unavailable or ambiguous');
+  /** @type {Array<GooglePhotoMediaItem>} */
+  const active = [];
+  /** @type {Array<GooglePhotoMediaItem | null | undefined>} */
+  const preserved = [];
+  items.forEach(row => {
+    const id = key(row);
+    let usable = false;
+    if (id && !ambiguous.has(id)) {
+      try { usable = isUsableCachedMediaItem(normalizeCachedMediaItem(row)); } catch { /* preserve malformed row */ }
+    }
+    if (row && id && !ambiguous.has(id) && (usable || selectedIds.has(id))) active.push(row);
+    else preserved.push(row);
+  });
+  return { active, preserved };
+}
+
+
 /**
  * Accumulate Picker rows without changing ordinary read-only inputs.
  * Deduplicate cached rows first (first trimmed key wins), then gather synced
@@ -706,6 +752,7 @@ function mergeSyncedItemWithExistingMetadata(existing, synced) {
  * @returns {GooglePhotoMediaItem[]} Fresh array with cloned cached/matched rows and unmatched synced aliases.
  * @throws {unknown} Native collection, property-read, coercion, or spread failure.
  */
+
 function mergeSyncedMediaItems(syncedItems, cachedItems = []) {
   const uniqueCachedItems = dedupeMediaItemsById(cachedItems);
   const syncedById = new Map();
@@ -748,5 +795,7 @@ module.exports = {
   isUsableCachedMediaItem,
   mergeCachedMediaItemMetadata,
   mergeSyncedMediaItems,
+  partitionManualSync,
+  ambiguousManualIds,
   normalizeCachedMediaItem
 };

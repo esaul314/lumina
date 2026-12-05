@@ -23,7 +23,7 @@ const isRecord = value => Boolean(value) && typeof value === 'object' && !Array.
 /** @param {unknown} value @returns {value is number} */
 const positive = value => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 /** @typedef {{url: string, title: string, pool: string, author?: string|null, addedAt?: string, orientation?: string, savedScore?: number|null, scoreState?: string, membership?: string, exclusions: string[]}} GalleryPhoto */
-/** @typedef {GalleryPhoto & {observedScope: string}} GalleryObservation */
+/** @typedef {GalleryPhoto & {observedScope: string, observedScopeId?: string}} GalleryObservation */
 /** @typedef {{items: ReadonlyArray<GalleryObservation>, notice: string}} GallerySelection */
 /** @param {unknown} photo @returns {photo is GalleryPhoto} */
 const isGalleryPhoto = photo => isRecord(photo) && typeof photo.url === 'string' && Boolean(photo.url.trim())
@@ -78,7 +78,7 @@ export const GALLERY_SELECTION_LIMIT = 200;
 export const emptyGallerySelection = () => ({ items: [], notice: '' });
 /**
  * @param {GallerySelection} selection
- * @param {{type:'add', photos:ReadonlyArray<unknown>, scope:string}|{type:'remove', url:string}|{type:'clear'}} action
+ * @param {{type:'add', photos:ReadonlyArray<unknown>, scope:string, scopeId?:string}|{type:'remove', url:string}|{type:'clear'}} action
  * @returns {GallerySelection}
  */
 export const updateGallerySelection = (selection, action) => {
@@ -90,7 +90,7 @@ export const updateGallerySelection = (selection, action) => {
   const seen = new Set(selection.items.map(photo => photo.url));
   const additions = action.photos.filter(photo => seen.has(photo.url) ? false : (seen.add(photo.url), true))
     .map(({ url, title, pool, author, savedScore, scoreState, membership, exclusions }) => ({
-      url, title, pool, author, savedScore, scoreState, membership, exclusions: [...exclusions], observedScope: action.scope
+      url, title, pool, author, savedScore, scoreState, membership, exclusions: [...exclusions], observedScope: action.scope, ...(action.scopeId ? { observedScopeId: action.scopeId } : {})
     }));
   if (selection.items.length + additions.length > GALLERY_SELECTION_LIMIT) return {
     ...selection, notice: `Cannot add ${additions.length} images: limit ${GALLERY_SELECTION_LIMIT}. Selection unchanged.`

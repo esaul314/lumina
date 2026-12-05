@@ -769,7 +769,7 @@ assertTest('active category persistence writes atomically and restores a detache
     }),
     ['AI Creations', 'Google Photos']
   );
-  assert.strictEqual(files.has('/state/active_categories.json.tmp'), false);
+  assert.deepStrictEqual([...files.keys()], ['/state/active_categories.json']);
 });
 
 assertTest('active category persistence falls back cleanly for a missing or malformed file', () => {
@@ -1150,7 +1150,7 @@ assertTest('Google Photos cache projections expose checked contracts while servi
   assert.match(serviceSource, /require\('\.\/googlePhotosCache\.js'\)/);
   assert.doesNotMatch(serviceSource, /function (?:buildGooglePhotoMetadataPatch|mergeCachedMediaItemMetadata)\(/);
   assert.match(serviceSource, /if \(merged\.changed && process\.env\.NODE_ENV !== 'test'\)\s+\{\s+writeCachedMediaItems\(merged\.items\);/);
-  assert.match(serviceSource, /const mergedItems = mergeSyncedMediaItems\(syncedItems, cachedItems\);\s+const cachedItemsToKeep = applyPoolPolicy\(now, poolPolicy\)\(mergedItems\);/);
+  assert.match(serviceSource, /const mergedItems = mergeSyncedMediaItems\(syncedItems, cachedItems\);\s+const retained = applyPoolPolicy\(now, poolPolicy\)\(mergedItems\);\s+const cachedItemsToKeep = partition \? \[\.\.\.retained, \.\.\.partition\.preserved\] : retained;/);
   assert.match(serviceSource, /writeCache\(cachedItemsToKeep\)/);
   assert.strictEqual(googlePhotosCache.mergeSyncedMediaItems, googlePhotos.mergeSyncedMediaItems);
   assert.strictEqual(googlePhotosCache.buildGooglePhotoMetadataPatch, googlePhotos.buildGooglePhotoMetadataPatch);

@@ -111,7 +111,9 @@ function cloneSearchKeywords(searchKeywords = {}) {
  */
 function buildDomainState(legacyState, collections, runtimeOverrides = {}) {
   const nextCollections = cloneCollections(collections);
-  const availableCategories = Object.keys(nextCollections);
+  // ponytail: already-projected external owners participate in selection,
+  // but are never copied into the mutable local collection owner.
+  const availableCategories = [...Object.keys(nextCollections), ...Object.keys(runtimeOverrides.externalCollections || {})];
   const selectedCategories = normalizeCategorySelection(
     legacyState.currentCategory,
     availableCategories,

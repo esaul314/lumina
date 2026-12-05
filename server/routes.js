@@ -31,6 +31,7 @@ const {
   buildBalancedFeed,
   findPhotoInFeed,
   getPhotoByUrl,
+  normalizeCategoryName,
   normalizeCategorySelection
 } = require('./domain/selectors.js');
 const {
@@ -114,6 +115,8 @@ const buildWeatherResponse = buildWeatherDataSnapshot;
  *   app: import('express').Express,
  *   state: Record<string, any>,
  *   collections: Record<string, any[]>,
+ *   getExternalCollections?: (options?: {readOnly?: boolean, requestedCategories?: unknown}) => Record<string, any[]>,
+ *   isManualCategory?: (value:string) => boolean,
  *   getWeatherData: () => any,
  *   setWeatherData: (data: any) => void,
  *   resolveWeatherLocation?: (state: Record<string, any>) => Promise<Record<string, any>>,
@@ -170,6 +173,8 @@ module.exports = function configureRoutes({
   app,
   state,
   collections,
+  getExternalCollections,
+  isManualCategory,
   getWeatherData,
   setWeatherData,
   resolveWeatherLocation = resolveActiveLocation,
@@ -234,33 +239,46 @@ module.exports = function configureRoutes({
     sendError(res, 501, message);
     return false;
   };
-  const buildExternalCollections = () => ({
-    [GOOGLE_PHOTOS_CATEGORY]: applyPoolPolicy(
-      new Date(),
-      state.poolPolicies?.[GOOGLE_PHOTOS_CATEGORY]
-    )(googlePhotos.getCachedMediaItems({ readOnly: true })).map((photo) => ({
-      ...photo,
-      category: GOOGLE_PHOTOS_CATEGORY
-    }))
-  });
-  const getSelectedCategories = (input = state.currentCategory) => normalizeCategorySelection(
+  const buildExternalCollections = requestedCategories => {
+    if (typeof getExternalCollections === 'function') {
+      let external;
+      try { external = getExternalCollections({ requestedCategories, readOnly: true }); } catch { throw new Error('External feed owner unavailable.'); }
+      if (!isObject(external)) throw new Error('External feed owner unavailable.');
+      return external;
+    }
+    return {
+      [GOOGLE_PHOTOS_CATEGORY]: applyPoolPolicy(
+        new Date(),
+        state.poolPolicies?.[GOOGLE_PHOTOS_CATEGORY]
+      )(googlePhotos.getCachedMediaItems({ readOnly: true })).map((photo) => ({
+        ...photo,
+        category: GOOGLE_PHOTOS_CATEGORY
+      }))
+    };
+  };
+  const getSelectedCategories = (input = state.currentCategory, external = {}) => normalizeCategorySelection(
     input,
-    Object.keys(collections),
+    [...Object.keys(collections), ...Object.keys(external)],
     Object.keys(collections)[0] || DEFAULT_CATEGORY
   );
-  const buildFeedForCategories = (selectedCategories) => buildBalancedFeed({
+  const buildFeedForCategories = (selectedCategories, externalCollections = buildExternalCollections()) => buildBalancedFeed({
     selectedCategories,
     collections,
-    externalCollections: buildExternalCollections(),
+    externalCollections,
     excludedKeywords: state.excludedKeywords
   });
-  const getVisibleFeed = () => {
-    const photos = buildFeedForCategories(getSelectedCategories());
-    if (photos.length > 0) {
-      return photos;
-    }
-
-    return buildFeedForCategories([Object.keys(collections)[0] || DEFAULT_CATEGORY]);
+  const getVisibleFeed = (requestedCategories = state.currentCategory) => {
+    const external = buildExternalCollections(requestedCategories);
+    // ponytail: an explicitly unavailable manual owner must never become a local feed.
+    const missingManual = typeof isManualCategory === 'function'
+      && String(requestedCategories ?? '').split(',').map(value => value.trim())
+        .some(category => isManualCategory(category) && !Object.prototype.hasOwnProperty.call(external, category));
+    if (missingManual) return [];
+    const selected = getSelectedCategories(requestedCategories, external);
+    const photos = buildFeedForCategories(selected, external);
+    // A registered non-Google external owner is explicit: do not substitute a local pool.
+    if (photos.length > 0 || selected.some(name => name !== GOOGLE_PHOTOS_CATEGORY && Object.hasOwn(external, name))) return photos;
+    return buildFeedForCategories([Object.keys(collections)[0] || DEFAULT_CATEGORY], external);
   };
   const hasPool = (name) => Boolean(name && collections[name]);
   const hasPoolConfig = (name) => Boolean(name && state.searchKeywords?.[name]);
@@ -816,19 +834,10 @@ module.exports = function configureRoutes({
     return sendSuccess(res, 200);
   }));
 
+  // ponytail: reading a feed must never select a category or mutate playback.
   app.get('/api/photos', createAsyncRoute(async (req, res) => {
-    if (req.query.category) {
-      if (!requireDispatcher(res, 'Category selection dispatcher unavailable.')) {
-        return;
-      }
-
-      const command = decodeCategorySelectionFromHttp(req.query);
-      if (command) {
-        await dispatchCommand(command);
-      }
-    }
-
-    res.json(publicPhotos(getVisibleFeed()));
+    const requested = req.query.category ? decodeCategorySelectionFromHttp(req.query)?.payload?.categories : undefined;
+    res.json(publicPhotos(getVisibleFeed(requested)));
   }));
 
   app.post('/api/auth/google/credentials', createAsyncRoute(async (req, res) => {
@@ -1195,6 +1204,18 @@ module.exports = function configureRoutes({
       decode: (req) => decodeCategorySelectionFromHttp(req.body),
       invalidMessage: 'Invalid parameter: "categories" must be a non-empty string or array.',
       unavailableMessage: 'Category selection dispatcher unavailable.',
+      guards: [({req}) => {
+        if (!Object.hasOwn(req.body ?? {}, 'expectedCategories')) return null;
+        const expected = req.body.expectedCategories;
+        if (!Array.isArray(expected) || !expected.length || expected.length > 200
+          || expected.some(value => typeof value !== 'string' || !value.trim() || value.includes(','))
+          || new Set(expected.map(normalizeCategoryName)).size !== expected.length) {
+          return createRouteFailure(400, 'Invalid observed category selection.');
+        }
+        const current = [...new Set(String(state.currentCategory ?? '').split(',').map(normalizeCategoryName).filter(Boolean))];
+        return JSON.stringify(expected.map(normalizeCategoryName)) === JSON.stringify(current) ? null
+          : createRouteFailure(409, 'Selection changed elsewhere. Reload this page and review before trying again.');
+      }],
       present: () => ({
         state: buildStateResponse()
       })

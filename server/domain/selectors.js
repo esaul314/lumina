@@ -1,6 +1,7 @@
 // @ts-check
 
 const { isDisallowedUnsplashPhoto, normalizeUnratedPlaybackWeight } = require('../utils/photoPolicy.js');
+const { isManualFeedId } = require('./manualFeedIdentity.js');
 
 /**
  * @typedef {import('./types').CollectionsState} CollectionsState
@@ -137,14 +138,20 @@ function matchesExcludedKeywords(excludedKeywords, photo) {
  * @returns {T[]}
  */
 function filterVisiblePhotos(photos, excludedKeywords) {
-  return (photos ?? []).filter(/** @returns {photo is T} */ (photo) => !!(
-    photo &&
-    photo.url &&
-    photo.rating !== 1 &&
-    !photo.isBroken &&
-    !isDisallowedUnsplashPhoto(photo) &&
-    !matchesExcludedKeywords(excludedKeywords, photo)
-  ));
+  return (photos ?? []).filter(/** @returns {photo is T} */ (photo) =>
+    photoVisibilityExclusion(photo, excludedKeywords) === null);
+}
+
+/** The playback filter and its explanation share one decision and order.
+ * @param {VisibilityPhoto | null | undefined} photo @param {unknown} excludedKeywords
+ * @returns {'missing-url'|'rating'|'broken'|'source'|'keyword'|null} */
+function photoVisibilityExclusion(photo, excludedKeywords) {
+  if (!photo || !photo.url) return 'missing-url';
+  if (photo.rating === 1) return 'rating';
+  if (photo.isBroken) return 'broken';
+  if (isDisallowedUnsplashPhoto(photo)) return 'source';
+  if (matchesExcludedKeywords(excludedKeywords, photo)) return 'keyword';
+  return null;
 }
 
 /**
@@ -249,8 +256,8 @@ function interleaveLists(lists) {
 
 /**
  * External pools override same-name curated pools (even when empty). Filter,
- * shallow-copy/tag, shuffle, interleave, then first-URL dedupe. Feed ordering
- * alone is not an equal-playback guarantee; selectors rotate eligible pools.
+ * shallow-copy/tag, shuffle ordinary pools, preserve owned manual order,
+ * interleave, then first-URL dedupe. Selectors still rotate eligible pools.
  * @param {BalancedFeedOptions} options
  * @returns {Photo[]} Fresh rows/array; nested metadata remains shared.
  */
@@ -263,14 +270,15 @@ function buildBalancedFeed({ selectedCategories, collections, externalCollection
       .map((photo) => photo.url)
   );
   const lists = selectedCategories
-    .map((category) =>
-      shuffleWithRng(
-        filterVisiblePhotos(getCategoryPhotos(category, collections, externalCollections), excludedKeywords)
-          .filter((photo) => !disallowedUrls.has(photo.url))
-          .map((photo) => attachCategory(category, photo)),
-        rng
-      )
-    )
+    .map((category) => {
+      const photos = filterVisiblePhotos(getCategoryPhotos(category, collections, externalCollections), excludedKeywords)
+        .filter((photo) => !disallowedUrls.has(photo.url))
+        .map((photo) => attachCategory(category, photo));
+      // ponytail: an owned manual feed keeps its explicit order; other pools keep their shuffle.
+      return typeof category === 'string' && category.startsWith('manual:')
+        && isManualFeedId(category.slice(7)) && Object.hasOwn(externalCollections, category)
+        ? photos : shuffleWithRng(photos, rng);
+    })
     .filter((list) => list.length > 0);
 
   if (lists.length === 0) {
@@ -834,6 +842,7 @@ module.exports = {
   matchesExcludedKeywords,
   normalizeCategoryName,
   normalizeCategorySelection,
+  photoVisibilityExclusion,
   selectSequentialPhoto,
   selectSmartPhoto,
   selectSmartPhotoFromFeed,

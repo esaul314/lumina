@@ -13,6 +13,8 @@ const {
   isUsableCachedMediaItem,
   mergeCachedMediaItemMetadata,
   mergeSyncedMediaItems,
+  partitionManualSync,
+  ambiguousManualIds,
   normalizeCachedMediaItem
 } = require('./googlePhotosCache.js');
 
@@ -171,7 +173,12 @@ function writeCachedMediaItems(items) {
 /**
  * Upsert one supplied row into a freshly normalized cache, then persist it.
  *
- * Existing rows pass through the shared normalization/filter/dedupe pipeline
+ * With manual feeds configured, read raw rows instead: merge one unambiguous
+ * matching row, append a new ID, and preserve unrelated rows. An ambiguous ID
+ * or invalid cache fails without rewriting it. This protects identity evidence;
+ * it does not serialize other processes.
+ *
+ * In legacy mode, existing rows pass through the shared normalization/filter/dedupe pipeline
  * before item.id is read. Native Map keys are used without trimming, coercion,
  * or proxy decoding: replacement retains its position; a new key appends.
  * The supplied row replaces the whole entry without normalization, metadata
@@ -192,6 +199,18 @@ function writeCachedMediaItems(items) {
  * @throws {unknown} Unhandled reader, input-access, serialization, or write failure.
  */
 function updateCachedMediaItem(item) {
+  if (process.env.LUMINA_MANUAL_FEEDS_DIR) {
+    // ponytail: update one unambiguous raw row; never normalize unrelated evidence.
+    const items = fs.existsSync(CACHE_PATH) ? JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8')) : [];
+    if (!Array.isArray(items) || typeof item?.id !== 'string' || !item.id || item.id !== item.id.trim()) {
+      throw new Error('Invalid photo cache or item');
+    }
+    if (ambiguousManualIds(items).has(item.id)) throw new Error('Photo cache occurrence unavailable or ambiguous');
+    const indexes = items.flatMap((row, index) => row?.id === item.id ? [index] : []);
+    const merged = indexes.length ? items.map((row, index) => index === indexes[0] ? { ...row, ...item } : row) : [...items, item];
+    writeCachedMediaItems(merged);
+    return item;
+  }
   const itemsMap = new Map(getCachedMediaItems().map((entry) => [entry.id, entry]));
   itemsMap.set(item.id, item);
   const mergedItems = Array.from(itemsMap.values());
@@ -202,7 +221,11 @@ function updateCachedMediaItem(item) {
 /**
  * Apply an allowlisted metadata patch to a cached Google Photos row.
  *
- * Every call reads, normalizes, filters, and deduplicates the cache before
+ * With manual feeds configured, reuse the strict raw-row editor: preserve all
+ * unrelated rows, return null for a missing ID and refuse ambiguous IDs.
+ * As before, test mode suppresses this legacy adapter's persistence.
+ *
+ * In legacy mode, each call reads, normalizes, filters, and deduplicates before
  * decoding the identifier or projecting metadata, even for invalid identifiers
  * or empty patches. Outside exact NODE_ENV 'test', that reader may persist
  * normalization before a later no-match result or projection failure. Missing
@@ -242,6 +265,11 @@ function updateCachedMediaItem(item) {
  * @throws {unknown} Unhandled read, input-projection, serialization, or write failure.
  */
 function updateCachedMediaItemMetadata(mediaIdentifier, metadata = {}) {
+  if (process.env.LUMINA_MANUAL_FEEDS_DIR) {
+    return commitCachedMediaItemMetadata(mediaIdentifier, metadata, {
+      allowMissing: true, persist: process.env.NODE_ENV !== 'test'
+    });
+  }
   const currentItems = getCachedMediaItems();
   const merged = mergeCachedMediaItemMetadata(currentItems, mediaIdentifier, metadata);
 
@@ -258,18 +286,23 @@ function updateCachedMediaItemMetadata(mediaIdentifier, metadata = {}) {
 
 /** Strict edit of one raw cache occurrence without normalization or repair.
  * Fail closed on malformed/missing data or ambiguous IDs; preserve all other rows.
+ * The legacy caller may allow a missing row and suppress writes in test mode.
  * Atomic replacement is single-file only and does not coordinate other writers.
  */
-function commitCachedMediaItemMetadata(mediaIdentifier, metadata = {}) {
+function commitCachedMediaItemMetadata(mediaIdentifier, metadata = {}, { allowMissing = false, persist = true } = {}) {
+  if (allowMissing && !fs.existsSync(CACHE_PATH)) return null;
   const items = JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8'));
   if (!Array.isArray(items)) throw new Error('Invalid photo cache');
   const id = getGooglePhotoMediaItemId(mediaIdentifier) || String(mediaIdentifier || '').trim();
-  if (!id || items.filter(item => item && item.id === id).length !== 1) {
+  const count = id ? items.filter(item => item && item.id === id).length : 0;
+  if (process.env.LUMINA_MANUAL_FEEDS_DIR && id && (id !== id.trim() || ambiguousManualIds(items).has(id))) {
     throw new Error('Photo cache occurrence unavailable or ambiguous');
   }
+  if (allowMissing && count === 0) return null;
+  if (count !== 1) throw new Error('Photo cache occurrence unavailable or ambiguous');
   const merged = mergeCachedMediaItemMetadata(items, mediaIdentifier, metadata);
   if (!merged.updatedItem) throw new Error('Photo metadata patch unavailable');
-  if (merged.changed) writeCachedMediaItems(merged.items);
+  if (merged.changed && persist) writeCachedMediaItems(merged.items);
   return merged.updatedItem;
 }
 
@@ -398,7 +431,8 @@ function applyCachedMediaItemMetadataToState(state, mediaIdentifier, metadata = 
  *
  * The result is a newly normalized row, not a memoized or persisted reference.
  * Normalization can synchronously persist changed serialization outside test
- * mode, including on a miss. Missing files and caught read/parse failures
+ * mode, including on a miss. Manual-feed mode uses strict identity lookup
+ * without repair; duplicate IDs fail instead of selecting a row. Missing files and caught read/parse failures
  * yield null; reader warnings are retained. Valid non-array JSON, normalization,
  * existence-check, and persistence failures propagate without a lookup catch.
  * This remains a service effect shell, not a pure in-memory selector.
@@ -408,6 +442,13 @@ function applyCachedMediaItemMetadataToState(state, mediaIdentifier, metadata = 
  * @throws {unknown} Unhandled cache-reader or persistence failure.
  */
 function findCachedMediaItem(mediaItemId) {
+  if (process.env.LUMINA_MANUAL_FEEDS_DIR) {
+    if (!fs.existsSync(CACHE_PATH)) return null;
+    const rows = getCachedMediaItemsForIdentity();
+    if (typeof mediaItemId !== 'string' || !mediaItemId || mediaItemId !== mediaItemId.trim()
+      || ambiguousManualIds(rows).has(mediaItemId)) throw new Error('Photo cache occurrence unavailable or ambiguous');
+    return rows.find(item => item.id === mediaItemId) || null;
+  }
   return getCachedMediaItems().find((item) => item.id === mediaItemId) || null;
 }
 
@@ -755,8 +796,14 @@ async function getValidToken() {
  * cleanup, and download still run. Skip truthy MIME types not starting with
  * image; preserve missing MIME compatibility and user metadata via cache helpers.
  *
+ * With manual feeds configured, the default cache owners preserve ambiguous,
+ * invalid and unselected unavailable rows outside retention. Selecting an
+ * ambiguous ID fails before writing; a unique unavailable ID can be refreshed.
+ * Preserved rows suppress orphan cleanup. Injected cache owners
+ * retain their own contracts. This is not cross-process serialization.
+ *
  * Return built incoming rows in order, including duplicate ids and rows removed
- * by policy, NOT the retained union. Write the deduplicated union after policy,
+ * by policy, NOT the retained union. In legacy mode, write the deduplicated union after policy,
  * then log counts, clean files, and start downloading that same retained array.
  * Cache/cleanup adapters are synchronous; their return values are not awaited.
  * Download must return a promise: completion is not awaited, and rejection is
@@ -796,7 +843,21 @@ async function syncGoogleAlbum(sessionId, {
     console.log(`Google Photos Service: Syncing selected items from session ${sessionId}...`);
     const { mediaItems } = await listMediaItems(sessionId);
 
-    const cachedItems = readCache();
+    const manualSync = Boolean(process.env.LUMINA_MANUAL_FEEDS_DIR)
+      && readCache === getCachedMediaItems && writeCache === writeCachedMediaItems;
+    const selected = manualSync && Array.isArray(mediaItems) ? mediaItems.filter(item => {
+      const mime = getPickerItemMimeType(item);
+      return !mime || mime.startsWith('image');
+    }) : [];
+    if (selected.some(item => typeof item?.id !== 'string' || !item.id || item.id !== item.id.trim())) {
+      throw new Error('Invalid Picker media ID');
+    }
+    const selectedIds = new Set(selected.map(item => item.id));
+    const rawItems = manualSync
+      ? (fs.existsSync(CACHE_PATH) ? JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8')) : [])
+      : null;
+    const partition = manualSync ? partitionManualSync(rawItems, selectedIds) : null;
+    const cachedItems = partition ? partition.active : readCache();
     const existingById = new Map(cachedItems.map((item) => [item.id, item]));
 
     const syncedItems = [];
@@ -812,18 +873,19 @@ async function syncGoogleAlbum(sessionId, {
     }
 
     const mergedItems = mergeSyncedMediaItems(syncedItems, cachedItems);
-    const cachedItemsToKeep = applyPoolPolicy(now, poolPolicy)(mergedItems);
+    const retained = applyPoolPolicy(now, poolPolicy)(mergedItems);
+    const cachedItemsToKeep = partition ? [...retained, ...partition.preserved] : retained;
     writeCache(cachedItemsToKeep);
     console.log(
       `Google Photos Service: Picker sync session ${sessionId}: `
       + `incoming=${syncedItems.length}, existing=${cachedItems.length}, `
       + `merged=${mergedItems.length}, retained=${cachedItemsToKeep.length}, `
-      + `policyDropped=${mergedItems.length - cachedItemsToKeep.length}.`
+      + `policyDropped=${mergedItems.length - retained.length}.`
     );
 
     // Clean orphaned files and kick off background download of new files
-    cleanMediaFiles(cachedItemsToKeep);
-    downloadMediaItems(cachedItemsToKeep, new Set(syncedItems.map((item) => item.id))).catch((err) => {
+    if (!partition || partition.preserved.length === 0) cleanMediaFiles(cachedItemsToKeep);
+    downloadMediaItems(partition ? retained : cachedItemsToKeep, new Set(syncedItems.map((item) => item.id))).catch((err) => {
       console.error('Google Photos Service: Error in background downloader:', err.message);
     });
 
@@ -1592,6 +1654,21 @@ function getCachedMediaItems({ readOnly = false, includeUnavailable = false, pre
   return normalizedItems;
 }
 
+/** Strict, non-deduplicating identity observation for explicit manual-feed
+ * selection. Unlike the legacy gallery getter, missing or unreadable cache,
+ * non-array input and unnormalizable rows are errors, never an empty owner.
+ * Retains duplicate IDs so the consumer can refuse ambiguity. No repair writes
+ * or provider requests occur; an observed row is not proof of cached bytes.
+ */
+function getCachedMediaItemsForIdentity() {
+  const raw = JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8'));
+  if (!Array.isArray(raw)) throw new Error('Google photo cache unavailable.');
+  const rows = raw.map(item => normalizeCachedMediaItem(item));
+  if (rows.some(item => !item || typeof item.id !== 'string' || !item.id
+    || typeof item.url !== 'string' || !item.url)) throw new Error('Google photo cache unavailable.');
+  return rows;
+}
+
 /**
  * Report whether the service currently holds a truthy access token.
  *
@@ -1624,6 +1701,7 @@ module.exports = {
   refreshMediaItemUrl,
   fetchMediaItemBytes,
   getCachedMediaItems,
+  getCachedMediaItemsForIdentity,
   getGooglePhotoMediaItemId,
   isAuthenticated,
   isGooglePhotoProxyUrl,

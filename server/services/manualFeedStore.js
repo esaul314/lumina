@@ -1,0 +1,405 @@
+// @ts-check
+const { createHash, randomUUID } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
+
+const { isManualFeedId, isRecord, isManualReference } = require('../domain/manualFeedIdentity.js');
+
+// One owned DDL definition per supported version; no implicit migration.
+const schemaV1 = {
+  manual_feeds: `CREATE TABLE manual_feeds (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE,
+        request_id TEXT NOT NULL UNIQUE, request_hash TEXT NOT NULL,
+        playback_enabled INTEGER NOT NULL DEFAULT 0 CHECK (playback_enabled IN (0, 1))
+      )`,
+  manual_feed_members: `CREATE TABLE manual_feed_members (
+        feed_id TEXT NOT NULL REFERENCES manual_feeds(id), ordinal INTEGER NOT NULL,
+        source TEXT NOT NULL CHECK (source IN ('local', 'google')), source_id TEXT NOT NULL,
+        PRIMARY KEY (feed_id, ordinal), UNIQUE (feed_id, source, source_id)
+      )`
+};
+const normalizeDdl = value => value.replace(/\s+/gu, ' ').trim();
+
+/** @param {unknown} value */
+const normalizeManualName = value => {
+  if (typeof value !== 'string') return null;
+  const name = value.normalize('NFKC').trim();
+  return !name || name.length > 80 || /[\p{Cc}]/u.test(name) ? null : name;
+};
+
+/** Normalize only a proposed feed definition; never infer source identity.
+ * @param {unknown} input */
+const decodeCreate = input => {
+  if (!isRecord(input) || !isManualFeedId(input.requestId)
+    || !Array.isArray(input.members) || input.members.length < 1 || input.members.length > 200
+    || Object.keys(input).some(key => !['name', 'members', 'requestId'].includes(key))) return null;
+  const name = normalizeManualName(input.name);
+  if (!name) return null;
+  const members = input.members.map(member => {
+    if (!isManualReference(member)) return null;
+    return { source: member.source, id: member.id };
+  });
+  if (members.some(member => !member)
+    || new Set(members.map(member => JSON.stringify(member))).size !== members.length) return null;
+  return { requestId: input.requestId, name, nameKey: name.toLowerCase(), members };
+};
+
+/** Bounded, distinct Google references for explicit membership edits.
+ * @param {unknown} value */
+const decodeGoogleMembers = value => {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 200
+    || value.some(member => !isManualReference(member) || member.source !== 'google')
+    || new Set(value.map(member => member.id)).size !== value.length) return null;
+  return value.map(({id}) => ({source:'google',id}));
+};
+
+/** Open only an empty dedicated database or a database with this store's marker.
+ * Unknown schema and unsupported versions fail closed; no migration is implied.
+ * @param {import('node:sqlite').DatabaseSync} db */
+const initializeManualFeedStore = db => {
+  db.exec('PRAGMA foreign_keys = ON');
+  if (db.prepare('PRAGMA foreign_keys').get().foreign_keys !== 1) throw new Error('Manual feed foreign keys unavailable.');
+  const version = db.prepare('PRAGMA user_version').get().user_version;
+  const applicationId = db.prepare('PRAGMA application_id').get().application_id;
+  if (version === 0 && applicationId === 0) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      // Re-read ownership while holding the write lock; another owner may have
+      // claimed this database after the initial observations.
+      if (db.prepare('PRAGMA user_version').get().user_version !== 0
+        || db.prepare('PRAGMA application_id').get().application_id !== 0) throw new Error('Manual feed database changed.');
+      const objects = db.prepare("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").all();
+      if (objects.length) throw new Error('Manual feed database is not empty.');
+      db.exec(`${schemaV1.manual_feeds}; ${schemaV1.manual_feed_members};
+      PRAGMA application_id = 0x4c4d4644;
+      PRAGMA user_version = 1;`);
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* preserve the original failure */ }
+      throw error;
+    }
+  } else if (version !== 1 || applicationId !== 0x4c4d4644) {
+    throw new Error('Unsupported manual feed database version.');
+  }
+  // ponytail: compare the owned DDL, not a second schema or hash ledger.
+  const objects = db.prepare("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").all();
+  if (objects.length !== Object.keys(schemaV1).length || objects.some(object =>
+    object.type !== 'table' || typeof object.name !== 'string' || !Object.hasOwn(schemaV1, object.name)
+      || typeof object.sql !== 'string' || normalizeDdl(object.sql) !== normalizeDdl(schemaV1[object.name]))) {
+    throw new Error('Unsupported manual feed database schema.');
+  }
+
+  /** Create once or reconcile an identical acknowledged-lost request. Busy and
+   * conflicting requests fail; no automatic replay and no external effects.
+   * The trusted synchronous validator runs only for a new request, under the
+   * database write lock. Identical committed retries do not revalidate sources.
+   * @param {unknown} input @param {() => boolean} validate */
+  const create = (input, validate) => {
+    if (typeof validate !== 'function') throw new Error('Invalid manual feed validator.');
+    const decoded = decodeCreate(input);
+    if (!decoded) throw new Error('Invalid manual feed request.');
+    const { requestId, name, nameKey, members } = decoded;
+    const fingerprint = createHash('sha256').update(JSON.stringify({ name, members })).digest('hex');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const prior = db.prepare('SELECT id, name, request_hash, playback_enabled FROM manual_feeds WHERE request_id = ?').get(requestId);
+      if (prior) {
+        if (prior.request_hash !== fingerprint) throw Object.assign(new Error('Manual feed request conflicts with the prior request.'), { code: 'request-conflict' });
+        db.exec('COMMIT');
+        return { id: prior.id, name: prior.name, playbackEnabled: prior.playback_enabled === 1, reconciled: true };
+      }
+      // ponytail: keep creation within the bounded inventory used by playback.
+      if (db.prepare('SELECT COUNT(*) AS count FROM manual_feeds').get().count >= 200) {
+        throw Object.assign(new Error('Manual feed limit reached.'), { code: 'feed-limit' });
+      }
+      if (validate() !== true) throw new Error('Manual feed validation failed.');
+      if (db.prepare('SELECT 1 FROM manual_feeds WHERE name_key = ?').get(nameKey)) {
+        throw Object.assign(new Error('Manual feed name conflicts with an existing feed.'), { code: 'name-conflict' });
+      }
+      const id = randomUUID();
+      db.prepare('INSERT INTO manual_feeds (id, name, name_key, request_id, request_hash) VALUES (?, ?, ?, ?, ?)')
+        .run(id, name, nameKey, requestId, fingerprint);
+      const insert = db.prepare('INSERT INTO manual_feed_members (feed_id, ordinal, source, source_id) VALUES (?, ?, ?, ?)');
+      members.forEach((member, ordinal) => insert.run(id, ordinal, member.source, member.id));
+      db.exec('COMMIT');
+      return { id, name, playbackEnabled: false, reconciled: false };
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* preserve the original failure */ }
+      throw error;
+    }
+  };
+
+  /** Read ordered identity references, without retrieving source rows.
+   * @param {string} id */
+  const read = id => {
+    const feed = db.prepare('SELECT id, name, playback_enabled FROM manual_feeds WHERE id = ?').get(id);
+    if (!feed) return null;
+    const rows = db.prepare('SELECT ordinal, source, source_id AS id FROM manual_feed_members WHERE feed_id = ? ORDER BY ordinal LIMIT 201').all(id);
+    const members = rows.map(row => ({ source: row.source, id: row.id }));
+    if (rows.length < 1 || rows.length > 200 || rows.some((row, index) => row.ordinal !== index)
+      || members.some(member => !isManualReference(member))
+      || typeof feed.name !== 'string' || !feed.name.trim() || feed.name.length > 80
+      || !(feed.playback_enabled === 0 || feed.playback_enabled === 1)) throw new Error('Manual feed data is invalid.');
+    return { id: feed.id, name: feed.name, playbackEnabled: feed.playback_enabled === 1, members };
+  };
+
+  /** Bounded stored summaries; a truncated result is explicitly incomplete. */
+  const list = () => {
+    const rows = db.prepare(`SELECT f.id, f.name, f.playback_enabled, COUNT(m.ordinal) AS member_count
+      FROM manual_feeds f LEFT JOIN manual_feed_members m ON m.feed_id = f.id
+      GROUP BY f.id ORDER BY f.name_key, f.id LIMIT 201`).all();
+    return { feeds: rows.slice(0, 200).map(row => ({
+      id: row.id, name: row.name, playbackEnabled: row.playback_enabled === 1, memberCount: row.member_count
+    })), complete: rows.length <= 200 };
+  };
+
+  // ponytail: SQLite data_version covers other connections; a boot epoch and
+  // local counter cover this connection and restart without a parallel ledger.
+  const controlEpoch = randomUUID();
+  let controlSequence = 0;
+  const controlRevision = () => `${controlEpoch}:${controlSequence}:${db.prepare('PRAGMA data_version').get().data_version}`;
+  const withImmediate = action => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = action();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* preserve original failure */ }
+      throw error;
+    }
+  };
+  const controlRow = id => {
+    if (!isManualFeedId(id)) throw new Error('Invalid manual feed ID.');
+    const row = db.prepare('SELECT id, playback_enabled FROM manual_feeds WHERE id = ?').get(id);
+    if (!row) return null;
+    if (!(row.playback_enabled === 0 || row.playback_enabled === 1)) throw new Error('Invalid manual feed control.');
+    return { id, enabled: row.playback_enabled === 1, revision: controlRevision() };
+  };
+  /** Current state and opaque revision, observed under the same SQLite lock. */
+  const readPlaybackControl = id => withImmediate(() => controlRow(id));
+  /** An absolute change requires the observed revision. Disable never validates
+   * sources; enable requires explicit synchronous validation under the lock. */
+  const setPlaybackControl = (id, enabled, expected, validate) => {
+    if (typeof enabled !== 'boolean' || typeof expected !== 'string' || expected.length > 128
+      || (enabled && typeof validate !== 'function')) throw new Error('Invalid manual feed control.');
+    return withImmediate(() => {
+      const current = controlRow(id);
+      if (!current) throw Object.assign(new Error('Manual feed not found.'), { code: 'not-found' });
+      if (current.revision !== expected) throw Object.assign(new Error('Manual feed changed.'), { code: 'playback-conflict' });
+      if (current.enabled === enabled) return current;
+      if (enabled) {
+        const validation = validate();
+        if (validation && typeof validation.then === 'function') Promise.resolve(validation).catch(() => {});
+        if (validation !== true) throw new Error('Manual feed validation failed.');
+      }
+      db.prepare('UPDATE manual_feeds SET playback_enabled = ? WHERE id = ?').run(enabled ? 1 : 0, id);
+      // Invalidate old receipts even if COMMIT succeeds but its acknowledgement is lost.
+      controlSequence += 1;
+      return { id, enabled, revision: controlRevision() };
+    });
+  };
+
+  /** Rename only the feed label, under the existing control revision. */
+  const rename = (id, input, expected, validate) => {
+    const name = normalizeManualName(input);
+    if (!name || typeof expected !== 'string' || !expected || expected.length > 128 || typeof validate !== 'function') {
+      throw Object.assign(new Error('Invalid manual feed name.'), { code: 'invalid' });
+    }
+    return withImmediate(() => {
+      const current = controlRow(id);
+      if (!current) throw Object.assign(new Error('Manual feed not found.'), { code: 'not-found' });
+      if (current.revision !== expected) throw Object.assign(new Error('Manual feed changed.'), { code: 'playback-conflict' });
+      const row = db.prepare('SELECT name FROM manual_feeds WHERE id = ?').get(id);
+      if (row.name === name) return { id, name, revision: current.revision };
+      const nameKey = name.toLowerCase();
+      if (db.prepare('SELECT 1 FROM manual_feeds WHERE name_key = ? AND id <> ?').get(nameKey, id)) {
+        throw Object.assign(new Error('Manual feed name conflicts with an existing feed.'), { code: 'name-conflict' });
+      }
+      const accepted = validate(nameKey);
+      if (accepted && typeof accepted.then === 'function') Promise.resolve(accepted).catch(() => {});
+      if (accepted !== true) throw new Error('Manual feed name validation failed.');
+      db.prepare('UPDATE manual_feeds SET name = ?, name_key = ? WHERE id = ?').run(name, nameKey, id);
+      controlSequence += 1;
+      return { id, name, revision: controlRevision() };
+    });
+  };
+
+  /** Append only new references under the existing observed revision.
+   * The synchronous source validator runs inside the SQLite write transaction. */
+  const append = (id, input, expected, validate) => {
+    const members = decodeGoogleMembers(input);
+    if (!members || typeof expected !== 'string' || !expected || expected.length > 128 || typeof validate !== 'function') {
+      throw Object.assign(new Error('Invalid manual feed additions.'), {code:'invalid'});
+    }
+    return withImmediate(() => {
+      const current = controlRow(id);
+      if (!current) throw Object.assign(new Error('Manual feed not found.'), {code:'not-found'});
+      if (current.revision !== expected) throw Object.assign(new Error('Manual feed changed.'), {code:'playback-conflict'});
+      const saved = read(id);
+      if (saved.members.length + members.length > 200) throw Object.assign(new Error('Manual feed limit exceeded.'), {code:'member-limit'});
+      const existing = new Set(saved.members.filter(member => member.source === 'google').map(member => member.id));
+      if (members.some(member => existing.has(member.id))) throw Object.assign(new Error('Manual feed already contains a member.'), {code:'member-conflict'});
+      const accepted = validate(members);
+      if (accepted && typeof accepted.then === 'function') Promise.resolve(accepted).catch(() => {});
+      if (accepted !== true) throw new Error('Manual feed validation failed.');
+      const insert = db.prepare('INSERT INTO manual_feed_members (feed_id, ordinal, source, source_id) VALUES (?, ?, ?, ?)');
+      members.forEach((member, index) => insert.run(id, saved.members.length + index, member.source, member.id));
+      controlSequence += 1;
+      return {id, added:members.length, total:saved.members.length + members.length, revision:controlRevision()};
+    });
+  };
+
+  // ponytail: both bounded reorder and removal use the same transactional replacement.
+  const replaceMembers = (id, members) => {
+    db.prepare('DELETE FROM manual_feed_members WHERE feed_id = ?').run(id);
+    const insert = db.prepare('INSERT INTO manual_feed_members (feed_id, ordinal, source, source_id) VALUES (?, ?, ?, ?)');
+    members.forEach((member, index) => insert.run(id, index, member.source, member.id));
+  };
+
+  /** Remove exact references, preserving the order of all remaining members.
+   * Empty feeds are not representable by the current storage contract. */
+  const removeMembers = (id, input, expected) => {
+    const members = decodeGoogleMembers(input);
+    if (!members || typeof expected !== 'string' || !expected || expected.length > 128) {
+      throw Object.assign(new Error('Invalid manual feed removals.'), {code:'invalid'});
+    }
+    return withImmediate(() => {
+      const current = controlRow(id);
+      if (!current) throw Object.assign(new Error('Manual feed not found.'), {code:'not-found'});
+      if (current.revision !== expected) throw Object.assign(new Error('Manual feed changed.'), {code:'playback-conflict'});
+      const saved = read(id), selected = new Set(members.map(member => member.id));
+      const existing = new Set(saved.members.filter(member => member.source === 'google').map(member => member.id));
+      if (members.some(member => !existing.has(member.id))) throw Object.assign(new Error('Manual feed member changed.'), {code:'member-conflict'});
+      const remaining = saved.members.filter(member => member.source !== 'google' || !selected.has(member.id));
+      if (!remaining.length) throw Object.assign(new Error('Manual feed cannot be empty.'), {code:'empty-feed'});
+      replaceMembers(id, remaining);
+      controlSequence += 1;
+      return {id, removed:members.length, total:remaining.length, revision:controlRevision()};
+    });
+  };
+
+  /** Move one exact Google reference; all other members retain their order. */
+  const moveMember = (id, input, position, expected) => {
+    const members = decodeGoogleMembers([input]);
+    if (!members || !Number.isSafeInteger(position) || position < 1 || position > 200
+      || typeof expected !== 'string' || !expected || expected.length > 128) {
+      throw Object.assign(new Error('Invalid manual feed position.'), {code:'invalid'});
+    }
+    return withImmediate(() => {
+      const current = controlRow(id);
+      if (!current) throw Object.assign(new Error('Manual feed not found.'), {code:'not-found'});
+      if (current.revision !== expected) throw Object.assign(new Error('Manual feed changed.'), {code:'playback-conflict'});
+      const saved = read(id), from = saved.members.findIndex(member => member.source === 'google' && member.id === members[0].id);
+      if (from < 0) throw Object.assign(new Error('Manual feed member changed.'), {code:'member-conflict'});
+      if (position > saved.members.length) throw Object.assign(new Error('Position outside feed.'), {code:'position-range'});
+      if (from + 1 === position) throw Object.assign(new Error('Position is unchanged.'), {code:'position-unchanged'});
+      const ordered = [...saved.members], [moved] = ordered.splice(from, 1);
+      ordered.splice(position - 1, 0, moved);
+      replaceMembers(id, ordered);
+      controlSequence += 1;
+      return {id, from:from + 1, position, total:ordered.length, revision:controlRevision()};
+    });
+  };
+
+  /** Delete only a disabled, unselected feed; source media is untouched. */
+  const deleteFeed = (id, expected, validate) => {
+    if (typeof expected !== 'string' || !expected || expected.length > 128 || typeof validate !== 'function') {
+      throw Object.assign(new Error('Invalid manual feed deletion.'), {code:'invalid'});
+    }
+    return withImmediate(() => {
+      const current = controlRow(id);
+      if (!current) throw Object.assign(new Error('Manual feed not found.'), {code:'not-found'});
+      if (current.revision !== expected) throw Object.assign(new Error('Manual feed changed.'), {code:'playback-conflict'});
+      if (current.enabled) throw Object.assign(new Error('Manual feed is in use.'), {code:'feed-in-use'});
+      const accepted = validate();
+      if (accepted && typeof accepted.then === 'function') Promise.resolve(accepted).catch(() => {});
+      if (accepted !== true) throw Object.assign(new Error('Manual feed is in use.'), {code:'feed-in-use'});
+      db.prepare('DELETE FROM manual_feed_members WHERE feed_id = ?').run(id);
+      db.prepare('DELETE FROM manual_feeds WHERE id = ?').run(id);
+      controlSequence += 1;
+      return {id};
+    });
+  };
+
+  /** One consistent read snapshot: never silently omit enabled feeds beyond
+   * the bounded inventory. Concurrent writers are serialized by SQLite. */
+  const readEnabled = selectedIds => {
+    if (selectedIds !== undefined && (!Array.isArray(selectedIds)
+      || selectedIds.some(id => !isManualFeedId(id)))) throw new Error('Invalid manual feed selection.');
+    const selected = selectedIds === undefined ? null : new Set(selectedIds);
+    db.exec('BEGIN');
+    try {
+      const inventory = list();
+      if (!inventory.complete) throw new Error('Manual feed inventory incomplete.');
+      const feeds = inventory.feeds.filter(feed => feed.playbackEnabled).map(feed => {
+        if (!isManualFeedId(feed.id)) throw new Error('Manual feed inventory invalid.');
+        if (selected && !selected.has(feed.id)) return { id: feed.id, playbackEnabled: true, members: null };
+        const value = read(feed.id);
+        if (!value || !value.playbackEnabled) throw new Error('Manual feed inventory changed.');
+        return value;
+      });
+      db.exec('COMMIT');
+      return feeds;
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* preserve the original failure */ }
+      throw error;
+    }
+  };
+
+  return { create, read, list, readEnabled, readPlaybackControl, setPlaybackControl, rename, append, removeMembers, moveMember, deleteFeed };
+};
+
+/** Open the fixed store name in a pre-existing private directory.
+ * Configured ancestry and same-UID processes are trusted; Node SQLite opens by
+ * pathname, so this is not an openat sandbox against same-user replacement.
+ * Never chmod or delete an existing database after a refusal.
+ * @param {string} directory */
+const openPrivateManualFeedStore = directory => {
+  if (typeof directory !== 'string' || !path.isAbsolute(directory)) throw new Error('Unsafe manual feed directory.');
+  const root = fs.lstatSync(directory), uid = process.getuid?.();
+  if (!root.isDirectory() || root.isSymbolicLink() || typeof uid !== 'number'
+    || root.uid !== uid || (root.mode & 0o777) !== 0o700) throw new Error('Unsafe manual feed directory.');
+  const file = path.join(directory, 'manual-feeds.sqlite3');
+  /** @param {import('node:fs').Stats} stat */
+  const safeFile = stat => stat.isFile() && stat.nlink === 1 && stat.uid === uid && (stat.mode & 0o077) === 0;
+  /** @param {string} name */
+  const checkOptional = name => {
+    try {
+      if (!safeFile(fs.lstatSync(name))) throw new Error('Unsafe manual feed file.');
+    } catch (error) {
+      if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ENOENT') throw error;
+    }
+  };
+  const sidecars = ['-wal', '-shm', '-journal'].map(suffix => file + suffix);
+  sidecars.forEach(checkOptional);
+  let descriptor;
+  let database;
+  try {
+    descriptor = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_CREAT
+      | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK, 0o600);
+    const opened = fs.fstatSync(descriptor), visible = fs.lstatSync(file);
+    if (!safeFile(opened) || !safeFile(visible) || opened.dev !== visible.dev || opened.ino !== visible.ino) {
+      throw new Error('Unsafe manual feed file.');
+    }
+    database = new DatabaseSync(file);
+    const store = initializeManualFeedStore(database);
+    const current = fs.lstatSync(file);
+    if (!safeFile(current) || opened.dev !== current.dev || opened.ino !== current.ino) throw new Error('Unsafe manual feed file.');
+    sidecars.forEach(checkOptional);
+    const ownedDatabase = database, ownedDescriptor = descriptor;
+    let closed = false;
+    return { ...store, close: () => {
+      if (closed) return;
+      closed = true;
+      try { ownedDatabase.close(); } finally { fs.closeSync(ownedDescriptor); }
+    } };
+  } catch (error) {
+    try { database?.close(); } catch { /* preserve the original failure */ }
+    try { if (descriptor !== undefined) fs.closeSync(descriptor); } catch { /* preserve the original failure */ }
+    throw error;
+  }
+};
+
+module.exports = { decodeCreate, decodeGoogleMembers, normalizeManualName, isManualFeedId, initializeManualFeedStore, openPrivateManualFeedStore };

@@ -1769,7 +1769,7 @@ function buildEnvSecretEffectPayload(command) {
 const readSelectedCategoriesPayload = (command, state) => ({
   categories: normalizeCategorySelection(
     command.payload?.categories,
-    Object.keys(state.library.collections),
+    [...Object.keys(state.library.collections), ...Object.keys(state.library.externalCollections || {})],
     state.playback.selectedCategories[0] || Object.keys(state.library.collections)[0] || 'Scenic Nature'
   )
 });

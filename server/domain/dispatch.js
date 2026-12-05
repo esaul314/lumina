@@ -58,7 +58,7 @@ const { createClosedInterpreter } = require('../utils/fn.js');
  * @property {PayloadAdapter<ExternalPhotoMetadataPayload>} [persistExternalPhotoEdit]
  * @property {(entries: Record<string, unknown>) => unknown} persistEnvVars
  * @property {{emit: (event: 'photo-update' | 'state-sync', payload: import('./types').FeedPhoto | LegacyState) => unknown}} io
- * @property {((options?: {readOnly?:boolean}) => RuntimeOverrides)} [getRuntimeContext]
+ * @property {((options?: {readOnly?:boolean, requestedCategories?:unknown}) => RuntimeOverrides)} [getRuntimeContext]
  * @property {(() => unknown)} [launchKioskBrowser]
  * @property {(() => unknown)} [killKioskBrowser]
  * @property {((active: boolean) => unknown)} [setManualOverride]
@@ -314,7 +314,8 @@ function createDomainDispatcher({
    * @returns {ReducerResult}
    */
   const reduceCommand = (command, env = {}) => reduceDomainCommand(
-    buildDomainState(state, collections, command.type === 'set-photo-curation' ? getRuntimeContext({readOnly:true}) : getRuntimeContext()),
+    buildDomainState(state, collections, command.type === 'set-photo-curation' ? getRuntimeContext({readOnly:true})
+      : command.type === 'select-categories' ? getRuntimeContext({requestedCategories:command.payload?.categories}) : getRuntimeContext()),
     command,
     env
   );

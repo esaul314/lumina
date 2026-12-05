@@ -117,3 +117,37 @@ test('photo edit socket acknowledgement reports failure without exposing error t
   fail = false;
   assert.deepEqual(await emit(), {success:true});
  });
+
+test('category socket contains a failed save and an identical retry persists', async t => {
+  const { createActiveCategoryDispatcher } = require('./config/activeCategories.js');
+  const state = { currentCategory:'A' }, saved = ['A'];
+  let fail = true, notify;
+  const dispatchCommand = createActiveCategoryDispatcher({
+    dispatchCommand: async command => {
+      state.currentCategory = command.payload.categories;
+      return { snapshot: { playback: { selectedCategories: [state.currentCategory] } } };
+    },
+    getCategories: () => [state.currentCategory],
+    save: categories => {
+      if (fail) { fail = false; notify('failed'); throw new Error('save unconfirmed'); }
+      saved.splice(0, saved.length, ...categories);
+      notify('saved');
+    }
+  });
+  const server = http.createServer(), io = new Server(server);
+  loadSockets(async () => '')({ io, state, collections:{A:[],B:[]}, getLocalIpAddresses:()=>[], port:0, dispatchCommand });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const client = connect(`http://127.0.0.1:${server.address().port}`, { reconnection:false });
+  t.after(async () => { client.disconnect(); await new Promise(resolve => io.close(resolve)); });
+  await new Promise((resolve, reject) => { client.once('connect', resolve); client.once('connect_error', reject); });
+  const select = () => {
+    const result = new Promise(resolve => { notify = resolve; });
+    client.emit('change-category', 'B');
+    return result;
+  };
+  assert.equal(await select(), 'failed');
+  assert.equal(state.currentCategory, 'B', 'memory may already have changed');
+  assert.deepEqual(saved, ['A'], 'failure must not be mistaken for a saved selection');
+  assert.equal(await select(), 'saved');
+  assert.deepEqual(saved, ['B'], 'an identical explicit retry attempts persistence again');
+});

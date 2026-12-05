@@ -37,13 +37,14 @@ const { buildBalancedFeed, normalizeCategorySelection } = require('../domain/sel
  * @typedef {object} ActiveFeedRuntimeOptions
  * @property {ActiveFeedState} state
  * @property {PhotoCollections} collections
- * @property {() => (PhotoCollections | null | undefined)=} getExternalCollections
+ * @property {(options?: {requestedCategories?: CategorySelection}) => (PhotoCollections | null | undefined)=} getExternalCollections
  * @property {string=} fallbackCategory
  */
 
 /**
  * @typedef {object} ActiveFeedRuntime
  * @property {() => CategorySelection} getActiveCategories
+ * @property {(categories?: CategorySelection) => boolean} activeFeedIncludesAny
  * @property {(selectedCategories?: CategorySelection) => ActiveFeedPhoto[]} buildActiveFeed
  * @property {() => ActiveFeedPhoto[]} buildFallbackFeed
  * @property {(selectedCategories?: CategorySelection) => ActiveFeedPhoto[]} refreshActiveFeed
@@ -127,7 +128,8 @@ function createActiveFeedRuntime({
   getExternalCollections = () => ({}),
   fallbackCategory = DEFAULT_ACTIVE_FEED_CATEGORY
 }) {
-  const readExternalCollections = () => getExternalCollections() ?? {};
+  const readExternalCollections = requestedCategories => (requestedCategories === undefined
+    ? getExternalCollections() : getExternalCollections({ requestedCategories })) ?? {};
 
   const getActiveCategories = () => normalizeActiveCategories({
     currentCategory: state.currentCategory,
@@ -139,14 +141,14 @@ function createActiveFeedRuntime({
   const buildActiveFeed = (selectedCategories = getActiveCategories()) => buildFeedSelection({
     selectedCategories,
     collections,
-    externalCollections: readExternalCollections(),
+    externalCollections: readExternalCollections(selectedCategories),
     excludedKeywords: state.excludedKeywords
   });
 
   const buildFallbackFeed = () => buildFeedSelection({
     selectedCategories: [fallbackCategory],
     collections,
-    externalCollections: readExternalCollections(),
+    externalCollections: readExternalCollections([fallbackCategory]),
     excludedKeywords: state.excludedKeywords
   });
 
@@ -155,9 +157,19 @@ function createActiveFeedRuntime({
     return photos;
   };
 
-  const refreshActiveFeed = (selectedCategories = getActiveCategories()) => {
-    const nextPhotos = buildActiveFeed(selectedCategories);
-    return setPhotosList(nextPhotos.length > 0 ? nextPhotos : buildFallbackFeed());
+  const refreshActiveFeed = (selectedCategories) => {
+    const externalCollections = readExternalCollections(selectedCategories);
+    const selected = selectedCategories ?? normalizeActiveCategories({
+      currentCategory: state.currentCategory, collections, externalCollections, fallbackCategory
+    });
+    const nextPhotos = buildFeedSelection({
+      selectedCategories: selected, collections, externalCollections, excludedKeywords: state.excludedKeywords
+    });
+    // Registered non-Google external categories may be unavailable; do not
+    // substitute the default local pool for their explicit empty projection.
+    const explicitExternal = selected.some(category =>
+      category !== 'Google Photos' && Object.hasOwn(externalCollections, category));
+    return setPhotosList(nextPhotos.length > 0 || explicitExternal ? nextPhotos : buildFallbackFeed());
   };
 
   const activeFeedIncludesAny = (categories = []) => getActiveCategories()

@@ -572,3 +572,221 @@ test('identical external-only strict edit still confirms persistence', async () 
   await h.dispatcher.dispatchCommand({type:'rate-photo',payload:{url:'fixture',rating:8}});
   assert.deepEqual(calls, [{url:'fixture',metadata:{rating:8}}]);
 });
+
+test('external feed selection survives real dispatcher and snapshot without becoming a local pool', async () => {
+  const category = 'manual:75f2a975-826c-4cb2-8813-f30c94ff7031';
+  const external = { [category]: [{url:'/api/google-photos/media/fixture',title:'Fixture external',rating:8}] };
+  const h = harness({ getRuntimeContext: () => ({ externalCollections: external }) });
+  const before = structuredClone(h.collections);
+  await h.dispatcher.dispatchCommand({type:'select-categories',payload:{categories:[category]}},{rng:()=>0});
+  assert.equal(h.state.currentCategory,category);
+  assert.equal(h.state.activePhoto.url,external[category][0].url);
+  assert.deepEqual(h.collections,before,'external members must never be persisted into local pools');
+  h.dispatcher.refreshSnapshot();
+  assert.equal(h.state.currentCategory,category,'a later snapshot must retain the selected external pool');
+  assert.deepEqual(h.state.playback.selectedCategories,[category]);
+});
+
+
+test('unregistered external feed selections are not accepted', async () => {
+  const h = harness({ getRuntimeContext: () => ({externalCollections:{}}) });
+  await h.dispatcher.dispatchCommand({type:'select-categories',payload:{categories:['manual:unknown']}},{rng:()=>0});
+  assert.equal(h.state.currentCategory,'A');
+  assert.deepEqual(Object.keys(h.collections),['A']);
+});
+
+test('an explicitly registered empty external feed does not borrow a local image in the domain dispatcher', async () => {
+  const category = 'manual:75f2a975-826c-4cb2-8813-f30c94ff7031';
+  const h = harness({ getRuntimeContext: () => ({ externalCollections: { [category]: [] } }) });
+  await h.dispatcher.dispatchCommand({type:'select-categories',payload:{categories:[category]}},{rng:()=>0});
+  assert.equal(h.state.currentCategory,category);
+  assert.deepEqual(h.state.photosList,[]);
+  assert.equal(h.state.activePhoto,null);
+});
+
+test('active-feed refresh preserves a registered empty external category instead of borrowing a local image', () => {
+  const {createActiveFeedRuntime}=require('../runtime/activeFeed.js');
+  const category='manual:75f2a975-826c-4cb2-8813-f30c94ff7031';
+  const local={url:'local-fixture',title:'Local',rating:8};
+  const state={currentCategory:category,photosList:[local],excludedKeywords:[]};
+  const runtime=createActiveFeedRuntime({state,collections:{'Scenic Nature':[local]},
+    getExternalCollections:()=>({[category]:[]})});
+  assert.deepEqual(runtime.refreshActiveFeed(),[]);
+  assert.deepEqual(state.photosList,[]);
+});
+
+test('active-feed refresh retains the legacy empty Google fallback', () => {
+  const {createActiveFeedRuntime}=require('../runtime/activeFeed.js');
+  const local={url:'local-fixture',title:'Local',rating:8};
+  const state={currentCategory:'Google Photos',photosList:[],excludedKeywords:[]};
+  const runtime=createActiveFeedRuntime({state,collections:{'Scenic Nature':[local]},
+    getExternalCollections:()=>({'Google Photos':[]})});
+  assert.equal(runtime.refreshActiveFeed()[0].url,'local-fixture');
+});
+
+test('startup category preservation is explicit and retains only recognized unavailable IDs', () => {
+  const {normalizeActiveCategories}=require('../config/activeCategories.js');
+  const {isManualFeedId}=require('../services/manualFeedStore.js');
+  const category='manual:75f2a975-826c-4cb2-8813-f30c94ff7031';
+  const saved={categories:[category,'manual:invalid','removed']};
+  assert.deepEqual(normalizeActiveCategories(saved,['A'],'A'),['A']);
+  assert.deepEqual(normalizeActiveCategories(saved,['A'],'A',
+    value=>value.startsWith('manual:') && isManualFeedId(value.slice(7))),[category]);
+});
+
+test('the actual startup loader preserves only opted-in valid unavailable manual IDs', () => {
+  const {loadActiveCategories}=require('../config/activeCategories.js');
+  const {isManualFeedId}=require('../services/manualFeedStore.js');
+  const category='manual:75f2a975-826c-4cb2-8813-f30c94ff7031';
+  const fsImpl={existsSync:()=>true,readFileSync:()=>JSON.stringify({categories:[category,'manual:invalid']})};
+  const options={path:'/synthetic/active.json',availableCategories:['A'],fallbackCategory:'A',fsImpl};
+  assert.deepEqual(loadActiveCategories(options),['A']);
+  assert.deepEqual(loadActiveCategories({...options,retainUnavailable:value=>value.startsWith('manual:') && isManualFeedId(value.slice(7))}),[category]);
+});
+
+test('active-feed runtime requests members for explicitly supplied external categories', () => {
+  const {createActiveFeedRuntime}=require('../runtime/activeFeed.js');
+  const category='manual:75f2a975-826c-4cb2-8813-f30c94ff7031',photo={url:'external-fixture',rating:8};
+  const state={currentCategory:'Scenic Nature',photosList:[],excludedKeywords:[]};
+  const runtime=createActiveFeedRuntime({state,collections:{'Scenic Nature':[{url:'local-fixture',rating:8}]},
+    getExternalCollections:options=>({[category]:options?.requestedCategories?.includes(category)?[photo]:[]})});
+  assert.equal(runtime.buildActiveFeed([category])[0].url,'external-fixture');
+  assert.equal(runtime.refreshActiveFeed([category])[0].url,'external-fixture');
+});
+
+test('remote persistence keeps its own selection when the scheduler interleaves', async () => {
+  const { createActiveCategoryDispatcher } = require('../config/activeCategories.js');
+  const h = harness(), saved = [];
+  for (const name of ['B', 'C']) {
+    h.collections[name] = [{ url: `fixture-${name}`, title: name, category: name, rating: 8 }];
+    h.state.searchKeywords[name] = [];
+  }
+  const remote = createActiveCategoryDispatcher({
+    dispatchCommand: h.dispatcher.dispatchCommand,
+    getCategories: () => h.state.currentCategory.split(','),
+    save: categories => saved.push(categories)
+  });
+  const select = category => ({ type: 'select-categories', payload: { categories: [category] } });
+  const admin = remote(select('B'));
+  const scheduler = h.dispatcher.dispatchCommand(select('C'));
+  await Promise.all([admin, scheduler]);
+  assert.equal(h.state.currentCategory, 'C');
+  assert.deepEqual(saved, [['B']], 'scheduler must not replace the explicit restart selection');
+});
+
+test('late older remote completion cannot overwrite a newer persisted selection', async () => {
+  const { createActiveCategoryDispatcher } = require('../config/activeCategories.js');
+  const first = deferred(), saved = [];
+  const remote = createActiveCategoryDispatcher({
+    dispatchCommand: async command => {
+      const selection = command.payload.categories;
+      if (selection[0] === 'A') await first.promise;
+      return { snapshot: { playback: { selectedCategories: selection } } };
+    },
+    getCategories: () => ['current'],
+    save: categories => saved.push([...categories])
+  });
+  const select = category => ({ type: 'select-categories', payload: { categories: [category] } });
+  const older = remote(select('A'));
+  await remote(select('B'));
+  first.resolve();
+  await older;
+  assert.deepEqual(saved, [['B']]);
+});
+
+test('the explicit selection, not an intervening schedule, survives an ordinary restart', async t => {
+  const os = require('node:os');
+  const { createActiveCategoryDispatcher, loadActiveCategories, saveActiveCategories } = require('../config/activeCategories.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-category-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'active.json'), h = harness();
+  for (const name of ['B', 'C']) {
+    h.collections[name] = [{ url: `fixture-${name}`, category: name, rating: 8 }];
+    h.state.searchKeywords[name] = [];
+  }
+  const remote = createActiveCategoryDispatcher({
+    dispatchCommand: h.dispatcher.dispatchCommand,
+    getCategories: () => h.state.currentCategory.split(','),
+    save: categories => saveActiveCategories({ path: file, categories })
+  });
+  const select = category => ({ type: 'select-categories', payload: { categories: [category] } });
+  await Promise.all([remote(select('B')), h.dispatcher.dispatchCommand(select('C'))]);
+  assert.equal(h.state.currentCategory, 'C');
+  assert.deepEqual(loadActiveCategories({ path: file, availableCategories: ['A','B','C'], fallbackCategory: 'A' }), ['B']);
+});
+
+test('overlapping selection writes have independent stages and leave an unrelated legacy stage alone', t => {
+  const os = require('node:os');
+  const { loadActiveCategories, saveActiveCategories } = require('../config/activeCategories.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-category-overlap-'));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  const file = path.join(dir,'active.json'), legacy = file + '.tmp';
+  fs.writeFileSync(legacy, 'another owner');
+  let nested = false;
+  const interleaved = {...fs, writeFileSync(stage, contents, options) {
+    fs.writeFileSync(stage, contents, options);
+    if (!nested) {
+      nested = true;
+      saveActiveCategories({path:file, categories:['B']});
+    }
+  }};
+  saveActiveCategories({path:file, categories:['A'], fsImpl:interleaved});
+  assert.deepEqual(loadActiveCategories({path:file,availableCategories:['A','B'],fallbackCategory:'A'}), ['A']);
+  assert.equal(fs.readFileSync(legacy,'utf8'), 'another owner');
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['active.json','active.json.tmp']);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o666 & ~process.umask());
+});
+
+test('partial selection stage failure preserves the previous snapshot and cleans its own stage', t => {
+  const os = require('node:os');
+  const { saveActiveCategories } = require('../config/activeCategories.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-category-partial-'));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  const file=path.join(dir,'active.json');
+  saveActiveCategories({path:file,categories:['A']});
+  const before=fs.readFileSync(file);
+  const failing={...fs,writeFileSync(stage,_contents,options) {
+    fs.writeFileSync(stage,'partial',options); throw new Error('partial stage');
+  }};
+  assert.throws(()=>saveActiveCategories({path:file,categories:['B'],fsImpl:failing}),/partial stage/);
+  assert.deepEqual(fs.readFileSync(file),before);
+  assert.deepEqual(fs.readdirSync(dir),['active.json']);
+});
+
+test('rename failures remain uncertain: restart can observe either complete version', t => {
+  const os = require('node:os');
+  const { loadActiveCategories, saveActiveCategories } = require('../config/activeCategories.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-category-failure-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'active.json');
+  const load = () => loadActiveCategories({ path: file, availableCategories: ['A','B'], fallbackCategory: 'A' });
+  saveActiveCategories({ path: file, categories: ['A'] });
+  const before = { ...fs, renameSync() { throw new Error('before rename'); } };
+  assert.throws(() => saveActiveCategories({ path: file, categories: ['B'], fsImpl: before }), /before rename/);
+  assert.deepEqual(load(), ['A']);
+  assert.deepEqual(fs.readdirSync(dir), ['active.json']);
+  const after = { ...fs, renameSync(from, to) { fs.renameSync(from, to); throw new Error('after rename'); } };
+  assert.throws(() => saveActiveCategories({ path: file, categories: ['B'], fsImpl: after }), /after rename/);
+  assert.deepEqual(load(), ['B']);
+  assert.deepEqual(fs.readdirSync(dir), ['active.json']);
+});
+
+test('failed newer dispatch does not suppress a successful older explicit selection', async () => {
+  const { createActiveCategoryDispatcher } = require('../config/activeCategories.js');
+  const first = deferred(), saved = [];
+  const remote = createActiveCategoryDispatcher({
+    dispatchCommand: async command => {
+      if (command.payload.categories[0] === 'B') throw new Error('not dispatched');
+      await first.promise;
+      return { snapshot: { playback: { selectedCategories: ['A'] } } };
+    },
+    getCategories: () => ['current'],
+    save: categories => saved.push([...categories])
+  });
+  const select = category => ({ type: 'select-categories', payload: { categories: [category] } });
+  const older = remote(select('A'));
+  await assert.rejects(remote(select('B')), /not dispatched/);
+  first.resolve();
+  await older;
+  assert.deepEqual(saved, [['A']]);
+});

@@ -28,11 +28,11 @@ async function withAuthServer(run, {
   configuredRedirectUri = trustedRedirectUri,
   providerConfigured = true,
   savedPicker = async () => ({ id: 'picker-session', pickerUri: 'https://photos.google.com/picker/session' }),
-  now = () => Date.now()
+  now = () => Date.now(), externalCollections, externalReader, collections = {}, currentCategory = 'Scenic Nature', isManualCategory, captureCategories = false
 } = {}) {
-  const calls = { auth: [], exchanges: [], picker: 0, sandboxSyncs: 0 };
+  const calls = { auth: [], exchanges: [], picker: 0, sandboxSyncs: 0, googleReads: [] };
   const googlePhotos = {
-    getCachedMediaItems: () => [],
+    getCachedMediaItems: options => { calls.googleReads.push(options); return []; },
     getGoogleAuthUrl(redirectUri, state) {
       calls.auth.push({ redirectUri, state });
       return providerConfigured
@@ -50,14 +50,23 @@ async function withAuthServer(run, {
     async deletePickerSession() {}
   };
   const state = {
-    currentCategory: 'Scenic Nature', photosList: [], activePhoto: null, widgets: {},
+    currentCategory, photosList: [], activePhoto: null, widgets: {},
     searchKeywords: {}, feedConfigs: {}, poolPolicies: {}, excludedKeywords: [], manualLocation: {}
   };
-  const app = require('express')();
+  const app = require('express')(), commands=[];
+  const dispatchFixture = async command => {
+    commands.push(command);
+    state.currentCategory = Array.isArray(command.payload.categories) ? command.payload.categories.join(',') : command.payload.categories;
+    return { reducerResult: { events: [{ type: 'state-sync' }] } };
+  };
+  app.use(require('express').json());
   loadRoutes(googlePhotos)({
     app,
     state,
-    collections: {},
+    collections,
+    ...(externalReader || externalCollections ? { getExternalCollections: externalReader ?? (() => externalCollections) } : {}),
+    ...(isManualCategory ? {isManualCategory} : {}),
+    ...(captureCategories ? {dispatchCommand: dispatchFixture} : {}),
     getWeatherData: () => null,
     setWeatherData() {},
     io: { emit() {} },
@@ -82,7 +91,7 @@ async function withAuthServer(run, {
       server.listen(0, '127.0.0.1', resolve);
     });
     const address = server.address();
-    const request = (requestPath, headers = {}, method = 'GET') => new Promise((resolve, reject) => {
+    const request = (requestPath, headers = {}, method = 'GET', body) => new Promise((resolve, reject) => {
       const req = http.request({
         hostname: '127.0.0.1', port: address.port, path: requestPath,
         method, headers
@@ -96,9 +105,9 @@ async function withAuthServer(run, {
         }));
       });
       req.once('error', reject);
-      req.end();
+      req.end(body === undefined ? undefined : JSON.stringify(body));
     });
-    await run({ request, calls, intervalHandles });
+    await run({ request, calls, intervalHandles, commands, state });
   } finally {
     intervalHandles.forEach(handle => global.clearInterval(handle));
     global.setInterval = originalSetInterval;
@@ -342,3 +351,84 @@ test('saved Picker accepts a trusted Google Photos non-root path without assumin
   assert.equal(result.headers.location,'https://photos.google.com/other/layout/session/autoclose');
   assert.equal(f.intervalHandles.size,1);
 },{savedPicker:async()=>({id:'fixture-session',pickerUri:'https://photos.google.com/other/layout/session'})}));
+
+
+test('photo route honors registered external feed and does not substitute a local photo for an empty one', async () => {
+  const name='manual:75f2a975-826c-4cb2-8813-f30c94ff7031';
+  const local={Scenic:[{url:'local-fixture',title:'Local',rating:8}]};
+  const external={ [name]:[{url:'manual-fixture',title:'External',rating:8}] };
+  await withAuthServer(async ({request})=>{
+    let response=await request('/api/photos');
+    assert.equal(response.status,200);assert.equal(JSON.parse(response.body)[0].url,'manual-fixture');
+    external[name]=[];
+    response=await request('/api/photos');
+    assert.equal(response.status,200);assert.deepEqual(JSON.parse(response.body),[]);
+  },{collections:local,externalCollections:external,currentCategory:name});
+});
+
+test('legacy Google empty-feed fallback remains unchanged when no external owner is supplied', async () => {
+  await withAuthServer(async ({request})=>{
+    const response=await request('/api/photos');
+    assert.equal(response.status,200);assert.equal(JSON.parse(response.body)[0].url,'local-fixture');
+  },{collections:{Scenic:[{url:'local-fixture',title:'Local',rating:8}]},currentCategory:'Google Photos'});
+});
+
+
+test('unavailable external owner is reported without falling back or leaking its error', async () => {
+  for (const externalReader of [() => { throw new Error('PRIVATE-OWNER-DETAIL'); }, () => null]) {
+    await withAuthServer(async ({request})=>{
+      const response=await request('/api/photos');
+      assert.equal(response.status,500); assert(!response.body.includes('PRIVATE-OWNER-DETAIL'));
+      assert(!response.body.includes('local-fixture'));
+    },{collections:{Scenic:[{url:'local-fixture',title:'Local',rating:8}]},
+      currentCategory:'manual:75f2a975-826c-4cb2-8813-f30c94ff7031',externalReader});
+  }
+});
+
+test('display read of current manual category leaves the selection untouched', async () => {
+  const manual='manual:75f2a975-826c-4cb2-8813-f30c94ff7031';
+  await withAuthServer(async ({request,commands}) => {
+    const response=await request('/api/photos?category='+encodeURIComponent(manual));
+    assert.equal(response.status,200);assert.equal(commands.length,0);
+  },{collections:{Scenic:[{url:'local',rating:8}]},currentCategory:manual,
+    isManualCategory:value=>value===manual,captureCategories:true});
+});
+
+
+test('photo GET projects requested categories without dispatch or state changes', async () => {
+  const collections = { A: [{url:'photo-a',rating:8}], B: [{url:'photo-b',rating:8}] };
+  for (const captureCategories of [false,true]) {
+    await withAuthServer(async ({request,commands,state,calls}) => {
+      const before=structuredClone(state);
+      const response=await request('/api/photos?category=B');
+      assert.equal(response.status,200);
+      assert.deepEqual(JSON.parse(response.body).map(photo=>photo.url),['photo-b']);
+      assert.equal(commands.length,0);assert.deepEqual(state,before);
+      assert.ok(calls.googleReads.length > 0 && calls.googleReads.every(options=>options?.readOnly===true));
+      const current=await request('/api/photos');
+      assert.deepEqual(JSON.parse(current.body).map(photo=>photo.url),['photo-a']);
+      if (captureCategories) {
+        const selected=await request('/api/state/categories',{'Content-Type':'application/json'},'POST',{categories:'B'});
+        assert.equal(selected.status,200);assert.equal(commands.length,1);assert.equal(state.currentCategory,'B');
+      }
+    },{collections,currentCategory:'A',captureCategories});
+  }
+});
+
+test('photo GET requests a manual projection and never substitutes local for an unknown manual feed', async () => {
+  const manual='manual:75f2a975-826c-4cb2-8813-f30c94ff7031',missing='manual:75f2a975-826c-4cb2-8813-f30c94ff7032';
+  const seen=[];
+  const externalReader=options=>{seen.push(options);return {[manual]:[{url:'manual-photo',rating:8}]};};
+  await withAuthServer(async ({request,commands,state}) => {
+    const before=structuredClone(state);
+    let response=await request('/api/photos?category='+encodeURIComponent(manual));
+    assert.equal(response.status,200);assert.deepEqual(JSON.parse(response.body).map(photo=>photo.url),['manual-photo']);
+    assert.ok(seen.some(options=>options?.requestedCategories===manual && options.readOnly===true));
+    response=await request('/api/photos?category='+encodeURIComponent(missing));
+    assert.equal(response.status,200);assert.deepEqual(JSON.parse(response.body),[]);
+    response=await request('/api/photos?category='+encodeURIComponent('A,'+missing));
+    assert.equal(response.status,200);assert.deepEqual(JSON.parse(response.body),[]);
+    assert.equal(commands.length,0);assert.deepEqual(state,before);
+  },{collections:{A:[{url:'local-photo',rating:8}]},currentCategory:'A',externalReader,
+    isManualCategory:value=>value.startsWith('manual:'),captureCategories:true});
+});

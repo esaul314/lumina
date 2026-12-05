@@ -463,7 +463,14 @@ function ImageFeedsTab({
 
   return (
     <div className="image-feeds-page">
-      <PermanentGallery commentSession={commentSession} curationSession={curationSession}>
+      <PermanentGallery commentSession={commentSession} curationSession={curationSession}
+        selectedCategories={selectedCategories}
+        onPlayManual={id => actions.selectCategoriesConfirmed([`manual:${id}`], state)}
+        onStopManual={id => {
+          const remaining = (selectedCategories || []).filter(category => category !== `manual:${id}`);
+          return actions.selectCategoriesConfirmed(remaining.length ? remaining : [categories[0] || 'Google Photos'], state);
+        }}
+        fallbackCategory={categories[0] || 'Google Photos'}>
       {(galleryOpen, openGalleryScope) => <>
       <details className="image-feeds-arrangement">
         <summary>Arrange panels</summary>

@@ -28,10 +28,14 @@ function createImageAnalysisRunner({
   broadcastStateSync,
   getVisionConfig,
   analysisRestricted = false,
+  isActive = () => true,
   isTestMode = () => process.env.NODE_ENV === 'test',
   log = console
 }) {
+  // A stopped lifetime must not apply a late provider result or save its snapshot.
+  const ensureActive = () => { if (!isActive()) throw new Error('Vision analysis stopped before completion.'); };
   return async ({ categories = [], emitProgress = () => {}, requireConfigured = false } = {}) => {
+    ensureActive();
     if (isTestMode()) return;
     if (analysisRestricted) {
       if (requireConfigured) throw createJobFailure('visionRestricted');
@@ -60,7 +64,9 @@ function createImageAnalysisRunner({
     });
 
     const analyzePhoto = async (counts, photo) => {
+      ensureActive();
       const analysis = await analyzeImageContent(photo.url, photo.title);
+      ensureActive();
       const patch = analysis ? projectVisionTags(analysis) : null;
       const changed = patch && Object.entries(patch).some(([key, value]) => photo[key] !== value);
       if (patch) Object.assign(photo, patch);
@@ -104,6 +110,7 @@ function createImageAnalysisRunner({
       { processedCount: 0, taggedCount: 0, changedCount: 0, consecutiveFailures: 0 }
     )(scopedCategories);
 
+    ensureActive();
     if (taggedCount > 0) {
       log.log(`[Vision Service] Finished background image analysis. Tagged ${taggedCount} images across ${scopedCategories.length} categories.`);
       persistCollections(collections);
