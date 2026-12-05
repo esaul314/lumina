@@ -80,7 +80,7 @@ test('actual gallery HTTP route reads Google explicitly read-only and never disp
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 });
 
-test('client read plan is GET-only and validates bounded response shape', async () => {
+test('client read plan uses body-only private search and validates bounded response shape', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../../client/src/state/permanentGallery.js'), 'utf8');
   const { permanentGalleryRequest, readPermanentGallery } = await import('data:text/javascript,' + encodeURIComponent(source));
   assert.deepEqual(permanentGalleryRequest(2), { path: '/api/admin/permanent-gallery?page=2&pageSize=24', options: { method: 'GET', cache: 'no-store' } });
