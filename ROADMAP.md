@@ -1,8 +1,8 @@
 # Lumina Product Roadmap
 
-## Public release and direction — 1.1.103
+## Public release and direction — 1.1.104
 
-The latest released source is 1.1.103. The server binds
+The latest released source is 1.1.104. The server binds
 to loopback; remote administration requires a separately authenticated HTTPS
 proxy. Google Photos Picker access depends on a valid user grant and provider
 availability. Recovering missing cached images is not guaranteed.
@@ -14,12 +14,15 @@ pure transformations and composition while keeping side effects explicit.
 
 ### Opt-in manual-feed pilot
 
-Development source 1.1.104-dev.0 lets a curator choose which missing Google
-references to remove, including when all are missing, while keeping at least one
-reference. It remains source-only and does not change photos or metadata.
-The same development version adds an explicit private-comment search mode.
-Search terms are sent in same-origin request bodies rather than URLs; comments
-are not included in results. External proxy request-body logging is not assessed.
+Version 1.1.104 lets a curator choose which missing Google references to remove,
+including when all are missing, while keeping at least one reference. It does not
+change source photos or metadata. The release also adds an explicit private-comment
+search mode. Search terms are sent in same-origin request bodies rather than URLs;
+comments are not included in results. Tailscale Serve's installed-version proxy
+handler was inspected for body logging, but external proxy or instrumentation
+logging is not exhaustively assessed. This release is deployed on the reference
+installation; physical-client use, real-comment matching and provider health
+remain unverified.
 
 Version 1.1.103 makes confirmed feed rename and playback changes responsive
 even if the follow-up catalogue refresh is delayed; a failed refresh still warns
