@@ -438,3 +438,124 @@ test('comment save retains an independent feed update before rename', { todo: 'c
   assert.equal(createPhotoCommentStore({ jsonPath, fsImpl }).write(photo, 'synthetic note', '').comment, 'synthetic note');
   assert.equal(JSON.parse(fs.readFileSync(jsonPath, 'utf8')).feeds.A[0].rating, 9);
 });
+
+test('generic snapshot save preserves opaque top-level extensions without reviving omitted managed fields',t=>{
+  const previousEnv=process.env.NODE_ENV;delete process.env.NODE_ENV;
+  t.after(()=>{if(previousEnv===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previousEnv;});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-opaque-extension-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json');
+  const {buildPersistedSnapshot}=require('./collectionsCodec.js');
+  const fullState={widgets:{},searchKeywords:{},feedConfigs:{},poolPolicies:{},autoLocation:true,manualLocation:{},
+    visionConfig:{},scaleMode:'cover',splitPortrait:false,splitCropPercent:50,excludedKeywords:[]};
+  const managed=buildPersistedSnapshot({A:[{url:'one'}]},fullState,1);
+  const current={...managed,...JSON.parse('{"privatePhotoComments":{"version":1,"entries":{"url:one":"private"}},"extension":{"nested":[1,{"keep":true}]},"__proto__":{"safe":"data"}}'),lastFeedUpdated:9};
+  fs.writeFileSync(jsonPath,JSON.stringify(current));
+  saveCollectionsSnapshot({jsonPath,collections:{A:[{url:'one',rating:7}]},state:{}});
+  const saved=JSON.parse(fs.readFileSync(jsonPath,'utf8'));
+  assert.deepEqual(saved.extension,current.extension);
+  assert.deepEqual(saved.privatePhotoComments,current.privatePhotoComments);
+  assert.equal(Object.hasOwn(saved,'__proto__'),true);assert.deepEqual(saved.__proto__,{safe:'data'});
+  const minimal=buildPersistedSnapshot({A:[{url:'one',rating:7}]},{},1);
+  for(const key of Object.keys(managed)) assert.equal(Object.hasOwn(saved,key),Object.hasOwn(minimal,key),
+    `managed field ${key} must retain existing omission behavior`);
+  assert.equal(saved.lastFeedUpdated,9);assert.equal(saved.feeds.A[0].rating,7);
+});
+
+test('unknown extension numeric values are preserved without JavaScript precision loss',t=>{
+  const previousEnv=process.env.NODE_ENV;delete process.env.NODE_ENV;
+  t.after(()=>{if(previousEnv===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previousEnv;});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-opaque-numbers-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json');
+  fs.writeFileSync(jsonPath,'{"feeds":{"A":[{"url":"one"}]},"extension":{"values":[9007199254740993,1e400,-0,0.10000000000000001]}}');
+  saveCollectionsSnapshot({jsonPath,collections:{A:[{url:'one',rating:7}]},state:{}});
+  const saved=fs.readFileSync(jsonPath,'utf8');
+  for(const number of ['9007199254740993','1e400','-0','0.10000000000000001']) assert.ok(saved.includes(number),`retains numeric lexeme ${number}`);
+  assert.equal(JSON.parse(saved).feeds.A[0].rating,7);
+});
+
+const codecWithParser = parser => {
+  const {compileFunction}=require('node:vm'),{createRequire}=require('node:module');
+  const filename=path.join(__dirname,'collectionsCodec.js'), nativeRequire=createRequire(filename), loaded={exports:{}};
+  compileFunction(fs.readFileSync(filename,'utf8'),['module','require','process'],{filename})(loaded,request=>{
+    if(request==='jsonc-parser') {if(parser instanceof Error) throw parser;return parser;}
+    return nativeRequire(request);
+  },process);
+  return loaded.exports;
+};
+
+test('missing declared parser fails module loading rather than silently accepting writes',()=>{
+  assert.throws(()=>codecWithParser(new Error('fixture unavailable')),/fixture unavailable/);
+  assert.throws(()=>codecWithParser({}),/Collection JSON parser unavailable/);
+});
+
+test('unknown extensions preserve duplicate member names and original numeric lexemes',t=>{
+  const previousEnv=process.env.NODE_ENV;delete process.env.NODE_ENV;
+  t.after(()=>{if(previousEnv===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previousEnv;});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-opaque-duplicates-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json');
+  const first='"extension":{"x":1,"x":2,"large":9007199254740993,"huge":1e400}';
+  const second='"extension":{"nested":[-0,0.10000000000000001]}';
+  fs.writeFileSync(jsonPath,'{"feeds":{"A":[{"url":"one"}]},'+first+','+second+'}');
+  saveCollectionsSnapshot({jsonPath,collections:{A:[{url:'one',rating:7}]},state:{}});
+  const saved=fs.readFileSync(jsonPath,'utf8');
+  assert.ok(saved.includes(first),'first unknown member and its nested duplicate survive verbatim');
+  assert.ok(saved.includes(second),'second duplicate unknown member survives verbatim');
+  assert.equal(JSON.parse(saved).feeds.A[0].rating,7);
+});
+
+test('inconsistent parser ranges never replace the saved collection',t=>{
+  const previousEnv=process.env.NODE_ENV;delete process.env.NODE_ENV;
+  t.after(()=>{if(previousEnv===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previousEnv;});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-opaque-bad-parser-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json');
+  const original='{"feeds":{"A":[{"url":"one"}]},"extension":{"count":3}}';
+  fs.writeFileSync(jsonPath,original);
+  const codec=codecWithParser({parseTree:()=>({type:'object',children:[{type:'property',offset:0,length:0,children:[{value:'extension'},{}]}]})});
+  assert.throws(()=>codec.saveCollectionsSnapshot({jsonPath,collections:{A:[{url:'one'}]},state:{}}),/Cannot safely preserve/);
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),original);
+});
+
+test('valid-looking truncated parser ranges never replace the saved collection',t=>{
+  const previousEnv=process.env.NODE_ENV;delete process.env.NODE_ENV;
+  t.after(()=>{if(previousEnv===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previousEnv;});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-opaque-prefix-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json');
+  const original='{"feeds":{"A":[{"url":"one"}]},"extension":100}';
+  fs.writeFileSync(jsonPath,original);
+  const key=original.indexOf('"extension"'), value=original.indexOf('100',key);
+  const codec=codecWithParser({parseTree:()=>({type:'object',children:[{type:'property',offset:key,length:value-key+1,
+    children:[{value:'extension',offset:key,length:'"extension"'.length},{offset:value,length:1}]}]})});
+  assert.throws(()=>codec.saveCollectionsSnapshot({jsonPath,collections:{A:[{url:'one'}]},state:{}}),/Cannot safely preserve/);
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),original);
+});
+
+test('unknown extensions in invalid UTF-8 never replace the saved collection',t=>{
+  const previousEnv=process.env.NODE_ENV;delete process.env.NODE_ENV;
+  t.after(()=>{if(previousEnv===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previousEnv;});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-opaque-utf8-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json');
+  const original=Buffer.concat([Buffer.from('{"feeds":{"A":[{"url":"one"}]},"extension":{"text":"'),Buffer.from([0xff]),Buffer.from('"}}')]);
+  fs.writeFileSync(jsonPath,original);
+  assert.throws(()=>saveCollectionsSnapshot({jsonPath,collections:{A:[{url:'one'}]},state:{}}),/Cannot safely preserve/);
+  assert.deepEqual(fs.readFileSync(jsonPath),original);
+});
+
+test('process exit after missing required parser releases its admitted writer lock',t=>{
+  const {spawnSync}=require('node:child_process');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-missing-parser-owner-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const lock=path.join(dir,'owner.lock'), owner=path.join(__dirname,'../runtime/writerOwnership.js'), codec=path.join(__dirname,'collectionsCodec.js');
+  const script=`const Module=require('node:module'),load=Module._load;
+    Module._load=function(name,...args){if(name==='jsonc-parser')throw new Error('fixture parser missing');return load.call(this,name,...args);};
+    require(process.argv[1]).acquireWriterOwnership(process.argv[2]);require(process.argv[3]);`;
+  const child=spawnSync(process.execPath,['-e',script,owner,lock,codec],{encoding:'utf8',timeout:10000});
+  assert.notEqual(child.status,0);assert.match(child.stderr,/fixture parser missing/);
+  const contender=spawnSync('/usr/bin/flock',['--nonblock',lock,'true'],{timeout:5000});
+  assert.equal(contender.status,0,'OS releases ownership on process exit');
+});
