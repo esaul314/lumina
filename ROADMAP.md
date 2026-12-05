@@ -12,6 +12,18 @@ trustworthy image identity and Gallery curation, and durable manual feeds. Exemp
 functional and declarative implementation is a central objective: favor clear
 pure transformations and composition while keeping side effects explicit.
 
+### Single-user compatibility direction — source increment
+
+Lumina currently has one user. Compatibility with old Lumina clients and
+versions is not a goal; remove obsolete compatibility paths while preserving
+current data, current features and required provider interoperability. Reload
+stale browser tabs after an update. The source candidate removes six REST-to-
+legacy-socket mutation retries and their client-only credential acknowledgements;
+server-side legacy paths and other compatibility code still need review. A new
+feed also invalidates older control revisions for its current store owner; this
+does not prevent a stale create from being replayed after deletion. These source
+changes are not yet deployed, and the wider compatibility audit is not complete.
+
 ### Snapshot-extension preservation — source increment
 
 The collection snapshot writer now preserves unowned top-level JSON member source
