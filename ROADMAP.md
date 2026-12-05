@@ -3142,6 +3142,21 @@ obsolete responses, honest partial/unknown counts and context-preserving retry. 
 not reuse full-pool endpoints as unbounded gallery payloads or add an index/database
 without measured need.
 
+**Synthetic large-scope measurement:** On the reference host at a 35% CPU
+cap, a 375px headless client and isolated loopback fixture switched among
+1,500- and 10,000-image scopes within one shared 11,500-generated-row collection.
+Three alternating trials each returned and rendered 24 rows; decoded JSON page
+bodies were 5,410 and 5,486 bytes respectively. Time from automated scope
+selection until the requested scope's first button was visible ranged 301–793 ms
+and 391–602 ms respectively. Warm-up, Playwright and scheduling affect these
+samples. They do not measure image decode/paint, real LAN, provider latency or
+physical clients. Selection timings include automation and do not establish an
+interaction budget. Page-two and descending-sort responses, rejection of an
+overlarge page, no admin/state mutation requests and unchanged fixture persistence
+were checked. Offscreen original-byte savings and full G2.2/G9 acceptance remain
+open. An independent review found a stale-grid timing race, which was fixed before
+these results; the reviewer inspected but did not rerun the corrected fixture.
+
 **Wallhaven thumbnail increment (1.1.74):** exact matching full-image jpg/png
 paths request the provider's corresponding large thumbnail, with original-image
 fallback. Identity, inspector and storage remain unchanged. The mapping follows
