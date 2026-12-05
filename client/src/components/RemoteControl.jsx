@@ -43,7 +43,6 @@ import {
   projectJobEvent, createRecrawlFeedback, beginRecrawlRequest,
   finishRecrawlRequest, observeRecrawlEvent
 } from '../state/jobStatus';
-import { projectCredentialSaveStatus } from '../state/credentialStatus';
 
 const emptyPoolCreation = () => ({ name: '', keywords: '', input: '', validation: '', pending: false, checking: false, result: null });
 
@@ -106,7 +105,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
   const remoteDimensionsCache = useRef({});
 
   // 1. Socket Actions Helper Hook
-  const actions = useLuminaActions(socket, setClientState);
+  const actions = useLuminaActions(setClientState);
 
   // 2. Active Photo Orientation & Secondary Split Pairing Sync Hook
   const { 
@@ -340,40 +339,9 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
       return [event, handleJobEvent];
     });
 
-    const credentialSaveSubscriptions = [
-      {
-        event: 'useapi-token-saved',
-        setStatus: setUseapiStatus,
-        clearInput: () => setUseapiToken('')
-      },
-      {
-        event: 'tumblr-api-key-saved',
-        setStatus: setTumblrApiStatus,
-        clearInput: () => setTumblrApiKey('')
-      }
-    ];
-    const credentialSaveHandlers = credentialSaveSubscriptions.map(({ event, setStatus, clearInput }) => {
-      const handleSaved = (data) => {
-        const update = projectCredentialSaveStatus(data);
-        if (!update) {
-          return;
-        }
-
-        setStatus(update.status);
-        if (update.clearInput) {
-          clearInput();
-        }
-        scheduleTokenStatusReset(setStatus);
-      };
-
-      socket.on(event, handleSaved);
-      return [event, handleSaved];
-    });
-
     return () => {
       clearVisionReset();
       jobEventHandlers.forEach(([event, handler]) => socket.off(event, handler));
-      credentialSaveHandlers.forEach(([event, handler]) => socket.off(event, handler));
     };
   }, [socket]);
 
@@ -431,11 +399,8 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
   };
 
   const handleSaveUseapiToken = async () => {
-    const result = await actions.saveUseapiToken(useapiToken.trim());
-    if (result.fallback) {
-      return;
-    }
-
+    setUseapiStatus('idle');
+    const result = await actions.saveUseapiToken(useapiToken.trim(), state);
     if (result.success) {
       setUseapiStatus('success');
       setUseapiToken('');
@@ -447,11 +412,8 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
   };
 
   const handleSaveTumblrApiKey = async () => {
-    const result = await actions.saveTumblrApiKey(tumblrApiKey.trim());
-    if (result.fallback) {
-      return;
-    }
-
+    setTumblrApiStatus('idle');
+    const result = await actions.saveTumblrApiKey(tumblrApiKey.trim(), state);
     if (result.success) {
       setTumblrApiStatus('success');
       setTumblrApiKey('');

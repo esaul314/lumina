@@ -1,7 +1,6 @@
 // @ts-check
 
-import { buildMutationPlan } from './requestPlans.js';
-import { readJson, requestJson } from './jsonClient.js';
+import { postJson, readJson, requestJson } from './jsonClient.js';
 
 export function getStateSnapshot() {
   return readJson('/api/state');
@@ -19,81 +18,14 @@ export function patchState(body, { signal } = {}) {
   });
 }
 
-const withLegacySocketFallback = ({ socket, event, payload }) => async (request) => {
-  try {
-    return await request();
-  } catch (error) {
-    // Mixed-version deploys can briefly pair a REST-first client with a daemon
-    // that still only understands the legacy socket mutation.
-    if (error?.status === 404 && socket?.emit) {
-      socket.emit(event, payload);
-      return null;
-    }
-    throw error;
-  }
-};
-
-const runMutationPlan = (buildPlan, input, { socket } = {}) => {
-  const plan = buildPlan(input);
-
-  return withLegacySocketFallback({
-    socket,
-    event: plan.legacy.event,
-    payload: plan.legacy.payload
-  })(() => requestJson(plan.path, {
-    method: plan.method,
-    body: plan.body
-  }));
-};
-
-const selectCategoriesMutation = buildMutationPlan({
-  path: '/api/state/categories',
-  event: 'change-category',
-  body: (categories) => ({ categories })
-});
-
-const screensaverMutation = buildMutationPlan({
-  path: '/api/state/screensaver',
-  event: 'set-screensaver-active',
-  body: (active) => ({ active })
-});
-
-const recrawlMutation = buildMutationPlan({
-  path: '/api/jobs/recrawl',
-  event: 'trigger-recrawl'
-});
-
-const visionAnalysisMutation = buildMutationPlan({
-  path: '/api/jobs/vision-analysis',
-  event: 'trigger-vision-analysis'
-});
-
-const useApiTokenMutation = buildMutationPlan({
-  path: '/api/admin/secrets/useapi-token',
-  event: 'save-useapi-token',
-  body: (token) => ({ token }),
-  legacy: (token) => ({ token })
-});
-
-const tumblrApiKeyMutation = buildMutationPlan({
-  path: '/api/admin/secrets/tumblr-api-key',
-  event: 'save-tumblr-api-key',
-  body: (token) => ({ token }),
-  legacy: (token) => ({ token })
-});
-
-export function selectCategories(categories, { socket } = {}) {
-  return runMutationPlan(selectCategoriesMutation, categories, { socket });
-}
+export const selectCategories = categories => postJson('/api/state/categories', { categories });
 
 // Explicit selection uses REST only, so a failure is never silently retried.
 export function selectManualCategories(categories, expectedCategories) {
   return requestJson('/api/state/categories', { method: 'POST', body: { categories, expectedCategories }, requireJson: true });
 }
 
-export function setScreensaverActive(active, { socket } = {}) {
-  return runMutationPlan(screensaverMutation, active, { socket });
-}
+export const setScreensaverActive = active => postJson('/api/state/screensaver', { active });
 
 export function patchPhoto(body, { signal } = {}) {
   return requestJson('/api/photos', {
@@ -149,21 +81,19 @@ export function patchPoolFeedSource(name, source, config) {
   });
 }
 
-export function startRecrawlJob(body = {}, { socket } = {}) {
-  return runMutationPlan(recrawlMutation, body, { socket });
-}
-
-export function saveUseApiToken(token, { socket } = {}) {
-  return runMutationPlan(useApiTokenMutation, token, { socket });
-}
-
-export function saveTumblrApiKey(token, { socket } = {}) {
-  return runMutationPlan(tumblrApiKeyMutation, token, { socket });
-}
-
-export function startVisionAnalysisJob(body = {}, { socket } = {}) {
-  return runMutationPlan(visionAnalysisMutation, body, { socket });
-}
+export const startRecrawlJob = (body = {}) => postJson('/api/jobs/recrawl', body);
+const saveSecret = async (secret, flag, token) => {
+  const result = await requestJson(`/api/admin/secrets/${secret}`, {method:'POST', body:{token}, requireJson:true});
+  if (result?.success !== true || result.secret !== secret || result.configured !== Boolean(token)
+    || !result.state || typeof result.state !== 'object' || Array.isArray(result.state)
+    || result.state[flag] !== result.configured) {
+    throw new Error('Credential save not confirmed.');
+  }
+  return result;
+};
+export const saveUseApiToken = token => saveSecret('useapi-token', 'hasUseApiToken', token);
+export const saveTumblrApiKey = token => saveSecret('tumblr-api-key', 'hasTumblrApiKey', token);
+export const startVisionAnalysisJob = (body = {}) => postJson('/api/jobs/vision-analysis', body);
 
 
 /** @param {string} url */

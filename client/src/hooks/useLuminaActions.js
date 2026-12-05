@@ -40,7 +40,7 @@ import {
   buildWidgetVisibilityPatch
 } from '../state/actionPlans';
 
-export function useLuminaActions(socket, setState) {
+export function useLuminaActions(setState) {
   const [photoEditFailures, setPhotoEditFailures] = useState([]);
   const nextPhotoEditId = useRef(0);
   const refreshState = async () => {
@@ -89,6 +89,12 @@ export function useLuminaActions(socket, setState) {
     // ponytail: a later socket observation owns the view over this older receipt.
     setState(current => current === observedState ? normalizeSnapshotResponse(nextState) : current);
     return nextState;
+  };
+
+  // Apply only the confirmed flag; never replace an unrelated/newer snapshot.
+  const applyCredentialFlag = (flag, observedState, configured) => {
+    setState(current => current && current[flag] === observedState?.[flag]
+      ? { ...current, [flag]: configured } : current);
   };
 
   // Keep each failed intent, including its original values, until a retry succeeds.
@@ -184,7 +190,7 @@ export function useLuminaActions(socket, setState) {
 
       void runAction(async () => {
         applySnapshotPatch((current) => applyCategorySelection(current, categories));
-        const nextState = await selectCategories(categories, { socket });
+        const nextState = await selectCategories(categories);
         if (nextState) {
           applyStateResponse(nextState);
         }
@@ -291,43 +297,27 @@ export function useLuminaActions(socket, setState) {
       applyStateResponse(nextState);
       return nextState;
     },
-    triggerRecrawl: () => runAction(() => startRecrawlJob({}, { socket })),
-    triggerVisionAnalysis: () => runAction(() => startVisionAnalysisJob({}, { socket })),
-    saveUseapiToken: async (token) => {
+    triggerRecrawl: () => runAction(() => startRecrawlJob({})),
+    triggerVisionAnalysis: () => runAction(() => startVisionAnalysisJob({})),
+    saveUseapiToken: async (token, observedState) => {
       try {
-        const nextState = await saveUseApiToken(token, { socket });
-        if (nextState) {
-          applyStateResponse(nextState);
-        }
-        return {
-          success: true,
-          fallback: nextState === null
-        };
+        const receipt = await saveUseApiToken(token);
+        applyCredentialFlag('hasUseApiToken', observedState, receipt.configured);
+        return { success: true };
       } catch (error) {
         console.error('[LuminaActions] Action failed:', error);
-        return {
-          success: false,
-          fallback: false
-        };
+        return { success: false };
       }
     },
-    saveTumblrApiKey: async (token) => {
+    saveTumblrApiKey: async (token, observedState) => {
       try {
-        const nextState = await saveTumblrApiKey(token, { socket });
-        if (nextState) {
-          applyStateResponse(nextState);
-        }
-        return {
-          success: true,
-          fallback: nextState === null
-        };
+        const receipt = await saveTumblrApiKey(token);
+        applyCredentialFlag('hasTumblrApiKey', observedState, receipt.configured);
+        return { success: true };
       } catch (error) {
         console.error('[LuminaActions] Action failed:', error);
-        return {
-          success: false,
-          fallback: false
-        };
+        return { success: false };
       }
     }
-  }), [setState, socket, photoEditFailures]);
+  }), [setState, photoEditFailures]);
 }

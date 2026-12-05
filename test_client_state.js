@@ -164,16 +164,10 @@ async function runClientStateTests({
     assert.deepStrictEqual(cursor,{url:'b',index:1});assert.deepStrictEqual(photos,[a,b,c]);
   });
   const { projectJobEvent, projectJobStatus, createRecrawlFeedback, beginRecrawlRequest, finishRecrawlRequest, observeRecrawlEvent } = await importClientModule('./client/src/state/jobStatus.js');
-  const { projectCredentialSaveStatus } = await importClientModule('./client/src/state/credentialStatus.js');
-  const credentialStatusSource = fs.readFileSync(
-    path.join(__dirname, 'client/src/state/credentialStatus.js'),
-    'utf8'
-  );
   const {
     buildFieldPatch,
     buildWidgetVisibilityPatch
   } = await importClientModule('./client/src/state/actionPlans.js');
-  const { buildMutationPlan } = await importClientModule('./client/src/api/requestPlans.js');
   const {
     createJsonUnavailableError,
     isJsonContentType,
@@ -207,53 +201,6 @@ async function runClientStateTests({
       actionPlansSource,
       /@returns \{\(visible: boolean\) => WidgetVisibilityPatch\}/
     );
-  });
-
-  assertTest('client mutation plans keep REST and legacy payload projections declarative', () => {
-    const buildCategoryPlan = buildMutationPlan({
-      path: '/api/state/categories',
-      event: 'change-category',
-      body: (categories) => ({ categories })
-    });
-    const buildScreensaverPlan = buildMutationPlan({
-      path: '/api/state/screensaver',
-      event: 'set-screensaver-active',
-      body: (active) => ({ active })
-    });
-
-    assert.deepStrictEqual(buildCategoryPlan('Scenic Nature,Liminal Spaces'), {
-      path: '/api/state/categories',
-      method: 'POST',
-      body: { categories: 'Scenic Nature,Liminal Spaces' },
-      legacy: {
-        event: 'change-category',
-        payload: 'Scenic Nature,Liminal Spaces'
-      }
-    });
-    assert.deepStrictEqual(buildScreensaverPlan(false), {
-      path: '/api/state/screensaver',
-      method: 'POST',
-      body: { active: false },
-      legacy: {
-        event: 'set-screensaver-active',
-        payload: false
-      }
-    });
-  });
-
-  assertTest('client mutation plans expose a checked legacy transport contract', () => {
-    const requestPlansSource = fs.readFileSync(
-      path.join(__dirname, 'client/src/api/requestPlans.js'),
-      'utf8'
-    );
-
-    assert.match(requestPlansSource, /^\/\/ @ts-check/);
-    assert.match(requestPlansSource, /@typedef \{\{event: string, payload: unknown\}\} LegacyMutation/);
-    assert.match(requestPlansSource, /legacy: LegacyMutation/);
-    assert.match(requestPlansSource, /@typedef \{\{/);
-    assert.match(requestPlansSource, /\}\} MutationPlanSpec/);
-    assert.match(requestPlansSource, /@param \{MutationPlanSpec<Input>\} spec/);
-    assert.match(requestPlansSource, /@returns \{\(input: Input\) => MutationPlan\}/);
   });
 
   assertTest('client JSON response contracts classify media types without transport state', () => {
@@ -529,31 +476,6 @@ async function runClientStateTests({
     const next = {}, pending = beginRecrawlRequest(settled, next);
     const done = finishRecrawlRequest(pending, next, { job: recrawlJob('queued') });
     assert.equal(done.status, 'loading'); assert.equal(done.request, null);
-  });
-
-  assertTest('credential save acknowledgements share a pure status projection', () => {
-    assert.deepStrictEqual(projectCredentialSaveStatus({ success: true }), {
-      status: 'success',
-      clearInput: true
-    });
-    assert.deepStrictEqual(projectCredentialSaveStatus({ success: false }), {
-      status: 'error',
-      clearInput: false
-    });
-    assert.strictEqual(projectCredentialSaveStatus({ success: 'true' }), null);
-    assert.strictEqual(projectCredentialSaveStatus(null), null);
-  });
-
-  assertTest('credential save status exposes a checked unknown-safe contract', () => {
-    assert.strictEqual(projectCredentialSaveStatus({ success: undefined }), null);
-    assert.strictEqual(projectCredentialSaveStatus('not-an-acknowledgement'), null);
-    assert.match(credentialStatusSource, /^\/\/ @ts-check/);
-    assert.match(
-      credentialStatusSource,
-      /@typedef \{\{status: 'success'\|'error', clearInput: boolean\}\} CredentialSaveStatus/
-    );
-    assert.match(credentialStatusSource, /@param \{unknown\} response/);
-    assert.match(credentialStatusSource, /@returns \{CredentialSaveStatus\|null\}/);
   });
 
   assertTest('photo mutation UI reconciles source-local metadata from the server response', () => {
@@ -843,6 +765,7 @@ async function runClientStateTests({
     const {
       getStateSnapshot: getClientStateSnapshot,
       saveUseApiToken: saveClientUseApiToken,
+      saveTumblrApiKey: saveClientTumblrApiKey,
       selectCategories: selectClientCategories,
       setScreensaverActive: setClientScreensaverActive,
       startRecrawlJob: startClientRecrawlJob,
@@ -894,78 +817,55 @@ async function runClientStateTests({
       await assert.rejects(getClientStateSnapshot(), /JSON API unavailable \(200\)/);
     });
 
-    const emittedEvents = [];
-    global.fetch = async () => ({
-      ok: false,
-      status: 404,
-      json: async () => ({})
-    });
-    const fallbackResult = await selectClientCategories('Scenic Nature,Liminal Spaces', {
-      socket: {
-        emit: (...args) => emittedEvents.push(args)
+    const emittedEvents = [], socket = { emit: (...args) => emittedEvents.push(args) };
+    const actions = [
+      [selectClientCategories, 'Pool', '/api/state/categories', { categories: 'Pool' }],
+      [setClientScreensaverActive, false, '/api/state/screensaver', { active: false }],
+      [startClientRecrawlJob, { categories:['Pool'] }, '/api/jobs/recrawl', { categories:['Pool'] }],
+      [startClientVisionAnalysisJob, { categories:['Pool'] }, '/api/jobs/vision-analysis', { categories:['Pool'] }],
+      [saveClientUseApiToken, 'fixture-token', '/api/admin/secrets/useapi-token', { token:'fixture-token' }],
+      [saveClientTumblrApiKey, 'fixture-key', '/api/admin/secrets/tumblr-api-key', { token:'fixture-key' }]
+    ];
+    requestCalls.length = 0;
+    global.fetch = async (url, options) => {
+      requestCalls.push({url, options});
+      const secret = url.includes('/api/admin/secrets/') ? url.split('/').at(-1) : null;
+      return {ok:true, status:200, headers:{get:()=> 'application/json'},
+        json:async()=>secret ? {success:true,secret,configured:true,state:{[secret==='useapi-token'?'hasUseApiToken':'hasTumblrApiKey']:true}} : {success:true}};
+    };
+    await assertAsyncTest('current client mutations use the six REST routes and requested bodies', async () => {
+      for (const [action, input, path, body] of actions) {
+        const result = await action(input, {socket});
+        assert.deepStrictEqual(result, path.includes('/secrets/')
+          ? {success:true,secret:path.split('/').at(-1),configured:true,state:{[path.endsWith('useapi-token')?'hasUseApiToken':'hasTumblrApiKey']:true}} : {success:true});
+        const sent = requestCalls.at(-1);
+        assert.strictEqual(sent.url, `http://127.0.0.1:5000${path}`);
+        assert.strictEqual(sent.options.method, 'POST');
+        assert.deepStrictEqual(JSON.parse(sent.options.body), body);
       }
     });
-    const fallbackSecretResult = await saveClientUseApiToken('secret-123', {
-      socket: {
-        emit: (...args) => emittedEvents.push(args)
+    await assertAsyncTest('credential saves reject malformed or non-JSON success responses', async () => {
+      for (const response of [
+        {headers:{get:()=> 'text/html'},json:async()=>({})},
+        {headers:{get:()=> 'application/json'},json:async()=>({})},
+        {headers:{get:()=> 'application/json'},json:async()=>({success:true,secret:'useapi-token',configured:true,state:{}})},
+        {headers:{get:()=> 'application/json'},json:async()=>({success:true,secret:'tumblr-api-key',configured:true,state:{}})},
+        {headers:{get:()=> 'application/json'},json:async()=>({secret:'wrong',configured:true,state:{}})}
+      ]) {
+        global.fetch = async () => ({ok:true,status:200,...response});
+        await assert.rejects(saveClientUseApiToken('fixture-token', {socket}));
+        await assert.rejects(saveClientTumblrApiKey('fixture-key', {socket}));
       }
     });
-    const fallbackScreensaverResult = await setClientScreensaverActive(false, {
-      socket: {
-        emit: (...args) => emittedEvents.push(args)
-      }
-    });
-    const fallbackRecrawlResult = await startClientRecrawlJob({ categories: ['Scenic Nature'] }, {
-      socket: {
-        emit: (...args) => emittedEvents.push(args)
-      }
-    });
-    const fallbackVisionResult = await startClientVisionAnalysisJob({ categories: ['Scenic Nature'] }, {
-      socket: {
-        emit: (...args) => emittedEvents.push(args)
-      }
-    });
-
-    assertTest('selectCategories falls back to the legacy socket event when the REST route is missing', () => {
-      assert.strictEqual(fallbackResult, null);
-      assert.deepStrictEqual(emittedEvents[0], [
-        ['change-category', 'Scenic Nature,Liminal Spaces']
-      ][0]);
-    });
-
-    assertTest('saveUseApiToken falls back to the legacy socket event when the REST route is missing', () => {
-      assert.strictEqual(fallbackSecretResult, null);
-      assert.deepStrictEqual(emittedEvents[1], ['save-useapi-token', { token: 'secret-123' }]);
-    });
-
-    assertTest('the shared client fallback adapter preserves screensaver and job legacy events', () => {
-      assert.deepStrictEqual([
-        fallbackScreensaverResult,
-        fallbackRecrawlResult,
-        fallbackVisionResult
-      ], [null, null, null]);
-      assert.deepStrictEqual(emittedEvents.slice(2), [
-        ['set-screensaver-active', false],
-        ['trigger-recrawl', { categories: ['Scenic Nature'] }],
-        ['trigger-vision-analysis', { categories: ['Scenic Nature'] }]
-      ]);
-    });
-
-    global.fetch = async () => ({
-      ok: false,
-      status: 500,
-      json: async () => ({ error: 'server unavailable' })
-    });
-    await assertAsyncTest('the shared client fallback adapter rethrows non-404 REST failures', async () => {
-      await assert.rejects(
-        setClientScreensaverActive(false, {
-          socket: {
-            emit: () => { throw new Error('socket fallback should not run'); }
-          }
-        }),
-        /server unavailable/
-      );
-    });
+    for (const status of [404, 500]) {
+      global.fetch = async () => ({ok:false, status, json:async()=>({error:`failure ${status}`})});
+      await assertAsyncTest(`client REST failures (${status}) never trigger socket writes`, async () => {
+        for (const [action, input] of actions) {
+          await assert.rejects(action(input, {socket}), error => error.status === status);
+        }
+        assert.deepStrictEqual(emittedEvents, []);
+      });
+    }
   } finally {
     global.window = originalWindow;
     global.fetch = originalFetch;

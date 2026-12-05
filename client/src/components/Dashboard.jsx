@@ -87,7 +87,7 @@ function Dashboard({ state, socket, setClientState, connectionInfo, fallbackAvai
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const badgeSave = useBadgeSave();
   const locationSave = useBadgeSave('weatherLocation');
-  const actions = useLuminaActions(socket, setClientState);
+  const actions = useLuminaActions(setClientState);
   const layoutSave = useLayoutSave(actions, state);
   const [showCursor, setShowCursor] = useState(true);
   const settingsTriggerRef = useRef(null);
@@ -521,7 +521,7 @@ function Dashboard({ state, socket, setClientState, connectionInfo, fallbackAvai
     }
 
     dismissalPendingRef.current = true;
-    void requestScreensaverState(false, { socket }).catch((error) => {
+    void requestScreensaverState(false).catch((error) => {
       dismissalPendingRef.current = false;
       console.error('[Dashboard] Failed to dismiss screensaver:', error);
     });
@@ -1092,8 +1092,7 @@ function Dashboard({ state, socket, setClientState, connectionInfo, fallbackAvai
                       key={cat}
                       onClick={() => {
                         void selectCategories(
-                          serializeCategorySelection(toggleCategorySelection(cat, state)),
-                          { socket }
+                          serializeCategorySelection(toggleCategorySelection(cat, state))
                         ).catch((error) => {
                           console.error('[Dashboard] Failed to change categories:', error);
                         });

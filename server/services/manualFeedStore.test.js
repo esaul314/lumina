@@ -863,3 +863,27 @@ test('deleted feed receipt cannot prevent a stale create from binding a recycled
   assert.equal(replay.reconciled,false,'deletion removed the old request receipt');assert.notEqual(replay.id,old.id);
   assert.equal(service.read(replay.id).members[0].status,'resolved','the recycled ID now points at the different row');
 });
+
+test('creating another feed invalidates an observed control revision', t => {
+  const { store } = fixture(t), first = store.create(sample(), allowFixtureSources);
+  const stale = store.readPlaybackControl(first.id).revision;
+  store.create({ ...sample(), requestId: '1d850243-3496-41ed-872b-33845b0980e2', name: 'Other set' }, allowFixtureSources);
+  assert.throws(() => store.setPlaybackControl(first.id, true, stale, () => true), {code:'playback-conflict'});
+});
+
+test('a create with a lost commit acknowledgement invalidates old control revisions', t => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  let loseCommit = false;
+  const adapter = {prepare:db.prepare.bind(db), exec(sql) {
+    const result = db.exec(sql);
+    if (sql === 'COMMIT' && loseCommit) { loseCommit = false; throw new Error('lost acknowledgement'); }
+    return result;
+  }};
+  const store = initializeManualFeedStore(adapter), first = store.create(sample(), allowFixtureSources);
+  const stale = store.readPlaybackControl(first.id).revision;
+  const second = { ...sample(), requestId: '1d850243-3496-41ed-872b-33845b0980e2', name: 'Other set' };
+  loseCommit = true;
+  assert.throws(() => store.create(second, allowFixtureSources), /lost acknowledgement/);
+  assert.throws(() => store.setPlaybackControl(first.id, true, stale, () => true), {code:'playback-conflict'});
+  assert.equal(store.create(second, () => assert.fail('committed retry must not revalidate')).reconciled, true);
+});

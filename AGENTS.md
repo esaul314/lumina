@@ -1,5 +1,14 @@
 # 🌌 Lumina — AI Agent & Developer Reference Guide
 
+## Compatibility direction — 2026-12-05
+
+Lumina currently has one user. Backward compatibility with old Lumina clients,
+versions and obsolete interfaces is not a project goal: identify and remove
+unnecessary compatibility paths rather than maintaining them by default. Keep
+current user data and actively used features intact; a format migration, when
+needed, must preserve that data. Current provider contracts and runtime/platform
+requirements are not automatically obsolete merely because they involve compatibility.
+
 ## Project-wide objective and standing coding prompt — Alex, 2026-11-23
 
 Lumina is much more than a screensaver or ambient-display project. A secondary, possibly primary, objective is to be a shining example of declarative code and expert functional programming using modern language constructs. This is a project-wide design and acceptance objective for all code, not a temporary refactoring phase or a backend-only convention.
@@ -94,10 +103,10 @@ lumina/
 ## Core contracts and source ownership
 
 - **Domain and transports:** REST owns durable mutations; Socket.IO owns live
-  snapshots/status and explicit compatibility shims. Decode commands at the
+  snapshots/status. Retire obsolete compatibility shims. Decode commands at the
   boundary, keep business rules in `server/domain`, and interpret ordered effects
   in the existing shell. Preserve native lookup/coercion/failure behavior while
-  adding type contracts; do not replace compatibility data with silent validation.
+  adding type contracts; do not silently discard existing user data.
 - **State and persistence:** use the shared state/snapshot contracts rather than
   inventing local shapes. Retain unvalidated feed metadata and aliases where the
   current boundary permits them. Collection writes use read-merge-write and atomic
@@ -129,8 +138,8 @@ lumina/
   metadata and signed-URL behavior. Crawlers use descriptive user agents and varied
   requests, not browser impersonation. Environment profiles select one adapter;
   normalized sensor/history consumers must not become device-specific. Existing
-  REST environment/history/export and legacy compatibility contracts remain in
-  routes/services and regression tests. Weather uses local configuration, optional
+  Current REST environment/history/export behavior remains in routes/services
+  and regression tests. Retire obsolete legacy interfaces. Weather uses local configuration, optional
   geolocation and its documented fallback. Secrets remain private configuration.
 - **UI and styling:** preserve mobile/TV modes, immutable Image Feeds panel
   preferences and transient focus semantics. Pointer drag reordering remains

@@ -8625,12 +8625,61 @@ async function runPhotoBootstrapSafety(browser) {
   console.log('PASS: server-owned bootstrap preserves newer playback and selects only the current feed');
 }
 
+async function runRestOnlyCredentialJourney(browser) {
+  await withFixture(browser, async ({page,fixture}) => {
+    const admin=await page.context().newPage(), frames=[];
+    let connected=false;
+    admin.on('console', message => { if(message.text()==='Connected to Lumina Sync Server') connected=true; });
+    admin.on('websocket', socket => socket.on('framesent', frame => frames.push(String(frame.payload))));
+    let status=404, malformed=false;
+    await admin.route('**/api/admin/secrets/**', route => {
+      const secret=new URL(route.request().url()).pathname.split('/').at(-1);
+      return route.fulfill({status, json:status !== 200 ? {error:'Fixture unavailable'}
+        : malformed ? {} : {success:true,secret,configured:true,state:{...fixture.state,
+          [secret==='useapi-token'?'hasUseApiToken':'hasTumblrApiKey']:true}}});
+    });
+    try {
+      await admin.goto(fixture.url+'/?mode=remote');
+      await expect.poll(()=>connected).toBe(true);
+      await expect.poll(()=>frames.length).toBeGreaterThan(0);
+      await admin.getByRole('button',{name:'System',exact:true}).click();
+      for (const entry of [
+        {card:'Midjourney Integration',button:'Update Midjourney Token',value:'fixture-token',
+          failure:'Token save not confirmed',success:'Token saved and loaded successfully',connected:'Connected (UseAPI)'},
+        {card:'Tumblr API Integration',button:'Update Tumblr API Key',value:'fixture-key',
+          failure:'Tumblr key save not confirmed',success:'Tumblr API key saved',connected:'Connected (Tumblr Tags)'}
+      ]) {
+        const card=admin.locator('.remote-card').filter({hasText:entry.card}),input=card.locator('input');
+        const send=async expected=>{
+          const observed=admin.waitForResponse(response=>response.request().method()==='POST'
+            && new URL(response.url()).pathname.startsWith('/api/admin/secrets/'));
+          await card.getByRole('button',{name:entry.button}).click();
+          assert.equal((await observed).status(),expected);
+        };
+        status=404;await input.fill(entry.value);await send(404);
+        await expect(card.getByText(entry.failure,{exact:false})).toBeVisible();
+        await expect(input).toHaveValue(entry.value);
+        status=200;malformed=true;await send(200);
+        await expect(card.getByText(entry.failure,{exact:false})).toBeVisible();
+        await expect(input).toHaveValue(entry.value);
+        malformed=false;await send(200);
+        await expect(card.getByText(entry.success,{exact:false})).toBeVisible();
+        await expect(input).toHaveValue('');
+        await expect(card.getByText(entry.connected,{exact:false})).toBeVisible();
+      }
+      assert(!frames.some(frame=>/save-useapi-token|save-tumblr-api-key/.test(frame)), 'no legacy credential socket write');
+    } finally { await admin.close(); }
+  });
+  console.log('PASS: credential REST 404 retains draft, success clears it, no legacy socket writes');
+}
+
 async function main() {
   const browser = await chromium.launch({
     executablePath: process.env.LUMINA_CHROMIUM_PATH || '/usr/bin/chromium-browser',
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if(process.env.LUMINA_TEST_ONLY_REST_ONLY_CREDENTIALS==='1'){await runRestOnlyCredentialJourney(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_PHOTO_BOOTSTRAP==='1'){await runPhotoBootstrapSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SLIDESHOW_OFFLINE==='1'){await runOfflineSlideshow(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_FEEDS_BLOCKED_STORAGE==='1'){await runImageFeedsBlockedStorage(browser);return;}
