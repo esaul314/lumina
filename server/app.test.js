@@ -1827,8 +1827,8 @@ for (const fail of [true, false]) {
       assert.equal(visible.message, job.error, 'client retains partial-application warning');
       assert.deepEqual(f.disk(), prior);
       assert.equal(broadcasts, 0);
-      assert(events.some(({event,payload}) => event === 'recrawl-complete' && payload.success === false));
-      assert(!events.some(({event,payload}) => event === 'recrawl-complete' && payload.success === true));
+      assert(events.some(({event,payload}) => event === 'job-status' && payload.status === 'failed'));
+      assert(!events.some(({event}) => event === 'recrawl-complete'));
     } else {
       assert.equal(f.disk().feeds.A[0].url, 'fresh-fixture');
       assert.equal(broadcasts, 1);
@@ -1891,9 +1891,9 @@ test('recrawl after failed save does not imply a no-update pass saved the in-mem
   assert.match(retry.progress.message, /not saved by this pass/i);
   assert.equal(f.writes(), 1, 'no new implicit persistence');
   assert.deepEqual(f.disk(), before);
-  const legacy = events.filter(({event}) => event === 'recrawl-complete').at(-1).payload;
-  assert.equal(legacy.success, true);
-  assert.equal(legacy.message, retry.progress.message);
+  const published = events.filter(({event}) => event === 'job-status').at(-1).payload;
+  assert.equal(published.status, 'succeeded');
+  assert.equal(published.progress.message, retry.progress.message);
   const { createRecrawlFeedback, observeRecrawlEvent } = await loadJobStatus();
   const visible = observeRecrawlEvent(createRecrawlFeedback(), 'job-status', retry);
   assert.equal(visible.message, retry.progress.message);

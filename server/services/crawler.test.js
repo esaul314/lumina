@@ -130,7 +130,7 @@ test('malformed Unsplash response preserves good rows and reaches the recrawl wa
   assert.ok(collections.A.some(photo => photo.url.includes('unsplash.com/safe')));
   assert.ok(collections.A.some(photo => photo.url.endsWith('healthy.jpg')));
   assert.equal(collections.A[0].comment, 'Keep me');
-  assert.match(events.findLast(({event}) => event === 'recrawl-complete').payload.message, /malformed-response/);
+  assert.match(events.findLast(({event}) => event === 'job-status').payload.progress.message, /malformed-response/);
 });
 
 test('successful Unsplash results survive a later HTTP rejection in the same query', async () => {
