@@ -14,6 +14,11 @@ pure transformations and composition while keeping side effects explicit.
 
 ### Opt-in manual-feed pilot
 
+Development source 1.1.102-dev.0 allows Google-photo selections observed in a
+saved manual-feed Gallery to use the existing feed creation and maintenance
+flows. The owner rechecks current membership and Google identity; this is not a
+cross-feed atomic transaction. This development increment is not deployed.
+
 Version 1.1.101 adds a Gallery scope for saved manual feeds, including feeds
 with playback disabled. Unavailable or ambiguous references make the scope
 unavailable rather than silently showing a partial feed. Scope observations do
