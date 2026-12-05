@@ -34,7 +34,12 @@ rendered by Lumina. Your images, widgets, and layout will be your own.*
   rate supported local images right in the Gallery, exclude images, save
   favourites, adjust crops, manage feeds and schedules, and keep private notes.
   Gallery rating uses the existing local curation controls; provider-owned or
-  mixed-source images remain read-only.
+  mixed-source images remain read-only. Batch changes are separately guarded per
+  image. An optional recovery report can retain a snapshot of image URLs and
+  titles in the browser tab across reloads; same-origin scripts can read it.
+  Clear it on shared devices. Restoring a report never applies changes: remaining
+  items must be re-reviewed against current state before an explicit save. The
+  report is not a durable image identity or a guarantee across tab closure.
 - **Mix your sources.** Configure image pools using sources such as Reddit,
   Tumblr, Unsplash, Wallhaven, Picsum, Bing, NASA APOD, and museum collections,
   or select images with Google Photos Picker. Availability, provider policies,
