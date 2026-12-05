@@ -182,6 +182,13 @@ function createApplication() {
 
   app.use(access.middleware);
   app.use(express.json());
+  // Private search terms may appear in JSON parser diagnostics; never forward them.
+  app.use((error, req, res, next) => {
+    const path = req.path.toLowerCase().replace(/\/+$/, '');
+    if (req.method !== 'POST' || !['/api/admin/permanent-gallery', '/api/admin/permanent-gallery-selection'].includes(path)) return next(error);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(error?.status === 413 ? 413 : 400).json({error:'Invalid gallery request.'});
+  });
 
   // Serve client built static production files
   app.use(express.static(path.join(rootDir, 'client/dist')));
@@ -727,6 +734,7 @@ function createApplication() {
     ...(process.env.LUMINA_MANUAL_FEEDS_DIR ? { getExternalCollections, isManualCategory, readManualGallery } : {}),
     readPhotoComment: (photo) => photoComments.read(photo),
     readPhotoCommentKeys: () => photoComments.keys(),
+    readPhotoCommentEntries: () => photoComments.entries(),
     readOccurrenceCuration: url => readOccurrenceView({...curationContext(url),url},readPhotoCuration),
     writeOccurrenceCuration: input => {
       if (!input || typeof input !== 'object' || typeof input.savedExpected !== 'string'

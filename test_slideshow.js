@@ -223,7 +223,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
       });
     },
     readPhotoCuration:url => fixtureCodec.readPhotoCuration({...curationOptions(url),url}).current,
-    readPhotoComment: row => commentStore.read(row), readPhotoCommentKeys: () => commentStore.keys(), getWeatherData: () => weather, setWeatherData() {},
+    readPhotoComment: row => commentStore.read(row), readPhotoCommentKeys: () => commentStore.keys(), readPhotoCommentEntries: () => commentStore.entries(), getWeatherData: () => weather, setWeatherData() {},
     getEnvironmentData: () => {
       if (!environmentControl) return { enabled: false };
       if (environmentControl.fail) throw new Error('Fixture environment unavailable');
@@ -4737,7 +4737,7 @@ async function runGalleryManualFeeds(browser) {
 async function runGalleryCommentPresence(browser) {
   const photos=Array.from({length:52},(_,i)=>({...photo('comment-filter-'+i),title:'Comment image '+String(i).padStart(3,'0'),loved:true}));
   await withFixture(browser,async({page,fixture})=>{
-    for(let i=0;i<30;i++)fixture.commentStore.write(photos[i],'PRIVATE SENTINEL','');
+    for(let i=0;i<30;i++)fixture.commentStore.write(photos[i],i===0?'Café atelier PRIVATE SENTINEL':'PRIVATE SENTINEL','');
     const remote=await page.context().newPage(),writes=[];
     remote.on('request',request=>{const u=new URL(request.url());if(!['GET','HEAD'].includes(request.method())&&!u.pathname.startsWith('/socket.io/'))writes.push(request.method());});
     try {
@@ -4759,9 +4759,33 @@ async function runGalleryCommentPresence(browser) {
       await filter.selectOption('present');await expect(gallery.getByRole('alert')).toContainText('Comment-presence filter is unavailable');
       await remote.unroute('**/api/admin/permanent-gallery?*');await gallery.getByRole('button',{name:'Retry collection'}).click();
       await expect(gallery.locator('p[role="status"]')).toContainText('30 matching');assert.deepEqual(writes,[]);
+      const searches=[];
+      remote.on('request',request=>{
+        const url=new URL(request.url());
+        if(url.pathname.includes('/api/admin/permanent-gallery')) searches.push({method:request.method(),url:request.url(),body:request.postData()});
+      });
+      await remote.setViewportSize({width:320,height:800});
+      await gallery.getByLabel('Search private comments').check();
+      await gallery.getByRole('searchbox',{name:'Search images'}).fill('cafe atelier');
+      await gallery.getByRole('button',{name:'Search images'}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('1 matching');
+      await expect(grid.getByRole('button',{name:'Open Comment image 000',exact:true})).toBeVisible();
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      await gallery.getByText('More options',{exact:true}).click();
+      const previewResponse=remote.waitForResponse(response=>new URL(response.url()).pathname==='/api/admin/permanent-gallery-selection' && response.request().method()==='POST');
+      await gallery.getByRole('button',{name:'Preview all matching images'}).click();
+      const preview=await previewResponse;assert.equal(preview.status(),200);const body=await preview.text();
+      assert(!body.includes('PRIVATE SENTINEL'));assert(!body.includes('url:/fixtures/'));
+      await expect(gallery.getByRole('region',{name:'Matching image preview'})).toContainText('1 observed matches');
+      assert(searches.some(request=>request.method==='POST' && JSON.parse(request.body).q==='cafe atelier'));
+      assert(searches.every(request=>!request.url.includes('cafe') && !request.url.includes('atelier')));
+      await gallery.getByLabel('Search private comments').uncheck();
+      await expect(gallery.getByRole('searchbox',{name:'Search images'})).toHaveValue('');
+      await expect(gallery.locator('p[role="status"]')).toContainText('30 matching');
+      assert(searches.every(request=>!request.url.includes('cafe') && !request.url.includes('atelier')));
     } finally {await remote.close();}
   },photos);
-  console.log('PASS: private comment presence, paging, selection, old-server mismatch and no writes');
+  console.log('PASS: private comment presence and private search, paging, selection and no URL query leakage');
 }
 
 async function runGalleryScoreRange(browser) {

@@ -133,6 +133,7 @@ const buildWeatherResponse = buildWeatherDataSnapshot;
  *   readPhotoCuration?: (url: string) => Record<string, unknown>,
  *   readPhotoComment?: (photo: Record<string, unknown>) => {key: string, comment: string},
  *   readPhotoCommentKeys?: () => Set<string>,
+ *   readPhotoCommentEntries?: () => Map<string,string>,
  *   broadcastStateSync?: () => void
  * }} RoutesEnvironment
  */
@@ -195,6 +196,7 @@ module.exports = function configureRoutes({
   broadcastStateSync,
   readPhotoComment,
   readPhotoCommentKeys,
+  readPhotoCommentEntries,
   readOccurrenceCuration,
   writeOccurrenceCuration,
   readPhotoCuration = /** @type {((url:string)=>Record<string,unknown>)|undefined} */ (undefined)
@@ -798,28 +800,44 @@ module.exports = function configureRoutes({
   ));
 
   // ponytail: both views use the same projection; selection is one bounded observation.
-  const galleryRoute = selection => createAsyncRoute(async (req, res) => {
-    const paging = galleryPageRequest(req.query);
-    if (!paging) return sendError(res, 400, 'Invalid gallery scope, query, sort or paging (maximum 60 rows).');
+  const galleryRoute = (selection, privateSearch = false) => createAsyncRoute(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    let commentKeys;
-    if (paging.commentPresence !== 'any') {
-      try {
-        // The owner is synchronous, keeping comment and gallery observations in one event-loop turn.
-        commentKeys = typeof readPhotoCommentKeys === 'function' ? readPhotoCommentKeys() : null;
-        if (!(commentKeys instanceof Set)) return sendError(res, 503, 'Comment presence unavailable.');
-      } catch { return sendError(res, 503, 'Comment presence unavailable.'); }
+    if (privateSearch && (Object.keys(req.query).length || !isObject(req.body) || req.body.privateCommentSearch !== true)
+      || !privateSearch && Object.hasOwn(req.query, 'privateCommentSearch')) {
+      return sendError(res, 400, 'Invalid gallery search mode.');
     }
-    const result = projectPermanentGallery({ collections, commentKeys,
+    const paging = galleryPageRequest(privateSearch ? req.body : req.query);
+    if (!paging) return sendError(res, 400, 'Invalid gallery scope, query, sort or paging (maximum 60 rows).');
+    let commentKeys, privateCommentEntries;
+    if (privateSearch || paging.commentPresence !== 'any') {
+      try {
+        // Both observations are synchronous; private values never enter the response.
+        if (privateSearch) {
+          privateCommentEntries = typeof readPhotoCommentEntries === 'function' ? readPhotoCommentEntries() : null;
+          if (!(privateCommentEntries instanceof Map) || [...privateCommentEntries.values()].some(value => typeof value !== 'string')) {
+            return sendError(res, 503, 'Private comment search unavailable.');
+          }
+          if (paging.commentPresence !== 'any') commentKeys = new Set(privateCommentEntries.keys());
+        } else {
+          commentKeys = typeof readPhotoCommentKeys === 'function' ? readPhotoCommentKeys() : null;
+          if (!(commentKeys instanceof Set)) return sendError(res, 503, 'Comment presence unavailable.');
+        }
+      } catch { return sendError(res, 503, 'Private comment search unavailable.'); }
+    }
+    const result = projectPermanentGallery({ collections, commentKeys, privateCommentEntries,
       googlePhotos: googlePhotos.getCachedMediaItems({ readOnly: true, includeUnavailable: true, preserveMembership: true }),
       manualGallery: typeof readManualGallery === 'function' ? readManualGallery(paging.scope) : undefined,
       excludedKeywords: state.excludedKeywords, ...paging, ...(selection ? {page: 1, pageSize: 200} : {}) });
     if (selection && result.status !== 'available') return sendError(res, 409, 'Library unavailable for selection.');
     if (selection && result.matching > 200) return sendError(res, 409, 'More than 200 matches; narrow the query.');
-    return res.json(selection ? { ...result, capability: 'bounded-gallery-observation-v1' } : result);
-  });
+    const response = privateSearch ? {...result, privateCommentSearch:true} : result;
+    return res.json(selection ? { ...response, capability: 'bounded-gallery-observation-v1' } : response);
+  }, (res, error) => privateSearch ? sendError(res, 503, 'Private comment search unavailable.')
+    : sendError(res, 500, toErrorMessage(error)));
   app.get('/api/admin/permanent-gallery', galleryRoute(false));
   app.get('/api/admin/permanent-gallery-selection', galleryRoute(true));
+  app.post('/api/admin/permanent-gallery', galleryRoute(false, true));
+  app.post('/api/admin/permanent-gallery-selection', galleryRoute(true, true));
 
   // A delayed browser request must never nominate an out-of-date photo.
   // The current feed and the empty-state check belong to the server.

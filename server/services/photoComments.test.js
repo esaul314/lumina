@@ -52,6 +52,8 @@ test('durable create/read/edit/clear survives reconstruction without changing ph
   assert.equal(store.read(photo).comment, '');
   write(store, photo, '  My note  ');
   assert.equal(createPhotoCommentStore({ jsonPath }).read(photo).comment, 'My note');
+  assert.equal(store.entries().get(photoCommentKey(photo)), 'My note');
+  store.entries().clear(); assert.equal(store.read(photo).comment, 'My note');
   write(store, { ...photo, category: 'B' }, 'Edited');
   assert.equal(store.read(photo).comment, 'Edited');
   assert.deepEqual(JSON.parse(fs.readFileSync(jsonPath)).feeds, original.feeds);

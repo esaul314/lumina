@@ -2916,6 +2916,23 @@ test('preview route refuses premium aliases and accepts eligible stored photos',
 });
 
 
+test('private gallery JSON errors never echo or log parser diagnostics', async t => {
+  const app=appFixture('test',{realTransport:true,realApp:true,port:0}).exports.createApplication();
+  t.after(()=>app.stopServer());
+  await new Promise(resolve=>app.server.listen(0,resolve));
+  const origin=`http://127.0.0.1:${app.server.address().port}`, errors=[];
+  const previous=console.error;console.error=(...args)=>errors.push(args.join(' '));
+  try {
+    for(const path of ['/api/admin/permanent-gallery','/api/admin/permanent-gallery-selection','/API/ADMIN/PERMANENT-GALLERY/']) {
+      const response=await fetch(origin+path,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},
+        body:'{"q":PRIVATE_SENTINEL'});
+      assert.equal(response.status,400);assert.equal(response.headers.get('cache-control'),'no-store');
+      assert(!(await response.text()).includes('PRIVATE_SENTINEL'));
+    }
+    assert(!errors.join(' ').includes('PRIVATE_SENTINEL'));
+  } finally {console.error=previous;}
+});
+
 test('real app owns optional private manual feeds, origin boundary and shutdown', async t => {
   const os = require('node:os'), { randomUUID } = require('node:crypto');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-app-manual-'));
