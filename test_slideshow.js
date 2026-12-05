@@ -5227,6 +5227,71 @@ async function runGalleryInspector(browser) {
   console.log('PASS: photo-first Gallery inspector persistent navigation, held page retry/close, exact context and nonmutating empty recovery');
 }
 
+// Synthetic loopback measurements are diagnostic, not a physical-client budget.
+async function runGalleryLargePerformance(browser) {
+  await withFixture(browser,async ({page,fixture})=>{
+    const sizes=[1500,10000];
+    for (const size of sizes) fixture.collections[`Large${size}`]=Array.from({length:size},(_,index)=>({
+      ...photo(`bulk-${size}-${index}`),title:`Image ${size} ${String(index).padStart(5,'0')}`,loved:true
+    }));
+    const remote=await page.context().newPage(), samples=[];
+    const imageRequests=[], mutations=[];
+    remote.on('request',request=>{
+      const path=new URL(request.url()).pathname;
+      if(path.startsWith('/fixtures/bulk-')) imageRequests.push(request.url());
+      if ((path.startsWith('/api/admin/') || path === '/api/state') && !['GET','HEAD','OPTIONS'].includes(request.method())) mutations.push(path);
+    });
+    try {
+      await remote.setViewportSize({width:375,height:850});
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery'), scope=gallery.getByLabel('Library');
+      await expect(scope).toBeVisible();
+      const writes=fixture.persistence.collections.length, mutationStart=mutations.length, persisted=JSON.stringify(fixture.readPersisted());
+      for (let trial=0;trial<3;trial++) for (const size of sizes) {
+        const id=`local:Large${size}`, start=performance.now();
+        const matchingImages=()=>imageRequests.filter(url=>new URL(url).pathname.startsWith(`/fixtures/bulk-${size}-`)).length;
+        const beforeImages=matchingImages();
+        const response=remote.waitForResponse(result=>{
+          const url=new URL(result.url());return url.pathname==='/api/admin/permanent-gallery' && url.searchParams.get('scope')===id && result.status()===200;
+        });
+        await scope.selectOption(id);
+        const result=await response, body=await result.body(), data=JSON.parse(body.toString());
+        await expect(gallery.getByRole('button',{name:`Open Image ${size} 00000`,exact:true})).toBeVisible();
+        const usefulMs=Math.round(performance.now()-start), dom=await gallery.locator('.permanent-gallery-grid > li').count();
+        assert.equal(data.matching,size);assert.equal(data.photos.length,24);assert.equal(dom,24);
+        assert.ok(data.photos.length<=60 && dom<=60,'Gallery page and DOM remain bounded');
+        const checkbox=gallery.getByRole('checkbox',{name:`Select Image ${size} 00000`,exact:true});
+        const selectedAt=performance.now();await checkbox.check();await expect(checkbox).toBeChecked();
+        const selectionMs=Math.round(performance.now()-selectedAt);await checkbox.uncheck();
+        samples.push({size,trial:trial+1,usefulMs,selectionMs,decodedJsonBytes:body.length,rows:data.photos.length,dom,imageRequestsThroughSelection:matchingImages()-beforeImages});
+      }
+      const pageResponse=remote.waitForResponse(result=>{
+        const url=new URL(result.url());return url.pathname==='/api/admin/permanent-gallery' && url.searchParams.get('scope')==='local:Large10000' && url.searchParams.get('page')==='2' && result.status()===200;
+      });
+      await gallery.getByRole('button',{name:'Next page',exact:true}).click();
+      const second=await (await pageResponse).json();
+      assert.equal(second.page,2);assert.equal(second.photos.length,24);assert.equal(second.photos[0].title,'Image 10000 00024');
+      await gallery.locator('details').filter({hasText:'Sort & filters'}).locator('summary').click();
+      const sortedResponse=remote.waitForResponse(result=>{
+        const url=new URL(result.url());return url.pathname==='/api/admin/permanent-gallery' && url.searchParams.get('sort')==='title-desc' && result.status()===200;
+      });
+      await gallery.getByLabel('Sort images').selectOption('title-desc');
+      const sorted=await (await sortedResponse).json();
+      assert.equal(sorted.page,1);assert.equal(sorted.photos.length,24);assert.equal(sorted.photos[0].title,'Image 10000 09999');
+      const oversized=await page.request.get(fixture.url+'/api/admin/permanent-gallery?pageSize=61');
+      assert.equal(oversized.status(),400,'oversized page request is rejected');
+      assert.equal(fixture.persistence.collections.length,writes,'no generic snapshot writes');
+      assert.deepEqual(mutations.slice(mutationStart),[],'browsing and selection send no admin/state mutations');
+      assert.equal(JSON.stringify(fixture.readPersisted()),persisted,'fixture-backed persisted collection is unchanged');
+      fs.writeFileSync(path.join(captureDirectory,'gallery-large-performance.json'),JSON.stringify({viewport:'375x850',transport:'isolated loopback',generatedRows:11500,pageAndSortChecked:true,oversizedRejected:true,samples},null,2),{flag:'wx'});
+      console.log('GALLERY_LARGE_MEASUREMENTS '+JSON.stringify(samples));
+    } finally {await remote.close();}
+  });
+  console.log('PASS: synthetic large Gallery pagination remains bounded without curation writes');
+}
+
 async function runGalleryExperience(browser){
   await galleryExperienceFixture(browser,async({remote,gallery,fixture})=>{
     await remote.emulateMedia({reducedMotion:'reduce'});
@@ -8624,6 +8689,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_GALLERY_ORIENTATION==='1'){await runGalleryOrientation(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_ADDED==='1'){await runGalleryAddedSort(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SCOPES==='1'){await runScopedGallery(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_PERFORMANCE==='1'){await runGalleryLargePerformance(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BROWSE==='1'){await runGalleryExperience(browser);return;}
     if(process.env.LUMINA_GALLERY_PROTOTYPES==='1'){await runGalleryPrototypes(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_UX==='1'){await runGalleryUx(browser);return;}
