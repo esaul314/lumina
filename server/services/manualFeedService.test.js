@@ -243,6 +243,15 @@ test('incomplete or invalid playback inventory fails closed, and empty inventory
   assert.deepEqual(empty.playbackSnapshot(),{collections:{},availability:{}});
 });
 
+test('playback inventory rejects disabled or malformed feeds before resolving sources', () => {
+  const id='00000000-0000-4000-8000-000000000001';
+  const feed={id,playbackEnabled:false,members:[{source:'google',id:'g1'}]};
+  for (const inventory of [[feed], [null], [{...feed,playbackEnabled:undefined}]]) {
+    const service=createManualFeedService({store:{readEnabled:()=>inventory},observeOwners:()=>assert.fail('must not read')});
+    assert.throws(()=>service.playbackSnapshot(),/inventory unavailable/);
+  }
+});
+
 test('explicit enable revalidates Google ownership; disable remains available when the source fails', t => {
   const {randomUUID}=require('node:crypto'),f=fixture(t),owners=sourceOwners();
   owners.google.items=[{id:'g1',url:'/api/google-photos/media/g1?w=100'}];f.update(owners);
