@@ -7,7 +7,7 @@
 
 /**
  * The server job envelope is deliberately local to the client boundary. The
- * transport may still deliver a legacy or partially populated payload, while
+ * transport may deliver a partially populated payload, while
  * the projection below gives both supported job types one stable vocabulary.
  *
  * @typedef {object} JobStatusEvent
@@ -18,7 +18,6 @@
  * @property {string=} error
  */
 
-/** @typedef {{success?: boolean, count?: number, error?: string, message?: string}} LegacyRecrawlCompletion */
 /** @typedef {{status: 'loading'|'success'|'error', message: string, count?: number, reset?: boolean}} JobStatusUpdate */
 /** @typedef {{type: JobType|undefined, update: JobStatusUpdate|null}} JobEventProjection */
 
@@ -87,7 +86,7 @@ export function projectJobStatus(job) {
 }
 
 /**
- * Normalize the modern and mixed-version job event envelopes into one pure
+ * Normalize the current job event envelope into one pure
  * projection. The caller still owns applying the update to its view target.
  *
  * @param {string} event
@@ -100,20 +99,6 @@ export function projectJobEvent(event, payload) {
     return {
       type: job?.type,
       update: projectJobStatus(job)
-    };
-  }
-
-  if (event === 'recrawl-complete') {
-    const completion = /** @type {LegacyRecrawlCompletion|null|undefined} */ (payload);
-    return {
-      type: 'recrawl',
-      update: projectJobStatus({
-        type: 'recrawl',
-        status: completion?.success ? 'succeeded' : 'failed',
-        progress: { message: typeof completion?.message === 'string' ? completion.message : undefined },
-        result: { visibleCount: completion?.count },
-        error: completion?.error
-      })
     };
   }
 
@@ -162,21 +147,13 @@ const observeRecrawlJob = (current, value) => {
     job, revision: current.revision + 1 };
 };
 
-/** Keep modern identity/progress authoritative over the duplicate unscoped legacy completion.
- * Legacy-only daemons still have a useful completion path; it cannot identify/order separate jobs.
- * @param {RecrawlFeedback} current @param {string} event @param {unknown} payload @returns {RecrawlFeedback}
- */
-export const observeRecrawlEvent = (current, event, payload) => {
-  if (event === 'job-status') return observeRecrawlJob(current, payload);
-  if (event !== 'recrawl-complete' || current.job || !jobRecord(payload) || typeof payload.success !== 'boolean') return current;
-  const update = projectJobEvent(event, payload)?.update;
-  if (!update) return current;
-  return { ...current, status: update.status, message: typeof update.message === 'string' ? update.message : 'Recrawl result unavailable.', count: Number.isInteger(payload.count) && payload.count >= 0 ? payload.count : null,
-    revision: current.revision + 1 };
-};
+/** Admit identified job events only. @param {RecrawlFeedback} current @param {string} event @param {unknown} payload @returns {RecrawlFeedback} */
+export const observeRecrawlEvent = (current, event, payload) => (
+  event === 'job-status' ? observeRecrawlJob(current, payload) : current
+);
 
 /** Settle the request against the latest committed event, not a stale render or receipt alone.
- * A null receipt includes the existing404 socket fallback; absence is not proof of failure.
+ * An absent receipt is not proof that the request failed.
  * @param {RecrawlFeedback} current @param {object} request @param {unknown} response @returns {RecrawlFeedback}
  */
 export const finishRecrawlRequest = (current, request, response) => {

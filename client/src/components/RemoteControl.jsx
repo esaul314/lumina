@@ -310,38 +310,35 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
       }
     };
 
-    const jobEventHandlers = ['job-status', 'recrawl-complete'].map((event) => {
-      const handleJobEvent = (payload) => {
-        setRecrawl(current => observeRecrawlEvent(current, event, payload));
-        const projected = projectJobEvent(event, payload);
-        const pending = visionRequestRef.current;
-        if (projected?.type === 'vision-analysis' && projected.update) {
-          const valid = typeof payload?.id === 'string' && payload.id.trim()
-            && typeof payload.requestedAt === 'string' && Number.isFinite(Date.parse(payload.requestedAt))
-            && ['queued', 'running', 'succeeded', 'failed'].includes(payload.status);
-          if (!valid) {
-            if (pending) pending.ambiguous = true;
-            // ponytail: legacy updates cannot order themselves against an identified job.
-            if (visionObservedRef.current.job) return;
-          } else {
-            const before = visionObservedRef.current;
-            const after = observeRecrawlEvent(before, 'job-status', { ...payload, type: 'recrawl' });
-            if (after === before) return;
-            visionObservedRef.current = after;
-            if (pending) pending.feedback = observeRecrawlEvent(pending.feedback, 'job-status', { ...payload, type: 'recrawl' });
-          }
-          if (pending) pending.seen = true;
+    const handleJobEvent = (payload) => {
+      setRecrawl(current => observeRecrawlEvent(current, 'job-status', payload));
+      const projected = projectJobEvent('job-status', payload);
+      const pending = visionRequestRef.current;
+      if (projected?.type === 'vision-analysis' && projected.update) {
+        const valid = typeof payload?.id === 'string' && payload.id.trim()
+          && typeof payload.requestedAt === 'string' && Number.isFinite(Date.parse(payload.requestedAt))
+          && ['queued', 'running', 'succeeded', 'failed'].includes(payload.status);
+        if (!valid) {
+          if (pending) pending.ambiguous = true;
+          // Unidentified updates cannot order themselves against an identified job.
+          if (visionObservedRef.current.job) return;
+        } else {
+          const before = visionObservedRef.current;
+          const after = observeRecrawlEvent(before, 'job-status', { ...payload, type: 'recrawl' });
+          if (after === before) return;
+          visionObservedRef.current = after;
+          if (pending) pending.feedback = observeRecrawlEvent(pending.feedback, 'job-status', { ...payload, type: 'recrawl' });
         }
-        applyJobUpdate(projected?.type, projected?.update);
-      };
+        if (pending) pending.seen = true;
+      }
+      applyJobUpdate(projected?.type, projected?.update);
+    };
 
-      socket.on(event, handleJobEvent);
-      return [event, handleJobEvent];
-    });
+    socket.on('job-status', handleJobEvent);
 
     return () => {
       clearVisionReset();
-      jobEventHandlers.forEach(([event, handler]) => socket.off(event, handler));
+      socket.off('job-status', handleJobEvent);
     };
   }, [socket]);
 

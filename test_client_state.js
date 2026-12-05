@@ -324,59 +324,19 @@ async function runClientStateTests({
   });
 
 
-  assertTest('modern and legacy recrawl completions retain the same degraded meaning', () => {
+  assertTest('identified recrawl events retain degraded meaning and obsolete completions are ignored', () => {
     const message = 'Feed recrawl completed with warnings: reddit (policy, HTTP 403). Cached photos remain available.';
-    const modern = projectJobEvent('job-status', {
+    const current = projectJobEvent('job-status', {
       type: 'recrawl', status: 'succeeded', progress: { message }, result: { visibleCount: 3 }
     });
-    const legacy = projectJobEvent('recrawl-complete', { success: true, count: 3, message });
-    assert.deepStrictEqual(legacy, modern);
-    assert.strictEqual(legacy.update.message, message);
-    assert.strictEqual(legacy.update.status, 'success');
-    assert.strictEqual(legacy.update.count, 3);
-    assert.strictEqual(projectJobEvent('recrawl-complete', {
-      success: true, message: { unsafe: 'not a text message' }
-    }).update.message, 'Feed recrawl completed successfully.');
-  });
-
-  assertTest('client job event projection normalizes legacy recrawl completion', () => {
-    assert.deepStrictEqual(projectJobEvent('job-status', {
-      type: 'vision-analysis',
-      status: 'running'
-    }), {
-      type: 'vision-analysis',
-      update: {
-        status: 'loading',
-        message: 'Analyzing photo metadata...'
-      }
-    });
-    assert.deepStrictEqual(projectJobEvent('recrawl-complete', {
-      success: true,
-      count: 18
-    }), {
-      type: 'recrawl',
-      update: {
-        status: 'success',
-        count: 18,
-        message: 'Feed recrawl completed successfully.',
-        reset: true
-      }
-    });
-    assert.deepStrictEqual(projectJobEvent('recrawl-complete', {
-      success: false,
-      error: 'Feed source unavailable'
-    }), {
-      type: 'recrawl',
-      update: {
-        status: 'error',
-        message: 'Feed source unavailable',
-        reset: true
-      }
-    });
+    assert.strictEqual(current.update.message, message);
+    assert.strictEqual(current.update.status, 'success');
+    assert.strictEqual(current.update.count, 3);
+    assert.strictEqual(projectJobEvent('recrawl-complete', {success:true,count:3,message}), null);
     assert.strictEqual(projectJobEvent('unknown', {}), null);
-    assert.deepStrictEqual(projectJobEvent('job-status', null), {
-      type: undefined,
-      update: null
+    assert.deepStrictEqual(projectJobEvent('job-status', null), {type:undefined,update:null});
+    assert.deepStrictEqual(projectJobEvent('job-status', {type:'vision-analysis',status:'running'}), {
+      type:'vision-analysis',update:{status:'loading',message:'Analyzing photo metadata...'}
     });
   });
 
@@ -458,24 +418,15 @@ async function runClientStateTests({
     assert.strictEqual(observeRecrawlEvent(running, 'job-status', queued), running);
   });
 
-  assertTest('unorderable tied modern identities and unscoped legacy events are not blindly overwritten by receipts', () => {
+  assertTest('tied job identities and obsolete events do not overwrite a current receipt', () => {
     const token = {}, pending = beginRecrawlRequest(createRecrawlFeedback(), token);
     const terminal = observeRecrawlEvent(pending, 'job-status', recrawlJob('succeeded', { result: { visibleCount: 9 } }));
     const tied = finishRecrawlRequest(terminal, token, { job: recrawlJob('queued', { id: 'tied-other' }) });
     assert.equal(tied.job.id, terminal.job.id); assert.equal(tied.count, 9);
-    const legacy = observeRecrawlEvent(pending, 'recrawl-complete', { success: true, count: 3 });
-    const unknownOrder = finishRecrawlRequest(legacy, token, { job: recrawlJob('queued') });
-    assert.equal(unknownOrder.job, null); assert.equal(unknownOrder.count, 3); assert.equal(unknownOrder.request, null);
-  });
-
-  assertTest('recrawl legacy-only completion and explicit next request remain compatible while obsolete request tokens are ignored', () => {
-    const request = {}, oldRequest = {}, legacy = observeRecrawlEvent(beginRecrawlRequest(createRecrawlFeedback(), request), 'recrawl-complete', { success: false, error: 'Legacy refused' });
-    const settled = finishRecrawlRequest(legacy, request, null);
-    assert.equal(settled.status, 'error'); assert.equal(settled.message, 'Legacy refused');
-    assert.strictEqual(finishRecrawlRequest(settled, oldRequest, { job: recrawlJob('succeeded') }), settled);
-    const next = {}, pending = beginRecrawlRequest(settled, next);
-    const done = finishRecrawlRequest(pending, next, { job: recrawlJob('queued') });
-    assert.equal(done.status, 'loading'); assert.equal(done.request, null);
+    assert.strictEqual(observeRecrawlEvent(pending, 'recrawl-complete', {success:true,count:3}),pending);
+    const settled = finishRecrawlRequest(pending, token, {job:recrawlJob('queued')});
+    assert.equal(settled.status,'loading');assert.equal(settled.request,null);
+    assert.strictEqual(finishRecrawlRequest(settled, {}, {job:recrawlJob('succeeded')}),settled);
   });
 
   assertTest('photo mutation UI reconciles source-local metadata from the server response', () => {

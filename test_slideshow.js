@@ -2185,12 +2185,13 @@ async function runRecrawlFeedback(browser) {
       const fourth = job('failed', { id: 'recrawl-fixture-4', requestedAt: '2026-11-30T06:00:00.000Z', error: 'Fixture latest failure' });
       emit('job-status', fourth); await expect(status).toContainText('Fixture latest failure');
       await held.abort(); held = null; await expect(action).toHaveAttribute('aria-disabled', 'false'); await expect(status).toContainText('Fixture latest failure');
-      // Cold mixed-version404 fallback uses the existing socket operation exactly once.
+      // A missing REST route must not invoke the obsolete socket mutation.
       mode = 'legacy'; await admin.reload(); await admin.getByRole('button', { name: 'System', exact: true }).click();
-      await action.click(); await expect.poll(() => fixture.count('trigger-recrawl')).toBe(1);
-      await expect(status).toContainText('not confirmed');
-      emit('recrawl-complete', { success: true, count: 3, message: 'Legacy completed with fixture warnings' });
-      await expect(status).toContainText('Legacy completed with fixture warnings'); await expect(status).toContainText('completion: 3');
+      const beforeMissing = writes; await action.click(); await expect.poll(() => writes).toBe(beforeMissing + 1);
+      await expect(status).toContainText('not confirmed'); assert.equal(fixture.count('trigger-recrawl'),0);
+      emit('job-status', job('succeeded', {id:'current-after-404',requestedAt:'2026-11-30T07:00:00.000Z',
+        result:{visibleCount:3},progress:{message:'Current completion with fixture warnings'}}));
+      await expect(status).toContainText('Current completion with fixture warnings'); await expect(status).toContainText('completion: 3');
       mode = 'hold'; await action.click(); await expect.poll(() => held).toBeTruthy();
       await admin.getByRole('button', { name: 'Switch to TV View' }).click();
       await held.fulfill({ status: 202, json: { job: job('succeeded', { id: 'disposed-owner', requestedAt: '2026-11-30T08:00:00.000Z' }) } }); held = null;
@@ -2198,12 +2199,12 @@ async function runRecrawlFeedback(browser) {
       await admin.getByRole('button', { name: 'System', exact: true }).click();
       await expect(status).toContainText('No recrawl observed'); await expect(status).not.toContainText('7');
       fs.writeFileSync(path.join(captureDirectory, 'recrawl-journey.json'), JSON.stringify({ geometry, requests: writes,
-        legacySocketRequests: fixture.count('trigger-recrawl'), noProviderTraffic: true, actualEffects: fixture.persistence.collections.length,
+        obsoleteSocketRequests: fixture.count('trigger-recrawl'), noProviderTraffic: true, actualEffects: fixture.persistence.collections.length,
         warningsVisible: true, receiptAndEventOrdering: true, noAutomaticRetry: true, retainedDraft: true }, null, 2));
       assert.equal(fixture.persistence.collections.length, 0);
     } finally { if (held) await held.abort().catch(() => {}); await admin.close(); }
   });
-  console.log('PASS: recrawl feedback covers refusal, lost receipt, warnings, held and obsolete receipts, legacy fallback, drafts and keyboard');
+  console.log('PASS: recrawl feedback covers refusal, lost receipt, warnings, held and obsolete receipts, 404 without fallback, drafts and keyboard');
 }
 
 async function runRecrawlReceiptOrdering(browser) {

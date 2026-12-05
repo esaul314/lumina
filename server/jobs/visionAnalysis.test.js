@@ -47,7 +47,7 @@ test('best-effort duplicate save emits a safe actionable diagnostic', () => {
   ]));
 });
 
-test('job errors hide arbitrary exceptions in status, replay and legacy events', async () => {
+test('job errors hide arbitrary exceptions in status and replay', async () => {
   const { createRecrawlJobService } = require('./recrawl.js');
   for (const thrown of [new Error('SYNTHETIC_SECRET42'), 'SYNTHETIC_SECRET42', { message: 'SYNTHETIC_SECRET42' }, null]) {
     const events = [];
@@ -58,7 +58,8 @@ test('job errors hide arbitrary exceptions in status, replay and legacy events',
     await service.waitForIdle();
     assert.equal(service.getLatestJob().status, 'failed');
     assert.equal(service.getLatestJob().error, 'Feed recrawl failed.');
-    assert.deepEqual(events.findLast(({ event }) => event === 'recrawl-complete').job, { success: false, error: 'Feed recrawl failed.' });
+    assert.equal(events.findLast(({ event }) => event === 'job-status').job.error, 'Feed recrawl failed.');
+    assert.equal(events.some(({ event }) => event === 'recrawl-complete'), false);
     assert.doesNotMatch(JSON.stringify({ events, replay: service.getLatestJob() }), /SYNTHETIC_SECRET42/);
   }
 });

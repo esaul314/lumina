@@ -9,7 +9,6 @@ const {
   normalizeScopeCategories
 } = require('./jobService.js');
 
-const LEGACY_RECRAWL_COMPLETE_EVENT = 'recrawl-complete';
 const mapCategoryPhoto = curry((category, photo) => ({ ...photo, category }));
 const tagCategoryPhotos = curry((category, photos = []) => photos.map(mapCategoryPhoto(category)));
 const pickRecord = curry((keys, record = {}) => keys.reduce((picked, key) => {
@@ -160,22 +159,6 @@ function createRecrawlJobService({
     startingMessage: 'Starting feed recrawl job...',
     completeMessage: buildRecrawlCompleteMessage,
     failureMessage: 'Feed recrawl failed.',
-    emitTerminal: (job) => {
-      if (job.status === 'succeeded') {
-        io.emit(LEGACY_RECRAWL_COMPLETE_EVENT, {
-          success: true,
-          count: job.result?.visibleCount || 0,
-          ...(job.result?.providerFailures?.length || job.result?.updatedAny === false ? { message: job.progress.message } : {})
-        });
-      }
-
-      if (job.status === 'failed') {
-        io.emit(LEGACY_RECRAWL_COMPLETE_EVENT, {
-          success: false,
-          error: job.error || 'Recrawl failed.'
-        });
-      }
-    },
     execute: (job, emitProgress) => executeRecrawlPass({
       state,
       collections,
@@ -194,7 +177,6 @@ function createRecrawlJobService({
 
 module.exports = {
   JOB_STATUS_EVENT,
-  LEGACY_RECRAWL_COMPLETE_EVENT,
   createRecrawlJobService,
   executeRecrawlPass,
   normalizeScopeCategories

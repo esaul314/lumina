@@ -131,11 +131,7 @@ async function runRecrawlJobTests(assertAsyncTest) {
       ]
     });
 
-    const legacyComplete = emitted.findLast(({ event }) => event === 'recrawl-complete');
-    assert.deepStrictEqual(legacyComplete?.payload, {
-      success: true,
-      count: 2
-    });
+    assert.strictEqual(emitted.some(({event}) => event === 'recrawl-complete'), false);
   });
 
   await assertAsyncTest('recrawl job service reuses an active job instead of spawning overlapping runs', async () => {
@@ -200,11 +196,7 @@ async function runRecrawlJobTests(assertAsyncTest) {
     assert.strictEqual(latestStatus?.status, 'failed');
     assert.strictEqual(latestStatus?.error, 'Feed recrawl failed.');
 
-    const legacyComplete = emitted.findLast(({ event }) => event === 'recrawl-complete');
-    assert.deepStrictEqual(legacyComplete?.payload, {
-      success: false,
-      error: 'Feed recrawl failed.'
-    });
+    assert.strictEqual(emitted.some(({event}) => event === 'recrawl-complete'), false);
   });
 
 
@@ -233,9 +225,9 @@ async function runRecrawlJobTests(assertAsyncTest) {
       assert.match(terminal.progress.message, /warnings: reddit \(policy, HTTP 403\)/);
       assert.strictEqual(terminal.progress.message.includes('not saved by this pass'), !updatedAny);
       assert.ok(terminal.completedAt);
-      const legacy = emitted.findLast(({ event }) => event === 'recrawl-complete').payload;
-      assert.strictEqual(legacy.success, true);
-      assert.strictEqual(legacy.message, terminal.progress.message);
+      const published = emitted.findLast(({ event }) => event === 'job-status').payload;
+      assert.strictEqual(published.status, 'succeeded');
+      assert.strictEqual(published.progress.message, terminal.progress.message);
       assert.strictEqual(persisted, Number(updatedAny));
       assert.strictEqual(collections['Scenic Nature'][0].url, updatedAny ? 'fresh-safe' : 'old-1');
 
@@ -245,7 +237,7 @@ async function runRecrawlJobTests(assertAsyncTest) {
       assert.strictEqual(service.getLatestJob().result.providerFailures, undefined);
       const expected = 'Feed recrawl completed successfully.' + (updatedAny ? '' : ' No new photos; the in-memory feed was not saved by this pass.');
       assert.strictEqual(service.getLatestJob().progress.message, expected);
-      assert.strictEqual(emitted.findLast(({ event }) => event === 'recrawl-complete').payload.message, updatedAny ? undefined : expected);
+      assert.strictEqual(emitted.findLast(({ event }) => event === 'job-status').payload.progress.message, expected);
     });
 
     await assertAsyncTest(`daily feed refresh exposes warnings with updatedAny=${updatedAny} without extra persistence`, async () => {

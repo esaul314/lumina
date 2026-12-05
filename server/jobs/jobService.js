@@ -53,7 +53,6 @@ function normalizeScopeCategories(requestedCategories, collections, fallbackCate
  *   io: { emit: (event: string, payload: any) => void },
  *   getActiveCategories: () => string[],
  *   execute: (job: Record<string, any>, emitProgress: (progress: Record<string, any>) => void) => Promise<any>,
- *   emitTerminal?: (job: Record<string, any>) => void,
  *   now?: () => Date,
  *   createJobId?: () => string,
  *   queuedMessage: string,
@@ -68,7 +67,6 @@ function createAsyncJobService({
   io,
   getActiveCategories,
   execute,
-  emitTerminal = () => {},
   now = () => new Date(),
   createJobId = () => `${type}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
   queuedMessage,
@@ -84,7 +82,6 @@ function createAsyncJobService({
 
   const emitJob = (job) => {
     io.emit(JOB_STATUS_EVENT, job);
-    emitTerminal(job);
   };
 
   const storeJob = (job) => {
