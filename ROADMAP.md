@@ -13,6 +13,16 @@ feeds are under development and are not included in this release. Exemplary
 functional and declarative implementation is a central objective: favor clear
 pure transformations and composition while keeping side effects explicit.
 
+### Development source — manual-feed pilot
+
+Public development source `1.1.100-dev.0` contains an **opt-in,
+experimental** manual-feed pilot; this is not a released or deployed version.
+It stores references rather than copies of source photos and currently supports
+Google Photos references known to Lumina. The advisory ownership lock protects
+only cooperating writers. Production writer custody, backup/restore, rollback
+and physical-client qualification remain open. See the
+[manual-feed pilot notes](docs/manual-feed-pilot.md) before using real data.
+
 Version 1.1.98 adds compact per-image Gallery rating for supported local photos,
 reusing the existing curation and conflict handling; provider-owned and mixed
 images remain read-only. It also refuses an occupied server port instead of
@@ -25,6 +35,23 @@ Participation and visibility should be explicit and privacy-preserving, with
 provider permissions respected; centralized, federated and DHT designs are open
 questions. These ideas are integrated with the roadmap, not automatically the
 next priority or promises of a particular delivery date.
+
+### Later: sharing and visual polish
+
+A discoverable feed such as “Night Mood” could be published with explicit
+visibility and imported by another Lumina user. Sharing might also allow
+eligible images rated 9 or 10, with optional comments, to be browsed within a
+feed or across feeds; later community views could show popular feeds and
+highly or poorly rated images. Preserve individual attribution and local
+changes, and design identity, import/export, consent, revocation and moderation
+before selecting a centralized, federated or peer-to-peer implementation.
+Provider rights and the existing Google Photos publication exclusion remain
+binding; this is a direction, not an available feature.
+
+A later README visual pass should compare the current screenshots with earlier
+visuals and consider more appealing representative content. Existing imagery
+may be reused only after checking for unrelated private details. Neither this
+polish nor the sharing vision automatically changes the current priorities.
 
 ### License decision
 
