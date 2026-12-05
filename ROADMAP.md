@@ -1,8 +1,8 @@
 # Lumina Product Roadmap
 
-## Public release and direction — 1.1.104
+## Public release and direction — 1.1.105
 
-The latest released source is 1.1.104. The server binds
+The latest released source is 1.1.105. The server binds
 to loopback; remote administration requires a separately authenticated HTTPS
 proxy. Google Photos Picker access depends on a valid user grant and provider
 availability. Recovering missing cached images is not guaranteed.
@@ -12,11 +12,21 @@ trustworthy image identity and Gallery curation, and durable manual feeds. Exemp
 functional and declarative implementation is a central objective: favor clear
 pure transformations and composition while keeping side effects explicit.
 
-### In development
+### Local curation in 1.1.105
 
-Version 1.1.105-dev.0 aligns saved occurrence positions and values when runtime
-and saved collections diverge. Such views remain read-only; this does not add
-external-writer coordination or durable photo identity. Not deployed.
+The Gallery can review a batch rating or unrating for up to 20 selected local
+images and then save them individually with existing conditional curation. It
+skips unsupported owners and protected drafts, and reports conflicts, unknown
+outcomes and unattempted items. Saves are not atomic and are not automatically
+retried; the session report is lost when Gallery closes. Batch membership and
+persistent retry records remain future work.
+
+Saved occurrence positions and values remain aligned when runtime and saved
+collections diverge. Conflict views remain read-only; this does not add external-
+writer coordination or durable photo identity. Version 1.1.105 is deployed on
+the reference installation. A headless read-only Gallery review passed; rating
+writes were verified in isolated fixtures, not on the live library. Physical
+clients, an actual rollback and external provider behavior remain unverified.
 
 ### Opt-in manual-feed pilot
 
