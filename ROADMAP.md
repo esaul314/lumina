@@ -25,8 +25,9 @@ obsolete socket credential-write handlers are also removed; REST remains the
 current credential path. Other compatibility code still needs review. The
 current recrawl service and client use identified job-status events instead of a
 duplicate unscoped completion; warning, count and failure status are retained.
-The separate no-dispatch socket shell remains. A new feed also invalidates older
-control revisions for its current store owner; this
+The unused no-dispatch socket shell is also removed; socket setup requires the
+shared dispatcher. Snapshot aliases and saved formats still require review. A new
+feed also invalidates older control revisions for its current store owner; this
 does not prevent a stale create from being replayed after deletion. These source
 changes are not yet deployed, and the wider compatibility audit is not complete.
 
