@@ -1445,6 +1445,22 @@ const withLocalMediaFile = (filePath, flags, operate) => {
     if (fd !== undefined) fs.closeSync(fd);
   }
 };
+/** Observe one safe local cache file without downloading or reading its contents.
+ * A nonempty regular file is not proof of valid image bytes or provider access.
+ * @param {unknown} mediaItemId
+ * @returns {'nonempty'|'missing'|'unavailable'}
+ */
+const inspectLocalMedia = mediaItemId => {
+  try {
+    const filePath = getLocalMediaFilePath(mediaItemId);
+    return withLocalMediaFile(filePath, fs.constants.O_RDONLY, fd => fs.fstatSync(fd).size > 0 ? 'nonempty' : 'missing');
+  } catch (error) {
+    if (mediaErrorCode(error) !== 'ENOENT') return 'unavailable';
+    try { assertLocalMediaDirectory(); return 'missing'; }
+    catch { return 'unavailable'; }
+  }
+};
+
 /**
  * Publish complete content without truncating the visible cache entry.
  * Exclusive same-directory staging is private and never a valid media-id path.
@@ -1723,6 +1739,7 @@ module.exports = {
   difference,
   getOrphanedFiles,
   getLocalMediaFilePath,
+  inspectLocalMedia,
   cleanOrphanedMediaFiles,
   downloadSyncMediaItems
 };

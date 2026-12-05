@@ -1250,3 +1250,35 @@ test('manual Gallery and Google-cache scope agree on recorded membership',t=>{
   assert.deepEqual(manual.photos.map(row=>row.membership),original.photos.map(row=>row.membership));
   assert.equal(fs.readFileSync(f.cache,'utf8'),before);assert.equal(f.calls.length,0);
 });
+
+test('local media inspection distinguishes safe nonempty, missing and unavailable without provider or writes',t=>{
+  const f=fixture(t);
+  fs.writeFileSync(path.join(f.media,'nonempty.jpg'),bytes);
+  fs.writeFileSync(path.join(f.media,'empty.jpg'),'');
+  const outside=path.join(f.directory,'outside.jpg');fs.writeFileSync(outside,bytes);
+  fs.symlinkSync(outside,path.join(f.media,'linked.jpg'));
+  fs.linkSync(outside,path.join(f.media,'hardlinked.jpg'));
+  f.io.length=0;
+  assert.equal(f.inspectLocalMedia('nonempty'),'nonempty');
+  assert.equal(f.inspectLocalMedia('absent'),'missing');
+  assert.equal(f.inspectLocalMedia('empty'),'missing');
+  assert.equal(f.inspectLocalMedia('linked'),'unavailable');
+  assert.equal(f.inspectLocalMedia('hardlinked'),'unavailable');
+  assert.equal(f.inspectLocalMedia('../unsafe'),'unavailable');
+  assert.equal(f.calls.length,0);
+  assert.equal(f.io.some(([method])=>['writeFileSync','unlinkSync','renameSync','mkdirSync'].includes(method)),false);
+});
+
+test('local media inspection treats read errors as unavailable',t=>{
+  const f=fixture(t,{ioEffects:{openSync:()=>{throw Object.assign(new Error('blocked'),{code:'EACCES'});}}});
+  fs.writeFileSync(path.join(f.media,'blocked.jpg'),bytes);
+  assert.equal(f.inspectLocalMedia('blocked'),'unavailable');
+  assert.equal(f.calls.length,0);
+});
+
+
+test('a missing cache directory is unavailable rather than a missing photo',t=>{
+  const f=fixture(t);fs.rmdirSync(f.media);
+  assert.equal(f.inspectLocalMedia('absent'),'unavailable');
+  assert.equal(f.calls.length,0);
+});

@@ -28,7 +28,7 @@ function loadIsolated(filename, dependencies, globals = {}, onImport = () => {},
 }
 // App is executed with closed fixture imports, fake timers and the actual vision
 // job module. No private config load, history DB, provider or service is touched.
-function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport = false, port, collectionWriter, weatherService = {}, sentimentService = {}, environmentRefreshFactory, initialState, snapshotLoader, environmentSettings, environmentRead, historyStore, curationCodec = {}, consoleSink = quiet, visionRestriction, realApp = false, extraEnv = {}, googleIdentityReader, googleAdapter, activeCategoriesLoader, activeCategoryWriter, activeCategoryRead, manualDispatch, realPlayback = false, realDispatcher = false, recrawlModule, crawlFn, visionAnalyze, writerOwner = () => {}, envOnConfigImport = {}, dotenvFile } = {}) {
+function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport = false, port, collectionWriter, weatherService = {}, sentimentService = {}, environmentRefreshFactory, initialState, snapshotLoader, environmentSettings, environmentRead, historyStore, curationCodec = {}, consoleSink = quiet, visionRestriction, realApp = false, extraEnv = {}, googleIdentityReader, googleCacheInspector, googleAdapter, activeCategoriesLoader, activeCategoryWriter, activeCategoryRead, manualDispatch, realPlayback = false, realDispatcher = false, recrawlModule, crawlFn, visionAnalyze, writerOwner = () => {}, envOnConfigImport = {}, dotenvFile } = {}) {
   const captured = {}, timers = [], intervals = [], effects = [], calls = [], imports = [], history = [];
   const hit = name => { calls.push(name); failAt[name]?.(); };
   const state = initialState ?? {};
@@ -105,7 +105,7 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
     } },
     './runtime/idleDaemon.js': { createIdleDaemonRuntime: () => ({ notifyActivity: noop, start: () => hit('idle.start'), stop: () => hit('idle.stop') }) },
     './runtime/kioskControl.js': { createKioskControlRuntime: () => ({ getRuntimeContext: () => ({}), killKioskBrowser: () => hit('kiosk.stop') }) },
-    './services/system.js': {}, './services/weather.js': weatherService, './services/googlePhotos.js': googleAdapter ?? { isGooglePhotoProxyUrl:value=>Boolean(require('./services/googlePhotosCache.js').getGooglePhotoMediaItemId(value)), getCachedMediaItems: options => { captured.googleReadOptions=options; return []; }, getCachedMediaItemsForIdentity: googleIdentityReader },
+    './services/system.js': {}, './services/weather.js': weatherService, './services/googlePhotos.js': googleAdapter ?? { isGooglePhotoProxyUrl:value=>Boolean(require('./services/googlePhotosCache.js').getGooglePhotoMediaItemId(value)), getCachedMediaItems: options => { captured.googleReadOptions=options; return []; }, getCachedMediaItemsForIdentity: googleIdentityReader, inspectLocalMedia: googleCacheInspector },
     './services/sentiment.js': sentimentService, './services/ecowitt.js': { createEcowittRuntime: capture('ecowitt', {}) }, './services/sensorHistory.js': { ...require('./services/sensorHistory.js'), createSensorHistoryStore: options => { hit('history.open'); history.push(options); return historyStore ?? { close: () => hit('history.close'), record: () => hit('history.record') }; } },
     './config/localSettings.js': {}, './services/sensorPlatform.js': { createSensorPlatform: () => ({ read: async () => environmentRead?.(), start: () => hit('sensor.start'), stop: () => hit('sensor.stop') }) },
     './domain/environmentSettings.js': { normalizeEnvironmentSettings: () => environmentSettings ?? ({}), toRuntimeSettings: () => ({}) },
@@ -3598,7 +3598,7 @@ test('Gallery browses a disabled manual feed through the real application owner 
   const dispatches = [];
   const h = appFixture('test', {realTransport:true,realApp:true,port:0,realPlayback:true,
     extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
-    googleIdentityReader:()=>observed,manualDispatch:command=>dispatches.push(command)});
+    googleIdentityReader:()=>observed,googleCacheInspector:id=>id==='g1'?'nonempty':'missing',manualDispatch:command=>dispatches.push(command)});
   const app = h.exports.createApplication();
   await new Promise(resolve=>app.server.listen(0,resolve));
   t.after(async()=>{await app.stopServer();fs.rmSync(directory,{recursive:true,force:true});});
@@ -3607,11 +3607,19 @@ test('Gallery browses a disabled manual feed through the real application owner 
   compileFunction(fs.readFileSync(routeFile,'utf8'),['module','require'],{filename:routeFile})(routeModule,
     name=>name==='./services/googlePhotos.js' ? {getCachedMediaItems:()=>[]} : name==='./services/weather.js' ? {} : nativeRequire(name));
   routeModule.exports({...h.captured.routes,app:app.app});
+  const dbPath=path.join(directory,'manual-feeds.sqlite3');
+  assert.equal(fs.existsSync(dbPath),false);
+  const coldCache=await fetch(origin+'/api/admin/manual-feeds/1d850243-3496-41ed-872b-33845b0980e2/cache');
+  assert.equal(coldCache.status,503);
+  assert.equal(fs.existsSync(dbPath),false,'cache observation must not initialize an absent store');
   const create=await fetch(origin+'/api/admin/manual-feeds',{method:'POST',
     headers:{Origin:origin,'Content-Type':'application/json'},
     body:JSON.stringify({requestId:randomUUID(),name:'Saved set',members:[{source:'google',id:'g2'},{source:'google',id:'g1'}]})});
   assert.equal(create.status,201);
   const feed=await create.json(), scope='manual:'+feed.id;
+  const cache=await fetch(origin+'/api/admin/manual-feeds/'+feed.id+'/cache');
+  assert.equal(cache.status,200);
+  assert.deepEqual(await cache.json(),{capability:'manual-feed-cache-v1',id:feed.id,total:2,nonempty:1,missing:1,unavailable:0});
   assert.equal(feed.playbackEnabled,false);
   const read=()=>fetch(origin+'/api/admin/permanent-gallery?scope='+encodeURIComponent(scope));
   let response=await read(), body=await response.json();

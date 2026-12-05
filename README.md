@@ -40,6 +40,9 @@ rendered by Lumina. Your images, widgets, and layout will be your own.*
   Clear it on shared devices. Restoring a report never applies changes: remaining
   items must be re-reviewed against current state before an explicit save. The
   report is not a durable image identity or a guarantee across tab closure.
+  After checking a saved manual feed's references, an optional local-cache check
+  reports nonempty, missing/empty and unavailable cached files. It does not
+  download photos, validate image contents or establish provider connectivity.
 - **Mix your sources.** Configure image pools using sources such as Reddit,
   Tumblr, Unsplash, Wallhaven, Picsum, Bing, NASA APOD, and museum collections,
   or select images with Google Photos Picker. Availability, provider policies,

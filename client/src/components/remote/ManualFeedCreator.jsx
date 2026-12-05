@@ -44,6 +44,7 @@ const validMovePosition = ({position,from,total}) => {
 
 function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, onObserved, onRenamed, onDeleted, onDuplicate, duplicateLocked, refresh, items, eligible, currentKey }) {
   const [status, setStatus] = useState('');
+  const [showCacheCheck, setShowCacheCheck] = useState(false);
   const [pending, setPending] = useState(false);
   const [renameDraft, setRenameDraft] = useState('');
   const [renameObservation, setRenameObservation] = useState(null);
@@ -241,8 +242,20 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       const result = await checkReferences();
       const reasons = result.exclusionReasons && Object.entries(result.exclusionReasons)
         .map(([reason,count]) => `${count} ${exclusionLabels[reason]}`).join(' · ');
+      setShowCacheCheck(true);
       setStatus(`${result.resolved} of ${result.count} references resolved. Missing: ${result.missing} · ambiguous: ${result.ambiguous} · source unavailable: ${result.unavailable}.${result.local ? ` ${result.local} local reference${result.local === 1 ? '' : 's'} not supported for playback.` : ''} ${result.visibleCount === null ? 'Feed visibility unavailable.' : `${result.visibleCount} of ${result.count} currently visible in this feed alone.`}${reasons ? ` Excluded: ${reasons}.` : ''} This does not verify photo files or provider connectivity; time, preferences and other feeds can change playback.`);
     } catch { setStatus('Reference status unavailable.'); }
+  });
+  const inspectCache = () => perform(async () => {
+    try {
+      const result = await request(path + '/cache');
+      const counts = [result?.nonempty,result?.missing,result?.unavailable];
+      if (result?.capability !== 'manual-feed-cache-v1' || result.id !== feed.id
+        || !Number.isSafeInteger(result.total) || result.total < 1 || result.total > 200
+        || counts.some(count => !Number.isSafeInteger(count) || count < 0 || count > 200)
+        || counts.reduce((sum,count)=>sum+count,0) !== result.total) throw new Error('Invalid cache result.');
+      setStatus(`${result.nonempty} of ${result.total} references have nonempty local cache files. Missing or empty: ${result.missing} · check unavailable: ${result.unavailable}. This does not validate image content, provider access or future playback; a missing cache file does not mean the original is deleted.`);
+    } catch { setStatus('Local cache status unavailable.'); }
   });
   const play = () => perform(async () => {
     try {
@@ -266,6 +279,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     <button type="button" disabled={pending} aria-label={`${feed.playbackEnabled ? 'Disable' : 'Enable'} playback for ${feed.name}`}
       onClick={() => change(!feed.playbackEnabled)}>{feed.playbackEnabled ? 'Disable playback' : 'Enable playback'}</button>
     <button type="button" disabled={pending} aria-label={`Check references for ${feed.name}`} onClick={inspect}>Check references</button>
+    {showCacheCheck && <button type="button" disabled={pending} aria-label={`Check local cache for ${feed.name}`} onClick={inspectCache}>Check local cache</button>}
     {missingReview ? <div>
       <p>These references were not found in Lumina’s retained cache. This can be temporary and does not prove the photos are deleted.</p>
       <ul>{missingReview.missing.map(({reference,position}) => <li key={reference.id} style={{overflowWrap:'anywhere'}}>

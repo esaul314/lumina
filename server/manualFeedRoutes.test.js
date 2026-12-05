@@ -13,7 +13,7 @@ const sources = () => ({
   local: { status: 'available', collections: { Scenic: [{ localReferenceId: 'l1', url: 'secret-url', comment: 'PRIVATE-COMMENT' }] } },
   google: { status: 'available', items: [{ id: 'g1', url: 'private-google-url' }] }
 });
-const fixture = async (t, { missing = false, loseCommit = false, onPlaybackChange } = {}) => {
+const fixture = async (t, { missing = false, loseCommit = false, onPlaybackChange, inspectCachedMedia } = {}) => {
   const db = new DatabaseSync(':memory:'); let fault = false, selected = false, owners = sources();
   const adapter = { prepare: db.prepare.bind(db), exec(sql) {
     const result = db.exec(sql);
@@ -21,7 +21,7 @@ const fixture = async (t, { missing = false, loseCommit = false, onPlaybackChang
     return result;
   } };
   const store = initializeManualFeedStore(adapter);
-  const service = createManualFeedService({ store, observeOwners: () => owners, canDeleteFeed: () => !selected });
+  const service = createManualFeedService({ store, observeOwners: () => owners, canDeleteFeed: () => !selected, inspectCachedMedia });
   const app = express(), server = http.createServer(app);
   const access = createAccessBoundary({ getPort: () => server.address().port });
   app.use(access.middleware); app.use(express.json());
@@ -395,4 +395,16 @@ test('a lost deletion acknowledgement leaves the committed absence visible', asy
   assert.equal(uncertain.status,503);assert.equal(uncertain.body.code,'unconfirmed');
   assert.equal((await f.request('GET',`/${id}`)).status,404);
   assert.equal((await f.request('GET')).body.feeds.length,0);
+});
+
+test('explicit local cache check returns bounded aggregate without private identifiers',async t=>{
+  const f=await fixture(t,{inspectCachedMedia:()=> 'nonempty'});
+  const created=await f.request('POST','',input());
+  const result=await f.request('GET','/'+created.body.id+'/cache');
+  assert.equal(result.status,200);assert.equal(result.cache,'no-store');
+  assert.deepEqual(result.body,{capability:'manual-feed-cache-v1',id:created.body.id,total:2,nonempty:1,missing:0,unavailable:1});
+  assert(!result.raw.includes('g1'));assert(!result.raw.includes('PRIVATE'));assert(!result.raw.includes('secret-url'));
+  assert.equal((await f.request('GET','/'+created.body.id+'/cache',undefined,'https://evil.example')).status,403);
+  assert.equal((await f.request('GET','/unknown/cache')).status,400);
+  assert.equal((await f.request('GET','/1d850243-3496-41ed-872b-33845b0980e2/cache')).status,404);
 });
