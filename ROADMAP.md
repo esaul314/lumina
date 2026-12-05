@@ -3349,6 +3349,15 @@ session inverses with concurrency preconditions versus justified durable history
 never blanket snapshot restore. Undo cannot overwrite newer edits; explain unsupported
 recovery. Safe actions must not accumulate unnecessary confirmation dialogs.
 
+**Undo identity prerequisite:** curation revisions fingerprint current rating
+and permanent-membership projections and owner positions, not mutation history.
+An intervening edit can change and later restore those values (ABA), producing
+the same fingerprint. A reverse patch cannot therefore guarantee that no later
+edit occurred. A matching requested value can also be confirmed without a write
+as an identical retry. Safe undo requires a suitable mutation-identity,
+cooperating-writer and restart/rollback contract; a limited review-and-restore
+action would not establish that guarantee.
+
 #### G8 — Evidence-led options (P2/P3; not first-delivery prerequisites)
 
 **G8.1 — Revisit useful views:** recent scopes/session queries first; named saved
