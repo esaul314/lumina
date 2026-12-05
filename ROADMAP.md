@@ -43,6 +43,15 @@ remained. The fixture does not test real assignment, HTTP/runtime publication,
 provider behavior, a native process restart or independent writers. Local
 playback and durable identity remain open; no milestone is accepted here.
 
+An unwired local-reference assignment owner is now available for synthetic
+qualification. It requires exact saved-byte and runtime observations, a proposed
+UUID, caller-asserted complete reference inventory and source availability, and
+cooperating writer custody. It rejects ambiguous JSON paths and inserts only the
+new field. It can reconcile matching current state after an uncertain rename,
+but cannot prove authorship or prevent ABA; a new process invalidates its tokens.
+Its returned rows are internal data, not an API response. No local UI, feed
+creation, playback or real-data migration is enabled by this prototype.
+
 ### Local curation in 1.1.105
 
 The Gallery can review a batch rating or unrating for up to 20 selected local
