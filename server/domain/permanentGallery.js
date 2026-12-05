@@ -73,10 +73,10 @@ const lexical = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
 /**
  * Shared scope/query projection; never playback filtering or durable identities.
- * @param {{collections: Record<string, unknown>, googlePhotos?: unknown[], manualGallery?: {scopes:{id:string,label:string,status:string}[],photos:unknown[]}, excludedKeywords?: unknown, page: number, pageSize: number, scope?: string, q?: string, sort?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, commentKeys?: Set<string>}} input
+ * @param {{collections: Record<string, unknown>, googlePhotos?: unknown[], manualGallery?: {scopes:{id:string,label:string,status:string}[],photos:unknown[]}, excludedKeywords?: unknown, page: number, pageSize: number, scope?: string, q?: string, sort?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, commentKeys?: Set<string>, privateCommentEntries?: Map<string,string>}} input
  */
 const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery = { scopes: [], photos: [] }, excludedKeywords, page, pageSize,
-  scope = 'permanent', q = '', sort = 'stored', score = 'any', scoreMin = 'any', scoreMax = 'any', membership = 'any', orientation = 'any', source:sourceFilter = 'any', exclusion = 'all', commentPresence = 'any', commentKeys }) => {
+  scope = 'permanent', q = '', sort = 'stored', score = 'any', scoreMin = 'any', scoreMax = 'any', membership = 'any', orientation = 'any', source:sourceFilter = 'any', exclusion = 'all', commentPresence = 'any', commentKeys, privateCommentEntries }) => {
   if (commentPresence !== 'any' && !(commentKeys instanceof Set)) throw new Error('Comment presence unavailable.');
   const scopes = galleryScopes(collections, googlePhotos, manualGallery.scopes);
   const source = scopes.find(item => item.id === scope);
@@ -102,8 +102,10 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery
   const tokens = searchKey(q).split(' ').filter(Boolean);
   const filtered = rows.filter(row => {
     // ponytail: avoid Unicode folding for the common unfiltered gallery.
-    const text = tokens.length ? searchKey([row.sortTitle, row.author, row.pool, row.searchSource].filter(Boolean).join(' ')) : '';
-    const commentKey = commentPresence === 'any' ? null : photoCommentKey(row);
+    const commentKey = commentPresence !== 'any' || privateCommentEntries ? photoCommentKey(row) : null;
+    const text = !tokens.length ? '' : privateCommentEntries
+      ? searchKey(commentKey === null ? '' : privateCommentEntries.get(commentKey) ?? '')
+      : searchKey([row.sortTitle, row.author, row.pool, row.searchSource].filter(Boolean).join(' '));
     const presence = commentKey === null ? 'unknown' : commentKeys?.has(commentKey) ? 'present' : 'absent';
     return (commentPresence === 'any' || commentPresence === presence)
       && tokens.every(token => text.includes(token))

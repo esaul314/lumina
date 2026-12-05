@@ -21,7 +21,7 @@ function GalleryImage({ photo, expanded = false }) {
   </div>;
 }
 
-const defaultQuery = { q: '', sort: 'stored', score: 'any', scoreMin: 'any', scoreMax: 'any', membership: 'any', orientation: 'any', source: 'any', exclusion: 'all', commentPresence: 'any' };
+const defaultQuery = { q: '', sort: 'stored', score: 'any', scoreMin: 'any', scoreMax: 'any', membership: 'any', orientation: 'any', source: 'any', exclusion: 'all', commentPresence: 'any', privateCommentSearch: false };
 const sortOptions = [['stored','Stored order'],['title','Title A–Z'],['title-desc','Title Z–A'],['author','Author A–Z'],['author-desc','Author Z–A'],['pool','Pool A–Z'],['pool-desc','Pool Z–A'],['score','Saved score low–high'],['score-desc','Saved score high–low'],['added','Added to Lumina: oldest first'],['added-desc','Added to Lumina: newest first']];
 const scoreOptions = [['any','Any score state'],['scored','Scored'],['unrated','Unrated'],['unknown','Unknown / invalid'],...Array.from({length:10},(_,i)=>[String(i+1),String(i+1)])];
 const membershipOptions = [['any','Any membership'],['true','Permanent'],['false','Not permanent'],['unknown','Unknown membership']];
@@ -54,7 +54,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
   // ponytail: a query transition invalidates the only pending observation, without a second store.
   const cancelPreview = () => { pendingPreview.current?.abort(); pendingPreview.current = null; setMatchPreview(null); };
   useEffect(() => () => pendingPreview.current?.abort(), []);
-  const queryContext = value => ({ scope: value.scope, q: value.q, sort: value.sort, score: value.score, scoreMin: value.scoreMin, scoreMax: value.scoreMax, membership: value.membership, orientation: value.orientation, source: value.source, exclusion: value.exclusion, commentPresence: value.commentPresence });
+  const queryContext = value => ({ scope: value.scope, q: value.q, sort: value.sort, score: value.score, scoreMin: value.scoreMin, scoreMax: value.scoreMax, membership: value.membership, orientation: value.orientation, source: value.source, exclusion: value.exclusion, commentPresence: value.commentPresence, ...(value.privateCommentSearch ? {privateCommentSearch:true} : {}) });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -70,6 +70,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
       .then(readPermanentGallery)
       .then(data => {
         if (!current || controller.signal.aborted) return;
+        if (request.privateCommentSearch && data.privateCommentSearch !== true) throw new Error('Private comment search is unavailable on this server.');
         if ((request.scoreMin !== 'any' && data.scoreMin !== request.scoreMin)
           || (request.scoreMax !== 'any' && data.scoreMax !== request.scoreMax)) {
           throw new Error('Saved-score range is unavailable on this server.');
@@ -243,7 +244,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
     const context = queryContext(request), expected = {...context, q:page.q};
     const {path,options} = permanentGalleryRequest(1, context);
     try {
-      const response = await fetch(path.replace('/permanent-gallery?', '/permanent-gallery-selection?'), {...options,signal:controller.signal});
+      const response = await fetch(path.replace('/permanent-gallery', '/permanent-gallery-selection'), {...options,signal:controller.signal});
       if (!response.ok) throw new Error(response.status === 409 ? 'Cannot preview all matches: narrow the query or choose an available library.' : 'Complete selection preview is unavailable.');
       const data = readGallerySelectionPreview(await response.json(), expected);
       if (pendingPreview.current === controller && !controller.signal.aborted) setMatchPreview({status:'ready', data, observedScope, scopeId:request.scope});
@@ -258,6 +259,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
   };
   const appliedQuery = [
     request.q && ['Search', request.q],
+    request.privateCommentSearch && ['Search mode', 'Private comments'],
     request.sort !== defaultQuery.sort && ['Sort', sortOptions.find(([value])=>value===request.sort)?.[1] ?? request.sort],
     request.score !== defaultQuery.score && ['Score', scoreOptions.find(([value])=>value===request.score)?.[1] ?? request.score],
     request.scoreMin !== 'any' && ['Minimum score', request.scoreMin],
@@ -283,7 +285,10 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
         {page?.scopes && !page.scopes.some(scope => scope.id === request.scope) && <option value={request.scope}>Unavailable library</option>}
       </select></label>
       <form onSubmit={event => { event.preventDefault(); changeContext({ q: draftQuery }); }}>
-        <label>Search images<input type="search" placeholder="Title, author, pool or source" maxLength={200} value={draftQuery} onChange={event => setDraftQuery(event.target.value)} /></label>
+        <label>Search images<input type="search" placeholder={request.privateCommentSearch ? 'Private comments' : 'Title, author, pool or source'} maxLength={200} value={draftQuery} onChange={event => setDraftQuery(event.target.value)} /></label>
+        <label><input type="checkbox" checked={request.privateCommentSearch} onChange={event => {
+          setDraftQuery(''); changeContext({q:'', privateCommentSearch:event.target.checked});
+        }} />Search private comments</label>
         <button type="submit" aria-label="Search images">Search</button>
       </form>
     </div>
@@ -343,7 +348,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
         <details className="gallery-help">
           <summary>About this library</summary>
           <p>Browsing and selection never change playback or saved images. Explicit inspector saves can edit supported local curation.</p>
-          <p>Search matches saved title, author, pool and recorded source; all words must match (up to 12). The source field may be defaulted, missing or unverified; it is never inferred from URLs and does not establish provider availability. No private comment/date search. Added dates describe recorded Lumina acquisition, not when a photo was taken; missing sort values appear last.</p>
+          <p>Normal search matches saved title, author, pool and recorded source. Private-comment mode searches only local saved comments, sends terms in the request body rather than the URL, and clears the search when modes change. All words must match (up to 12). The source field may be defaulted, missing or unverified; it is never inferred from URLs and does not establish provider availability. Date search is not supported. Added dates describe recorded Lumina acquisition, not when a photo was taken; missing sort values appear last.</p>
           <p>Saved scores do not establish human provenance. Orientation is recorded metadata, not a fresh image measurement; square images may be recorded as landscape, and unknown does not imply a shape. Membership uses strict booleans. Known exclusions are not complete playback eligibility. Google cache presence is not connectivity.</p>
           <p>Selection lasts while Gallery is open. Closing it or reloading clears selection. Exact URLs are temporary keys, not durable identities; selecting alone does not create a feed.</p>
         </details>

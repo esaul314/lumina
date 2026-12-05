@@ -80,10 +80,13 @@ test('actual gallery HTTP route reads Google explicitly read-only and never disp
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 });
 
-test('client read plan is GET-only and validates bounded response shape', async () => {
+test('client read plan uses body-only private search and validates bounded response shape', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../../client/src/state/permanentGallery.js'), 'utf8');
   const { permanentGalleryRequest, readPermanentGallery } = await import('data:text/javascript,' + encodeURIComponent(source));
   assert.deepEqual(permanentGalleryRequest(2), { path: '/api/admin/permanent-gallery?page=2&pageSize=24', options: { method: 'GET', cache: 'no-store' } });
+  const privateRequest=permanentGalleryRequest(2,{q:'private phrase',privateCommentSearch:true});
+  assert.equal(privateRequest.path,'/api/admin/permanent-gallery');assert.equal(privateRequest.options.method,'POST');
+  assert(!privateRequest.path.includes('private'));assert.equal(JSON.parse(privateRequest.options.body).q,'private phrase');
   const empty = { page: 1, pageSize: 24, pages: 1, total: 0, photos: [] };
   assert.deepEqual(readPermanentGallery(empty), empty);
   for (const patch of [{ page: 0 }, { total: -1 }, { pages: 2 }, { pageSize: 100 }, { total: 1 }, { photos: [null] }]) {
@@ -731,6 +734,51 @@ test('private comment presence filters before pagination without returning priva
   assert(!Object.hasOwn(present.photos[0],'commentPresence'));assert.equal(JSON.stringify(collections),before);
   assert.throws(()=>projectPermanentGallery({...base,commentPresence:'present',commentKeys:undefined}),/unavailable/);
   assert.equal(galleryPageRequest({commentPresence:'bad'}),null);
+});
+
+test('private comment search uses source identity and never projects comment content or keys', () => {
+  const collections={A:[{url:'one',title:'Not a match',loved:true},
+    {url:'/api/google-photos/media/a%2Fb?w=20',title:'Second',loved:true},{url:'no-comment',title:'Café atelier',loved:true}]};
+  const entries=new Map([['url:one','Café atelier PRIVATE SENTINEL'],['google:a/b','CAFÉ atelier GOOGLE SECRET']]);
+  const base={collections,page:1,pageSize:1,privateCommentEntries:entries,q:'cafe atelier'};
+  const first=projectPermanentGallery(base), second=projectPermanentGallery({...base,page:2});
+  assert.equal(first.matching,2);assert.equal(first.pages,2);assert.equal(first.photos[0].url,'one');
+  assert.equal(second.photos[0].url,'/api/google-photos/media/a%2Fb?w=20');
+  assert.equal(projectPermanentGallery({...base,q:'cafe absent'}).matching,0);
+  assert.equal(projectPermanentGallery({...base,q:'',commentPresence:'present',commentKeys:new Set(entries.keys())}).matching,2);
+  const output=JSON.stringify([first,second]);
+  for(const secret of ['PRIVATE SENTINEL','GOOGLE SECRET','url:one','google:a/b'])assert(!output.includes(secret));
+  assert.equal(entries.get('url:one'),'Café atelier PRIVATE SENTINEL');
+});
+
+test('private comment gallery POST is bounded, same-origin and fails closed without exposing comments', async () => {
+  const filename=path.join(__dirname,'../routes.js'),module={exports:{}},nativeRequire=createRequire(filename);
+  let mode='ok',reads=0,server;
+  compileFunction(fs.readFileSync(filename,'utf8'),['module','require'],{filename})(module,
+    name=>name==='./services/googlePhotos.js'?{getCachedMediaItems:()=>{if(mode==='source-error')throw Error('SENSITIVE SOURCE');return [];}}:name==='./services/weather.js'?{}:nativeRequire(name));
+  const express=require('express'),app=express(),state={currentCategory:'Other',photosList:[],excludedKeywords:[]};
+  const collections={A:[{url:'one',title:'Photo',loved:true},{url:'two',title:'Other',loved:true}]};
+  app.use(express.json());app.use(require('../accessBoundary.js').createAccessBoundary({getPort:()=>server.address().port}).middleware);
+  module.exports({app,state,collections,io:{emit:()=>assert.fail()},port:0,
+    readPhotoCommentEntries:()=>{reads++;if(mode==='bad')throw Error('SENSITIVE ERROR');if(mode==='invalid')return null;
+      return new Map([['url:one','café atelier PRIVATE SENTINEL']]);},
+    getWeatherData:()=>null,setWeatherData:()=>assert.fail()});
+  server=app.listen(0,'127.0.0.1');try{
+    await new Promise(resolve=>server.once('listening',resolve));const origin=`http://127.0.0.1:${server.address().port}`;
+    const body={page:'1',pageSize:'24',q:'cafe atelier',privateCommentSearch:true};
+    const post=(path,patch={},headers={})=>fetch(origin+path,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',...headers},body:JSON.stringify({...body,...patch})});
+    const res=await post('/api/admin/permanent-gallery');assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');
+    const text=await res.text(),data=JSON.parse(text);assert.equal(data.matching,1);assert.equal(data.privateCommentSearch,true);
+    assert.equal(data.photos[0].url,'one');assert(!text.includes('PRIVATE SENTINEL'));assert(!text.includes('url:one'));
+    const preview=await post('/api/admin/permanent-gallery-selection');assert.equal(preview.status,200);
+    assert.equal((await preview.json()).capability,'bounded-gallery-observation-v1');
+    assert.equal((await post('/api/admin/permanent-gallery?unexpected=1')).status,400);
+    assert.equal((await fetch(origin+'/api/admin/permanent-gallery?privateCommentSearch=true')).status,400);
+    assert.equal((await post('/api/admin/permanent-gallery',{privateCommentSearch:false})).status,400);
+    assert.equal((await post('/api/admin/permanent-gallery',{}, {Origin:'https://outside.example'})).status,403);
+    for(mode of ['bad','invalid','source-error']) {const failed=await post('/api/admin/permanent-gallery');assert.equal(failed.status,503);assert(!(await failed.text()).includes('SENSITIVE'));}
+    assert(reads>=4);
+  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
 
 test('gallery comment filter refuses unavailable or corrupt private owners without leaking errors', async () => {

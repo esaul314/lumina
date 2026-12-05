@@ -17,6 +17,9 @@ pure transformations and composition while keeping side effects explicit.
 Development source 1.1.104-dev.0 lets a curator choose which missing Google
 references to remove, including when all are missing, while keeping at least one
 reference. It remains source-only and does not change photos or metadata.
+The same development version adds an explicit private-comment search mode.
+Search terms are sent in same-origin request bodies rather than URLs; comments
+are not included in results. External proxy request-body logging is not assessed.
 
 Version 1.1.103 makes confirmed feed rename and playback changes responsive
 even if the follow-up catalogue refresh is delayed; a failed refresh still warns
