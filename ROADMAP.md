@@ -1,26 +1,25 @@
 # Lumina Product Roadmap
 
-## Public release and direction — 1.1.98
+## Public release and direction — 1.1.100
 
-The latest released source is 1.1.98. The server binds
+The latest released source is 1.1.100. The server binds
 to loopback; remote administration requires a separately authenticated HTTPS
 proxy. Google Photos Picker access depends on a valid user grant and provider
 availability. Recovering missing cached images is not guaranteed.
 
 Current work remains focused on coherent local control and measurable performance,
-trustworthy image identity and Gallery curation, and durable manual feeds. Manual
-feeds are under development and are not included in this release. Exemplary
+trustworthy image identity and Gallery curation, and durable manual feeds. Exemplary
 functional and declarative implementation is a central objective: favor clear
 pure transformations and composition while keeping side effects explicit.
 
-### Development source — manual-feed pilot
+### Opt-in manual-feed pilot
 
-Public development source `1.1.100-dev.0` contains an **opt-in,
-experimental** manual-feed pilot; this is not a released or deployed version.
-It stores references rather than copies of source photos and currently supports
-Google Photos references known to Lumina. The advisory ownership lock protects
-only cooperating writers. Production writer custody, backup/restore, rollback
-and physical-client qualification remain open. See the
+Version 1.1.100 includes an **opt-in, experimental** manual-feed pilot. It
+stores references rather than copies of source photos and currently supports
+Google Photos references known to Lumina. An owner deployment has passed
+startup and empty-inventory checks; real-provider and physical-client journeys,
+actual restore and rollback remain unverified. The advisory ownership lock
+protects only cooperating writers. See the
 [manual-feed pilot notes](docs/manual-feed-pilot.md) before using real data.
 
 Version 1.1.98 adds compact per-image Gallery rating for supported local photos,
