@@ -2,7 +2,6 @@
 
 const { sendEmailAlert } = require('./services/notifier.js');
 const { getHostDisplayInfo } = require('./services/system.js');
-const { createSocketLegacyCompatibility } = require('./socketLegacyCompatibility.js');
 const { publicPhoto, publicSnapshot } = require('./domain/snapshot.js');
 const {
   SOCKET_COMMAND_LISTENER_SPECS,
@@ -20,31 +19,7 @@ const resolveCommandDecode = ({ decode, logMessage }) => (
     ? createLoggedDecoder(logMessage, decode)
     : decode
 );
-const resolveCompatibilityFallback = (compatibility, { fallbackKey, fallbackArgs = [] }) => {
-  if (!compatibility || !fallbackKey) {
-    return undefined;
-  }
-
-  const fallback = compatibility[fallbackKey];
-  return fallbackArgs.length > 0 && typeof fallback === 'function'
-    ? fallback(...fallbackArgs)
-    : fallback;
-};
 const registerCommandSpecs = (listenForCommand) => (specs) => specs.forEach(listenForCommand);
-const createSocketEmitFallback = (socket, eventName, payload) => () => {
-  socket.emit(eventName, payload);
-};
-const createCommandRunner = ({ dispatchCommand, fallback }) => {
-  if (typeof dispatchCommand === 'function') {
-    return (command) => dispatchCommand(command);
-  }
-
-  if (typeof fallback === 'function') {
-    return (command, payload) => fallback(command, payload);
-  }
-
-  return () => undefined;
-};
 const toViewportDimensions = (payload) => ({
   width: Number(payload?.width),
   height: Number(payload?.height)
@@ -84,16 +59,14 @@ const runWithErrorBoundary = async (handler, onError) => {
 
 /**
  * @param {{
- *   dispatchCommand?: (command: Record<string, any>) => Promise<any> | any,
+ *   dispatchCommand: (command: Record<string, any>) => Promise<any> | any,
  *   decode: (payload: any) => Record<string, any> | null,
- *   fallback?: (command: Record<string, any>, payload: any) => Promise<void> | void,
  *   intercept?: (command: Record<string, any>, payload: any) => Promise<boolean> | boolean,
  *   afterDispatch?: (result: any, command: Record<string, any>, payload: any) => Promise<void> | void,
  *   onError?: (error: Error, command: Record<string, any>, payload: any) => Promise<void> | void
  * }} options
  */
-function createCommandListener({ dispatchCommand, decode, fallback, intercept, afterDispatch, onError }) {
-  const runCommand = createCommandRunner({ dispatchCommand, fallback });
+function createCommandListener({ dispatchCommand, decode, intercept, afterDispatch, onError }) {
 
   return async (payload, acknowledge) => {
     const command = decode(payload);
@@ -107,7 +80,7 @@ function createCommandListener({ dispatchCommand, decode, fallback, intercept, a
         return;
       }
 
-      const result = await runCommand(command, payload);
+      const result = await dispatchCommand(command);
 
       if (typeof afterDispatch === 'function') {
         await afterDispatch(result, command, payload);
@@ -153,22 +126,11 @@ const registerSocketListeners = (socket, listeners) => listeners.forEach(({ even
     .then(() => handler(payload))
     .catch(buildSocketErrorLogger(event)));
 });
-const createSocketCommandSpecInterpreter = ({ compatibility, socket }) => {
+const createSocketCommandSpecInterpreter = () => {
   const interpretFamily = createClosedInterpreter({
-    'state-patch': (spec) => ({
-      ...spec,
-      fallback: compatibility?.statePatch
-    }),
-    'durable-command': (spec) => ({
-      ...spec,
-      decode: resolveCommandDecode(spec),
-      fallback: resolveCompatibilityFallback(compatibility, spec)
-    }),
-    'async-job': (spec) => ({
-      ...spec,
-      decode: resolveCommandDecode(spec),
-      fallback: createSocketEmitFallback(socket, spec.unavailableEvent, spec.unavailablePayload)
-    })
+    'state-patch': (spec) => spec,
+    'durable-command': (spec) => ({ ...spec, decode: resolveCommandDecode(spec) }),
+    'async-job': (spec) => ({ ...spec, decode: resolveCommandDecode(spec) })
   }, (interpret, spec) => interpret(spec), (spec) => spec);
 
   return ({ family, ...spec }) => interpretFamily(family, spec);
@@ -178,27 +140,21 @@ const createSocketCommandSpecInterpreter = ({ compatibility, socket }) => {
  * 🛰️ configureSockets
  * Orchestrates Socket.IO event hooks, synchronizing the smart display
  * client and mobile remote controls in real-time.
- * The composition root supplies background analysis for the no-dispatch fallback.
  */
 module.exports = function configureSockets({
   io,
   state,
-  collections,
-  combineFeedsBalanced,
-  getSmartPhoto,
-  launchKioskBrowser,
-  killKioskBrowser,
-  setManualOverride,
   getLocalIpAddresses,
   port,
-  triggerWeatherUpdate,
-  triggerImageAnalysisBackground,
   dispatchCommand,
   broadcastStateSync,
   getLatestJobs = null,
   notifyMediaFailure = sendEmailAlert,
   resolveTvDisplayInfo = getHostDisplayInfo
 }) {
+  // ponytail: all socket mutations share the application's persistence dispatcher.
+  if (typeof dispatchCommand !== 'function') throw new TypeError('Socket command dispatcher is required');
+
   const broadcast = () => {
     if (typeof broadcastStateSync === 'function') {
       return broadcastStateSync();
@@ -206,22 +162,6 @@ module.exports = function configureSockets({
 
     io.emit('state-sync', publicSnapshot(state));
   };
-  const compatibility = typeof dispatchCommand === 'function'
-    ? null
-    : createSocketLegacyCompatibility({
-      io,
-      state,
-      collections,
-      combineFeedsBalanced,
-      getSmartPhoto,
-      launchKioskBrowser,
-      killKioskBrowser,
-      setManualOverride,
-      triggerWeatherUpdate,
-      triggerImageAnalysisBackground,
-      broadcast
-    });
-
   io.on('connection', (socket) => {
     console.log('Device connected to Lumina network:', socket.id);
 
@@ -242,7 +182,7 @@ module.exports = function configureSockets({
       const preview = spec.event === 'set-active-photo';
       const run = createCommandListener({
         dispatchCommand, ...spec,
-        ...(preview && typeof dispatchCommand === 'function' ? {
+        ...(preview ? {
           afterDispatch: (result) => {
             if (!(result?.reducerResult?.events?.length || result?.reducerResult?.effects?.length)) {
               throw new Error('Photo is not eligible for playback');
@@ -260,15 +200,9 @@ module.exports = function configureSockets({
         registerSocketListeners(socket, [{ event: spec.event, handler: run }]);
         return;
       }
-      // The no-dispatch compatibility path cannot confirm storage.
-      socket.on(spec.event, (payload, acknowledge) => Promise.resolve().then(() => {
-        if (typeof dispatchCommand !== 'function') {
-          if (typeof acknowledge === 'function') acknowledge({ success: false });
-          console.error('[SOCKET EVENT] Command unavailable without the persistence dispatcher.');
-          return;
-        }
-        return run(payload, acknowledge);
-      }).catch(buildSocketErrorLogger(spec.event)));
+      socket.on(spec.event, (payload, acknowledge) => Promise.resolve()
+        .then(() => run(payload, acknowledge))
+        .catch(buildSocketErrorLogger(spec.event)));
     };
 
     const registerCommands = registerCommandSpecs(listenForCommand);
@@ -330,15 +264,11 @@ module.exports = function configureSockets({
       }
     ]);
 
-    const interpretSocketCommandSpec = createSocketCommandSpecInterpreter({
-      compatibility,
-      socket
-    });
+    const interpretSocketCommandSpec = createSocketCommandSpecInterpreter();
 
     registerCommands(SOCKET_COMMAND_LISTENER_SPECS.map(interpretSocketCommandSpec));
   });
 };
 
 module.exports.createSocketCommandSpecInterpreter = createSocketCommandSpecInterpreter;
-module.exports.createCommandRunner = createCommandRunner;
 module.exports.registerCommandSpecs = registerCommandSpecs;

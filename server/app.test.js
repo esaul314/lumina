@@ -132,11 +132,11 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
   return { exports, captured, timers, intervals, effects, state, calls, imports, history };
 }
 
-test('app binds and exports the same runner for daily, recrawl, manual and legacy callbacks and reads config live', async () => {
+test('app binds and exports the same runner for daily, recrawl and manual callbacks and reads config live', async () => {
   const { exports, captured, timers, effects, state } = appFixture('test');
   const trigger = exports.triggerImageAnalysisBackground;
   assert.equal(trigger, captured.runner);
-  for (const caller of ['daily', 'recrawl', 'manual', 'sockets']) assert.equal(captured[caller].triggerImageAnalysisBackground, trigger);
+  for (const caller of ['daily', 'recrawl', 'manual']) assert.equal(captured[caller].triggerImageAnalysisBackground, trigger);
   await captured.domain.runCrawler({ categories: ['A'] });
   assert.equal(captured.recrawlPass.triggerImageAnalysisBackground, trigger);
   const replacement = { apiUrl: 'https://replacement.example.test' };
@@ -656,7 +656,7 @@ test('actual socket registration contains ignored listener promises; old boundar
     const moduleFixture = { exports: {} };
     compileFunction(source, ['module', 'require', 'console'], { filename })(moduleFixture, name =>
       name === './domain/commands.js' ? { ...commands, SOCKET_COMMAND_LISTENER_SPECS: [spec] }
-      : ['./services/notifier.js', './services/googlePhotos.js', './services/system.js', './socketLegacyCompatibility.js'].includes(name)
+      : ['./services/notifier.js', './services/googlePhotos.js', './services/system.js'].includes(name)
         ? {} : nativeRequire(name),
       { log() {}, error: (...args) => logs.push(args) });
     moduleFixture.exports({
@@ -984,33 +984,26 @@ test('guarded Vision model writes reject delayed mutations and consume no-op rev
 }));
 
 test('unguarded delayed and old-tab model writes preserve guarded models and other settings', () => withBadgeFixture(async f => {
-  const { createRequire } = require('node:module');
-  const filename = path.join(__dirname, 'socketLegacyCompatibility.js'), module = { exports: {} };
-  compileFunction(fs.readFileSync(filename, 'utf8'), ['module', 'require'], { filename })(module, name =>
-    name === './config/collections.js' ? { saveCuratedCollections() {} } :
-      ['./services/googlePhotos.js', './config/env.js'].includes(name) ? {} : createRequire(filename)(name));
-  const legacy = module.exports.createSocketLegacyCompatibility({ io: { emit() {} }, state: f.h.state, collections: {}, broadcast() {} });
+  f.h.state.visionConfig = { ...f.h.state.visionConfig, extra: 'retained' };
   for (const field of ['model', 'fallbackModel']) {
     const other = field === 'model' ? 'fallbackModel' : 'model';
     const delayed = { [field]: 'stale', [other]: '' };
     assert.equal((await f.model(other, `saved-${other}`)).status, 200);
     assert.equal((await f.model(field, `saved-${field}`)).status, 200);
     const revision = f.h.state.visionModelRevision;
-    assert.equal((await f.patch({ theme: 'legacy-theme', visionConfig: delayed })).status, 200);
+    assert.equal((await f.patch({ theme: 'legacy-theme', visionConfig: { ...delayed, extra: 'retained' } })).status, 200);
     await f.listeners.get('update-vision-config')(delayed);
-    await legacy.statePatch({ payload: { theme: 'legacy-compatible', visionConfig: { ...delayed, extra: 'retained' } } });
     for (const key of ['model', 'fallbackModel']) {
       assert.equal(f.h.state.visionConfig[key], `saved-${key}`);
       assert.equal(f.disk().visionConfig[key], `saved-${key}`);
     }
     assert.equal(f.h.state.visionModelRevision, revision);
-    assert.equal(f.h.state.theme, 'legacy-compatible');
+    assert.equal(f.h.state.theme, 'legacy-theme');
     assert.equal(f.h.state.visionConfig.extra, 'retained');
     const oldTab = { ...delayed, apiUrl: '', apiKey: '', fallbackUrl: '', fallbackApiKey: '' };
     assert.equal((await f.patch({ theme: 'refused', visionConfig: oldTab })).status, 500);
     await f.listeners.get('update-vision-config')(oldTab);
-    await assert.rejects(legacy.statePatch({ payload: { visionConfig: oldTab } }), /only be changed in local configuration/);
-    assert.equal(f.h.state.theme, 'legacy-compatible');
+    assert.equal(f.h.state.theme, 'legacy-theme');
     for (const key of ['model', 'fallbackModel']) {
       assert.equal(f.h.state.visionConfig[key], `saved-${key}`);
       assert.equal(f.disk().visionConfig[key], `saved-${key}`);
@@ -2631,18 +2624,13 @@ test('public Vision projection excludes URL secrets and unknown fields on HTTP a
   assert.equal(config.extra.secret, 'SYNTHETIC_UNKNOWN');
 }, {raw:{feeds:{A:[{url:'fixture'}]}}}));
 
-test('legacy Socket.IO revoke and re-enable invalidates pending fallback transfers', () => withBadgeFixture(async f => {
+test('Socket.IO revoke and denied re-enable invalidate pending fallback transfers', () => withBadgeFixture(async f => {
   const http = require('node:http'), { Server } = require('socket.io');
   const { io: connect } = require('../client/node_modules/socket.io-client');
   const { createRequire } = require('node:module');
-  const legacyFile = path.join(__dirname, 'socketLegacyCompatibility.js'), legacy = {exports:{}};
-  compileFunction(fs.readFileSync(legacyFile,'utf8'), ['module','require'], {filename:legacyFile})(legacy, name =>
-    name === './config/collections.js' ? {saveCuratedCollections(){}} :
-      ['./services/googlePhotos.js','./config/env.js'].includes(name) ? {} : createRequire(legacyFile)(name));
   const socketFile = path.join(__dirname,'sockets.js'), sockets = {exports:{}};
   compileFunction(fs.readFileSync(socketFile,'utf8'), ['module','require','console'], {filename:socketFile})(sockets, name =>
-    name === './socketLegacyCompatibility.js' ? legacy.exports :
-      ['./services/googlePhotos.js','./services/notifier.js','./services/system.js'].includes(name) ? {} : createRequire(socketFile)(name), quiet);
+    ['./services/notifier.js','./services/system.js'].includes(name) ? {} : createRequire(socketFile)(name), quiet);
   let stage = '', release, entered, fallbackPosts = 0;
   const provider = http.createServer(async (req,res) => {
     if ((stage === 'discovery' && req.url === '/primary/models') || (stage === 'primary' && req.url === '/primary/chat/completions')) {
@@ -2663,7 +2651,8 @@ test('legacy Socket.IO revoke and re-enable invalidates pending fallback transfe
     f.h.state.visionConfig = {apiUrl:`${base}/primary`,model:'fixture-vl',fallbackUrl:`${base}/fallback`,
       apiKey:'SYNTHETIC_PRIMARY',fallbackApiKey:'SYNTHETIC_FALLBACK', extra:'SYNTHETIC_UNKNOWN'};
     f.h.state.allowOpenAiFallback = true;
-    sockets.exports({...f.h.captured.sockets, io, dispatchCommand:undefined, broadcastStateSync:undefined});
+    const dispatcher = require('./domain/dispatch.js').createDomainDispatcher({ ...f.h.captured.domain, io });
+    sockets.exports({...f.h.captured.sockets, io, dispatchCommand:dispatcher.dispatchCommand, broadcastStateSync:dispatcher.broadcastStateSync});
     client = connect(`http://127.0.0.1:${transport.address().port}`, {transports:['websocket'],reconnection:false});
     const initial = await new Promise((resolve,reject) => { client.once('state-sync',resolve); client.once('connect_error',reject); });
     assert.doesNotMatch(JSON.stringify(initial), /SYNTHETIC_|127\.0\.0\.1/);
@@ -2709,18 +2698,11 @@ test('legacy Socket.IO revoke and re-enable invalidates pending fallback transfe
 }, {raw:{feeds:{A:[{url:'fixture'}]}}}));
 
 test('Vision local-only boundary rejects clear, redirect, replacement and stale writes on every transport', () => withBadgeFixture(async f => {
-  const { createRequire } = require('node:module');
-  const filename = path.join(__dirname, 'socketLegacyCompatibility.js'), legacyModule = {exports:{}};
-  const nativeRequire = createRequire(filename);
-  compileFunction(fs.readFileSync(filename,'utf8'), ['module','require'], {filename})(legacyModule, name =>
-    name === './config/collections.js' ? {saveCuratedCollections(){}} :
-      ['./services/googlePhotos.js','./config/env.js'].includes(name) ? {} : nativeRequire(name));
-  const legacy = legacyModule.exports.createSocketLegacyCompatibility({io:{emit(){}},state:f.h.state,collections:{},broadcast(){}});
   const original = {apiUrl:'https://primary.invalid/v1',model:'fixture-vl',apiKey:' SYNTHETIC_PRIMARY ',fallbackUrl:'https://fallback.invalid/v1',fallbackModel:'fixture-fallback',fallbackApiKey:' SYNTHETIC_FALLBACK ',extra:'local metadata'};
   f.h.state.visionConfig = {...original};
   const seeded=f.disk(); seeded.visionConfig={...original}; fs.writeFileSync(f.jsonPath,JSON.stringify(seeded));
   const before=fs.readFileSync(f.jsonPath);
-  for (const channel of ['http', 'socket', 'legacy']) {
+  for (const channel of ['http', 'socket']) {
     for (const [url,key] of [['apiUrl','apiKey'],['fallbackUrl','fallbackApiKey']]) {
       // Clear/change/replace, unchanged stale saves, ABA attempts, combined and mixed writes.
       for (const patch of [{[key]:''}, {[url]:'https://attacker.invalid/v1'}, {[key]:'SYNTHETIC_REPLACEMENT'},
@@ -2728,7 +2710,6 @@ test('Vision local-only boundary rejects clear, redirect, replacement and stale 
         {[url]:original[url],model:'malicious-mixed'}]) {
         if (channel === 'http') assert.equal((await f.patch({visionConfig:patch})).status,500);
         if (channel === 'socket') { f.listeners.get('update-vision-config')(patch); await new Promise(setImmediate); }
-        if (channel === 'legacy') await assert.rejects(legacy.statePatch({payload:{visionConfig:patch}}), /only be changed in local configuration/);
         assert.deepEqual(f.h.state.visionConfig,original);
         assert.deepEqual(fs.readFileSync(f.jsonPath),before);
       }
@@ -2810,14 +2791,9 @@ test('unauthenticated fallback enables fail closed across HTTP and socket transp
   const http = require('node:http'), { Server } = require('socket.io');
   const { io: connect } = require('../client/node_modules/socket.io-client');
   const { createRequire } = require('node:module');
-  const legacyFile = path.join(__dirname, 'socketLegacyCompatibility.js'), legacy = { exports: {} };
-  compileFunction(fs.readFileSync(legacyFile, 'utf8'), ['module', 'require'], { filename: legacyFile })(legacy, name =>
-    name === './config/collections.js' ? { saveCuratedCollections() {} } :
-      ['./services/googlePhotos.js', './config/env.js'].includes(name) ? {} : createRequire(legacyFile)(name));
   const socketFile = path.join(__dirname, 'sockets.js'), sockets = { exports: {} };
   compileFunction(fs.readFileSync(socketFile, 'utf8'), ['module', 'require', 'console'], { filename: socketFile })(sockets, name =>
-    name === './socketLegacyCompatibility.js' ? legacy.exports :
-      ['./services/googlePhotos.js', './services/notifier.js', './services/system.js'].includes(name) ? {} : createRequire(socketFile)(name), quiet);
+    ['./services/notifier.js', './services/system.js'].includes(name) ? {} : createRequire(socketFile)(name), quiet);
   let hold = false, entered, release, fallbackBodies = [];
   const provider = http.createServer(async (req, res) => {
     if (req.url === '/primary/models') { res.setHeader('content-type', 'application/json'); return res.end('{"data":[{"id":"fixture-vl"}]}'); }
@@ -2851,10 +2827,10 @@ test('unauthenticated fallback enables fail closed across HTTP and socket transp
     assert.equal(fallbackBodies[0].messages[0].content[1].image_url.url, `data:image/jpeg;base64,${Buffer.from('SYNTHETIC_PHOTO_BYTES').toString('base64')}`);
     f.h.state.allowOpenAiFallback = false;
     const dispatcher = require('./domain/dispatch.js').createDomainDispatcher(f.h.captured.domain);
-    for (const dispatched of [true, false]) {
+    {
       const server = http.createServer(), io = new Server(server); servers.push({server, io});
-      sockets.exports({ ...f.h.captured.sockets, io, dispatchCommand: dispatched ? dispatcher.dispatchCommand : undefined,
-        broadcastStateSync: dispatched ? dispatcher.broadcastStateSync : undefined });
+      sockets.exports({ ...f.h.captured.sockets, io, dispatchCommand: dispatcher.dispatchCommand,
+        broadcastStateSync: dispatcher.broadcastStateSync });
       io.on('connection', socket => socket.on('fixture-barrier', ack => setImmediate(ack)));
       await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
       const client = connect(`http://127.0.0.1:${server.address().port}`, { transports: ['websocket'], reconnection: false }); clients.push(client);

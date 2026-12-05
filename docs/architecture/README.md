@@ -29,11 +29,11 @@ and the intended removal reviewable.
 
 ![Reference target responsibilities](diagrams/target-components.svg)
 
-CURRENT describes the source after callback injection, vision extraction, lifecycle and concrete writer injection (AR-1–AR-4), now qualified in release1.0.3. AR-5 test navigation and the selected provider repairs are also accepted. The target is a reference responsibility view, not another runtime module queue; AR-1–AR-4 runtime bridge work is accepted at the documented source boundary.
+CURRENT describes the source after callback injection, vision extraction, lifecycle and concrete writer injection (AR-1–AR-4), qualified in release 1.0.3, plus the source-only removal of the no-dispatch socket fallback. The latter is not yet deployed. AR-5 test navigation and the selected provider repairs are also accepted. The target is a reference responsibility view, not another runtime module queue; AR-1–AR-4 runtime bridge work is accepted at the documented source boundary.
 Both component sets share one modeled daemon to make responsibility views comparable;
 they do not represent two concurrent backends. The container view is unchanged.
 Arrows describe runtime use/dependency, including injected callbacks; they are not
-all static imports. AR-1 removes the fallback static back-reference; AR-2 supplies its callback from the existing vision-job module.
+all static imports. AR-1 removed a fallback static back-reference and AR-2 supplied its callback from the vision-job module; the unused fallback is subsequently retired in the current source.
 Views deliberately omit some startup wiring/read-model details for readability.
 
 The TV and admin/remote are roles of ONE React bundle in different browsers.
@@ -47,13 +47,12 @@ outside Lumina's runtime: Beads is not an application dependency or state owner.
 Import-scan baseline: documentation HEAD 897783c, before the subsequent documentation-only Spotlight commit; deployed application release 1.0.2.
 A literal-runtime-import scan with the already installed TypeScript AST covers
 91 application JS/JSX files and 169 relative edges. JSDoc imports are excluded.
-The audit found one strongly connected set: `app.js -> sockets.js -> socketLegacyCompatibility.js -> app.js`. AR-1 replaces the last static require with a real analysis callback supplied through existing socket configuration. The lower layer no longer imports the entrypoint; fallback behavior and dispatcher bypass remain covered. Injected callback use remains visible in the model; AR-2 moves execution to the existing vision-job boundary. Static acyclicity is not a claim that every runtime callback points in one direction.
+The historical audit found one strongly connected set: `app.js -> sockets.js -> socketLegacyCompatibility.js -> app.js`. AR-1 removed the back-reference and AR-2 moved execution to the vision-job boundary. Current source retires the unused no-dispatch socket compatibility module altogether; sockets require the dispatcher before registering listeners. Static acyclicity is not a claim that every runtime callback points in one direction.
 
 | Responsibility | Actual source and important qualification |
 | --- | --- |
 | Composition and startup | `server.js`, `server/app.js`: app imports 32 relative application modules; bare import defers app dependencies; createApplication assembles snapshot/state/adapters. Idempotent startServer acquires resources; retryable stopServer disposes timers/pollers/history/transport/tracked kiosk, and the native entrypoint owns process signals. |
 | Transport | `server/routes.js`, `server/sockets.js`: durable command adapters plus deliberate source-local read/auth/media and telemetry endpoints. |
-| Compatibility | `server/socketLegacyCompatibility.js`: durable fallback when dispatcher is absent; receives the real analysis callback from composition, without importing app. Not dead code. |
 | Command/effect shell | `server/domain/dispatch.js` plus `snapshot.js` helpers `replaceCollections`, `applyDomainState`, `syncLegacySnapshot`: mutate caller-owned collections/legacy state, run ordered effects and emit events. Dispatch receives concrete collection/env writers through existing dependencies; it still mutates, awaits effects and emits. No direct I/O import does NOT make these helpers pure. |
 | Functional core | Reducers, selectors, deterministic policy/codecs and `snapshot.js` projections `buildDomainState`/`buildSnapshot`, NOT its mutable application helpers. Non-dispatch domain imports stay in domain/utilities; that is an import observation, not a purity proof. Time/RNG defaults and caller callbacks require explicit deterministic inputs. |
 | Workflows | `server/jobs`, `server/runtime`: existing jobs, refresh, idle/kiosk and schedules; image-analysis execution now has one home in jobs/visionAnalysis, with concrete effects supplied by app. |

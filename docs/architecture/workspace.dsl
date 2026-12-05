@@ -14,7 +14,6 @@ workspace "Lumina architecture" "Current and reference responsibility views; not
             daemon = container "Daemon" "One native service; current and target components below are alternative views." "Node.js / Express / Socket.IO" {
                 boot = component "Explicit composition and lifecycle" "server/app.js; one lazy default facade; explicit idempotent start and unconditional retryable terminal disposal; native service owns restart." "CommonJS" "Current"
                 transport = component "REST and socket adapters" "server/routes.js; server/sockets.js. Commands plus source-specific endpoints." "Express / Socket.IO" "Current"
-                legacy = component "Legacy socket fallback" "server/socketLegacyCompatibility.js; used without the shared dispatcher." "CommonJS" "Current"
                 dispatch = component "Command/effect shell" "dispatch.js plus snapshot apply/replace/sync helpers; mutates state, runs ordered effects and writers." "JavaScript" "Current"
                 core = component "Functional core" "Reducers, selectors and snapshot build projections; excludes mutable apply helpers. Time/RNG need explicit inputs." "Reducers / selectors / codecs" "Current"
                 workflows = component "Jobs and runtimes" "server/jobs and server/runtime; one vision execution home, injected effects, timers and shared state." "JavaScript" "Current"
@@ -23,7 +22,7 @@ workspace "Lumina architecture" "Current and reference responsibility views; not
                 state = component "Shared mutable shell state" "screensaverState, collections and runtime caches; domain snapshots are projections." "In-process data, not a new store" "Current"
 
                 targetBoot = component "TARGET: composition root" "Same service; explicit start/stop and injected dependencies; no import-time scheduling." "CommonJS" "Target"
-                targetTransport = component "TARGET: boundary adapters" "Existing REST/socket contracts; fallback receives callbacks instead of requiring app." "Express / Socket.IO" "Target"
+                targetTransport = component "TARGET: boundary adapters" "Existing REST/socket contracts; command dispatcher is required." "Express / Socket.IO" "Target"
                 targetDispatch = component "TARGET: command/effect shell" "Same shared state, mutable snapshot application and ordered effects; writers supplied by composition." "JavaScript" "Target"
                 targetCore = component "TARGET: functional core" "Keep reducers/selectors and pure projections; exclude mutable application and I/O." "Pure functions + explicit time/RNG" "Target"
                 targetWorkflows = component "TARGET: bounded workflows" "Existing jobs/runtimes own vision and refresh work; one lifecycle, run-local failure facts." "JavaScript" "Target"
@@ -61,13 +60,9 @@ workspace "Lumina architecture" "Current and reference responsibility views; not
         boot -> adapters "Configures and invokes" "In-process call / reference"
         boot -> persistence "Loads and saves" "In-process call / reference"
         boot -> state "Initializes and mutates" "In-process call / reference"
-        transport -> legacy "Fallback without dispatcher" "In-process call / reference"
-        legacy -> workflows "Invokes supplied analysis runner; no entrypoint import" "Injected in-process callback"
         transport -> dispatch "Dispatches decoded commands" "In-process call / reference"
         transport -> core "Decodes and projects" "In-process call / reference"
         transport -> adapters "Source-local queries / compatibility" "In-process call / reference"
-        legacy -> persistence "Legacy writes" "In-process call / reference"
-        legacy -> adapters "Legacy crawl / source operations" "In-process call / reference"
         dispatch -> core "Reduces and projects" "In-process call / reference"
         dispatch -> state "Applies snapshot" "In-process call / reference"
         dispatch -> persistence "Invokes concrete writers supplied by composition" "In-process call / reference"
@@ -116,7 +111,7 @@ workspace "Lumina architecture" "Current and reference responsibility views; not
         }
         component daemon "current-components" {
             title "CURRENT - explicit composition and owned resource lifecycle"
-            include boot transport legacy dispatch core workflows adapters persistence state
+            include boot transport dispatch core workflows adapters persistence state
             autoLayout lr
         }
         component daemon "target-components" {

@@ -601,7 +601,7 @@ test('Google transport views omit private upstream fields without mutating the c
 test('initial socket and secondary-photo event omit private Google fields without changing server state', async () => {
   const socketsPath=path.join(__dirname,'../sockets.js'), sockets={exports:{}}, nativeRequire=createRequire(socketsPath);
   compileFunction(fs.readFileSync(socketsPath,'utf8'),['module','require','console'],{filename:socketsPath})(sockets,
-    name => ['./services/googlePhotos.js','./services/notifier.js','./services/system.js','./socketLegacyCompatibility.js'].includes(name)
+    name => ['./services/googlePhotos.js','./services/notifier.js','./services/system.js'].includes(name)
       ? {} : nativeRequire(name), {log(){},warn(){},error(){}});
   const configureSockets=sockets.exports, handlers=new Map(), sent=[], broadcast=[];
   const photo={url:'/api/google-photos/media/synthetic',googleBaseUrl:'SOCKET_BASE_SENTINEL',googlePickerSessionId:'SOCKET_SESSION_SENTINEL',googleBaseUrlFetchedAt:123};
@@ -623,7 +623,7 @@ test('initial socket and secondary-photo event omit private Google fields withou
 test('actual socket transport redacts connect, broadcast and photo-update while retaining server rows', async () => {
   const socketsPath=path.join(__dirname,'../sockets.js'), sockets={exports:{}}, nativeRequire=createRequire(socketsPath);
   compileFunction(fs.readFileSync(socketsPath,'utf8'),['module','require','console'],{filename:socketsPath})(sockets,
-    name => ['./services/googlePhotos.js','./services/notifier.js','./services/system.js','./socketLegacyCompatibility.js'].includes(name)
+    name => ['./services/googlePhotos.js','./services/notifier.js','./services/system.js'].includes(name)
       ? {} : nativeRequire(name), {log(){},warn(){},error(){}});
   const {Server}=require('socket.io'), {io:connectClient}=require('../../client/node_modules/socket.io-client');
   const bad={url:'socket-bad',title:'Bad',rating:8},next={url:'socket-next',source:'google_photos',title:'Next',rating:8,googleBaseUrl:'SOCKET_REAL_BASE',googlePickerSessionId:'SOCKET_REAL_SESSION',googleBaseUrlFetchedAt:123,baseUrl:'SOCKET_FLAT',mediaFile:{baseUrl:'SOCKET_NESTED',mimeType:'image/jpeg'}};
@@ -649,18 +649,6 @@ test('actual socket transport redacts connect, broadcast and photo-update while 
 });
 
 
-test('legacy no-dispatch photo event redacts provider fields without mutating source', () => {
-  const filename=path.join(__dirname,'../socketLegacyCompatibility.js'), fixture={exports:{}},nativeRequire=createRequire(filename),events=[];
-  compileFunction(fs.readFileSync(filename,'utf8'),['module','require'],{filename})(fixture,name=>
-    ['./services/googlePhotos.js','./config/collections.js','./config/env.js'].includes(name) ? {} : nativeRequire(name));
-  const photo={url:'legacy-synthetic',googleBaseUrl:'LEGACY_BASE_SENTINEL',googlePickerSessionId:'LEGACY_SESSION_SENTINEL'},state={};
-  const legacy=fixture.exports.createSocketLegacyCompatibility({io:{emit:(...args)=>events.push(args)},state,collections:{},getSmartPhoto:()=>photo});
-  legacy.advancePhoto('next')();
-  assert.equal(state.activePhoto,photo);assert.equal(photo.googleBaseUrl,'LEGACY_BASE_SENTINEL');
-  assert.equal(events[0][0],'photo-update');assert.ok(!JSON.stringify(events).includes('LEGACY_BASE_SENTINEL'));assert.ok(!JSON.stringify(events).includes('LEGACY_SESSION_SENTINEL'));
-});
-
-
 test('Vision secrets stay private and unguarded model updates preserve keys', () => withHttp(async f => {
   const primary='SYNTHETIC_VISION_PRIMARY',fallback='SYNTHETIC_VISION_FALLBACK';
   f.state.visionConfig={apiUrl:'https://vision.example.test',apiKey:primary,model:'m',fallbackUrl:'https://fallback.example.test',fallbackApiKey:fallback,fallbackModel:'f'};
@@ -681,14 +669,3 @@ test('Vision secrets stay private and unguarded model updates preserve keys', ()
   result=await f.request('PATCH',{visionConfig:{fallbackApiKey:'SYNTHETIC_REPLACEMENT'}},'/api/state');assert.equal(result.status,500);
   assert.ok(!JSON.stringify(result.body).includes('SYNTHETIC_REPLACEMENT'));assert.equal(f.state.visionConfig.fallbackApiKey,fallback);
 }, {persistRatings:true}));
-
-
-test('legacy no-dispatch Vision updates ignore models, preserve secrets and refuse explicit clear', async () => {
-  const filename=path.join(__dirname,'../socketLegacyCompatibility.js'), fixture={exports:{}},nativeRequire=createRequire(filename);
-  const deps={'./services/googlePhotos.js':{},'./config/collections.js':{saveCuratedCollections(){}},'./config/env.js':{}};
-  compileFunction(fs.readFileSync(filename,'utf8'),['module','require'],{filename})(fixture,name=>Object.hasOwn(deps,name)?deps[name]:nativeRequire(name));
-  const state={widgets:{},visionConfig:{apiUrl:'https://fixture.invalid',model:'old',apiKey:'SYNTHETIC_PRIMARY',fallbackApiKey:'SYNTHETIC_FALLBACK'}},legacy=fixture.exports.createSocketLegacyCompatibility({io:{emit(){}},state,collections:{},broadcast(){}});
-  await legacy.statePatch({payload:{visionConfig:{model:'new'}}});
-  assert.equal(state.visionConfig.model,'old');assert.equal(state.visionConfig.apiKey,'SYNTHETIC_PRIMARY');assert.equal(state.visionConfig.fallbackApiKey,'SYNTHETIC_FALLBACK');
-  await assert.rejects(legacy.statePatch({payload:{visionConfig:{apiKey:''}}}), /only be changed in local configuration/);assert.equal(state.visionConfig.apiKey,'SYNTHETIC_PRIMARY');assert.equal(state.visionConfig.fallbackApiKey,'SYNTHETIC_FALLBACK');
-});

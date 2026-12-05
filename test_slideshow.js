@@ -268,7 +268,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     dispatcher.refreshSnapshot();
     const socketsPath = path.join(__dirname, 'server/sockets.js'), sockets = {exports:{}}, nativeRequire = createRequire(socketsPath);
     compileFunction(fs.readFileSync(socketsPath, 'utf8'), ['module', 'require', 'console'], {filename:socketsPath})(sockets,
-      name => ['./services/notifier.js', './services/system.js', './socketLegacyCompatibility.js'].includes(name)
+      name => ['./services/notifier.js', './services/system.js'].includes(name)
         ? {} : nativeRequire(name), {log(){},warn(){},error:(...args)=>errors.push(args)});
     sockets.exports({io,state,collections,dispatchCommand:command=>{
       if (command.type === 'set-active-photo') events.push({event:'set-active-photo',payload:{url:command.payload.url}});

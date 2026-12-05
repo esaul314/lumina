@@ -787,16 +787,8 @@ function createApplication() {
   require('./sockets.js')({
     io,
     state: screensaverState,
-    collections: curatedCollections,
-    combineFeedsBalanced,
-    getSmartPhoto,
-    launchKioskBrowser: kioskControlRuntime.launchKioskBrowser,
-    killKioskBrowser: kioskControlRuntime.killKioskBrowser,
-    setManualOverride: kioskControlRuntime.setManualOverride,
     getLocalIpAddresses,
     port: PORT,
-    triggerWeatherUpdate,
-    triggerImageAnalysisBackground,
     dispatchCommand: dispatchRemoteCommand,
     broadcastStateSync,
     getLatestJobs: () => [
