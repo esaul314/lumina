@@ -5,6 +5,10 @@ const { curationPatchRequest } = require('./photoCuration.js');
 // Tokens are process-local observations, not durable IDs. Keying the digest also
 // prevents an exposed token from being a plain hash of private feed metadata.
 const observationKey = randomBytes(32);
+// Byte-level saved observation is distinct from parsed occurrence observations.
+/** @param {Buffer} raw */
+const observeSavedDocument = raw => Buffer.isBuffer(raw)
+  ? createHmac('sha256', observationKey).update('saved-json-v1\0').update(raw).digest('hex') : null;
 /** @param {string} feedToken @param {string} pool @param {number} index @param {string} url */
 const occurrenceToken = (feedToken, pool, index, url) => createHmac('sha256', observationKey)
   .update(JSON.stringify([feedToken, pool, index, url])).digest('hex');
@@ -49,4 +53,4 @@ const planOccurrenceCuration = (feeds, request) => {
   return {...feeds, [request.pool]:rows.map((row,index) => index === request.index ? {...row,...decoded.patch} : row)};
 };
 
-module.exports = { observeOccurrence, createOccurrenceObserver, planOccurrenceCuration };
+module.exports = { observeOccurrence, observeSavedDocument, createOccurrenceObserver, planOccurrenceCuration };

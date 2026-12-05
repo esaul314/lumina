@@ -630,3 +630,163 @@ test('process exit after missing required parser releases its admitted writer lo
   const contender=spawnSync('/usr/bin/flock',['--nonblock',lock,'true'],{timeout:5000});
   assert.equal(contender.status,0,'OS releases ownership on process exit');
 });
+
+const localReferenceFixture = t => {
+  const previous=process.env.NODE_ENV;delete process.env.NODE_ENV;
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-local-ref-owner-'));
+  t.after(()=>{fs.rmSync(dir,{recursive:true,force:true});if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;});
+  const jsonPath=path.join(dir,'collections.json');
+  const source='{"extension":{"big":9007199254740993,"nested":{"k":1,"k":2}},"feeds":{"A":[{"url":"same","rating":4,"note":{"k":1,"k":2}}],"B":[{"url":"same","rating":8}]},"privatePhotoComments":{"version":1,"entries":{}}}';
+  fs.writeFileSync(jsonPath,source);
+  const feeds=JSON.parse(source).feeds, target={url:'same',pool:'A',index:0};
+  const id='75f2a975-826c-4cb2-8813-f30c94ff7031';
+  const {observeOccurrence,observeSavedDocument}=require('../domain/occurrenceCuration.js');
+  const request={...target,id,expected:observeOccurrence(feeds,target),savedExpected:observeSavedDocument(Buffer.from(source))};
+  const options={jsonPath,collections:feeds,externalCollections:{},externalSourcesComplete:true,googleProxy:false,
+    referenceInventory:{status:'available',complete:true,ids:[]}};
+  return {jsonPath,source,feeds,target,id,request,options};
+};
+
+test('local reference assignment edits only one observed row and preserves all original bytes',t=>{
+  const {assignLocalReference}=require('./collectionsCodec.js'), f=localReferenceFixture(t), before=structuredClone(f.feeds);
+  const result=assignLocalReference(f.options,f.request);
+  assert.equal(result.status,'assigned');assert.equal(result.collections.A[0].localReferenceId,f.id);
+  assert.equal(result.collections.B[0].localReferenceId,undefined);assert.deepEqual(f.feeds,before);
+  const after=fs.readFileSync(f.jsonPath,'utf8');
+  assert.equal(after.replace(`,"localReferenceId": "${f.id}"`,''),f.source,'only the new member may be inserted');
+});
+
+test('local reference assignment reconciles only the exact original uncertain save',t=>{
+  const {assignLocalReference}=require('./collectionsCodec.js'), f=localReferenceFixture(t);
+  const lost={...fs,renameSync(from,to){fs.renameSync(from,to);throw new Error('lost acknowledgement');}};
+  assert.throws(()=>assignLocalReference({...f.options,fsImpl:lost},f.request),/not confirmed/);
+  const saved=fs.readFileSync(f.jsonPath), noWrite={...fs,writeFileSync(){throw new Error('must not rewrite');}};
+  const confirmed=assignLocalReference({...f.options,fsImpl:noWrite},f.request);
+  assert.equal(confirmed.status,'confirmed');assert.equal(confirmed.collections.A[0].localReferenceId,f.id);
+  assert.equal(assignLocalReference({...f.options,collections:confirmed.collections,fsImpl:noWrite},f.request).status,'confirmed');
+  assert.deepEqual(fs.readFileSync(f.jsonPath),saved);
+  const changed=structuredClone(f.feeds);changed.B[0].rating=9;
+  assert.equal(assignLocalReference({...f.options,collections:changed,fsImpl:noWrite},f.request),null);
+  assert.equal(assignLocalReference({...f.options,fsImpl:noWrite},{...f.request,id:'1d850243-3496-41ed-872b-33845b0980e2'}),null);
+  assert.equal(assignLocalReference({...f.options,referenceInventory:{status:'available',complete:true,ids:[f.id]}},f.request),null);
+  assert.deepEqual(fs.readFileSync(f.jsonPath),saved);
+});
+
+test('local reference assignment refuses stale, incomplete, mixed, malformed or colliding observations',t=>{
+  const {assignLocalReference}=require('./collectionsCodec.js'), f=localReferenceFixture(t), opts=f.options;
+  const stale=structuredClone(f.feeds);stale.B[0].rating=6;
+  for(const [options,request] of [
+    [{...opts,collections:stale},f.request],
+    [{...opts,externalCollections:{External:[{url:'same'}]}},f.request],
+    [{...opts,externalSourcesComplete:false},f.request],
+    [{...opts,normalizeFeeds:()=>null},f.request],
+    [{...opts,googleProxy:true},f.request],
+    [{...opts,referenceInventory:undefined},f.request],
+    [{...opts,referenceInventory:{status:'available',complete:false,ids:[]}},f.request],
+    [{...opts,referenceInventory:{status:'available',complete:true,ids:[f.id]}},f.request],
+    [opts,{...f.request,id:'not-a-uuid'}],
+    [opts,{...f.request,expected:'0'.repeat(64)}],
+    [opts,{...f.request,savedExpected:'0'.repeat(64)}],
+    [opts,{...f.request,extra:true}]
+  ]) {assert.equal(assignLocalReference(options,request),null);assert.equal(fs.readFileSync(f.jsonPath,'utf8'),f.source);}
+  const sameParsed=f.source.replace('9007199254740993','9007199254740992');fs.writeFileSync(f.jsonPath,sameParsed);
+  assert.deepEqual(JSON.parse(sameParsed),JSON.parse(f.source),'control: JSON.parse rounds both integers identically');
+  assert.equal(assignLocalReference(opts,f.request),null,'the saved-byte observation must catch a raw-only change');
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),sameParsed);
+  for(const otherId of [f.id,' invalid ',null]) {
+    const changed=structuredClone(f.feeds);changed.B[0].localReferenceId=otherId;
+    const source=JSON.stringify({feeds:changed});fs.writeFileSync(f.jsonPath,source);
+    const {observeOccurrence,observeSavedDocument}=require('../domain/occurrenceCuration.js');
+    const request={...f.request,expected:observeOccurrence(changed,f.target),savedExpected:observeSavedDocument(Buffer.from(source))};
+    assert.equal(assignLocalReference({...opts,collections:changed},request),null);
+    assert.equal(fs.readFileSync(f.jsonPath,'utf8'),source);
+  }
+});
+
+test('local reference assignment refuses ambiguous JSON ownership keys and invalid UTF-8',t=>{
+  const {assignLocalReference}=require('./collectionsCodec.js'), f=localReferenceFixture(t);
+  const {observeOccurrence,observeSavedDocument}=require('../domain/occurrenceCuration.js');
+  const cases=[
+    '{"feeds":{"A":[{"url":"same"}]},"feeds":{"A":[{"url":"same"}]}}',
+    '{"feeds":{"A":[{"url":"same"}],"A":[{"url":"same"}]}}',
+    '{"feeds":{"A":[{"url":"other","url":"same"}]}}',
+    '{"feeds":{"A":[{"url":"same","localReferenceId":"hidden","localReferenceId":"visible"}]}}',
+    '{"feeds":{"A":[{"url":"same"}],"B":[{"url":"x","localReferenceId":"hidden","localReferenceId":"other"}]}}'
+  ];
+  cases.forEach(source=>{
+    fs.writeFileSync(f.jsonPath,source);const feeds=JSON.parse(source).feeds;
+    const request={...f.request,expected:observeOccurrence(feeds,f.target),savedExpected:observeSavedDocument(Buffer.from(source))};
+    assert.equal(assignLocalReference({...f.options,collections:feeds},request),null);
+    assert.equal(fs.readFileSync(f.jsonPath,'utf8'),source);
+  });
+  const raw=Buffer.concat([Buffer.from('{"feeds":{"A":[{"url":"same","title":"'),Buffer.from([0xff]),Buffer.from('"}]}}')]);
+  fs.writeFileSync(f.jsonPath,raw);const feeds=JSON.parse(raw.toString('utf8')).feeds;
+  const request={...f.request,expected:observeOccurrence(feeds,f.target),savedExpected:observeSavedDocument(raw)};
+  assert.throws(()=>assignLocalReference({...f.options,collections:feeds},request));
+  assert.deepEqual(fs.readFileSync(f.jsonPath),raw);
+});
+
+
+test('local reference assignment rejects old observations after process restart',t=>{
+  const {spawnSync}=require('node:child_process'),{assignLocalReference}=require('./collectionsCodec.js');
+  const f=localReferenceFixture(t);
+  assert.equal(assignLocalReference(f.options,f.request).status,'assigned');
+  const saved=fs.readFileSync(f.jsonPath);
+  const child=spawnSync(process.execPath,['-e',`const fs=require('node:fs');
+    const {assignLocalReference}=require('./server/config/collectionsCodec.js');
+    const {options,request}=JSON.parse(fs.readFileSync(0,'utf8'));
+    process.stdout.write(JSON.stringify(assignLocalReference(options,request)));`],
+  {cwd:path.join(__dirname,'../..'),input:JSON.stringify({options:f.options,request:f.request}),encoding:'utf8'});
+  assert.equal(child.status,0,child.stderr);assert.equal(child.stdout,'null');
+  assert.deepEqual(fs.readFileSync(f.jsonPath),saved);
+});
+
+test('local reference assignment rejects malformed parser edits without replacing bytes',t=>{
+  const f=localReferenceFixture(t), parser=require('jsonc-parser');
+  for(const modify of [()=>[],()=>[{offset:0,length:1,content:''}],()=>[{offset:1,length:0,content:',"other":1'}],
+    ()=>[{offset:1,length:0,content:'x'},{offset:2,length:0,content:'y'}]]) {
+    const codec=codecWithParser({...parser,modify});
+    assert.throws(()=>codec.assignLocalReference(f.options,f.request),/safely serialized/);
+    assert.equal(fs.readFileSync(f.jsonPath,'utf8'),f.source);
+  }
+  const malformed=codecWithParser({...parser,parseTree:()=>({type:'object',children:[]})});
+  assert.equal(malformed.assignLocalReference(f.options,f.request),null);
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),f.source);
+});
+
+
+test('local reference assignment rejects hidden or non-JSON runtime container metadata',t=>{
+  const {assignLocalReference}=require('./collectionsCodec.js'), f=localReferenceFixture(t);
+  const cases=[
+    feeds=>{feeds.A.extra='not-json-array';},
+    feeds=>{feeds.A[Symbol('fixture')]='private';},
+    feeds=>{const altered=Object.create(Array.prototype);altered.map=()=>[];Object.setPrototypeOf(feeds.A,altered);},
+    feeds=>{Object.defineProperty(feeds.A[0],'hidden',{value:'private'});},
+    feeds=>{Object.setPrototypeOf(feeds.A[0],null);},
+    feeds=>{Object.setPrototypeOf(feeds,null);},
+    feeds=>{feeds.A[0][Symbol('fixture')]='private';},
+    feeds=>{Object.defineProperty(feeds.A[0],'getter',{enumerable:true,get:()=>42});},
+    feeds=>{feeds[Symbol('pool')]=[{url:'hidden'}];}
+  ];
+  cases.forEach(change=>{
+    const feeds=structuredClone(f.feeds);change(feeds);
+    assert.equal(assignLocalReference({...f.options,collections:feeds},f.request),null);
+    assert.equal(fs.readFileSync(f.jsonPath,'utf8'),f.source);
+  });
+});
+
+test('local reference assignment refuses a disguised Google proxy and duplicate existing local IDs',t=>{
+  const {assignLocalReference}=require('./collectionsCodec.js'),f=localReferenceFixture(t);
+  const {observeOccurrence,observeSavedDocument}=require('../domain/occurrenceCuration.js');
+  const cases=[
+    {A:[{url:'/api/google-photos/media/synthetic?w=100'}]},
+    {A:[{url:'same'}],B:[{url:'a',localReferenceId:'existing'}],C:[{url:'b',localReferenceId:'existing'}]}
+  ];
+  cases.forEach(feeds=>{
+    const raw=Buffer.from(JSON.stringify({feeds}));fs.writeFileSync(f.jsonPath,raw);
+    const target={...f.target,url:feeds.A[0].url};
+    const request={...f.request,...target,expected:observeOccurrence(feeds,target),savedExpected:observeSavedDocument(raw)};
+    assert.equal(assignLocalReference({...f.options,collections:feeds},request),null);
+    assert.deepEqual(fs.readFileSync(f.jsonPath),raw);
+  });
+});

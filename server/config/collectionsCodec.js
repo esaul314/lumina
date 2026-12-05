@@ -566,6 +566,162 @@ function commitOccurrenceCuration(options, payload) {
   return planned;
 }
 
+
+/** Validate the complete local owner against the trusted parser tree. Duplicate
+ * identity-path keys are ambiguous even when JSON.parse chooses a last value. */
+function localAssignmentTree(text, tree, feeds, target) {
+  const properties = node => {
+    if (node?.type !== 'object' || !Array.isArray(node.children)) return null;
+    const entries = node.children.map(property => {
+      const [key, value] = property.children ?? [];
+      if (property.type !== 'property' || property.children?.length !== 2 || key?.type !== 'string'
+        || typeof key.value !== 'string' || !Number.isSafeInteger(key.offset) || !Number.isSafeInteger(key.length)
+        || key.offset < 0 || key.length < 2 || key.offset + key.length > text.length) return null;
+      try { if (JSON.parse(text.slice(key.offset,key.offset + key.length)) !== key.value) return null; }
+      catch { return null; }
+      return {name:key.value, key, value, property};
+    });
+    return entries.every(Boolean) ? entries : null;
+  };
+  const root=properties(tree), feedEntries=root?.filter(entry=>entry.name==='feeds');
+  if (!feedEntries || feedEntries.length !== 1) return null;
+  const pools=properties(feedEntries[0].value);
+  if (!pools || pools.length !== Object.keys(feeds).length
+    || new Set(pools.map(pool=>pool.name)).size !== pools.length) return null;
+  const seen=new Set(); let targetNode=null, targetIdProperty=null;
+  for (const pool of pools) {
+    const rows=feeds[pool.name], nodes=pool.value?.children;
+    if (!Object.hasOwn(feeds,pool.name) || !Array.isArray(rows) || pool.value?.type !== 'array'
+      || !Array.isArray(nodes) || nodes.length !== rows.length) return null;
+    for (const [index,row] of rows.entries()) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+      const entries=properties(nodes[index]);
+      if (!entries) return null;
+      const urls=entries.filter(entry=>entry.name==='url'), ids=entries.filter(entry=>entry.name==='localReferenceId');
+      if (urls.length !== 1 || ids.length > 1 || typeof row.url !== 'string' || !row.url.trim()) return null;
+      for (const entry of [...urls,...ids]) {
+        const value=entry.value;
+        if (!Number.isSafeInteger(value?.offset) || !Number.isSafeInteger(value?.length)
+          || value.offset < 0 || value.length < 1 || value.offset + value.length > text.length) return null;
+        try { if (JSON.parse(text.slice(value.offset,value.offset + value.length)) !== row[entry.name]) return null; }
+        catch { return null; }
+      }
+      if (ids.length) {
+        const id=row.localReferenceId;
+        if (!require('../domain/manualFeedIdentity.js').isManualReference({source:'local',id}) || seen.has(id)) return null;
+        seen.add(id);
+      }
+      if (pool.name===target.pool && index===target.index && row.url===target.url) {
+        targetNode=nodes[index]; targetIdProperty=ids[0] ?? null;
+      }
+    }
+  }
+  return targetNode ? {targetNode,targetIdProperty} : null;
+}
+
+/** Synthetic-first reference owner. The caller must hold managed writer custody
+ * and provide complete, current external and saved-reference inventories. */
+function assignLocalReference(options, request) {
+  if (process.env.NODE_ENV === 'test') throw new Error('Reference persistence is disabled in test mode.');
+  const record=value=>Boolean(value && typeof value==='object' && !Array.isArray(value));
+  const plainRecord=value=>record(value) && Object.getPrototypeOf(value)===Object.prototype
+    && Reflect.ownKeys(value).every(key=>typeof key==='string' && Object.getOwnPropertyDescriptor(value,key)?.enumerable
+      && Object.hasOwn(Object.getOwnPropertyDescriptor(value,key),'value'));
+  const denseArray=value=>Array.isArray(value) && Object.getPrototypeOf(value)===Array.prototype
+    && Reflect.ownKeys(value).length===value.length+1
+    && Object.keys(value).length===value.length && Reflect.ownKeys(value).every(key=>key==='length'
+      || typeof key==='string' && /^(0|[1-9][0-9]*)$/.test(key) && Number(key)<value.length
+        && Object.hasOwn(Object.getOwnPropertyDescriptor(value,key),'value'));
+  const {isManualFeedId,isManualReference}=require('../domain/manualFeedIdentity.js');
+  const {observeOccurrence,observeSavedDocument}=require('../domain/occurrenceCuration.js');
+  if (!record(options) || !record(request) || Object.keys(request).some(key=>!['url','pool','index','id','expected','savedExpected'].includes(key))
+    || typeof request.url!=='string' || !request.url.trim() || request.url.length>8192
+    || typeof request.pool!=='string' || !request.pool || request.pool.length>1024
+    || !Number.isSafeInteger(request.index) || request.index<0 || !isManualFeedId(request.id)
+    || ![request.expected,request.savedExpected].every(value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value))
+    || !plainRecord(options.collections) || Object.values(options.collections).some(rows=>!denseArray(rows)
+      || rows.some(row=>!plainRecord(row)))
+    || options.externalSourcesComplete!==true || options.googleProxy!==false || !plainRecord(options.externalCollections)
+    || Object.values(options.externalCollections).some(rows=>!denseArray(rows)
+      || rows.some(row=>!plainRecord(row) || typeof row.url!=='string' || !row.url.trim()))
+    || !record(options.referenceInventory) || options.referenceInventory.status!=='available'
+    || options.referenceInventory.complete!==true || !denseArray(options.referenceInventory.ids)
+    || options.referenceInventory.ids.length>40000
+    || options.referenceInventory.ids.some(id=>!isManualReference({source:'local',id}) || id===request.id)) return null;
+  try { if (require('../services/googlePhotosCache.js').getGooglePhotoMediaItemId(request.url)) return null; }
+  catch { return null; }
+  const {snapshot,raw,current}=readPhotoCuration({...options,url:request.url});
+  if (!current.editable || !Buffer.isBuffer(raw)) return null;
+  let text;
+  try { text=new TextDecoder('utf-8',{fatal:true}).decode(raw); }
+  catch { throw new Error('Saved collection encoding is invalid. No assignment applied.'); }
+  const errors=[], tree=parseTree(text,errors,{disallowComments:true,allowTrailingComma:false});
+  if (errors.length) return null;
+  const shape=localAssignmentTree(text,tree,snapshot.feeds,request);
+  if (!shape || !record(options.collections)) return null;
+  const runtimeIds=new Set();
+  for (const rows of Object.values(options.collections)) {
+    if (!Array.isArray(rows)) return null;
+    for (const row of rows) {
+      if (!record(row) || typeof row.url!=='string' || !row.url.trim()) return null;
+      if (row.localReferenceId !== undefined) {
+        if (!isManualReference({source:'local',id:row.localReferenceId}) || runtimeIds.has(row.localReferenceId)) return null;
+        runtimeIds.add(row.localReferenceId);
+      }
+    }
+  }
+  const savedRow=snapshot.feeds[request.pool]?.[request.index], runtimeRow=options.collections[request.pool]?.[request.index];
+  if (!record(savedRow) || !record(runtimeRow) || runtimeRow.url!==request.url) return null;
+  const savedId=savedRow.localReferenceId, runtimeId=runtimeRow.localReferenceId;
+  if ((savedId!==undefined && savedId!==request.id) || (runtimeId!==undefined && runtimeId!==request.id)
+    || (savedId===undefined && runtimeId!==undefined)) return null;
+  // A pre-existing ID anywhere else must not be adopted as this occurrence.
+  if ((savedId===undefined && Object.values(snapshot.feeds).some(rows=>rows.some(row=>row.localReferenceId===request.id)))
+    || (runtimeId===undefined && runtimeIds.has(request.id))) return null;
+  const withoutProposedId = feeds => {
+    const row=feeds[request.pool][request.index];
+    if (row.localReferenceId!==request.id) return feeds;
+    const original={...row}; delete original.localReferenceId;
+    return {...feeds,[request.pool]:feeds[request.pool].map((item,index)=>index===request.index ? original : item)};
+  };
+  const runtimeBefore=withoutProposedId(options.collections), savedBefore=withoutProposedId(snapshot.feeds);
+  let savedOriginal=text;
+  const insertion=`,"localReferenceId": ${JSON.stringify(request.id)}`;
+  if (savedId!==undefined) {
+    const offset=shape.targetIdProperty?.key.offset-1;
+    if (!Number.isSafeInteger(offset) || offset<0 || text.slice(offset,offset+insertion.length)!==insertion) return null;
+    savedOriginal=text.slice(0,offset)+text.slice(offset+insertion.length);
+  }
+  const normalize=options.normalizeFeeds;
+  const runtimeNormalized=occurrenceRuntimeFeeds(runtimeBefore,normalize), savedNormalized=occurrenceRuntimeFeeds(savedBefore,normalize);
+  if (!runtimeNormalized || !savedNormalized || observeOccurrence(runtimeBefore,request)!==request.expected
+    || observeSavedDocument(Buffer.from(savedOriginal,'utf8'))!==request.savedExpected
+    || !require('node:util').isDeepStrictEqual(runtimeNormalized,savedNormalized)) return null;
+  const collections={...runtimeBefore,[request.pool]:runtimeBefore[request.pool].map((row,index)=>
+    index===request.index ? {...row,localReferenceId:request.id} : row)};
+  if (savedId!==undefined) return {status:'confirmed',collections};
+  const {modify,applyEdits}=require('jsonc-parser');
+  if (typeof modify!=='function' || typeof applyEdits!=='function') throw new Error('Reference serializer unavailable.');
+  const edits=modify(text,['feeds',request.pool,request.index,'localReferenceId'],request.id,{});
+  const edit=Array.isArray(edits) && edits.length===1 ? edits[0] : null;
+  if (!edit || !Number.isSafeInteger(edit.offset) || edit.length!==0 || edit.content!==insertion
+    || !Number.isSafeInteger(shape.targetNode.offset) || !Number.isSafeInteger(shape.targetNode.length)
+    || shape.targetNode.offset<0 || shape.targetNode.length<2 || shape.targetNode.offset+shape.targetNode.length>text.length
+    || edit.offset<=shape.targetNode.offset || edit.offset>=shape.targetNode.offset+shape.targetNode.length) {
+    throw new Error('Reference assignment could not be safely serialized.');
+  }
+  const updated=applyEdits(text,edits);
+  if (updated.slice(0,edit.offset)!==text.slice(0,edit.offset)
+    || updated.slice(edit.offset+insertion.length)!==text.slice(edit.offset)) throw new Error('Reference assignment could not be safely serialized.');
+  const expected={...snapshot,feeds:{...snapshot.feeds,[request.pool]:snapshot.feeds[request.pool].map((row,index)=>
+    index===request.index ? {...row,localReferenceId:request.id} : row)}};
+  try { if (!require('node:util').isDeepStrictEqual(JSON.parse(updated),expected)) throw new Error('Mismatch'); }
+  catch { throw new Error('Reference assignment could not be safely serialized.'); }
+  try { writeCollectionsFile(options.jsonPath,updated,options.fsImpl ?? fs); }
+  catch { throw new Error('Reference assignment not confirmed. Reload and review.'); }
+  return {status:'assigned',collections};
+}
+
 module.exports = {
   readPhotoCuration,
   commitPhotoCuration,
@@ -574,6 +730,7 @@ module.exports = {
   buildPersistedSnapshot,
   writeCollectionsFile,
   serializeWithOpaqueExtensions,
+  assignLocalReference,
   createInitialCollectionsSnapshot,
   loadCollectionsSnapshot,
   normalizePersistedSnapshot,
