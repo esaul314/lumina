@@ -13,13 +13,12 @@ const filename = path.join(__dirname, 'sockets.js');
 const nativeRequire = createRequire(filename);
 const fixtureUrl = 'https://fixture.invalid/provider-photo';
 
-function loadSockets(refresh, compatibility = {}) {
+function loadSockets(refresh) {
   const module = { exports: {} };
   const dependencies = {
     './services/googlePhotos.js': { refreshMediaItemUrl: refresh },
     './services/notifier.js': {},
-    './services/system.js': {},
-    './socketLegacyCompatibility.js': compatibility
+    './services/system.js': {}
   };
   compileFunction(fs.readFileSync(filename, 'utf8'), ['module', 'require', 'console'], { filename })(
     module,
@@ -88,25 +87,13 @@ test('retired credential socket events cannot dispatch or acknowledge secret wri
   assert.doesNotMatch(JSON.stringify(responses), /synthetic-secret/);
 });
 
-test('strict socket mutations without dispatcher fail closed without invoking legacy writers', async t => {
-  const calls = [];
-  const server = http.createServer(), io = new Server(server);
-  loadSockets(async () => '', { createSocketLegacyCompatibility: () => ({ photoRating: () => calls.push('write'), addPool: () => calls.push('add'), deletePool: () => calls.push('delete'), excludedKeywords: () => calls.push('exclude'), envSecret: () => () => {} }) })({
-    io, state: {}, collections: {}, getLocalIpAddresses: () => [], port: 0
-  });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const client = connect(`http://127.0.0.1:${server.address().port}`, { reconnection: false });
-  t.after(async () => { client.disconnect(); await new Promise(resolve => io.close(resolve)); });
-  await new Promise((resolve, reject) => { client.once('connect', resolve); client.once('connect_error', reject); });
-  const result = await new Promise((resolve, reject) => client.timeout(2000).emit('rate-photo', {url:'fixture',rating:7}, (error, value) => error ? reject(error) : resolve(value)));
-  assert.deepEqual(result, {success:false});
-  const added = await new Promise((resolve, reject) => client.timeout(2000).emit('add-category', {name:'New',keywords:['forest']}, (error, value) => error ? reject(error) : resolve(value)));
-  assert.deepEqual(added, {success:false});
-  const deleted = await new Promise((resolve, reject) => client.timeout(2000).emit('delete-category', 'New', (error, value) => error ? reject(error) : resolve(value)));
-  assert.deepEqual(deleted, {success:false});
-  const excluded = await new Promise((resolve, reject) => client.timeout(2000).emit('update-excluded-keywords', ['fixture'], (error, value) => error ? reject(error) : resolve(value)));
-  assert.deepEqual(excluded, {success:false});
-  assert.deepEqual(calls, []);
+test('socket setup rejects a missing dispatcher before registering any listener', () => {
+  const registrations = [];
+  const io = { on: (...args) => registrations.push(args), emit() {} };
+  assert.throws(() => loadSockets(async () => '')({
+    io, state: {}, getLocalIpAddresses: () => [], port: 0
+  }), /dispatcher.*required/i);
+  assert.deepEqual(registrations, []);
 });
 
 test('photo edit socket acknowledgement reports failure without exposing error text', async t => {

@@ -2550,7 +2550,7 @@ function runDomainTests({ logSuite, assertTest }) {
     assert.throws(() => stateSyncEventsFor(true), error => error === failure);
   });
 
-  assertTest('navigation transport specs capture inputs once without coupling fallback arguments to decoders', () => {
+  assertTest('navigation transport specs capture inputs once without coupling fields to decoders', () => {
     const sandbox = { module: { exports: {} }, require };
     runInNewContext(`${fs.readFileSync(require.resolve('./commands.js'), 'utf8')}\nglobalThis.navigationSpec = createAdvancePhotoTransportSpec;`, sandbox);
     const reads = [], rawMessage = { legacy: true };
@@ -2559,8 +2559,7 @@ function runDomainTests({ logSuite, assertTest }) {
     const spec = sandbox.navigationSpec(Object.defineProperties({}, input));
     assert.deepStrictEqual(reads, ['direction', 'socketEvent', 'routePath', 'notFoundMessage']);
     assert.strictEqual(spec.notFoundMessage, rawMessage);
-    assert.notStrictEqual(spec.fallbackArgs, sandbox.navigationSpec({ direction: 'prev' }).fallbackArgs);
-    spec.direction = 'next'; spec.fallbackArgs[0] = 'next';
+    spec.direction = 'next';
     assert.strictEqual(spec.decodeSocket().payload.direction, 'prev');
     assert.strictEqual(spec.decodeSocket().payload.strategy, 'smart');
     assert.strictEqual(spec.decodeRest().payload.direction, 'prev');
@@ -2575,7 +2574,7 @@ function runDomainTests({ logSuite, assertTest }) {
     runInNewContext(`${fs.readFileSync(require.resolve('./commands.js'), 'utf8')}\nglobalThis.navigationSpec = createAdvancePhotoTransportSpec;`, sandbox);
     const rawDirection = { toString: () => assert.fail('direction was coerced') };
     const spec = sandbox.navigationSpec(Object.create({ direction: rawDirection, socketEvent: 'raw' }));
-    assert.strictEqual(spec.direction, rawDirection); assert.strictEqual(spec.fallbackArgs[0], rawDirection);
+    assert.strictEqual(spec.direction, rawDirection);
     assert.strictEqual(spec.decodeSocket(), null); assert.strictEqual(spec.decodeRest(), null);
     assert.strictEqual(spec.socketEvent, 'raw');
     const failure = new Error('navigation getter');
@@ -2947,7 +2946,7 @@ const navigationInputFixture = { direction: /** @type {'next' | 'prev'} */ ('nex
 const navigationFixture = createAdvancePhotoTransportSpec(navigationInputFixture);
 /** @type {0 extends (1 & typeof navigationFixture.direction) ? true : false} */ const navigationDirectionIsAny = false;
 /** @type {'next' | 'prev'} */ const navigationDirectionFixture = navigationFixture.direction;
-navigationFixture.direction = 'prev'; navigationFixture.fallbackArgs.push('prev'); // no immutability promise
+navigationFixture.direction = 'prev'; // no immutability promise
 /** @type {Command | null} */ const navigationSocketCommandFixture = navigationFixture.decodeSocket();
 const navigationRouteFixture = REST_ADVANCE_PHOTO_ROUTE_SPECS[0];
 /** @type {string} */ const navigationPathFixture = navigationRouteFixture.path;
@@ -2965,8 +2964,6 @@ createAdvancePhotoTransportSpec({ ...navigationInputFixture, direction: 7 });
 const malformedNavigationInputFixture = { ...navigationInputFixture, direction: 'sideways', metadata: true };
 // @ts-expect-error inferred extra input fields do not erase a malformed known direction
 createAdvancePhotoTransportSpec(malformedNavigationInputFixture);
-// @ts-expect-error fallback arguments retain the navigation direction vocabulary
-navigationFixture.fallbackArgs.push('sideways');
 // @ts-expect-error public REST descriptors have string paths, not arbitrary raw values
 navigationRouteFixture.path = 7;
 // @ts-expect-error navigation decoders read no request payload
@@ -3583,7 +3580,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     assert.strictEqual(decodeNightPercentageCommand(250), null);
   });
 
-  assertTest('shared durable socket command specs centralize legacy event decoding and fallback policy metadata', () => {
+  assertTest('shared durable socket command specs centralize current event decoding', () => {
     const categorySpec = findSocketCommandSpec('change-category');
     const nextPhotoSpec = findSocketCommandSpec('next-photo');
     const brokenPhotoSpec = findSocketCommandSpec('mark-photo-broken');
@@ -3594,7 +3591,6 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
         categories: ' Scenic Nature,Liminal Spaces '
       }
     });
-    assert.strictEqual(categorySpec?.fallbackKey, 'categorySelection');
     assert.deepStrictEqual(nextPhotoSpec?.decode(), {
       type: 'advance-photo',
       payload: {
@@ -3602,14 +3598,12 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
         strategy: 'smart'
       }
     });
-    assert.deepStrictEqual(nextPhotoSpec?.fallbackArgs, ['next']);
     assert.deepStrictEqual(brokenPhotoSpec?.decode({ url: 'broken-photo' }), {
       type: 'mark-photo-broken',
       payload: {
         url: 'broken-photo'
       }
     });
-    assert.strictEqual(brokenPhotoSpec?.fallbackKey, 'brokenPhoto');
   });
 
   assertTest('async-job socket and REST secret specs retain their current contracts', () => {
@@ -3623,12 +3617,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
         categories: ['Scenic Nature']
       }
     });
-    assert.strictEqual(recrawlSpec?.unavailableEvent, 'recrawl-complete');
-    assert.deepStrictEqual(visionSpec?.unavailablePayload, {
-      type: 'vision-analysis',
-      status: 'failed',
-      error: 'Vision-analysis dispatcher unavailable.'
-    });
+    assert.strictEqual(visionSpec?.decode({})?.type, 'trigger-vision-analysis');
     assert.deepStrictEqual(useApiRouteSpec?.decode({ token: ' secret-123 ' }), {
       type: 'save-env-secret',
       payload: {

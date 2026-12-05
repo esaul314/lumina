@@ -465,32 +465,7 @@ test('daily changed-feed path schedules the same global background runner withou
   assert.equal(h.collections.B[0].isRain, true, 'daily analysis remains global');
 });
 
-test('legacy add-category uses the real injected global workflow without requiring app or waiting for analysis', async () => {
-  const blocked = deferred(), entered = deferred();
-  const h = harness({}, { analyzeImageContent: async () => { entered.resolve(); await blocked.promise; return tags; } });
-  let pending, payload;
-  const { createSocketLegacyCompatibility } = loadIsolated(path.join(__dirname, '../socketLegacyCompatibility.js'), {
-    './services/googlePhotos.js': {}, './config/env.js': {},
-    './domain/commands.js': require('../domain/commands.js'),
-    './domain/statePatch.js': require('../domain/statePatch.js'),
-    './domain/snapshot.js': require('../domain/snapshot.js'), './utils/photoPolicy.js': require('../utils/photoPolicy.js'),
-    './config/collections.js': { saveCuratedCollections() {} },
-    './services/crawler.js': { crawlAllCollections: async () => ({ updatedAny: true, updatedCollections: { New: [{ url: 'legacy', comment: 'Keep' }] } }) }
-  }, { console: quiet });
-  const legacy = createSocketLegacyCompatibility({
-    state: { currentCategory: 'Old' }, collections: h.collections, broadcast() {},
-    triggerImageAnalysisBackground: (...args) => { payload = args; pending = h.runner(...args); return pending; }
-  });
-  await legacy.addPool({ payload: { name: 'New', keywords: ['forest'] } });
-  await entered.promise;
-  assert.deepEqual(payload, []);
-  assert.equal(h.collections.New[0].isRain, undefined);
-  blocked.resolve();
-  await pending;
-  assert.deepEqual(h.collections.New[0], { url: 'legacy', comment: 'Keep', ...tags });
-});
-
-test('detached recrawl, daily and legacy analysis failures log only a generic message', async () => {
+test('detached recrawl and daily analysis failures log only a generic message', async () => {
   const entries = [], log = { ...quiet, error: (...args) => entries.push(args) };
   const fail = async () => { throw new Error('https://fixture.invalid/photo?token=SYNTHETIC_SECRET'); };
   const { executeRecrawlPass: recrawl } = loadIsolated(path.join(__dirname, 'recrawl.js'), {
@@ -505,16 +480,8 @@ test('detached recrawl, daily and legacy analysis failures log only a generic me
     crawlCollections: async () => ({ updatedAny: true, updatedCollections: { A: [] } }),
     persistCollections() {}, broadcastStateSync() {}, log, triggerImageAnalysisBackground: fail });
   await runtime.updateFeedsDaily();
-  const { createSocketLegacyCompatibility } = loadIsolated(path.join(__dirname, '../socketLegacyCompatibility.js'), {
-    './services/googlePhotos.js': {}, './config/env.js': {},
-    './domain/commands.js': require('../domain/commands.js'), './domain/statePatch.js': require('../domain/statePatch.js'),
-    './domain/snapshot.js': require('../domain/snapshot.js'), './utils/photoPolicy.js': require('../utils/photoPolicy.js'), './config/collections.js': { saveCuratedCollections() {} },
-    './services/crawler.js': { crawlAllCollections: async () => ({ updatedAny: false, updatedCollections: {} }) }
-  }, { console: log });
-  const legacy = createSocketLegacyCompatibility({ state: { currentCategory: 'Old' }, collections: {}, broadcast() {}, triggerImageAnalysisBackground: fail });
-  await legacy.addPool({ payload: { name: 'New', keywords: [] } });
   await new Promise(setImmediate);
-  assert.deepEqual(entries, Array.from({ length: 3 }, () => ['Error in background image analysis.']));
+  assert.deepEqual(entries, Array.from({ length: 2 }, () => ['Error in background image analysis.']));
 });
 
 

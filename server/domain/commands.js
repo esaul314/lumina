@@ -138,8 +138,6 @@ const createAsyncJobTransportSpec = ({
   effectType,
   invalidLabel,
   unavailableLabel,
-  unavailableEvent,
-  unavailablePayload,
   logMessage
 }) => {
   const decode = (payload) => decodeScopedJobCommand(payload, commandType);
@@ -150,8 +148,6 @@ const createAsyncJobTransportSpec = ({
     decode,
     effectType,
     logMessage,
-    unavailableEvent,
-    unavailablePayload,
     invalidMessage: `Invalid ${invalidLabel} payload.`,
     unavailableMessage: `${unavailableLabel} dispatcher unavailable.`,
     missingSubmissionMessage: `${unavailableLabel} job service unavailable.`
@@ -159,7 +155,7 @@ const createAsyncJobTransportSpec = ({
 };
 /**
  * Capture supported navigation inputs once. Socket decoding stays smart; REST
- * stays sequential. The public fields and fresh fallback array remain mutable,
+ * stays sequential. The public fields remain mutable,
  * but editing them does not rebind the decoders' captured direction. This is a
  * caller contract, not validation: raw invalid directions still decode to null.
  * @param {{direction: 'next' | 'prev', socketEvent: string, routePath: string, notFoundMessage: string}} spec
@@ -174,7 +170,6 @@ const createAdvancePhotoTransportSpec = ({
   socketEvent,
   routePath,
   notFoundMessage,
-  fallbackArgs: [direction],
   decodeSocket: () => decodeAdvancePhotoCommand(direction),
   decodeRest: () => decodeAdvancePhotoCommand(direction, 'sequence')
 });
@@ -575,10 +570,8 @@ const createPatchRouteSpec = ({
 const createPatchSocketSpec = ({
   socketEvent,
   decodeSocket,
-  fallbackKey,
   logMessage
 }) => createSocketCommandSpec(socketEvent, decodeSocket, {
-  fallbackKey,
   ...(logMessage ? { logMessage } : {})
 });
 const createPatchTransportSpec = ({
@@ -615,7 +608,6 @@ const PHOTO_TRANSPORT_SPECS = [
     socket: {
       socketEvent: 'rate-photo',
       decodeSocket: decodePhotoRatingCommand,
-      fallbackKey: 'photoRating'
     }
   }),
   createPatchTransportSpec({
@@ -632,7 +624,6 @@ const PHOTO_TRANSPORT_SPECS = [
     socket: {
       socketEvent: 'mark-photo-broken',
       decodeSocket: decodeBrokenPhotoCommand,
-      fallbackKey: 'brokenPhoto',
       logMessage: () => '[SOCKET EVENT] mark-photo-broken received'
     }
   }),
@@ -654,7 +645,6 @@ const PHOTO_TRANSPORT_SPECS = [
     socket: {
       socketEvent: 'set-photo-crop',
       decodeSocket: decodePhotoCropCommand,
-      fallbackKey: 'photoCrop'
     }
   }),
   createPatchTransportSpec({
@@ -674,7 +664,6 @@ const PHOTO_TRANSPORT_SPECS = [
     socket: {
       socketEvent: 'set-photo-prevent-pairing',
       decodeSocket: decodePhotoPreventPairingCommand,
-      fallbackKey: 'photoPreventPairing'
     }
   }),
   createPatchTransportSpec({
@@ -695,7 +684,6 @@ const PHOTO_TRANSPORT_SPECS = [
     socket: {
       socketEvent: 'report-photo-metadata',
       decodeSocket: decodePhotoMetadataCommand,
-      fallbackKey: 'photoMetadata'
     }
   })
 ];
@@ -714,7 +702,6 @@ const POOL_PATCH_TRANSPORT_SPECS = [
     socket: {
       socketEvent: 'update-keywords',
       decodeSocket: decodePoolKeywordsCommand,
-      fallbackKey: 'poolKeywords'
     }
   }),
   createPatchTransportSpec({
@@ -727,7 +714,6 @@ const POOL_PATCH_TRANSPORT_SPECS = [
     socket: {
       socketEvent: 'update-pool-policy',
       decodeSocket: decodePoolPolicyCommand,
-      fallbackKey: 'poolPolicy'
     }
   }),
   createPatchTransportSpec({
@@ -739,7 +725,6 @@ const POOL_PATCH_TRANSPORT_SPECS = [
     socket: {
       socketEvent: 'update-feed-config',
       decodeSocket: decodePoolFeedConfigCommand,
-      fallbackKey: 'poolFeedConfig'
     }
   })
 ];
@@ -778,11 +763,6 @@ const ASYNC_JOB_TRANSPORT_SPECS = [
     effectType: 'start-recrawl-job',
     invalidLabel: 'recrawl',
     unavailableLabel: 'Recrawl',
-    unavailableEvent: 'recrawl-complete',
-    unavailablePayload: {
-      success: false,
-      error: 'Recrawl dispatcher unavailable.'
-    },
     logMessage: '[SOCKET EVENT] trigger-recrawl received. Initiating manual crawl...'
   }),
   createAsyncJobTransportSpec({
@@ -792,12 +772,6 @@ const ASYNC_JOB_TRANSPORT_SPECS = [
     effectType: 'start-vision-analysis-job',
     invalidLabel: 'vision-analysis',
     unavailableLabel: 'Vision-analysis',
-    unavailableEvent: 'job-status',
-    unavailablePayload: {
-      type: 'vision-analysis',
-      status: 'failed',
-      error: 'Vision-analysis dispatcher unavailable.'
-    },
     logMessage: '[SOCKET EVENT] trigger-vision-analysis received. Initiating manual vision analysis...'
   })
 ];
@@ -829,47 +803,21 @@ const ADVANCE_PHOTO_TRANSPORT_SPECS = [
 
 const SOCKET_DURABLE_COMMAND_SPECS = [
   createSocketCommandSpec('change-category', decodeCategorySelectionFromSocket, {
-    fallbackKey: 'categorySelection',
     logMessage: (category) => `[SOCKET EVENT] change-category received: "${category}"`
   }),
-  createSocketCommandSpec('set-active-photo', decodeActivePhotoCommand, {
-    fallbackKey: 'activePhoto'
-  }),
+  createSocketCommandSpec('set-active-photo', decodeActivePhotoCommand),
   ...PHOTO_SOCKET_COMMAND_SPECS,
   ...POOL_PATCH_SOCKET_COMMAND_SPECS,
-  createSocketCommandSpec('update-excluded-keywords', decodeExcludedKeywordsCommand, {
-    fallbackKey: 'excludedKeywords'
-  }),
-  createSocketCommandSpec('add-category', decodeAddPoolCommand, {
-    fallbackKey: 'addPool'
-  }),
-  createSocketCommandSpec('delete-category', decodeDeletePoolCommand, {
-    fallbackKey: 'deletePool'
-  }),
-  ...ADVANCE_PHOTO_TRANSPORT_SPECS.map(({ socketEvent, decodeSocket, fallbackArgs }) => createSocketCommandSpec(
-    socketEvent,
-    decodeSocket,
-    {
-      fallbackKey: 'advancePhoto',
-      fallbackArgs
-    }
-  )),
-  createSocketCommandSpec('set-screensaver-active', decodeScreensaverActiveFromSocket, {
-    fallbackKey: 'screensaverActive'
-  })
+  createSocketCommandSpec('update-excluded-keywords', decodeExcludedKeywordsCommand),
+  createSocketCommandSpec('add-category', decodeAddPoolCommand),
+  createSocketCommandSpec('delete-category', decodeDeletePoolCommand),
+  ...ADVANCE_PHOTO_TRANSPORT_SPECS.map(({ socketEvent, decodeSocket }) => createSocketCommandSpec(socketEvent, decodeSocket)),
+  createSocketCommandSpec('set-screensaver-active', decodeScreensaverActiveFromSocket)
 ];
 
 const SOCKET_ASYNC_JOB_COMMAND_SPECS = ASYNC_JOB_TRANSPORT_SPECS.map(({
-  socketEvent,
-  decode,
-  logMessage,
-  unavailableEvent,
-  unavailablePayload
-}) => createSocketCommandSpec(socketEvent, decode, {
-  logMessage,
-  unavailableEvent,
-  unavailablePayload
-}));
+  socketEvent, decode, logMessage
+}) => createSocketCommandSpec(socketEvent, decode, { logMessage }));
 
 const REST_ADMIN_SECRET_ROUTE_SPECS = ENV_SECRET_TRANSPORT_SPECS.map(({
   restPath,

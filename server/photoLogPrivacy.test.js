@@ -15,19 +15,14 @@ const load = (filename, overrides, globals) => {
   return module.exports;
 };
 
-test('socket and legacy photo mutation logs omit signed photo URLs', async () => {
+test('socket and collection photo mutation logs omit signed photo URLs', async () => {
   const entries = [], writes = [];
   const consoleFixture = Object.fromEntries(['log', 'warn', 'error'].map(level => [level, (...args) => entries.push(args)]));
   const writer = load('config/collections.js', {
     './collectionsCodec.js': { saveCollectionsSnapshot: input => writes.push(input) }
   }, { process: { env: { NODE_ENV: 'synthetic-fixture' } }, __dirname: path.join(__dirname, 'config'), console: consoleFixture });
-  const google = { isGooglePhotoProxyUrl: () => false };
-  const compatibility = load('socketLegacyCompatibility.js', {
-    './services/googlePhotos.js': google, './config/collections.js': writer, './config/env.js': { persistEnvVars() {} }
-  }, { console: consoleFixture });
   const sockets = load('sockets.js', {
-    './services/googlePhotos.js': google, './services/notifier.js': {}, './services/system.js': {},
-    './socketLegacyCompatibility.js': compatibility
+    './services/notifier.js': {}, './services/system.js': {}
   }, { console: consoleFixture });
   const url = 'https://photos.invalid/private-photo?signature=SYNTHETIC_SIGNATURE';
   const photo = { url, rating: 5 }, collections = { Fixture: [photo] }, state = { photosList: [photo] };
@@ -42,9 +37,6 @@ test('socket and legacy photo mutation logs omit signed photo URLs', async () =>
   setup(command => { commands.push(command); });
   await handlers.get('mark-photo-broken')({ url });
   assert.equal(commands[0].payload.url, url, 'the registered socket receives the original URL');
-  setup(undefined);
-  // Strict socket mutations require the dispatcher; exercise the legacy writer
-  // directly here while the broken-photo socket still uses compatibility.
   for (const [method, args, property, expected] of [
     ['updatePhotoRating', [7], 'rating', 7],
     ['updatePhotoCrop', [60, 40], 'cropPercent', 60],
@@ -53,7 +45,7 @@ test('socket and legacy photo mutation logs omit signed photo URLs', async () =>
     writer[method](collections, state, url, ...args);
     assert.equal(collections.Fixture[0][property], expected);
   }
-  await handlers.get('mark-photo-broken')({ url });
+  writer.markPhotoBroken(collections, state, url);
   assert.equal(collections.Fixture[0].isBroken, true);
   assert.equal(writes.length, 4, 'all mutation logs are exercised with persistence stubbed');
   const logs = JSON.stringify(entries);

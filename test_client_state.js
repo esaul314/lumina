@@ -7,79 +7,6 @@ const { SOCKET_COMMAND_LISTENER_SPECS } = require('./server/domain/commands.js')
 const { createSocketCommandSpecInterpreter } = require('./server/sockets.js');
 const googlePhotos = require('./server/services/googlePhotos.js');
 const { buildGooglePhotoProxyUrl } = googlePhotos;
-const { compileFunction } = require('node:vm');
-
-// Exercise the actual socket/compatibility chain with isolated effect imports;
-// never patch the global require cache, call providers or write collection files.
-function createLegacyCategoryHarness(createSocketHarness, { crawl, analyze = () => Promise.resolve(), ...extraEnv } = {}) {
-  const events = [], saves = [], analysisArgs = [], errors = [], imports = [];
-  const dependencies = {
-    './domain/commands.js': require('./server/domain/commands.js'),
-    './domain/statePatch.js': require('./server/domain/statePatch.js'),
-    './domain/snapshot.js': require('./server/domain/snapshot.js'),
-    './utils/fn.js': require('./server/utils/fn.js'),
-    './utils/photoPolicy.js': require('./server/utils/photoPolicy.js'),
-    './services/googlePhotos.js': {},
-    './services/notifier.js': {},
-    './services/system.js': {},
-    './config/env.js': {},
-    './config/collections.js': {
-      saveCuratedCollections: (collections, state) => {
-        events.push('save');
-        saves.push(structuredClone({ collections, state }));
-      }
-    },
-    './services/crawler.js': {
-      crawlAllCollections: async (...args) => {
-        events.push('crawl');
-        return crawl ? crawl(...args) : { updatedCollections: args[0], updatedAny: false };
-      }
-    }
-  };
-  const load = (name) => {
-    const filename = path.join(__dirname, 'server', name);
-    const module = { exports: {} };
-    compileFunction(fs.readFileSync(filename, 'utf8'), ['module', 'require', 'console'], { filename })(
-      module,
-      (request) => {
-        imports.push(request);
-        if (request === './socketLegacyCompatibility.js') return load('socketLegacyCompatibility.js');
-        assert.ok(Object.hasOwn(dependencies, request), `Unexpected socket dependency: ${request}`);
-        return dependencies[request];
-      },
-      { log() {}, warn() {}, error: (...args) => errors.push(args) }
-    );
-    return module.exports;
-  };
-  const harness = createSocketHarness({
-    ...extraEnv,
-    broadcastStateSync: () => events.push('broadcast'),
-    triggerImageAnalysisBackground: (...args) => {
-      events.push('analyze');
-      analysisArgs.push(args);
-      return analyze(...args);
-    }
-  }, load('sockets.js'));
-  const callLegacyAdd = async payload => {
-    const command = SOCKET_COMMAND_LISTENER_SPECS.find(spec => spec.event === 'add-category').decode(payload);
-    if (!command) return;
-    const { createSocketLegacyCompatibility } = load('socketLegacyCompatibility.js');
-    const compatibility = createSocketLegacyCompatibility({
-      io: { emit: (event, value) => harness.ioEmits.push([event, value]) },
-      state: harness.state, collections: harness.collections,
-      combineFeedsBalanced: extraEnv.combineFeedsBalanced,
-      getSmartPhoto: extraEnv.getSmartPhoto,
-      triggerImageAnalysisBackground: (...args) => {
-        events.push('analyze');
-        analysisArgs.push(args);
-        return analyze(...args);
-      },
-      broadcast: () => events.push('broadcast')
-    });
-    await compatibility.addPool(command);
-  };
-  return { ...harness, events, saves, analysisArgs, errors, imports, callLegacyAdd };
-}
 
 async function runClientStateTests({
   logSuite, assertTest, assertAsyncTest, importClientModule, createSocketHarness
@@ -822,46 +749,15 @@ async function runClientStateTests({
     global.fetch = originalFetch;
   }
 
-  const socketFamilyEmits = [];
-  const compatibilityFallback = () => 'legacy-state-patch';
-  const interpretSocketFamily = createSocketCommandSpecInterpreter({
-    compatibility: {
-      statePatch: compatibilityFallback,
-      categorySelection: () => 'legacy-category'
-    },
-    socket: {
-      emit: (...args) => socketFamilyEmits.push(args)
-    }
-  });
-
+  const interpretSocketFamily = createSocketCommandSpecInterpreter();
   assertTest('socket command-family interpreter keeps its declared vocabulary closed', () => {
-    const statePatch = interpretSocketFamily({ family: 'state-patch', event: 'change-theme' });
-    const durableCommand = interpretSocketFamily({
-      family: 'durable-command',
-      event: 'change-category',
-      decode: (payload) => ({ type: 'select-categories', payload }),
-      fallbackKey: 'categorySelection'
+    const decode = (payload) => ({ type: 'select-categories', payload });
+    assert.deepStrictEqual(interpretSocketFamily({ family: 'state-patch', event: 'change-theme' }), { event: 'change-theme' });
+    assert.deepStrictEqual(interpretSocketFamily({ family: 'durable-command', event: 'change-category', decode }).decode(['Scenic Nature']), {
+      type: 'select-categories', payload: ['Scenic Nature']
     });
-    const asyncJob = interpretSocketFamily({
-      family: 'async-job',
-      event: 'trigger-recrawl',
-      decode: () => ({ type: 'request-recrawl' }),
-      unavailableEvent: 'recrawl-complete',
-      unavailablePayload: { success: false }
-    });
-    const unknown = interpretSocketFamily({ family: 'unknown-family', event: 'custom' });
-    const inherited = interpretSocketFamily({ family: '__proto__', event: 'custom-inherited' });
-
-    assert.strictEqual(statePatch.fallback, compatibilityFallback);
-    assert.deepStrictEqual(durableCommand.decode(['Scenic Nature']), {
-      type: 'select-categories',
-      payload: ['Scenic Nature']
-    });
-    assert.strictEqual(durableCommand.fallback(), 'legacy-category');
-    asyncJob.fallback();
-    assert.deepStrictEqual(socketFamilyEmits, [['recrawl-complete', { success: false }]]);
-    assert.deepStrictEqual(unknown, { event: 'custom' });
-    assert.deepStrictEqual(inherited, { event: 'custom-inherited' });
+    assert.deepStrictEqual(interpretSocketFamily({ family: 'unknown-family', event: 'custom' }), { event: 'custom' });
+    assert.deepStrictEqual(interpretSocketFamily({ family: '__proto__', event: 'custom-inherited' }), { event: 'custom-inherited' });
   });
 
   const dispatchedCommands = [];
@@ -989,221 +885,19 @@ async function runClientStateTests({
     ]);
   });
 
-  await assertAsyncTest('internal legacy addPool persists, crawls, refreshes and starts injected analysis without loading app', async () => {
-    const photo = { url: 'new-photo', title: 'New pool', rating: 8, custom: 'retained' };
-    let analysisFinished = false;
-    const analysisPending = new Promise(resolve => setImmediate(() => { analysisFinished = true; resolve(); }));
-    const keywords = ['mist', 'forest'];
-    const harness = createLegacyCategoryHarness(createSocketHarness, {
-      crawl: async (collections, feedConfigs, searchKeywords) => {
-        assert.strictEqual(collections, harness.collections);
-        assert.strictEqual(feedConfigs, harness.state.feedConfigs);
-        assert.strictEqual(searchKeywords, harness.state.searchKeywords);
-        assert.deepStrictEqual(collections['New Pool'], []);
-        return { updatedCollections: { ...collections, 'New Pool': [photo] }, updatedAny: true };
-      },
-      combineFeedsBalanced: (categories, collections) => {
-        harness.events.push('combine');
-        assert.deepStrictEqual(categories, ['Scenic Nature', 'New Pool']);
-        assert.strictEqual(collections, harness.collections);
-        return [photo];
-      },
-      getSmartPhoto: (direction) => {
-        harness.events.push('smart');
-        assert.strictEqual(direction, 'next');
-        return null; // Retain the first-photo fallback when the selector has no result.
-      },
-      analyze: () => analysisPending
-    });
-    harness.state.currentCategory = 'Scenic Nature, New Pool';
-    await harness.callLegacyAdd({ name: ' New Pool ', keywords });
-    assert.deepStrictEqual(harness.events, ['save', 'broadcast', 'crawl', 'save', 'combine', 'smart', 'broadcast', 'analyze']);
-    assert.deepStrictEqual(harness.analysisArgs, [[]]);
-    assert.strictEqual(analysisFinished, false, 'The socket handler must not await background analysis');
-    assert.deepStrictEqual(harness.saves.map(({ collections }) => collections['New Pool']), [[], [photo]]);
-    assert.deepStrictEqual(harness.saves[0].state.searchKeywords['New Pool'], keywords);
-    assert.notStrictEqual(harness.state.searchKeywords['New Pool'], keywords);
-    assert.deepStrictEqual(harness.state.feedConfigs['New Pool'], Object.fromEntries(
-      ['unsplash', 'wallhaven', 'metmuseum', 'artic'].map(source => [source, { enabled: source !== 'artic', keywords }])
-    ));
-    assert.strictEqual(harness.state.activePhoto, photo);
-    assert.deepStrictEqual(harness.ioEmits, [['photo-update', photo]]);
-    assert.deepStrictEqual(harness.errors, []);
-    assert.ok(!harness.imports.includes('./app.js'));
-  });
-
-  await assertAsyncTest('internal legacy addPool keeps unchanged crawls and duplicate guards without refreshing an unrelated selection', async () => {
-    const harness = createLegacyCategoryHarness(createSocketHarness, {
-      combineFeedsBalanced: () => { throw new Error('Must not refresh an unrelated selection'); },
-      getSmartPhoto: () => { throw new Error('Must not select an unrelated photo'); }
-    });
-    const beforePhoto = harness.state.activePhoto;
-    await harness.callLegacyAdd({ name: 'New Pool', keywords: 'mist, forest' });
-    assert.deepStrictEqual(harness.events, ['save', 'broadcast', 'crawl', 'broadcast', 'analyze']);
-    assert.deepStrictEqual(harness.collections['New Pool'], []);
-    assert.strictEqual(harness.state.activePhoto, beforePhoto);
-    assert.deepStrictEqual(harness.ioEmits, []);
-    harness.state.searchKeywords['Configured Only'] = ['kept'];
-    await harness.callLegacyAdd({ name: 'New Pool', keywords: ['ignored'] });
-    await harness.callLegacyAdd({ name: 'Configured Only', keywords: ['ignored'] });
-    await harness.callLegacyAdd({ name: 'Invalid', keywords: [] });
-    assert.strictEqual(harness.events.length, 5);
-    assert.deepStrictEqual(harness.state.searchKeywords['New Pool'], ['mist', 'forest']);
-    assert.deepStrictEqual(harness.state.searchKeywords['Configured Only'], ['kept']);
-    assert.deepStrictEqual(harness.errors, []);
-  });
-
-  await assertAsyncTest('internal legacy addPool retains the initial save and broadcast when crawling fails, without starting analysis', async () => {
-    const harness = createLegacyCategoryHarness(createSocketHarness, {
-      crawl: async () => { throw new Error('crawl unavailable'); }
-    });
-    await harness.callLegacyAdd({ name: 'New Pool', keywords: ['mist'] });
-    assert.deepStrictEqual(harness.events, ['save', 'broadcast', 'crawl']);
-    assert.deepStrictEqual(harness.errors, [['Error crawling new category "New Pool":', 'crawl unavailable']]);
-    assert.deepStrictEqual(harness.collections['New Pool'], []);
-    assert.deepStrictEqual(harness.state.searchKeywords['New Pool'], ['mist']);
-    assert.deepStrictEqual(harness.analysisArgs, []);
-  });
-
-  await assertAsyncTest('internal legacy addPool reports rejected background analysis separately from crawl failure', async () => {
-    const failure = new Error('analysis unavailable');
-    const harness = createLegacyCategoryHarness(createSocketHarness, {
-      analyze: () => Promise.reject(failure)
-    });
-    await harness.callLegacyAdd({ name: 'New Pool', keywords: ['mist'] });
-    assert.deepStrictEqual(harness.events, ['save', 'broadcast', 'crawl', 'broadcast', 'analyze']);
-    assert.deepStrictEqual(harness.errors, [['Error in background image analysis.']]);
-    assert.deepStrictEqual(harness.analysisArgs, [[]]);
-    assert.strictEqual(harness.saves.length, 1);
-  });
-
-  await assertAsyncTest('internal legacy addPool keeps synchronous analysis errors inside the existing crawl boundary', async () => {
-    const harness = createLegacyCategoryHarness(createSocketHarness, {
-      analyze: () => { throw new Error('analysis threw'); }
-    });
-    await harness.callLegacyAdd({ name: 'New Pool', keywords: ['mist'] });
-    assert.deepStrictEqual(harness.events, ['save', 'broadcast', 'crawl', 'broadcast', 'analyze']);
-    assert.deepStrictEqual(harness.errors, [['Error crawling new category "New Pool":', 'analysis threw']]);
-  });
-
-  await assertAsyncTest('socket add-category without a dispatcher refuses persistence and acknowledges failure', async () => {
-    const harness = createLegacyCategoryHarness(createSocketHarness);
-    const before = structuredClone({ state: harness.state, collections: harness.collections });
-    const acknowledgements = [];
-    await harness.socketHandlers['add-category']({ name: 'New Pool', keywords: ['mist'] }, value => acknowledgements.push(value));
-    assert.deepStrictEqual(acknowledgements, [{ success: false }]);
-    assert.deepStrictEqual({ state: harness.state, collections: harness.collections }, before);
-    assert.deepStrictEqual(harness.events, []);
-    assert.ok(!harness.imports.includes('./services/crawler.js'));
-  });
-
-  await assertAsyncTest('socket add-category prioritizes dispatcher success and rejection over legacy crawl and analysis', async () => {
+  await assertAsyncTest('socket add-category uses the dispatcher and reports failure', async () => {
     const commands = [];
-    const failure = new Error('dispatch unavailable');
-    const harness = createLegacyCategoryHarness(createSocketHarness, {
-      dispatchCommand: async command => {
-        commands.push(command);
-        if (commands.length > 1) throw failure;
-      }
-    });
-    const payload = { name: ' New Pool ', keywords: 'mist, forest' };
-    const before = structuredClone({ state: harness.state, collections: harness.collections });
-    await harness.socketHandlers['add-category'](payload);
-    await harness.socketHandlers['add-category'](payload);
+    const harness = createSocketHarness({ dispatchCommand: async command => {
+      commands.push(command);
+      if (commands.length > 1) throw new Error('dispatch unavailable');
+    } });
+    const payload = { name: ' New Pool ', keywords: 'mist, forest' }, acknowledgements = [];
+    await harness.socketHandlers['add-category'](payload, value => acknowledgements.push(value));
+    await harness.socketHandlers['add-category'](payload, value => acknowledgements.push(value));
     assert.deepStrictEqual(commands, Array.from({ length: 2 }, () => ({
       type: 'add-pool', payload: { name: 'New Pool', keywords: ['mist', 'forest'] }
     })));
-    assert.deepStrictEqual(harness.events, []);
-    assert.deepStrictEqual({ state: harness.state, collections: harness.collections }, before);
-    assert.deepStrictEqual(harness.errors, [['Socket Event: add-category failed:', failure.message]]);
-    assert.ok(!harness.imports.includes('./services/crawler.js'));
-  });
-
-  const fallbackHarness = createSocketHarness();
-  await fallbackHarness.socketHandlers['update-keywords']({
-    category: 'Scenic Nature',
-    keywords: ['forest', 'mist']
-  });
-  await fallbackHarness.socketHandlers['update-feed-config']({
-    category: 'Scenic Nature',
-    source: 'reddit',
-    config: { enabled: false }
-  });
-  await fallbackHarness.socketHandlers['update-pool-policy']({
-    category: 'Scenic Nature',
-    policy: { retentionDays: 14, maxPhotos: 500 }
-  });
-  const poolFallbackBroadcasts = fallbackHarness.ioEmits.length;
-  await fallbackHarness.socketHandlers['update-keywords']({
-    category: 'Missing Pool',
-    keywords: ['ignored']
-  });
-
-  assertTest('legacy pool compatibility mutations share persistence and broadcast boundaries', () => {
-    assert.deepStrictEqual(fallbackHarness.state.searchKeywords['Scenic Nature'], ['forest', 'mist']);
-    assert.deepStrictEqual(fallbackHarness.state.feedConfigs['Scenic Nature'].reddit, { enabled: false });
-    assert.deepStrictEqual(fallbackHarness.state.poolPolicies['Scenic Nature'], {
-      retentionDays: 14,
-      maxPhotos: 500,
-      schedule: {
-        enabled: false,
-        start: '22:00',
-        end: '06:00',
-        priority: 0
-      }
-    });
-    assert.strictEqual(fallbackHarness.ioEmits.length, poolFallbackBroadcasts);
-    assert.strictEqual(fallbackHarness.state.searchKeywords['Missing Pool'], undefined);
-  });
-
-  const photoFallbackHarness = createSocketHarness();
-  const photoBroadcastStart = photoFallbackHarness.ioEmits.length;
-  await photoFallbackHarness.socketHandlers['rate-photo']({
-    url: 'land-1',
-    rating: 7
-  });
-  await photoFallbackHarness.socketHandlers['set-photo-crop']({
-    url: 'land-1',
-    cropPercent: 62
-  });
-  await photoFallbackHarness.socketHandlers['set-photo-prevent-pairing']({
-    url: 'land-1',
-    preventPairing: true
-  });
-  const photoBroadcastsAfterMutations = photoFallbackHarness.ioEmits.length;
-  await photoFallbackHarness.socketHandlers['mark-photo-broken']({
-    url: 'missing-photo'
-  });
-
-  assertTest('photo mutations without the persistence dispatcher leave state and broadcasts unchanged', () => {
-    assert.strictEqual(photoBroadcastsAfterMutations - photoBroadcastStart, 0);
-    assert.deepStrictEqual(photoFallbackHarness.state.photosList[0], { url: 'land-1', title: 'Forest' });
-    assert.strictEqual(photoFallbackHarness.ioEmits.length, photoBroadcastsAfterMutations);
-  });
-
-  await fallbackHarness.socketHandlers['next-photo']();
-
-  assertTest('socket next-photo fallback still advances the active photo through the legacy smart selector', () => {
-    assert.deepStrictEqual(fallbackHarness.state.activePhoto, {
-      url: 'next-smart',
-      title: 'next smart'
-    });
-    assert.deepStrictEqual(
-      fallbackHarness.ioEmits.find(([event]) => event === 'photo-update'),
-      ['photo-update', { url: 'next-smart', title: 'next smart' }]
-    );
-  });
-
-  const excludedKeywordsFallbackHarness = createSocketHarness({
-    combineFeedsBalanced: () => [{ url: 'replacement', title: 'Fresh Skyline' }]
-  });
-  await excludedKeywordsFallbackHarness.socketHandlers['update-excluded-keywords'](['  forest  ', '', 'mist']);
-
-  assertTest('excluded-keyword mutation without the persistence dispatcher fails closed', () => {
-    assert.deepStrictEqual(excludedKeywordsFallbackHarness.state.excludedKeywords, []);
-    assert.deepStrictEqual(excludedKeywordsFallbackHarness.state.photosList, [{ url: 'land-1', title: 'Forest' }]);
-    assert.deepStrictEqual(excludedKeywordsFallbackHarness.state.activePhoto, { url: 'land-1', title: 'Forest' });
-    assert.equal(excludedKeywordsFallbackHarness.ioEmits.some(([event]) => event === 'state-sync'), false);
+    assert.deepStrictEqual(acknowledgements, [{ success: true }, { success: false }]);
   });
 
   const telemetryHarness = createSocketHarness({
@@ -1234,68 +928,6 @@ async function runClientStateTests({
     assert.strictEqual(telemetryHarness.socketHandlers['get-active-google-photo'], undefined);
   });
 
-  const googleFallbackHarness = createSocketHarness();
-  const originalIsGooglePhotoProxyUrl = googlePhotos.isGooglePhotoProxyUrl;
-  const originalUpdateCachedMediaItemMetadata = googlePhotos.updateCachedMediaItemMetadata;
-  const originalApplyCachedMediaItemMetadataToState = googlePhotos.applyCachedMediaItemMetadataToState;
-  const googleFallbackUrl = buildGooglePhotoProxyUrl('picker-fallback');
-
-  try {
-    googlePhotos.isGooglePhotoProxyUrl = (value) => value === googleFallbackUrl;
-    googlePhotos.updateCachedMediaItemMetadata = (value, metadata) => (
-      value === googleFallbackUrl
-        ? { id: 'picker-fallback', url: googleFallbackUrl, ...metadata }
-        : null
-    );
-    googlePhotos.applyCachedMediaItemMetadataToState = (state, value, metadata) => {
-      if (value !== googleFallbackUrl) {
-        return null;
-      }
-
-      state.photosList = [{
-        id: 'picker-fallback',
-        url: googleFallbackUrl,
-        title: 'Picker Photo',
-        ...metadata
-      }];
-      state.activePhoto = { ...state.photosList[0] };
-      return state.activePhoto;
-    };
-
-    await googleFallbackHarness.socketHandlers['set-photo-crop']({
-      url: googleFallbackUrl,
-      cropPercent: 48
-    });
-
-    assertTest('Google Photos mutation without the persistence dispatcher fails closed', () => {
-      assert.deepStrictEqual(googleFallbackHarness.state.photosList, [{ url: 'land-1', title: 'Forest' }]);
-      assert.deepStrictEqual(googleFallbackHarness.state.activePhoto, { url: 'land-1', title: 'Forest' });
-      assert.equal(googleFallbackHarness.ioEmits.some(([event]) => event === 'state-sync'), false);
-    });
-  } finally {
-    googlePhotos.isGooglePhotoProxyUrl = originalIsGooglePhotoProxyUrl;
-    googlePhotos.updateCachedMediaItemMetadata = originalUpdateCachedMediaItemMetadata;
-    googlePhotos.applyCachedMediaItemMetadataToState = originalApplyCachedMediaItemMetadataToState;
-  }
-
-  const asyncFallbackHarness = createSocketHarness();
-  await asyncFallbackHarness.socketHandlers['trigger-recrawl']({});
-  await asyncFallbackHarness.socketHandlers['trigger-vision-analysis']({});
-
-  assertTest('socket async job fallback listeners emit explicit failure payloads when no dispatcher is available', () => {
-    assert.deepStrictEqual(
-      asyncFallbackHarness.socketEmits.findLast(([event]) => event === 'recrawl-complete'),
-      ['recrawl-complete', { success: false, error: 'Recrawl dispatcher unavailable.' }]
-    );
-    assert.deepStrictEqual(
-      asyncFallbackHarness.socketEmits.findLast(([event]) => event === 'job-status'),
-      ['job-status', {
-        type: 'vision-analysis',
-        status: 'failed',
-        error: 'Vision-analysis dispatcher unavailable.'
-      }]
-    );
-  });
 
 }
 
