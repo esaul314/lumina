@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { getPhotoCuration, setPhotoCuration } from '../../api/luminaClient.js';
+import { decodeRecoveryReport, encodeRecoveryReport, recoveryKey } from '../../state/batchRecovery.js';
 import { curationBusy, curationSavedValue, findCurationEntry, readCurationResult } from '../../state/permanentGallery.js';
 
 const LIMIT = 20;
@@ -22,7 +23,10 @@ const confirmsValue = (current, expected, field, value) => current.editable && c
     : value === 'null' ? row.scoreState === 'unrated' : row.scoreState === 'scored' && row.savedScore === Number(value));
 
 // One bounded review and one sequential pass; no batch store, background job or replay.
-export default function BatchRating({items, session, active, onUpdated}) {
+export default function BatchRating({items: selection, session, active, onUpdated}) {
+  const [recovered,setRecovered] = useState(null);
+  const [storageNotice,setStorageNotice] = useState('');
+  const items = recovered ?? selection;
   const [entries, setEntries] = session;
   const [field, setField] = useState('rating');
   const [score, setScore] = useState('');
@@ -43,7 +47,7 @@ export default function BatchRating({items, session, active, onUpdated}) {
       || view.target.field !== field || view.target.value !== value)) return;
     busy.current = true; stop.current = false;
     const key = selectionKey(items), target = remaining ? view.target : undefined;
-    const rows = remaining ? view.rows.map(row => ['saved','matching'].includes(row.status) ? {...row} : {...row,status:'waiting'})
+    const rows = remaining ? view.rows.map(row => ['saved','matching','reported'].includes(row.status) ? {...row} : {...row,status:'waiting'})
       : items.map(({url,title}) => ({url,title,status:'waiting'}));
     update({phase:'reviewing',key,target,rows:[...rows]});
     try {
@@ -99,25 +103,52 @@ export default function BatchRating({items, session, active, onUpdated}) {
       if (mounted.current && touched) onUpdated();
     } finally { busy.current=false; }
   };
+  const saveReport = () => {
+    try {
+      if (sessionStorage.getItem(recoveryKey) !== null) throw new Error('Clear the existing recovery report first.');
+      sessionStorage.setItem(recoveryKey,encodeRecoveryReport(view));
+      setStorageNotice('Recovery report saved in this browser tab.');
+    } catch (error) { setStorageNotice(error.message || 'Browser storage unavailable.'); }
+  };
+  const loadReport = () => {
+    try {
+      const report=decodeRecoveryReport(sessionStorage.getItem(recoveryKey));
+      const rows=report.rows.map(({url,title,saved})=>({url,title,status:saved ? 'reported' : 'waiting'}));
+      setRecovered(rows.map(({url,title})=>({url,title})));
+      setField(report.target.field);
+      if (report.target.field === 'rating') setScore(report.target.value); else setMembership(report.target.value);
+      setView({phase:'stopped',key:selectionKey(rows),target:report.target,rows});
+      setStorageNotice('Report loaded. Re-review remaining items before applying; earlier results are historical.');
+    } catch { setStorageNotice('Recovery report unavailable or invalid.'); }
+  };
+  const clearReport = () => {
+    try { sessionStorage.removeItem(recoveryKey); setStorageNotice('Recovery report cleared.'); }
+    catch { setStorageNotice('Browser storage unavailable.'); }
+  };
   const running = view?.phase === 'reviewing' || view?.phase === 'applying';
   const ready = view?.phase === 'ready' && !changed(view.key)
     && (!view.target || view.target.field === field && view.target.value === value);
   const canReviewRemaining = ['done','stopped'].includes(view?.phase) && view.target && !changed(view.key) && view.target.field === field && view.target.value === value
-    && view.rows.some(row => !['saved','matching'].includes(row.status));
+    && view.rows.some(row => !['saved','matching','reported'].includes(row.status));
   return <details className="gallery-batch-rating" onToggle={event => { if (!event.currentTarget.open) stop.current = true; }}>
     <summary onClick={event => { if (event.currentTarget.parentElement.open) stop.current = true; }}>Curate selected local images</summary>
     <p>Review up to {LIMIT} selected images before applying one change. Each save updates every matching local copy; Google and mixed owners stay read-only. Score 1 bans playback. Removing permanent membership does not delete photos or ratings.</p>
     <p>Changes are separate, not atomic. Stop or leaving this review prevents further requests after the current one. An in-flight save may finish; closing Gallery discards this report. Re-review unconfirmed saves before retrying.</p>
-    <label>Field <select aria-label="Batch field" value={field} disabled={running} onChange={event=>{setField(event.target.value);setView(null);}}>
+    <p>Optional recovery stores image URLs and titles in this browser tab, readable by same-origin scripts. It can survive a reload, not necessarily closing the tab. The report is a snapshot and does not update automatically. Clear it on shared devices. Loading never saves changes.</p>
+    <button type="button" disabled={running || Boolean(view?.target)} onClick={loadReport}>Load recovery report</button>
+    <button type="button" disabled={running} onClick={clearReport}>Clear recovery report</button>
+    {recovered && <><p>Recovery mode: reviewing {recovered.length} images from the saved report, not the current Gallery selection. Return to the current selection to start a different batch.</p><button type="button" disabled={running} onClick={()=>{setRecovered(null);setView(null);}}>Return to current selection</button></>}
+    {storageNotice && <p role="alert">{storageNotice}</p>}
+    <label>Field <select aria-label="Batch field" value={field} disabled={running || Boolean(recovered)} onChange={event=>{setField(event.target.value);setView(null);}}>
       <option value="rating">Score</option><option value="loved">Permanent membership</option>
     </select></label>
-    {field === 'rating' ? <label>New score <select aria-label="Batch score" value={score} disabled={running} onChange={event=>setScore(event.target.value)}>
+    {field === 'rating' ? <label>New score <select aria-label="Batch score" value={score} disabled={running || Boolean(recovered)} onChange={event=>setScore(event.target.value)}>
       <option value="">Choose a score</option><option value="null">Unrated</option>
       {Array.from({length:10},(_,index)=><option key={index+1} value={String(index+1)}>{index+1}{index===0?' · ban':''}</option>)}
-    </select></label> : <label>Permanent membership <select aria-label="Batch membership" value={membership} disabled={running} onChange={event=>setMembership(event.target.value)}>
+    </select></label> : <label>Permanent membership <select aria-label="Batch membership" value={membership} disabled={running || Boolean(recovered)} onChange={event=>setMembership(event.target.value)}>
       <option value="">Choose membership</option><option value="true">Permanent</option><option value="false">Not permanent</option>
     </select></label>}
-    <button type="button" disabled={running || !items.length || items.length > LIMIT} onClick={()=>review()}>{field === 'rating' ? 'Review selected ratings' : 'Review selected membership'}</button>
+    <button type="button" disabled={running || Boolean(recovered) || !items.length || items.length > LIMIT} onClick={()=>review()}>{field === 'rating' ? 'Review selected ratings' : 'Review selected membership'}</button>
     {items.length > LIMIT && <p role="alert">Select at most {LIMIT} images for one review.</p>}
     {view && <>
       <p role="status">{view.phase === 'reviewing' ? 'Reviewing saved curation…' : view.phase === 'applying' ? 'Applying reviewed changes…'
@@ -125,7 +156,8 @@ export default function BatchRating({items, session, active, onUpdated}) {
           : changed(view.key) ? 'Selection changed. Review again before applying.' : 'Review the results below before applying.'}</p>
       <ol>{view.rows.map(row=><li key={row.url}>{row.title} · {row.status === 'ready'
         ? view.phase === 'done' ? 'Not attempted' : `Ready · ${row.observed.count} local copies · current ${currentValue(row.observed,field)}`
-        : ({waiting:'Not attempted',protected:'Skipped · curation draft or save in progress',unsupported:'Skipped · not safely editable or over 20 copies',unavailable:'Review unavailable',saved:'Saved',matching:'Matched when reviewed · not retried',conflict:'Conflict · not saved',unconfirmed:'Unconfirmed · review before retrying'}[row.status] ?? row.status)}</li>)}</ol>
+        : ({waiting:'Not attempted',protected:'Skipped · curation draft or save in progress',unsupported:'Skipped · not safely editable or over 20 copies',unavailable:'Review unavailable',saved:'Saved',reported:'Previously reported saved · Saved outcome not rechecked',matching:'Matched when reviewed · not retried',conflict:'Conflict · not saved',unconfirmed:'Unconfirmed · review before retrying'}[row.status] ?? row.status)}</li>)}</ol>
+      {['done','stopped'].includes(view.phase) && view.target && <button type="button" onClick={saveReport}>Save recovery report</button>}
       {canReviewRemaining && <button type="button" onClick={()=>review(true)}>Review remaining items</button>}
       {running ? <button type="button" onClick={()=>{stop.current=true;}}>Stop after current request</button>
         : <button type="button" disabled={!ready || !validValue(field,value) || !view.rows.some(row=>row.status==='ready')} onClick={apply}>{field === 'rating' ? 'Apply reviewed score' : 'Apply reviewed membership'}</button>}
