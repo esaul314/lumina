@@ -4152,11 +4152,45 @@ async function runGalleryManualFeeds(browser) {
         await scopedCreator.getByLabel('Feed name').fill('From scoped set');
         await scopedCreator.getByRole('button',{name:'Preview manual feed'}).click();
         await expect(scopedCreator.getByRole('status')).toContainText('1 selected');
+        let heldAfterSave;
+        await scoped.route('**/api/admin/manual-feeds',route=>{
+          if(route.request().method()==='GET')heldAfterSave=route;else void route.continue();
+        });
         await scopedCreator.getByRole('button',{name:'Save manual feed'}).click();
         await expect(scopedCreator.getByText('From scoped set saved with playback disabled.')).toBeVisible();
+        await expect.poll(()=>Boolean(heldAfterSave)).toBe(true);
         const scopedCopy=fixture.manualDb.prepare('SELECT id,playback_enabled FROM manual_feeds WHERE name=?').get('From scoped set');
         assert.equal(scopedCopy.playback_enabled,0);
         assert.equal(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=?').get(scopedCopy.id).source_id,'pilot-one');
+        await scopedCreator.getByLabel('Feed name').fill('Next preview');
+        await scopedCreator.getByRole('button',{name:'Preview manual feed'}).click();
+        await expect(scopedCreator.getByRole('status')).toContainText('1 selected',{timeout:5000});
+        await scopedCreator.getByRole('button',{name:'Discard preview'}).click();
+        await heldAfterSave.continue();await scoped.unroute('**/api/admin/manual-feeds');
+        const libraries=scopedGallery.getByLabel('Library');
+        await expect(libraries.locator('option[value="manual:'+scopedCopy.id+'"]')).toHaveCount(1,{timeout:5000});
+        assert.equal(await libraries.inputValue(),'manual:'+manualId);
+        await scopedCreator.getByText('Saved manual feeds').click();
+        let heldCatalog;
+        await scoped.route('**/api/admin/manual-feeds',route=>{
+          if(route.request().method()==='GET')heldCatalog=route;else void route.continue();
+        });
+        await scopedCreator.getByRole('button',{name:'Refresh saved feeds'}).click();
+        await expect.poll(()=>Boolean(heldCatalog)).toBe(true);
+        await scopedGallery.getByRole('button',{name:'Back to photos'}).click();
+        await scopedGrid.getByRole('button',{name:'Open Pilot Google',exact:true}).click();
+        const scopedInspector=scopedGallery.getByRole('dialog',{name:'Collection image inspector'});
+        await expect(scopedInspector.getByRole('heading')).toContainText('Pilot Google');
+        const galleryReload=scoped.waitForResponse(response=>{
+          const url=new URL(response.url());
+          return url.pathname==='/api/admin/permanent-gallery' && url.searchParams.get('scope')==='manual:'+manualId && response.ok();
+        });
+        await heldCatalog.continue();await scoped.unroute('**/api/admin/manual-feeds');
+        await galleryReload;
+        await expect(scopedGallery.locator('.permanent-gallery-browser')).toHaveAttribute('aria-busy','false');
+        await expect(scopedInspector.getByRole('heading')).toContainText('Pilot Google');
+        await scopedInspector.getByRole('button',{name:'Back to Gallery'}).click();
+        await scopedGallery.getByRole('button',{name:'Review selection'}).click();
         const targetId=await scoped.evaluate(async()=>{
           const response=await fetch('/api/admin/manual-feeds',{method:'POST',headers:{'Content-Type':'application/json'},
             body:JSON.stringify({requestId:crypto.randomUUID(),name:'Scoped target',members:[{source:'google',id:'pilot-two'}]})});
@@ -4164,7 +4198,6 @@ async function runGalleryManualFeeds(browser) {
           return (await response.json()).id;
         });
         const sourceBefore=structuredClone(rows);
-        await scopedCreator.getByText('Saved manual feeds').click();
         await scopedCreator.getByRole('button',{name:'Refresh saved feeds'}).click();
         const target=scopedCreator.getByRole('listitem').filter({hasText:'Scoped target'});
         await target.getByRole('button',{name:'Review adding selection to Scoped target'}).click();
@@ -4183,11 +4216,18 @@ async function runGalleryManualFeeds(browser) {
         await target.getByRole('button',{name:'Review deletion of Scoped target'}).click();
         await target.getByRole('button',{name:'Confirm deletion of Scoped target'}).click();
         await expect(target).toHaveCount(0);
-        const scopedFeed=scopedCreator.getByRole('listitem').filter({hasText:'From scoped set'});
+        let scopedFeed=scopedCreator.getByRole('listitem').filter({hasText:'From scoped set'});
+        await scopedFeed.getByRole('button',{name:'Rename From scoped set'}).click();
+        await scopedFeed.getByLabel('New name for From scoped set').fill('Scoped copy renamed');
+        await scopedFeed.getByRole('button',{name:'Save name'}).click();
+        await expect(libraries.locator('option[value="manual:'+scopedCopy.id+'"]')).toContainText('Scoped copy renamed');
+        scopedFeed=scopedCreator.getByRole('listitem').filter({hasText:'Scoped copy renamed'});
         await scopedFeed.getByText('Delete saved feed').click();
-        await scopedFeed.getByRole('button',{name:'Review deletion of From scoped set'}).click();
-        await scopedFeed.getByRole('button',{name:'Confirm deletion of From scoped set'}).click();
+        await scopedFeed.getByRole('button',{name:'Review deletion of Scoped copy renamed'}).click();
+        await scopedFeed.getByRole('button',{name:'Confirm deletion of Scoped copy renamed'}).click();
         await expect(scopedFeed).toHaveCount(0);
+        await expect(libraries.locator('option[value="manual:'+scopedCopy.id+'"]')).toHaveCount(0);
+        assert.equal(await libraries.inputValue(),'manual:'+manualId);
         assert.equal(fixture.manualDb.prepare('SELECT playback_enabled FROM manual_feeds WHERE id=?').get(manualId).playback_enabled,0);
         assert.equal(fixture.state.currentCategory,'Fixture');
       } finally { await scoped.close(); }
