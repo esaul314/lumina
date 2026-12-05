@@ -18,6 +18,15 @@ extensions the codec uses source ranges; known sections, including the existing
 private-comment document, retain their established serialization semantics.
 Direct or older writers that ignore the shared owner remain outside its guarantee.
 
+Do not run `npm ci` against a live dependency directory: it replaces its contents.
+Stage a lockfile-matched tree separately and retain the prior compatible tree;
+include development dependencies when the installation also serves development
+tooling. Qualify the actual owner transition before relying on this handoff.
+The pre-change collection writer can drop unowned top-level fields on save. Before
+starting it, inspect the latest stopped-writer snapshot for those fields; if any
+are present, do not assume downgrade is safe. Preserve the latest data and use a
+separately qualified recovery plan rather than restoring an old whole snapshot.
+
 ## Capture and verify
 
 From the repository root, after required checks pass and before review:
