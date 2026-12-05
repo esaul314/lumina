@@ -17,6 +17,10 @@ pure transformations and composition while keeping side effects explicit.
 Development source 1.1.103-dev.0 makes confirmed feed rename and playback
 changes responsive even if the follow-up catalogue refresh is delayed. This
 is not yet deployed; a failed refresh still warns that the list may be stale.
+Development source also offers an explicit review and removal of missing Google
+references from saved feeds. Missing cache entries do not prove photo deletion;
+ambiguous and unavailable sources are excluded, and at least one reference must
+remain. Source observations and feed edits are not one atomic transaction.
 
 Version 1.1.102 allows Google-photo selections observed in a saved manual-feed
 Gallery to use the existing feed creation and maintenance flows. The owner
