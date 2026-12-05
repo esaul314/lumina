@@ -14,9 +14,12 @@ startup. Keep a verified path to restore the prior source and its compatible
 node_modules without overwriting newer user data. A clean isolated `npm ci
 --omit=dev --ignore-scripts` is useful evidence, but does not by itself prove the
 live service's resolution, actual startup or rollback. For unknown top-level JSON
-extensions the codec uses source ranges; known sections, including the existing
-private-comment document, retain their established serialization semantics.
-Direct or older writers that ignore the shared owner remain outside its guarantee.
+extensions the generic snapshot, guarded curation and comment writers share
+source-range preservation; known sections, including the existing private-comment
+document, retain their established serialization semantics. Snapshot replacements
+refuse invalid UTF-8; legacy best-effort callers may still swallow a failed save
+and retain changes in memory. Direct or older writers that ignore the shared owner
+remain outside its guarantee.
 
 Do not run `npm ci` against a live dependency directory: it replaces its contents.
 Stage a lockfile-matched tree separately and retain the prior compatible tree;

@@ -21,6 +21,12 @@ does not preserve unknown fields inside managed sections or fence independent
 writers. The pinned parser must be installed and native startup and rollback
 qualified before deployment; an isolated dependency install is not that proof.
 
+The same extension preservation now covers guarded URL-wide and occurrence
+curation and private-comment saves. Snapshot replacements also refuse malformed
+UTF-8. Legacy best-effort callers may swallow a failed save after memory changed;
+this does not make managed sections lossless or coordinate independent writers.
+This is source-only until the runtime dependency and rollback are qualified.
+
 ### Local curation in 1.1.105
 
 The Gallery can review a batch rating or unrating for up to 20 selected local
