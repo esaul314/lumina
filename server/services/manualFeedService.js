@@ -36,12 +36,14 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, canD
     if (!decoded) throw new Error('Invalid manual feed request.');
     return decoded;
   };
-  /** Convert only current, explicitly Google-scope observations. This proves
-   * metadata ownership, not image bytes or provider connectivity. @param {unknown} input */
+  /** Resolve current Google observations from the cache or a saved feed.
+   * This proves current membership and identity, not bytes or connectivity. @param {unknown} input */
   const resolveGoogleSelection = input => {
     if (!isRecord(input) || Object.keys(input).some(key => key !== 'observations')
       || !Array.isArray(input.observations) || input.observations.length < 1 || input.observations.length > 200
-      || input.observations.some(item => !isRecord(item) || item.scope !== 'google-cache'
+      || input.observations.some(item => !isRecord(item)
+        || !(item.scope === 'google-cache' || typeof item.scope === 'string'
+          && item.scope.startsWith('manual:') && isManualFeedId(item.scope.slice('manual:'.length)))
         || typeof item.url !== 'string' || !item.url || item.url.length > 8192 || item.url.trim() !== item.url
         || Object.keys(item).some(key => !['scope', 'url'].includes(key)))) {
       throw Object.assign(new Error('Invalid Google selection.'), { code: 'invalid' });
@@ -62,6 +64,16 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, canD
       || resolveManualMembers(selected, { google }).some((entry, index) =>
         entry.status !== 'resolved' || google.items[entry.observation.position].url !== input.observations[index].url)) {
       throw Object.assign(new Error('Google selection changed.'), { code: 'unresolved-members' });
+    }
+    const manualIds = [...new Set(input.observations.map(item => item.scope)
+      .filter(scope => scope !== 'google-cache').map(scope => scope.slice('manual:'.length)))];
+    const memberships = new Map(manualIds.map(id => {
+      const feed = store.read(id);
+      return [id, new Set((feed?.members ?? []).filter(member => member.source === 'google').map(member => member.id))];
+    }));
+    if (input.observations.some((item, index) => item.scope !== 'google-cache'
+      && !memberships.get(item.scope.slice('manual:'.length))?.has(selected[index].id))) {
+      throw Object.assign(new Error('Manual feed selection changed.'), { code: 'unresolved-members' });
     }
     return selected;
   };

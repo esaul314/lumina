@@ -2948,6 +2948,10 @@ test('real app owns optional private manual feeds, origin boundary and shutdown'
   const input={requestId:randomUUID(),name:'Fixture set',members};
   response=await post('',input); assert.equal(response.status,201); const {id,playbackEnabled}=await response.json();
   assert.equal(playbackEnabled,false);
+  response=await post('/resolve-google-selection',{observations:[{scope:'manual:'+id,url}]});
+  assert.equal(response.status,200);assert.deepEqual((await response.json()).members,members);
+  response=await post('/resolve-google-selection',{observations:[{scope:'manual:'+randomUUID(),url}]});
+  assert.equal(response.status,409);assert.equal((await response.json()).code,'unresolved-members');
   response=await post('',{requestId:randomUUID(),name:'Disposable feed',members});
   assert.equal(response.status,201);const disposable=(await response.json()).id;
   response=await fetch(endpoint()+'/api/admin/manual-feeds/'+disposable+'/playback');
