@@ -567,3 +567,61 @@ test('cache inspection contains adapter failures and rejects unsafe stored colle
   const invalid=createManualFeedService({store:{read:()=>({members:Array(201).fill(members[0])})},observeOwners:()=>({})});
   assert.throws(()=>invalid.inspectCache('fixture'));
 });
+
+test('local feed references survive curation, comments, generic save and SQLite reopen without URL reassociation',t=>{
+  const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+  const {readPhotoCuration,commitPhotoCuration,saveCollectionsSnapshot}=require('../config/collectionsCodec.js');
+  const {createPhotoCommentStore}=require('./photoComments.js');
+  const previous=process.env.NODE_ENV;delete process.env.NODE_ENV;
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-local-reference-'));
+  let db;
+  t.after(()=>{if(db)db.close();fs.rmSync(dir,{recursive:true,force:true});
+    if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;});
+  const jsonPath=path.join(dir,'collections.json'),dbPath=path.join(dir,'manual.sqlite3');
+  const url='https://fixture.invalid/photo',localReferenceId='local-fixture-1';
+  const other={url:'https://fixture.invalid/other',localReferenceId:'local-fixture-2',rating:6,title:'Other fixture'};
+  const feeds={Original:[{url,localReferenceId,rating:4,loved:true,title:'PRIVATE-ROW-TITLE'},other]};
+  fs.writeFileSync(jsonPath,JSON.stringify({feeds}));
+  const observeOwners=()=>({local:{status:'available',collections:JSON.parse(fs.readFileSync(jsonPath,'utf8')).feeds},
+    google:{status:'available',items:[]}});
+  const open=()=>{
+    db=new DatabaseSync(dbPath);
+    const store=initializeManualFeedStore(db);
+    return {store,service:createManualFeedService({store,observeOwners})};
+  };
+  let {store,service}=open();
+  const request={requestId:'75f2a975-826c-4cb2-8813-f30c94ff7031',name:'Fixture set',
+    members:[{source:'local',id:other.localReferenceId},{source:'local',id:localReferenceId}]};
+  const made=service.create(request);assert.equal(made.playbackEnabled,false);
+  assert.deepEqual(store.read(made.id).members,request.members);
+  const control=service.readPlaybackControl(made.id);
+  assert.throws(()=>service.setPlaybackControl(made.id,true,control.revision),{code:'unresolved-members'});
+  assert.equal(store.read(made.id).playbackEnabled,false,'the local-only pilot stays disabled');
+
+  const context={jsonPath,url,collections:structuredClone(feeds)};
+  const observed=readPhotoCuration(context).current;
+  commitPhotoCuration(context,{url,capability:observed.capability,expected:observed.expected,patch:{rating:8}});
+  const commentStore=createPhotoCommentStore({jsonPath});commentStore.write({url},'PRIVATE-FIXTURE-NOTE','');
+  const latest=JSON.parse(fs.readFileSync(jsonPath,'utf8'));
+  assert.equal(latest.feeds.Original[0].rating,8);assert.equal(latest.feeds.Original[0].localReferenceId,localReferenceId);
+  saveCollectionsSnapshot({jsonPath,collections:{Renamed:latest.feeds.Original},state:{}});
+  assert.equal(commentStore.read({url}).comment,'PRIVATE-FIXTURE-NOTE');
+  const saved=JSON.parse(fs.readFileSync(jsonPath,'utf8'));
+  assert.equal(saved.feeds.Renamed[0].rating,8);assert.equal(saved.feeds.Renamed[0].loved,true);
+  assert.equal(saved.feeds.Renamed[0].title,'PRIVATE-ROW-TITLE');assert.deepEqual(saved.feeds.Renamed[1],{...other,category:'Renamed'});
+  db.close();db=null;({store,service}=open());
+  const count=db.prepare('SELECT total_changes() AS count').get().count;
+  let read=service.read(made.id);
+  assert.deepEqual(read.members.map(member=>member.status),['resolved','resolved']);
+  assert.deepEqual(read.members.map(member=>member.observation),[{pool:'Renamed',position:1},{pool:'Renamed',position:0}]);
+  assert.equal(read.visibleCount,null);assert.deepEqual(store.read(made.id).members,request.members);
+  assert(!JSON.stringify(read).includes('PRIVATE-ROW-TITLE'));assert(!JSON.stringify(read).includes('PRIVATE-FIXTURE-NOTE'));
+  assert.equal(db.prepare('SELECT total_changes() AS count').get().count,count,'reads do not mutate membership');
+
+  saveCollectionsSnapshot({jsonPath,collections:{Renamed:[{url,rating:5},other]},state:{}});
+  read=service.read(made.id);
+  assert.deepEqual(read.members.map(member=>member.status),['resolved','missing'],'same URL without its reference must not reassociate');
+  assert.deepEqual(store.read(made.id).members,request.members);
+  assert.equal(commentStore.read({url}).comment,'PRIVATE-FIXTURE-NOTE','local comments remain URL-keyed even after row replacement');
+  assert.equal(db.prepare('SELECT total_changes() AS count').get().count,count);
+});
