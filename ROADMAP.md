@@ -52,6 +52,19 @@ but cannot prove authorship or prevent ABA; a new process invalidates its tokens
 Its returned rows are internal data, not an API response. No local UI, feed
 creation, playback or real-data migration is enabled by this prototype.
 
+The synthetic local-assignment prototype now has an unwired, bounded current
+reference-inventory operation under SQLite writer admission. It refuses orphaned,
+malformed, invalid-UTF-8 or over-limit member records. A failure after its trusted
+synchronous callback begins is unconfirmed because a separate JSON write may
+already have happened; SQLite cannot roll that write back. The real application
+must separately establish writer custody and source availability.
+
+Current inventory is not ID retirement: deleting a feed also deletes its creation
+receipt. A synthetic test reproduces a stale create binding to a different row if
+that old ID is later recycled. Local integration requires a qualified retirement,
+retry and restore policy or an explicit probabilistic-uniqueness decision. No
+local UI, playback, real-data assignment or milestone acceptance is implied.
+
 ### Local curation in 1.1.105
 
 The Gallery can review a batch rating or unrating for up to 20 selected local

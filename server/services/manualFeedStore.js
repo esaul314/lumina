@@ -170,6 +170,49 @@ const initializeManualFeedStore = db => {
       throw error;
     }
   };
+  /** Complete local IDs, including unresolved members, under SQLite writer
+   * admission. A corrupt/orphaned inventory refuses the callback. JSON effects
+   * by this trusted synchronous caller are not part of the SQLite transaction. */
+  const withLocalReferenceInventory = callback => {
+    if (typeof callback !== 'function') throw new Error('A synchronous inventory callback is required.');
+    let started = false;
+    try {
+      return withImmediate(() => {
+        const query = `SELECT m.feed_id AS feedId, m.source, m.source_id AS id, f.id IS NULL AS orphan,
+          typeof(m.source) AS sourceType, typeof(m.source_id) AS idType,
+          CAST(m.source AS BLOB) AS sourceBytes, CAST(m.source_id AS BLOB) AS idBytes
+          FROM manual_feed_members m LEFT JOIN manual_feeds f ON f.id = m.feed_id LIMIT 40001`;
+        const ids = new Set(), decoder = new TextDecoder('utf-8',{fatal:true});
+        let count = 0;
+        for (const row of db.prepare(query).iterate()) {
+          if (++count > 40000 || row.orphan !== 0 || !isManualFeedId(row.feedId)
+            || row.sourceType !== 'text' || row.idType !== 'text'
+            || !isManualReference({source:row.source,id:row.id})) {
+            throw new Error('Manual feed reference inventory is unavailable or incomplete.');
+          }
+          try {
+            // SQLite CAST AS BLOB yields bytes; the decoder rejects unexpected runtime types.
+            if (decoder.decode(/** @type {Uint8Array} */ (row.sourceBytes)) !== row.source
+              || decoder.decode(/** @type {Uint8Array} */ (row.idBytes)) !== row.id) {
+              throw new Error('Invalid reference encoding.');
+            }
+          } catch { throw new Error('Manual feed reference inventory is unavailable or incomplete.'); }
+          if (row.source === 'local') ids.add(row.id);
+        }
+        started = true;
+        const result = callback({status:'available',complete:true,ids:[...ids].sort()});
+        // ponytail: the transaction cannot wait for a callback that escapes its lock.
+        if (result && typeof result.then === 'function') {
+          Promise.resolve(result).catch(() => {});
+          throw new Error('The inventory callback must be synchronous.');
+        }
+        return result;
+      });
+    } catch (error) {
+      if (started) throw Object.assign(new Error('Reference operation not confirmed.'),{code:'unconfirmed'});
+      throw error;
+    }
+  };
   const controlRow = id => {
     if (!isManualFeedId(id)) throw new Error('Invalid manual feed ID.');
     const row = db.prepare('SELECT id, playback_enabled FROM manual_feeds WHERE id = ?').get(id);
@@ -348,7 +391,7 @@ const initializeManualFeedStore = db => {
     }
   };
 
-  return { create, read, list, readEnabled, readPlaybackControl, setPlaybackControl, rename, append, removeMembers, moveMember, deleteFeed };
+  return { create, read, list, readEnabled, withLocalReferenceInventory, readPlaybackControl, setPlaybackControl, rename, append, removeMembers, moveMember, deleteFeed };
 };
 
 /** Open the fixed store name in a pre-existing private directory.
