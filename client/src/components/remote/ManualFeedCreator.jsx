@@ -286,7 +286,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
 }
 
 // ponytail: a closed/unavailable API adds no alternate selection or persistence store.
-export default function ManualFeedCreator({ items, selectedCategories = [], onPlayManual, onStopManual, fallbackCategory }) {
+export default function ManualFeedCreator({ items, selectedCategories = [], onPlayManual, onStopManual, fallbackCategory, onCatalogRefresh }) {
   const [catalog, setCatalog] = useState(null);
   const [catalogError, setCatalogError] = useState(false);
   const [name, setName] = useState('');
@@ -310,7 +310,7 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
   }, []);
   if (!catalog) return null;
   const refresh = async () => {
-    try { setCatalog(await readCatalog()); setCatalogError(false); }
+    try { setCatalog(await readCatalog()); setCatalogError(false); onCatalogRefresh?.(); }
     catch { setCatalogError(true); }
   };
 
@@ -392,6 +392,8 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
         || typeof result.reconciled !== 'boolean'
         || (!result.reconciled && (result.name !== payload.name || result.playbackEnabled))) throw new Error('Save unconfirmed.');
       setState({kind:'saved', name:result.name, playbackEnabled:result.playbackEnabled});
+      // ponytail: a delayed catalogue read must not hold the confirmed-save guard.
+      void refresh();
     } catch (error) {
       if (state.kind !== 'uncertain' && error?.code === 'feed-limit') {
         const message = 'The limit of 200 saved feeds has been reached.';

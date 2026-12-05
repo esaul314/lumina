@@ -207,6 +207,11 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
       ?? 'Image not on this page');
   const selectedPhoto = inspectorHistory.current === 'open' && result.status === 'ready' && !unavailable ? page?.photos[selected] : undefined;
   inspectedUrl.current = selectedPhoto?.url ?? null;
+  const refreshCatalog = () => {
+    const url = inspectedUrl.current, keepInspector = inspectorHistory.current === 'open';
+    loadGallery(previous => url ? { inspectUrl: url, expand: undefined }
+      : { inspectUrl: previous.inspectUrl, expand: undefined }, keepInspector, false);
+  };
   const refreshCuration = (savedUrl, {quick = false} = {}) => {
     // A save may settle after navigation. Refresh the current intent, not its old render.
     const url = inspectedUrl.current, keepInspector = inspectorHistory.current === 'open';
@@ -476,7 +481,8 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
           </li>)}
         </ol>
       </>}
-      <ManualFeedCreator items={selection.items} selectedCategories={selectedCategories} onPlayManual={onPlayManual} onStopManual={onStopManual} fallbackCategory={fallbackCategory} />
+      <ManualFeedCreator items={selection.items} selectedCategories={selectedCategories} onPlayManual={onPlayManual} onStopManual={onStopManual} fallbackCategory={fallbackCategory}
+        onCatalogRefresh={refreshCatalog} />
     </section>
   </div>;
 }
