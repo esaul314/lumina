@@ -9,8 +9,9 @@ const validMembers = (members, count) => Array.isArray(members) && members.lengt
   && new Set(members.map(member => member.id)).size === members.length;
 
 const validId = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
-const validSelectionScope = scope => scope === 'google-cache' || typeof scope === 'string'
-  && scope.startsWith('manual:') && validId(scope.slice('manual:'.length));
+const isManualScope = scope => typeof scope === 'string' && scope.startsWith('manual:')
+  && validId(scope.slice('manual:'.length));
+const validSelectionScope = scope => scope === 'google-cache' || isManualScope(scope);
 const request = async (path, options = {}) => {
   const response = await fetch(path, { cache:'no-store', ...options });
   if (!response.ok) throw new Error('Request unconfirmed.');
@@ -39,6 +40,32 @@ const validStoredReferences = members => Array.isArray(members) && members.lengt
     && typeof reference.id === 'string' && reference.id.length > 0 && reference.id.length <= 1024
     && reference.id.trim() === reference.id)
   && new Set(members.map(({reference}) => JSON.stringify([reference.source,reference.id]))).size === members.length;
+
+// ponytail: classify a saved scope from its owner, never from a URL or pool name.
+const resolveScopedSelection = async item => {
+  const id = item.observedScopeId.slice('manual:'.length), path = `${endpoint}/${encodeURIComponent(id)}`;
+  const read = async () => {
+    const feed = await request(path);
+    if (feed?.capability !== 'manual-feeds-v1' || feed.id !== id || !validStoredReferences(feed.members)) {
+      throw new Error('Source feed unavailable.');
+    }
+    return feed;
+  };
+  const source = await read();
+  if (source.members.every(member => member.reference.source === 'google')) {
+    return {members:await resolveSelection([item])};
+  }
+  if (!source.members.every(member => member.reference.source === 'local') || typeof item.pool !== 'string' || !item.pool) {
+    throw new Error('Source feed unavailable.');
+  }
+  const prepared = await prepareLocalSelection({...item,observedScopeId:`local:${item.pool}`},true);
+  const current = await read();
+  if (!current.members.some(member => member.reference.source === 'local' && member.reference.id === prepared.reference.id
+    && member.status === 'resolved' && member.observation?.pool === item.pool)) {
+    throw new Error('Source feed selection changed.');
+  }
+  return {...prepared,members:[prepared.reference]};
+};
 
 const exclusionLabels = {'missing-url':'missing URL',rating:'rated 1',broken:'marked broken',
   source:'source policy',keyword:'excluded keyword',other:'other policy or duplicate'};
@@ -167,11 +194,13 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       if (mode === 'add' && localEligible && current.members.some(member => member.reference.source !== 'local')) {
         setStatus('Local and Google photos cannot be mixed in a feed.'); return;
       }
-      if (mode === 'add' && !localEligible && current.members.every(member => member.reference.source === 'local')) {
+      const scoped = items.length === 1 && isManualScope(items[0].observedScopeId) ? await resolveScopedSelection(items[0]) : null;
+      const prepared = localEligible ? await prepareLocalSelection(items[0],mode !== 'add') : scoped?.sourceExpected ? scoped : null;
+      const selectedMembers = scoped ? scoped.members : prepared ? [prepared.reference] : await resolveSelection(items);
+      if (mode === 'add' && ((selectedMembers[0].source === 'local' && current.members.some(member => member.reference.source !== 'local'))
+        || (selectedMembers[0].source === 'google' && current.members.every(member => member.reference.source === 'local')))) {
         setStatus('Local and Google photos cannot be mixed in a feed.'); return;
       }
-      const prepared = localEligible ? await prepareLocalSelection(items[0],mode !== 'add') : null;
-      const selectedMembers = prepared ? [prepared.reference] : await resolveSelection(items);
       if (currentKey.current !== key) { setStatus('Selection changed. Review it again.'); return; }
       const present = new Set(current.members.map(({reference}) => JSON.stringify([reference.source,reference.id])));
       if (mode === 'move') {

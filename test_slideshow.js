@@ -4162,6 +4162,9 @@ async function runLocalManualFeed(browser) {
       await expect(creator).toContainText('Added 1 photo reference');
       assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(feed.id).n,2);
       const savedBeforeRemoval=JSON.stringify(fixture.readPersisted());
+      await gallery.getByLabel('Library').selectOption('manual:'+feed.id);
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await gallery.getByRole('checkbox',{name:'Select b',exact:true}).check();
       await creator.getByRole('button',{name:'Review ordering selection in Local fixture feed'}).click();
       await creator.getByLabel('Move to position').fill('1');
       await creator.getByRole('button',{name:'Save photo order'}).click();
@@ -4176,6 +4179,13 @@ async function runLocalManualFeed(browser) {
       await expect(creator).toContainText('Removed 1 photo reference');
       assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(feed.id).n,1);
       assert.equal(JSON.stringify(fixture.readPersisted()),savedBeforeRemoval,'removing a member never changes source metadata');
+      await creator.getByRole('button',{name:'Review adding selection to Local fixture feed'}).click();
+      await expect(creator).toContainText('Could not review this selection');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(feed.id).n,1);
+      assert.equal(JSON.stringify(fixture.readPersisted()),savedBeforeRemoval,'stale saved-scope selection must not assign a reference');
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await gallery.getByLabel('Library').selectOption('local:Other');
+      await gallery.getByRole('checkbox',{name:'Select b',exact:true}).check();
       await creator.getByRole('button',{name:'Review adding selection to Local fixture feed'}).click();
       await creator.getByRole('button',{name:'Add reviewed photos'}).click();
       await expect(creator).toContainText('Added 1 photo reference');
