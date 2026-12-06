@@ -169,7 +169,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       if (mode === 'add' && !localEligible && current.members.every(member => member.reference.source === 'local')) {
         setStatus('Local and Google photos cannot be mixed in a feed.'); return;
       }
-      const prepared = localEligible && (mode === 'add' || mode === 'remove') ? await prepareLocalSelection(items[0],mode === 'remove') : null;
+      const prepared = localEligible ? await prepareLocalSelection(items[0],mode !== 'add') : null;
       const selectedMembers = prepared ? [prepared.reference] : await resolveSelection(items);
       if (currentKey.current !== key) { setStatus('Selection changed. Review it again.'); return; }
       const present = new Set(current.members.map(({reference}) => JSON.stringify([reference.source,reference.id])));
@@ -177,7 +177,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         const member = selectedMembers[0], from = current.members.findIndex(({reference}) =>
           reference.source === member.source && reference.id === member.id) + 1;
         if (!from) { setStatus('The selected photo is not in this feed.'); return; }
-        setMembershipReview({mode, key, revision:control.revision, member, from, position:String(from), total:current.members.length});
+        setMembershipReview({mode, key, revision:control.revision, member, from, position:String(from), total:current.members.length, sourceExpected:prepared?.sourceExpected});
         return;
       }
       const members = selectedMembers.filter(member =>
@@ -187,12 +187,12 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       setMembershipReview({mode, key, revision:control.revision, members, other:selectedMembers.length - members.length, total, sourceExpected:prepared?.sourceExpected});
     } catch { setStatus(localEligible && mode === 'add'
       ? 'Local preparation or review was not confirmed. Its reference may already have been saved; refresh and review before trying again.'
-      : localEligible && mode === 'remove'
+      : localEligible && (mode === 'remove' || mode === 'move')
         ? 'Could not review this local photo. It must already have a saved reference; refresh and try again.'
         : 'Could not review this selection. Refresh the feed and try again.'); }
   });
   const changeMembership = () => perform(async () => {
-    if (!membershipReview || !(membershipReview.mode === 'move' ? eligible : addEligible) || currentKey.current !== membershipReview.key) {
+    if (!membershipReview || !(addEligible) || currentKey.current !== membershipReview.key) {
       setStatus('Selection changed. Review it again.'); return;
     }
     const {mode,revision,total} = membershipReview, moving = mode === 'move', adding = mode === 'add';
@@ -202,7 +202,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     }
     try {
       const suffix = moving ? '/members/move' : adding ? '/members' : '/members/remove';
-      const payload = moving ? {member:membershipReview.member,position,expectedRevision:revision}
+      const payload = moving ? {member:membershipReview.member,position,expectedRevision:revision,...(membershipReview.sourceExpected ? {sourceExpected:membershipReview.sourceExpected} : {})}
         : {members:membershipReview.members,expectedRevision:revision,...(membershipReview.sourceExpected ? {sourceExpected:membershipReview.sourceExpected} : {})};
       const result = await request(path + suffix,
         {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
@@ -347,7 +347,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
           Removes only references from this feed; original photos, ratings and comments stay unchanged.</p>}
       {currentKey.current !== membershipReview.key && <p role="alert">Selection changed; cancel and review again.</p>}
       {membershipReview.mode === 'remove' && membershipReview.total === 0 && <p role="alert">Keep at least one photo in this feed.</p>}
-      <button type="button" disabled={pending || !(membershipReview.mode === 'move' ? eligible : addEligible) || currentKey.current !== membershipReview.key
+      <button type="button" disabled={pending || !(addEligible) || currentKey.current !== membershipReview.key
         || (membershipReview.mode === 'move' ? !validMovePosition(membershipReview)
           : !membershipReview.members.length || membershipReview.total === 0)} onClick={changeMembership}>
         {membershipReview.mode === 'move' ? 'Save photo order' : membershipReview.mode === 'add' ? 'Add reviewed photos' : 'Remove from this feed'}
@@ -360,7 +360,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         aria-label={`Review adding selection to ${feed.name}`}>{localEligible ? 'Prepare local photo and review addition' : 'Review adding selected'}</button>
       <button type="button" disabled={pending || !addEligible} onClick={() => reviewMembership('remove')}
         aria-label={`Review removing selection from ${feed.name}`}>Review removing selected</button>
-      <button type="button" disabled={pending || !eligible || items.length !== 1} onClick={() => reviewMembership('move')}
+      <button type="button" disabled={pending || !addEligible || items.length !== 1} onClick={() => reviewMembership('move')}
         aria-label={`Review ordering selection in ${feed.name}`}>Move one selected photo</button>
       {eligible && items.length !== 1 && <small>Select exactly one photo to change its position.</small>}
     </>}
@@ -517,7 +517,7 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
   return <section className="gallery-manual-feed" aria-label="Create manual feed">
     <h4>Create a manual feed</h4>
     <p>Select Google-cache photos or one local photo. Saving stores references, not photo files; new feeds start with playback disabled.</p>
-    {localEligible && <p>Adding a local photo may add a persistent reference even if you discard the preview. Removing a reference does not assign one or delete the photo.</p>}
+    {localEligible && <p>Adding a local photo may add a persistent reference even if you discard the preview. Removing or reordering a reference does not assign one or delete the photo.</p>}
     <details><summary>Saved manual feeds</summary>
       <button type="button" onClick={refresh}>Refresh saved feeds</button>
       {catalogError && <p role="alert">Feed list could not be refreshed; the previous list may be stale.</p>}

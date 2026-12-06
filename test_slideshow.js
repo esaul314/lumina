@@ -4156,6 +4156,14 @@ async function runLocalManualFeed(browser) {
       await expect(creator).toContainText('Added 1 photo reference');
       assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(feed.id).n,2);
       const savedBeforeRemoval=JSON.stringify(fixture.readPersisted());
+      await creator.getByRole('button',{name:'Review ordering selection in Local fixture feed'}).click();
+      await creator.getByLabel('Move to position').fill('1');
+      await creator.getByRole('button',{name:'Save photo order'}).click();
+      await expect(creator).toContainText('Moved the selected reference to position 1');
+      const ordered=fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id);
+      assert.notEqual(ordered[0].source_id,member.source_id);
+      assert.equal(ordered[1].source_id,member.source_id);
+      assert.equal(JSON.stringify(fixture.readPersisted()),savedBeforeRemoval,'reordering must not edit source metadata');
       await creator.getByRole('button',{name:'Review removing selection from Local fixture feed'}).click();
       await expect(creator).toContainText('1 in this feed');
       await creator.getByRole('button',{name:'Remove from this feed',exact:true}).click();
@@ -4168,6 +4176,9 @@ async function runLocalManualFeed(browser) {
       await creator.getByRole('button',{name:'Review removing selection from Local fixture feed'}).click();
       await expect(creator).toContainText('must already have a saved reference');
       assert.equal(JSON.stringify(fixture.readPersisted()),savedBeforeRemoval,'reviewing an unprepared photo must not assign an ID');
+      await creator.getByRole('button',{name:'Review ordering selection in Local fixture feed'}).click();
+      await expect(creator).toContainText('must already have a saved reference');
+      assert.equal(JSON.stringify(fixture.readPersisted()),savedBeforeRemoval,'reorder review must not assign an ID');
       await creator.getByRole('button',{name:'Enable playback for Local fixture feed'}).click();
       await expect(creator).toContainText('Playback enabled');
       await creator.getByRole('button',{name:'Play only Local fixture feed'}).click();
@@ -4180,7 +4191,7 @@ async function runLocalManualFeed(browser) {
       const result=await response.json();assert.deepEqual(result.photos.map(row=>row.pool),['Fixture']);
     } finally { await remote.close(); }
   }, landscapePhotos(), {manualFeeds:true});
-  console.log('PASS: local manual feed create, add, remove, playback selection and Gallery');
+  console.log('PASS: local manual feed create, add, reorder, remove, playback selection and Gallery');
 }
 
 async function runGalleryManualFeeds(browser) {

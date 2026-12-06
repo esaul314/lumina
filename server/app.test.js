@@ -3818,6 +3818,12 @@ test('local addition rejects changed saved data through real app owner wiring', 
   saved=structuredClone(collections);
   const accepted=await append(await control());assert.equal(accepted.status,200);
   assert.equal((await accepted.json()).total,2);
+  const move=revision=>post('/api/admin/manual-feeds/'+created.id+'/members/move',
+    {member:second.reference,position:1,sourceExpected:second.sourceExpected,expectedRevision:revision});
+  saved.A[1].url='independently-changed-for-move';
+  const staleMove=await move(await control());assert.equal(staleMove.status,409);assert.equal((await staleMove.json()).code,'preview-conflict');
+  saved=structuredClone(collections);
+  const moved=await move(await control());assert.equal(moved.status,200);assert.equal((await moved.json()).position,1);
   const remove=revision=>post('/api/admin/manual-feeds/'+created.id+'/members/remove',
     {members:[second.reference],sourceExpected:second.sourceExpected,expectedRevision:revision});
   saved.A[1].url='independently-changed-again';
