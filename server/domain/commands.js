@@ -132,22 +132,18 @@ const createEnvSecretTransportSpec = ({
   };
 };
 const createAsyncJobTransportSpec = ({
-  socketEvent,
   routePath,
   commandType,
   effectType,
   invalidLabel,
-  unavailableLabel,
-  logMessage
+  unavailableLabel
 }) => {
   const decode = (payload) => decodeScopedJobCommand(payload, commandType);
 
   return {
-    socketEvent,
     routePath,
     decode,
     effectType,
-    logMessage,
     invalidMessage: `Invalid ${invalidLabel} payload.`,
     unavailableMessage: `${unavailableLabel} dispatcher unavailable.`,
     missingSubmissionMessage: `${unavailableLabel} job service unavailable.`
@@ -746,22 +742,18 @@ const decodeTumblrApiKeyCommand = TUMBLR_API_KEY_SECRET_SPEC.decode;
 
 const ASYNC_JOB_TRANSPORT_SPECS = [
   createAsyncJobTransportSpec({
-    socketEvent: 'trigger-recrawl',
     routePath: '/api/jobs/recrawl',
     commandType: 'trigger-recrawl',
     effectType: 'start-recrawl-job',
     invalidLabel: 'recrawl',
-    unavailableLabel: 'Recrawl',
-    logMessage: '[SOCKET EVENT] trigger-recrawl received. Initiating manual crawl...'
+    unavailableLabel: 'Recrawl'
   }),
   createAsyncJobTransportSpec({
-    socketEvent: 'trigger-vision-analysis',
     routePath: '/api/jobs/vision-analysis',
     commandType: 'trigger-vision-analysis',
     effectType: 'start-vision-analysis-job',
     invalidLabel: 'vision-analysis',
-    unavailableLabel: 'Vision-analysis',
-    logMessage: '[SOCKET EVENT] trigger-vision-analysis received. Initiating manual vision analysis...'
+    unavailableLabel: 'Vision-analysis'
   })
 ];
 
@@ -799,10 +791,6 @@ const SOCKET_DURABLE_COMMAND_SPECS = [
   ...ADVANCE_PHOTO_TRANSPORT_SPECS.map(({ socketEvent, decodeSocket }) => createSocketCommandSpec(socketEvent, decodeSocket)),
   createSocketCommandSpec('set-screensaver-active', decodeScreensaverActiveFromSocket)
 ];
-
-const SOCKET_ASYNC_JOB_COMMAND_SPECS = ASYNC_JOB_TRANSPORT_SPECS.map(({
-  socketEvent, decode, logMessage
-}) => createSocketCommandSpec(socketEvent, decode, { logMessage }));
 
 const REST_ADMIN_SECRET_ROUTE_SPECS = ENV_SECRET_TRANSPORT_SPECS.map(({
   restPath,
@@ -854,8 +842,7 @@ const createSocketListenerSpec = curry((family, spec) => ({
 
 const SOCKET_COMMAND_LISTENER_SPECS = [
   ...SOCKET_STATE_PATCH_SPECS.map(createSocketListenerSpec('state-patch')),
-  ...SOCKET_DURABLE_COMMAND_SPECS.map(createSocketListenerSpec('durable-command')),
-  ...SOCKET_ASYNC_JOB_COMMAND_SPECS.map(createSocketListenerSpec('async-job'))
+  ...SOCKET_DURABLE_COMMAND_SPECS.map(createSocketListenerSpec('durable-command'))
 ];
 
 /** Strict private-text boundary; no coercion of URLs or comment values.
@@ -899,7 +886,6 @@ module.exports = {
   decodePhotoRatingCommand,
   PHOTO_PATCH_COMMAND_ROUTE_SPECS,
   createPoolPatchCommandRouteSpecs,
-  SOCKET_ASYNC_JOB_COMMAND_SPECS,
   SOCKET_COMMAND_LISTENER_SPECS,
   SOCKET_DURABLE_COMMAND_SPECS,
   decodeTumblrApiKeyCommand,

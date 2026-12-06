@@ -6,7 +6,6 @@ const os = require('os');
 const path = require('path');
 const { runInNewContext } = require('vm');
 const {
-  SOCKET_ASYNC_JOB_COMMAND_SPECS,
   SOCKET_COMMAND_LISTENER_SPECS,
   SOCKET_DURABLE_COMMAND_SPECS,
   SOCKET_STATE_PATCH_SPECS,
@@ -86,7 +85,6 @@ const { createEventEmitter, createTypedHandlerInvoker } = require('./dispatch.js
 
 const findSocketStatePatchDecode = (event) => SOCKET_STATE_PATCH_SPECS.find((spec) => spec.event === event)?.decode ?? null;
 const findSocketCommandSpec = (event) => SOCKET_DURABLE_COMMAND_SPECS.find((spec) => spec.event === event) ?? null;
-const findSocketAsyncJobSpec = (event) => SOCKET_ASYNC_JOB_COMMAND_SPECS.find((spec) => spec.event === event) ?? null;
 const findSocketListenerSpec = (event) => SOCKET_COMMAND_LISTENER_SPECS.find((spec) => spec.event === event) ?? null;
 const findRestAdminSecretRouteSpec = (path) => REST_ADMIN_SECRET_ROUTE_SPECS.find((spec) => spec.path === path) ?? null;
 const findRestAsyncJobRouteSpec = (path) => REST_ASYNC_JOB_ROUTE_SPECS.find((spec) => spec.path === path) ?? null;
@@ -3599,18 +3597,8 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     });
   });
 
-  assertTest('async-job socket and REST secret specs retain their current contracts', () => {
-    const recrawlSpec = findSocketAsyncJobSpec('trigger-recrawl');
-    const visionSpec = findSocketAsyncJobSpec('trigger-vision-analysis');
+  assertTest('REST secret specs retain the current command contract', () => {
     const useApiRouteSpec = findRestAdminSecretRouteSpec('/api/admin/secrets/useapi-token');
-
-    assert.deepStrictEqual(recrawlSpec?.decode({ categories: [' Scenic Nature ', ''] }), {
-      type: 'trigger-recrawl',
-      payload: {
-        categories: ['Scenic Nature']
-      }
-    });
-    assert.strictEqual(visionSpec?.decode({})?.type, 'trigger-vision-analysis');
     assert.deepStrictEqual(useApiRouteSpec?.decode({ token: ' secret-123 ' }), {
       type: 'save-env-secret',
       payload: {
@@ -3625,14 +3613,14 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     const listenerEvents = SOCKET_COMMAND_LISTENER_SPECS.map(({ event }) => event);
     const expectedEvents = [
       ...SOCKET_STATE_PATCH_SPECS,
-      ...SOCKET_DURABLE_COMMAND_SPECS,
-      ...SOCKET_ASYNC_JOB_COMMAND_SPECS
+      ...SOCKET_DURABLE_COMMAND_SPECS
     ].map(({ event }) => event);
 
     assert.deepStrictEqual(listenerEvents, expectedEvents);
     assert.strictEqual(findSocketListenerSpec('change-theme')?.family, 'state-patch');
     assert.strictEqual(findSocketListenerSpec('next-photo')?.family, 'durable-command');
-    assert.strictEqual(findSocketListenerSpec('trigger-recrawl')?.family, 'async-job');
+    assert.strictEqual(findSocketListenerSpec('trigger-recrawl'), null);
+    assert.strictEqual(findSocketListenerSpec('trigger-vision-analysis'), null);
     assert.strictEqual(findSocketListenerSpec('save-useapi-token'), null);
     assert.strictEqual(findSocketListenerSpec('save-tumblr-api-key'), null);
   });
@@ -6742,7 +6730,6 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
   assertTest('shared REST async-job route specs preserve effect types and accepted-job presenters', () => {
     const recrawlSpec = findRestAsyncJobRouteSpec('/api/jobs/recrawl');
     const visionSpec = findRestAsyncJobRouteSpec('/api/jobs/vision-analysis');
-    const recrawlSocketSpec = findSocketAsyncJobSpec('trigger-recrawl');
     const submission = {
       job: {
         id: 'job-1',
@@ -6758,7 +6745,6 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
         categories: ['Scenic Nature']
       }
     });
-    assert.deepStrictEqual(recrawlSpec?.decode({ categories: [' Scenic Nature '] }), recrawlSocketSpec?.decode({ categories: [' Scenic Nature '] }));
     assert.deepStrictEqual(recrawlSpec?.present({ submission }), {
       job: { id: 'job-1', status: 'queued' },
       reused: true

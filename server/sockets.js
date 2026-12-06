@@ -129,8 +129,7 @@ const registerSocketListeners = (socket, listeners) => listeners.forEach(({ even
 const createSocketCommandSpecInterpreter = () => {
   const interpretFamily = createClosedInterpreter({
     'state-patch': (spec) => spec,
-    'durable-command': (spec) => ({ ...spec, decode: resolveCommandDecode(spec) }),
-    'async-job': (spec) => ({ ...spec, decode: resolveCommandDecode(spec) })
+    'durable-command': (spec) => ({ ...spec, decode: resolveCommandDecode(spec) })
   }, (interpret, spec) => interpret(spec), (spec) => spec);
 
   return ({ family, ...spec }) => interpretFamily(family, spec);

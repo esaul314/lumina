@@ -181,12 +181,12 @@ test('category REST reports failed save and an identical retry persists', async 
   const second=await select();assert.equal(second.status,200);assert.deepEqual(saved,['B']);
 });
 
-test('obsolete category and preview sockets cannot dispatch while other commands remain', async t => {
+test('obsolete category, preview and job-start sockets cannot dispatch while current commands remain', async t => {
   const calls=[],registered=[],server=http.createServer(),io=new Server(server);
   loadSockets(async()=> '')({io,state:{},collections:{},getLocalIpAddresses:()=>[],port:0,
     dispatchCommand:async command=>{calls.push(command);}});
   io.on('connection',socket=>{
-    registered.push(socket.listenerCount('change-category'),socket.listenerCount('set-active-photo'),socket.listenerCount('next-photo'));
+    registered.push(socket.listenerCount('change-category'),socket.listenerCount('set-active-photo'),socket.listenerCount('next-photo'),socket.listenerCount('trigger-recrawl'),socket.listenerCount('trigger-vision-analysis'));
     socket.on('fixture-barrier',ack=>setImmediate(ack));
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -195,6 +195,31 @@ test('obsolete category and preview sockets cannot dispatch while other commands
   await new Promise((resolve,reject)=>{client.once('connect',resolve);client.once('connect_error',reject);});
   client.emit('change-category','B');
   client.emit('set-active-photo',{url:'fixture'});
+  client.emit('trigger-recrawl',{categories:['fixture']});
+  client.emit('trigger-vision-analysis',{categories:['fixture']});
   await new Promise((resolve,reject)=>client.timeout(2000).emit('fixture-barrier',error=>error?reject(error):resolve()));
-  assert.deepEqual(registered,[0,0,1]);assert.deepEqual(calls,[]);
+  assert.deepEqual(registered,[0,0,1,0,0]);assert.deepEqual(calls,[]);
+});
+
+test('current REST job starts still submit the correct effect', async t => {
+  const calls=[], routesPath=path.join(__dirname,'routes.js'),module={exports:{}},routesRequire=createRequire(routesPath);
+  compileFunction(fs.readFileSync(routesPath,'utf8'),['module','require'],{filename:routesPath})(module,
+    name=>name==='./services/googlePhotos.js'?{}:name==='./services/weather.js'?{}:routesRequire(name));
+  const app=require('express')();app.use(require('express').json());
+  module.exports({app,state:{},collections:{},getWeatherData:()=>null,setWeatherData:()=>{},
+    dispatchCommand:async command=>{
+      calls.push(command);
+      const effect=command.type==='trigger-recrawl'?'start-recrawl-job':'start-vision-analysis-job';
+      return {effectResults:[{effect:{type:effect},value:{job:{id:'fixture',status:'queued'},reused:false}}]};
+    }});
+  const server=app.listen(0,'127.0.0.1');
+  t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));});
+  await new Promise(resolve=>server.once('listening',resolve));
+  for(const name of ['recrawl','vision-analysis']) {
+    const response=await fetch('http://127.0.0.1:'+server.address().port+'/api/jobs/'+name,
+      {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({categories:['fixture']})});
+    assert.equal(response.status,202);
+    assert.equal((await response.json()).job.id,'fixture');
+  }
+  assert.deepEqual(calls.map(command=>command.type),['trigger-recrawl','trigger-vision-analysis']);
 });
