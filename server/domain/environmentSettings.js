@@ -304,10 +304,11 @@ const decodeEnvironmentSettings = (current, payload = {}) => {
     || !payload.devices.every(device => device && typeof device === 'object' && !Array.isArray(device)
       && typeof device.id === 'string' && device.id.length > 0)
     || (payload.units !== undefined && (!payload.units || typeof payload.units !== 'object' || Array.isArray(payload.units)
-      || !Object.keys(DEFAULT_UNITS).every(key => payload.units[key] === undefined || typeof payload.units[key] === 'string')))) return null;
+      || !Object.keys(DEFAULT_UNITS).every(key => payload.units?.[key] === undefined
+        || typeof payload.units?.[key] === 'string')))) return null;
 
   const devices = normalizeDevices(payload.devices);
-  if (!devices.every((device, index) => device.id === payload.devices[index].id)
+  if (!devices.every((device, index) => device.id === payload.devices?.[index]?.id)
     || (payload.activeDeviceId !== null && !devices.some(device => device.id === payload.activeDeviceId))) return null;
 
   return normalizeEnvironmentSettings({
