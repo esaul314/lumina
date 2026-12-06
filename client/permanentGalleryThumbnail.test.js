@@ -42,3 +42,15 @@ test('selection retains canonical scope separately from its display label', () =
     scope: 'Local', scopeId: 'local:Scenic' });
   assert.deepEqual(second.items.map(item => item.observedScopeId), ['google-cache', 'local:Scenic']);
 });
+
+test('Google cache cards use a same-origin thumbnail while preserving original identity', () => {
+  const original = '/api/google-photos/media/fixture_123-A?w=2560&h=1440';
+  assert.equal(galleryThumbnailUrl(original), '/api/google-photos/thumbnail/fixture_123-A');
+  for (const url of [
+    '/api/google-photos/media/fixture_123-A?w=100&h=100',
+    '/api/google-photos/media/fixture_123-A?w=2560&h=1440&c=1',
+    '/api/google-photos/media/fixture_123-A?w=2560&h=1440#x',
+    '/api/google-photos/media/%2e%2e?w=2560&h=1440',
+    'https://other.test/api/google-photos/media/fixture?w=2560&h=1440'
+  ]) assert.equal(galleryThumbnailUrl(url), url);
+});
