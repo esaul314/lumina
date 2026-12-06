@@ -68,10 +68,11 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
     return res.status(503).json({ code: 'unconfirmed', error: 'The operation could not be confirmed. Retry the identical request only after review.' });
   };
   const validBody = (req, res, create = false) => {
-    if (create && isRecord(req.body)) {
-      const {expected, ...request} = req.body;
-      if (validRevision(expected) && decodeCreate(request)) return true;
-    } else if (!create && decodeCreate(req.body)) return true;
+    const {expected, ...request} = isRecord(req.body) ? req.body : {};
+    const decoded = decodeCreate(create ? request : req.body);
+    // ponytail: local assignment and identity are not yet qualified for creation.
+    if (decoded && decoded.members.every(member => member.source === 'google')
+      && (!create || validRevision(expected))) return true;
     res.status(400).json({ code: 'invalid', error: 'Invalid manual feed request.' });
     return false;
   };
