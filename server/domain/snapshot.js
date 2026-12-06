@@ -308,11 +308,6 @@ function mapPublicFields(value, fields) {
 
 /** @param {any} value @returns {any} */
 const publicPhotos = value => mapPublicArray(value, publicPhoto);
-/** @param {any} value @returns {any} */
-const publicCollections = value => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-  return mapPublicFields(value, Object.fromEntries(Object.keys(value).map(key => [key, publicPhotos])));
-};
 /** Only explicitly public settings cross the wire; URLs may contain secrets
  * anywhere, including paths and queries, so expose their presence only.
  * @param {any} value @returns {any}
@@ -333,16 +328,16 @@ function publicVisionConfig(value) {
  * @param {any} state @returns {any}
  */
 function publicSnapshot(state) {
-  return mapPublicFields(state, {
+  // ponytail: the library is an internal owner projection, not a client snapshot.
+  const visible = state && typeof state === 'object' && !Array.isArray(state) && Object.hasOwn(state, 'library')
+    ? Object.fromEntries(Object.entries(state).filter(([key]) => key !== 'library')) : state;
+  return mapPublicFields(visible, {
     visionConfig: publicVisionConfig,
     config: value => mapPublicFields(value, { visionConfig: publicVisionConfig }),
     photosList: publicPhotos,
     activePhoto: publicPhoto,
     activeSecondPhoto: publicPhoto,
-    currentFrame: value => mapPublicFields(value, { primary: publicPhoto, secondary: publicPhoto }),
-    library: value => mapPublicFields(value, {
-      collections: publicCollections, externalCollections: publicCollections, photosList: publicPhotos
-    })
+    currentFrame: value => mapPublicFields(value, { primary: publicPhoto, secondary: publicPhoto })
   });
 }
 

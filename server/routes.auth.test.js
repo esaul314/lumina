@@ -28,7 +28,7 @@ async function withAuthServer(run, {
   configuredRedirectUri = trustedRedirectUri,
   providerConfigured = true,
   savedPicker = async () => ({ id: 'picker-session', pickerUri: 'https://photos.google.com/picker/session' }),
-  now = () => Date.now(), externalCollections, externalReader, collections = {}, currentCategory = 'Scenic Nature', isManualCategory, captureCategories = false
+  now = () => Date.now(), externalCollections, externalReader, collections = {}, currentCategory = 'Scenic Nature', isManualCategory, captureCategories = false, stateOverrides = {}
 } = {}) {
   const calls = { auth: [], exchanges: [], picker: 0, sandboxSyncs: 0, googleReads: [] };
   const googlePhotos = {
@@ -51,7 +51,7 @@ async function withAuthServer(run, {
   };
   const state = {
     currentCategory, photosList: [], activePhoto: null, widgets: {},
-    searchKeywords: {}, feedConfigs: {}, poolPolicies: {}, excludedKeywords: [], manualLocation: {}
+    searchKeywords: {}, feedConfigs: {}, poolPolicies: {}, excludedKeywords: [], manualLocation: {}, ...stateOverrides
   };
   const app = require('express')(), commands=[];
   const dispatchFixture = async command => {
@@ -116,6 +116,20 @@ async function withAuthServer(run, {
     await new Promise(resolve => server.close(resolve));
   }
 }
+
+test('HTTP state omits the internal library while preserving active public photos and settings', () => {
+  const photo={url:'/api/google-photos/media/fixture',googleBaseUrl:'SYNTHETIC_SECRET',rating:8};
+  const library={collections:{pool:[{url:'internal-only'}]},externalCollections:{google:[photo]},photosList:[photo]};
+  return withAuthServer(async ({request,state}) => {
+    const response=await request('/api/state'); assert.equal(response.status,200);
+    const snapshot=JSON.parse(response.body);
+    assert.equal(Object.hasOwn(snapshot,'library'),false);
+    assert.equal(snapshot.photosList[0].rating,8);
+    assert.equal(snapshot.config.theme,'fixture-theme');
+    assert.doesNotMatch(response.body,/SYNTHETIC_SECRET|internal-only/);
+    assert.equal(state.library,library);assert.equal(state.photosList[0].googleBaseUrl,'SYNTHETIC_SECRET');
+  }, {stateOverrides:{library,photosList:[photo],config:{theme:'fixture-theme'}}});
+});
 
 const login = async request => {
   const response = await request('/api/auth/google/login', {

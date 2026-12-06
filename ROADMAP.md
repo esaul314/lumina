@@ -53,6 +53,16 @@ UTF-8. Legacy best-effort callers may swallow a failed save after memory changed
 this does not make managed sections lossless or coordinate independent writers.
 The changes are released; rollback remains subject to a fresh data-compatibility assessment.
 
+### Compact public snapshot — development source
+
+HTTP state responses and Socket.IO state sync omit the internal library projection,
+which the current client does not consume. The active photo list, playback, frame,
+configuration, server-internal collections and stored data remain. This reduces
+redundant serialization and avoids sending internal collections to every client;
+actual transfer and memory savings depend on the active library and transport.
+The change is source-only and does not establish physical-device performance.
+The deployed release remains 1.1.111.
+
 ### Sensor settings simplification — development source
 
 Sensor-settings updates require the current device catalogue and selected-device

@@ -28,6 +28,32 @@ function loadSockets(refresh) {
   return module.exports;
 }
 
+test('connected socket omits internal library but retains active public snapshot', async t => {
+  const photo={url:'/api/google-photos/media/fixture',googleBaseUrl:'SYNTHETIC_SECRET',rating:7};
+  const library={collections:{pool:[{url:'internal-only'}]},photosList:[photo]};
+  const state={library,photosList:[photo],activePhoto:photo,currentCategory:'pool',theme:'fixture-theme',
+    config:{theme:'fixture-theme'},widgets:{},searchKeywords:{pool:[]},feedConfigs:{},poolPolicies:{},excludedKeywords:[]};
+  const collections={pool:[photo]},server=http.createServer(),io=new Server(server);
+  const dispatcher=require('./domain/dispatch.js').createDomainDispatcher({state,collections,io});
+  loadSockets(async()=> '')({io,state,collections,getLocalIpAddresses:()=>[],port:0,dispatchCommand:dispatcher.dispatchCommand});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const client=connect(`http://127.0.0.1:${server.address().port}`,{autoConnect:false,reconnection:false});
+  t.after(async()=>{client.disconnect();await new Promise(resolve=>io.close(resolve));});
+  const received=new Promise((resolve,reject)=>{client.once('state-sync',resolve);client.once('connect_error',reject);});
+  client.connect();const snapshot=await received;
+  assert.equal(Object.hasOwn(snapshot,'library'),false);
+  assert.equal(snapshot.photosList[0].rating,7);assert.equal(snapshot.config.theme,'fixture-theme');
+  assert.doesNotMatch(JSON.stringify(snapshot),/SYNTHETIC_SECRET|internal-only/);
+  assert.equal(state.library,library);assert.equal(state.photosList[0].googleBaseUrl,'SYNTHETIC_SECRET');
+  const nextSync=new Promise(resolve=>client.once('state-sync',resolve));
+  dispatcher.broadcastStateSync();const next=await nextSync;
+  assert.equal(Object.hasOwn(next,'library'),false);
+  assert.equal(next.photosList[0].rating,7);assert.equal(next.config.theme,'fixture-theme');
+  assert.doesNotMatch(JSON.stringify(next),/SYNTHETIC_SECRET|internal-only/);
+  assert.equal(state.library.collections.pool[0].googleBaseUrl,'SYNTHETIC_SECRET');
+  assert.equal(collections.pool[0].googleBaseUrl,'SYNTHETIC_SECRET');
+});
+
 test('unauthenticated legacy photo request cannot disclose a provider URL', async t => {
   const calls = [], received = [];
   let legacyListeners;

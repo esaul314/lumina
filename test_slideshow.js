@@ -341,6 +341,11 @@ async function withFixture(browser, run, photos = landscapePhotos(), options = {
     }, options.online ?? true);
     await page.goto(`${fixture.url}/${options.preview ? '' : '?mode=tv'}`, { waitUntil: 'domcontentloaded' });
     await expect.poll(() => page.evaluate(activeBackground)).toContain(photos[0].url);
+    assert.equal(await page.evaluate(() => Array.isArray(window.__state?.photosList)), true,
+      'The TV received its active photo list.');
+    assert.equal(await page.evaluate(() => Object.hasOwn(window.__state, 'library')), false,
+      'The rendered TV uses a compact public snapshot.');
+    assert.ok(fixture.state.library, 'The server retains the internal library.');
     await page.clock.pauseAt(await page.evaluate(lead => Date.now() + lead, Number(process.env.LUMINA_TEST_CLOCK_LEAD_MS || 20)));
     const shown = id => expect.poll(() => page.evaluate(activeBackground)).toContain(`/fixtures/${id}.svg`);
     const elapsed = async ms => {
@@ -8342,13 +8347,15 @@ async function runDashboardFeedThemeAccessibility(browser) {
     assert.deepEqual(requests[2], { categories: 'Other' });
     status = 404;
     await feed('Liminal Space').focus(); await page.keyboard.press('Enter');
-    await expect.poll(() => fixture.events.filter(e => e.event === 'change-category').length).toBe(1);
-    assert.equal(fixture.events.filter(e => e.event === 'change-category')[0].payload, 'Fixture,Other,Liminal Spaces');
+    await expect.poll(() => requests.length).toBe(4);
+    assert.deepEqual(requests[3], { categories: 'Fixture,Other,Liminal Spaces' });
+    await page.waitForTimeout(200);
+    assert.equal(fixture.events.filter(e => e.event === 'change-category').length, 0, '404 does not replay via socket');
     status = 500;
     await feed('Other').focus(); await page.keyboard.press('Space');
     await expect.poll(() => requests.length).toBe(5);
     await page.waitForTimeout(200);
-    assert.equal(fixture.events.filter(e => e.event === 'change-category').length, 1);
+    assert.equal(fixture.events.filter(e => e.event === 'change-category').length, 0, '500 does not replay via socket');
     await theme('Cosmic Night').focus(); await page.keyboard.press('Enter');
     await expect.poll(() => fixture.events.filter(e => e.event === 'change-theme').length).toBe(1);
     assert.equal(fixture.events.filter(e => e.event === 'change-theme')[0].payload, 'Cosmic Night');
