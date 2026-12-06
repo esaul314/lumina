@@ -28,16 +28,25 @@ const fixture = async (t, { missing = false, loseCommit = false, onPlaybackChang
   app.use('/api/admin/manual-feeds', createManualFeedRouter({ accessMiddleware: access.middleware, onPlaybackChange, ...(missing ? {} : { service }) }));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const origin = 'http://127.0.0.1:' + server.address().port;
+  const previewRevisions = new Map();
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); db.close(); });
   return { db, origin, update: value => { owners = value; }, select: value => { selected = value; }, fault: () => { fault = loseCommit; },
-    request: async (method, suffix = '', body, source = origin) => {
+    // Existing fixture setup follows the client contract and retains retry revisions.
+    request: async (method, suffix = '', body, source = origin, raw = false) => {
+      if (!raw && method === 'POST' && suffix === '' && source === origin && body && !('expected' in body)) {
+        try {
+          if (!previewRevisions.has(body.requestId)) previewRevisions.set(body.requestId, service.preview(body).revision);
+          body = {...body, expected:previewRevisions.get(body.requestId)};
+        } catch { /* Invalid fixture bodies still reach the real route. */ }
+      }
       const response = await fetch(origin + '/api/admin/manual-feeds' + suffix, {
         method, ...(source === null ? {} : { headers: { Origin: source, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) } }),
         ...(body === undefined ? {} : { body: JSON.stringify(body) })
       });
-      const raw = await response.text();
-      return { status: response.status, cache: response.headers.get('cache-control'), raw,
-        body: response.headers.get('content-type')?.includes('json') ? JSON.parse(raw) : null };
+      const text = await response.text();
+      const parsed = response.headers.get('content-type')?.includes('json') ? JSON.parse(text) : null;
+      if (method === 'POST' && suffix === '/preview' && response.ok && parsed?.revision) previewRevisions.set(body.requestId, parsed.revision);
+      return { status: response.status, cache: response.headers.get('cache-control'), raw:text, body:parsed };
     }
   };
 };
@@ -53,6 +62,38 @@ test('missing service fails closed and foreign or absent Origin cannot mutate', 
   assert.equal((await f.request('POST', '', input(), null)).status, 403);
   assert.equal((await f.request('POST', '', input(), 'https://foreign.example')).status, 403);
   assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 0);
+});
+
+test('create requires its reviewed preview and cannot replay after deletion', async t => {
+  const f = await fixture(t), data = input();
+  assert.equal((await f.request('POST', '', data, f.origin, true)).status, 400);
+  const preview = await f.request('POST', '/preview', data);
+  assert.equal(preview.status, 200);
+  const reviewed = {...data, expected:preview.body.revision};
+  const created = await f.request('POST', '', reviewed, f.origin, true);
+  assert.equal(created.status, 201);
+  assert.equal((await f.request('POST', '', reviewed, f.origin, true)).body.reconciled, true);
+  const control = await f.request('GET', `/${created.body.id}/playback`);
+  assert.equal((await f.request('DELETE', `/${created.body.id}`, {expectedRevision:control.body.revision})).status, 200);
+  const stale = await f.request('POST', '', reviewed, f.origin, true);
+  assert.equal(stale.status, 409); assert.equal(stale.body.code, 'preview-conflict');
+  assert.equal((await f.request('GET')).body.feeds.length, 0);
+});
+
+test('lost acknowledgement followed by deletion leaves a stale retry unconfirmed', async t => {
+  const f = await fixture(t, {loseCommit:true}), data = input();
+  const preview = await f.request('POST', '/preview', data);
+  const reviewed = {...data, expected:preview.body.revision};
+  f.fault();
+  const uncertain = await f.request('POST', '', reviewed, f.origin, true);
+  assert.equal(uncertain.status, 503); assert.equal(uncertain.body.code, 'unconfirmed');
+  const feeds = await f.request('GET'); assert.equal(feeds.body.feeds.length, 1);
+  const id = feeds.body.feeds[0].id;
+  const control = await f.request('GET', `/${id}/playback`);
+  assert.equal((await f.request('DELETE', `/${id}`, {expectedRevision:control.body.revision})).status, 200);
+  const retry = await f.request('POST', '', reviewed, f.origin, true);
+  assert.equal(retry.status, 409); assert.equal(retry.body.code, 'preview-conflict');
+  assert.equal((await f.request('GET')).body.feeds.length, 0);
 });
 
 test('admin previews, creates, lists and reads without leaking source metadata', async t => {
@@ -88,6 +129,7 @@ test('stale selection and name conflicts fail closed without inserting', async t
 
 test('uncertain commit is sanitized; identical retry reconciles without source availability', async t => {
   const f = await fixture(t, { loseCommit: true }), data = input();
+  assert.equal((await f.request('POST', '/preview', data)).status, 200);
   f.fault();
   const uncertain = await f.request('POST', '', data);
   assert.equal(uncertain.status, 503); assert.equal(uncertain.body.code, 'unconfirmed');
@@ -116,7 +158,7 @@ test('invalid or asynchronous service results never become success or leak extra
   assert.equal(list.status, 200);
   assert(!(await list.text()).includes('PRIVATE-EXTRA'));
   const result = await fetch(origin + '/api/admin/manual-feeds', { method: 'POST',
-    headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(input()) });
+    headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...input(), expected:'fixture-revision' }) });
   assert.equal(result.status, 503);
   assert.equal((await result.json()).code, 'unconfirmed');
   const incomplete = await fetch(origin + '/api/admin/manual-feeds/resolve-google-selection', { method: 'POST',
@@ -136,7 +178,7 @@ test('a rejected asynchronous adapter is contained and never acknowledged as sav
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
   const origin = 'http://127.0.0.1:' + server.address().port;
   const result = await fetch(origin + '/api/admin/manual-feeds', { method: 'POST',
-    headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(input()) });
+    headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...input(), expected:'fixture-revision' }) });
   assert.equal(result.status, 503);
   const raw = await result.text();
   assert(!raw.includes('PRIVATE-ASYNC-ERROR'));
@@ -149,7 +191,7 @@ test('preview strips unexpected adapter fields and refuses an inconsistent ready
   const access = createAccessBoundary({ getPort: () => server.address().port });
   let inconsistent = false;
   const fake = { preview: () => ({
-    name: 'Private set', canCreate: true, reason: null, secret: 'PRIVATE-ROOT',
+    name: 'Private set', canCreate: true, reason: null, revision:'fixture-revision', secret: 'PRIVATE-ROOT',
     members: [
       { reference: { source: 'local', id: 'l1' }, status: inconsistent ? 'missing' : 'resolved',
         observation: { pool: 'Scenic', position: 0, secret: 'PRIVATE-ROW' }, secret: 'PRIVATE-MEMBER' },

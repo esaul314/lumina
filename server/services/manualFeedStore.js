@@ -94,7 +94,7 @@ const initializeManualFeedStore = db => {
    * conflicting requests fail; no automatic replay and no external effects.
    * The trusted synchronous validator runs only for a new request, under the
    * database write lock. Identical committed retries do not revalidate sources.
-   * @param {unknown} input @param {() => boolean} validate */
+   * @param {unknown} input @param {(revision: string) => boolean} validate */
   const create = (input, validate) => {
     if (typeof validate !== 'function') throw new Error('Invalid manual feed validator.');
     const decoded = decodeCreate(input);
@@ -113,7 +113,9 @@ const initializeManualFeedStore = db => {
       if (db.prepare('SELECT COUNT(*) AS count FROM manual_feeds').get().count >= 200) {
         throw Object.assign(new Error('Manual feed limit reached.'), { code: 'feed-limit' });
       }
-      if (validate() !== true) throw new Error('Manual feed validation failed.');
+      const accepted = validate(controlRevision());
+      if (accepted && typeof /** @type {{then?:unknown}} */ (accepted).then === 'function') Promise.resolve(accepted).catch(() => {});
+      if (accepted !== true) throw new Error('Manual feed validation failed.');
       if (db.prepare('SELECT 1 FROM manual_feeds WHERE name_key = ?').get(nameKey)) {
         throw Object.assign(new Error('Manual feed name conflicts with an existing feed.'), { code: 'name-conflict' });
       }
@@ -168,6 +170,20 @@ const initializeManualFeedStore = db => {
       try { db.exec('ROLLBACK'); } catch { /* preserve original failure */ }
       throw error;
     }
+  };
+  /** Observe a preview and its revision under the same writer admission.
+   * The callback is synchronous and read-only with respect to this database.
+   * @param {(revision:string) => unknown} observe */
+  const withCreatePreview = observe => {
+    if (typeof observe !== 'function') throw new Error('A synchronous preview is required.');
+    return withImmediate(() => {
+      const value = observe(controlRevision());
+      if (value && typeof /** @type {{then?:unknown}} */ (value).then === 'function') {
+        Promise.resolve(value).catch(() => {});
+        throw new Error('The preview must be synchronous.');
+      }
+      return value;
+    });
   };
   /** Complete local IDs, including unresolved members, under SQLite writer
    * admission. A corrupt/orphaned inventory refuses the callback. JSON effects
@@ -383,7 +399,7 @@ const initializeManualFeedStore = db => {
     }
   };
 
-  return { create, read, list, readEnabled, withLocalReferenceInventory, readPlaybackControl, setPlaybackControl, rename, append, removeMembers, moveMember, deleteFeed };
+  return { create, read, list, readEnabled, withCreatePreview, withLocalReferenceInventory, readPlaybackControl, setPlaybackControl, rename, append, removeMembers, moveMember, deleteFeed };
 };
 
 /** Open the fixed store name in a pre-existing private directory.

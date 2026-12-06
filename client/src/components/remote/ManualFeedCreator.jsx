@@ -407,7 +407,7 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
       const error = new Error('Request could not be confirmed.');
-      if (response.status === 409 && ['name-conflict','unresolved-members','feed-limit'].includes(body?.code)) error.code = body.code;
+      if (response.status === 409 && ['name-conflict','unresolved-members','feed-limit','preview-conflict'].includes(body?.code)) error.code = body.code;
       throw error;
     }
     return response.json();
@@ -444,11 +444,11 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
       const payload = { requestId: globalThis.crypto.randomUUID(), name: cleanName, members };
       const preview = await post('/preview', payload);
       if (preview?.capability !== 'manual-feeds-v1' || preview.name !== cleanName || preview.canCreate !== true
-        || preview.reason !== null || !Array.isArray(preview.members) || preview.members.length !== payload.members.length
+        || preview.reason !== null || typeof preview.revision !== 'string' || !preview.revision || preview.revision.length > 128 || !Array.isArray(preview.members) || preview.members.length !== payload.members.length
         || preview.members.some((row, index) => row.status !== 'resolved' || row.reference?.source !== 'google'
           || row.reference?.id !== payload.members[index].id)) throw new Error('Selection unavailable.');
       if (preparedKey !== null && currentKey.current !== preparedKey) throw new Error('Selection changed.');
-      setState({kind:'ready', payload, key:preparedKey, draft});
+      setState({kind:'ready', payload:{...payload, expected:preview.revision}, key:preparedKey, draft});
     } catch {
       const message = preparedKey !== null && currentKey.current !== preparedKey
         ? 'Selection changed. Review it and preview again.' : 'Preview unavailable. Check the name and photo references, then retry.';
@@ -472,7 +472,13 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
       // ponytail: a delayed catalogue read must not hold the confirmed-save guard.
       void refresh();
     } catch (error) {
-      if (state.kind !== 'uncertain' && error?.code === 'feed-limit') {
+      if (error?.code === 'preview-conflict') {
+        if (state.kind === 'uncertain') setState({kind:'uncertain', payload, key:preparedKey, draft, stale:true});
+        else {
+          const message = 'The feed list changed. Preview again before saving.';
+          setState(draft ? {...draft, message} : {kind:'error', message});
+        }
+      } else if (state.kind !== 'uncertain' && error?.code === 'feed-limit') {
         const message = 'The limit of 200 saved feeds has been reached.';
         setState(draft ? {...draft, message} : {kind:'error', message});
       } else if (draft && state.kind !== 'uncertain' && ['name-conflict','unresolved-members'].includes(error?.code)) {
@@ -514,7 +520,9 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
     {state.kind === 'saving' && <p role="status">Saving…</p>}
     {state.kind === 'uncertain' && <>
       <p role="alert">Save not confirmed. Retry this exact request; it may already be saved. Closing Gallery or reloading loses this retry state—check the feed list before creating another.</p>
+      {state.stale && <p role="alert">The preview is now stale. The earlier save may have succeeded and later been removed; the current feed list cannot prove what happened.</p>}
       <button type="button" onClick={save}>Retry exact save</button>
+      {state.stale && <button type="button" onClick={() => setState(state.draft ? {...state.draft, message:'Previous save remains unconfirmed. Review and preview again only if you choose.'} : {kind:'error', message:'Previous save remains unconfirmed. Review and preview again only if you choose.'})}>Discard retry and review again</button>}
     </>}
     {state.kind === 'error' && <p role="alert">{state.message}</p>}
     {state.kind === 'saved' && <p role="status">{state.name} saved with playback {state.playbackEnabled ? 'enabled' : 'disabled'}.</p>}

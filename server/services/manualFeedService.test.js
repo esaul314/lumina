@@ -10,6 +10,14 @@ const sourceOwners = () => ({
   local: { status: 'available', collections: { Scenic: [{ localReferenceId: 'l1', url: 'local', comment: 'PRIVATE' }] } },
   google: { status: 'available', items: [{ id: 'g1', url: 'signed-secret' }] }
 });
+// Existing service journeys use a real preview and retain its token for exact retries.
+const reviewedRequests = new WeakMap();
+const createReviewed = (service, input) => {
+  let revisions = reviewedRequests.get(service);
+  if (!revisions) { revisions = new Map(); reviewedRequests.set(service, revisions); }
+  if (!revisions.has(input.requestId)) revisions.set(input.requestId, service.preview(input).revision);
+  return service.create({ ...input, expected: revisions.get(input.requestId) });
+};
 const fixture = t => {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   const store = initializeManualFeedStore(db);
@@ -25,7 +33,7 @@ test('preview and create use source-qualified members, disabled default and no p
   assert.deepEqual(preview.members.map(row => row.status), ['resolved', 'resolved']);
   assert(!JSON.stringify(preview).includes('PRIVATE'));
   assert(!JSON.stringify(preview).includes('signed-secret'));
-  const created = f.service.create(input);
+  const created = createReviewed(f.service, input);
   assert.equal(created.playbackEnabled, false);
   assert.deepEqual(f.store.read(created.id).members, input.members);
   assert.deepEqual(input, before);
@@ -33,7 +41,7 @@ test('preview and create use source-qualified members, disabled default and no p
 
 test('a recycled local ID between preview and create can resolve to a different row without a store change', t => {
   const f = fixture(t), input = request();
-  const sentinel = f.service.create({ ...input, requestId: '1d850243-3496-41ed-872b-33845b0980e2', name: 'Sentinel' });
+  const sentinel = createReviewed(f.service, { ...input, requestId: '1d850243-3496-41ed-872b-33845b0980e2', name: 'Sentinel' });
   const before = f.store.readPlaybackControl(sentinel.id).revision;
   const preview = f.service.preview(input);
   assert.equal(preview.canCreate, true);
@@ -42,7 +50,7 @@ test('a recycled local ID between preview and create can resolve to a different 
   replacement.local.collections.Scenic[0].url = 'different-row';
   f.update(replacement);
   assert.equal(f.store.readPlaybackControl(sentinel.id).revision, before, 'source replacement is not a store mutation');
-  const created = f.service.create(input);
+  const created = f.service.create({...input, expected:preview.revision});
   assert.equal(f.service.read(created.id).members[0].status, 'resolved');
   assert.equal(replacement.local.collections.Scenic[0].url, 'different-row');
   assert.deepEqual(f.store.read(created.id).members[0], { source: 'local', id: 'l1' });
@@ -51,13 +59,14 @@ test('a recycled local ID between preview and create can resolve to a different 
 test('creation re-observes current source after preview and rolls back on missing or ambiguous identity', t => {
   for (const scenario of ['missing', 'ambiguous', 'unavailable']) {
     const f = fixture(t), input = request();
-    assert.equal(f.service.preview(input).canCreate, true);
+    const preview = f.service.preview(input);
+    assert.equal(preview.canCreate, true);
     const owners = sourceOwners();
     if (scenario === 'missing') owners.local.collections.Scenic = [{ localReferenceId: 'different', url: 'local' }];
     if (scenario === 'ambiguous') owners.local.collections.Other = [{ localReferenceId: 'l1' }];
     if (scenario === 'unavailable') owners.google.status = 'unknown';
     f.update(owners);
-    assert.throws(() => f.service.create(input), { code: 'unresolved-members' });
+    assert.throws(() => f.service.create({...input, expected:preview.revision}), { code: 'unresolved-members' });
     assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 0);
   }
 });
@@ -66,21 +75,21 @@ test('pool inventory unavailable or colliding names fail closed without modifyin
   const f = fixture(t), input = request();
   f.update({ local: { status: 'unknown' }, google: { status: 'available', items: [{ id: 'g1' }] } });
   assert.equal(f.service.preview(input).reason, 'owner-unavailable');
-  assert.throws(() => f.service.create(input), { code: 'owner-unavailable' });
+  assert.throws(() => createReviewed(f.service, input), { code: 'owner-unavailable' });
   f.update(sourceOwners());
   for (const name of [' scenic ', 'ＳＣＥＮＩＣ', 'Google Photos']) {
     assert.equal(f.service.preview({ ...input, name }).reason, 'name-conflict');
-    assert.throws(() => f.service.create({ ...input, name }), { code: 'name-conflict' });
+    assert.throws(() => createReviewed(f.service, { ...input, name }), { code: 'name-conflict' });
   }
   assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 0);
 });
 
 test('identical committed retry reconciles even after sources become unavailable', t => {
-  const f = fixture(t), input = request(), created = f.service.create(input), reads = f.reads();
+  const f = fixture(t), input = request(), created = createReviewed(f.service, input), reads = f.reads();
   f.update({});
-  assert.deepEqual(f.service.create(input), { ...created, reconciled: true });
+  assert.deepEqual(createReviewed(f.service, input), { ...created, reconciled: true });
   assert.equal(f.reads(), reads, 'committed retry does not ask an unavailable source');
-  assert.throws(() => f.service.create({ ...input, name: 'Changed' }), /conflicts/);
+  assert.throws(() => createReviewed(f.service, { ...input, name: 'Changed' }), /conflicts/);
   assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 1);
 });
 
@@ -90,6 +99,13 @@ test('validator failure and non-synchronous validation roll back the entire new 
   assert.throws(() => f.store.create(input, () => Promise.resolve(true)), /validation failed/);
   assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 0);
   assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feed_members').get().n, 0);
+});
+
+test('rejected asynchronous create validator is contained and inserts nothing', async t => {
+  const f = fixture(t);
+  assert.throws(() => f.store.create(request(), () => Promise.reject(new Error('private'))), /validation failed/);
+  await new Promise(setImmediate);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 0);
 });
 
 test('lost acknowledgement after actual commit reconciles without re-reading unavailable sources', t => {
@@ -106,11 +122,12 @@ test('lost acknowledgement after actual commit reconciles without re-reading una
   };
   const store = initializeManualFeedStore(adapter);
   const service = createManualFeedService({ store, observeOwners: () => { reads++; return owners; } });
+  const reviewed = { ...request(), expected: service.preview(request()).revision };
   failCommit = true;
-  assert.throws(() => service.create(request()), error => error === failure);
+  assert.throws(() => service.create(reviewed), error => error === failure);
   assert.equal(db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 1);
   owners = {};
-  const readCount = reads, recovered = service.create(request());
+  const readCount = reads, recovered = service.create(reviewed);
   assert.equal(recovered.reconciled, true);
   assert.equal(reads, readCount);
   assert.deepEqual(store.read(recovered.id).members, request().members);
@@ -121,16 +138,16 @@ test('a storage adapter that skips validation fails the stale-source oracle', t 
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   const store = initializeManualFeedStore(db);
   let owners = sourceOwners();
-  const insecure = { create: input => store.create(input, () => true) };
+  const insecure = { withCreatePreview: store.withCreatePreview, create: input => store.create(input, () => true) };
   const service = createManualFeedService({ store: insecure, observeOwners: () => owners });
   assert.equal(service.preview(request()).canCreate, true);
   owners = { ...owners, local: { status: 'available', collections: { Scenic: [] } } };
-  const safeOracle = () => assert.throws(() => service.create(request()), { code: 'unresolved-members' });
+  const safeOracle = () => assert.throws(() => createReviewed(service, request()), { code: 'unresolved-members' });
   assert.throws(safeOracle, assert.AssertionError, 'the oracle detects a disabled revalidation seam');
 });
 
 test('list exposes bounded summaries and read re-observes missing members without leaking source rows', t => {
-  const f = fixture(t), created = f.service.create(request());
+  const f = fixture(t), created = createReviewed(f.service, request());
   const summary = f.service.list();
   assert.deepEqual(summary, { feeds: [{ id: created.id, name: created.name, playbackEnabled: false, memberCount: 2 }], complete: true });
   assert(!JSON.stringify(summary).includes('g1'));
@@ -206,7 +223,7 @@ test('enabled Google manual feed projects stable membership into the real dispat
   ];
   f.update(beforeOwners);const untouched=structuredClone(beforeOwners);
   const input={requestId:randomUUID(),name:'Fixture set',members:[{source:'google',id:'g2'},{source:'google',id:'g1'}]};
-  const made=f.service.create(input), disabled=f.service.create({...input,requestId:randomUUID(),name:'Another set'});
+  const made=createReviewed(f.service, input), disabled=createReviewed(f.service, {...input,requestId:randomUUID(),name:'Another set'});
   f.db.prepare('UPDATE manual_feeds SET playback_enabled=1 WHERE id=?').run(made.id);
   const snapshot=f.service.playbackSnapshot(),category='manual:'+made.id;
   assert.deepEqual(Object.keys(snapshot.collections),[category]);
@@ -234,7 +251,7 @@ test('unavailable, missing, ambiguous, malformed or mixed members never become a
   owners.google.items=[{id:'g1',url:'/api/google-photos/media/g1?w=100'},{id:'g2',url:'/api/google-photos/media/g2?w=100'}];
   f.update(owners);
   const input={requestId:randomUUID(),name:'Fixture set',members:[{source:'google',id:'g1'},{source:'google',id:'g2'}]};
-  const {id}=f.service.create(input), category='manual:'+id;
+  const {id}=createReviewed(f.service, input), category='manual:'+id;
   f.db.prepare('UPDATE manual_feeds SET playback_enabled=1 WHERE id=?').run(id);
   for(const google of [
     {status:'unavailable'},
@@ -272,7 +289,7 @@ test('playback inventory rejects disabled or malformed feeds before resolving so
 test('explicit enable revalidates Google ownership; disable remains available when the source fails', t => {
   const {randomUUID}=require('node:crypto'),f=fixture(t),owners=sourceOwners();
   owners.google.items=[{id:'g1',url:'/api/google-photos/media/g1?w=100'}];f.update(owners);
-  const made=f.service.create({requestId:randomUUID(),name:'Fixture set',members:[{source:'google',id:'g1'}]});
+  const made=createReviewed(f.service, {requestId:randomUUID(),name:'Fixture set',members:[{source:'google',id:'g1'}]});
   const original=f.service.readPlaybackControl(made.id);assert.equal(original.enabled,false);
   f.update({...owners,google:{status:'unavailable'}});
   assert.throws(()=>f.service.setPlaybackControl(made.id,true,original.revision),{code:'unresolved-members'});
@@ -295,7 +312,7 @@ test('selected playback loads only requested enabled feed and leaves others expl
     sourceReads++;return {local:{status:'available',collections:{A:[]}},google};
   }});
   const input={requestId:randomUUID(),name:'First',members:[{source:'google',id:'g1'}]};
-  const first=service.create(input),second=service.create({...input,requestId:randomUUID(),name:'Second'});
+  const first=createReviewed(service, input),second=createReviewed(service, {...input,requestId:randomUUID(),name:'Second'});
   db.exec('UPDATE manual_feeds SET playback_enabled=1');sourceReads=0;
   let result=service.playbackSnapshot([second.id]);
   assert.equal(result.availability['manual:'+second.id],'resolved');
@@ -336,7 +353,7 @@ test('a quiescent source-and-membership backup restores playback without changin
   writeSource([photo('g1', 8)]);
   const owner = createManualFeedService({ store:initializeManualFeedStore(live), observeOwners:observe(source) });
   const input = { ...request(), members:[{source:'google',id:'g1'}] };
-  const first = owner.create(input);
+  const first = createReviewed(owner, input);
   owner.setPlaybackControl(first.id, true, owner.readPlaybackControl(first.id).revision);
   const key = `manual:${first.id}`;
   assert.equal(owner.playbackSnapshot([first.id]).availability[key], 'resolved');
@@ -345,7 +362,7 @@ test('a quiescent source-and-membership backup restores playback without changin
   fs.copyFileSync(source, sourceBackup);
   await backup(live, backupPath);
   writeSource([photo('g2', 6)]);
-  const later = owner.create({ ...input, requestId:'1d850243-3496-41ed-872b-33845b0980e2', name:'Later set', members:[{source:'google',id:'g2'}] });
+  const later = createReviewed(owner, { ...input, requestId:'1d850243-3496-41ed-872b-33845b0980e2', name:'Later set', members:[{source:'google',id:'g2'}] });
 
   copy = new DatabaseSync(backupPath);
   await backup(copy, restoredPath);
@@ -370,7 +387,7 @@ test('a quiescent source-and-membership backup restores playback without changin
 });
 
 test('rename preserves identity, members and playback and creation retry reports the current state', t => {
-  const f = fixture(t), input = request(), created = f.service.create(input);
+  const f = fixture(t), input = request(), created = createReviewed(f.service, input);
   const control = f.store.readPlaybackControl(created.id);
   f.store.setPlaybackControl(created.id, true, control.revision, () => true);
   const revision = f.service.readPlaybackControl(created.id).revision;
@@ -380,15 +397,15 @@ test('rename preserves identity, members and playback and creation retry reports
   assert.notEqual(renamed.revision, revision);
   const after = f.store.read(created.id);
   assert.deepEqual(after, { ...before, name:'New name' });
-  assert.deepEqual(f.service.create(input), { id:created.id, name:'New name', playbackEnabled:true, reconciled:true });
+  assert.deepEqual(createReviewed(f.service, input), { id:created.id, name:'New name', playbackEnabled:true, reconciled:true });
   assert.throws(() => f.service.rename(created.id, 'Stale name', revision), { code:'playback-conflict' });
   assert.deepEqual(f.store.read(created.id), after);
 });
 
 test('rename refuses invalid, occupied and uncheckable names without touching membership', t => {
-  const f = fixture(t), created = f.service.create(request());
+  const f = fixture(t), created = createReviewed(f.service, request());
   const input2 = { ...request(), requestId:'1d850243-3496-41ed-872b-33845b0980e2', name:'Another set' };
-  f.service.create(input2);
+  createReviewed(f.service, input2);
   const revision = f.service.readPlaybackControl(created.id).revision;
   const before = f.store.read(created.id);
   for (const value of ['', 'x'.repeat(81), 'line\nbreak']) {
@@ -412,7 +429,7 @@ test('a lost rename acknowledgement leaves the new name and rejects the stale re
   } };
   const store = initializeManualFeedStore(adapter);
   const service = createManualFeedService({ store, observeOwners:sourceOwners });
-  const created = service.create(request()), revision = service.readPlaybackControl(created.id).revision;
+  const created = createReviewed(service, request()), revision = service.readPlaybackControl(created.id).revision;
   loseCommit = true;
   assert.throws(() => service.rename(created.id, 'New label', revision), /lost acknowledgement/);
   assert.equal(store.read(created.id).name, 'New label');
@@ -421,7 +438,7 @@ test('a lost rename acknowledgement leaves the new name and rejects the stale re
 });
 
 test('append rechecks Google identity and preserves source metadata without requiring existing bytes', t => {
-  const f=fixture(t), owners=sourceOwners(), made=f.service.create(request());
+  const f=fixture(t), owners=sourceOwners(), made=createReviewed(f.service, request());
   owners.google.items.push({id:'g2',url:'/api/google-photos/media/g2?w=100',rating:9,comment:'PRIVATE'});
   f.update(owners);const before=structuredClone(owners), rev=f.service.readPlaybackControl(made.id).revision;
   const result=f.service.append(made.id,[{source:'google',id:'g2'}],rev);
@@ -440,7 +457,7 @@ test('append rechecks Google identity and preserves source metadata without requ
 });
 
 test('removing a feed reference does not read or alter unavailable photo sources', t => {
-  const f=fixture(t),made=f.service.create(request()),before=f.store.read(made.id),revision=f.service.readPlaybackControl(made.id).revision,reads=f.reads();
+  const f=fixture(t),made=createReviewed(f.service, request()),before=f.store.read(made.id),revision=f.service.readPlaybackControl(made.id).revision,reads=f.reads();
   f.update({local:{status:'unavailable'},google:{status:'unavailable'}});
   const result=f.service.removeMembers(made.id,[{source:'google',id:'g1'}],revision);
   assert.equal(result.removed,1);assert.equal(result.total,1);assert.equal(f.reads(),reads);
@@ -448,7 +465,7 @@ test('removing a feed reference does not read or alter unavailable photo sources
 });
 
 test('moving a feed reference requires no provider access and preserves unrelated metadata', t => {
-  const f=fixture(t),made=f.service.create(request()),before=f.store.read(made.id),revision=f.service.readPlaybackControl(made.id).revision,reads=f.reads();
+  const f=fixture(t),made=createReviewed(f.service, request()),before=f.store.read(made.id),revision=f.service.readPlaybackControl(made.id).revision,reads=f.reads();
   f.update({local:{status:'unavailable'},google:{status:'unavailable'}});
   const result=f.service.moveMember(made.id,{source:'google',id:'g1'},1,revision);
   assert.equal(result.from,2);assert.equal(result.position,1);assert.equal(f.reads(),reads);
@@ -464,7 +481,7 @@ test('saved-feed visibility fails closed on unsupported sources and evaluator fa
     {id:'g2',url:'/api/google-photos/media/g2?w=100',rating:5}]}};
   let observations=0, evaluate=rows=>({count:rows.filter(row=>row.rating!==1).length,reasons:{rating:1}});
   const service=createManualFeedService({store,observeOwners:()=>{observations++;return owners;},previewVisibility:(_id,rows)=>evaluate(rows)});
-  const made=service.create({requestId:randomUUID(),name:'Fixture',members:[{source:'google',id:'g1'},{source:'google',id:'g2'}]});
+  const made=createReviewed(service, {requestId:randomUUID(),name:'Fixture',members:[{source:'google',id:'g1'},{source:'google',id:'g2'}]});
   const before=structuredClone(store.read(made.id)), observedBefore=observations;
   const observed=service.read(made.id);assert.equal(observed.visibleCount,1);assert.deepEqual(observed.exclusionReasons,{rating:1});assert.equal(observations-observedBefore,1);
   assert.equal(store.read(made.id).playbackEnabled,false);
@@ -480,7 +497,7 @@ test('saved-feed visibility fails closed on unsupported sources and evaluator fa
   assert.equal(service.read(made.id).visibleCount,null);
   assert.deepEqual(store.read(made.id),before);
   owners.local.collections.Pool=[{localReferenceId:'local-1',url:'local-url'}];
-  const local=service.create({requestId:randomUUID(),name:'Local',members:[{source:'local',id:'local-1'}]});
+  const local=createReviewed(service, {requestId:randomUUID(),name:'Local',members:[{source:'local',id:'local-1'}]});
   let localEvaluations=0;evaluate=()=>{localEvaluations++;return {count:0,reasons:{}};};
   assert.equal(service.read(local.id).visibleCount,null);assert.equal(localEvaluations,0);
   assert.equal(store.read(local.id).playbackEnabled,false);
@@ -493,7 +510,7 @@ test('gallery snapshot resolves a disabled feed in stored order and refuses inco
   f.update(owners);
   const input = { requestId:'75f2a975-826c-4cb2-8813-f30c94ff7031', name:'Saved set',
     members:[{source:'google',id:'g2'},{source:'google',id:'g1'}] };
-  const created = f.service.create(input), scope = 'manual:' + created.id;
+  const created = createReviewed(f.service, input), scope = 'manual:' + created.id;
   assert.equal(created.playbackEnabled,false);
   const before=structuredClone(owners), snapshot=f.service.gallerySnapshot(scope);
   assert.deepEqual(snapshot.scopes,[{id:scope,label:'Saved set · manual feed',status:'available'}]);
@@ -529,7 +546,7 @@ test('manual-scope selections recheck exact feed membership and Google identity'
   const b = {id:'g2',url:'/api/google-photos/media/g2?w=2560'};
   const owners={local:{status:'available',collections:{}},google:{status:'available',items:[a,b]}};
   f.update(owners);
-  const created=f.service.create({requestId:'75f2a975-826c-4cb2-8813-f30c94ff7031',name:'Scoped set',
+  const created=createReviewed(f.service, {requestId:'75f2a975-826c-4cb2-8813-f30c94ff7031',name:'Scoped set',
     members:[{source:'google',id:'g1'}]});
   const scope='manual:'+created.id;
   const observation=(url,source=scope)=>({scope:source,url});
@@ -554,7 +571,7 @@ test('manual-scope resolution reads each source feed once and rejects removed me
   const rows=['g1','g2'].map(id=>({id,url:`/api/google-photos/media/${id}?w=2560`}));
   const owners={local:{status:'available',collections:{}},google:{status:'available',items:rows}};
   f.update(owners);
-  const created=f.service.create({requestId:'75f2a975-826c-4cb2-8813-f30c94ff7031',name:'Two photos',
+  const created=createReviewed(f.service, {requestId:'75f2a975-826c-4cb2-8813-f30c94ff7031',name:'Two photos',
     members:rows.map(row=>({source:'google',id:row.id}))});
   const scope='manual:'+created.id,read=f.store.read;let reads=0;
   f.store.read=id=>{reads++;return read(id);};
@@ -568,7 +585,7 @@ test('manual-scope resolution reads each source feed once and rejects removed me
 });
 
 test('explicit local cache inspection counts only saved references without owner or storage writes',t=>{
-  const f=fixture(t), saved=f.service.create(request()), observed=[], before=JSON.stringify(f.store.read(saved.id));
+  const f=fixture(t), saved=createReviewed(f.service, request()), observed=[], before=JSON.stringify(f.store.read(saved.id));
   const service=createManualFeedService({store:f.store,observeOwners:()=>assert.fail('No provider or owner lookup'),
     inspectCachedMedia:id=>{observed.push(id);return 'nonempty';}});
   assert.deepEqual(service.inspectCache(saved.id),{id:saved.id,total:2,nonempty:1,missing:0,unavailable:1});
@@ -609,7 +626,7 @@ test('local feed references survive curation, comments, generic save and SQLite 
   let {store,service}=open();
   const request={requestId:'75f2a975-826c-4cb2-8813-f30c94ff7031',name:'Fixture set',
     members:[{source:'local',id:other.localReferenceId},{source:'local',id:localReferenceId}]};
-  const made=service.create(request);assert.equal(made.playbackEnabled,false);
+  const made=createReviewed(service, request);assert.equal(made.playbackEnabled,false);
   assert.deepEqual(store.read(made.id).members,request.members);
   const control=service.readPlaybackControl(made.id);
   assert.throws(()=>service.setPlaybackControl(made.id,true,control.revision),{code:'unresolved-members'});
