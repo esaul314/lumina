@@ -571,4 +571,13 @@ test('local addition binds source and store observations through the real HTTP r
   assert.equal(result.status,200);assert.equal(result.body.total,2);
   const read=await f.request('GET',`/${made.body.id}`);
   assert.deepEqual(read.body.members.map(member=>member.reference.id),['l1',id]);
+  revision=(await f.request('GET',`/${made.body.id}/playback`)).body.revision;
+  assert.equal((await f.request('POST',`/${made.body.id}/members/remove`,{members:added,expectedRevision:revision})).status,400);
+  f.update(changed);
+  const staleRemoval=await f.request('POST',`/${made.body.id}/members/remove`,{members:added,expectedRevision:revision,sourceExpected:token});
+  assert.equal(staleRemoval.status,409);assert.equal(staleRemoval.body.code,'preview-conflict');
+  f.update(owners);revision=(await f.request('GET',`/${made.body.id}/playback`)).body.revision;
+  const removed=await f.request('POST',`/${made.body.id}/members/remove`,{members:added,expectedRevision:revision,sourceExpected:token});
+  assert.equal(removed.status,200);assert.equal(removed.body.total,1);
+  assert.equal(owners.local.collections.Scenic[1].localReferenceId,id);
 });

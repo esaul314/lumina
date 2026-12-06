@@ -55,7 +55,7 @@ const decodeGoogleMembers = value => {
 };
 
 /** Google batches or one explicitly prepared local reference. */
-const decodeAppendMembers = value => decodeGoogleMembers(value)
+const decodeEditableMembers = value => decodeGoogleMembers(value)
   || (Array.isArray(value) && value.length === 1 && isManualReference(value[0])
     && value[0].source === 'local' && isManualFeedId(value[0].id)
     ? [{source:'local',id:value[0].id}] : null);
@@ -290,7 +290,7 @@ const initializeManualFeedStore = db => {
   /** Append only new references under the existing observed revision.
    * The synchronous source validator runs inside the SQLite write transaction. */
   const append = (id, input, expected, validate) => {
-    const members = decodeAppendMembers(input);
+    const members = decodeEditableMembers(input);
     if (!members || typeof expected !== 'string' || !expected || expected.length > 128 || typeof validate !== 'function') {
       throw Object.assign(new Error('Invalid manual feed additions.'), {code:'invalid'});
     }
@@ -326,8 +326,8 @@ const initializeManualFeedStore = db => {
 
   /** Remove exact references, preserving the order of all remaining members.
    * Empty feeds are not representable by the current storage contract. */
-  const removeMembers = (id, input, expected) => {
-    const members = decodeGoogleMembers(input);
+  const removeMembers = (id, input, expected, validate) => {
+    const members = decodeEditableMembers(input);
     if (!members || typeof expected !== 'string' || !expected || expected.length > 128) {
       throw Object.assign(new Error('Invalid manual feed removals.'), {code:'invalid'});
     }
@@ -335,11 +335,16 @@ const initializeManualFeedStore = db => {
       const current = controlRow(id);
       if (!current) throw Object.assign(new Error('Manual feed not found.'), {code:'not-found'});
       if (current.revision !== expected) throw Object.assign(new Error('Manual feed changed.'), {code:'playback-conflict'});
-      const saved = read(id), selected = new Set(members.map(member => member.id));
-      const existing = new Set(saved.members.filter(member => member.source === 'google').map(member => member.id));
+      const saved = read(id), source = members[0].source, selected = new Set(members.map(member => member.id));
+      const existing = new Set(saved.members.filter(member => member.source === source).map(member => member.id));
       if (members.some(member => !existing.has(member.id))) throw Object.assign(new Error('Manual feed member changed.'), {code:'member-conflict'});
-      const remaining = saved.members.filter(member => member.source !== 'google' || !selected.has(member.id));
+      const remaining = saved.members.filter(member => member.source !== source || !selected.has(member.id));
       if (!remaining.length) throw Object.assign(new Error('Manual feed cannot be empty.'), {code:'empty-feed'});
+      if (source === 'local') {
+        const accepted = typeof validate === 'function' && validate(members);
+        if (accepted && typeof accepted.then === 'function') Promise.resolve(accepted).catch(() => {});
+        if (accepted !== true) throw Object.assign(new Error('Local selection changed.'), {code:'preview-conflict'});
+      }
       replaceMembers(id, remaining);
       return {id, removed:members.length, total:remaining.length, revision:controlRevision()};
     });
@@ -465,4 +470,4 @@ const openPrivateManualFeedStore = directory => {
   }
 };
 
-module.exports = { decodeCreate, decodeGoogleMembers, decodeAppendMembers, normalizeManualName, isManualFeedId, initializeManualFeedStore, openPrivateManualFeedStore };
+module.exports = { decodeCreate, decodeGoogleMembers, decodeEditableMembers, normalizeManualName, isManualFeedId, initializeManualFeedStore, openPrivateManualFeedStore };
