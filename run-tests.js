@@ -798,17 +798,16 @@ assertAsyncTest('active category dispatcher persists completed manual selections
   const dispatchCommand = async (command, env) => {
     calls.push(['dispatch', command, env]);
     if (command?.type === 'select-categories') categories = ['AI Creations'];
-    return 'result';
+    return command?.type === 'select-categories' ? { snapshot: { playback: { selectedCategories: categories } } } : 'result';
   };
   const dispatch = createActiveCategoryDispatcher({
     dispatchCommand,
-    getCategories: () => categories,
     save: (value) => calls.push(['save', value])
   });
   const command = { type: 'select-categories', payload: { categories: ['AI Creations'] } };
   const env = { source: 'remote' };
 
-  assert.strictEqual(await dispatch(command, env), 'result');
+  assert.deepStrictEqual(await dispatch(command, env), { snapshot: { playback: { selectedCategories: ['AI Creations'] } } });
   assert.strictEqual(await dispatch({ type: 'next-photo' }), 'result');
   assert.deepStrictEqual(calls, [
     ['dispatch', command, env],

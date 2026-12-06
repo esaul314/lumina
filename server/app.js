@@ -683,11 +683,6 @@ function createApplication() {
 
   const dispatchRemoteCommand = createActiveCategoryDispatcher({
     dispatchCommand,
-    getCategories: () => normalizeActiveCategories(
-      screensaverState.currentCategory,
-      [...Object.keys(curatedCollections), ...(process.env.LUMINA_MANUAL_FEEDS_DIR ? Object.keys(getExternalCollections()) : [])],
-      initialCategory
-    ),
     save: (categories) => {
       if (process.env.NODE_ENV === 'test') return;
       try {

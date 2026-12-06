@@ -663,7 +663,6 @@ test('remote persistence keeps its own selection when the scheduler interleaves'
   }
   const remote = createActiveCategoryDispatcher({
     dispatchCommand: h.dispatcher.dispatchCommand,
-    getCategories: () => h.state.currentCategory.split(','),
     save: categories => saved.push(categories)
   });
   const select = category => ({ type: 'select-categories', payload: { categories: [category] } });
@@ -672,6 +671,42 @@ test('remote persistence keeps its own selection when the scheduler interleaves'
   await Promise.all([admin, scheduler]);
   assert.equal(h.state.currentCategory, 'C');
   assert.deepEqual(saved, [['B']], 'scheduler must not replace the explicit restart selection');
+});
+
+test('missing or malformed selection receipts never persist an unrelated current selection', async () => {
+  const { createActiveCategoryDispatcher } = require('../config/activeCategories.js');
+  const saved = [];
+  for (const result of [null, {}, { snapshot: { playback: { selectedCategories: ['B', 1] } } }]) {
+    const remote = createActiveCategoryDispatcher({
+      dispatchCommand: async () => result,
+      getCategories: () => ['intervening scheduler selection'],
+      save: categories => saved.push(categories)
+    });
+    await assert.rejects(remote({ type: 'select-categories', payload: { categories: ['B'] } }), /not confirmed/);
+  }
+  assert.deepEqual(saved, []);
+});
+
+test('an unconfirmed newer receipt prevents an older completion from persisting', async () => {
+  const { createActiveCategoryDispatcher } = require('../config/activeCategories.js');
+  const first = deferred(), saved = [];
+  const remote = createActiveCategoryDispatcher({
+    dispatchCommand: async command => {
+      if (command.payload.categories[0] === 'A') {
+        await first.promise;
+        return { snapshot: { playback: { selectedCategories: ['A'] } } };
+      }
+      return {};
+    },
+    getCategories: () => ['unrelated'],
+    save: categories => saved.push(categories)
+  });
+  const select = category => ({ type: 'select-categories', payload: { categories: [category] } });
+  const older = remote(select('A'));
+  await assert.rejects(remote(select('B')), /not confirmed/);
+  first.resolve();
+  await older;
+  assert.deepEqual(saved, []);
 });
 
 test('late older remote completion cannot overwrite a newer persisted selection', async () => {
@@ -683,7 +718,6 @@ test('late older remote completion cannot overwrite a newer persisted selection'
       if (selection[0] === 'A') await first.promise;
       return { snapshot: { playback: { selectedCategories: selection } } };
     },
-    getCategories: () => ['current'],
     save: categories => saved.push([...categories])
   });
   const select = category => ({ type: 'select-categories', payload: { categories: [category] } });
@@ -706,7 +740,6 @@ test('the explicit selection, not an intervening schedule, survives an ordinary 
   }
   const remote = createActiveCategoryDispatcher({
     dispatchCommand: h.dispatcher.dispatchCommand,
-    getCategories: () => h.state.currentCategory.split(','),
     save: categories => saveActiveCategories({ path: file, categories })
   });
   const select = category => ({ type: 'select-categories', payload: { categories: [category] } });
@@ -780,7 +813,6 @@ test('failed newer dispatch does not suppress a successful older explicit select
       await first.promise;
       return { snapshot: { playback: { selectedCategories: ['A'] } } };
     },
-    getCategories: () => ['current'],
     save: categories => saved.push([...categories])
   });
   const select = category => ({ type: 'select-categories', payload: { categories: [category] } });
