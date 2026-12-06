@@ -546,7 +546,7 @@ test('moving a feed reference requires no provider access and preserves unrelate
 });
 
 
-test('saved-feed visibility fails closed on unsupported sources and evaluator failure without changing storage', async t => {
+test('saved-feed visibility fails closed on unavailable sources and evaluator failure without changing storage', async t => {
   const {randomUUID}=require('node:crypto'), db=new DatabaseSync(':memory:');t.after(()=>db.close());
   const store=initializeManualFeedStore(db);
   let owners={local:{status:'available',collections:{}},google:{status:'available',items:[
@@ -572,7 +572,7 @@ test('saved-feed visibility fails closed on unsupported sources and evaluator fa
   owners.local.collections.Pool=[{localReferenceId:'local-1',url:'local-url'}];
   const local=createReviewed(service, {requestId:randomUUID(),name:'Local',members:[{source:'local',id:'local-1'}]});
   let localEvaluations=0;evaluate=()=>{localEvaluations++;return {count:0,reasons:{}};};
-  assert.equal(service.read(local.id).visibleCount,null);assert.equal(localEvaluations,0);
+  assert.equal(service.read(local.id).visibleCount,null);assert.equal(localEvaluations,1);
   assert.equal(store.read(local.id).playbackEnabled,false);
 });
 
@@ -731,4 +731,25 @@ test('local feed references survive curation, comments, generic save and SQLite 
   assert.deepEqual(store.read(made.id).members,request.members);
   assert.equal(commentStore.read({url}).comment,'PRIVATE-FIXTURE-NOTE','local comments remain URL-keyed even after row replacement');
   assert.equal(db.prepare('SELECT total_changes() AS count').get().count,count);
+});
+
+test('one local manual feed resolves for Gallery and playback without guessing by URL', t => {
+  const f = fixture(t), input = {requestId: require('node:crypto').randomUUID(), name:'Local fixture',
+    members:[{source:'local', id:'l1'}]};
+  const made = createReviewed(f.service, input), scope = `manual:${made.id}`;
+  assert.equal(made.playbackEnabled, false);
+  const gallery = f.service.gallerySnapshot(scope);
+  assert.equal(gallery.pool, 'Scenic');
+  assert.equal(gallery.photos[0].url, 'local');
+  f.service.setPlaybackControl(made.id, true, f.service.readPlaybackControl(made.id).revision);
+  assert.equal(f.service.playbackSnapshot([made.id]).collections[scope][0].url, 'local');
+  const replacement = sourceOwners();
+  replacement.local.collections.Scenic[0] = {url:'local'};
+  f.update(replacement);
+  assert.deepEqual(f.service.playbackSnapshot([made.id]).collections[scope], []);
+  assert.equal(f.service.gallerySnapshot(scope).scopes.find(row => row.id === scope).status, 'unavailable');
+  const ambiguous = sourceOwners();
+  ambiguous.local.collections.Other = [{url:'other', localReferenceId:'l1'}];
+  f.update(ambiguous);
+  assert.deepEqual(f.service.playbackSnapshot([made.id]).collections[scope], []);
 });

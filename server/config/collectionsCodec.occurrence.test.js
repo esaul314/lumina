@@ -790,3 +790,39 @@ test('local reference assignment refuses a disguised Google proxy and duplicate 
     assert.deepEqual(fs.readFileSync(f.jsonPath),raw);
   });
 });
+
+test('explicit local preparation assigns once, reuses the ID, and refuses ambiguity', t => {
+  const {prepareLocalReference}=require('./collectionsCodec.js'), f=localReferenceFixture(t);
+  const unique={...f.feeds,B:[{url:'other',rating:8}]};
+  const source=JSON.stringify({extension:{keep:'yes'},feeds:unique});
+  fs.writeFileSync(f.jsonPath,source);
+  const inventory=callback=>callback({status:'available',complete:true,ids:[]});
+  const options={...f.options,collections:unique,withLocalReferenceInventory:inventory};
+  const selected={url:'same',pool:'A'}, made=prepareLocalReference(options,selected);
+  assert.equal(made.status,'assigned');
+  assert.match(made.reference.id,/^[0-9a-f-]{36}$/);
+  const after=fs.readFileSync(f.jsonPath,'utf8');
+  assert.equal(after.replace(`,"localReferenceId": "${made.reference.id}"`,''),source);
+  const reused=prepareLocalReference({...options,collections:made.collections},selected);
+  assert.deepEqual(reused.reference,made.reference);
+  assert.equal(reused.status,'confirmed');
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),after);
+  assert.equal(prepareLocalReference({...options,collections:made.collections},{url:'same',pool:'B'}),null);
+  const ambiguous=structuredClone(made.collections);
+  ambiguous.B[0].url='same';
+  fs.writeFileSync(f.jsonPath,JSON.stringify({feeds:ambiguous}));
+  assert.equal(prepareLocalReference({...options,collections:ambiguous},selected),null);
+  assert.equal(prepareLocalReference({...options,collections:ambiguous,externalSourcesComplete:false},selected),null);
+});
+
+test('explicit local preparation reconciles a lost assignment acknowledgement with the same ID', t => {
+  const {prepareLocalReference}=require('./collectionsCodec.js'), f=localReferenceFixture(t);
+  const unique={...f.feeds,B:[{url:'other'}]}; fs.writeFileSync(f.jsonPath,JSON.stringify({feeds:unique}));
+  let writes=0;
+  const lost={...fs,renameSync(from,to){fs.renameSync(from,to);writes++;throw new Error('lost acknowledgement');}};
+  const result=prepareLocalReference({...f.options,collections:unique,fsImpl:lost,
+    withLocalReferenceInventory:callback=>callback({status:'available',complete:true,ids:[]})},{url:'same',pool:'A'});
+  assert.equal(result.status,'confirmed');
+  assert.equal(writes,1);
+  assert.equal(JSON.parse(fs.readFileSync(f.jsonPath,'utf8')).feeds.A[0].localReferenceId,result.reference.id);
+});

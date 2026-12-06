@@ -96,20 +96,20 @@ test('lost acknowledgement followed by deletion leaves a stale retry unconfirmed
   assert.equal((await f.request('GET')).body.feeds.length, 0);
 });
 
-test('Google-only pilot rejects local and mixed preview requests without changing feeds', async t => {
+test('local pilot rejects multiple local and mixed preview requests without changing feeds', async t => {
   const f = await fixture(t);
-  for (const members of [[{source:'local',id:'l1'}], [{source:'local',id:'l1'}, {source:'google',id:'g1'}]]) {
+  for (const members of [[{source:'local',id:'l1'}, {source:'local',id:'l2'}], [{source:'local',id:'l1'}, {source:'google',id:'g1'}]]) {
     const result = await f.request('POST', '/preview', {...input(),members});
     assert.equal(result.status, 400); assert.equal(result.body.code, 'invalid');
   }
   assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 0);
 });
 
-test('Google-only pilot refuses local or mixed create even with a valid Google preview revision', async t => {
+test('local pilot refuses multiple local or mixed create even with a Google preview revision', async t => {
   const f = await fixture(t), google = {...input(),members:[{source:'google',id:'g1'}]};
   const preview = await f.request('POST', '/preview', google);
   assert.equal(preview.status, 200);
-  for (const members of [[{source:'local',id:'l1'}], [{source:'local',id:'l1'}, {source:'google',id:'g1'}]]) {
+  for (const members of [[{source:'local',id:'l1'}, {source:'local',id:'l2'}], [{source:'local',id:'l1'}, {source:'google',id:'g1'}]]) {
     const result = await f.request('POST', '', {...input(),members,expected:preview.body.revision}, f.origin, true);
     assert.equal(result.status, 400); assert.equal(result.body.code, 'invalid');
   }
@@ -461,7 +461,7 @@ test('a lost deletion acknowledgement leaves the committed absence visible', asy
 
 test('explicit local cache check returns bounded aggregate without private identifiers',async t=>{
   const f=await fixture(t,{inspectCachedMedia:()=> 'nonempty'});
-  // Seed a pre-existing mixed feed directly; creation is intentionally Google-only.
+  // Seed a pre-existing mixed feed directly; new mixed feeds are intentionally refused.
   const created=f.seed({...input(),members:[{source:'local',id:'l1'},{source:'google',id:'g1'}]});
   const result=await f.request('GET','/'+created.id+'/cache');
   assert.equal(result.status,200);assert.equal(result.cache,'no-store');
@@ -530,4 +530,21 @@ test('identity journey keeps source-qualified references distinct across project
     'observation never rewrites saved feed membership');
   assert.equal(f.db.prepare('SELECT total_changes() AS count').get().count,changes,'subsequent observations issue no SQLite row writes');
   assert.deepEqual(raw,rawBefore);
+});
+
+test('one local reference can be previewed, saved disabled and explicitly enabled', async t => {
+  const f=await fixture(t), local={...input(),members:[{source:'local',id:'l1'}]};
+  const preview=await f.request('POST','/preview',local);
+  assert.equal(preview.status,200);assert.equal(preview.body.canCreate,true);
+  const made=await f.request('POST','',{...local,expected:preview.body.revision},f.origin,true);
+  assert.equal(made.status,201);assert.equal(made.body.playbackEnabled,false);
+  const control=await f.request('GET',`/${made.body.id}/playback`);
+  const enabled=await f.request('PATCH',`/${made.body.id}/playback`,{enabled:true,expectedRevision:control.body.revision});
+  assert.equal(enabled.status,200);assert.equal(enabled.body.enabled,true);
+  const read=await f.request('GET',`/${made.body.id}`);
+  assert.equal(read.status,200);assert.equal(read.body.members[0].reference.source,'local');
+  const add=await f.request('POST',`/${made.body.id}/members`,
+    {members:[{source:'google',id:'g1'}],expectedRevision:enabled.body.revision});
+  assert.equal(add.status,409);
+  assert.equal((await f.request('GET',`/${made.body.id}`)).body.members.length,1);
 });

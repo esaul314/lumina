@@ -205,15 +205,24 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
       if (feed.members === null) { collections[key] = []; availability[key] = 'not-loaded'; continue; }
       const current = resolved.slice(offset, offset + feed.members.length);
       offset += feed.members.length;
-      let rows = [];
-      if (current.every((entry, index) => {
-        if (entry.status !== 'resolved' || feed.members[index].source !== 'google') return false;
+      // ponytail: the first local pilot supports one resolved occurrence, not mixed feeds.
+      const singleLocal = feed.members.length === 1 && feed.members[0].source === 'local';
+      const rows = current.map((entry, index) => {
+        if (entry.status !== 'resolved') return null;
+        if (singleLocal) {
+          const row = localCollections[entry.observation.pool]?.[entry.observation.position];
+          return isRecord(row) && typeof row.url === 'string' && row.url.trim()
+            && row.localReferenceId === feed.members[index].id ? { ...row } : null;
+        }
+        if (feed.members[index].source !== 'google') return null;
         const row = googleItems[entry.observation.position];
-        if (!isRecord(row) || typeof row.url !== 'string') return false;
-        try { return getGooglePhotoMediaItemId(row.url) === feed.members[index].id; } catch { return false; }
-      })) rows = current.map(entry => ({ ...googleItems[entry.observation.position] }));
-      collections[key] = rows;
-      availability[key] = rows.length === feed.members.length ? 'resolved' : 'unavailable';
+        if (!isRecord(row) || typeof row.url !== 'string') return null;
+        try { return getGooglePhotoMediaItemId(row.url) === feed.members[index].id ? { ...row } : null; }
+        catch { return null; }
+      });
+      const validRows = rows.every(Boolean) ? rows : [];
+      collections[key] = validRows;
+      availability[key] = validRows.length === feed.members.length ? 'resolved' : 'unavailable';
     }
     return { collections, availability };
   };
@@ -233,9 +242,13 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
     try {
       const feed = store.read(scope.slice('manual:'.length));
       if (!feed) throw new Error('Manual feed unavailable.');
-      const projection = projectFeedSources([feed], observeOwners({ preserveMembership: true }));
+      const owners = observeOwners({ preserveMembership: true });
+      const projection = projectFeedSources([feed], owners);
       if (projection.availability[scope] !== 'resolved') throw new Error('Manual feed source unavailable.');
-      return { scopes, photos: projection.collections[scope] };
+      const local = feed.members.length === 1 && feed.members[0].source === 'local';
+      const resolved = local ? resolveManualMembers(feed.members, owners) : [];
+      const pool = local && resolved[0]?.status === 'resolved' ? resolved[0].observation.pool : 'Google Photos';
+      return { scopes, photos: projection.collections[scope], pool };
     } catch {
       return { scopes: scopes.map(item => item.id === scope ? { ...item, status: 'unavailable' } : item), photos: [] };
     }

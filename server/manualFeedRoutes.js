@@ -70,8 +70,9 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
   const validBody = (req, res, create = false) => {
     const {expected, ...request} = isRecord(req.body) ? req.body : {};
     const decoded = decodeCreate(create ? request : req.body);
-    // ponytail: local assignment and identity are not yet qualified for creation.
-    if (decoded && decoded.members.every(member => member.source === 'google')
+    // ponytail: keep the first local pilot to one local member, with no mixed feeds.
+    if (decoded && (decoded.members.every(member => member.source === 'google')
+      || (decoded.members.length === 1 && decoded.members[0].source === 'local'))
       && (!create || validRevision(expected))) return true;
     res.status(400).json({ code: 'invalid', error: 'Invalid manual feed request.' });
     return false;
@@ -88,6 +89,20 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
       });
       res.json({ capability, feeds, complete: result.complete });
     } catch (error) { fail(res, error); }
+  });
+  router.post('/prepare-local-selection', (req, res) => {
+    if (!available('prepareLocalSelection', res)) return;
+    const {scope,url} = isRecord(req.body) ? req.body : {};
+    if (typeof scope !== 'string' || !scope.startsWith('local:') || !scope.slice(6) || scope.length > 1030
+      || typeof url !== 'string' || !url.trim() || url.length > 8192
+      || Object.keys(req.body).some(key => !['scope','url'].includes(key))) {
+      return res.status(400).json({code:'invalid',error:'Invalid local selection.'});
+    }
+    try {
+      const reference = requireSynchronous(service.prepareLocalSelection({scope,url}));
+      if (!isManualReference(reference) || reference.source !== 'local' || !isManualFeedId(reference.id)) throw new Error('Invalid local reference.');
+      res.json({capability:'local-selection-v1',reference:{source:'local',id:reference.id}});
+    } catch (error) { fail(res,error); }
   });
   router.post('/resolve-google-selection', (req, res) => {
     if (!available('resolveGoogleSelection', res)) return;
@@ -278,7 +293,9 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
       const members = projectMembers(result.members);
       if (!(result.visibleCount === null && result.exclusionReasons === null
         || (Number.isSafeInteger(result.visibleCount) && result.visibleCount >= 0 && result.visibleCount <= members.length
-          && members.every(member => member.status === 'resolved' && member.reference.source === 'google')
+          && members.every(member => member.status === 'resolved')
+          && (members.every(member => member.reference.source === 'google')
+            || (members.length === 1 && members[0].reference.source === 'local'))
           && validExclusionReasons(result.exclusionReasons, members.length - result.visibleCount)))) {
         throw new Error('Invalid manual feed visibility.');
       }

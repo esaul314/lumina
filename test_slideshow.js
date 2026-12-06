@@ -157,7 +157,8 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
       }
       return result;
     } };
-    const service = createManualFeedService({store:initializeManualFeedStore(adapter),
+    const manualStore = initializeManualFeedStore(adapter);
+    const service = createManualFeedService({store:manualStore,
       inspectCachedMedia:id=>manualControl.cache?.[id] ?? 'unavailable',
       canDeleteFeed:id=>!String(state.currentCategory??'').split(',').map(name=>name.trim()).includes(`manual:${id}`),
       previewVisibility:(id,rows)=>{
@@ -171,6 +172,15 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
         },{});
         return {count:visible.length,reasons};
       }, observeOwners:()=>({local:{status:'available',collections},google:{status:'available',items:googlePhotos}})});
+    service.prepareLocalSelection = ({scope,url}) => {
+      const pool=scope.slice(6);
+      const result=fixtureCodec.prepareLocalReference({...curationOptions(url),
+        externalCollections:{'Google Photos':googlePhotos},externalSourcesComplete:true,
+        withLocalReferenceInventory:manualStore.withLocalReferenceInventory},{url,pool});
+      if (!result) throw Object.assign(new Error('Selection unavailable.'),{code:'unresolved-members'});
+      collections[pool]=result.collections[pool];
+      return result.reference;
+    };
     manualService=service;
     const access = createAccessBoundary({getPort:()=>server.address().port});
     app.use('/api/admin/manual-feeds',createManualFeedRouter({service,accessMiddleware:access.middleware,
@@ -4102,6 +4112,44 @@ async function runGalleryMatchingSelection(browser) {
   console.log('PASS: bounded matching preview, explicit confirmation, old server, stale response and overflow');
 }
 
+async function runLocalManualFeed(browser) {
+  await withFixture(browser, async ({page,fixture}) => {
+    const remote=await page.context().newPage();
+    try {
+      await remote.setViewportSize({width:320,height:800});
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await expect(creator).toContainText('adds a persistent reference');
+      await creator.getByLabel('Feed name').fill('Local fixture feed');
+      await creator.getByRole('button',{name:'Prepare local photo and preview'}).click();
+      await expect(creator.getByRole('status')).toContainText('1 selected');
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator).toContainText('Local fixture feed saved with playback disabled');
+      const feed=fixture.manualDb.prepare('SELECT id,playback_enabled FROM manual_feeds WHERE name=?').get('Local fixture feed');
+      assert.equal(feed.playback_enabled,0);
+      const member=fixture.manualDb.prepare('SELECT source,source_id FROM manual_feed_members WHERE feed_id=?').get(feed.id);
+      assert.equal(member.source,'local');assert.match(member.source_id,/^[0-9a-f-]{36}$/);
+      await creator.getByText('Saved manual feeds').click();
+      await creator.getByRole('button',{name:'Enable playback for Local fixture feed'}).click();
+      await expect(creator).toContainText('Playback enabled');
+      await creator.getByRole('button',{name:'Play only Local fixture feed'}).click();
+      await expect(creator).toContainText('Selected for this session.');
+      assert.equal(fixture.state.currentCategory,'manual:'+feed.id);
+      await gallery.getByLabel('Library').selectOption('manual:'+feed.id);
+      await expect(gallery.getByRole('checkbox',{name:'Select a',exact:true})).toBeVisible();
+      const response=await remote.request.get(fixture.url+'/api/admin/permanent-gallery?scope='+encodeURIComponent('manual:'+feed.id));
+      const result=await response.json();assert.equal(result.photos[0].pool,'Fixture');
+    } finally { await remote.close(); }
+  }, landscapePhotos(), {manualFeeds:true});
+  console.log('PASS: local manual feed selection, preparation, save and Gallery');
+}
+
 async function runGalleryManualFeeds(browser) {
   const rows=[
     {id:'pilot-one',url:'/api/google-photos/media/pilot-one?w=2560&h=1440',title:'Pilot Google',loved:true},
@@ -4448,9 +4496,9 @@ async function runGalleryManualFeeds(browser) {
         await route.fulfill({response,json:body});
       });
       await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
-      await expect(feed.getByRole('status')).toContainText('1 local reference not supported for playback');
+      await expect(feed.getByRole('status')).toContainText('This local feed is not supported for playback');
       await feed.getByRole('button',{name:'Play only Renamed set'}).click();
-      await expect(feed.getByRole('status')).toContainText('Local references are not supported for playback; nothing selected');
+      await expect(feed.getByRole('status')).toContainText('This local feed is not supported for playback; nothing selected');
       assert.equal(fixture.state.currentCategory,'Fixture'); assert.equal(fixture.count('change-category'),0);
       await remote.unroute(savedFeedRead);
       await remote.route(savedFeedRead,async route=>{
@@ -8940,6 +8988,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SOURCE==='1'){await runGallerySourceFilter(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SOURCE_ENTRY==='1'){await runGallerySourceEntry(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_MATCHING_SELECTION==='1'){await runGalleryMatchingSelection(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_LOCAL_MANUAL_FEED==='1'){await runLocalManualFeed(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_MANUAL_FEEDS==='1'){await runGalleryManualFeeds(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_COMMENT_PRESENCE==='1'){await runGalleryCommentPresence(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SCORE_RANGE==='1'){await runGalleryScoreRange(browser);return;}

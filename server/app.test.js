@@ -3737,3 +3737,40 @@ test('environment history exports only through the current route', async () => {
     assert.deepEqual(calls,[['json','2'],['csv','2']]);
   } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
+
+test('application wires local preparation to the actual store inventory and current owners', async t => {
+  const os=require('node:os'), {randomUUID}=require('node:crypto');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-local-app-'));
+  const collections={A:photos(1)}, id=randomUUID();
+  let googleAvailable=true,prepared=0;
+  const h=appFixture('test',{realTransport:true,realApp:true,port:0,realPlayback:true,
+    extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
+    snapshotLoader:()=>({collections,persistedState:{}}),
+    googleIdentityReader:()=>{if(!googleAvailable)throw new Error('unavailable');return [];},
+    curationCodec:{prepareLocalReference:(options,selection)=>{
+      prepared++;
+      assert.equal(options.externalSourcesComplete,true);
+      assert.deepEqual(options.externalCollections,{'Google Photos':[]});
+      assert.deepEqual(selection,{url:'photo-0',pool:'A'});
+      return options.withLocalReferenceInventory(inventory=>{
+        assert.equal(inventory.complete,true);
+        return {status:'assigned',reference:{source:'local',id},
+          collections:{...options.collections,A:[{...options.collections.A[0],localReferenceId:id}]}};
+      });
+    }}});
+  const app=h.exports.createApplication();
+  await new Promise(resolve=>app.server.listen(0,resolve));
+  t.after(async()=>{await app.stopServer();fs.rmSync(directory,{recursive:true,force:true});});
+  const origin='http://127.0.0.1:'+app.server.address().port, headers={Origin:origin,'Content-Type':'application/json'};
+  const prepare=()=>fetch(origin+'/api/admin/manual-feeds/prepare-local-selection',
+    {method:'POST',headers,body:JSON.stringify({scope:'local:A',url:'photo-0'})});
+  googleAvailable=false;assert.equal((await prepare()).status,503);assert.equal(prepared,0);
+  googleAvailable=true;const response=await prepare();assert.equal(response.status,200);
+  assert.deepEqual((await response.json()).reference,{source:'local',id});
+  assert.equal(collections.A[0].localReferenceId,id);
+  const payload={requestId:randomUUID(),name:'Local fixture',members:[{source:'local',id}]};
+  const preview=await fetch(origin+'/api/admin/manual-feeds/preview',{method:'POST',headers,body:JSON.stringify(payload)});
+  assert.equal(preview.status,200);const checked=await preview.json();assert.equal(checked.canCreate,true);
+  const create=await fetch(origin+'/api/admin/manual-feeds',{method:'POST',headers,body:JSON.stringify({...payload,expected:checked.revision})});
+  assert.equal(create.status,201);assert.equal((await create.json()).playbackEnabled,false);
+});
