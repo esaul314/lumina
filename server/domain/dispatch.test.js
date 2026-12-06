@@ -296,7 +296,8 @@ test('public projection preserves proxy fields, ordering and unchanged reference
   assert.deepEqual(out.photosList.map(row=>row.url),['plain','/api/google-photos/media/id']);
   assert.equal(out.photosList[0],plain);assert.equal(out.photosList[1].id,'id');assert.equal(out.photosList[1].rating,8);
   assert.ok(!JSON.stringify(out).includes('googleBaseUrl'));assert.ok(!JSON.stringify(out).includes('googlePickerSessionId'));
-  assert.equal(privateRow.googleBaseUrl,'secret');assert.equal(original.library.collections,out.library.collections);
+  assert.equal(privateRow.googleBaseUrl,'secret'); assert.equal(Object.hasOwn(out,'library'),false);
+  assert.equal(original.library.collections.A[0],plain);
   const unchanged=Object.freeze({photosList:Object.freeze([plain]),activePhoto:plain});assert.equal(publicSnapshot(unchanged),unchanged);
 });
 
