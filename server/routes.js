@@ -761,7 +761,7 @@ module.exports = function configureRoutes({
     error: 'Failed to save environment settings'
   }));
 
-  const exportEnvironmentHistoryRoute = createAsyncRoute(
+  app.get('/api/environment/history/export', createAsyncRoute(
     async (req, res) => {
       const format = String(req.query.format || 'json').toLowerCase();
       if (format === 'csv') {
@@ -776,9 +776,7 @@ module.exports = function configureRoutes({
       'Failed to export environment history',
       { message: toErrorMessage(error) }
     )
-  );
-  app.get('/api/environment/history/export', exportEnvironmentHistoryRoute);
-  app.get('/api/environment/export', exportEnvironmentHistoryRoute);
+  ));
 
   app.get('/api/google-photos/media/:mediaItemId', createAsyncRoute(
     async (req, res) => {
