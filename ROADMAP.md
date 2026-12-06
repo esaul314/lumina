@@ -1,8 +1,8 @@
 # Lumina Product Roadmap
 
-## Public release and direction — 1.1.105
+## Public release and direction — 1.1.110
 
-The latest released source is 1.1.105. The server binds
+The latest released source is 1.1.110. The server binds
 to loopback; remote administration requires a separately authenticated HTTPS
 proxy. Google Photos Picker access depends on a valid user grant and provider
 availability. Recovering missing cached images is not guaranteed.
@@ -12,14 +12,14 @@ trustworthy image identity and Gallery curation, and durable manual feeds. Exemp
 functional and declarative implementation is a central objective: favor clear
 pure transformations and composition while keeping side effects explicit.
 
-### Single-user compatibility direction — source increment
+### Single-user compatibility direction — released increment
 
 Lumina currently has one user. Compatibility with old Lumina clients and
 versions is not a goal; remove obsolete compatibility paths while preserving
 current data, current features and required provider interoperability. Regularly
 review and remove obsolete or redundant code as part of roadmap work, with
 proportionate tests and review. Reload stale browser tabs after an update. The
-source candidate removes six REST-to-legacy-socket mutation retries and their
+released application removes six REST-to-legacy-socket mutation retries and their
 client-only credential acknowledgements;
 obsolete socket credential-write handlers are also removed; REST remains the
 current credential path. Other compatibility code still needs review. The
@@ -28,25 +28,30 @@ duplicate unscoped completion; warning, count and failure status are retained.
 The unused no-dispatch socket shell is also removed; socket setup requires the
 shared dispatcher. Consent controls now require a current revisioned socket
 snapshot; unrelated controls remain usable if the revision is unavailable.
-Snapshot aliases and saved formats still require review. A new feed also
-invalidates older control revisions for its current store owner; this
-does not prevent a stale create from being replayed after deletion. These source
-changes are not yet deployed, and the wider compatibility audit is not complete.
+Snapshot aliases and saved formats still require review. The wider compatibility audit is not complete.
 
-### Snapshot-extension preservation — source increment
+Manual-feed controls use SQLite's connection-wide change count to detect changes
+from another adapter on the same connection. Creating a new feed requires the
+store revision observed at preview; an identical committed retry reconciles first,
+while an exact stale request cannot recreate a deleted feed within the verified
+owner lifecycle. An uncertain save remains uncertain after a stale response.
+The revision is global, not a cryptographic binding to the reviewed definition;
+it does not establish durable local identity or fence uncooperative writers.
+
+### Snapshot-extension preservation — released increment
 
 The collection snapshot writer now preserves unowned top-level JSON member source
 ranges, including large numeric lexemes and duplicate names. Managed sections,
 including private comments, retain their existing serialization behavior. This
 does not preserve unknown fields inside managed sections or fence independent
-writers. The pinned parser must be installed and native startup and rollback
-qualified before deployment; an isolated dependency install is not that proof.
+writers. The pinned parser was installed through the native handoff; actual
+rollback and off-host recovery have not been tested.
 
 The same extension preservation now covers guarded URL-wide and occurrence
 curation and private-comment saves. Snapshot replacements also refuse malformed
 UTF-8. Legacy best-effort callers may swallow a failed save after memory changed;
 this does not make managed sections lossless or coordinate independent writers.
-This is source-only until the runtime dependency and rollback are qualified.
+The changes are released; rollback remains subject to a fresh data-compatibility assessment.
 
 ### Local-reference design prerequisite
 
@@ -81,10 +86,12 @@ already have happened; SQLite cannot roll that write back. The real application
 must separately establish writer custody and source availability.
 
 Current inventory is not ID retirement: deleting a feed also deletes its creation
-receipt. A synthetic test reproduces a stale create binding to a different row if
-that old ID is later recycled. Local integration requires a qualified retirement,
-retry and restore policy or an explicit probabilistic-uniqueness decision. No
-local UI, playback, real-data assignment or milestone acceptance is implied.
+receipt. The preview revision now refuses the characterized exact stale create
+after deletion within the verified owner lifecycle. A separate synthetic test
+shows that a local ID recycled between preview and first create can resolve to a
+different row without changing the feed store. Local integration needs a qualified
+identity, retirement, retry and restore policy. No local UI, playback, real-data
+assignment or milestone acceptance is implied.
 
 ### Local curation in 1.1.105
 
@@ -92,13 +99,15 @@ The Gallery can review a batch rating or unrating for up to 20 selected local
 images and then save them individually with existing conditional curation. It
 skips unsupported owners and protected drafts, and reports conflicts, unknown
 outcomes and unattempted items. Saves are not atomic and are not automatically
-retried; the session report is lost when Gallery closes. Batch membership and
-persistent retry records remain future work.
+retried. Later releases added batch permanent-membership changes and an opt-in
+same-tab recovery report for unfinished batches: after reload, the curator must
+re-review current state and explicitly apply remaining changes. The report is not
+a durable cross-tab retry record and closing the tab can lose it.
 
 Saved occurrence positions and values remain aligned when runtime and saved
 collections diverge. Conflict views remain read-only; this does not add external-
-writer coordination or durable photo identity. Version 1.1.105 is deployed on
-the reference installation. A headless read-only Gallery review passed; rating
+writer coordination or durable photo identity. Version 1.1.105 introduced this
+behavior, which remains included in 1.1.110. A headless read-only Gallery review passed; rating
 writes were verified in isolated fixtures, not on the live library. Physical
 clients, an actual rollback and external provider behavior remain unverified.
 
@@ -110,8 +119,8 @@ change source photos or metadata. The release also adds an explicit private-comm
 search mode. Search terms are sent in same-origin request bodies rather than URLs;
 comments are not included in results. Tailscale Serve's installed-version proxy
 handler was inspected for body logging, but external proxy or instrumentation
-logging is not exhaustively assessed. This release is deployed on the reference
-installation; physical-client use, real-comment matching and provider health
+logging is not exhaustively assessed. These features remain included in 1.1.110;
+physical-client use, real-comment matching and provider health
 remain unverified.
 
 Version 1.1.103 makes confirmed feed rename and playback changes responsive
@@ -120,15 +129,15 @@ that the list may be stale. It also offers an explicit review and removal of
 missing Google references from saved feeds. Missing cache entries do not prove
 photo deletion; ambiguous and unavailable sources are excluded, and at least one
 reference must remain. Source observations and feed edits are not one atomic
-transaction. This version is deployed on the reference installation; physical
-client and provider journeys remain unverified.
+transaction. These features remain included in 1.1.110; physical-client and
+provider journeys remain unverified.
 
 Version 1.1.102 allows Google-photo selections observed in a saved manual-feed
 Gallery to use the existing feed creation and maintenance flows. The owner
 rechecks current membership and Google identity; this is not a cross-feed atomic
 transaction. Gallery refreshes its saved-feed scopes after catalogue changes,
-and an initial catalogue failure offers a retry. The release is deployed on the
-reference installation; physical-client and provider journeys remain unverified.
+and an initial catalogue failure offers a retry. These features remain included
+in 1.1.110; physical-client and provider journeys remain unverified.
 
 Version 1.1.101 adds a Gallery scope for saved manual feeds, including feeds
 with playback disabled. Unavailable or ambiguous references make the scope
