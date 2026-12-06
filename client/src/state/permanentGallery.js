@@ -26,7 +26,7 @@ export const permanentGalleryRequest = (page, context = {}) => {
 const isRecord = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 /** @param {unknown} value @returns {value is number} */
 const positive = value => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-/** @typedef {{url: string, title: string, pool: string, author?: string|null, addedAt?: string, orientation?: string, savedScore?: number|null, scoreState?: string, membership?: string, exclusions: string[]}} GalleryPhoto */
+/** @typedef {{url: string, title: string, pool: string, author?: string|null, addedAt?: string, capturedAt?: string, orientation?: string, savedScore?: number|null, scoreState?: string, membership?: string, exclusions: string[]}} GalleryPhoto */
 /** @typedef {GalleryPhoto & {observedScope: string, observedScopeId?: string}} GalleryObservation */
 /** @typedef {{items: ReadonlyArray<GalleryObservation>, notice: string}} GallerySelection */
 /** @param {unknown} photo @returns {photo is GalleryPhoto} */
@@ -34,6 +34,7 @@ const isGalleryPhoto = photo => isRecord(photo) && typeof photo.url === 'string'
   && typeof photo.title === 'string' && typeof photo.pool === 'string'
   && (photo.author === undefined || photo.author === null || typeof photo.author === 'string')
   && (photo.addedAt === undefined || typeof photo.addedAt === 'string')
+  && (photo.capturedAt === undefined || typeof photo.capturedAt === 'string')
   && (photo.orientation === undefined || photo.orientation === 'portrait' || photo.orientation === 'landscape')
   && (photo.savedScore === undefined || photo.savedScore === null || (typeof photo.savedScore === 'number'
     && Number.isInteger(photo.savedScore) && photo.savedScore >= 1 && photo.savedScore <= 10))

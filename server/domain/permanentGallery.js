@@ -14,7 +14,7 @@ const normalize = value => value.normalize('NFKC').toLowerCase().replace(/\s+/gu
 const searchKey = value => normalize(value).normalize('NFD')
   .replace(/(\p{Script=Latin})\p{M}+/gu, '$1').normalize('NFC');
 
-const sorts = ['stored', 'title', 'title-desc', 'author', 'author-desc', 'pool', 'pool-desc', 'score', 'score-desc', 'added', 'added-desc'];
+const sorts = ['stored', 'title', 'title-desc', 'author', 'author-desc', 'pool', 'pool-desc', 'score', 'score-desc', 'captured', 'captured-desc', 'added', 'added-desc'];
 
 const { savedScore, scoreState, membershipState } = require('./photoCuration.js');
 const exclusionLabels = { banned: 'Banned rating', broken: 'Marked broken', keyword: 'Excluded keyword' };
@@ -93,7 +93,7 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery
     .map(photo => ({
       url: photo.url, title: savedText(photo.title) ?? 'Untitled image', pool: String(pool),
       author: savedText(photo.author), savedScore: savedScore(photo.rating), scoreState: scoreState(photo.rating), membership: membershipState(photo.loved), sortTitle: savedText(photo.title),
-      searchSource: savedText(photo.source), rawAddedAt: photo.addedAt,
+      searchSource: savedText(photo.source), rawAddedAt: photo.addedAt, rawCaptureTime: photo.createTime,
       sourceClass: sourceClass(photo.source),
       ...(photo.orientation === 'portrait' || photo.orientation === 'landscape' ? { orientation: photo.orientation } : {}),
       exclusions: [photo.rating === 1 && 'Banned rating', photo.isBroken && 'Marked broken',
@@ -120,6 +120,10 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery
         : exclusion === 'none' ? row.exclusions.length === 0
           : row.exclusions.includes(exclusionLabels[/** @type {keyof typeof exclusionLabels} */ (exclusion)])));
   });
+  // Google Picker documents createTime as media creation, not Lumina acquisition.
+  /** @param {{sourceClass:string,rawCaptureTime:unknown}} row @returns {string|null} */
+  const captureTime = row => row.sourceClass === 'google_photos' && typeof row.rawCaptureTime === 'string' && row.rawCaptureTime.trim()
+    ? normalizePhotoAddedAt(row.rawCaptureTime) : null;
   const field = sort.split('-')[0], direction = sort.endsWith('-desc') ? -1 : 1;
   /** @param {unknown} value */
   const acquisitionTime = value => {
@@ -129,6 +133,7 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery
   /** @param {typeof rows[number]} row */
   const sortValue = row => field === 'score' ? row.savedScore
     : field === 'added' ? acquisitionTime(row.rawAddedAt)
+      : field === 'captured' ? acquisitionTime(captureTime(row))
       : field === 'title' ? row.sortTitle : field === 'author' ? row.author : row.pool;
   // ponytail: normalize each sort key once, rather than on every comparison.
   const sorted = sort === 'stored' ? filtered : filtered.map(row => {
@@ -145,9 +150,10 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery
   return {
     scope, status, scopes, q, sort, score, scoreMin, scoreMax, membership, orientation, source:sourceFilter, exclusion, commentPresence, page: currentPage, pageSize, total, matching, pages,
     photos: sorted.slice((currentPage - 1) * pageSize, currentPage * pageSize)
-      .map(({ sortTitle: _sortTitle, searchSource: _searchSource, sourceClass: _sourceClass, rawAddedAt, ...photo }) => {
+      .map(({ sortTitle: _sortTitle, searchSource: _searchSource, sourceClass, rawAddedAt, rawCaptureTime, ...photo }) => {
         const addedAt = normalizePhotoAddedAt(rawAddedAt);
-        return addedAt ? { ...photo, addedAt } : photo;
+        const capturedAt = captureTime({sourceClass, rawCaptureTime});
+        return { ...photo, ...(addedAt ? {addedAt} : {}), ...(capturedAt ? {capturedAt} : {}) };
       })
   };
 };
