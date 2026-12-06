@@ -24,8 +24,8 @@ const validExclusionReasons = (value, expected) => isRecord(value)
 /** Coordinate current source observations with the transactional owner.
  * Source snapshots and SQLite are not a cross-process transaction; callers
  * must supply synchronous current observations and enforce writer ownership.
- * @param {{store: {create: Function, withCreatePreview: Function, read: Function, list: Function, readEnabled?: Function, readPlaybackControl?: Function, setPlaybackControl?: Function, rename?: Function, append?: Function, removeMembers?: Function, moveMember?: Function, deleteFeed?: Function}, observeOwners: (options?: {skipGoogle?: boolean, preserveMembership?: boolean}) => unknown, previewVisibility?: (id:string, rows:any[]) => unknown, inspectCachedMedia?: (id:string) => unknown, canDeleteFeed?: (id:string) => unknown, confirmLocalReference?: (reference:any, observation:any) => boolean}} options */
-const createManualFeedService = ({ store, observeOwners, previewVisibility, inspectCachedMedia, canDeleteFeed, confirmLocalReference }) => {
+ * @param {{store: {create: Function, withCreatePreview: Function, read: Function, list: Function, readEnabled?: Function, readPlaybackControl?: Function, setPlaybackControl?: Function, rename?: Function, append?: Function, removeMembers?: Function, moveMember?: Function, deleteFeed?: Function}, observeOwners: (options?: {skipGoogle?: boolean, preserveMembership?: boolean}) => unknown, previewVisibility?: (id:string, rows:any[]) => unknown, inspectCachedMedia?: (id:string) => unknown, canDeleteFeed?: (id:string) => unknown, confirmLocalReference?: (reference:any, observation:any) => boolean, confirmLocalMissing?: (reference:any) => boolean}} options */
+const createManualFeedService = ({ store, observeOwners, previewVisibility, inspectCachedMedia, canDeleteFeed, confirmLocalReference, confirmLocalMissing }) => {
   /** @param {string} nameKey @param {unknown} owners */
   const nameProblem = (nameKey, owners) => {
     const local = isRecord(owners) ? owners.local : undefined;
@@ -320,9 +320,15 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
       return true;
     });
   };
-  const removeMembers = (id, members, expected, sourceExpected) => {
+  const removeMembers = (id, members, expected, sourceExpected, missingOnly = false) => {
     if (typeof store.removeMembers !== 'function') throw new Error('Manual feed removals unavailable.');
-    return store.removeMembers(id, members, expected, selected => validLocalSelection(selected,sourceExpected));
+    return store.removeMembers(id, members, expected, selected => {
+      if (!missingOnly) return validLocalSelection(selected,sourceExpected);
+      const owners = observeOwners({skipGoogle:true});
+      const resolved = resolveManualMembers(selected,isRecord(owners) ? owners : {});
+      return resolved[0]?.status === 'missing' && typeof confirmLocalMissing === 'function'
+        && confirmLocalMissing(selected[0]) === true;
+    });
   };
   const moveMember = (id, member, position, expected, sourceExpected) => {
     if (typeof store.moveMember !== 'function') throw new Error('Manual feed ordering unavailable.');

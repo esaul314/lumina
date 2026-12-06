@@ -93,6 +93,7 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
     } },
     './domain/poolRetention.js': { applyPoolPolicy: () => values => values },
     './domain/selectors.js': realPlayback ? require('./domain/selectors.js') : { selectSmartPhotoFromFeed: options => require('./domain/selectors.js').selectSmartPhotoFromFeed({ ...options, rng: () => 0.3 }), getPhotoByUrl: require('./domain/selectors.js').getPhotoByUrl, buildBalancedFeed: ({ collections: values }) => values.A },
+    'node:util': require('node:util'),
     './domain/manualFeedIdentity.js': require('./domain/manualFeedIdentity.js'),
     './domain/occurrenceCuration.js': require('./domain/occurrenceCuration.js'),
     './domain/snapshot.js': { syncLegacySnapshot: (...args) => effects.push(['snapshot', ...args]), publicSnapshot: require('./domain/snapshot.js').publicSnapshot },
@@ -107,7 +108,7 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
     } },
     './runtime/idleDaemon.js': { createIdleDaemonRuntime: () => ({ notifyActivity: noop, start: () => hit('idle.start'), stop: () => hit('idle.stop') }) },
     './runtime/kioskControl.js': { createKioskControlRuntime: () => ({ getRuntimeContext: () => ({}), killKioskBrowser: () => hit('kiosk.stop') }) },
-    './services/system.js': {}, './services/weather.js': weatherService, './services/googlePhotos.js': googleAdapter ?? { isGooglePhotoProxyUrl:value=>Boolean(require('./services/googlePhotosCache.js').getGooglePhotoMediaItemId(value)), getCachedMediaItems: options => { captured.googleReadOptions=options; return []; }, getCachedMediaItemsForIdentity: googleIdentityReader, inspectLocalMedia: googleCacheInspector },
+    './services/system.js': {}, './services/weather.js': weatherService, './services/googlePhotos.js': googleAdapter ?? { isGooglePhotoProxyUrl:value=>Boolean(require('./services/googlePhotosCache.js').getGooglePhotoMediaItemId(value)), getCachedMediaItems: options => { captured.googleReadOptions=options; failAt.googleCacheRead?.(); return []; }, getCachedMediaItemsForIdentity: googleIdentityReader, inspectLocalMedia: googleCacheInspector },
     './services/sentiment.js': sentimentService, './services/ecowitt.js': { createEcowittRuntime: capture('ecowitt', {}) }, './services/sensorHistory.js': { ...require('./services/sensorHistory.js'), createSensorHistoryStore: options => { hit('history.open'); history.push(options); return historyStore ?? { close: () => hit('history.close'), record: () => hit('history.record') }; } },
     './config/localSettings.js': { saveLocalConfigPatch: options => effects.push(['config.save', options.patch]) },
     './services/sensorPlatform.js': { createSensorPlatform: () => ({
@@ -3785,8 +3786,9 @@ test('local addition rejects changed saved data through real app owner wiring', 
   const {projectPhotoCuration}=require('./domain/photoCuration.js');
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-local-append-app-'));
   const collections={A:photos(2)}, ids=[randomUUID(),randomUUID()];
-  let saved;
+  let saved, googleCacheUnavailable=false;
   const h=appFixture('test',{realTransport:true,realApp:true,port:0,realPlayback:true,
+    failAt:{googleCacheRead:()=>{if(googleCacheUnavailable)throw new Error('Google cache unavailable');}},
     extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
     snapshotLoader:()=>({collections,persistedState:{}}),googleIdentityReader:()=>[],
     curationCodec:{
@@ -3797,7 +3799,8 @@ test('local addition rejects changed saved data through real app owner wiring', 
         return {status:'assigned',reference:{source:'local',id:ids[index]},collections:{...options.collections,A:rows}};
       }),
       readPhotoCuration:options=>({snapshot:{feeds:saved},current:projectPhotoCuration({
-        url:options.url,collections:options.collections,persisted:saved,externalCollections:options.externalCollections,googleProxy:options.googleProxy})})
+        url:options.url,collections:options.collections,persisted:saved,externalCollections:options.externalCollections,googleProxy:options.googleProxy})}),
+      occurrenceRuntimeFeeds:require('./config/collectionsCodec.js').occurrenceRuntimeFeeds
     }});
   const app=h.exports.createApplication();
   await new Promise(resolve=>app.server.listen(0,resolve));
@@ -3832,4 +3835,12 @@ test('local addition rejects changed saved data through real app owner wiring', 
   const removed=await remove(await control());assert.equal(removed.status,200);
   assert.equal((await removed.json()).total,1);
   assert.equal(collections.A[1].localReferenceId,ids[1],'removing a member must not edit the original');
+  const readded=await append(await control());assert.equal(readded.status,200);
+  const absent=collections.A.pop();googleCacheUnavailable=true;
+  const removeMissing=revision=>post('/api/admin/manual-feeds/'+created.id+'/members/remove',
+    {members:[second.reference],missingOnly:true,expectedRevision:revision});
+  const staleMissing=await removeMissing(await control());assert.equal(staleMissing.status,409,'saved/runtime disagreement must refuse missing cleanup');
+  saved=structuredClone(collections);
+  const cleaned=await removeMissing(await control());assert.equal(cleaned.status,200);
+  assert.equal((await cleaned.json()).total,1);assert.equal(absent.localReferenceId,ids[1]);
 });
