@@ -201,17 +201,6 @@ function decodeCategorySelectionFromHttp(query) {
   };
 }
 
-/** @param {unknown} category @returns {Command | null} */
-function decodeCategorySelectionFromSocket(category) {
-  if (typeof category !== 'string' || !category.trim()) {
-    return null;
-  }
-
-  return createCommand('select-categories', {
-    categories: category
-  });
-}
-
 /** @type {(input: unknown) => Extract<Command, {type: 'rate-photo'}> | null} */
 const decodePhotoRatingCommand = createPhotoCommandDecoder('rate-photo', (url, payload) => {
   // Explicit null resets a human score; missing/invalid still fails validation.
@@ -802,9 +791,6 @@ const ADVANCE_PHOTO_TRANSPORT_SPECS = [
 ];
 
 const SOCKET_DURABLE_COMMAND_SPECS = [
-  createSocketCommandSpec('change-category', decodeCategorySelectionFromSocket, {
-    logMessage: (category) => `[SOCKET EVENT] change-category received: "${category}"`
-  }),
   createSocketCommandSpec('set-active-photo', decodeActivePhotoCommand),
   ...PHOTO_SOCKET_COMMAND_SPECS,
   ...POOL_PATCH_SOCKET_COMMAND_SPECS,
@@ -897,7 +883,6 @@ module.exports = {
   decodeActivePhotoCommand,
   decodeAdvancePhotoCommand,
   decodeCategorySelectionFromHttp,
-  decodeCategorySelectionFromSocket,
   decodeDeletePoolCommand,
   decodeExcludedKeywordsCommand,
   decodePoolFeedConfigCommand,
