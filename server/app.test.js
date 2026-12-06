@@ -3812,6 +3812,15 @@ test('local addition rejects changed saved data through real app owner wiring', 
   const preview=await (await post('/api/admin/manual-feeds/preview',payload)).json();
   const created=await (await post('/api/admin/manual-feeds',{...payload,expected:preview.revision})).json();
   const second=await prepare(1);
+  const copy={requestId:randomUUID(),name:'Multi local copy',members:[second.reference,first.reference]};
+  const copyPreview=await (await post('/api/admin/manual-feeds/preview',copy)).json();
+  assert.equal(copyPreview.canCreate,true);
+  saved.A[1].url='independently-changed-before-create';
+  const staleCopy=await post('/api/admin/manual-feeds',{...copy,expected:copyPreview.revision});
+  assert.equal(staleCopy.status,409);assert.equal((await staleCopy.json()).code,'preview-conflict');
+  saved=structuredClone(collections);
+  const acceptedCopy=await post('/api/admin/manual-feeds',{...copy,expected:copyPreview.revision});
+  assert.equal(acceptedCopy.status,201);assert.equal((await acceptedCopy.json()).playbackEnabled,false);
   const control=async()=> (await (await fetch(root+'/api/admin/manual-feeds/'+created.id+'/playback')).json()).revision;
   const append=revision=>post('/api/admin/manual-feeds/'+created.id+'/members',
     {members:[second.reference],sourceExpected:second.sourceExpected,expectedRevision:revision});

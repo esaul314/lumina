@@ -24,8 +24,8 @@ const validExclusionReasons = (value, expected) => isRecord(value)
 /** Coordinate current source observations with the transactional owner.
  * Source snapshots and SQLite are not a cross-process transaction; callers
  * must supply synchronous current observations and enforce writer ownership.
- * @param {{store: {create: Function, withCreatePreview: Function, read: Function, list: Function, readEnabled?: Function, readPlaybackControl?: Function, setPlaybackControl?: Function, rename?: Function, append?: Function, removeMembers?: Function, moveMember?: Function, deleteFeed?: Function}, observeOwners: (options?: {skipGoogle?: boolean, preserveMembership?: boolean}) => unknown, previewVisibility?: (id:string, rows:any[]) => unknown, inspectCachedMedia?: (id:string) => unknown, canDeleteFeed?: (id:string) => unknown, confirmLocalReference?: (reference:any, observation:any) => boolean, confirmLocalMissing?: (reference:any) => boolean}} options */
-const createManualFeedService = ({ store, observeOwners, previewVisibility, inspectCachedMedia, canDeleteFeed, confirmLocalReference, confirmLocalMissing }) => {
+ * @param {{store: {create: Function, withCreatePreview: Function, read: Function, list: Function, readEnabled?: Function, readPlaybackControl?: Function, setPlaybackControl?: Function, rename?: Function, append?: Function, removeMembers?: Function, moveMember?: Function, deleteFeed?: Function}, observeOwners: (options?: {skipGoogle?: boolean, preserveMembership?: boolean}) => unknown, previewVisibility?: (id:string, rows:any[]) => unknown, inspectCachedMedia?: (id:string) => unknown, canDeleteFeed?: (id:string) => unknown, confirmLocalReference?: (reference:any, observation:any) => boolean, confirmLocalMissing?: (reference:any) => boolean, confirmLocalCollection?: () => boolean}} options */
+const createManualFeedService = ({ store, observeOwners, previewVisibility, inspectCachedMedia, canDeleteFeed, confirmLocalReference, confirmLocalMissing, confirmLocalCollection }) => {
   /** @param {string} nameKey @param {unknown} owners */
   const nameProblem = (nameKey, owners) => {
     const local = isRecord(owners) ? owners.local : undefined;
@@ -127,6 +127,9 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
       const current = assess(decoded);
       if (!current.canCreate) throw Object.assign(new Error('Manual feed selection is no longer ready.'), { code: current.reason });
       if (hasLocal && current.localStamp !== sourceExpected) throw Object.assign(new Error('Manual feed preview changed.'), {code:'preview-conflict'});
+      if (decoded.members.length > 1 && decoded.members.every(member => member.source === 'local') && (typeof confirmLocalCollection !== 'function' || !confirmLocalCollection())) {
+        throw Object.assign(new Error('Saved local collection changed.'), {code:'preview-conflict'});
+      }
       return true;
     });
   };
