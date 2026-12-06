@@ -18,6 +18,14 @@ const request = async (path, options = {}) => {
   return response.json();
 };
 
+const readFeedControl = async id => {
+  const data = await request(`${endpoint}/${encodeURIComponent(id)}/playback`);
+  if (data?.capability !== 'manual-feed-playback-v1' || data.id !== id
+    || typeof data.enabled !== 'boolean' || typeof data.revision !== 'string'
+    || !data.revision || data.revision.length > 128) throw new Error('Control unavailable.');
+  return data;
+};
+
 const resolveSelection = async items => {
   const observations = items.map(item => ({scope:item.observedScopeId, url:item.url}));
   const result = await request(endpoint + '/resolve-google-selection', {method:'POST',headers:{'Content-Type':'application/json'},
@@ -88,13 +96,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
   const [deleteRevision, setDeleteRevision] = useState(null);
   const [missingReview, setMissingReview] = useState(null);
   const busy = useRef(false), path = `${endpoint}/${encodeURIComponent(feed.id)}`;
-  const readControl = async () => {
-    const data = await request(path + '/playback');
-    if (data?.capability !== 'manual-feed-playback-v1' || data.id !== feed.id
-      || typeof data.enabled !== 'boolean' || typeof data.revision !== 'string'
-      || !data.revision || data.revision.length > 128) throw new Error('Control unavailable.');
-    return data;
-  };
+  const readControl = () => readFeedControl(feed.id);
   const checkReferences = async () => {
     const data = await request(path);
     if (data?.capability !== 'manual-feeds-v1' || data.id !== feed.id
@@ -496,14 +498,21 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
     busy.current = true; setState({kind:'preparing'});
     const preparedKey = draft ? null : key;
     try {
+      // ponytail: bind an existing local feed selection to the same store revision as its preview.
+      const scoped = !draft && items.length === 1 && isManualScope(items[0].observedScopeId)
+        ? {control:await readFeedControl(items[0].observedScopeId.slice('manual:'.length)),
+          selection:await resolveScopedSelection(items[0])} : null;
       const members = draft ? draft.members : localEligible
-        ? [(await prepareLocalSelection(items[0])).reference] : await resolveSelection(items);
+        ? [(await prepareLocalSelection(items[0])).reference] : scoped ? scoped.selection.members : await resolveSelection(items);
       const payload = { requestId: globalThis.crypto.randomUUID(), name: cleanName, members };
       const preview = await post('/preview', payload);
       if (preview?.capability !== 'manual-feeds-v1' || preview.name !== cleanName || preview.canCreate !== true
         || preview.reason !== null || typeof preview.revision !== 'string' || !preview.revision || preview.revision.length > 128 || !Array.isArray(preview.members) || preview.members.length !== payload.members.length
         || preview.members.some((row, index) => row.status !== 'resolved' || row.reference?.source !== payload.members[index].source
-          || row.reference?.id !== payload.members[index].id)) throw new Error('Selection unavailable.');
+          || row.reference?.id !== payload.members[index].id)
+        || (scoped?.selection.sourceExpected && preview.revision !== `${scoped.control.revision}.${scoped.selection.sourceExpected}`)) {
+        throw new Error('Selection unavailable.');
+      }
       if (preparedKey !== null && currentKey.current !== preparedKey) throw new Error('Selection changed.');
       setState({kind:'ready', payload:{...payload, expected:preview.revision}, key:preparedKey, draft});
     } catch {
