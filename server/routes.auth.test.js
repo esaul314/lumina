@@ -118,12 +118,14 @@ async function withAuthServer(run, {
 }
 
 test('HTTP state omits the internal library while preserving active public photos and settings', () => {
-  const photo={url:'/api/google-photos/media/fixture',googleBaseUrl:'SYNTHETIC_SECRET',rating:8};
+  const photo={url:'/api/google-photos/media/fixture',googleBaseUrl:'SYNTHETIC_SECRET',queryKeyword:'fixture-query',id:'fixture-id',rating:8};
   const library={collections:{pool:[{url:'internal-only'}]},externalCollections:{google:[photo]},photosList:[photo]};
   return withAuthServer(async ({request,state}) => {
     const response=await request('/api/state'); assert.equal(response.status,200);
     const snapshot=JSON.parse(response.body);
     assert.equal(Object.hasOwn(snapshot,'library'),false);
+    assert.equal(Object.hasOwn(snapshot.photosList[0],'queryKeyword'),false);
+    assert.equal(Object.hasOwn(snapshot.photosList[0],'id'),false);
     assert.equal(snapshot.photosList[0].rating,8);
     assert.equal(snapshot.config.theme,'fixture-theme');
     assert.doesNotMatch(response.body,/SYNTHETIC_SECRET|internal-only/);
