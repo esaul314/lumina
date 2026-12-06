@@ -4234,8 +4234,11 @@ async function runGalleryManualFeeds(browser) {
         await scopedInspector.getByRole('button',{name:'Back to Gallery'}).click();
         await scopedGallery.getByRole('button',{name:'Review selection'}).click();
         const targetId=await scoped.evaluate(async()=>{
-          const response=await fetch('/api/admin/manual-feeds',{method:'POST',headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({requestId:crypto.randomUUID(),name:'Scoped target',members:[{source:'google',id:'pilot-two'}]})});
+          const payload={requestId:crypto.randomUUID(),name:'Scoped target',members:[{source:'google',id:'pilot-two'}]};
+          const options=body=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+          const preview=await fetch('/api/admin/manual-feeds/preview',options(payload));
+          if(!preview.ok)throw new Error('Fixture preview failed');
+          const response=await fetch('/api/admin/manual-feeds',options({...payload,expected:(await preview.json()).revision}));
           if(!response.ok)throw new Error('Could not create synthetic target');
           return (await response.json()).id;
         });
@@ -4556,8 +4559,11 @@ async function runGalleryManualFeeds(browser) {
     try {
       await remote.goto(fixture.url+'/?mode=remote');
       const original=await remote.evaluate(async members=>{
-        const response=await fetch('/api/admin/manual-feeds',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({requestId:crypto.randomUUID(),name:'Original set',members})});
+        const payload={requestId:crypto.randomUUID(),name:'Original set',members};
+        const options=body=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+        const preview=await fetch('/api/admin/manual-feeds/preview',options(payload));
+        if(!preview.ok)throw new Error('Fixture preview failed');
+        const response=await fetch('/api/admin/manual-feeds',options({...payload,expected:(await preview.json()).revision}));
         if(!response.ok)throw new Error('Fixture creation failed');return response.json();
       },duplicateRows.map(({id})=>({source:'google',id})));
       const sourceBefore=structuredClone(duplicateRows);
@@ -4595,18 +4601,25 @@ async function runGalleryManualFeeds(browser) {
       await creator.getByRole('button',{name:'Preview manual feed'}).click();
       await expect(creator.getByRole('status')).toContainText('3 references in snapshot');
       await remote.evaluate(async members=>{
-        const response=await fetch('/api/admin/manual-feeds',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({requestId:crypto.randomUUID(),name:'Personal duplicate',members})});
+        const payload={requestId:crypto.randomUUID(),name:'Personal duplicate',members};
+        const options=body=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+        const preview=await fetch('/api/admin/manual-feeds/preview',options(payload));
+        if(!preview.ok)throw new Error('Fixture preview failed');
+        const response=await fetch('/api/admin/manual-feeds',options({...payload,expected:(await preview.json()).revision}));
         if(!response.ok)throw new Error('Competing fixture creation failed');
       },duplicateRows.map(({id})=>({source:'google',id})));
       await creator.getByRole('button',{name:'Save manual feed'}).click();
-      await expect(creator.getByRole('alert')).toContainText('That name was taken');
+      await expect(creator.getByRole('alert')).toContainText('feed list changed');
       await creator.getByLabel('Feed name').fill('Final copy');
       await creator.getByRole('button',{name:'Preview manual feed'}).click();
       await expect(creator.getByRole('status')).toContainText('3 references in snapshot');
       assert.deepEqual(duplicateRows,sourceBefore);
       const change=fixture.manualDb.prepare('UPDATE manual_feed_members SET ordinal=? WHERE feed_id=? AND ordinal=?');
       change.run(99,original.id,0);change.run(0,original.id,1);change.run(1,original.id,99);
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator.getByRole('alert')).toContainText('feed list changed');
+      await creator.getByRole('button',{name:'Preview manual feed'}).click();
+      await expect(creator.getByRole('status')).toContainText('3 references in snapshot');
       fixture.manualControl.failCommit=true;
       await creator.getByRole('button',{name:'Save manual feed'}).click();
       await expect(creator.getByRole('alert')).toContainText('Save not confirmed');
@@ -4674,6 +4687,13 @@ async function runGalleryManualFeeds(browser) {
       await expect(creator.getByRole('alert')).toContainText('Save not confirmed');
       await expect(creator.getByRole('button',{name:'Retry exact save'})).toBeEnabled();
       await remote.unroute('**/api/admin/manual-feeds');
+      await remote.route('**/api/admin/manual-feeds',route=>route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({code:'preview-conflict'})}));
+      await creator.getByRole('button',{name:'Retry exact save'}).click();
+      await expect(creator.getByText('The preview is now stale.',{exact:false})).toBeVisible();
+      await expect(creator.getByText('The preview is now stale.',{exact:false})).toContainText('cannot prove');
+      await creator.getByRole('button',{name:'Discard retry and review again'}).click();
+      await expect(creator.getByRole('alert')).toContainText('Previous save remains unconfirmed');
+      await remote.unroute('**/api/admin/manual-feeds');
     } finally {await remote.close();}
   },landscapePhotos(),{manualFeeds:true,googlePhotos:rows});
 
@@ -4686,8 +4706,11 @@ async function runGalleryManualFeeds(browser) {
     try {
       await remote.goto(fixture.url+'/?mode=remote');
       const id=await remote.evaluate(async()=>{
-        const response=await fetch('/api/admin/manual-feeds',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({requestId:crypto.randomUUID(),name:'Recovery set',members:[{source:'google',id:'recovery-a'},{source:'google',id:'recovery-b'}]})});
+        const payload={requestId:crypto.randomUUID(),name:'Recovery set',members:[{source:'google',id:'recovery-a'},{source:'google',id:'recovery-b'}]};
+        const options=body=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+        const preview=await fetch('/api/admin/manual-feeds/preview',options(payload));
+        if(!preview.ok)throw new Error('Fixture preview failed');
+        const response=await fetch('/api/admin/manual-feeds',options({...payload,expected:(await preview.json()).revision}));
         if(!response.ok)throw new Error('Could not create recovery feed');return (await response.json()).id;
       });
       await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();

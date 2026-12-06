@@ -2931,9 +2931,17 @@ test('real app owns optional private manual feeds, origin boundary and shutdown'
   t.after(async () => { if (app) await app.stopServer(); fs.rmSync(directory, { recursive:true, force:true }); });
   const endpoint = () => 'http://127.0.0.1:' + app.server.address().port;
   assert.equal(fs.existsSync(path.join(directory,'manual-feeds.sqlite3')),false,'construction must not open a store');
-  const post = (suffix, body, origin = endpoint()) => fetch(endpoint()+'/api/admin/manual-feeds'+suffix, {
-    method:'POST', headers:{Origin:origin, 'Content-Type':'application/json'}, body:JSON.stringify(body)
-  });
+  const previews = new Map();
+  const post = async (suffix, body, origin = endpoint()) => {
+    const send = (url, value) => fetch(endpoint()+'/api/admin/manual-feeds'+url, {
+      method:'POST', headers:{Origin:origin, 'Content-Type':'application/json'}, body:JSON.stringify(value)
+    });
+    if (suffix === '' && origin === endpoint()) {
+      if (!previews.has(body.requestId)) previews.set(body.requestId, (await (await send('/preview', body)).json()).revision);
+      body = {...body, expected:previews.get(body.requestId)};
+    }
+    return send(suffix, body);
+  };
   const observations = { observations:[{scope:'google-cache',url}] };
   assert.equal((await post('/resolve-google-selection', observations, 'https://foreign.example')).status, 403);
   let response = await post('/resolve-google-selection', observations);
@@ -3094,9 +3102,14 @@ test('manual deletion preserves a feed selected for restart during a temporary c
   const base = `http://127.0.0.1:${app.server.address().port}`;
   const api = base + '/api/admin/manual-feeds';
   const headers = { Origin: base, 'Content-Type': 'application/json' };
-  const create = await fetch(api, { method: 'POST', headers, body: JSON.stringify({
+  const createFeed = async data => {
+    const preview = await fetch(`${api}/preview`, {method:'POST',headers,body:JSON.stringify(data)});
+    const {revision} = await preview.json();
+    return fetch(api, {method:'POST',headers,body:JSON.stringify({...data,expected:revision})});
+  };
+  const create = await createFeed({
     requestId: randomUUID(), name: 'Restart fixture', members: [{ source: 'google', id: 'fixture' }]
-  }) });
+  });
   assert.equal(create.status, 201); const { id } = await create.json();
   const control = await (await fetch(`${api}/${id}/playback`)).json();
   const remove = () => fetch(`${api}/${id}`, { method: 'DELETE', headers, body: JSON.stringify({ expectedRevision: control.revision }) });
@@ -3113,9 +3126,9 @@ test('manual deletion preserves a feed selected for restart during a temporary c
   saved = JSON.stringify({ categories: ['A'] });
   response = await remove(); assert.equal(response.status, 200);
   assert.equal((await fetch(`${api}/${id}`)).status, 404);
-  const second = await fetch(api, { method: 'POST', headers, body: JSON.stringify({
+  const second = await createFeed({
     requestId: randomUUID(), name: 'Missing choice fixture', members: [{ source: 'google', id: 'fixture' }]
-  }) });
+  });
   const secondId = (await second.json()).id;
   const secondControl = await (await fetch(`${api}/${secondId}/playback`)).json();
   saved = Object.assign(new Error('missing'), { code: 'ENOENT' });
@@ -3144,8 +3157,9 @@ test('restored manual feed and source metadata reconstruct the saved playback se
     local: { status: 'available', collections: { A: [] } },
     google: { status: 'available', items: JSON.parse(fs.readFileSync(liveMetadata, 'utf8')) }
   }) });
-  const feed = service.create({ requestId: randomUUID(), name: 'Restore fixture',
-    members: rows.map(({ id }) => ({ source: 'google', id })) });
+  const input = { requestId: randomUUID(), name: 'Restore fixture',
+    members: rows.map(({ id }) => ({ source: 'google', id })) };
+  const feed = service.create({...input, expected:service.preview(input).revision});
   service.setPlaybackControl(feed.id, true, service.readPlaybackControl(feed.id).revision);
   const category = `manual:${feed.id}`;
   fs.writeFileSync(liveSelection, JSON.stringify({ categories: [category] }), { mode: 0o600 });
@@ -3192,7 +3206,8 @@ test('startup restores a saved manual ID without substituting a local pool when 
   const google=()=>{if(unavailable) throw new Error('private');return [{id:'fixture',url:'/api/google-photos/media/fixture?w=2560',rating:8}];};
   const owners=()=>({local:{status:'available',collections:{A:[]}},google:{status:'available',items:google()}});
   const service=createManualFeedService({store,observeOwners:owners});
-  const feed=service.create({requestId:randomUUID(),name:'Fixture set',members:[{source:'google',id:'fixture'}]});
+  const input={requestId:randomUUID(),name:'Fixture set',members:[{source:'google',id:'fixture'}]};
+  const feed=service.create({...input,expected:service.preview(input).revision});
   const ctl=service.readPlaybackControl(feed.id);service.setPlaybackControl(feed.id,true,ctl.revision);store.close();
   const category='manual:'+feed.id;
   const activeCategoriesLoader=options=>normalizeActiveCategories({categories:[category]},options.availableCategories,options.fallbackCategory,options.retainUnavailable);
@@ -3235,7 +3250,11 @@ test('real app dispatcher plays an enabled manual feed and clears it when disabl
   t.after(async()=>{await app.stopServer();fs.rmSync(directory,{recursive:true,force:true});});
   await new Promise(resolve=>app.server.listen(0,resolve));
   const origin='http://127.0.0.1:'+app.server.address().port, base=origin+'/api/admin/manual-feeds';
-  const write=(method,suffix,body)=>fetch(base+suffix,{method,headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const write=async(method,suffix,body)=>{
+    const send=(url,value)=>fetch(base+url,{method,headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(value)});
+    if(method==='POST' && suffix==='') body={...body,expected:(await (await send('/preview',body)).json()).revision};
+    return send(suffix,body);
+  };
   let response=await write('POST','',{requestId:randomUUID(),name:'Fixture set',members:[{source:'google',id:'fixture'},{source:'google',id:'fixture-two'}]});
   assert.equal(response.status,201);const {id}=await response.json(),category='manual:'+id;
   const playbackBefore=structuredClone({category:app.screensaverState.currentCategory,active:app.screensaverState.activePhoto,photos:app.screensaverState.photosList});
@@ -3307,7 +3326,11 @@ test('manual reference order drives real next/previous playback without changing
   t.after(async()=>{await app.stopServer();fs.rmSync(directory,{recursive:true,force:true});});
   await new Promise(resolve=>app.server.listen(0,resolve));
   const origin='http://127.0.0.1:'+app.server.address().port,base=origin+'/api/admin/manual-feeds';
-  const write=(method,suffix,body)=>fetch(base+suffix,{method,headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const write=async(method,suffix,body)=>{
+    const send=(url,value)=>fetch(base+url,{method,headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(value)});
+    if(method==='POST' && suffix==='') body={...body,expected:(await (await send('/preview',body)).json()).revision};
+    return send(suffix,body);
+  };
   let response=await write('POST','',{requestId:randomUUID(),name:'Ordered fixture',members:rows.map(row=>({source:'google',id:row.id}))});
   assert.equal(response.status,201);const {id}=await response.json(),category='manual:'+id;
   response=await fetch(base+'/'+id+'/playback');const initial=await response.json();
@@ -3588,9 +3611,11 @@ test('Gallery browses a disabled manual feed through the real application owner 
   const coldCache=await fetch(origin+'/api/admin/manual-feeds/1d850243-3496-41ed-872b-33845b0980e2/cache');
   assert.equal(coldCache.status,503);
   assert.equal(fs.existsSync(dbPath),false,'cache observation must not initialize an absent store');
-  const create=await fetch(origin+'/api/admin/manual-feeds',{method:'POST',
-    headers:{Origin:origin,'Content-Type':'application/json'},
-    body:JSON.stringify({requestId:randomUUID(),name:'Saved set',members:[{source:'google',id:'g2'},{source:'google',id:'g1'}]})});
+  const input={requestId:randomUUID(),name:'Saved set',members:[{source:'google',id:'g2'},{source:'google',id:'g1'}]};
+  const headers={Origin:origin,'Content-Type':'application/json'};
+  const preview=await fetch(origin+'/api/admin/manual-feeds/preview',{method:'POST',headers,body:JSON.stringify(input)});
+  const {revision}=await preview.json();
+  const create=await fetch(origin+'/api/admin/manual-feeds',{method:'POST',headers,body:JSON.stringify({...input,expected:revision})});
   assert.equal(create.status,201);
   const feed=await create.json(), scope='manual:'+feed.id;
   const cache=await fetch(origin+'/api/admin/manual-feeds/'+feed.id+'/cache');

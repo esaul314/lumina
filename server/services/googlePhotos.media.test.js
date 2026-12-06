@@ -1012,8 +1012,8 @@ test('selected Gallery observation reaches strict Google owner and persists thro
   assert.equal(resolved.status,200);const {members}=await resolved.json();
   assert.deepEqual(members,[{source:'google',id:'FIXTURE'}]);
   const input={requestId:randomUUID(),name:'Fixture set',members};
-  const preview=await post('/preview',input);assert.equal(preview.status,200);assert.equal((await preview.json()).canCreate,true);
-  const created=await post('',input);assert.equal(created.status,201);const saved=await created.json();
+  const preview=await post('/preview',input);assert.equal(preview.status,200);const reviewed=await preview.json();assert.equal(reviewed.canCreate,true);
+  const created=await post('',{...input,expected:reviewed.revision});assert.equal(created.status,201);const saved=await created.json();
   assert.equal(saved.playbackEnabled,false);
   const read=await fetch(origin+'/api/admin/manual-feeds/'+saved.id);
   assert.equal(read.status,200);assert.equal((await read.json()).members[0].status,'resolved');
@@ -1043,7 +1043,8 @@ test('quiescent synthetic backup restores manual membership, Google metadata and
     const owner=createManualFeedService({store,observeOwners:()=>({
       local:{status:'available',collections:{}},google:{status:'available',items:source.getCachedMediaItemsForIdentity()}
     })});
-    const created=owner.create({requestId:randomUUID(),name:'Recovery fixture',members:rows.map(({id})=>({source:'google',id}))});
+    const input={requestId:randomUUID(),name:'Recovery fixture',members:rows.map(({id})=>({source:'google',id}))};
+    const created=owner.create({...input,expected:owner.preview(input).revision});
     owner.setPlaybackControl(created.id,true,owner.readPlaybackControl(created.id).revision);
     const snapshot=path.join(source.directory,'snapshot');fs.mkdirSync(snapshot,{mode:0o700});
     const savedDb=path.join(snapshot,'feeds.sqlite');fs.closeSync(fs.openSync(savedDb,'wx',0o600));
@@ -1053,7 +1054,8 @@ test('quiescent synthetic backup restores manual membership, Google metadata and
     await backup(live,savedDb);
     rows[0].rating=2;fs.writeFileSync(source.cache,JSON.stringify(rows));
     fs.writeFileSync(path.join(source.media,rows[0].id+'.jpg'),'later original bytes');
-    const later=owner.create({requestId:randomUUID(),name:'Later feed',members:[{source:'google',id:rows[1].id}]});
+    const next={requestId:randomUUID(),name:'Later feed',members:[{source:'google',id:rows[1].id}]};
+    const later=owner.create({...next,expected:owner.preview(next).revision});
 
     fs.copyFileSync(path.join(snapshot,'google_photos_cache.json'),restored.cache);
     rows.forEach(row=>fs.copyFileSync(path.join(snapshot,row.id+'.jpg'),path.join(restored.media,row.id+'.jpg')));
@@ -1239,8 +1241,9 @@ test('manual Gallery and Google-cache scope agree on recorded membership',t=>{
     local:{status:'available',collections:{}},
     google:{status:'available',items:f.getCachedMediaItemsForIdentity({preserveMembership})}
   })});
-  const feed=service.create({requestId:randomUUID(),name:'Gallery parity',
-    members:rows.map(row=>({source:'google',id:row.id}))});
+  const input={requestId:randomUUID(),name:'Gallery parity',
+    members:rows.map(row=>({source:'google',id:row.id}))};
+  const feed=service.create({...input,expected:service.preview(input).revision});
   const manualScope='manual:'+feed.id;
   const common={collections:{},googlePhotos:f.getCachedMediaItems({readOnly:true,includeUnavailable:true,preserveMembership:true}),
     manualGallery:service.gallerySnapshot(manualScope),page:1,pageSize:24};

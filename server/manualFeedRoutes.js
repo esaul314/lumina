@@ -5,7 +5,7 @@ const { validExclusionReasons } = require('./services/manualFeedService.js');
 const { isRecord, isManualReference } = require('./domain/manualFeedIdentity.js');
 
 const capability = 'manual-feeds-v1';
-const failureStatus = { invalid: 400, 'not-found': 404, 'owner-unavailable': 503, 'unresolved-members': 409, 'name-conflict': 409, 'feed-limit': 409, 'request-conflict': 409, 'playback-conflict': 409, 'feed-in-use': 409, 'member-conflict': 409, 'member-limit': 409, 'empty-feed': 409, 'position-range': 409, 'position-unchanged': 409 };
+const failureStatus = { invalid: 400, 'not-found': 404, 'owner-unavailable': 503, 'unresolved-members': 409, 'name-conflict': 409, 'feed-limit': 409, 'request-conflict': 409, 'preview-conflict': 409, 'playback-conflict': 409, 'feed-in-use': 409, 'member-conflict': 409, 'member-limit': 409, 'empty-feed': 409, 'position-range': 409, 'position-unchanged': 409 };
 // An unexpected async adapter may have already started a write: consume its
 // rejection and return unconfirmed, never a false synchronous success.
 const requireSynchronous = value => {
@@ -67,11 +67,15 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
     // A failed response may follow a committed write. Do not issue another.
     return res.status(503).json({ code: 'unconfirmed', error: 'The operation could not be confirmed. Retry the identical request only after review.' });
   };
-  const validBody = (req, res) => {
-    if (decodeCreate(req.body)) return true;
+  const validBody = (req, res, create = false) => {
+    if (create && isRecord(req.body)) {
+      const {expected, ...request} = req.body;
+      if (validRevision(expected) && decodeCreate(request)) return true;
+    } else if (!create && decodeCreate(req.body)) return true;
     res.status(400).json({ code: 'invalid', error: 'Invalid manual feed request.' });
     return false;
   };
+  const validRevision = value => typeof value === 'string' && value.length > 0 && value.length <= 128;
   router.get('/', (_req, res) => {
     if (!available('list', res)) return;
     try {
@@ -99,20 +103,21 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
     if (!available('preview', res) || !validBody(req, res)) return;
     try {
       const result = requireSynchronous(service.preview(req.body)), decoded = decodeCreate(req.body);
-      if (!isRecord(result) || !decoded || result.name !== decoded.name || typeof result.canCreate !== 'boolean'
+      if (!isRecord(result) || !decoded || !validRevision(result.revision) || result.name !== decoded.name || typeof result.canCreate !== 'boolean'
         || !(result.reason === null || (typeof result.reason === 'string' && ['owner-unavailable', 'name-conflict', 'unresolved-members'].includes(result.reason)))
         || result.canCreate !== (result.reason === null)) throw new Error('Invalid manual feed result.');
       const members = projectMembers(result.members);
       if (members.length !== decoded.members.length || members.some((member, index) =>
         member.reference.source !== decoded.members[index].source || member.reference.id !== decoded.members[index].id)
         || (result.canCreate && members.some(member => member.status !== 'resolved'))) throw new Error('Invalid manual feed result.');
-      res.json({ capability, name: result.name, canCreate: result.canCreate, reason: result.reason, members });
+      res.json({ capability, name: result.name, canCreate: result.canCreate, reason: result.reason, members, revision: result.revision });
     } catch (error) { fail(res, error); }
   });
   router.post('/', (req, res) => {
-    if (!available('create', res) || !validBody(req, res)) return;
+    if (!available('create', res) || !validBody(req, res, true)) return;
     try {
-      const result = requireSynchronous(service.create(req.body)), decoded = decodeCreate(req.body);
+      const decoded = decodeCreate({requestId:req.body.requestId, name:req.body.name, members:req.body.members});
+      const result = requireSynchronous(service.create(req.body));
       const feed = projectFeed(result);
       if (!isRecord(result) || typeof result.reconciled !== 'boolean' || !decoded
         || (!result.reconciled && (feed.name !== decoded.name || feed.playbackEnabled))) {
@@ -121,7 +126,6 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
       res.status(result.reconciled ? 200 : 201).json({ capability, ...feed, reconciled: result.reconciled });
     } catch (error) { fail(res, error); }
   });
-  const validRevision = value => typeof value === 'string' && value.length > 0 && value.length <= 128;
   const projectControl = (value, id) => {
     if (!isRecord(value) || value.id !== id || typeof value.enabled !== 'boolean' || !validRevision(value.revision)) {
       throw new Error('Invalid manual feed control result.');

@@ -838,7 +838,7 @@ test('reserved local-reference inventory composes with a synthetic process-lifet
   assert.equal(spawnSync('/usr/bin/flock',['--nonblock',lock,'/usr/bin/true']).status,0,'the process exit releases the synthetic lock');
 });
 
-test('deleted feed receipt cannot prevent a stale create from binding a recycled local ID',t=>{
+test('a deleted feed preview cannot replay against a recycled local ID',t=>{
   const {assignLocalReference}=require('../config/collectionsCodec.js');
   const {observeOccurrence,observeSavedDocument}=require('../domain/occurrenceCuration.js');
   const {createManualFeedService}=require('./manualFeedService.js');
@@ -851,7 +851,8 @@ test('deleted feed receipt cannot prevent a stale create from binding a recycled
   fs.writeFileSync(jsonPath,JSON.stringify({feeds:{A:[{url:'old-row',localReferenceId:id}]}}));
   const service=createManualFeedService({store,observeOwners:()=>({local:{status:'available',collections:JSON.parse(fs.readFileSync(jsonPath)).feeds},
     google:{status:'available',items:[]}})});
-  const old=service.create(original);assert.equal(service.read(old.id).members[0].status,'resolved');
+  const reviewed={...original,expected:service.preview(original).revision};
+  const old=service.create(reviewed);assert.equal(service.read(old.id).members[0].status,'resolved');
   assert.equal(JSON.parse(fs.readFileSync(jsonPath)).feeds.A[0].url,'old-row');
   const control=store.readPlaybackControl(old.id);store.deleteFeed(old.id,control.revision,()=>true);
   const feeds={A:[{url:'different-row'}]},raw=Buffer.from(JSON.stringify({feeds}));fs.writeFileSync(jsonPath,raw);
@@ -860,9 +861,52 @@ test('deleted feed receipt cannot prevent a stale create from binding a recycled
   const options={jsonPath,collections:feeds,externalCollections:{},externalSourcesComplete:true,googleProxy:false};
   const assigned=store.withLocalReferenceInventory(referenceInventory=>assignLocalReference({...options,referenceInventory},request));
   assert.equal(assigned.status,'assigned','current inventory no longer contains the deleted feed reference');
-  const replay=service.create(original);
-  assert.equal(replay.reconciled,false,'deletion removed the old request receipt');assert.notEqual(replay.id,old.id);
-  assert.equal(service.read(replay.id).members[0].status,'resolved','the recycled ID now points at the different row');
+  assert.throws(()=>service.create(reviewed),{code:'preview-conflict'});
+  assert.equal(store.list().feeds.length,0,'stale replay must not recreate a deleted feed');
+});
+
+test('preview revision refuses a fresh replay after deletion but reconciles a committed retry', t => {
+  const { store } = fixture(t), input = sample();
+  const revision = store.withCreatePreview(value => value);
+  const validate = current => {
+    if (current !== revision) throw Object.assign(new Error('Preview changed.'), {code:'preview-conflict'});
+    return true;
+  };
+  const created = store.create(input, validate);
+  assert.deepEqual(store.create(input, validate), {...created, reconciled:true});
+  const control = store.readPlaybackControl(created.id);
+  store.deleteFeed(created.id, control.revision, () => true);
+  assert.throws(() => store.create(input, validate), {code:'preview-conflict'});
+  assert.equal(store.list().feeds.length, 0);
+});
+
+test('a fresh store owner refuses a preview from before restart', t => {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-preview-restart-'));
+  const file=path.join(dir,'store.sqlite'), first=new DatabaseSync(file);
+  let second;
+  t.after(()=>{if(second)second.close();fs.rmSync(dir,{recursive:true,force:true});});
+  const old=initializeManualFeedStore(first), revision=old.withCreatePreview(value=>value);
+  first.close(); second=new DatabaseSync(file);
+  const current=initializeManualFeedStore(second);
+  assert.throws(()=>current.create(sample(),actual=>{
+    if(actual!==revision) throw Object.assign(new Error('Preview changed.'),{code:'preview-conflict'});
+    return true;
+  }),{code:'preview-conflict'});
+  assert.equal(current.list().feeds.length,0);
+});
+
+test('preview holds writer admission and rejects asynchronous observers', async t => {
+  const { db, store } = fixture(t);
+  let observed = false;
+  const revision = store.withCreatePreview(value => {
+    observed = true;
+    assert.throws(() => db.exec('BEGIN IMMEDIATE'), /transaction/i);
+    return value;
+  });
+  assert(observed); assert.equal(typeof revision, 'string');
+  assert.throws(() => store.withCreatePreview(() => Promise.reject(new Error('private'))), /synchronous/);
+  await new Promise(setImmediate);
+  db.exec('BEGIN IMMEDIATE'); db.exec('ROLLBACK');
 });
 
 test('a second adapter on the same connection invalidates an observed control revision', t => {
