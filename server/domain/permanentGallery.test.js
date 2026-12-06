@@ -644,6 +644,29 @@ test('gallery sorts recorded acquisition dates before pagination, with unknowns 
   assert.deepEqual(collections, before);
 });
 
+test('gallery orders recorded Google creation times without substituting acquisition dates', () => {
+  const googlePhotos = [
+    {url:'new', source:'google_photos', createTime:'2025-01-01T00:00:00Z', addedAt:'2010-01-01T00:00:00Z'},
+    {url:'z-tie', source:'google_photos', createTime:'2020-01-01T12:00:00+02:00'},
+    {url:'missing', source:'google_photos', addedAt:'1990-01-01T00:00:00Z'},
+    {url:'invalid', source:'google_photos', createTime:'invalid'},
+    {url:'a-tie', source:'google_photos', createTime:'2020-01-01T10:00:00Z'}
+  ];
+  const collections = {Other:[{url:'local',source:'other',createTime:'1980-01-01T00:00:00Z',loved:true}]};
+  const input = {collections, googlePhotos, scope:'google-cache', page:1, pageSize:24};
+  const before=structuredClone({collections, googlePhotos});
+  assert.equal(galleryPageRequest({sort:'captured'}).sort,'captured');
+  assert.equal(galleryPageRequest({sort:'captured-desc'}).sort,'captured-desc');
+  const rows = sort => projectPermanentGallery({...input,sort}).photos;
+  assert.deepEqual(rows('captured').map(row=>row.url),['a-tie','z-tie','new','invalid','missing']);
+  assert.deepEqual(rows('captured-desc').map(row=>row.url),['new','a-tie','z-tie','invalid','missing']);
+  assert.equal(rows('captured')[0].capturedAt,'2020-01-01T10:00:00.000Z');
+  assert.equal(Object.hasOwn(rows('captured').find(row=>row.url==='missing'),'capturedAt'),false);
+  const local=projectPermanentGallery({collections,scope:'local:Other',page:1,pageSize:24,sort:'captured'}).photos[0];
+  assert.equal(Object.hasOwn(local,'capturedAt'),false);
+  assert.deepEqual({collections,googlePhotos},before);
+});
+
 test('gallery orientation filter uses only recorded metadata before paging', () => {
   const rows = [
     ...Array.from({length:27},(_,i)=>({url:'p'+String(i).padStart(2,'0'),title:'Fixture portrait',

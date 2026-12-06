@@ -5510,6 +5510,11 @@ async function runGalleryOrientation(browser) {
 }
 
 async function runGalleryAddedSort(browser) {
+  const googlePhotos = [
+    {...photo('capture-old'),title:'Capture old',source:'google_photos',createTime:'2020-01-01T12:00:00+02:00',addedAt:'2026-01-01T00:00:00Z'},
+    {...photo('capture-new'),title:'Capture new',source:'google_photos',createTime:'2024-02-03T00:00:00Z',addedAt:'2020-01-01T00:00:00Z'},
+    {...photo('capture-unknown'),title:'Capture unknown',source:'google_photos',addedAt:'2019-01-01T00:00:00Z'}
+  ];
   await withFixture(browser, async ({page,fixture}) => {
     fixture.collections.Acquired = [
       {...photo('z-tie'),title:'Tie Z',addedAt:'2026-06-01T12:00:00+02:00'},
@@ -5559,13 +5564,29 @@ async function runGalleryAddedSort(browser) {
       await search.fill('Tie');await search.press('Enter');
       await expect(gallery.locator('p[role="status"]')).toContainText('30 images · 2 matching · Page 1 of 1');
       await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      await search.fill('');await search.press('Enter');
+      await scope.selectOption('google-cache');
+      await sort.selectOption('captured');
+      await expect.poll(()=>items.first().getByRole('button').first().getAttribute('aria-label')).toBe('Open Capture old');
+      await expect(items.first()).toContainText('Google creation (UTC): 2020-01-01');
+      await gallery.getByRole('button',{name:'Open Capture old',exact:true}).click();
+      await detail.getByText('Image details',{exact:true}).click();
+      await expect(detail).toContainText('Google-reported creation time (UTC): 2020-01-01T10:00:00.000Z');
+      await expect(detail).toContainText('Added to Lumina: 2026-01-01T00:00:00.000Z');
+      await remote.keyboard.press('Escape');
+      await sort.selectOption('captured-desc');
+      await expect.poll(()=>items.first().getByRole('button').first().getAttribute('aria-label')).toBe('Open Capture new');
+      await gallery.getByRole('button',{name:'Open Capture unknown',exact:true}).click();
+      await detail.getByText('Image details',{exact:true}).click();
+      await expect(detail).toContainText('Google-reported creation time (UTC): Unknown');
+      await remote.keyboard.press('Escape');
       assert(await gallery.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'gallery fits narrow width');
       assert.deepEqual(fixture.collections,before);assert.deepEqual(writes,[]);
       assert.equal(fixture.persistence.collections.length,0);
       assert.equal(fixture.events.filter(e=>['next-photo','mark-photo-broken','patch-state'].includes(e.event)).length,0);
     } finally {await remote.close();}
-  });
-  console.log('PASS: gallery acquisition-date sorting, unknowns, context and read-only behavior');
+  },landscapePhotos(),{googlePhotos});
+  console.log('PASS: gallery acquisition and recorded Google creation sorting, selection and read-only behavior');
 }
 
 async function runScopedGallery(browser) {
