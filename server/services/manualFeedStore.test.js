@@ -516,7 +516,8 @@ test('append enforces 200 members and rolls back on a later insert failure', t =
   db.exec("CREATE TRIGGER reject_append BEFORE INSERT ON manual_feed_members WHEN NEW.ordinal=3 BEGIN SELECT RAISE(ABORT, 'injected append failure'); END;");
   assert.throws(()=>store.append(other.id,[{source:'google',id:'n1'},{source:'google',id:'n2'}],observed,allowFixtureSources),/injected append failure/);
   assert.deepEqual(store.read(other.id),before);
-  assert.equal(store.readPlaybackControl(other.id).revision,observed);
+  assert.notEqual(store.readPlaybackControl(other.id).revision,observed);
+  assert.throws(()=>store.append(other.id,[{source:'google',id:'n1'}],observed,allowFixtureSources),{code:'playback-conflict'});
 });
 
 test('another SQLite connection invalidates an older append observation', t => {
@@ -569,7 +570,7 @@ test('removal rollback restores all ordered members after a failed reinsertion',
   const made=store.create(input,allowFixtureSources),before=store.read(made.id),revision=store.readPlaybackControl(made.id).revision;
   db.exec("CREATE TRIGGER reject_remove BEFORE INSERT ON manual_feed_members WHEN NEW.ordinal=1 BEGIN SELECT RAISE(ABORT, 'injected remove failure'); END;");
   assert.throws(()=>store.removeMembers(made.id,[{source:'google',id:'g1'}],revision),/injected remove failure/);
-  assert.deepEqual(store.read(made.id),before);assert.equal(store.readPlaybackControl(made.id).revision,revision);
+  assert.deepEqual(store.read(made.id),before);assert.notEqual(store.readPlaybackControl(made.id).revision,revision);
 });
 
 test('another SQLite owner invalidates a stale removal observation', t => {
@@ -605,7 +606,7 @@ test('move rolls back every reordered member on an insertion failure', t => {
   const made=store.create(input,allowFixtureSources),before=store.read(made.id),revision=store.readPlaybackControl(made.id).revision;
   db.exec("CREATE TRIGGER reject_move BEFORE INSERT ON manual_feed_members WHEN NEW.ordinal=1 BEGIN SELECT RAISE(ABORT, 'injected move failure'); END;");
   assert.throws(()=>store.moveMember(made.id,{source:'google',id:'g3'},1,revision),/injected move failure/);
-  assert.deepEqual(store.read(made.id),before);assert.equal(store.readPlaybackControl(made.id).revision,revision);
+  assert.deepEqual(store.read(made.id),before);assert.notEqual(store.readPlaybackControl(made.id).revision,revision);
 });
 
 test('a second SQLite owner invalidates a stale move observation', t => {
@@ -862,6 +863,27 @@ test('deleted feed receipt cannot prevent a stale create from binding a recycled
   const replay=service.create(original);
   assert.equal(replay.reconciled,false,'deletion removed the old request receipt');assert.notEqual(replay.id,old.id);
   assert.equal(service.read(replay.id).members[0].status,'resolved','the recycled ID now points at the different row');
+});
+
+test('a second adapter on the same connection invalidates an observed control revision', t => {
+  const { db, store: first } = fixture(t);
+  const created = first.create(sample(), allowFixtureSources);
+  const second = initializeManualFeedStore(db);
+  const before = first.readPlaybackControl(created.id).revision;
+  second.create({ ...sample(), requestId: '1d850243-3496-41ed-872b-33845b0980e2', name: 'Other set' }, allowFixtureSources);
+  assert.notEqual(first.readPlaybackControl(created.id).revision, before);
+  assert.throws(() => first.setPlaybackControl(created.id, true, before, () => true), { code: 'playback-conflict' });
+});
+
+test('a rolled-back same-connection write conservatively invalidates an earlier revision', t => {
+  const { db, store } = fixture(t), created = store.create(sample(), allowFixtureSources);
+  const before = store.readPlaybackControl(created.id).revision;
+  db.exec('BEGIN IMMEDIATE');
+  db.prepare('UPDATE manual_feeds SET playback_enabled = 1 WHERE id = ?').run(created.id);
+  db.exec('ROLLBACK');
+  assert.equal(store.readPlaybackControl(created.id).enabled, false);
+  assert.notEqual(store.readPlaybackControl(created.id).revision, before);
+  assert.throws(() => store.setPlaybackControl(created.id, true, before, () => true), { code: 'playback-conflict' });
 });
 
 test('creating another feed invalidates an observed control revision', t => {

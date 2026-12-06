@@ -122,8 +122,6 @@ const initializeManualFeedStore = db => {
         .run(id, name, nameKey, requestId, fingerprint);
       const insert = db.prepare('INSERT INTO manual_feed_members (feed_id, ordinal, source, source_id) VALUES (?, ?, ?, ?)');
       members.forEach((member, ordinal) => insert.run(id, ordinal, member.source, member.id));
-      // Invalidate old controls even if COMMIT succeeds but its acknowledgement is lost.
-      controlSequence += 1;
       db.exec('COMMIT');
       return { id, name, playbackEnabled: false, reconciled: false };
     } catch (error) {
@@ -156,11 +154,10 @@ const initializeManualFeedStore = db => {
     })), complete: rows.length <= 200 };
   };
 
-  // ponytail: SQLite data_version covers other connections; a boot epoch and
-  // local counter cover this connection and restart without a parallel ledger.
+  // ponytail: SQLite owns change counts; rolled-back writes conservatively
+  // invalidate receipts, and data_version observes other connections.
   const controlEpoch = randomUUID();
-  let controlSequence = 0;
-  const controlRevision = () => `${controlEpoch}:${controlSequence}:${db.prepare('PRAGMA data_version').get().data_version}`;
+  const controlRevision = () => `${controlEpoch}:${db.prepare('SELECT total_changes() AS changes').get().changes}:${db.prepare('PRAGMA data_version').get().data_version}`;
   const withImmediate = action => {
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -240,8 +237,6 @@ const initializeManualFeedStore = db => {
         if (validation !== true) throw new Error('Manual feed validation failed.');
       }
       db.prepare('UPDATE manual_feeds SET playback_enabled = ? WHERE id = ?').run(enabled ? 1 : 0, id);
-      // Invalidate old receipts even if COMMIT succeeds but its acknowledgement is lost.
-      controlSequence += 1;
       return { id, enabled, revision: controlRevision() };
     });
   };
@@ -266,7 +261,6 @@ const initializeManualFeedStore = db => {
       if (accepted && typeof accepted.then === 'function') Promise.resolve(accepted).catch(() => {});
       if (accepted !== true) throw new Error('Manual feed name validation failed.');
       db.prepare('UPDATE manual_feeds SET name = ?, name_key = ? WHERE id = ?').run(name, nameKey, id);
-      controlSequence += 1;
       return { id, name, revision: controlRevision() };
     });
   };
@@ -291,7 +285,6 @@ const initializeManualFeedStore = db => {
       if (accepted !== true) throw new Error('Manual feed validation failed.');
       const insert = db.prepare('INSERT INTO manual_feed_members (feed_id, ordinal, source, source_id) VALUES (?, ?, ?, ?)');
       members.forEach((member, index) => insert.run(id, saved.members.length + index, member.source, member.id));
-      controlSequence += 1;
       return {id, added:members.length, total:saved.members.length + members.length, revision:controlRevision()};
     });
   };
@@ -320,7 +313,6 @@ const initializeManualFeedStore = db => {
       const remaining = saved.members.filter(member => member.source !== 'google' || !selected.has(member.id));
       if (!remaining.length) throw Object.assign(new Error('Manual feed cannot be empty.'), {code:'empty-feed'});
       replaceMembers(id, remaining);
-      controlSequence += 1;
       return {id, removed:members.length, total:remaining.length, revision:controlRevision()};
     });
   };
@@ -343,7 +335,6 @@ const initializeManualFeedStore = db => {
       const ordered = [...saved.members], [moved] = ordered.splice(from, 1);
       ordered.splice(position - 1, 0, moved);
       replaceMembers(id, ordered);
-      controlSequence += 1;
       return {id, from:from + 1, position, total:ordered.length, revision:controlRevision()};
     });
   };
@@ -363,7 +354,6 @@ const initializeManualFeedStore = db => {
       if (accepted !== true) throw Object.assign(new Error('Manual feed is in use.'), {code:'feed-in-use'});
       db.prepare('DELETE FROM manual_feed_members WHERE feed_id = ?').run(id);
       db.prepare('DELETE FROM manual_feeds WHERE id = ?').run(id);
-      controlSequence += 1;
       return {id};
     });
   };
