@@ -66,10 +66,10 @@ function saveActiveCategories({ path, categories, fsImpl = fs }) {
  * of order. Scheduler callers use the original dispatcher and never choose the
  * saved restart baseline. This orders one process only, not other writers.
  *
- * @param {{dispatchCommand: (command: any, env?: Record<string, unknown>) => Promise<unknown>, getCategories: () => string[], save: (categories: string[]) => void}} dependencies
+ * @param {{dispatchCommand: (command: any, env?: Record<string, unknown>) => Promise<unknown>, save: (categories: string[]) => void}} dependencies
  * @returns {(command: any, env?: Record<string, unknown>) => Promise<unknown>}
  */
-const createActiveCategoryDispatcher = ({ dispatchCommand, getCategories, save }) => {
+const createActiveCategoryDispatcher = ({ dispatchCommand, save }) => {
   let issued = 0n, latestCompleted = 0n;
   return async (command, env) => {
     const selection = command?.type === 'select-categories';
@@ -79,10 +79,11 @@ const createActiveCategoryDispatcher = ({ dispatchCommand, getCategories, save }
       latestCompleted = order;
       const snapshot = /** @type {{snapshot?: {playback?: {selectedCategories?: unknown}}}|null} */ (result);
       const selected = snapshot?.snapshot?.playback?.selectedCategories;
-      // ponytail: keep the legacy injected-dispatcher fallback, but real dispatch
-      // persists its own snapshot, never a scheduler's intervening selection.
-      save(Array.isArray(selected) && selected.every(value => typeof value === 'string')
-        ? [...selected] : getCategories());
+      // ponytail: only the completed dispatch can identify its restart selection.
+      if (!Array.isArray(selected) || !selected.every(value => typeof value === 'string')) {
+        throw new Error('Selection may have changed; saving the restart choice was not confirmed.');
+      }
+      save([...selected]);
     }
     return result;
   };

@@ -201,7 +201,6 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
   );
   const remoteDispatch = manualFeeds ? require('./server/config/activeCategories.js').createActiveCategoryDispatcher({
     dispatchCommand: dispatch,
-    getCategories: () => String(state.currentCategory).split(','),
     save: () => {
       if (manualControl.failCategorySave) {
         manualControl.failCategorySave = false;

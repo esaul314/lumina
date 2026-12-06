@@ -139,7 +139,6 @@ test('category socket contains a failed save and an identical retry persists', a
       state.currentCategory = command.payload.categories;
       return { snapshot: { playback: { selectedCategories: [state.currentCategory] } } };
     },
-    getCategories: () => [state.currentCategory],
     save: categories => {
       if (fail) { fail = false; notify('failed'); throw new Error('save unconfirmed'); }
       saved.splice(0, saved.length, ...categories);
