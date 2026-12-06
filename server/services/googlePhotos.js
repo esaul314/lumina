@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const sharp = require('sharp');
-// ponytail: one bounded resize worker, no persistent or in-process image cache.
+// ponytail: limit libvips threads per image; keep no persistent or sharp cache.
 sharp.concurrency(1);
 sharp.cache(false);
 const { randomUUID } = require('node:crypto');

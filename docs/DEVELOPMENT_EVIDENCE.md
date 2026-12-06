@@ -48,8 +48,9 @@ dependency tree. If the dependency cannot load, the service cannot start.
 Retain the prior source and compatible dependency tree, inspect the latest
 stopped user data before any downgrade, and use the project's data-safe
 recovery procedure instead of replacing current data with an older snapshot.
-The image library uses one libvips worker per operation and no sharp cache;
-page concurrency and process memory still require measurement on the target.
+The image library uses one libvips thread per image and no sharp cache; this
+does not limit concurrent image requests. Page concurrency and process memory
+still require measurement on the target.
 
 ## Capture and verify
 
