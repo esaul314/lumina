@@ -86,10 +86,12 @@ already have happened; SQLite cannot roll that write back. The real application
 must separately establish writer custody and source availability.
 
 Current inventory is not ID retirement: deleting a feed also deletes its creation
-receipt. A synthetic test reproduces a stale create binding to a different row if
-that old ID is later recycled. Local integration requires a qualified retirement,
-retry and restore policy or an explicit probabilistic-uniqueness decision. No
-local UI, playback, real-data assignment or milestone acceptance is implied.
+receipt. The preview revision now refuses the characterized exact stale create
+after deletion within the verified owner lifecycle. A separate synthetic test
+shows that a local ID recycled between preview and first create can resolve to a
+different row without changing the feed store. Local integration needs a qualified
+identity, retirement, retry and restore policy. No local UI, playback, real-data
+assignment or milestone acceptance is implied.
 
 ### Local curation in 1.1.105
 
@@ -97,13 +99,15 @@ The Gallery can review a batch rating or unrating for up to 20 selected local
 images and then save them individually with existing conditional curation. It
 skips unsupported owners and protected drafts, and reports conflicts, unknown
 outcomes and unattempted items. Saves are not atomic and are not automatically
-retried; the session report is lost when Gallery closes. Batch membership and
-persistent retry records remain future work.
+retried. Later releases added batch permanent-membership changes and an opt-in
+same-tab recovery report for unfinished batches: after reload, the curator must
+re-review current state and explicitly apply remaining changes. The report is not
+a durable cross-tab retry record and closing the tab can lose it.
 
 Saved occurrence positions and values remain aligned when runtime and saved
 collections diverge. Conflict views remain read-only; this does not add external-
-writer coordination or durable photo identity. Version 1.1.105 is deployed on
-the reference installation. A headless read-only Gallery review passed; rating
+writer coordination or durable photo identity. Version 1.1.105 introduced this
+behavior, which remains included in 1.1.110. A headless read-only Gallery review passed; rating
 writes were verified in isolated fixtures, not on the live library. Physical
 clients, an actual rollback and external provider behavior remain unverified.
 
@@ -115,8 +119,8 @@ change source photos or metadata. The release also adds an explicit private-comm
 search mode. Search terms are sent in same-origin request bodies rather than URLs;
 comments are not included in results. Tailscale Serve's installed-version proxy
 handler was inspected for body logging, but external proxy or instrumentation
-logging is not exhaustively assessed. This release is deployed on the reference
-installation; physical-client use, real-comment matching and provider health
+logging is not exhaustively assessed. These features remain included in 1.1.110;
+physical-client use, real-comment matching and provider health
 remain unverified.
 
 Version 1.1.103 makes confirmed feed rename and playback changes responsive
@@ -125,15 +129,15 @@ that the list may be stale. It also offers an explicit review and removal of
 missing Google references from saved feeds. Missing cache entries do not prove
 photo deletion; ambiguous and unavailable sources are excluded, and at least one
 reference must remain. Source observations and feed edits are not one atomic
-transaction. This version is deployed on the reference installation; physical
-client and provider journeys remain unverified.
+transaction. These features remain included in 1.1.110; physical-client and
+provider journeys remain unverified.
 
 Version 1.1.102 allows Google-photo selections observed in a saved manual-feed
 Gallery to use the existing feed creation and maintenance flows. The owner
 rechecks current membership and Google identity; this is not a cross-feed atomic
 transaction. Gallery refreshes its saved-feed scopes after catalogue changes,
-and an initial catalogue failure offers a retry. The release is deployed on the
-reference installation; physical-client and provider journeys remain unverified.
+and an initial catalogue failure offers a retry. These features remain included
+in 1.1.110; physical-client and provider journeys remain unverified.
 
 Version 1.1.101 adds a Gallery scope for saved manual feeds, including feeds
 with playback disabled. Unavailable or ambiguous references make the scope
