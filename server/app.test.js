@@ -2931,7 +2931,10 @@ test('preview route refuses premium aliases and accepts eligible stored photos',
   const premium = { url: 'premium', source: 'unsplash', premium: true };
   app.curatedCollections.A = [eligible, premium];
   Object.assign(h.state, { currentCategory: 'A', photosList: [eligible, premium], activePhoto: eligible });
-  const dispatcher = require('./domain/dispatch.js').createDomainDispatcher({ ...h.captured.domain, refreshActiveFeed() {} });
+  const externalCollections = {};
+  const dispatcher = require('./domain/dispatch.js').createDomainDispatcher({
+    ...h.captured.domain, refreshActiveFeed() {}, getRuntimeContext: () => ({ externalCollections })
+  });
   const routeFile = path.join(__dirname, 'routes.js'), nativeRequire = createRequire(routeFile), routeModule = { exports: {} };
   compileFunction(fs.readFileSync(routeFile, 'utf8'), ['module', 'require'], { filename: routeFile })(routeModule,
     name => name === './services/googlePhotos.js' ? { getCachedMediaItems: () => [] }
@@ -2950,6 +2953,15 @@ test('preview route refuses premium aliases and accepts eligible stored photos',
   assert.equal(h.state.activePhoto.url, 'eligible');
   assert.equal((await invoke({ url: 'eligible', title: 'Untrusted' })).status, 200);
   assert.equal(h.state.activePhoto.title, 'Stored');
+  const shared = { url: 'shared', title: 'Local' };
+  app.curatedCollections.A.push(shared);
+  h.state.photosList.push(shared);
+  externalCollections.External = [{ url: 'shared', source: 'unsplash', premium: true }];
+  assert.equal((await invoke({ url: 'shared' })).status, 404);
+  assert.equal(h.state.activePhoto.url, 'eligible');
+  delete externalCollections.External;
+  assert.equal((await invoke({ url: 'shared' })).status, 200);
+  assert.equal(h.state.activePhoto.title, 'Local');
 });
 
 
