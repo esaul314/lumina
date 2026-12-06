@@ -5088,6 +5088,45 @@ async function runGalleryThumbnails(browser) {
     } finally {await remote.close();}
   });
   console.log('PASS: known Unsplash and Wallhaven thumbnails, fallback, original inspector and retained identity');
+  await withFixture(browser, async ({page}) => {
+    const remote=await page.context().newPage(), requests=[];
+    const original=id=>`/api/google-photos/media/${id}?w=2560&h=1440`;
+    try {
+      await remote.setViewportSize({width:375,height:800});
+      await remote.route('**/api/google-photos/thumbnail/**',route=>{
+        const pathname=new URL(route.request().url()).pathname;
+        requests.push(pathname);
+        return pathname.endsWith('/missing') ? route.fulfill({status:404,body:'unavailable'})
+          : route.fulfill({status:200,contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="512" height="288"></svg>'});
+      });
+      await remote.route('**/api/google-photos/media/**',route=>{
+        requests.push(new URL(route.request().url()).pathname);
+        return route.fulfill({status:200,contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="600"></svg>'});
+      });
+      await remote.goto(page.url().replace('?mode=tv','?mode=remote'));
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('google-cache');
+      const cached=gallery.getByRole('button',{name:'Open Cached thumbnail',exact:true});
+      const missing=gallery.getByRole('button',{name:'Open Missing thumbnail',exact:true});
+      await cached.scrollIntoViewIfNeeded();
+      await expect(cached.locator('img')).toHaveAttribute('src','/api/google-photos/thumbnail/cached');
+      await missing.scrollIntoViewIfNeeded();
+      await expect(missing.locator('img')).toHaveAttribute('src',original('missing'));
+      await cached.click();
+      const inspector=remote.getByRole('dialog',{name:'Collection image inspector'});
+      await expect(inspector.locator('img')).toHaveAttribute('src',original('cached'));
+      assert(requests.includes('/api/google-photos/thumbnail/cached'));
+      assert(requests.includes('/api/google-photos/thumbnail/missing'));
+      assert(requests.includes('/api/google-photos/media/missing'));
+    } finally {await remote.close();}
+  },landscapePhotos(),{googlePhotos:[
+    {id:'cached',url:'/api/google-photos/media/cached?w=2560&h=1440',title:'Cached thumbnail',loved:true},
+    {id:'missing',url:'/api/google-photos/media/missing?w=2560&h=1440',title:'Missing thumbnail',loved:true}
+  ]});
+  console.log('PASS: Google Gallery thumbnail, original fallback and full-size inspector');
+
 }
 
 async function runGalleryImageRetry(browser) {
