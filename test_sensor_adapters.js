@@ -225,29 +225,31 @@ const tests = [
     }
   },
   {
-    name: 'accepts legacy settings updates without discarding the device catalog',
+    name: 'rejects flat updates while applying current catalogue updates immutably',
     run: () => {
       const current = normalizeEnvironmentSettings({
         activeDeviceId: 'living-room',
-        devices: [{
-          id: 'living-room',
-          name: 'Living room',
-          adapterId: 'ecowitt-local-http',
-          baseUrl: 'http://old.local',
-          pollIntervalMs: 60_000,
-          timeoutMs: 3_000
-        }]
+        devices: [{ id: 'living-room', name: 'Living room', adapterId: 'ecowitt-local-http',
+          baseUrl: 'http://old.local', pollIntervalMs: 60_000, timeoutMs: 3_000 }]
       });
-      const updated = decodeEnvironmentSettings(current, {
-        enabled: true,
-        baseUrl: 'http://new.local',
-        units: { pressure: 'inHg' }
-      });
+      const original = JSON.parse(JSON.stringify(current));
+      assert.strictEqual(decodeEnvironmentSettings(current, { enabled: true, baseUrl: 'http://new.local' }), null);
+      assert.strictEqual(decodeEnvironmentSettings(current, { units: { pressure: 'inHg' } }), null);
+      assert.strictEqual(decodeEnvironmentSettings(current, { devices: null, activeDeviceId: null }), null);
+      assert.strictEqual(decodeEnvironmentSettings(current, { devices: [null], activeDeviceId: null }), null);
+      for (const bad of [null, 42, { x: 1 }]) {
+        assert.strictEqual(decodeEnvironmentSettings(current, { ...current, units: { temperature: bad } }), null);
+      }
+      assert.strictEqual(decodeEnvironmentSettings(current, { ...current, activeDeviceId: 'missing' }), null);
+      assert.strictEqual(decodeEnvironmentSettings(current, { devices: [current.devices[0], current.devices[0]], activeDeviceId: null }), null);
+      assert.strictEqual(decodeEnvironmentSettings(current, { devices: [{ id: 'UPPER' }], activeDeviceId: 'UPPER' }), null);
 
-      assert.strictEqual(updated.devices.length, 1);
-      assert.strictEqual(updated.devices[0].baseUrl, 'http://new.local');
-      assert.strictEqual(updated.activeDeviceId, 'living-room');
-      assert.strictEqual(updated.units.pressure, 'inHg');
+      const updated = decodeEnvironmentSettings(current, { ...current, units: { pressure: 'inHg' } });
+      assert.deepStrictEqual(current, original);
+      assert.equal(updated.devices[0].baseUrl, 'http://old.local');
+      assert.equal(updated.activeDeviceId, 'living-room');
+      assert.equal(updated.units.pressure, 'inHg');
+      assert.equal(decodeEnvironmentSettings(current, { ...current, activeDeviceId: null }).activeDeviceId, null);
     }
   },
   {
@@ -279,7 +281,7 @@ const tests = [
       });
       assert.strictEqual(projectLegacySettings(settings).devices[0].baseUrl, 'http://gateway.local');
       assert.deepStrictEqual(
-        decodeEnvironmentSettings(settings, { enabled: false }),
+        decodeEnvironmentSettings(settings, { ...settings, activeDeviceId: null }),
         { ...settings, activeDeviceId: null }
       );
     }

@@ -156,6 +156,8 @@ function createApplication() {
   });
   const updateEcowittSettings = (payload) => {
     const nextSettings = decodeEnvironmentSettings(environmentSettings, payload);
+    // ponytail: one current update shape; persisted flat settings still load.
+    if (!nextSettings) return { valid: false, error: 'Sensor settings must include a device catalogue and active selection.' };
     const validation = validateEnvironmentSettings(nextSettings, {
       adapterIds: sensorPlatform.describe().map(({ id }) => id),
       validateDevice: sensorPlatform.validateSettings

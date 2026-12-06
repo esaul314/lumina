@@ -14,6 +14,7 @@ import {
   Tv2
 } from 'lucide-react';
 import {
+  UNIT_FIELDS,
   convertPressure,
   convertTemperature,
   createEnvironmentDevice,
@@ -28,14 +29,6 @@ import {
   upsertEnvironmentDevice
 } from '../../state/environmentHistory';
 import { postJson, readJson } from '../../api/jsonClient.js';
-
-const UNIT_FIELDS = [
-  ['temperature', 'Temperature', ['C', 'F']],
-  ['pressure', 'Pressure', ['hPa', 'inHg']],
-  ['wind', 'Wind', ['km/h', 'm/s', 'mph']],
-  ['rain', 'Rain', ['mm', 'in']],
-  ['light', 'Light', ['lux', 'W/m²']]
-];
 
 const ENVIRONMENT_READS = {
   readings: { path: '/api/environment', label: 'Current readings', retry: 'Retry readings', heading: 'indoor-summary-title' },

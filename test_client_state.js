@@ -45,10 +45,18 @@ async function runClientStateTests({
       color: '#10b981'
     });
     assert.strictEqual(getEnvironmentStatus(null).label, 'Backend unavailable');
-    assert.deepStrictEqual(parseEnvironmentSettingsJson('{"enabled":true,"baseUrl":"http://gateway"}'), {
-      valid: true,
-      value: { enabled: true, baseUrl: 'http://gateway' }
-    });
+    assert.strictEqual(parseEnvironmentSettingsJson('{"enabled":true,"baseUrl":"http://gateway"}').valid, false);
+    assert.strictEqual(parseEnvironmentSettingsJson('{"devices":null,"activeDeviceId":null}').valid, false);
+    assert.strictEqual(parseEnvironmentSettingsJson('{"devices":[]}').valid, false);
+    assert.strictEqual(parseEnvironmentSettingsJson('{"devices":[null],"activeDeviceId":null}').valid, false);
+    assert.strictEqual(parseEnvironmentSettingsJson('{"devices":[],"activeDeviceId":"missing"}').valid, false);
+    assert.strictEqual(parseEnvironmentSettingsJson('{"devices":[{"id":"a"},{"id":"a"}],"activeDeviceId":null}').valid, false);
+    assert.strictEqual(parseEnvironmentSettingsJson('{"devices":[{"id":"UPPER"}],"activeDeviceId":"UPPER"}').valid, false);
+
+    assert.strictEqual(parseEnvironmentSettingsJson('{"devices":[],"activeDeviceId":null}').valid, true);
+    for (const bad of [null, 42, { x: 1 }]) {
+      assert.strictEqual(parseEnvironmentSettingsJson(JSON.stringify({ devices: [], activeDeviceId: null, units: { temperature: bad } })).valid, false);
+    }
     assert.strictEqual(parseEnvironmentSettingsJson('[]').valid, false);
     assert.strictEqual(getEnvironmentStatus({ enabled: true, stale: true }).label, 'Stale fallback');
   });

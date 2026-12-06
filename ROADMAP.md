@@ -53,6 +53,17 @@ UTF-8. Legacy best-effort callers may swallow a failed save after memory changed
 this does not make managed sections lossless or coordinate independent writers.
 The changes are released; rollback remains subject to a fresh data-compatibility assessment.
 
+### Sensor settings simplification — development source
+
+Sensor-settings updates require the current device catalogue and selected-device
+field; old flat update requests are rejected before sensor or configuration
+writes. Loading existing saved flat settings remains supported. Advanced JSON
+staging rejects missing or invalid catalogue IDs, invalid active selections and
+non-string known unit values rather than silently replacing the draft. It does not
+validate every device field. These changes are source-only;
+1.1.111 remains the deployed release. Values are type-checked, not restricted to
+an enumerated set. Physical-device and production sensor updates are unverified.
+
 ### Manual-feed source boundary — 1.1.111
 
 The opt-in pilot accepts Google-only preview and create requests at its HTTP

@@ -57,6 +57,14 @@ export const convertPressure = (value, unit = 'hPa') => {
   return unit === 'inHg' ? numericValue / 33.8638866667 : numericValue;
 };
 
+export const UNIT_FIELDS = [
+  ['temperature', 'Temperature', ['C', 'F']],
+  ['pressure', 'Pressure', ['hPa', 'inHg']],
+  ['wind', 'Wind', ['km/h', 'm/s', 'mph']],
+  ['rain', 'Rain', ['mm', 'in']],
+  ['light', 'Light', ['lux', 'W/m²']]
+];
+
 export const DEFAULT_ENVIRONMENT_DEVICE = Object.freeze({
   name: 'New sensor device',
   adapterId: 'ecowitt-local-http',
@@ -120,9 +128,18 @@ export const selectEnvironmentDevice = (settings, deviceId) => ({
 export const parseEnvironmentSettingsJson = (value) => {
   try {
     const parsed = JSON.parse(value);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    const validDevices = Array.isArray(parsed?.devices) && parsed.devices.every((device, index, devices) => (
+      device && typeof device === 'object' && !Array.isArray(device)
+      && typeof device.id === 'string' && device.id.length > 0
+      && createEnvironmentDeviceId(device.id, devices.slice(0, index)) === device.id
+    ));
+    const validUnits = parsed?.units === undefined || (parsed.units && typeof parsed.units === 'object'
+      && !Array.isArray(parsed.units) && UNIT_FIELDS.every(([key]) => parsed.units[key] === undefined || typeof parsed.units[key] === 'string'));
+    const validActive = parsed?.activeDeviceId === null
+      || validDevices && parsed.devices.some(device => device.id === parsed.activeDeviceId);
+    return validDevices && validUnits && validActive
       ? { valid: true, value: parsed }
-      : { valid: false, error: 'Configuration JSON must contain an object.' };
+      : { valid: false, error: 'Configuration JSON must include a valid device catalogue and active selection.' };
   } catch (error) {
     return { valid: false, error: `Invalid configuration JSON: ${error.message}` };
   }
