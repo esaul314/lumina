@@ -612,25 +612,24 @@ test('Google transport views omit private upstream fields without mutating the c
 }, {googleRows:[normalizeCachedMediaItem(g)]}));
 
 
-test('initial socket and secondary-photo event omit private Google fields without changing server state', async () => {
+test('initial socket omits private Google fields and has no secondary-photo mutation', async () => {
   const socketsPath=path.join(__dirname,'../sockets.js'), sockets={exports:{}}, nativeRequire=createRequire(socketsPath);
   compileFunction(fs.readFileSync(socketsPath,'utf8'),['module','require','console'],{filename:socketsPath})(sockets,
     name => ['./services/googlePhotos.js','./services/notifier.js','./services/system.js'].includes(name)
       ? {} : nativeRequire(name), {log(){},warn(){},error(){}});
   const configureSockets=sockets.exports, handlers=new Map(), sent=[], broadcast=[];
   const photo={url:'/api/google-photos/media/synthetic',googleBaseUrl:'SOCKET_BASE_SENTINEL',googlePickerSessionId:'SOCKET_SESSION_SENTINEL',googleBaseUrlFetchedAt:123};
-  const state={photosList:[photo],activePhoto:photo,library:{externalCollections:{'Google Photos':[photo]},photosList:[photo]}};
+  const state={photosList:[photo],activePhoto:photo,activeSecondPhoto:photo,library:{externalCollections:{'Google Photos':[photo]},photosList:[photo]}};
   let connect;const io={on:(_event,fn)=>{connect=fn;},emit:(...args)=>broadcast.push(args)};
   configureSockets({io,state,collections:{},dispatchCommand:async()=>{},getLocalIpAddresses:()=>[],port:0});
   connect({id:'synthetic',on:(name,fn)=>handlers.set(name,fn),emit:(...args)=>sent.push(args)});
   const initial=sent.find(([name])=>name==='state-sync')[1];
   assert.ok(!JSON.stringify(initial).includes('SOCKET_BASE_SENTINEL'));
   assert.ok(!JSON.stringify(initial).includes('SOCKET_SESSION_SENTINEL'));
+  assert.equal(initial.activeSecondPhoto.url,photo.url);
   assert.equal(state.photosList[0].googleBaseUrl,'SOCKET_BASE_SENTINEL');
-  handlers.get('set-active-second-photo')(photo);await new Promise(setImmediate);
-  const second=broadcast.find(([name])=>name==='second-photo-update')[1];
-  assert.ok(!JSON.stringify(second).includes('SOCKET_BASE_SENTINEL'));
-  assert.equal(state.activeSecondPhoto.googleBaseUrl,'SOCKET_BASE_SENTINEL');
+  assert.equal(handlers.has('set-active-second-photo'),false,'obsolete socket cannot overwrite secondary state');
+  assert.equal(broadcast.some(([name])=>name==='second-photo-update'),false);
 });
 
 

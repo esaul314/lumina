@@ -2,7 +2,7 @@
 
 const { sendEmailAlert } = require('./services/notifier.js');
 const { getHostDisplayInfo } = require('./services/system.js');
-const { publicPhoto, publicSnapshot } = require('./domain/snapshot.js');
+const { publicSnapshot } = require('./domain/snapshot.js');
 const {
   SOCKET_COMMAND_LISTENER_SPECS,
 } = require('./domain/commands.js');
@@ -209,13 +209,6 @@ module.exports = function configureSockets({
             );
           }
         })
-      },
-      {
-        event: 'set-active-second-photo',
-        handler: (photo) => {
-          state.activeSecondPhoto = photo;
-          io.emit('second-photo-update', publicPhoto(photo));
-        }
       },
       {
         event: 'report-tv-viewport',

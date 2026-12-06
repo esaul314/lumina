@@ -79,11 +79,10 @@ async function runClientStateTests({
 
   const {
     projectRatingDeck,
-    applyPhotoEvent,
+    applyPhotoUpdate,
     getConfirmedPhotoPatch,
     normalizeSnapshot: normalizeClientSnapshot,
-    normalizeSnapshotResponse,
-    projectPhotoEvent
+    normalizeSnapshotResponse
   } = await importClientModule('./client/src/state/frameSelectors.js');
   assertTest('Rating Deck cursor retains observed URL across refresh and clamps removal without mutating photos', () => {
     const a=Object.freeze({url:'a'}),b=Object.freeze({url:'b'}),c=Object.freeze({url:'c'});
@@ -167,7 +166,7 @@ async function runClientStateTests({
     assert.match(jsonClientSource, /@returns \{Promise<Payload>\}/);
   });
 
-  assertTest('client photo event projection updates the selected frame side immutably', () => {
+  assertTest('client primary photo update preserves the secondary frame immutably', () => {
     const snapshot = normalizeClientSnapshot({
       activePhoto: { url: 'primary-before' },
       activeSecondPhoto: { url: 'secondary-before' },
@@ -180,44 +179,23 @@ async function runClientStateTests({
       }
     });
     const nextPrimary = { url: 'primary-after', title: 'Primary' };
-    const nextSecondary = { url: 'secondary-after', title: 'Secondary' };
-
-    const primaryResult = applyPhotoEvent(snapshot, 'primary', nextPrimary);
-    const secondaryResult = applyPhotoEvent(snapshot, 'secondary', nextSecondary);
-
-    assert.notStrictEqual(primaryResult, snapshot);
-    assert.notStrictEqual(secondaryResult, snapshot);
-    assert.deepStrictEqual(primaryResult.activePhoto, nextPrimary);
-    assert.deepStrictEqual(primaryResult.currentFrame.primary, nextPrimary);
-    assert.deepStrictEqual(primaryResult.currentFrame.secondary, snapshot.currentFrame.secondary);
-    assert.deepStrictEqual(secondaryResult.activeSecondPhoto, nextSecondary);
-    assert.deepStrictEqual(secondaryResult.currentFrame.secondary, nextSecondary);
-    assert.deepStrictEqual(secondaryResult.currentFrame.primary, snapshot.currentFrame.primary);
+    const result = applyPhotoUpdate(snapshot, nextPrimary);
+    assert.notStrictEqual(result, snapshot);
+    assert.deepStrictEqual(result.activePhoto, nextPrimary);
+    assert.deepStrictEqual(result.currentFrame.primary, nextPrimary);
+    assert.deepStrictEqual(result.currentFrame.secondary, snapshot.currentFrame.secondary);
     assert.deepStrictEqual(snapshot.activePhoto, { url: 'primary-before' });
     assert.deepStrictEqual(snapshot.activeSecondPhoto, { url: 'secondary-before' });
+    assert.strictEqual(applyPhotoUpdate(null, nextPrimary), null);
   });
 
-  assertTest('client photo event projection preserves identity for missing snapshots or sides', () => {
-    const snapshot = { activePhoto: { url: 'primary' } };
-
-    assert.strictEqual(applyPhotoEvent(null, 'primary', { url: 'next' }), null);
-    assert.strictEqual(applyPhotoEvent(snapshot, 'unknown', { url: 'next' }), snapshot);
-  });
-
-  assertTest('client photo event envelopes select the canonical frame side', () => {
-    const primary = { url: 'primary' };
-    const secondary = { url: 'secondary' };
-
-    assert.deepStrictEqual(projectPhotoEvent('photo-update', primary), {
-      side: 'primary',
-      photo: primary
-    });
-    assert.deepStrictEqual(projectPhotoEvent('second-photo-update', secondary), {
-      side: 'secondary',
-      photo: secondary
-    });
-    assert.strictEqual(projectPhotoEvent('unknown-photo-event', primary), null);
-    assert.strictEqual(projectPhotoEvent('toString', primary), null);
+  assertTest('canonical snapshot carries secondary frame changes', () => {
+    const secondary = { url: 'secondary-after' };
+    const result = normalizeSnapshotResponse({state:{
+      activePhoto:{url:'primary'}, activeSecondPhoto:secondary
+    }});
+    assert.deepStrictEqual(result.activeSecondPhoto, secondary);
+    assert.deepStrictEqual(result.currentFrame.secondary, secondary);
   });
 
   assertTest('client job status projection shares recrawl and vision state transitions', () => {
