@@ -350,9 +350,9 @@ const initializeManualFeedStore = db => {
     });
   };
 
-  /** Move one exact Google reference; all other members retain their order. */
-  const moveMember = (id, input, position, expected) => {
-    const members = decodeGoogleMembers([input]);
+  /** Move one exact reference; all other members retain their order. */
+  const moveMember = (id, input, position, expected, validate) => {
+    const members = decodeEditableMembers([input]);
     if (!members || !Number.isSafeInteger(position) || position < 1 || position > 200
       || typeof expected !== 'string' || !expected || expected.length > 128) {
       throw Object.assign(new Error('Invalid manual feed position.'), {code:'invalid'});
@@ -361,10 +361,15 @@ const initializeManualFeedStore = db => {
       const current = controlRow(id);
       if (!current) throw Object.assign(new Error('Manual feed not found.'), {code:'not-found'});
       if (current.revision !== expected) throw Object.assign(new Error('Manual feed changed.'), {code:'playback-conflict'});
-      const saved = read(id), from = saved.members.findIndex(member => member.source === 'google' && member.id === members[0].id);
+      const saved = read(id), from = saved.members.findIndex(member => member.source === members[0].source && member.id === members[0].id);
       if (from < 0) throw Object.assign(new Error('Manual feed member changed.'), {code:'member-conflict'});
       if (position > saved.members.length) throw Object.assign(new Error('Position outside feed.'), {code:'position-range'});
       if (from + 1 === position) throw Object.assign(new Error('Position is unchanged.'), {code:'position-unchanged'});
+      if (members[0].source === 'local') {
+        const accepted = typeof validate === 'function' && validate(members);
+        if (accepted && typeof accepted.then === 'function') Promise.resolve(accepted).catch(() => {});
+        if (accepted !== true) throw Object.assign(new Error('Local selection changed.'), {code:'preview-conflict'});
+      }
       const ordered = [...saved.members], [moved] = ordered.splice(from, 1);
       ordered.splice(position - 1, 0, moved);
       replaceMembers(id, ordered);

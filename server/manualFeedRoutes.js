@@ -232,14 +232,16 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
   });
   router.post('/:id/members/move', async (req, res) => {
     if (!available('moveMember', res)) return;
-    const members = isRecord(req.body) ? decodeGoogleMembers([req.body.member]) : null;
+    const members = isRecord(req.body) ? decodeEditableMembers([req.body.member]) : null;
+    const local = members?.[0]?.source === 'local';
     if (!isManualFeedId(req.params.id) || !members || typeof req.body.position !== 'number' || !Number.isSafeInteger(req.body.position)
       || req.body.position < 1 || req.body.position > 200 || !validRevision(req.body.expectedRevision)
-      || Object.keys(req.body).some(key => !['member', 'position', 'expectedRevision'].includes(key))) {
+      || (local ? typeof req.body.sourceExpected !== 'string' || !/^[a-f0-9]{64}$/.test(req.body.sourceExpected) : req.body.sourceExpected !== undefined)
+      || Object.keys(req.body).some(key => !['member', 'position', 'expectedRevision', 'sourceExpected'].includes(key))) {
       return res.status(400).json({code:'invalid', error:'Invalid manual feed position.'});
     }
     return mutateAndRefresh(res, req.params.id, () => {
-      const result = requireSynchronous(service.moveMember(req.params.id, members[0], req.body.position, req.body.expectedRevision));
+      const result = requireSynchronous(service.moveMember(req.params.id, members[0], req.body.position, req.body.expectedRevision, req.body.sourceExpected));
       if (!isRecord(result) || result.id !== req.params.id || typeof result.position !== 'number' || result.position !== req.body.position
         || typeof result.total !== 'number' || !validCount(result.total)
         || typeof result.from !== 'number' || !Number.isSafeInteger(result.from)

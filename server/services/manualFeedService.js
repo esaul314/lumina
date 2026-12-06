@@ -324,9 +324,9 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
     if (typeof store.removeMembers !== 'function') throw new Error('Manual feed removals unavailable.');
     return store.removeMembers(id, members, expected, selected => validLocalSelection(selected,sourceExpected));
   };
-  const moveMember = (id, member, position, expected) => {
+  const moveMember = (id, member, position, expected, sourceExpected) => {
     if (typeof store.moveMember !== 'function') throw new Error('Manual feed ordering unavailable.');
-    return store.moveMember(id, member, position, expected);
+    return store.moveMember(id, member, position, expected, selected => validLocalSelection(selected,sourceExpected));
   };
   const deleteFeed = (id, expected) => {
     if (typeof store.deleteFeed !== 'function' || typeof canDeleteFeed !== 'function') throw new Error('Manual feed deletion unavailable.');

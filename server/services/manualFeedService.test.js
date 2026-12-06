@@ -804,3 +804,24 @@ test('one local member can be removed with fresh observations without changing p
   assert.deepEqual(f.store.read(made.id).members,[{source:'local',id:first}]);assert.deepEqual(owners,before);
   assert.throws(()=>f.service.removeMembers(made.id,[{source:'local',id:first}],result.revision,token),{code:'empty-feed'});
 });
+
+test('one local member can be reordered under fresh source and store observations', t => {
+  const {randomUUID}=require('node:crypto'),{resolveManualMembers}=require('../domain/manualFeedIdentity.js');
+  const {createLocalOccurrenceSetObserver}=require('../domain/occurrenceCuration.js');
+  const f=fixture(t),owners=sourceOwners(),first=randomUUID(),second=randomUUID();
+  owners.local.collections.Scenic=[{localReferenceId:first,url:'one'},{localReferenceId:second,url:'two'}];
+  f.update(owners);
+  const input={requestId:randomUUID(),name:'Local order',members:[{source:'local',id:first},{source:'local',id:second}]};
+  const made=createReviewed(f.service,input),selected=[{source:'local',id:second}];
+  const token=createLocalOccurrenceSetObserver(owners.local.collections)(resolveManualMembers(selected,owners));
+  let revision=f.service.readPlaybackControl(made.id).revision;
+  const changed=structuredClone(owners);changed.local.collections.Scenic[1].url='changed';f.update(changed);
+  assert.throws(()=>f.service.moveMember(made.id,selected[0],1,revision,token),{code:'preview-conflict'});
+  f.update(owners);const before=structuredClone(owners);
+  revision=f.service.readPlaybackControl(made.id).revision;
+  const result=f.service.moveMember(made.id,selected[0],1,revision,token);
+  assert.equal(result.from,2);assert.equal(result.position,1);
+  assert.deepEqual(f.store.read(made.id).members,[selected[0],{source:'local',id:first}]);assert.deepEqual(owners,before);
+  assert.throws(()=>f.service.moveMember(made.id,selected[0],1,result.revision,token),{code:'position-unchanged'});
+  assert.throws(()=>f.service.moveMember(made.id,selected[0],2,revision,token),{code:'playback-conflict'});
+});

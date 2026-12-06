@@ -572,6 +572,14 @@ test('local addition binds source and store observations through the real HTTP r
   const read=await f.request('GET',`/${made.body.id}`);
   assert.deepEqual(read.body.members.map(member=>member.reference.id),['l1',id]);
   revision=(await f.request('GET',`/${made.body.id}/playback`)).body.revision;
+  assert.equal((await f.request('POST',`/${made.body.id}/members/move`,{member:added[0],position:1,expectedRevision:revision})).status,400);
+  f.update(changed);
+  const staleMove=await f.request('POST',`/${made.body.id}/members/move`,{member:added[0],position:1,expectedRevision:revision,sourceExpected:token});
+  assert.equal(staleMove.status,409);assert.equal(staleMove.body.code,'preview-conflict');
+  f.update(owners);revision=(await f.request('GET',`/${made.body.id}/playback`)).body.revision;
+  const moved=await f.request('POST',`/${made.body.id}/members/move`,{member:added[0],position:1,expectedRevision:revision,sourceExpected:token});
+  assert.equal(moved.status,200);assert.equal(moved.body.from,2);assert.equal(moved.body.position,1);
+  revision=(await f.request('GET',`/${made.body.id}/playback`)).body.revision;
   assert.equal((await f.request('POST',`/${made.body.id}/members/remove`,{members:added,expectedRevision:revision})).status,400);
   f.update(changed);
   const staleRemoval=await f.request('POST',`/${made.body.id}/members/remove`,{members:added,expectedRevision:revision,sourceExpected:token});
