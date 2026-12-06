@@ -3760,7 +3760,8 @@ test('application wires local preparation to the actual store inventory and curr
         return {status:'assigned',reference:{source:'local',id},
           collections:{...options.collections,A:[{...options.collections.A[0],localReferenceId:id}]}};
       });
-    }}});
+    }, readPhotoCuration:options=>({snapshot:{feeds:structuredClone(options.collections)}}),
+    occurrenceRuntimeFeeds:require('./config/collectionsCodec.js').occurrenceRuntimeFeeds}});
   const app=h.exports.createApplication();
   await new Promise(resolve=>app.server.listen(0,resolve));
   t.after(async()=>{await app.stopServer();fs.rmSync(directory,{recursive:true,force:true});});
