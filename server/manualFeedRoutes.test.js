@@ -21,7 +21,7 @@ const fixture = async (t, { missing = false, loseCommit = false, onPlaybackChang
     return result;
   } };
   const store = initializeManualFeedStore(adapter);
-  const service = createManualFeedService({ store, observeOwners: () => owners, canDeleteFeed: () => !selected, inspectCachedMedia });
+  const service = createManualFeedService({ store, observeOwners: () => owners, canDeleteFeed: () => !selected, inspectCachedMedia, confirmLocalReference:()=>true });
   const app = express(), server = http.createServer(app);
   const access = createAccessBoundary({ getPort: () => server.address().port });
   app.use(access.middleware); app.use(express.json());
@@ -547,4 +547,28 @@ test('one local reference can be previewed, saved disabled and explicitly enable
     {members:[{source:'google',id:'g1'}],expectedRevision:enabled.body.revision});
   assert.equal(add.status,409);
   assert.equal((await f.request('GET',`/${made.body.id}`)).body.members.length,1);
+});
+
+test('local addition binds source and store observations through the real HTTP route', async t => {
+  const {randomUUID}=require('node:crypto');
+  const {resolveManualMembers}=require('./domain/manualFeedIdentity.js');
+  const {createLocalOccurrenceSetObserver}=require('./domain/occurrenceCuration.js');
+  const f=await fixture(t), owners=sources(), id=randomUUID();
+  owners.local.collections.Scenic.push({localReferenceId:id,url:'fixture-local-second'});
+  f.update(owners);
+  const data={...input(),members:[{source:'local',id:'l1'}]};
+  const made=await f.request('POST','',data), added=[{source:'local',id}];
+  assert.equal(made.status,201);
+  const token=createLocalOccurrenceSetObserver(owners.local.collections)(resolveManualMembers(added,owners));
+  let revision=(await f.request('GET',`/${made.body.id}/playback`)).body.revision;
+  assert.equal((await f.request('POST',`/${made.body.id}/members`,{members:added,expectedRevision:revision})).status,400);
+  const changed=structuredClone(owners);changed.local.collections.Scenic[1].url='replacement';
+  f.update(changed);
+  const stale=await f.request('POST',`/${made.body.id}/members`,{members:added,expectedRevision:revision,sourceExpected:token});
+  assert.equal(stale.status,409);assert.equal(stale.body.code,'preview-conflict');
+  f.update(owners);revision=(await f.request('GET',`/${made.body.id}/playback`)).body.revision;
+  const result=await f.request('POST',`/${made.body.id}/members`,{members:added,expectedRevision:revision,sourceExpected:token});
+  assert.equal(result.status,200);assert.equal(result.body.total,2);
+  const read=await f.request('GET',`/${made.body.id}`);
+  assert.deepEqual(read.body.members.map(member=>member.reference.id),['l1',id]);
 });

@@ -160,6 +160,12 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     const manualStore = initializeManualFeedStore(adapter);
     const service = createManualFeedService({store:manualStore,
       inspectCachedMedia:id=>manualControl.cache?.[id] ?? 'unavailable',
+      confirmLocalReference:(reference,observation)=>{
+        const row=collections[observation?.pool]?.[observation?.position];
+        if (!row || row.localReferenceId!==reference.id) return false;
+        const view=require('./server/runtime/occurrencePublication.js').readOccurrenceView({...curationOptions(row.url),url:row.url},fixtureCodec.readPhotoCuration);
+        return view.editable && view.occurrences.some(item=>item.pool===observation.pool && item.index===observation.position);
+      },
       canDeleteFeed:id=>!String(state.currentCategory??'').split(',').map(name=>name.trim()).includes(`manual:${id}`),
       previewVisibility:(id,rows)=>{
         const category=`manual:${id}`,{buildBalancedFeed,photoVisibilityExclusion}=require('./server/domain/selectors.js');
@@ -179,7 +185,10 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
         withLocalReferenceInventory:manualStore.withLocalReferenceInventory},{url,pool});
       if (!result) throw Object.assign(new Error('Selection unavailable.'),{code:'unresolved-members'});
       collections[pool]=result.collections[pool];
-      return result.reference;
+      const {resolveManualMembers}=require('./server/domain/manualFeedIdentity.js');
+      const {createLocalOccurrenceSetObserver}=require('./server/domain/occurrenceCuration.js');
+      const resolved=resolveManualMembers([result.reference],{local:{status:'available',collections}});
+      return {reference:result.reference,sourceExpected:createLocalOccurrenceSetObserver(collections)(resolved)};
     };
     manualService=service;
     const access = createAccessBoundary({getPort:()=>server.address().port});
@@ -4114,6 +4123,8 @@ async function runGalleryMatchingSelection(browser) {
 
 async function runLocalManualFeed(browser) {
   await withFixture(browser, async ({page,fixture}) => {
+    fixture.collections.Other=[fixture.collections.Fixture.splice(1,1)[0]];
+    fixture.writePersistedFixture({feeds:fixture.collections});
     const remote=await page.context().newPage();
     try {
       await remote.setViewportSize({width:320,height:800});
@@ -4136,6 +4147,14 @@ async function runLocalManualFeed(browser) {
       const member=fixture.manualDb.prepare('SELECT source,source_id FROM manual_feed_members WHERE feed_id=?').get(feed.id);
       assert.equal(member.source,'local');assert.match(member.source_id,/^[0-9a-f-]{36}$/);
       await creator.getByText('Saved manual feeds').click();
+      await gallery.getByLabel('Library').selectOption('local:Other');
+      await gallery.getByRole('checkbox',{name:'Select b',exact:true}).check();
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await creator.getByRole('button',{name:'Review adding selection to Local fixture feed'}).click();
+      await expect(creator).toContainText('1 new');
+      await creator.getByRole('button',{name:'Add reviewed photos'}).click();
+      await expect(creator).toContainText('Added 1 photo reference');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(feed.id).n,2);
       await creator.getByRole('button',{name:'Enable playback for Local fixture feed'}).click();
       await expect(creator).toContainText('Playback enabled');
       await creator.getByRole('button',{name:'Play only Local fixture feed'}).click();
@@ -4143,11 +4162,12 @@ async function runLocalManualFeed(browser) {
       assert.equal(fixture.state.currentCategory,'manual:'+feed.id);
       await gallery.getByLabel('Library').selectOption('manual:'+feed.id);
       await expect(gallery.getByRole('checkbox',{name:'Select a',exact:true})).toBeVisible();
+      await expect(gallery.getByRole('checkbox',{name:'Select b',exact:true})).toBeVisible();
       const response=await remote.request.get(fixture.url+'/api/admin/permanent-gallery?scope='+encodeURIComponent('manual:'+feed.id));
-      const result=await response.json();assert.equal(result.photos[0].pool,'Fixture');
+      const result=await response.json();assert.deepEqual(result.photos.map(row=>row.pool),['Fixture','Other']);
     } finally { await remote.close(); }
   }, landscapePhotos(), {manualFeeds:true});
-  console.log('PASS: local manual feed selection, preparation, save and Gallery');
+  console.log('PASS: local manual feed creation, one-at-a-time addition, playback selection and Gallery');
 }
 
 async function runGalleryManualFeeds(browser) {

@@ -25,6 +25,14 @@ const resolveSelection = async items => {
   }
   return result.members;
 };
+const prepareLocalSelection = async item => {
+  const result = await request(endpoint + '/prepare-local-selection', {method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({scope:item.observedScopeId,url:item.url})});
+  if (result?.capability !== 'local-selection-v1' || result.reference?.source !== 'local'
+    || !validId(result.reference.id) || typeof result.sourceExpected !== 'string'
+    || !/^[a-f0-9]{64}$/.test(result.sourceExpected)) throw new Error('Local preparation unconfirmed.');
+  return result;
+};
 const validStoredReferences = members => Array.isArray(members) && members.length > 0 && members.length <= 200
   && members.every(({reference}) => reference && ['local','google'].includes(reference.source)
     && typeof reference.id === 'string' && reference.id.length > 0 && reference.id.length <= 1024
@@ -42,7 +50,7 @@ const validMovePosition = ({position,from,total}) => {
   return Number.isSafeInteger(value) && value >= 1 && value <= total && value !== from;
 };
 
-function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, onObserved, onRenamed, onDeleted, onDuplicate, duplicateLocked, refresh, items, eligible, currentKey }) {
+function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, onObserved, onRenamed, onDeleted, onDuplicate, duplicateLocked, refresh, items, eligible, addEligible, localEligible, currentKey }) {
   const [status, setStatus] = useState('');
   const [showCacheCheck, setShowCacheCheck] = useState(false);
   const [pending, setPending] = useState(false);
@@ -68,7 +76,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         || (Number.isSafeInteger(data.visibleCount) && data.visibleCount >= 0 && data.visibleCount <= data.members.length
           && data.members.every(member => member.status === 'resolved')
           && (data.members.every(member => member.reference.source === 'google')
-            || (data.members.length === 1 && data.members[0].reference.source === 'local'))
+            || data.members.every(member => member.reference.source === 'local'))
           && validExclusionReasons(data.exclusionReasons, data.members.length - data.visibleCount)))) {
       throw new Error('References unavailable.');
     }
@@ -151,13 +159,18 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
   const reviewMembership = mode => perform(async () => {
     const key = selectionKey(items);
     try {
-      const control = await readControl(), current = await request(path), selectedMembers = await resolveSelection(items);
+      const control = await readControl(), current = await request(path);
       if (current?.capability !== 'manual-feeds-v1' || current.id !== feed.id || !validStoredReferences(current.members)) {
         throw new Error('Feed unavailable.');
       }
-      if (mode === 'add' && current.members.some(member => member.reference.source === 'local')) {
-        setStatus('Adding photos to a local feed is not supported yet.'); return;
+      if (mode === 'add' && localEligible && current.members.some(member => member.reference.source !== 'local')) {
+        setStatus('Local and Google photos cannot be mixed in a feed.'); return;
       }
+      if (mode === 'add' && !localEligible && current.members.every(member => member.reference.source === 'local')) {
+        setStatus('Local and Google photos cannot be mixed in a feed.'); return;
+      }
+      const prepared = mode === 'add' && localEligible ? await prepareLocalSelection(items[0]) : null;
+      const selectedMembers = prepared ? [prepared.reference] : await resolveSelection(items);
       if (currentKey.current !== key) { setStatus('Selection changed. Review it again.'); return; }
       const present = new Set(current.members.map(({reference}) => JSON.stringify([reference.source,reference.id])));
       if (mode === 'move') {
@@ -171,11 +184,13 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         present.has(JSON.stringify([member.source,member.id])) === (mode === 'remove'));
       const total = current.members.length + (mode === 'add' ? members.length : -members.length);
       if (total > 200) { setStatus('This feed would exceed the 200-photo limit.'); return; }
-      setMembershipReview({mode, key, revision:control.revision, members, other:selectedMembers.length - members.length, total});
-    } catch { setStatus('Could not review this selection. Refresh the feed and try again.'); }
+      setMembershipReview({mode, key, revision:control.revision, members, other:selectedMembers.length - members.length, total, sourceExpected:prepared?.sourceExpected});
+    } catch { setStatus(mode === 'add' && localEligible
+      ? 'Local preparation or review was not confirmed. Its reference may already have been saved; refresh and review before trying again.'
+      : 'Could not review this selection. Refresh the feed and try again.'); }
   });
   const changeMembership = () => perform(async () => {
-    if (!membershipReview || !eligible || currentKey.current !== membershipReview.key) {
+    if (!membershipReview || !(membershipReview.mode === 'add' ? addEligible : eligible) || currentKey.current !== membershipReview.key) {
       setStatus('Selection changed. Review it again.'); return;
     }
     const {mode,revision,total} = membershipReview, moving = mode === 'move', adding = mode === 'add';
@@ -186,7 +201,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     try {
       const suffix = moving ? '/members/move' : adding ? '/members' : '/members/remove';
       const payload = moving ? {member:membershipReview.member,position,expectedRevision:revision}
-        : {members:membershipReview.members,expectedRevision:revision};
+        : {members:membershipReview.members,expectedRevision:revision,...(adding && membershipReview.sourceExpected ? {sourceExpected:membershipReview.sourceExpected} : {})};
       const result = await request(path + suffix,
         {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
       if (moving) {
@@ -248,7 +263,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       const reasons = result.exclusionReasons && Object.entries(result.exclusionReasons)
         .map(([reason,count]) => `${count} ${exclusionLabels[reason]}`).join(' · ');
       setShowCacheCheck(true);
-      setStatus(`${result.resolved} of ${result.count} references resolved. Missing: ${result.missing} · ambiguous: ${result.ambiguous} · source unavailable: ${result.unavailable}.${result.local && !(result.local === 1 && result.count === 1) ? ' This local feed is not supported for playback.' : ''} ${result.visibleCount === null ? 'Feed visibility unavailable.' : `${result.visibleCount} of ${result.count} currently visible in this feed alone.`}${reasons ? ` Excluded: ${reasons}.` : ''} This does not verify photo files or provider connectivity; time, preferences and other feeds can change playback.`);
+      setStatus(`${result.resolved} of ${result.count} references resolved. Missing: ${result.missing} · ambiguous: ${result.ambiguous} · source unavailable: ${result.unavailable}.${result.local && result.local !== result.count ? ' This local feed is not supported for playback.' : ''} ${result.visibleCount === null ? 'Feed visibility unavailable.' : `${result.visibleCount} of ${result.count} currently visible in this feed alone.`}${reasons ? ` Excluded: ${reasons}.` : ''} This does not verify photo files or provider connectivity; time, preferences and other feeds can change playback.`);
     } catch { setStatus('Reference status unavailable.'); }
   });
   const inspectCache = () => perform(async () => {
@@ -266,7 +281,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     try {
       const result = await checkReferences();
       if (result.resolved !== result.count) { setStatus('Some references are unavailable or ambiguous; nothing selected.'); return; }
-      if (result.local && !(result.local === 1 && result.count === 1)) { setStatus('This local feed is not supported for playback; nothing selected.'); return; }
+      if (result.local && result.local !== result.count) { setStatus('This local feed is not supported for playback; nothing selected.'); return; }
       const selection = await onPlay(feed.id);
       setStatus(selection.hasPhotos
         ? 'Selected for this session. Photo files and restart persistence are not confirmed.'
@@ -330,7 +345,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
           Removes only references from this feed; original photos, ratings and comments stay unchanged.</p>}
       {currentKey.current !== membershipReview.key && <p role="alert">Selection changed; cancel and review again.</p>}
       {membershipReview.mode === 'remove' && membershipReview.total === 0 && <p role="alert">Keep at least one photo in this feed.</p>}
-      <button type="button" disabled={pending || !eligible || currentKey.current !== membershipReview.key
+      <button type="button" disabled={pending || !(membershipReview.mode === 'add' ? addEligible : eligible) || currentKey.current !== membershipReview.key
         || (membershipReview.mode === 'move' ? !validMovePosition(membershipReview)
           : !membershipReview.members.length || membershipReview.total === 0)} onClick={changeMembership}>
         {membershipReview.mode === 'move' ? 'Save photo order' : membershipReview.mode === 'add' ? 'Add reviewed photos' : 'Remove from this feed'}
@@ -339,8 +354,8 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         {membershipReview.mode === 'move' ? 'Cancel order' : membershipReview.mode === 'add' ? 'Cancel add' : 'Cancel remove'}
       </button>
     </div> : <>
-      <button type="button" disabled={pending || !eligible} onClick={() => reviewMembership('add')}
-        aria-label={`Review adding selection to ${feed.name}`}>Review adding selected</button>
+      <button type="button" disabled={pending || !addEligible} onClick={() => reviewMembership('add')}
+        aria-label={`Review adding selection to ${feed.name}`}>{localEligible ? 'Prepare local photo and review addition' : 'Review adding selected'}</button>
       <button type="button" disabled={pending || !eligible} onClick={() => reviewMembership('remove')}
         aria-label={`Review removing selection from ${feed.name}`}>Review removing selected</button>
       <button type="button" disabled={pending || !eligible || items.length !== 1} onClick={() => reviewMembership('move')}
@@ -448,12 +463,8 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
     busy.current = true; setState({kind:'preparing'});
     const preparedKey = draft ? null : key;
     try {
-      const members = draft ? draft.members : localEligible ? await (async () => {
-        const result = await post('/prepare-local-selection',{scope:items[0].observedScopeId,url:items[0].url});
-        if (result?.capability !== 'local-selection-v1' || result.reference?.source !== 'local'
-          || !validId(result.reference.id)) throw new Error('Local preparation unconfirmed.');
-        return [result.reference];
-      })() : await resolveSelection(items);
+      const members = draft ? draft.members : localEligible
+        ? [(await prepareLocalSelection(items[0])).reference] : await resolveSelection(items);
       const payload = { requestId: globalThis.crypto.randomUUID(), name: cleanName, members };
       const preview = await post('/preview', payload);
       if (preview?.capability !== 'manual-feeds-v1' || preview.name !== cleanName || preview.canCreate !== true
@@ -513,7 +524,7 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
         {catalog.feeds.map(feed => <ManualFeedControl key={feed.id} feed={feed}
           selected={selectedCategories.includes(`manual:${feed.id}`)} onPlay={onPlayManual} onStop={onStopManual}
           fallbackCategory={selectedCategories.length <= 1 ? fallbackCategory : null} onObserved={onObserved} onRenamed={onRenamed} onDeleted={onDeleted}
-          onDuplicate={duplicate} duplicateLocked={locked || state.kind === 'duplicate'} refresh={refresh} items={items} eligible={googleEligible} currentKey={currentKey} />)}
+          onDuplicate={duplicate} duplicateLocked={locked || state.kind === 'duplicate'} refresh={refresh} items={items} eligible={googleEligible} addEligible={eligible} localEligible={localEligible} currentKey={currentKey} />)}
       </ul>}
     </details>
     {!eligible && state.kind !== 'duplicate' && <p>Select Google photos from the retained cache or a saved manual feed, or one photo from a local pool.</p>}

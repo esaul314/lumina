@@ -1,6 +1,6 @@
 // @ts-check
 const express = require('express');
-const { decodeCreate, decodeGoogleMembers, normalizeManualName, isManualFeedId } = require('./services/manualFeedStore.js');
+const { decodeCreate, decodeGoogleMembers, decodeAppendMembers, normalizeManualName, isManualFeedId } = require('./services/manualFeedStore.js');
 const { validExclusionReasons } = require('./services/manualFeedService.js');
 const { isRecord, isManualReference } = require('./domain/manualFeedIdentity.js');
 
@@ -99,9 +99,11 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
       return res.status(400).json({code:'invalid',error:'Invalid local selection.'});
     }
     try {
-      const reference = requireSynchronous(service.prepareLocalSelection({scope,url}));
-      if (!isManualReference(reference) || reference.source !== 'local' || !isManualFeedId(reference.id)) throw new Error('Invalid local reference.');
-      res.json({capability:'local-selection-v1',reference:{source:'local',id:reference.id}});
+      const result = requireSynchronous(service.prepareLocalSelection({scope,url}));
+      const reference = result?.reference;
+      if (!isManualReference(reference) || reference.source !== 'local' || !isManualFeedId(reference.id)
+        || typeof result.sourceExpected !== 'string' || !/^[a-f0-9]{64}$/.test(result.sourceExpected)) throw new Error('Invalid local reference.');
+      res.json({capability:'local-selection-v1',reference:{source:'local',id:reference.id},sourceExpected:result.sourceExpected});
     } catch (error) { fail(res,error); }
   });
   router.post('/resolve-google-selection', (req, res) => {
@@ -193,13 +195,15 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
   });
   router.post('/:id/members', async (req, res) => {
     if (!available('append', res)) return;
-    const members = isRecord(req.body) ? decodeGoogleMembers(req.body.members) : null;
+    const members = isRecord(req.body) ? decodeAppendMembers(req.body.members) : null;
+    const local = members?.[0]?.source === 'local';
     if (!isManualFeedId(req.params.id) || !members || !validRevision(req.body.expectedRevision)
-      || Object.keys(req.body).some(key => !['members', 'expectedRevision'].includes(key))) {
+      || (local ? typeof req.body.sourceExpected !== 'string' || !/^[a-f0-9]{64}$/.test(req.body.sourceExpected) : req.body.sourceExpected !== undefined)
+      || Object.keys(req.body).some(key => !['members', 'expectedRevision', 'sourceExpected'].includes(key))) {
       return res.status(400).json({ code:'invalid', error:'Invalid manual feed additions.' });
     }
     return mutateAndRefresh(res, req.params.id, () => {
-      const result = requireSynchronous(service.append(req.params.id, members, req.body.expectedRevision));
+      const result = requireSynchronous(service.append(req.params.id, members, req.body.expectedRevision, req.body.sourceExpected));
       if (!isRecord(result) || result.id !== req.params.id || result.added !== members.length
         || typeof result.total !== 'number' || !validCount(result.total) || result.total < result.added || !validRevision(result.revision)) {
         throw new Error('Invalid manual feed additions result.');
@@ -295,7 +299,7 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
         || (Number.isSafeInteger(result.visibleCount) && result.visibleCount >= 0 && result.visibleCount <= members.length
           && members.every(member => member.status === 'resolved')
           && (members.every(member => member.reference.source === 'google')
-            || (members.length === 1 && members[0].reference.source === 'local'))
+            || members.every(member => member.reference.source === 'local'))
           && validExclusionReasons(result.exclusionReasons, members.length - result.visibleCount)))) {
         throw new Error('Invalid manual feed visibility.');
       }
