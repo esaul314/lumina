@@ -7510,13 +7510,13 @@ async function runDashboardFallbackAccess(browser) {
     await page.evaluate(() => { window.__socket.disconnect(); window.__socket.connect(); });
     await expect.poll(() => page.evaluate(() => window.__socket.connected)).toBe(true);
     await expect(control).toBeDisabled();
-    await expect(control).toHaveAccessibleDescription(/server does not support protected consent changes/i);
+    await expect(control).toHaveAccessibleDescription(/Unavailable until connected and settings are refreshed/i);
     fixture.broadcastStateSync();
-    await expect(control).toHaveAccessibleDescription(/server does not support protected consent changes/i);
+    await expect(control).toHaveAccessibleDescription(/Unavailable until connected and settings are refreshed/i);
     fixture.state.fallbackConsentRevision = 'not-a-revision';
     fixture.broadcastStateSync();
     await expect(control).toBeDisabled();
-    await expect(control).toHaveAccessibleDescription(/server does not support protected consent changes/i);
+    await expect(control).toHaveAccessibleDescription(/Unavailable until connected and settings are refreshed/i);
     assert.equal(patches.length, 0);
     fixture.state.fallbackConsentRevision = revision;
     fixture.broadcastStateSync();
@@ -7610,6 +7610,26 @@ async function runDashboardFallbackAccess(browser) {
     await afterReload.evaluate(button => button.click());
     assert.equal(patches.length, 3, 'reload must not replay or admit a new consent request');
     const unlock = page.getByRole('button', { name: 'Turn off fallback and unlock this switch' });
+    await expect(unlock).toBeEnabled();
+    // Even an uncertain recovery must not use a snapshot without a valid revision.
+    const beforeMissingRevision = fixture.state.fallbackConsentRevision;
+    fixture.state.fallbackConsentRevision = undefined;
+    await page.evaluate(() => { window.__socket.disconnect(); window.__socket.connect(); });
+    await expect.poll(() => page.evaluate(() => window.__socket.connected)).toBe(true);
+    await expect(unlock).toBeDisabled();
+    assert.equal(patches.length, 3, 'missing revision must not admit a consent request');
+    const [consentEpoch, consentSequence] = beforeMissingRevision.split(':');
+    assert.ok(BigInt(consentSequence) > 1n, 'fixture must have a prior same-epoch revision');
+    const stale = await page.evaluate(() => window.__state);
+    stale.fallbackConsentRevision = `${consentEpoch}:${BigInt(consentSequence) - 1n}`;
+    stale.allowOpenAiFallback = true;
+    stale.theme = 'Synthetic stale snapshot';
+    fixture.emitJob('state-sync', stale);
+    await expect.poll(() => page.evaluate(() => window.__state.theme)).toBe('Synthetic stale snapshot');
+    assert.equal(await page.evaluate(() => window.__state.allowOpenAiFallback), false, 'stale consent must not replace the newer result');
+    await expect(unlock).toBeDisabled();
+    fixture.state.fallbackConsentRevision = beforeMissingRevision;
+    fixture.broadcastStateSync();
     await expect(unlock).toBeEnabled();
     await page.route('**/api/state', async route => {
       if (route.request().method() !== 'PATCH') return route.continue();
@@ -7882,18 +7902,32 @@ async function runDashboardFallbackAccess(browser) {
     const control = page.getByRole('switch', { name: 'Allow Vision Fallback' });
     await expect(control).toBeEnabled();
     const oldRevision = fixture.state.fallbackConsentRevision;
+    fixture.state.fallbackConsentRevision = nextConsentRevision(oldRevision);
+    fixture.broadcastStateSync();
+    await expect.poll(() => page.evaluate(() => window.__state.fallbackConsentRevision)).toBe(fixture.state.fallbackConsentRevision);
     fixture.state.fallbackConsentRevision = '00000000-0000-4000-8000-000000000000:1';
     assert.notEqual(fixture.state.fallbackConsentRevision, oldRevision);
     fixture.state.allowOpenAiFallback = true;
     fixture.broadcastStateSync();
     await expect(control).toBeDisabled();
     await expect(control).toHaveAccessibleDescription(/displayed setting may be out of date/i);
+    fixture.state.fallbackConsentRevision = undefined;
     await page.evaluate(() => window.__socket.disconnect());
     await page.evaluate(() => window.__socket.connect());
+    await expect.poll(() => page.evaluate(() => window.__socket.connected)).toBe(true);
+    await expect(control).toBeDisabled();
+    const stalePreviousEpoch = await page.evaluate(() => window.__state);
+    stalePreviousEpoch.fallbackConsentRevision = oldRevision;
+    stalePreviousEpoch.theme = 'Stale prior epoch';
+    fixture.emitJob('state-sync', stalePreviousEpoch);
+    await expect.poll(() => page.evaluate(() => window.__state.theme)).toBe('Stale prior epoch');
+    await expect(control).toBeDisabled();
+    fixture.state.fallbackConsentRevision = '00000000-0000-4000-8000-000000000000:1';
+    fixture.broadcastStateSync();
     await expect(control).toBeEnabled();
     await expect(control).toHaveAttribute('aria-checked', 'true');
     assert.equal(await page.evaluate(() => window.__state.fallbackConsentRevision),
-      '00000000-0000-4000-8000-000000000000:1', 'first reconnect snapshot must admit the new server epoch');
+      '00000000-0000-4000-8000-000000000000:1', 'first valid reconnect snapshot must admit the new server epoch');
   }, landscapePhotos(), { actualStateRoute: true });
   await withFixture(browser, async ({fixture, page}) => {
     fixture.state.allowOpenAiFallback = true;
@@ -8483,7 +8517,7 @@ async function runRemoteConsentGuardProbe(browser) {
     await page.getByRole('button', {name:'System', exact:true}).click();
     const control = page.getByRole('switch', {name:'Allow Fallback API', exact:true});
     await expect(control).toBeDisabled();
-    await expect(page.getByText(/server does not support protected consent changes/)).toBeVisible();
+    await expect(page.getByText(/Unavailable until connected and settings are refreshed/)).toBeVisible();
     fixture.state.fallbackConsentRevision = revision;
     fixture.broadcastStateSync();
     await expect(control).toBeEnabled();

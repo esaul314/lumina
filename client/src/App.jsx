@@ -15,7 +15,7 @@ const mergeSocketConsent = (previous, next, firstSnapshot) => {
   if (!previous || !next) return next;
   const before = parseConsentRevision(previous.fallbackConsentRevision);
   const incoming = parseConsentRevision(next.fallbackConsentRevision);
-  if (!before || (firstSnapshot && (!incoming || before.epoch !== incoming.epoch))) return next;
+  if (!before || (firstSnapshot && incoming && before.epoch !== incoming.epoch)) return next;
   if (incoming && incoming.epoch === before.epoch && incoming.sequence >= before.sequence) return next;
   return {
     ...next,
@@ -35,14 +35,21 @@ window.__socket = socket;
 
 function App() {
   const [deviceMode, setDeviceMode] = useState(null); // 'tv' or 'remote'
-  const [state, setState] = useState(null);
+  // Keep snapshot and consent freshness in one React update so a late socket
+  // observation cannot make a retained newer consent value appear freshly read.
+  const [snapshot, setSnapshot] = useState({ value: null, fresh: false, epoch: null, conflict: false });
+  const { value: state, fresh: freshSnapshot } = snapshot;
+  const setState = update => setSnapshot(previous => ({
+    ...previous,
+    value: typeof update === 'function' ? update(previous.value) : update
+  }));
+  const setFreshSnapshot = fresh => setSnapshot(previous => ({ ...previous, fresh }));
   const setClientState = update => setState(previous => {
     const next = typeof update === 'function' ? update(previous) : update;
     return mergeSocketConsent(previous, next, false);
   });
   const [connectionInfo, setConnectionInfo] = useState({ localIps: [], port: 5000 });
   const [connected, setConnected] = useState(false);
-  const [freshSnapshot, setFreshSnapshot] = useState(false);
   const [isKioskSession] = useState(() => new URLSearchParams(window.location.search).get('mode') === 'tv');
 
   useEffect(() => {
@@ -65,12 +72,8 @@ function App() {
     }
 
     // 2. Setup Socket Connection Listeners
-    let firstSnapshot = true, supportsConsentRevision = false, socketEpoch = null, epochConflict = false;
     socket.on('connect', () => {
-      firstSnapshot = true;
-      supportsConsentRevision = false;
-      socketEpoch = null;
-      epochConflict = false;
+      setSnapshot(previous => ({ ...previous, fresh: false, epoch: null, conflict: false }));
       setConnected(true);
       console.log('Connected to Lumina Sync Server');
     });
@@ -83,22 +86,28 @@ function App() {
 
     socket.on('state-sync', (syncedState) => {
       const next = normalizeSnapshotResponse(syncedState);
-      if (!next || typeof next !== 'object' || typeof next.allowOpenAiFallback !== 'boolean' || epochConflict) {
-        setFreshSnapshot(false);
-        return;
-      }
-      const first = firstSnapshot, parsed = parseConsentRevision(next.fallbackConsentRevision);
-      const validRevision = Boolean(parsed);
-      firstSnapshot = false;
-      if (!first && socketEpoch && parsed && parsed.epoch !== socketEpoch) {
-        epochConflict = true;
-        setFreshSnapshot(false);
-        return;
-      }
-      if (first || validRevision) supportsConsentRevision = validRevision;
-      if (first || (!socketEpoch && parsed)) socketEpoch = parsed?.epoch || null;
-      setState(previous => mergeSocketConsent(previous, next, first));
-      setFreshSnapshot(!supportsConsentRevision || validRevision);
+      setSnapshot(previous => {
+        if (!next || typeof next !== 'object' || typeof next.allowOpenAiFallback !== 'boolean' || previous.conflict) {
+          return { ...previous, fresh: false };
+        }
+        const parsed = parseConsentRevision(next.fallbackConsentRevision);
+        if (!parsed) {
+          // Other controls remain usable, but unversioned consent is never fresh.
+          return { ...previous, value: mergeSocketConsent(previous.value, next, false), fresh: false };
+        }
+        const before = parseConsentRevision(previous.value?.fallbackConsentRevision);
+        const stale = before && before.epoch === parsed.epoch && parsed.sequence < before.sequence;
+        if (stale) return { ...previous, value: mergeSocketConsent(previous.value, next, false) };
+        if (previous.epoch && parsed.epoch !== previous.epoch) {
+          return { ...previous, fresh: false, conflict: true };
+        }
+        return {
+          ...previous,
+          value: mergeSocketConsent(previous.value, next, !previous.epoch),
+          fresh: true,
+          epoch: parsed.epoch
+        };
+      });
     });
 
     const photoEventHandlers = ['photo-update', 'second-photo-update'].map((event) => {
