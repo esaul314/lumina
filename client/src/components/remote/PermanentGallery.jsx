@@ -22,7 +22,7 @@ function GalleryImage({ photo, expanded = false }) {
   </div>;
 }
 
-const defaultQuery = { q: '', sort: 'stored', score: 'any', scoreMin: 'any', scoreMax: 'any', membership: 'any', orientation: 'any', source: 'any', exclusion: 'all', commentPresence: 'any', privateCommentSearch: false };
+const defaultQuery = { q: '', sort: 'stored', creationYear: 'any', score: 'any', scoreMin: 'any', scoreMax: 'any', membership: 'any', orientation: 'any', source: 'any', exclusion: 'all', commentPresence: 'any', privateCommentSearch: false };
 const sortOptions = [['stored','Stored order'],['title','Title A–Z'],['title-desc','Title Z–A'],['author','Author A–Z'],['author-desc','Author Z–A'],['pool','Pool A–Z'],['pool-desc','Pool Z–A'],['score','Saved score low–high'],['score-desc','Saved score high–low'],['captured','Google creation: oldest first'],['captured-desc','Google creation: newest first'],['added','Added to Lumina: oldest first'],['added-desc','Added to Lumina: newest first']];
 const scoreOptions = [['any','Any score state'],['scored','Scored'],['unrated','Unrated'],['unknown','Unknown / invalid'],...Array.from({length:10},(_,i)=>[String(i+1),String(i+1)])];
 const membershipOptions = [['any','Any membership'],['true','Permanent'],['false','Not permanent'],['unknown','Unknown membership']];
@@ -40,6 +40,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
   const lastScopeRequest = useRef(scopeRequest);
   const [result, setResult] = useState({ status: 'loading' });
   const [draftQuery, setDraftQuery] = useState('');
+  const [draftYear, setDraftYear] = useState('');
   const [selected, setSelected] = useState(null);
   const [quickUrl, setQuickUrl] = useState(null), quickId = useId();
   const quickFocus = useRef(null), quickUrlRef = useRef(quickUrl), ratingButtons = useRef(new Map());
@@ -55,7 +56,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
   // ponytail: a query transition invalidates the only pending observation, without a second store.
   const cancelPreview = () => { pendingPreview.current?.abort(); pendingPreview.current = null; setMatchPreview(null); };
   useEffect(() => () => pendingPreview.current?.abort(), []);
-  const queryContext = value => ({ scope: value.scope, q: value.q, sort: value.sort, score: value.score, scoreMin: value.scoreMin, scoreMax: value.scoreMax, membership: value.membership, orientation: value.orientation, source: value.source, exclusion: value.exclusion, commentPresence: value.commentPresence, ...(value.privateCommentSearch ? {privateCommentSearch:true} : {}) });
+  const queryContext = value => ({ scope: value.scope, q: value.q, sort: value.sort, creationYear: value.creationYear, score: value.score, scoreMin: value.scoreMin, scoreMax: value.scoreMax, membership: value.membership, orientation: value.orientation, source: value.source, exclusion: value.exclusion, commentPresence: value.commentPresence, ...(value.privateCommentSearch ? {privateCommentSearch:true} : {}) });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -75,6 +76,9 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
         if ((request.scoreMin !== 'any' && data.scoreMin !== request.scoreMin)
           || (request.scoreMax !== 'any' && data.scoreMax !== request.scoreMax)) {
           throw new Error('Saved-score range is unavailable on this server.');
+        }
+        if (request.creationYear !== 'any' && data.creationYear !== request.creationYear) {
+          throw new Error('Google creation-year filter is unavailable on this server.');
         }
         if (request.orientation !== 'any' && data.orientation !== request.orientation) {
           throw new Error('Recorded orientation filter is unavailable on this server.');
@@ -262,6 +266,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
     request.q && ['Search', request.q],
     request.privateCommentSearch && ['Search mode', 'Private comments'],
     request.sort !== defaultQuery.sort && ['Sort', sortOptions.find(([value])=>value===request.sort)?.[1] ?? request.sort],
+    request.creationYear !== 'any' && ['Google creation year (UTC)', request.creationYear],
     request.score !== defaultQuery.score && ['Score', scoreOptions.find(([value])=>value===request.score)?.[1] ?? request.score],
     request.scoreMin !== 'any' && ['Minimum score', request.scoreMin],
     request.scoreMax !== 'any' && ['Maximum score', request.scoreMax],
@@ -300,6 +305,12 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
           <label>Sort images<select aria-label="Sort images" value={request.sort} onChange={event => changeContext({ sort: event.target.value })}>
             {sortOptions.map(([value,label])=><option key={value} value={value}>{label}</option>)}
           </select></label>
+          <form onSubmit={event => { event.preventDefault(); changeContext({creationYear:draftYear || 'any'}); }}>
+            <label>Google creation year (UTC)<input type="text" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} value={draftYear} onChange={event => setDraftYear(event.target.value)} placeholder="Any year" /></label>
+            <button type="submit">Apply year</button>
+            {draftYear !== (request.creationYear === 'any' ? '' : request.creationYear) && <small>Year draft not applied.</small>}
+            <small>Uses Google-reported creation time; unknown dates are excluded when a year is set.</small>
+          </form>
           <label>Saved score<select aria-label="Saved score" value={request.score} onChange={event => changeContext({ score: event.target.value })}>
             {scoreOptions.map(([value,label])=><option key={value} value={value}>{label}</option>)}
           </select></label>
@@ -349,7 +360,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
         <details className="gallery-help">
           <summary>About this library</summary>
           <p>Browsing and selection never change playback or saved images. Explicit inspector saves can edit supported local curation.</p>
-          <p>Normal search matches saved title, author, pool and recorded source. Private-comment mode searches only local saved comments, sends terms in the request body rather than the URL, and clears the search when modes change. All words must match (up to 12). The source field may be defaulted, missing or unverified; it is never inferred from URLs and does not establish provider availability. Date search is not supported. Added dates describe recorded Lumina acquisition, not when a photo was taken; missing sort values appear last.</p>
+          <p>Normal search matches saved title, author, pool and recorded source. Private-comment mode searches only local saved comments, sends terms in the request body rather than the URL, and clears the search when modes change. All words must match (up to 12). The source field may be defaulted, missing or unverified; it is never inferred from URLs and does not establish provider availability. The year filter uses Google-reported creation time in UTC, not a guaranteed capture date. Added dates describe recorded Lumina acquisition, not when a photo was taken; missing sort values appear last.</p>
           <p>Saved scores do not establish human provenance. Orientation is recorded metadata, not a fresh image measurement; square images may be recorded as landscape, and unknown does not imply a shape. Membership uses strict booleans. Known exclusions are not complete playback eligibility. Google cache presence is not connectivity.</p>
           <p>Selection lasts while Gallery is open. Closing it or reloading clears selection. Exact URLs are temporary keys, not durable identities; selecting alone does not create a feed.</p>
         </details>
@@ -358,7 +369,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
     {(appliedQuery.length > 0 || draftQuery !== '') && <div className="gallery-active-query" aria-label="Applied gallery query">
       <div>{appliedQuery.map(([label,value])=><span key={label}>{label}: {value}</span>)}
         {draftQuery !== request.q && <small>Search draft not applied.</small>}</div>
-      <button onClick={() => { setDraftQuery(''); changeContext(defaultQuery); }}>Reset search and filters</button>
+      <button onClick={() => { setDraftQuery(''); setDraftYear(''); changeContext(defaultQuery); }}>Reset search and filters</button>
     </div>}
     <section className="gallery-selection" aria-label="Temporary image selection">
       <div className="gallery-selection-toolbar">

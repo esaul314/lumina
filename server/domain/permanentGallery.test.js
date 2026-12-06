@@ -21,7 +21,7 @@ test('permanent projection ignores feed selection, retains exclusions, exact ded
 });
 
 test('page decode rejects arrays, coercions, fractions, zero, unsafe values and oversized responses', () => {
-  assert.deepEqual(galleryPageRequest({}), { page: 1, pageSize: 24, scope: 'permanent', q: '', sort: 'stored', score: 'any', scoreMin: 'any', scoreMax: 'any', membership: 'any', orientation: 'any', source: 'any', exclusion: 'all', commentPresence: 'any' });
+  assert.deepEqual(galleryPageRequest({}), { page: 1, pageSize: 24, scope: 'permanent', q: '', sort: 'stored', creationYear: 'any', score: 'any', scoreMin: 'any', scoreMax: 'any', membership: 'any', orientation: 'any', source: 'any', exclusion: 'all', commentPresence: 'any' });
   for (const value of ['', '0', '-1', '1.2', '1e2', 'Infinity', '9007199254740992', ['1'], {}, 1, null]) {
     assert.equal(galleryPageRequest({ page: value }), null);
   }
@@ -665,6 +665,56 @@ test('gallery orders recorded Google creation times without substituting acquisi
   const local=projectPermanentGallery({collections,scope:'local:Other',page:1,pageSize:24,sort:'captured'}).photos[0];
   assert.equal(Object.hasOwn(local,'capturedAt'),false);
   assert.deepEqual({collections,googlePhotos},before);
+});
+
+test('gallery narrows to a Google-reported creation year in UTC', () => {
+  const googlePhotos=[
+    {url:'one',source:'google_photos',createTime:'2021-01-01T00:30:00+01:00',rating:4},
+    {url:'two',source:'google_photos',createTime:'2020-06-01T00:00:00Z',rating:7},
+    {url:'next',source:'google_photos',createTime:'2021-01-01T00:00:00Z',rating:4},
+    {url:'unknown',source:'google_photos',createTime:'invalid'},
+    {url:'other',source:'other',createTime:'2020-01-01T00:00:00Z'}
+  ];
+  const input={collections:{},googlePhotos,scope:'google-cache',page:1,pageSize:24};
+  const before=structuredClone(googlePhotos);
+  assert.equal(galleryPageRequest({creationYear:'2020'}).creationYear,'2020');
+  assert.equal(galleryPageRequest({}).creationYear,'any');
+  for(const value of ['', '20', '20200', '20x0', ['2020'], null]) assert.equal(galleryPageRequest({creationYear:value}),null);
+  const all=projectPermanentGallery(input);
+  assert.equal(all.matching,5);
+  const filtered=projectPermanentGallery({...input,creationYear:'2020'});
+  assert.equal(filtered.creationYear,'2020');
+  assert.deepEqual(filtered.photos.map(row=>row.url),['one','two']);
+  assert.equal(projectPermanentGallery({...input,creationYear:'2020',scoreMin:'5'}).matching,1);
+  assert.equal(projectPermanentGallery({...input,creationYear:'2020',q:'not present'}).matching,0);
+  assert.deepEqual(googlePhotos,before);
+});
+
+test('gallery HTTP and selection preview share the creation-year filter', async () => {
+  const filename=path.join(__dirname,'../routes.js'),module={exports:{}},nativeRequire=createRequire(filename);
+  const googlePhotos=[
+    {url:'old',title:'Old',source:'google_photos',createTime:'2020-01-01T00:00:00Z'},
+    {url:'new',title:'New',source:'google_photos',createTime:'2024-01-01T00:00:00Z'},
+    {url:'unknown',title:'Unknown',source:'google_photos'}
+  ];
+  compileFunction(fs.readFileSync(filename,'utf8'),['module','require'],{filename})(module,
+    name=>name==='./services/googlePhotos.js'?{getCachedMediaItems:()=>googlePhotos}:name==='./services/weather.js'?{}:nativeRequire(name));
+  const app=require('express')(),state={currentCategory:'Other',photosList:[],excludedKeywords:[]};
+  module.exports({app,state,collections:{},getWeatherData:()=>null,setWeatherData:()=>assert.fail(),
+    io:{emit:()=>assert.fail()},port:0,dispatchCommand:()=>assert.fail()});
+  const server=app.listen(0,'127.0.0.1');
+  try {
+    await new Promise(resolve=>server.once('listening',resolve));
+    const origin=`http://127.0.0.1:${server.address().port}`;
+    for(const suffix of ['permanent-gallery','permanent-gallery-selection']) {
+      const response=await fetch(origin+'/api/admin/'+suffix+'?scope=google-cache&creationYear=2020');
+      assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store');
+      const body=await response.json();assert.equal(body.creationYear,'2020');assert.equal(body.matching,1);
+      assert.deepEqual(body.photos.map(photo=>photo.url),['old']);
+    }
+    assert.equal((await fetch(origin+'/api/admin/permanent-gallery?creationYear=20')).status,400);
+    assert.equal((await fetch(origin+'/api/admin/permanent-gallery-selection?creationYear=2020&creationYear=2021')).status,400);
+  } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
 
 test('gallery orientation filter uses only recorded metadata before paging', () => {

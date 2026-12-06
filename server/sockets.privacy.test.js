@@ -156,35 +156,45 @@ test('photo edit socket acknowledgement reports failure without exposing error t
   assert.deepEqual(await emit(), {success:true});
  });
 
-test('category socket contains a failed save and an identical retry persists', async t => {
-  const { createActiveCategoryDispatcher } = require('./config/activeCategories.js');
-  const state = { currentCategory:'A' }, saved = ['A'];
-  let fail = true, notify;
-  const dispatchCommand = createActiveCategoryDispatcher({
-    dispatchCommand: async command => {
-      state.currentCategory = command.payload.categories;
-      return { snapshot: { playback: { selectedCategories: [state.currentCategory] } } };
+test('category REST reports failed save and an identical retry persists', async t => {
+  const {createActiveCategoryDispatcher}=require('./config/activeCategories.js');
+  const state={currentCategory:'A'},saved=['A']; let fail=true;
+  const dispatchCommand=createActiveCategoryDispatcher({
+    dispatchCommand:async command=>{
+      state.currentCategory=command.payload.categories;
+      return {snapshot:{playback:{selectedCategories:[state.currentCategory]}},reducerResult:{effects:[{type:'refresh-active-feed'}]}};
     },
-    save: categories => {
-      if (fail) { fail = false; notify('failed'); throw new Error('save unconfirmed'); }
-      saved.splice(0, saved.length, ...categories);
-      notify('saved');
-    }
+    save:categories=>{if(fail){fail=false;throw new Error('save unconfirmed');}saved.splice(0,saved.length,...categories);}
   });
-  const server = http.createServer(), io = new Server(server);
-  loadSockets(async () => '')({ io, state, collections:{A:[],B:[]}, getLocalIpAddresses:()=>[], port:0, dispatchCommand });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const client = connect(`http://127.0.0.1:${server.address().port}`, { reconnection:false });
-  t.after(async () => { client.disconnect(); await new Promise(resolve => io.close(resolve)); });
-  await new Promise((resolve, reject) => { client.once('connect', resolve); client.once('connect_error', reject); });
-  const select = () => {
-    const result = new Promise(resolve => { notify = resolve; });
-    client.emit('change-category', 'B');
-    return result;
-  };
-  assert.equal(await select(), 'failed');
-  assert.equal(state.currentCategory, 'B', 'memory may already have changed');
-  assert.deepEqual(saved, ['A'], 'failure must not be mistaken for a saved selection');
-  assert.equal(await select(), 'saved');
-  assert.deepEqual(saved, ['B'], 'an identical explicit retry attempts persistence again');
+  const routesPath=path.join(__dirname,'routes.js'),module={exports:{}},routesRequire=createRequire(routesPath);
+  compileFunction(fs.readFileSync(routesPath,'utf8'),['module','require'],{filename:routesPath})(module,
+    name=>name==='./services/googlePhotos.js'?{}:name==='./services/weather.js'?{}:routesRequire(name));
+  const app=require('express')();app.use(require('express').json());
+  module.exports({app,state,collections:{A:[],B:[]},dispatchCommand,getWeatherData:()=>null,setWeatherData:()=>{}});
+  const server=app.listen(0,'127.0.0.1');
+  t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));});
+  await new Promise(resolve=>server.once('listening',resolve));
+  const url='http://127.0.0.1:'+server.address().port+'/api/state/categories';
+  const select=()=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({category:'B'})});
+  const first=await select();assert.equal(first.status,500);
+  assert.equal(state.currentCategory,'B');assert.deepEqual(saved,['A']);
+  const second=await select();assert.equal(second.status,200);assert.deepEqual(saved,['B']);
+});
+
+test('obsolete category and preview sockets cannot dispatch while other commands remain', async t => {
+  const calls=[],registered=[],server=http.createServer(),io=new Server(server);
+  loadSockets(async()=> '')({io,state:{},collections:{},getLocalIpAddresses:()=>[],port:0,
+    dispatchCommand:async command=>{calls.push(command);}});
+  io.on('connection',socket=>{
+    registered.push(socket.listenerCount('change-category'),socket.listenerCount('set-active-photo'),socket.listenerCount('next-photo'));
+    socket.on('fixture-barrier',ack=>setImmediate(ack));
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const client=connect('http://127.0.0.1:'+server.address().port,{reconnection:false});
+  t.after(async()=>{client.disconnect();await new Promise(resolve=>io.close(resolve));});
+  await new Promise((resolve,reject)=>{client.once('connect',resolve);client.once('connect_error',reject);});
+  client.emit('change-category','B');
+  client.emit('set-active-photo',{url:'fixture'});
+  await new Promise((resolve,reject)=>client.timeout(2000).emit('fixture-barrier',error=>error?reject(error):resolve()));
+  assert.deepEqual(registered,[0,0,1]);assert.deepEqual(calls,[]);
 });

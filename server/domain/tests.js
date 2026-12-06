@@ -17,7 +17,6 @@ const {
   decodeAdvancePhotoCommand,
   decodeAddPoolCommand,
   decodeCategorySelectionFromHttp,
-  decodeCategorySelectionFromSocket,
   decodeDeletePoolCommand,
   decodePoolFeedConfigCommand,
   decodePoolKeywordsCommand,
@@ -3581,16 +3580,10 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
   });
 
   assertTest('shared durable socket command specs centralize current event decoding', () => {
-    const categorySpec = findSocketCommandSpec('change-category');
+    assert.strictEqual(findSocketCommandSpec('change-category'), null);
     const nextPhotoSpec = findSocketCommandSpec('next-photo');
     const brokenPhotoSpec = findSocketCommandSpec('mark-photo-broken');
 
-    assert.deepStrictEqual(categorySpec?.decode(' Scenic Nature,Liminal Spaces '), {
-      type: 'select-categories',
-      payload: {
-        categories: ' Scenic Nature,Liminal Spaces '
-      }
-    });
     assert.deepStrictEqual(nextPhotoSpec?.decode(), {
       type: 'advance-photo',
       payload: {
@@ -6606,14 +6599,10 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     assert.deepStrictEqual(result.effects.map(effect => effect.type), ['persist']);
   });
 
-  assertTest('REST and socket adapters decode the same category command', () => {
-    const httpCommand = decodeCategorySelectionFromHttp({ category: 'Liminal Space,AI Creation' });
-    const socketCommand = decodeCategorySelectionFromSocket('Liminal Space,AI Creation');
-    assert.deepStrictEqual(httpCommand, socketCommand);
-
-    const httpResult = reduceDomainCommand(createState(), httpCommand, { now: new Date('2026-06-27T12:00:00'), rng: () => 0.1 });
-    const socketResult = reduceDomainCommand(createState(), socketCommand, { now: new Date('2026-06-27T12:00:00'), rng: () => 0.1 });
-    assert.deepStrictEqual(httpResult.nextState.playback, socketResult.nextState.playback);
+  assertTest('REST decodes category selections into the shared command', () => {
+    assert.deepStrictEqual(decodeCategorySelectionFromHttp({ category: 'Liminal Space,AI Creation' }), {
+      type: 'select-categories', payload: { categories: 'Liminal Space,AI Creation' }
+    });
   });
 
   assertTest('REST and socket adapters decode the same pool lifecycle commands', () => {

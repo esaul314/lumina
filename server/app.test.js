@@ -2931,7 +2931,10 @@ test('preview route refuses premium aliases and accepts eligible stored photos',
   const premium = { url: 'premium', source: 'unsplash', premium: true };
   app.curatedCollections.A = [eligible, premium];
   Object.assign(h.state, { currentCategory: 'A', photosList: [eligible, premium], activePhoto: eligible });
-  const dispatcher = require('./domain/dispatch.js').createDomainDispatcher({ ...h.captured.domain, refreshActiveFeed() {} });
+  const externalCollections = {};
+  const dispatcher = require('./domain/dispatch.js').createDomainDispatcher({
+    ...h.captured.domain, refreshActiveFeed() {}, getRuntimeContext: () => ({ externalCollections })
+  });
   const routeFile = path.join(__dirname, 'routes.js'), nativeRequire = createRequire(routeFile), routeModule = { exports: {} };
   compileFunction(fs.readFileSync(routeFile, 'utf8'), ['module', 'require'], { filename: routeFile })(routeModule,
     name => name === './services/googlePhotos.js' ? { getCachedMediaItems: () => [] }
@@ -2950,6 +2953,18 @@ test('preview route refuses premium aliases and accepts eligible stored photos',
   assert.equal(h.state.activePhoto.url, 'eligible');
   assert.equal((await invoke({ url: 'eligible', title: 'Untrusted' })).status, 200);
   assert.equal(h.state.activePhoto.title, 'Stored');
+  const shared = { url: 'shared', title: 'Local' };
+  app.curatedCollections.A.push(shared);
+  h.state.photosList.push(shared);
+  externalCollections.External = [{ url: 'shared', source: 'unsplash', premium: true }];
+  const photoUpdates = () => h.effects.filter(([kind, event]) => kind === 'emit' && event === 'photo-update').length;
+  const beforeUpdates = photoUpdates();
+  assert.equal((await invoke({ url: 'shared' })).status, 404);
+  assert.equal(h.state.activePhoto.url, 'eligible');
+  assert.equal(photoUpdates(), beforeUpdates, 'a refused preview must not emit a photo update');
+  delete externalCollections.External;
+  assert.equal((await invoke({ url: 'shared' })).status, 200);
+  assert.equal(h.state.activePhoto.title, 'Local');
 });
 
 
@@ -3700,4 +3715,25 @@ test('Gallery browses a disabled manual feed through the real application owner 
   response=await read(); body=await response.json();
   assert.equal(body.status,'unavailable'); assert.deepEqual(body.photos,[]);
   assert.deepEqual(dispatches,[]);
+});
+
+test('environment history exports only through the current route', async () => {
+  const filename=path.join(__dirname,'routes.js'),module={exports:{}},nativeRequire=require('node:module').createRequire(filename);
+  compileFunction(fs.readFileSync(filename,'utf8'),['module','require'],{filename})(module,
+    name=>name==='./services/googlePhotos.js'?{}:name==='./services/weather.js'?{}:nativeRequire(name));
+  const app=require('express')(), calls=[];
+  module.exports({app,state:{},collections:{},getWeatherData:()=>null,setWeatherData:()=>assert.fail(),
+    getEnvironmentHistory:async query=>{calls.push(['json',query.limit]);return [{value:24}];},
+    exportEnvironmentHistory:async query=>{calls.push(['csv',query.limit]);return 'value\n24\n';}});
+  const server=app.listen(0,'127.0.0.1');
+  try {
+    await new Promise(resolve=>server.once('listening',resolve));
+    const origin='http://127.0.0.1:'+server.address().port;
+    const json=await fetch(origin+'/api/environment/history/export?limit=2');
+    assert.equal(json.status,200);assert.deepEqual(await json.json(),{readings:[{value:24}]});
+    const csv=await fetch(origin+'/api/environment/history/export?format=csv&limit=2');
+    assert.equal(csv.status,200);assert.match(csv.headers.get('content-type'),/^text\/csv/);assert.equal(await csv.text(),'value\n24\n');
+    assert.equal((await fetch(origin+'/api/environment/export?format=csv')).status,404);
+    assert.deepEqual(calls,[['json','2'],['csv','2']]);
+  } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });

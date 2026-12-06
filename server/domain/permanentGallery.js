@@ -39,13 +39,14 @@ const decodeFilters = query => {
 /** Validate bounded lexical queries, never regex or private fields. @param {Record<string, unknown>} query */
 const galleryPageRequest = query => {
   const page = pageInteger(query.page, 1), pageSize = pageInteger(query.pageSize, 24);
-  const { scope = 'permanent', q = '', sort = 'stored' } = query;
+  const { scope = 'permanent', q = '', sort = 'stored', creationYear = 'any' } = query;
   const filters = decodeFilters(query);
   if (!filters || page === null || pageSize === null || pageSize > 60 || typeof scope !== 'string' || scope.length > 1024
     || typeof q !== 'string' || q.length > 200 || normalize(q).length > 200
-    || normalize(q).split(' ').length > 12 || typeof sort !== 'string' || !sorts.includes(sort)) return null;
+    || normalize(q).split(' ').length > 12 || typeof sort !== 'string' || !sorts.includes(sort)
+    || typeof creationYear !== 'string' || !/^(?:any|[0-9]{4})$/.test(creationYear)) return null;
   if (filters.scoreMin !== 'any' && filters.scoreMax !== 'any' && Number(filters.scoreMin) > Number(filters.scoreMax)) return null;
-  return { page, pageSize, scope, q: normalize(q), sort, ...filters };
+  return { page, pageSize, scope, q: normalize(q), sort, creationYear, ...filters };
 };
 
 /** Explicit owner keys avoid collisions; zero Google rows do not prove an empty cache.
@@ -73,10 +74,10 @@ const lexical = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
 /**
  * Shared scope/query projection; never playback filtering or durable identities.
- * @param {{collections: Record<string, unknown>, googlePhotos?: unknown[], manualGallery?: {scopes:{id:string,label:string,status:string}[],photos:unknown[]}, excludedKeywords?: unknown, page: number, pageSize: number, scope?: string, q?: string, sort?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, commentKeys?: Set<string>, privateCommentEntries?: Map<string,string>}} input
+ * @param {{collections: Record<string, unknown>, googlePhotos?: unknown[], manualGallery?: {scopes:{id:string,label:string,status:string}[],photos:unknown[]}, excludedKeywords?: unknown, page: number, pageSize: number, scope?: string, q?: string, sort?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, creationYear?: string, commentKeys?: Set<string>, privateCommentEntries?: Map<string,string>}} input
  */
 const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery = { scopes: [], photos: [] }, excludedKeywords, page, pageSize,
-  scope = 'permanent', q = '', sort = 'stored', score = 'any', scoreMin = 'any', scoreMax = 'any', membership = 'any', orientation = 'any', source:sourceFilter = 'any', exclusion = 'all', commentPresence = 'any', commentKeys, privateCommentEntries }) => {
+  scope = 'permanent', q = '', sort = 'stored', score = 'any', scoreMin = 'any', scoreMax = 'any', membership = 'any', orientation = 'any', source:sourceFilter = 'any', exclusion = 'all', commentPresence = 'any', creationYear = 'any', commentKeys, privateCommentEntries }) => {
   if (commentPresence !== 'any' && !(commentKeys instanceof Set)) throw new Error('Comment presence unavailable.');
   const scopes = galleryScopes(collections, googlePhotos, manualGallery.scopes);
   const source = scopes.find(item => item.id === scope);
@@ -99,6 +100,10 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery
       exclusions: [photo.rating === 1 && 'Banned rating', photo.isBroken && 'Marked broken',
         matchesExcludedKeywords(excludedKeywords, photo) && 'Excluded keyword'].filter(Boolean)
     })) : []);
+  // Google Picker documents createTime as media creation, not Lumina acquisition.
+  /** @param {{sourceClass:string,rawCaptureTime:unknown}} row @returns {string|null} */
+  const captureTime = row => row.sourceClass === 'google_photos' && typeof row.rawCaptureTime === 'string' && row.rawCaptureTime.trim()
+    ? normalizePhotoAddedAt(row.rawCaptureTime) : null;
   const tokens = searchKey(q).split(' ').filter(Boolean);
   const filtered = rows.filter(row => {
     // ponytail: avoid Unicode folding for the common unfiltered gallery.
@@ -107,7 +112,8 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery
       ? searchKey(commentKey === null ? '' : privateCommentEntries.get(commentKey) ?? '')
       : searchKey([row.sortTitle, row.author, row.pool, row.searchSource].filter(Boolean).join(' '));
     const presence = commentKey === null ? 'unknown' : commentKeys?.has(commentKey) ? 'present' : 'absent';
-    return (commentPresence === 'any' || commentPresence === presence)
+    return (creationYear === 'any' || captureTime(row)?.slice(0, 4) === creationYear)
+      && (commentPresence === 'any' || commentPresence === presence)
       && tokens.every(token => text.includes(token))
       && (score === 'any' || score === row.scoreState || score === String(row.savedScore))
       && (scoreMin === 'any' && scoreMax === 'any' || row.savedScore !== null
@@ -120,10 +126,6 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery
         : exclusion === 'none' ? row.exclusions.length === 0
           : row.exclusions.includes(exclusionLabels[/** @type {keyof typeof exclusionLabels} */ (exclusion)])));
   });
-  // Google Picker documents createTime as media creation, not Lumina acquisition.
-  /** @param {{sourceClass:string,rawCaptureTime:unknown}} row @returns {string|null} */
-  const captureTime = row => row.sourceClass === 'google_photos' && typeof row.rawCaptureTime === 'string' && row.rawCaptureTime.trim()
-    ? normalizePhotoAddedAt(row.rawCaptureTime) : null;
   const field = sort.split('-')[0], direction = sort.endsWith('-desc') ? -1 : 1;
   /** @param {unknown} value */
   const acquisitionTime = value => {
@@ -148,7 +150,7 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery
   const total = rows.length, matching = sorted.length, pages = Math.max(1, Math.ceil(matching / pageSize));
   const currentPage = Math.min(page, pages);
   return {
-    scope, status, scopes, q, sort, score, scoreMin, scoreMax, membership, orientation, source:sourceFilter, exclusion, commentPresence, page: currentPage, pageSize, total, matching, pages,
+    scope, status, scopes, q, sort, creationYear, score, scoreMin, scoreMax, membership, orientation, source:sourceFilter, exclusion, commentPresence, page: currentPage, pageSize, total, matching, pages,
     photos: sorted.slice((currentPage - 1) * pageSize, currentPage * pageSize)
       .map(({ sortTitle: _sortTitle, searchSource: _searchSource, sourceClass, rawAddedAt, rawCaptureTime, ...photo }) => {
         const addedAt = normalizePhotoAddedAt(rawAddedAt);

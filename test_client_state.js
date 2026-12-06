@@ -761,7 +761,7 @@ async function runClientStateTests({
   assertTest('socket command-family interpreter keeps its declared vocabulary closed', () => {
     const decode = (payload) => ({ type: 'select-categories', payload });
     assert.deepStrictEqual(interpretSocketFamily({ family: 'state-patch', event: 'change-theme' }), { event: 'change-theme' });
-    assert.deepStrictEqual(interpretSocketFamily({ family: 'durable-command', event: 'change-category', decode }).decode(['Scenic Nature']), {
+    assert.deepStrictEqual(interpretSocketFamily({ family: 'durable-command', event: 'fixture-command', decode }).decode(['Scenic Nature']), {
       type: 'select-categories', payload: ['Scenic Nature']
     });
     assert.deepStrictEqual(interpretSocketFamily({ family: 'unknown-family', event: 'custom' }), { event: 'custom' });
@@ -776,7 +776,6 @@ async function runClientStateTests({
     }
   });
 
-  await dispatchHarness.socketHandlers['change-category']('Scenic Nature,Liminal Spaces');
   await dispatchHarness.socketHandlers['rate-photo']({ url: 'land-1', rating: 7 });
   await dispatchHarness.socketHandlers['mark-photo-broken']({ url: 'land-1' });
   await dispatchHarness.socketHandlers['set-photo-crop']({
@@ -794,14 +793,8 @@ async function runClientStateTests({
   });
   await dispatchHarness.socketHandlers['update-excluded-keywords'](['forest', ' mist ']);
 
-  assertTest('socket category, pool, photo and excluded-keyword events dispatch shared domain commands', () => {
+  assertTest('socket pool, photo and excluded-keyword events dispatch shared domain commands', () => {
     assert.deepStrictEqual(dispatchedCommands, [
-      {
-        type: 'select-categories',
-        payload: {
-          categories: 'Scenic Nature,Liminal Spaces'
-        }
-      },
       {
         type: 'rate-photo',
         payload: {
