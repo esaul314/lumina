@@ -93,6 +93,8 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
     } },
     './domain/poolRetention.js': { applyPoolPolicy: () => values => values },
     './domain/selectors.js': realPlayback ? require('./domain/selectors.js') : { selectSmartPhotoFromFeed: options => require('./domain/selectors.js').selectSmartPhotoFromFeed({ ...options, rng: () => 0.3 }), getPhotoByUrl: require('./domain/selectors.js').getPhotoByUrl, buildBalancedFeed: ({ collections: values }) => values.A },
+    './domain/manualFeedIdentity.js': require('./domain/manualFeedIdentity.js'),
+    './domain/occurrenceCuration.js': require('./domain/occurrenceCuration.js'),
     './domain/snapshot.js': { syncLegacySnapshot: (...args) => effects.push(['snapshot', ...args]), publicSnapshot: require('./domain/snapshot.js').publicSnapshot },
     './runtime/writerOwnership.js': { acquireWriterOwnership: writerOwner },
     './runtime/occurrencePublication.js': require('./runtime/occurrencePublication.js'),
@@ -3773,4 +3775,44 @@ test('application wires local preparation to the actual store inventory and curr
   assert.equal(preview.status,200);const checked=await preview.json();assert.equal(checked.canCreate,true);
   const create=await fetch(origin+'/api/admin/manual-feeds',{method:'POST',headers,body:JSON.stringify({...payload,expected:checked.revision})});
   assert.equal(create.status,201);assert.equal((await create.json()).playbackEnabled,false);
+});
+
+test('local addition rejects changed saved data through real app owner wiring', async t => {
+  const os=require('node:os'), {randomUUID}=require('node:crypto');
+  const {projectPhotoCuration}=require('./domain/photoCuration.js');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-local-append-app-'));
+  const collections={A:photos(2)}, ids=[randomUUID(),randomUUID()];
+  let saved;
+  const h=appFixture('test',{realTransport:true,realApp:true,port:0,realPlayback:true,
+    extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
+    snapshotLoader:()=>({collections,persistedState:{}}),googleIdentityReader:()=>[],
+    curationCodec:{
+      prepareLocalReference:(options,selection)=>options.withLocalReferenceInventory(()=>{
+        const index=selection.url==='photo-0'?0:1;
+        const rows=options.collections.A.map((row,i)=>i===index?{...row,localReferenceId:ids[index]}:row);
+        saved=structuredClone({...options.collections,A:rows});
+        return {status:'assigned',reference:{source:'local',id:ids[index]},collections:{...options.collections,A:rows}};
+      }),
+      readPhotoCuration:options=>({snapshot:{feeds:saved},current:projectPhotoCuration({
+        url:options.url,collections:options.collections,persisted:saved,externalCollections:options.externalCollections,googleProxy:options.googleProxy})})
+    }});
+  const app=h.exports.createApplication();
+  await new Promise(resolve=>app.server.listen(0,resolve));
+  t.after(async()=>{await app.stopServer();fs.rmSync(directory,{recursive:true,force:true});});
+  const root='http://127.0.0.1:'+app.server.address().port,headers={Origin:root,'Content-Type':'application/json'};
+  const post=(path,body)=>fetch(root+path,{method:'POST',headers,body:JSON.stringify(body)});
+  const prepare=async index=>{const r=await post('/api/admin/manual-feeds/prepare-local-selection',{scope:'local:A',url:'photo-'+index});assert.equal(r.status,200);return r.json();};
+  const first=await prepare(0),payload={requestId:randomUUID(),name:'Local fixture',members:[first.reference]};
+  const preview=await (await post('/api/admin/manual-feeds/preview',payload)).json();
+  const created=await (await post('/api/admin/manual-feeds',{...payload,expected:preview.revision})).json();
+  const second=await prepare(1);
+  const control=async()=> (await (await fetch(root+'/api/admin/manual-feeds/'+created.id+'/playback')).json()).revision;
+  const append=revision=>post('/api/admin/manual-feeds/'+created.id+'/members',
+    {members:[second.reference],sourceExpected:second.sourceExpected,expectedRevision:revision});
+  const revision=await control();
+  saved.A[1].url='independently-changed';
+  const stale=await append(revision);assert.equal(stale.status,409);assert.equal((await stale.json()).code,'preview-conflict');
+  saved=structuredClone(collections);
+  const accepted=await append(await control());assert.equal(accepted.status,200);
+  assert.equal((await accepted.json()).total,2);
 });

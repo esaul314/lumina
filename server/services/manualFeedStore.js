@@ -54,6 +54,12 @@ const decodeGoogleMembers = value => {
   return value.map(({id}) => ({source:'google',id}));
 };
 
+/** Google batches or one explicitly prepared local reference. */
+const decodeAppendMembers = value => decodeGoogleMembers(value)
+  || (Array.isArray(value) && value.length === 1 && isManualReference(value[0])
+    && value[0].source === 'local' && isManualFeedId(value[0].id)
+    ? [{source:'local',id:value[0].id}] : null);
+
 /** Open only an empty dedicated database or a database with this store's marker.
  * Unknown schema and unsupported versions fail closed; no migration is implied.
  * @param {import('node:sqlite').DatabaseSync} db */
@@ -284,7 +290,7 @@ const initializeManualFeedStore = db => {
   /** Append only new references under the existing observed revision.
    * The synchronous source validator runs inside the SQLite write transaction. */
   const append = (id, input, expected, validate) => {
-    const members = decodeGoogleMembers(input);
+    const members = decodeAppendMembers(input);
     if (!members || typeof expected !== 'string' || !expected || expected.length > 128 || typeof validate !== 'function') {
       throw Object.assign(new Error('Invalid manual feed additions.'), {code:'invalid'});
     }
@@ -293,12 +299,14 @@ const initializeManualFeedStore = db => {
       if (!current) throw Object.assign(new Error('Manual feed not found.'), {code:'not-found'});
       if (current.revision !== expected) throw Object.assign(new Error('Manual feed changed.'), {code:'playback-conflict'});
       const saved = read(id);
-      // ponytail: this pilot cannot project a mix of local and Google members.
-      if (saved.members.length === 1 && saved.members[0].source === 'local') {
-        throw Object.assign(new Error('Local feed additions are not supported.'), {code:'member-conflict'});
+      // ponytail: retain old mixed feeds, but never add a different source to a homogeneous feed.
+      const source = members[0].source;
+      if ((source === 'local' && saved.members.some(member => member.source !== 'local'))
+        || (source === 'google' && saved.members.every(member => member.source === 'local'))) {
+        throw Object.assign(new Error('Mixed feed additions are not supported.'), {code:'member-conflict'});
       }
       if (saved.members.length + members.length > 200) throw Object.assign(new Error('Manual feed limit exceeded.'), {code:'member-limit'});
-      const existing = new Set(saved.members.filter(member => member.source === 'google').map(member => member.id));
+      const existing = new Set(saved.members.filter(member => member.source === source).map(member => member.id));
       if (members.some(member => existing.has(member.id))) throw Object.assign(new Error('Manual feed already contains a member.'), {code:'member-conflict'});
       const accepted = validate(members);
       if (accepted && typeof accepted.then === 'function') Promise.resolve(accepted).catch(() => {});
@@ -457,4 +465,4 @@ const openPrivateManualFeedStore = directory => {
   }
 };
 
-module.exports = { decodeCreate, decodeGoogleMembers, normalizeManualName, isManualFeedId, initializeManualFeedStore, openPrivateManualFeedStore };
+module.exports = { decodeCreate, decodeGoogleMembers, decodeAppendMembers, normalizeManualName, isManualFeedId, initializeManualFeedStore, openPrivateManualFeedStore };

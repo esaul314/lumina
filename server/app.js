@@ -320,7 +320,13 @@ function createApplication() {
       if (owner) return owner;
       const store = openPrivateManualFeedStore(manualDirectory);
       try {
-        owner = createManualFeedService({ store, inspectCachedMedia: id => googlePhotos.inspectLocalMedia(id), canDeleteFeed: id => {
+        owner = createManualFeedService({ store, inspectCachedMedia: id => googlePhotos.inspectLocalMedia(id),
+        confirmLocalReference: (reference, observation) => {
+          const row = curatedCollections[observation?.pool]?.[observation?.position];
+          if (!row || row.localReferenceId !== reference.id || typeof row.url !== 'string') return false;
+          const view = readOccurrenceView({...curationContext(row.url),url:row.url},readPhotoCuration);
+          return view.editable && view.occurrences.some(item => item.pool === observation.pool && item.index === observation.position);
+        }, canDeleteFeed: id => {
           const category = `manual:${id}`;
           if (splitCategorySelection(screensaverState.currentCategory).includes(category)) return false;
           try {
@@ -362,7 +368,12 @@ function createApplication() {
           {url:selection.url,pool:selection.scope.slice(6)});
           if (!result) throw Object.assign(new Error('Local selection requires review.'),{code:'unresolved-members'});
           curatedCollections[selection.scope.slice(6)] = result.collections[selection.scope.slice(6)];
-          return result.reference;
+          const {resolveManualMembers}=require('./domain/manualFeedIdentity.js');
+          const {createLocalOccurrenceSetObserver}=require('./domain/occurrenceCuration.js');
+          const observed=resolveManualMembers([result.reference],{local:{status:'available',collections:curatedCollections}});
+          const sourceExpected=createLocalOccurrenceSetObserver(curatedCollections)?.(observed);
+          if (!sourceExpected) throw new Error('Local reference observation unavailable.');
+          return {reference:result.reference,sourceExpected};
         };
         manualFeedStore = store;
         return owner;

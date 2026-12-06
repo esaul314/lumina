@@ -22,7 +22,7 @@ const fixture = t => {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   const store = initializeManualFeedStore(db);
   let owners = sourceOwners(), reads = 0;
-  const service = createManualFeedService({ store, observeOwners: () => { reads++; return owners; } });
+  const service = createManualFeedService({ store, observeOwners: () => { reads++; return owners; }, confirmLocalReference:()=>true });
   return { db, store, service, update: value => { owners = value; }, reads: () => reads };
 };
 
@@ -702,8 +702,8 @@ test('local feed references survive curation, comments, generic save and SQLite 
   const made=createReviewed(service, request);assert.equal(made.playbackEnabled,false);
   assert.deepEqual(store.read(made.id).members,request.members);
   const control=service.readPlaybackControl(made.id);
-  assert.throws(()=>service.setPlaybackControl(made.id,true,control.revision),{code:'unresolved-members'});
-  assert.equal(store.read(made.id).playbackEnabled,false,'the local-only pilot stays disabled');
+  service.setPlaybackControl(made.id,true,control.revision);
+  assert.equal(store.read(made.id).playbackEnabled,true,'resolved local feed can be enabled');
 
   const context={jsonPath,url,collections:structuredClone(feeds)};
   const observed=readPhotoCuration(context).current;
@@ -752,4 +752,35 @@ test('one local manual feed resolves for Gallery and playback without guessing b
   ambiguous.local.collections.Other = [{url:'other', localReferenceId:'l1'}];
   f.update(ambiguous);
   assert.deepEqual(f.service.playbackSnapshot([made.id]).collections[scope], []);
+});
+
+test('append one prepared local photo, reject stale observation and keep ordered playback', t => {
+  const {randomUUID}=require('node:crypto');
+  const {resolveManualMembers}=require('../domain/manualFeedIdentity.js');
+  const {createLocalOccurrenceSetObserver}=require('../domain/occurrenceCuration.js');
+  const f=fixture(t), owners=sourceOwners(), added=randomUUID();
+  owners.local.collections.Other=[{localReferenceId:added,url:'other',rating:8}];
+  f.update(owners);
+  const first=createReviewed(f.service,{requestId:randomUUID(),name:'Local set',members:[{source:'local',id:'l1'}]});
+  const selected=[{source:'local',id:added}], resolved=resolveManualMembers(selected,owners);
+  const token=createLocalOccurrenceSetObserver(owners.local.collections)(resolved);
+  const revision=f.service.readPlaybackControl(first.id).revision;
+  const changed=structuredClone(owners);changed.local.collections.Other[0].url='replacement';f.update(changed);
+  assert.throws(()=>f.service.append(first.id,selected,revision,token),{code:'preview-conflict'});
+  assert.equal(f.service.read(first.id).members.length,1);
+  f.update(owners);
+  // SQLite total_changes may conservatively invalidate a failed transaction.
+  const refreshed=f.service.readPlaybackControl(first.id).revision;
+  f.service.append(first.id,selected,refreshed,token);
+  assert.deepEqual(f.service.gallerySnapshot('manual:'+first.id).photos.map(row=>row.url),['local','other']);
+  const gallery=f.service.gallerySnapshot('manual:'+first.id);
+  assert.equal(gallery.pool,'Manual feed');
+  const {projectPermanentGallery}=require('../domain/permanentGallery.js');
+  const projected=projectPermanentGallery({collections:owners.local.collections,googlePhotos:[],manualGallery:gallery,
+    scope:'manual:'+first.id,page:1,pageSize:24});
+  assert.deepEqual(projected.photos.map(row=>row.pool),['Scenic','Other']);
+  f.service.setPlaybackControl(first.id,true,f.service.readPlaybackControl(first.id).revision);
+  assert.deepEqual(f.service.playbackSnapshot([first.id]).collections['manual:'+first.id].map(row=>row.url),['local','other']);
+  assert.throws(()=>f.service.append(first.id,selected,f.service.readPlaybackControl(first.id).revision,token),{code:'member-conflict'});
+  assert.throws(()=>f.service.append(first.id,[{source:'google',id:'g1'}],f.service.readPlaybackControl(first.id).revision),{code:'member-conflict'});
 });
