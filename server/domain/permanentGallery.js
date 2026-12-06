@@ -104,6 +104,9 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery
   /** @param {{sourceClass:string,rawCaptureTime:unknown}} row @returns {string|null} */
   const captureTime = row => row.sourceClass === 'google_photos' && typeof row.rawCaptureTime === 'string' && row.rawCaptureTime.trim()
     ? normalizePhotoAddedAt(row.rawCaptureTime) : null;
+  // ponytail: suggest known years from this scope, independent of current filters.
+  const creationYears = [...new Set(rows.map(row => captureTime(row)?.slice(0, 4))
+    .filter(year => typeof year === 'string' && /^[0-9]{4}$/.test(year)))].sort().reverse();
   const tokens = searchKey(q).split(' ').filter(Boolean);
   const filtered = rows.filter(row => {
     // ponytail: avoid Unicode folding for the common unfiltered gallery.
@@ -150,7 +153,7 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery
   const total = rows.length, matching = sorted.length, pages = Math.max(1, Math.ceil(matching / pageSize));
   const currentPage = Math.min(page, pages);
   return {
-    scope, status, scopes, q, sort, creationYear, score, scoreMin, scoreMax, membership, orientation, source:sourceFilter, exclusion, commentPresence, page: currentPage, pageSize, total, matching, pages,
+    scope, status, scopes, q, sort, creationYear, creationYears, score, scoreMin, scoreMax, membership, orientation, source:sourceFilter, exclusion, commentPresence, page: currentPage, pageSize, total, matching, pages,
     photos: sorted.slice((currentPage - 1) * pageSize, currentPage * pageSize)
       .map(({ sortTitle: _sortTitle, searchSource: _searchSource, sourceClass, rawAddedAt, rawCaptureTime, ...photo }) => {
         const addedAt = normalizePhotoAddedAt(rawAddedAt);

@@ -682,11 +682,17 @@ test('gallery narrows to a Google-reported creation year in UTC', () => {
   for(const value of ['', '20', '20200', '20x0', ['2020'], null]) assert.equal(galleryPageRequest({creationYear:value}),null);
   const all=projectPermanentGallery(input);
   assert.equal(all.matching,5);
+  assert.deepEqual(all.creationYears,['2021','2020']);
   const filtered=projectPermanentGallery({...input,creationYear:'2020'});
   assert.equal(filtered.creationYear,'2020');
+  assert.deepEqual(filtered.creationYears,['2021','2020'], 'year suggestions describe the scope, not only the filtered rows');
   assert.deepEqual(filtered.photos.map(row=>row.url),['one','two']);
   assert.equal(projectPermanentGallery({...input,creationYear:'2020',scoreMin:'5'}).matching,1);
-  assert.equal(projectPermanentGallery({...input,creationYear:'2020',q:'not present'}).matching,0);
+  const noMatches=projectPermanentGallery({...input,creationYear:'2020',q:'not present'});
+  assert.equal(noMatches.matching,0);
+  assert.deepEqual(noMatches.creationYears,['2021','2020']);
+  const local=projectPermanentGallery({...input,scope:'local:Local',collections:{Local:[{url:'local',source:'other',createTime:'2018-01-01T00:00:00Z'}]}});
+  assert.deepEqual(local.creationYears,[]);
   assert.deepEqual(googlePhotos,before);
 });
 
@@ -710,6 +716,7 @@ test('gallery HTTP and selection preview share the creation-year filter', async 
       const response=await fetch(origin+'/api/admin/'+suffix+'?scope=google-cache&creationYear=2020');
       assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store');
       const body=await response.json();assert.equal(body.creationYear,'2020');assert.equal(body.matching,1);
+      assert.deepEqual(body.creationYears,['2024','2020']);
       assert.deepEqual(body.photos.map(photo=>photo.url),['old']);
     }
     assert.equal((await fetch(origin+'/api/admin/permanent-gallery?creationYear=20')).status,400);
