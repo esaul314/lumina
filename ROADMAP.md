@@ -1,8 +1,8 @@
 # Lumina Product Roadmap
 
-## Public release and direction — 1.1.111
+## Public release and direction — 1.1.112
 
-The latest released source is 1.1.111. The server binds
+The latest released source is 1.1.112. The server binds
 to loopback; remote administration requires a separately authenticated HTTPS
 proxy. Google Photos Picker access depends on a valid user grant and provider
 availability. Recovering missing cached images is not guaranteed.
@@ -53,25 +53,23 @@ UTF-8. Legacy best-effort callers may swallow a failed save after memory changed
 this does not make managed sections lossless or coordinate independent writers.
 The changes are released; rollback remains subject to a fresh data-compatibility assessment.
 
-### Compact public snapshot — development source
+### Compact public snapshot — released increment
 
 HTTP state responses and Socket.IO state sync omit the internal library projection,
 which the current client does not consume. The active photo list, playback, frame,
 configuration, server-internal collections and stored data remain. This reduces
 redundant serialization and avoids sending internal collections to every client;
 actual transfer and memory savings depend on the active library and transport.
-The change is source-only and does not establish physical-device performance.
-The deployed release remains 1.1.111.
+The change is deployed in 1.1.112. A live HTTP observation measured about 12.35 MB before and 3.27 MB after; this is not a physical-device performance measurement.
 
-### Sensor settings simplification — development source
+### Sensor settings simplification — released increment
 
 Sensor-settings updates require the current device catalogue and selected-device
 field; old flat update requests are rejected before sensor or configuration
 writes. Loading existing saved flat settings remains supported. Advanced JSON
 staging rejects missing or invalid catalogue IDs, invalid active selections and
 non-string known unit values rather than silently replacing the draft. It does not
-validate every device field. These changes are source-only;
-1.1.111 remains the deployed release. Values are type-checked, not restricted to
+validate every device field. These changes are deployed in 1.1.112. Values are type-checked, not restricted to
 an enumerated set. Physical-device and production sensor updates are unverified.
 
 ### Manual-feed source boundary — 1.1.111
