@@ -780,6 +780,20 @@ module.exports = function configureRoutes({
   app.get('/api/environment/history/export', exportEnvironmentHistoryRoute);
   app.get('/api/environment/export', exportEnvironmentHistoryRoute);
 
+  // A cache-only thumbnail never fetches or replaces the playback original.
+  app.get('/api/google-photos/thumbnail/:mediaItemId', createAsyncRoute(
+    async (req, res) => {
+      const thumbnail = await googlePhotos.fetchLocalThumbnail(req.params.mediaItemId);
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.send(thumbnail);
+    },
+    (res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      return sendError(res, 404, 'Local thumbnail unavailable.');
+    }
+  ));
+
   app.get('/api/google-photos/media/:mediaItemId', createAsyncRoute(
     async (req, res) => {
       const media = await googlePhotos.fetchMediaItemBytes(req.params.mediaItemId, {

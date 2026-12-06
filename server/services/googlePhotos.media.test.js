@@ -1285,3 +1285,88 @@ test('a missing cache directory is unavailable rather than a missing photo',t=>{
   assert.equal(f.inspectLocalMedia('absent'),'unavailable');
   assert.equal(f.calls.length,0);
 });
+
+test('local gallery thumbnail is resized from cached bytes without touching original or provider', async t => {
+  const sharp = require('sharp'), f = fixture(t);
+  const original = await sharp({create:{width:1200,height:800,channels:3,background:'#426889'}}).jpeg().toBuffer();
+  const filename = path.join(f.media, 'thumb_fixture.jpg');
+  fs.writeFileSync(filename, original);
+  const before = fs.readFileSync(filename);
+  const thumb = await f.fetchLocalThumbnail('thumb_fixture');
+  const meta = await sharp(thumb).metadata();
+  assert.equal(meta.format, 'jpeg');
+  assert.equal(meta.width, 512);
+  assert.equal(meta.height, 341);
+  assert.deepEqual(fs.readFileSync(filename), before);
+  assert.equal(f.calls.length, 0, 'thumbnail must not contact a provider');
+  assert.equal(f.io.filter(([method])=>['writeFileSync','renameSync','unlinkSync'].includes(method)).length, 0);
+});
+
+test('local gallery thumbnail refuses missing, invalid and unsafe cached files without provider fetch', async t => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.media, 'invalid.jpg'), 'not an image');
+  const outside = path.join(f.directory, 'outside.jpg');
+  fs.writeFileSync(outside, 'private fixture');
+  fs.symlinkSync(outside, path.join(f.media, 'linked.jpg'));
+  const large = path.join(f.media, 'large.jpg');
+  const fd = fs.openSync(large, 'w');
+  try { fs.ftruncateSync(fd, 20 * 1024 * 1024 + 1); } finally { fs.closeSync(fd); }
+  for (const id of ['missing', 'invalid', 'linked', 'large', '../outside']) {
+    await assert.rejects(f.fetchLocalThumbnail(id));
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'private fixture');
+});
+
+test('actual thumbnail HTTP serves small cached image and misses fail without provider access', async t => {
+  const sharp=require('sharp'), f=fixture(t);
+  const original=await sharp({create:{width:1000,height:600,channels:3,background:'#345678'}}).jpeg().toBuffer();
+  fs.writeFileSync(path.join(f.media,'httpthumb.jpg'),original);
+  const routesFile=path.resolve(__dirname,'../routes.js'),nativeRequire=createRequire(routesFile),moduleFixture={exports:{}};
+  compileFunction(fs.readFileSync(routesFile,'utf8'),['module','require'],{filename:routesFile})(
+    moduleFixture,name=>name==='./services/googlePhotos.js'?f:name==='./services/weather.js'?{}:nativeRequire(name));
+  const app=require('express')();
+  moduleFixture.exports({app,state:{},collections:{},getWeatherData:()=>null,setWeatherData(){}});
+  const server=http.createServer(app);
+  t.after(async()=>{const stopped=new Promise(resolve=>server.close(resolve));server.closeAllConnections();await stopped;});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const base='http://127.0.0.1:'+server.address().port;
+  const response=await fetch(base+'/api/google-photos/thumbnail/httpthumb');
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('content-type'),'image/jpeg');
+  assert.equal(response.headers.get('cache-control'),'private, max-age=300');
+  assert.equal((await sharp(Buffer.from(await response.arrayBuffer())).metadata()).width,512);
+  const missing=await fetch(base+'/api/google-photos/thumbnail/missing');
+  assert.equal(missing.status,404);
+  assert.equal(missing.headers.get('cache-control'),'no-store');
+  const gif=await sharp({create:{width:16,height:16,channels:3,background:'#345678'}}).gif().toBuffer();
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'MOCK_httpgif',mimeType:'image/gif'}]));
+  fs.writeFileSync(path.join(f.media,'MOCK_httpgif.jpg'),gif);
+  const unsupported=await fetch(base+'/api/google-photos/thumbnail/MOCK_httpgif');
+  assert.equal(unsupported.status,404);
+  assert.equal(unsupported.headers.get('cache-control'),'no-store');
+  const fallback=await fetch(base+'/api/google-photos/media/MOCK_httpgif');
+  assert.equal(fallback.headers.get('content-type'),'image/gif');
+  assert.deepEqual(Buffer.from(await fallback.arrayBuffer()),gif);
+  const full=await fetch(base+'/api/google-photos/media/httpthumb');
+  assert.deepEqual(Buffer.from(await full.arrayBuffer()),original);
+  assert.deepEqual(fs.readFileSync(path.join(f.media,'httpthumb.jpg')),original);
+  assert.equal(f.calls.length,0);
+});
+
+test('thumbnail preserves non-JPEG formats by falling back to their original cached bytes', async t => {
+  const sharp=require('sharp'), f=fixture(t);
+  const png=await sharp({create:{width:16,height:16,channels:4,background:'#22558880'}}).png().toBuffer();
+  const gif=await sharp({create:{width:16,height:16,channels:3,background:'#225588'}}).gif().toBuffer();
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'MOCK_png',mimeType:'image/png'},{id:'MOCK_gif',mimeType:'image/gif'}]));
+  for (const [id,original,type] of [['MOCK_png',png,'image/png'],['MOCK_gif',gif,'image/gif']]) {
+    const filename=path.join(f.media,id+'.jpg');
+    fs.writeFileSync(filename,original);
+    await assert.rejects(f.fetchLocalThumbnail(id));
+    const full=await f.fetchMediaItemBytes(id);
+    assert.equal(full.contentType,type);
+    assert.deepEqual(full.buffer,original);
+    assert.deepEqual(fs.readFileSync(filename),original);
+  }
+  assert.equal(f.calls.length,0);
+});

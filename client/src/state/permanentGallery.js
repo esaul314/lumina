@@ -4,6 +4,8 @@
 // ponytail: recognize exact public display forms, never change the saved identity.
 /** @param {string} url @returns {string} */
 export const galleryThumbnailUrl = url => {
+  const google = /^\/api\/google-photos\/media\/([A-Za-z0-9_-]+)\?w=2560&h=1440(?![\s\S])/.exec(url);
+  if (google) return `/api/google-photos/thumbnail/${google[1]}`;
   const wallhaven = /^https:\/\/w\.wallhaven\.cc\/full\/([a-z0-9]{2})\/wallhaven-([a-z0-9]{6})\.(?:jpg|png)(?![\s\S])/.exec(url);
   if (wallhaven && wallhaven[2].startsWith(wallhaven[1])) {
     return `https://th.wallhaven.cc/lg/${wallhaven[1]}/${wallhaven[2]}.jpg`;
