@@ -7321,7 +7321,7 @@ async function runRatingDeckCuration(browser) {
       fixture.curationExternal.push(external);fixture.state.photosList=[external];fixture.state.splitPortrait=false;fixture.broadcastStateSync();
       await expect(deck.locator('.direct-curation-context')).toContainText(external.title);
       const legacy=deck.getByText('Legacy external controls · best effort',{exact:true});await expect(legacy).toBeVisible();await legacy.press('Enter');
-      await deck.getByRole('button',{name:'Set rating 5 for '+external.title,exact:true}).click();await expect(deck.getByRole('status').last()).toContainText('persistence not confirmed');
+      await deck.getByRole('button',{name:'Set rating 5 for '+external.title,exact:true}).click();await expect(legacy.locator('..').getByRole('status')).toContainText('persistence not confirmed');
       await expect.poll(()=>generic.some(p=>p.url===external.url&&p.rating===5)).toBe(true);await expect(editor.getByRole('status').first()).not.toHaveText('Curation saved locally');
     } finally {
       release?.();if(held)await held.continue().catch(()=>{});await remote.close();
