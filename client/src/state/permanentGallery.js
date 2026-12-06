@@ -12,7 +12,7 @@ export const galleryThumbnailUrl = url => {
     ? url.replace('&w=2560&', '&w=512&') : url;
 };
 
-/** @param {number} page @param {{scope?: string, q?: string, sort?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, privateCommentSearch?: boolean}} context */
+/** @param {number} page @param {{scope?: string, q?: string, sort?: string, creationYear?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, privateCommentSearch?: boolean}} context */
 export const permanentGalleryRequest = (page, context = {}) => {
   const {privateCommentSearch, ...query} = context;
   return privateCommentSearch === true
