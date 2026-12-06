@@ -1,6 +1,6 @@
 // @ts-check
 const express = require('express');
-const { decodeCreate, decodeGoogleMembers, decodeAppendMembers, normalizeManualName, isManualFeedId } = require('./services/manualFeedStore.js');
+const { decodeCreate, decodeGoogleMembers, decodeEditableMembers, normalizeManualName, isManualFeedId } = require('./services/manualFeedStore.js');
 const { validExclusionReasons } = require('./services/manualFeedService.js');
 const { isRecord, isManualReference } = require('./domain/manualFeedIdentity.js');
 
@@ -92,14 +92,15 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
   });
   router.post('/prepare-local-selection', (req, res) => {
     if (!available('prepareLocalSelection', res)) return;
-    const {scope,url} = isRecord(req.body) ? req.body : {};
+    const {scope,url,existingOnly} = isRecord(req.body) ? req.body : {};
     if (typeof scope !== 'string' || !scope.startsWith('local:') || !scope.slice(6) || scope.length > 1030
       || typeof url !== 'string' || !url.trim() || url.length > 8192
-      || Object.keys(req.body).some(key => !['scope','url'].includes(key))) {
+      || (existingOnly !== undefined && existingOnly !== true)
+      || Object.keys(req.body).some(key => !['scope','url','existingOnly'].includes(key))) {
       return res.status(400).json({code:'invalid',error:'Invalid local selection.'});
     }
     try {
-      const result = requireSynchronous(service.prepareLocalSelection({scope,url}));
+      const result = requireSynchronous(service.prepareLocalSelection({scope,url,...(existingOnly ? {existingOnly:true} : {})}));
       const reference = result?.reference;
       if (!isManualReference(reference) || reference.source !== 'local' || !isManualFeedId(reference.id)
         || typeof result.sourceExpected !== 'string' || !/^[a-f0-9]{64}$/.test(result.sourceExpected)) throw new Error('Invalid local reference.');
@@ -195,7 +196,7 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
   });
   router.post('/:id/members', async (req, res) => {
     if (!available('append', res)) return;
-    const members = isRecord(req.body) ? decodeAppendMembers(req.body.members) : null;
+    const members = isRecord(req.body) ? decodeEditableMembers(req.body.members) : null;
     const local = members?.[0]?.source === 'local';
     if (!isManualFeedId(req.params.id) || !members || !validRevision(req.body.expectedRevision)
       || (local ? typeof req.body.sourceExpected !== 'string' || !/^[a-f0-9]{64}$/.test(req.body.sourceExpected) : req.body.sourceExpected !== undefined)
@@ -213,13 +214,15 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
   });
   router.post('/:id/members/remove', async (req, res) => {
     if (!available('removeMembers', res)) return;
-    const members = isRecord(req.body) ? decodeGoogleMembers(req.body.members) : null;
+    const members = isRecord(req.body) ? decodeEditableMembers(req.body.members) : null;
+    const local = members?.[0]?.source === 'local';
     if (!isManualFeedId(req.params.id) || !members || !validRevision(req.body.expectedRevision)
-      || Object.keys(req.body).some(key => !['members', 'expectedRevision'].includes(key))) {
+      || (local ? typeof req.body.sourceExpected !== 'string' || !/^[a-f0-9]{64}$/.test(req.body.sourceExpected) : req.body.sourceExpected !== undefined)
+      || Object.keys(req.body).some(key => !['members', 'expectedRevision', 'sourceExpected'].includes(key))) {
       return res.status(400).json({code:'invalid', error:'Invalid manual feed removals.'});
     }
     return mutateAndRefresh(res, req.params.id, () => {
-      const result = requireSynchronous(service.removeMembers(req.params.id, members, req.body.expectedRevision));
+      const result = requireSynchronous(service.removeMembers(req.params.id, members, req.body.expectedRevision, req.body.sourceExpected));
       if (!isRecord(result) || result.id !== req.params.id || result.removed !== members.length
         || typeof result.total !== 'number' || !validCount(result.total) || !validRevision(result.revision)) {
         throw new Error('Invalid manual feed removals result.');

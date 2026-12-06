@@ -754,6 +754,8 @@ function prepareLocalReference(options, selection) {
         && members[0].observation.pool === pool && members[0].observation.position === index
         ? {status:'confirmed',reference:{source:'local',id},collections:options.collections} : null;
     }
+    // ponytail: removal observes existing identity; it must never assign one.
+    if (options.existingOnly === true) return null;
     const target = {url:selection.url,pool,index};
     const request = {...target,id:randomUUID(),expected:observeOccurrence(options.collections,target),
       savedExpected:observeSavedDocument(raw)};

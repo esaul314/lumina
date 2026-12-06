@@ -3744,13 +3744,13 @@ test('application wires local preparation to the actual store inventory and curr
   const os=require('node:os'), {randomUUID}=require('node:crypto');
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-local-app-'));
   const collections={A:photos(1)}, id=randomUUID();
-  let googleAvailable=true,prepared=0;
+  let googleAvailable=true,prepared=0,existingOnlyObserved;
   const h=appFixture('test',{realTransport:true,realApp:true,port:0,realPlayback:true,
     extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
     snapshotLoader:()=>({collections,persistedState:{}}),
     googleIdentityReader:()=>{if(!googleAvailable)throw new Error('unavailable');return [];},
     curationCodec:{prepareLocalReference:(options,selection)=>{
-      prepared++;
+      prepared++;existingOnlyObserved=options.existingOnly;
       assert.equal(options.externalSourcesComplete,true);
       assert.deepEqual(options.externalCollections,{'Google Photos':[]});
       assert.deepEqual(selection,{url:'photo-0',pool:'A'});
@@ -3770,6 +3770,9 @@ test('application wires local preparation to the actual store inventory and curr
   googleAvailable=true;const response=await prepare();assert.equal(response.status,200);
   assert.deepEqual((await response.json()).reference,{source:'local',id});
   assert.equal(collections.A[0].localReferenceId,id);
+  const existing=await fetch(origin+'/api/admin/manual-feeds/prepare-local-selection',
+    {method:'POST',headers,body:JSON.stringify({scope:'local:A',url:'photo-0',existingOnly:true})});
+  assert.equal(existing.status,200);assert.equal(existingOnlyObserved,true);
   const payload={requestId:randomUUID(),name:'Local fixture',members:[{source:'local',id}]};
   const preview=await fetch(origin+'/api/admin/manual-feeds/preview',{method:'POST',headers,body:JSON.stringify(payload)});
   assert.equal(preview.status,200);const checked=await preview.json();assert.equal(checked.canCreate,true);
@@ -3815,4 +3818,12 @@ test('local addition rejects changed saved data through real app owner wiring', 
   saved=structuredClone(collections);
   const accepted=await append(await control());assert.equal(accepted.status,200);
   assert.equal((await accepted.json()).total,2);
+  const remove=revision=>post('/api/admin/manual-feeds/'+created.id+'/members/remove',
+    {members:[second.reference],sourceExpected:second.sourceExpected,expectedRevision:revision});
+  saved.A[1].url='independently-changed-again';
+  const staleRemove=await remove(await control());assert.equal(staleRemove.status,409);assert.equal((await staleRemove.json()).code,'preview-conflict');
+  saved=structuredClone(collections);
+  const removed=await remove(await control());assert.equal(removed.status,200);
+  assert.equal((await removed.json()).total,1);
+  assert.equal(collections.A[1].localReferenceId,ids[1],'removing a member must not edit the original');
 });

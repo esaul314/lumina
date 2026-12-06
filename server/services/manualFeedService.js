@@ -289,18 +289,22 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
       return true;
     });
   };
+  // ponytail: additions and removals share one current local-source boundary.
+  const validLocalSelection = (selected, sourceExpected, owners = observeOwners()) => {
+    const source = isRecord(owners) ? owners.local : undefined;
+    const collections = isRecord(source) && source.status === 'available' ? source.collections : null;
+    const observe = createLocalOccurrenceSetObserver(collections);
+    const resolved = resolveManualMembers(selected, isRecord(owners) ? owners : {});
+    return Boolean(observe && typeof sourceExpected === 'string' && observe(resolved) === sourceExpected
+      && typeof confirmLocalReference === 'function'
+      && confirmLocalReference(selected[0],resolved[0]?.observation) === true);
+  };
   const append = (id, members, expected, sourceExpected) => {
     if (typeof store.append !== 'function') throw new Error('Manual feed additions unavailable.');
     return store.append(id, members, expected, selected => {
       const owners = observeOwners(), local = selected[0].source === 'local';
       if (local) {
-        const source = isRecord(owners) ? owners.local : undefined;
-        const collections = isRecord(source) && source.status === 'available' ? source.collections : null;
-        const observe = createLocalOccurrenceSetObserver(collections);
-        const resolved = resolveManualMembers(selected, isRecord(owners) ? owners : {});
-        if (!observe || typeof sourceExpected !== 'string' || observe(resolved) !== sourceExpected
-          || typeof confirmLocalReference !== 'function'
-          || confirmLocalReference(selected[0],resolved[0]?.observation) !== true) {
+        if (!validLocalSelection(selected,sourceExpected,owners)) {
           throw Object.assign(new Error('Local selection changed.'), {code:'preview-conflict'});
         }
       } else {
@@ -316,9 +320,9 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
       return true;
     });
   };
-  const removeMembers = (id, members, expected) => {
+  const removeMembers = (id, members, expected, sourceExpected) => {
     if (typeof store.removeMembers !== 'function') throw new Error('Manual feed removals unavailable.');
-    return store.removeMembers(id, members, expected);
+    return store.removeMembers(id, members, expected, selected => validLocalSelection(selected,sourceExpected));
   };
   const moveMember = (id, member, position, expected) => {
     if (typeof store.moveMember !== 'function') throw new Error('Manual feed ordering unavailable.');

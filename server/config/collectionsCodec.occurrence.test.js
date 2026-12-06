@@ -826,3 +826,18 @@ test('explicit local preparation reconciles a lost assignment acknowledgement wi
   assert.equal(writes,1);
   assert.equal(JSON.parse(fs.readFileSync(f.jsonPath,'utf8')).feeds.A[0].localReferenceId,result.reference.id);
 });
+
+test('existing-only local lookup never assigns an ID to an unprepared photo', t => {
+  const {prepareLocalReference}=require('./collectionsCodec.js'), f=localReferenceFixture(t);
+  const feeds={...f.feeds,B:[{url:'other'}]}, source=JSON.stringify({feeds});
+  fs.writeFileSync(f.jsonPath,source);
+  const inventory=callback=>callback({status:'available',complete:true,ids:[]});
+  const options={...f.options,collections:feeds,withLocalReferenceInventory:inventory,existingOnly:true};
+  assert.equal(prepareLocalReference(options,{url:'same',pool:'A'}),null);
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),source,'lookup must not assign an ID');
+  const prepared=prepareLocalReference({...options,existingOnly:false},{url:'same',pool:'A'});
+  const saved=fs.readFileSync(f.jsonPath,'utf8');
+  const found=prepareLocalReference({...options,collections:prepared.collections},{url:'same',pool:'A'});
+  assert.deepEqual(found.reference,prepared.reference);
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),saved,'existing identity lookup is read-only');
+});

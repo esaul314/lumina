@@ -357,14 +357,15 @@ function createApplication() {
         owner.prepareLocalSelection = selection => {
           if (!selection || typeof selection.scope !== 'string' || !selection.scope.startsWith('local:')
             || !selection.scope.slice(6) || typeof selection.url !== 'string'
-            || Object.keys(selection).some(key => !['scope','url'].includes(key))) {
+            || (selection.existingOnly !== undefined && selection.existingOnly !== true)
+            || Object.keys(selection).some(key => !['scope','url','existingOnly'].includes(key))) {
             throw Object.assign(new Error('Invalid local selection.'), {code:'invalid'});
           }
           // This strict owner read refuses an unavailable or malformed retained cache.
           const google = googlePhotos.getCachedMediaItemsForIdentity({preserveMembership:true});
           const result = prepareLocalReference({...curationContext(selection.url),
             externalCollections:{'Google Photos':google}, externalSourcesComplete:true,
-            withLocalReferenceInventory:store.withLocalReferenceInventory},
+            existingOnly:selection.existingOnly === true, withLocalReferenceInventory:store.withLocalReferenceInventory},
           {url:selection.url,pool:selection.scope.slice(6)});
           if (!result) throw Object.assign(new Error('Local selection requires review.'),{code:'unresolved-members'});
           curatedCollections[selection.scope.slice(6)] = result.collections[selection.scope.slice(6)];
