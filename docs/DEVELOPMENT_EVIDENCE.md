@@ -30,6 +30,27 @@ starting it, inspect the latest stopped-writer snapshot for those fields; if any
 are present, do not assume downgrade is safe. Preserve the latest data and use a
 separately qualified recovery plan rather than restoring an old whole snapshot.
 
+## Google Gallery cached thumbnails
+
+Gallery can request a 512px JPEG derived in memory from a safe existing Google
+cache file whose bytes have a JPEG signature. Other formats use the original,
+preserving possible animation or transparency. The original media endpoint,
+playback bytes and saved identities do not change. Missing or unreadable
+thumbnail data returns a no-store error and the Gallery's existing one-attempt
+fallback uses the original media URL; that
+fallback may contact Google if the original is not cached. The thumbnail
+endpoint itself never fetches from Google or creates a thumbnail cache.
+
+This path requires the lockfile-pinned native `sharp` package and its platform
+binary. Install and verify dependencies from the same lockfile in a separate
+candidate tree before the service transition; do not run `npm ci` over the live
+dependency tree. If the dependency cannot load, the service cannot start.
+Retain the prior source and compatible dependency tree, inspect the latest
+stopped user data before any downgrade, and use the project's data-safe
+recovery procedure instead of replacing current data with an older snapshot.
+The image library uses one libvips worker per operation and no sharp cache;
+page concurrency and process memory still require measurement on the target.
+
 ## Capture and verify
 
 From the repository root, after required checks pass and before review:
