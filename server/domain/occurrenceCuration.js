@@ -1,5 +1,6 @@
 // @ts-check
 const { createHmac, randomBytes } = require('node:crypto');
+const { types } = require('node:util');
 const { curationPatchRequest } = require('./photoCuration.js');
 
 // Tokens are process-local observations, not durable IDs. Keying the digest also
@@ -38,6 +39,74 @@ const createOccurrenceObserver = feeds => {
 /** @param {Record<string,unknown>} feeds @param {{url:string,pool:string,index:number}} target */
 const observeOccurrence = (feeds, target) => createOccurrenceObserver(feeds)(target);
 
+/** Accept only unambiguous JSON-like data before hashing a local owner. Accessors,
+ * exotic objects, aliases and values lost by JSON serialization are refused.
+ * This cannot recover numeric precision already lost while parsing saved JSON.
+ * @param {unknown} root */
+const observableJsonTree = root => {
+  const pending = /** @type {Array<[unknown, number]>} */ ([[root, 0]]), seen = new WeakSet();
+  let visited = 0, characters = 0;
+  try {
+    while (pending.length) {
+      if (++visited > 1000000) return false;
+      const entry = pending.pop();
+      if (!entry) return false;
+      const [value, depth] = entry;
+      if (depth > 256) return false;
+      if (value === null || typeof value === 'boolean') continue;
+      if (typeof value === 'string') { characters += value.length; if (characters > 16000000) return false; continue; }
+      if (typeof value === 'number') {
+        if (!Number.isFinite(value) || Object.is(value, -0) || Number.isInteger(value) && !Number.isSafeInteger(value)) return false;
+        continue;
+      }
+      if (typeof value !== 'object' || types.isProxy(value) || seen.has(value)) return false;
+      seen.add(value);
+      const array = Array.isArray(value), prototype = Object.getPrototypeOf(value);
+      if (array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) return false;
+      if (array && value.length > 1000000) return false;
+      const keys = Reflect.ownKeys(value);
+      if (keys.length > 1000001) return false;
+      if (array && keys.length !== value.length + 1) return false;
+      for (const key of keys) {
+        if (array && key === 'length') continue;
+        if (typeof key !== 'string' || array && (!/^(0|[1-9][0-9]*)$/.test(key) || Number(key) >= value.length)) return false;
+        characters += key.length; if (characters > 16000000) return false;
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+        if (!descriptor?.enumerable || !Object.hasOwn(descriptor, 'value')) return false;
+        pending.push([descriptor.value, depth + 1]);
+      }
+    }
+    return true;
+  } catch { return false; }
+};
+
+/** Create one full-feed observation for an ordered membership containing local rows.
+ * The opaque result detects changes, not ABA, durable identity or disk custody.
+ * @param {unknown} feeds */
+const createLocalOccurrenceSetObserver = feeds => {
+  if (types.isProxy(feeds) || !record(feeds) || !observableJsonTree(feeds)) return null;
+  let observe;
+  try { observe = createOccurrenceObserver(feeds); } catch { return null; }
+  return (/** @type {any[]} */ members) => {
+    if (!Array.isArray(members) || !members.length || members.length > 200
+      || !members.some(member => member?.reference?.source === 'local')) return null;
+    const observations = members.map(member => {
+      const {reference, observation} = member || {};
+      if (member?.status !== 'resolved' || typeof reference?.id !== 'string') return null;
+      if (reference.source === 'google') return ['google', reference.id];
+      if (reference.source !== 'local' || typeof observation?.pool !== 'string'
+        || !Number.isSafeInteger(observation.position)) return null;
+      const rows = feeds[observation.pool];
+      const row = Array.isArray(rows) ? rows[observation.position] : null;
+      if (!record(row) || row.localReferenceId !== reference.id || typeof row.url !== 'string') return null;
+      const token = observe({pool:observation.pool, index:observation.position, url:row.url});
+      return token ? ['local', reference.id, token] : null;
+    });
+    if (observations.some(value => value === null)) return null;
+    return createHmac('sha256', observationKey).update('manual-local-preview-v1\0').update(JSON.stringify(observations)).digest('hex');
+  };
+};
+
 /** Return a one-row patch only while the complete observation still matches.
  * No persistence or runtime/playback publication occurs here.
  * @param {Record<string,unknown>} feeds @param {unknown} request */
@@ -53,4 +122,4 @@ const planOccurrenceCuration = (feeds, request) => {
   return {...feeds, [request.pool]:rows.map((row,index) => index === request.index ? {...row,...decoded.patch} : row)};
 };
 
-module.exports = { observeOccurrence, observeSavedDocument, createOccurrenceObserver, planOccurrenceCuration };
+module.exports = { observeOccurrence, observeSavedDocument, createOccurrenceObserver, createLocalOccurrenceSetObserver, planOccurrenceCuration };

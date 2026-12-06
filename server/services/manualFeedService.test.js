@@ -39,7 +39,7 @@ test('preview and create use source-qualified members, disabled default and no p
   assert.deepEqual(input, before);
 });
 
-test('a recycled local ID between preview and create can resolve to a different row without a store change', t => {
+test('a recycled local ID between preview and create is refused without a store change', t => {
   const f = fixture(t), input = request();
   const sentinel = createReviewed(f.service, { ...input, requestId: '1d850243-3496-41ed-872b-33845b0980e2', name: 'Sentinel' });
   const before = f.store.readPlaybackControl(sentinel.id).revision;
@@ -50,10 +50,83 @@ test('a recycled local ID between preview and create can resolve to a different 
   replacement.local.collections.Scenic[0].url = 'different-row';
   f.update(replacement);
   assert.equal(f.store.readPlaybackControl(sentinel.id).revision, before, 'source replacement is not a store mutation');
-  const created = f.service.create({...input, expected:preview.revision});
-  assert.equal(f.service.read(created.id).members[0].status, 'resolved');
+  assert.throws(() => f.service.create({...input, expected:preview.revision}), {code:'preview-conflict'});
   assert.equal(replacement.local.collections.Scenic[0].url, 'different-row');
-  assert.deepEqual(f.store.read(created.id).members[0], { source: 'local', id: 'l1' });
+  assert.equal(f.store.list().feeds.length, 1, 'only the original sentinel feed remains');
+});
+
+test('local preview observation is opaque, ordered and conservatively detects unrelated source changes', t => {
+  const f = fixture(t), input = request(), owners = sourceOwners();
+  owners.local.collections.Other = [{localReferenceId:'l2',url:'private-other',comment:'private second'}];
+  f.update(owners);
+  const expanded = {...input,members:[input.members[0],{source:'local',id:'l2'},input.members[1]]};
+  const preview = f.service.preview(expanded);
+  assert.equal(preview.canCreate,true); assert(!JSON.stringify(preview).includes('private-other'));
+  assert(!JSON.stringify(preview).includes('private second')); assert(!JSON.stringify(preview).includes('signed-secret'));
+  const reordered={...expanded,members:[expanded.members[1],expanded.members[0],expanded.members[2]]};
+  assert.throws(()=>f.service.create({...reordered,expected:preview.revision}),{code:'preview-conflict'});
+  const mixedOrder={...expanded,members:[expanded.members[2],expanded.members[0],expanded.members[1]]};
+  assert.throws(()=>f.service.create({...mixedOrder,expected:preview.revision}),{code:'preview-conflict'});
+  assert.equal(f.store.list().feeds.length,0,'a token cannot authorize reordered local or mixed membership');
+  const changed = structuredClone(owners); changed.local.collections.Other[0].comment = 'changed'; f.update(changed);
+  assert.throws(()=>f.service.create({...expanded,expected:preview.revision}),{code:'preview-conflict'});
+  assert.equal(f.store.list().feeds.length,0);
+  f.update(owners);
+  const created=f.service.create({...expanded,expected:preview.revision});
+  assert.deepEqual(f.store.read(created.id).members,expanded.members);
+  f.update({});
+  assert.equal(f.service.create({...expanded,expected:preview.revision}).reconciled,true,'committed retry needs no owner observation');
+});
+
+test('a local preview token cannot be forged or reused after store-owner restart for a new request', t => {
+  const f=fixture(t),input=request(),preview=f.service.preview(input),pieces=preview.revision.split('.');
+  assert.equal(pieces.length,2);assert.match(pieces[1],/^[a-f0-9]{64}$/);
+  const tampered=pieces[0]+'.'+('0'.repeat(64));
+  assert.throws(()=>f.service.create({...input,expected:tampered}),{code:'preview-conflict'});
+  assert.throws(()=>f.service.create({...input,expected:pieces[0]}),{code:'invalid'});
+  const restarted=createManualFeedService({store:initializeManualFeedStore(f.db),observeOwners:sourceOwners});
+  assert.throws(()=>restarted.create({...input,expected:preview.revision}),{code:'preview-conflict'});
+  assert.equal(f.store.list().feeds.length,0);
+});
+
+test('byte-equivalent source ABA remains indistinguishable to the local preview observation', t => {
+  const f=fixture(t),input=request(),original=sourceOwners(),preview=f.service.preview(input);
+  const changed=structuredClone(original); changed.local.collections.Scenic[0].url='different-row'; f.update(changed);
+  assert.throws(()=>f.service.create({...input,expected:preview.revision}),{code:'preview-conflict'});
+  f.update(structuredClone(original));
+  assert.equal(f.service.create({...input,expected:preview.revision}).reconciled,false,'a returned value cannot prove no intervening change');
+});
+
+test('unsafe local owner values fail closed without invoking getters', t => {
+  const cases = [
+    row => Object.defineProperty(row,'unsafe',{enumerable:true,get(){throw new Error('getter must not run');}}),
+    row => {row.unsafe=undefined;}, row => {row.unsafe=NaN;}, row => {row.unsafe=-0;},
+    row => {row.unsafe=1n;}, row => {row.unsafe=9007199254740992;}, row => {row.unsafe=row;}, row => {row.unsafe=new Date();},
+    row => {row.unsafe=new Array(1000001);}, row => {row.unsafe='x'.repeat(16000001);},
+    row => {let item=row;for(let i=0;i<300;i++){item.unsafe={};item=item.unsafe;}},
+    row => {const shared={value:1}; row.first=shared;row.second=shared;},
+    row => {row.unsafe=new Proxy({value:1},{});}
+  ];
+  for (const mutate of cases) {
+    const f=fixture(t),owners=sourceOwners();mutate(owners.local.collections.Scenic[0]);f.update(owners);
+    const preview=f.service.preview(request());
+    assert.equal(preview.canCreate,false);assert.equal(preview.reason,'owner-unavailable');
+    assert.equal(f.store.list().feeds.length,0);
+  }
+});
+
+test('local owner envelope getters and revoked proxies fail closed without invocation', t => {
+  for (const property of ['local','status','collections']) {
+    const f=fixture(t),owners=sourceOwners(),target=property==='local' ? owners : owners.local;
+    Object.defineProperty(target,property,{enumerable:true,get(){throw new Error('owner getter must not run');}});
+    f.update(owners);
+    const preview=f.service.preview(request());
+    assert.equal(preview.canCreate,false);assert.equal(preview.reason,'owner-unavailable');
+  }
+  const f=fixture(t),owners=sourceOwners(), proxy=Proxy.revocable({},{});
+  proxy.revoke();owners.local.collections=proxy.proxy;f.update(owners);
+  const preview=f.service.preview(request());
+  assert.equal(preview.canCreate,false);assert.equal(preview.reason,'owner-unavailable');
 });
 
 test('creation re-observes current source after preview and rolls back on missing or ambiguous identity', t => {
@@ -72,14 +145,14 @@ test('creation re-observes current source after preview and rolls back on missin
 });
 
 test('pool inventory unavailable or colliding names fail closed without modifying membership', t => {
-  const f = fixture(t), input = request();
+  const f = fixture(t), input = request(), original = f.service.preview(input);
   f.update({ local: { status: 'unknown' }, google: { status: 'available', items: [{ id: 'g1' }] } });
   assert.equal(f.service.preview(input).reason, 'owner-unavailable');
-  assert.throws(() => createReviewed(f.service, input), { code: 'owner-unavailable' });
+  assert.throws(() => f.service.create({...input,expected:original.revision}), { code: 'owner-unavailable' });
   f.update(sourceOwners());
   for (const name of [' scenic ', 'ＳＣＥＮＩＣ', 'Google Photos']) {
     assert.equal(f.service.preview({ ...input, name }).reason, 'name-conflict');
-    assert.throws(() => createReviewed(f.service, { ...input, name }), { code: 'name-conflict' });
+    assert.throws(() => f.service.create({...input,name,expected:original.revision}), { code: 'name-conflict' });
   }
   assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 0);
 });

@@ -2,6 +2,18 @@
 const { isRecord, isManualReference, resolveManualMembers } = require('../domain/manualFeedIdentity.js');
 const { getGooglePhotoMediaItemId } = require('./googlePhotosCache.js');
 const { decodeCreate, isManualFeedId } = require('./manualFeedStore.js');
+const { createLocalOccurrenceSetObserver } = require('../domain/occurrenceCuration.js');
+const { types } = require('node:util');
+
+// Avoid invoking getters while validating the local-owner envelope.
+/** @param {unknown} value @param {string} key */
+const ownData = (value, key) => {
+  if (types.isProxy(value) || !isRecord(value)) return undefined;
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    return descriptor?.enumerable && Object.hasOwn(descriptor, 'value') ? descriptor.value : undefined;
+  } catch { return undefined; }
+};
 
 const exclusionKeys = ['missing-url', 'rating', 'broken', 'source', 'keyword', 'other'];
 /** @param {unknown} value @param {number} expected @returns {value is Record<string,number>} */
@@ -14,6 +26,7 @@ const validExclusionReasons = (value, expected) => isRecord(value)
  * must supply synchronous current observations and enforce writer ownership.
  * @param {{store: {create: Function, withCreatePreview: Function, read: Function, list: Function, readEnabled?: Function, readPlaybackControl?: Function, setPlaybackControl?: Function, rename?: Function, append?: Function, removeMembers?: Function, moveMember?: Function, deleteFeed?: Function}, observeOwners: (options?: {skipGoogle?: boolean, preserveMembership?: boolean}) => unknown, previewVisibility?: (id:string, rows:any[]) => unknown, inspectCachedMedia?: (id:string) => unknown, canDeleteFeed?: (id:string) => unknown}} options */
 const createManualFeedService = ({ store, observeOwners, previewVisibility, inspectCachedMedia, canDeleteFeed }) => {
+  /** @param {string} nameKey @param {unknown} owners */
   const nameProblem = (nameKey, owners) => {
     const local = isRecord(owners) ? owners.local : undefined;
     const collections = isRecord(local) && local.status === 'available' && isRecord(local.collections)
@@ -24,11 +37,19 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
   };
   /** @param {NonNullable<ReturnType<typeof decodeCreate>>} decoded */
   const assess = decoded => {
-    const owners = observeOwners();
-    const resolved = resolveManualMembers(decoded.members, isRecord(owners) ? owners : {});
-    const reason = nameProblem(decoded.nameKey, owners)
+    const owners = observeOwners(), hasLocal = decoded.members.some(member => member?.source === 'local');
+    const local = hasLocal ? ownData(owners, 'local') : null;
+    const collections = hasLocal ? ownData(local, 'collections') : null;
+    const observeLocal = hasLocal && ownData(local, 'status') === 'available'
+      ? createLocalOccurrenceSetObserver(collections) : null;
+    const effective = hasLocal ? {local:observeLocal ? {status:'available',collections} : {status:'unavailable'},
+      google:ownData(owners,'google')} : owners;
+    const resolved = resolveManualMembers(decoded.members, isRecord(effective) ? effective : {});
+    let reason = nameProblem(decoded.nameKey, effective)
       || (resolved.some(member => member.status !== 'resolved') ? 'unresolved-members' : null);
-    return { name: decoded.name, members: resolved, canCreate: reason === null, reason };
+    const localStamp = hasLocal && !reason && observeLocal ? observeLocal(resolved) : null;
+    if (hasLocal && !reason && !localStamp) reason = 'owner-unavailable';
+    return { name: decoded.name, members: resolved, canCreate: reason === null, reason, localStamp };
   };
   /** @param {unknown} input */
   const requireDecoded = input => {
@@ -81,21 +102,31 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
    * Preview never permits creation without a fresh source observation. @param {unknown} input */
   const preview = input => {
     const decoded = requireDecoded(input);
-    return store.withCreatePreview(revision => ({ ...assess(decoded), revision }));
+    return store.withCreatePreview((/** @type {string} */ revision) => {
+      const {localStamp, ...assessment} = assess(decoded);
+      return {...assessment, revision:localStamp ? `${revision}.${localStamp}` : revision};
+    });
   };
   /** @param {unknown} input */
   const create = input => {
     if (!isRecord(input)) throw Object.assign(new Error('Invalid manual feed request.'), {code:'invalid'});
     const { expected, ...request } = input;
-    if (typeof expected !== 'string' || !expected || expected.length > 128) {
+    if (typeof expected !== 'string' || !expected || expected.length > 256) {
       throw Object.assign(new Error('Invalid manual feed preview.'), {code:'invalid'});
     }
-    const decoded = requireDecoded(request);
+    const decoded = requireDecoded(request), hasLocal = decoded.members.some(member => member?.source === 'local');
+    const delimiter = hasLocal ? expected.lastIndexOf('.') : -1;
+    const storeExpected = hasLocal ? expected.slice(0, delimiter) : expected;
+    const sourceExpected = hasLocal ? expected.slice(delimiter + 1) : null;
+    if (hasLocal && (delimiter < 1 || typeof sourceExpected !== 'string' || !/^[a-f0-9]{64}$/.test(sourceExpected))) {
+      throw Object.assign(new Error('Invalid manual feed preview.'), {code:'invalid'});
+    }
     const payload = { requestId: decoded.requestId, name: decoded.name, members: decoded.members };
-    return store.create(payload, revision => {
-      if (revision !== expected) throw Object.assign(new Error('Manual feed preview changed.'), {code:'preview-conflict'});
+    return store.create(payload, (/** @type {string} */ revision) => {
+      if (revision !== storeExpected) throw Object.assign(new Error('Manual feed preview changed.'), {code:'preview-conflict'});
       const current = assess(decoded);
       if (!current.canCreate) throw Object.assign(new Error('Manual feed selection is no longer ready.'), { code: current.reason });
+      if (hasLocal && current.localStamp !== sourceExpected) throw Object.assign(new Error('Manual feed preview changed.'), {code:'preview-conflict'});
       return true;
     });
   };
