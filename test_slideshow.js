@@ -4218,6 +4218,39 @@ async function runLocalManualFeed(browser) {
       await expect(gallery.getByRole('checkbox',{name:'Select b',exact:true})).toHaveCount(0);
       const response=await remote.request.get(fixture.url+'/api/admin/permanent-gallery?scope='+encodeURIComponent('manual:'+feed.id));
       const result=await response.json();assert.deepEqual(result.photos.map(row=>row.pool),['Fixture']);
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      const sourceBeforeCopy=JSON.stringify(fixture.readPersisted());
+      await creator.getByLabel('Feed name').fill('Scoped local copy');
+      await creator.getByRole('button',{name:'Preview manual feed'}).click();
+      await expect(creator.getByRole('status').filter({hasText:'Scoped local copy: 1 selected'})).toBeVisible();
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator).toContainText('Scoped local copy saved with playback disabled');
+      const copy=fixture.manualDb.prepare('SELECT id FROM manual_feeds WHERE name=?').get('Scoped local copy');
+      assert.equal(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=?').get(copy.id).source_id,member.source_id);
+      assert.equal(JSON.stringify(fixture.readPersisted()),sourceBeforeCopy,'scoped creation reuses the existing photo reference');
+      await expect(gallery.getByLabel('Library').locator('option[value="manual:'+copy.id+'"]')).toHaveCount(1);
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await gallery.getByLabel('Library').selectOption('manual:'+copy.id);
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await creator.getByLabel('Feed name').fill('Stale scoped copy');
+      let deletedDuringPreview=false;
+      await remote.route('**/api/admin/manual-feeds/preview',async route=>{
+        const control=await remote.request.get(fixture.url+'/api/admin/manual-feeds/'+copy.id+'/playback');
+        assert.equal(control.status(),200);
+        const removed=await remote.request.delete(fixture.url+'/api/admin/manual-feeds/'+copy.id,
+          {headers:{Origin:new URL(fixture.url).origin},data:{expectedRevision:(await control.json()).revision}});
+        assert.equal(removed.status(),200);
+        deletedDuringPreview=true;
+        await route.continue();
+      });
+      try {
+        await creator.getByRole('button',{name:'Preview manual feed'}).click();
+        await expect(creator.getByText('Preview unavailable. Check the name and photo references, then retry.',{exact:true})).toBeVisible();
+      } finally { await remote.unroute('**/api/admin/manual-feeds/preview'); }
+      assert.equal(deletedDuringPreview,true,'source deletion occurred between resolution and preview');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds WHERE name=?').get('Stale scoped copy').n,0);
+      assert.equal(JSON.stringify(fixture.readPersisted()),sourceBeforeCopy,'stale scoped preview never changes source metadata');
     } finally { await remote.close(); }
   }, landscapePhotos(), {manualFeeds:true});
   console.log('PASS: local manual feed create, add, reorder, remove, missing-reference recovery and Gallery');
