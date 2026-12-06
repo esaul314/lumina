@@ -1,8 +1,8 @@
 # Lumina Product Roadmap
 
-## Public release and direction — 1.1.110
+## Public release and direction — 1.1.111
 
-The latest released source is 1.1.110. The server binds
+The latest released source is 1.1.111. The server binds
 to loopback; remote administration requires a separately authenticated HTTPS
 proxy. Google Photos Picker access depends on a valid user grant and provider
 availability. Recovering missing cached images is not guaranteed.
@@ -52,6 +52,20 @@ curation and private-comment saves. Snapshot replacements also refuse malformed
 UTF-8. Legacy best-effort callers may swallow a failed save after memory changed;
 this does not make managed sections lossless or coordinate independent writers.
 The changes are released; rollback remains subject to a fresh data-compatibility assessment.
+
+### Manual-feed source boundary — 1.1.111
+
+The opt-in pilot accepts Google-only preview and create requests at its HTTP
+boundary. Local and mixed-source requests are rejected; existing saved feeds are
+not deleted or hidden, but an exact retry of an older local or mixed create is no
+longer accepted. Synthetic live checks verified rejection and unchanged feed
+inventory; real provider and physical-client journeys remain unverified.
+
+An internal, process-local keyed observation checks local source and ordered
+membership between preview and a new create in synthetic tests; a previously
+committed identical request can still reconcile. It is not exposed to enable
+local feed creation and does not establish durable identity, saved/runtime
+agreement, ABA detection, uncooperative-writer fencing or safe restore/rollback.
 
 ### Local-reference design prerequisite
 
@@ -107,7 +121,7 @@ a durable cross-tab retry record and closing the tab can lose it.
 Saved occurrence positions and values remain aligned when runtime and saved
 collections diverge. Conflict views remain read-only; this does not add external-
 writer coordination or durable photo identity. Version 1.1.105 introduced this
-behavior, which remains included in 1.1.110. A headless read-only Gallery review passed; rating
+behavior, which remains included in 1.1.111. A headless read-only Gallery review passed; rating
 writes were verified in isolated fixtures, not on the live library. Physical
 clients, an actual rollback and external provider behavior remain unverified.
 
@@ -119,7 +133,7 @@ change source photos or metadata. The release also adds an explicit private-comm
 search mode. Search terms are sent in same-origin request bodies rather than URLs;
 comments are not included in results. Tailscale Serve's installed-version proxy
 handler was inspected for body logging, but external proxy or instrumentation
-logging is not exhaustively assessed. These features remain included in 1.1.110;
+logging is not exhaustively assessed. These features remain included in 1.1.111;
 physical-client use, real-comment matching and provider health
 remain unverified.
 
@@ -129,7 +143,7 @@ that the list may be stale. It also offers an explicit review and removal of
 missing Google references from saved feeds. Missing cache entries do not prove
 photo deletion; ambiguous and unavailable sources are excluded, and at least one
 reference must remain. Source observations and feed edits are not one atomic
-transaction. These features remain included in 1.1.110; physical-client and
+transaction. These features remain included in 1.1.111; physical-client and
 provider journeys remain unverified.
 
 Version 1.1.102 allows Google-photo selections observed in a saved manual-feed
