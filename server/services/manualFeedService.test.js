@@ -31,6 +31,23 @@ test('preview and create use source-qualified members, disabled default and no p
   assert.deepEqual(input, before);
 });
 
+test('a recycled local ID between preview and create can resolve to a different row without a store change', t => {
+  const f = fixture(t), input = request();
+  const sentinel = f.service.create({ ...input, requestId: '1d850243-3496-41ed-872b-33845b0980e2', name: 'Sentinel' });
+  const before = f.store.readPlaybackControl(sentinel.id).revision;
+  const preview = f.service.preview(input);
+  assert.equal(preview.canCreate, true);
+  assert.equal(preview.members[0].status, 'resolved');
+  const replacement = sourceOwners();
+  replacement.local.collections.Scenic[0].url = 'different-row';
+  f.update(replacement);
+  assert.equal(f.store.readPlaybackControl(sentinel.id).revision, before, 'source replacement is not a store mutation');
+  const created = f.service.create(input);
+  assert.equal(f.service.read(created.id).members[0].status, 'resolved');
+  assert.equal(replacement.local.collections.Scenic[0].url, 'different-row');
+  assert.deepEqual(f.store.read(created.id).members[0], { source: 'local', id: 'l1' });
+});
+
 test('creation re-observes current source after preview and rolls back on missing or ambiguous identity', t => {
   for (const scenario of ['missing', 'ambiguous', 'unavailable']) {
     const f = fixture(t), input = request();
