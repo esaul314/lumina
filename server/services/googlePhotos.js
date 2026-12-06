@@ -1,5 +1,9 @@
 const fs = require('fs');
 const path = require('path');
+const sharp = require('sharp');
+// ponytail: one bounded resize worker, no persistent or in-process image cache.
+sharp.concurrency(1);
+sharp.cache(false);
 const { randomUUID } = require('node:crypto');
 const { readEnvVar, persistEnvVars } = require('../config/env.js');
 const { applyPoolPolicy } = require('../domain/poolRetention.js');
@@ -1461,6 +1465,27 @@ const inspectLocalMedia = mediaItemId => {
   }
 };
 
+/** Build a Gallery-sized JPEG only from a validated local cache file.
+ * A miss or invalid image rejects without contacting Google or modifying bytes.
+ * @param {unknown} mediaItemId
+ * @returns {Promise<Buffer>}
+ */
+async function fetchLocalThumbnail(mediaItemId) {
+  const filePath = getLocalMediaFilePath(mediaItemId);
+  const input = withLocalMediaFile(filePath, fs.constants.O_RDONLY, fd => {
+    const size = fs.fstatSync(fd).size;
+    if (size <= 0 || size > 20 * 1024 * 1024) throw new Error('Cached image unavailable.');
+    return fs.readFileSync(fd);
+  });
+  // ponytail: keep animated and alpha-bearing non-JPEG formats unchanged.
+  if (input.length < 3 || input[0] !== 0xff || input[1] !== 0xd8 || input[2] !== 0xff) {
+    throw new Error('Cached JPEG unavailable.');
+  }
+  return sharp(input, {limitInputPixels: 40000000}).rotate()
+    .resize({width:512,height:512,fit:'inside',withoutEnlargement:true})
+    .jpeg({quality:80}).toBuffer();
+}
+
 /**
  * Publish complete content without truncating the visible cache entry.
  * Exclusive same-directory staging is private and never a valid media-id path.
@@ -1722,6 +1747,7 @@ module.exports = {
   deletePickerSession,
   refreshMediaItemUrl,
   fetchMediaItemBytes,
+  fetchLocalThumbnail,
   getCachedMediaItems,
   getCachedMediaItemsForIdentity,
   getGooglePhotoMediaItemId,
