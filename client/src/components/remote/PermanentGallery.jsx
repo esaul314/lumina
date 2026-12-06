@@ -133,6 +133,8 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
   useEffect(() => { if (reviewOpen) reviewHeading.current?.focus(); }, [reviewOpen]);
 
   const page = result.data;
+  const knownYears = result.status === 'ready' && page?.scope === request.scope && Array.isArray(page.creationYears)
+    ? page.creationYears : [];
   // One transition marks old rows inert immediately, before the fetch effect starts.
   const loadGallery = (patch, keepInspector = false, focus = true, focusUrl = null) => {
     quickFocus.current = focusUrl;
@@ -306,10 +308,11 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
             {sortOptions.map(([value,label])=><option key={value} value={value}>{label}</option>)}
           </select></label>
           <form onSubmit={event => { event.preventDefault(); changeContext({creationYear:draftYear || 'any'}); }}>
-            <label>Google creation year (UTC)<input type="text" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} value={draftYear} onChange={event => setDraftYear(event.target.value)} placeholder="Any year" /></label>
+            <label>Google creation year (UTC)<input type="text" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} list={quickId + '-years'} value={draftYear} onChange={event => setDraftYear(event.target.value)} placeholder="Any year" /></label>
+            <datalist id={quickId + '-years'}>{knownYears.map(year => <option key={year} value={year} />)}</datalist>
             <button type="submit">Apply year</button>
             {draftYear !== (request.creationYear === 'any' ? '' : request.creationYear) && <small>Year draft not applied.</small>}
-            <small>Uses Google-reported creation time; unknown dates are excluded when a year is set.</small>
+            <small>Suggestions are recorded Google creation years in this library; unknown dates are excluded when a year is set.</small>
           </form>
           <label>Saved score<select aria-label="Saved score" value={request.score} onChange={event => changeContext({ score: event.target.value })}>
             {scoreOptions.map(([value,label])=><option key={value} value={value}>{label}</option>)}

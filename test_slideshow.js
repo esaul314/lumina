@@ -5616,11 +5616,15 @@ async function runGalleryAddedSort(browser) {
       await sort.selectOption('captured-desc');
       await expect.poll(()=>items.first().getByRole('button').first().getAttribute('aria-label')).toBe('Open Capture new');
       const year=gallery.getByLabel('Google creation year (UTC)');
+      const knownYears=gallery.locator('datalist option');
+      await expect.poll(()=>knownYears.evaluateAll(options=>options.map(option=>option.value))).toEqual(['2024','2020']);
+      assert.equal(await year.getAttribute('list'),await gallery.locator('datalist').getAttribute('id'));
       await year.fill('2020');
       await expect(gallery.getByText('Year draft not applied.')).toBeVisible();
       await gallery.getByRole('button',{name:'Apply year',exact:true}).click();
       await expect(gallery.getByText('Year draft not applied.')).toHaveCount(0);
       await expect(gallery.locator('p[role="status"]')).toContainText('3 images · 1 matching');
+      await expect.poll(()=>knownYears.evaluateAll(options=>options.map(option=>option.value))).toEqual(['2024','2020']);
       await expect(items.first()).toContainText('Capture old');
       await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
       await gallery.locator('.gallery-options > summary').click();
