@@ -850,7 +850,7 @@ test('a deleted feed preview cannot replay against a recycled local ID',t=>{
   const original={requestId:'1d850243-3496-41ed-872b-33845b0980e2',name:'Old feed',members:[{source:'local',id}]};
   fs.writeFileSync(jsonPath,JSON.stringify({feeds:{A:[{url:'old-row',localReferenceId:id}]}}));
   const service=createManualFeedService({store,observeOwners:()=>({local:{status:'available',collections:JSON.parse(fs.readFileSync(jsonPath)).feeds},
-    google:{status:'available',items:[]}})});
+    google:{status:'available',items:[]}}),confirmLocalCollection:()=>true});
   const reviewed={...original,expected:service.preview(original).revision};
   const old=service.create(reviewed);assert.equal(service.read(old.id).members[0].status,'resolved');
   assert.equal(JSON.parse(fs.readFileSync(jsonPath)).feeds.A[0].url,'old-row');
