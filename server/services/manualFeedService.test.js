@@ -553,7 +553,7 @@ test('saved-feed visibility fails closed on unavailable sources and evaluator fa
     {id:'g1',url:'/api/google-photos/media/g1?w=100',rating:1},
     {id:'g2',url:'/api/google-photos/media/g2?w=100',rating:5}]}};
   let observations=0, evaluate=rows=>({count:rows.filter(row=>row.rating!==1).length,reasons:{rating:1}});
-  const service=createManualFeedService({store,observeOwners:()=>{observations++;return owners;},previewVisibility:(_id,rows)=>evaluate(rows)});
+  const service=createManualFeedService({store,observeOwners:()=>{observations++;return owners;},previewVisibility:(_id,rows)=>evaluate(rows),confirmLocalCollection:()=>true});
   const made=createReviewed(service, {requestId:randomUUID(),name:'Fixture',members:[{source:'google',id:'g1'},{source:'google',id:'g2'}]});
   const before=structuredClone(store.read(made.id)), observedBefore=observations;
   const observed=service.read(made.id);assert.equal(observed.visibleCount,1);assert.deepEqual(observed.exclusionReasons,{rating:1});assert.equal(observations-observedBefore,1);
@@ -864,4 +864,23 @@ test('multi-local create checks saved collection once and preserves ordered memb
   assert.deepEqual(store.read(created.id).members,input.members);
   assert.equal(service.create({...input,expected:preview.revision}).reconciled,true);
   assert.equal(checks,2,'identical committed retry does not re-read the collection');
+});
+
+
+test('single-local create refuses a changed saved collection and accepts a matching retry', t => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const store = initializeManualFeedStore(db), owners = sourceOwners();
+  let matches = false, checks = 0;
+  const service = createManualFeedService({store, observeOwners: () => owners,
+    confirmLocalCollection: () => { checks++; return matches; }});
+  const input = {...request(), members: [{source:'local', id:'l1'}]};
+  const preview = service.preview(input);
+  assert.equal(preview.canCreate, true);
+  assert.throws(() => service.create({...input, expected:preview.revision}), {code:'preview-conflict'});
+  assert.equal(store.list().feeds.length, 0);
+  matches = true;
+  const created = service.create({...input, expected:preview.revision});
+  assert.equal(created.playbackEnabled, false);
+  assert.equal(service.create({...input, expected:preview.revision}).reconciled, true);
+  assert.equal(checks, 2, 'a reconciled retry does not reread the collection');
 });

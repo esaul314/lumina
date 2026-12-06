@@ -3812,6 +3812,14 @@ test('local addition rejects changed saved data through real app owner wiring', 
   const preview=await (await post('/api/admin/manual-feeds/preview',payload)).json();
   const created=await (await post('/api/admin/manual-feeds',{...payload,expected:preview.revision})).json();
   const second=await prepare(1);
+  const single={requestId:randomUUID(),name:'Single local copy',members:[first.reference]};
+  const singlePreview=await (await post('/api/admin/manual-feeds/preview',single)).json();
+  saved.A[0].url='independently-changed-before-single-create';
+  const staleSingle=await post('/api/admin/manual-feeds',{...single,expected:singlePreview.revision});
+  assert.equal(staleSingle.status,409);assert.equal((await staleSingle.json()).code,'preview-conflict');
+  saved=structuredClone(collections);
+  const acceptedSingle=await post('/api/admin/manual-feeds',{...single,expected:singlePreview.revision});
+  assert.equal(acceptedSingle.status,201);assert.equal((await acceptedSingle.json()).playbackEnabled,false);
   const copy={requestId:randomUUID(),name:'Multi local copy',members:[second.reference,first.reference]};
   const copyPreview=await (await post('/api/admin/manual-feeds/preview',copy)).json();
   assert.equal(copyPreview.canCreate,true);
