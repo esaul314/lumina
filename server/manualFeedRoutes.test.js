@@ -8,10 +8,10 @@ const { initializeManualFeedStore } = require('./services/manualFeedStore.js');
 const { createManualFeedService } = require('./services/manualFeedService.js');
 
 const input = () => ({ requestId: '75f2a975-826c-4cb2-8813-f30c94ff7031', name: 'Private set',
-  members: [{ source: 'local', id: 'l1' }, { source: 'google', id: 'g1' }] });
+  members: [{ source: 'google', id: 'g2' }, { source: 'google', id: 'g1' }] });
 const sources = () => ({
   local: { status: 'available', collections: { Scenic: [{ localReferenceId: 'l1', url: 'secret-url', comment: 'PRIVATE-COMMENT' }] } },
-  google: { status: 'available', items: [{ id: 'g1', url: 'private-google-url' }] }
+  google: { status: 'available', items: [{ id: 'g1', url: 'private-google-url' }, { id:'g2', url:'private-google-url-2' }] }
 });
 const fixture = async (t, { missing = false, loseCommit = false, onPlaybackChange, inspectCachedMedia } = {}) => {
   const db = new DatabaseSync(':memory:'); let fault = false, selected = false, owners = sources();
@@ -30,7 +30,7 @@ const fixture = async (t, { missing = false, loseCommit = false, onPlaybackChang
   const origin = 'http://127.0.0.1:' + server.address().port;
   const previewRevisions = new Map();
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); db.close(); });
-  return { db, origin, update: value => { owners = value; }, select: value => { selected = value; }, fault: () => { fault = loseCommit; },
+  return { db, origin, seed: value => store.create(value, () => true), update: value => { owners = value; }, select: value => { selected = value; }, fault: () => { fault = loseCommit; },
     // Existing fixture setup follows the client contract and retains retry revisions.
     request: async (method, suffix = '', body, source = origin, raw = false) => {
       if (!raw && method === 'POST' && suffix === '' && source === origin && body && !('expected' in body)) {
@@ -96,6 +96,26 @@ test('lost acknowledgement followed by deletion leaves a stale retry unconfirmed
   assert.equal((await f.request('GET')).body.feeds.length, 0);
 });
 
+test('Google-only pilot rejects local and mixed preview requests without changing feeds', async t => {
+  const f = await fixture(t);
+  for (const members of [[{source:'local',id:'l1'}], [{source:'local',id:'l1'}, {source:'google',id:'g1'}]]) {
+    const result = await f.request('POST', '/preview', {...input(),members});
+    assert.equal(result.status, 400); assert.equal(result.body.code, 'invalid');
+  }
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 0);
+});
+
+test('Google-only pilot refuses local or mixed create even with a valid Google preview revision', async t => {
+  const f = await fixture(t), google = {...input(),members:[{source:'google',id:'g1'}]};
+  const preview = await f.request('POST', '/preview', google);
+  assert.equal(preview.status, 200);
+  for (const members of [[{source:'local',id:'l1'}], [{source:'local',id:'l1'}, {source:'google',id:'g1'}]]) {
+    const result = await f.request('POST', '', {...input(),members,expected:preview.body.revision}, f.origin, true);
+    assert.equal(result.status, 400); assert.equal(result.body.code, 'invalid');
+  }
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 0);
+});
+
 test('admin previews, creates, lists and reads without leaking source metadata', async t => {
   const f = await fixture(t), data = input();
   const preview = await f.request('POST', '/preview', data);
@@ -118,7 +138,7 @@ test('admin previews, creates, lists and reads without leaking source metadata',
 test('stale selection and name conflicts fail closed without inserting', async t => {
   const f = await fixture(t), data = input();
   assert.equal((await f.request('POST', '/preview', data)).body.canCreate, true);
-  const changed = sources(); changed.local.collections.Scenic = []; f.update(changed);
+  const changed = sources(); changed.google.items = []; f.update(changed);
   const stale = await f.request('POST', '', data);
   assert.equal(stale.status, 409); assert.equal(stale.body.code, 'unresolved-members');
   f.update(sources());
@@ -193,8 +213,8 @@ test('preview strips unexpected adapter fields and refuses an inconsistent ready
   const fake = { preview: () => ({
     name: 'Private set', canCreate: true, reason: null, revision:'fixture-revision', secret: 'PRIVATE-ROOT',
     members: [
-      { reference: { source: 'local', id: 'l1' }, status: inconsistent ? 'missing' : 'resolved',
-        observation: { pool: 'Scenic', position: 0, secret: 'PRIVATE-ROW' }, secret: 'PRIVATE-MEMBER' },
+      { reference: { source: 'google', id: 'g2' }, status: inconsistent ? 'missing' : 'resolved',
+        observation: { position: 1, secret: 'PRIVATE-ROW' }, secret: 'PRIVATE-MEMBER' },
       { reference: { source: 'google', id: 'g1' }, status: 'resolved', observation: { position: 0, url: 'PRIVATE-URL' } }
     ]
   }) };
@@ -441,12 +461,13 @@ test('a lost deletion acknowledgement leaves the committed absence visible', asy
 
 test('explicit local cache check returns bounded aggregate without private identifiers',async t=>{
   const f=await fixture(t,{inspectCachedMedia:()=> 'nonempty'});
-  const created=await f.request('POST','',input());
-  const result=await f.request('GET','/'+created.body.id+'/cache');
+  // Seed a pre-existing mixed feed directly; creation is intentionally Google-only.
+  const created=f.seed({...input(),members:[{source:'local',id:'l1'},{source:'google',id:'g1'}]});
+  const result=await f.request('GET','/'+created.id+'/cache');
   assert.equal(result.status,200);assert.equal(result.cache,'no-store');
-  assert.deepEqual(result.body,{capability:'manual-feed-cache-v1',id:created.body.id,total:2,nonempty:1,missing:0,unavailable:1});
+  assert.deepEqual(result.body,{capability:'manual-feed-cache-v1',id:created.id,total:2,nonempty:1,missing:0,unavailable:1});
   assert(!result.raw.includes('g1'));assert(!result.raw.includes('PRIVATE'));assert(!result.raw.includes('secret-url'));
-  assert.equal((await f.request('GET','/'+created.body.id+'/cache',undefined,'https://evil.example')).status,403);
+  assert.equal((await f.request('GET','/'+created.id+'/cache',undefined,'https://evil.example')).status,403);
   assert.equal((await f.request('GET','/unknown/cache')).status,400);
   assert.equal((await f.request('GET','/1d850243-3496-41ed-872b-33845b0980e2/cache')).status,404);
 });
@@ -487,8 +508,8 @@ test('identity journey keeps source-qualified references distinct across project
   const beforeSelection={observations:[{scope:'google-cache',url:oldUrl}]};
   const resolved=await f.request('POST','/resolve-google-selection',beforeSelection);
   assert.equal(resolved.status,200);
-  const created=await f.request('POST','',payload);assert.equal(created.status,201);
-  const id=created.body.id;
+  const created=f.seed(payload);
+  const id=created.id;
   const stored=JSON.stringify(f.db.prepare('SELECT source,source_id,ordinal FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(id));
   const changes=f.db.prepare('SELECT total_changes() AS count').get().count;
   owners.google.items[0].url=freshUrl;
