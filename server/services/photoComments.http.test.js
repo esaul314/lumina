@@ -338,6 +338,20 @@ test('curation strict HTTP CAS updates all exact local occurrences and preserves
   const cold=loadCollectionsSnapshot({jsonPath:f.jsonPath,defaultCollections:{},defaultState:{},buildFeedConfigsFromKeywords:()=>({})});
   assert.equal(cold.collections.A[0].rating,9);assert.ok(Object.values(cold.collections).flat().filter(p=>p.url===a.url).every(p=>p.loved===true));
 }));
+test('curation confirms already-matching values without rewriting and still persists a real change', () => withHttp(async f => {
+  const observed = await observeCuration(f);
+  const before = fs.readFileSync(f.jsonPath, 'utf8');
+  f.failures.write = true;
+  const unchanged = await f.request('PATCH', curationBody(observed, {rating: 7}), curationPath);
+  assert.equal(unchanged.status, 200);
+  assert.equal(f.failures.renames, 0);
+  assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), before);
+  f.failures.write = false;
+  const changed = await f.request('PATCH', curationBody(observed, {rating: 8}), curationPath);
+  assert.equal(changed.status, 200);
+  assert.equal(f.failures.renames, 1);
+  assert.ok(Object.values(JSON.parse(fs.readFileSync(f.jsonPath)).feeds).flat().every(row => row.rating === 8));
+}));
 test('curation atomic file failure leaves memory untouched; identical retry and lost-ack retry confirm actual disk', () => withHttp(async f => {
   const observed=await observeCuration(f), body=curationBody(observed,{rating:8,loved:true});
   const before=fs.readFileSync(f.jsonPath,'utf8'); f.failures.write=true;
