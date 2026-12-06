@@ -507,18 +507,24 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
         ? [(await prepareLocalSelection(items[0])).reference] : scoped ? scoped.selection.members : await resolveSelection(items);
       const payload = { requestId: globalThis.crypto.randomUUID(), name: cleanName, members };
       const preview = await post('/preview', payload);
+      if (draft?.members[0].source === 'local' && typeof preview?.revision === 'string'
+        && !preview.revision.startsWith(`${draft.sourceRevision}.`)) {
+        const error = new Error('Feed list changed. Cancel this copy and duplicate the feed again.');
+        error.code = 'source-changed';
+        throw error;
+      }
       if (preview?.capability !== 'manual-feeds-v1' || preview.name !== cleanName || preview.canCreate !== true
         || preview.reason !== null || typeof preview.revision !== 'string' || !preview.revision || preview.revision.length > 128 || !Array.isArray(preview.members) || preview.members.length !== payload.members.length
         || preview.members.some((row, index) => row.status !== 'resolved' || row.reference?.source !== payload.members[index].source
           || row.reference?.id !== payload.members[index].id)
-        || (scoped?.selection.sourceExpected && preview.revision !== `${scoped.control.revision}.${scoped.selection.sourceExpected}`)
-        || (draft?.members[0].source === 'local' && !preview.revision.startsWith(`${draft.sourceRevision}.`))) {
+        || (scoped?.selection.sourceExpected && preview.revision !== `${scoped.control.revision}.${scoped.selection.sourceExpected}`)) {
         throw new Error('Selection unavailable.');
       }
       if (preparedKey !== null && currentKey.current !== preparedKey) throw new Error('Selection changed.');
       setState({kind:'ready', payload:{...payload, expected:preview.revision}, key:preparedKey, draft});
-    } catch {
-      const message = preparedKey !== null && currentKey.current !== preparedKey
+    } catch (error) {
+      const message = error?.code === 'source-changed' ? error.message
+        : preparedKey !== null && currentKey.current !== preparedKey
         ? 'Selection changed. Review it and preview again.' : !draft && localEligible ? 'Local preparation or preview was not confirmed. Check the photo before retrying; its reference may already have been saved.' : 'Preview unavailable. Check the name and photo references, then retry.';
       setState(draft ? {...draft, message} : {kind:'error', message});
     } finally { busy.current = false; }

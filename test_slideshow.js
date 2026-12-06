@@ -4179,7 +4179,7 @@ async function runLocalManualFeed(browser) {
       const restore=await remote.request.patch(endpoint,{headers,data:{name:'Local fixture feed',expectedRevision:(await rename.json()).revision}});
       assert.equal(restore.status(),200);
       await creator.getByRole('button',{name:'Preview manual feed'}).click();
-      await expect(creator.getByRole('alert')).toContainText('Preview unavailable');
+      await expect(creator.getByRole('alert')).toContainText('Feed list changed. Cancel this copy and duplicate the feed again.');
       assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds WHERE name=?').get('Stale local duplicate').n,0);
       await creator.getByRole('button',{name:'Cancel duplicate'}).click();
       await creator.getByRole('button',{name:'Duplicate Local fixture feed',exact:true}).click();
