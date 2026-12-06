@@ -4,9 +4,8 @@ import Dashboard from './components/Dashboard';
 import RemoteControl from './components/RemoteControl';
 import { useFallbackConsent } from './hooks/useFallbackConsent';
 import {
-  applyPhotoEvent,
-  normalizeSnapshotResponse,
-  projectPhotoEvent
+  applyPhotoUpdate,
+  normalizeSnapshotResponse
 } from './state/frameSelectors';
 
 import { parseConsentRevision, compareConsentRevisions } from './state/consentRevision.js';
@@ -110,19 +109,9 @@ function App() {
       });
     });
 
-    const photoEventHandlers = ['photo-update', 'second-photo-update'].map((event) => {
-      const handlePhotoEvent = (photo) => {
-        const projected = projectPhotoEvent(event, photo);
-        if (!projected) {
-          return;
-        }
-
-        setState(prev => applyPhotoEvent(prev, projected.side, projected.photo));
-      };
-
-      socket.on(event, handlePhotoEvent);
-      return [event, handlePhotoEvent];
-    });
+    // ponytail: split-frame changes arrive together in the canonical state sync.
+    const handlePhotoUpdate = photo => setState(prev => applyPhotoUpdate(prev, photo));
+    socket.on('photo-update', handlePhotoUpdate);
 
     socket.on('ip-info', (info) => {
       setConnectionInfo(info);
@@ -137,7 +126,7 @@ function App() {
       socket.off('connect');
       socket.off('disconnect');
       socket.off('state-sync');
-      photoEventHandlers.forEach(([event, handler]) => socket.off(event, handler));
+      socket.off('photo-update', handlePhotoUpdate);
       socket.off('ip-info');
     };
   }, []);

@@ -44,7 +44,6 @@ import {
  */
 
 /** @typedef {'primary'|'secondary'} PhotoEventSide */
-/** @typedef {{side: PhotoEventSide, photo: ClientPhoto}} PhotoEventProjection */
 
 /** @param {ClientSnapshot} snapshot @returns {ClientFrame} */
 function buildFallbackFrame(snapshot) {
@@ -130,53 +129,21 @@ export const normalizeSnapshotResponse = (response) => (
   normalizeSnapshot(/** @type {ClientSnapshot|null|undefined} */ (response?.state || response))
 );
 
-/** @type {Record<PhotoEventSide, {activeKey: 'activePhoto'|'activeSecondPhoto', frameKey: 'primary'|'secondary'}>} */
-const PHOTO_EVENT_TARGETS = {
-  primary: { activeKey: 'activePhoto', frameKey: 'primary' },
-  secondary: { activeKey: 'activeSecondPhoto', frameKey: 'secondary' }
-};
-
-/** @type {Record<string, PhotoEventSide>} */
-const PHOTO_EVENT_SIDES = Object.freeze({
-  'photo-update': 'primary',
-  'second-photo-update': 'secondary'
-});
-
 /**
- * Project a wire-level photo event into the side-aware snapshot vocabulary.
- * The Socket.IO shell remains responsible for applying the immutable update.
- *
- * @param {string} event
- * @param {ClientPhoto} photo
- * @returns {PhotoEventProjection|null}
- */
-export function projectPhotoEvent(event, photo) {
-  const side = Object.prototype.hasOwnProperty.call(PHOTO_EVENT_SIDES, event)
-    ? PHOTO_EVENT_SIDES[event]
-    : null;
-  return side ? { side, photo } : null;
-}
-
-/**
- * Apply a server photo event to both the legacy snapshot fields and the
- * canonical frame projection without mutating the received snapshot.
+ * Apply the primary photo-update without mutating the received snapshot.
+ * Secondary photos are updated by the canonical state-sync snapshot.
  *
  * @param {ClientSnapshot|null|undefined} snapshot
- * @param {PhotoEventSide|string} side
  * @param {ClientPhoto} photo
  * @returns {ClientSnapshot|null|undefined}
  */
-export function applyPhotoEvent(snapshot, side, photo) {
-  const target = PHOTO_EVENT_TARGETS[side];
-  if (!snapshot || !target) {
-    return snapshot;
-  }
-
+export function applyPhotoUpdate(snapshot, photo) {
+  if (!snapshot) return snapshot;
   return normalizeSnapshot({
     ...snapshot,
-    [target.activeKey]: photo,
+    activePhoto: photo,
     currentFrame: snapshot.currentFrame
-      ? { ...snapshot.currentFrame, [target.frameKey]: photo }
+      ? { ...snapshot.currentFrame, primary: photo }
       : snapshot.currentFrame
   });
 }

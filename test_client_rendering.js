@@ -379,14 +379,14 @@ async function runClientRenderingTests({ logSuite, assertTest, importClientModul
     assert.strictEqual(dashboardSource.includes('style={{ display: \'none\' }}'), false);
   });
 
-  assertTest('App registers paired photo events through one declarative handler table', () => {
+  assertTest('App receives primary updates and split frames through state sync', () => {
     const appSource = fs.readFileSync(
       path.join(__dirname, 'client/src/App.jsx'),
       'utf8'
     );
 
-    assert.match(appSource, /\['photo-update', 'second-photo-update'\]\.map\(\(event\)/);
-    assert.strictEqual(appSource.includes("socket.on('photo-update'"), false);
+    assert.ok(appSource.includes("socket.on('photo-update'"));
+    assert.ok(appSource.includes("socket.on('state-sync'"));
     assert.strictEqual(appSource.includes("socket.on('second-photo-update'"), false);
   });
 
@@ -394,7 +394,7 @@ async function runClientRenderingTests({ logSuite, assertTest, importClientModul
     assert.match(frameSelectorsSource, /^\/\/ @ts-check/);
     assert.match(frameSelectorsSource, /@typedef \{Record<string, unknown> & \{/);
     assert.match(frameSelectorsSource, /@param \{ClientSnapshot\|null\|undefined\} snapshot/);
-    assert.match(frameSelectorsSource, /@returns \{PhotoEventProjection\|null\}/);
+    assert.match(frameSelectorsSource, /@returns \{ClientSnapshot\|null\|undefined\}/);
   });
 
   assertTest('category selection exposes a checked pure selection contract', () => {
