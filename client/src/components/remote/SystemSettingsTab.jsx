@@ -485,7 +485,7 @@ function GeneralSettingsTab({
                 <span className={`switch-slider ${state.allowOpenAiFallback ? 'checked' : ''}`}></span>
               </button>
             </div>
-            <p role="status">{!fallbackAvailable && 'Unavailable until connected and settings are refreshed.'} {fallbackAvailable && !parseConsentRevision(state.fallbackConsentRevision) && 'Unavailable: server does not support protected consent changes.'} {fallbackConsent.consentChange.phase === 'uncertain' && 'Change not confirmed; it may still apply. This switch remains locked in this tab, including after reload.'} {['pending', 'confirmed'].includes(fallbackConsent.consentChange.phase) && 'Waiting for confirmation and synchronized settings.'} {fallbackConsent.consentNotice}</p>
+            <p role="status">{!fallbackAvailable && 'Unavailable until connected and settings are refreshed.'} {fallbackConsent.consentChange.phase === 'uncertain' && 'Change not confirmed; it may still apply. This switch remains locked in this tab, including after reload.'} {['pending', 'confirmed'].includes(fallbackConsent.consentChange.phase) && 'Waiting for confirmation and synchronized settings.'} {fallbackConsent.consentNotice}</p>
             {['pending', 'confirmed', 'uncertain'].includes(fallbackConsent.consentChange.phase) && <button type="button" disabled={!fallbackAvailable} onClick={fallbackConsent.revokeFallbackAndUnlock}>Turn off fallback and unlock this switch</button>}
             {fallbackConsent.consentChange.phase === 'recovering' && <p role="status">Turning off fallback…</p>}
             <p>Fallback key: {state.visionConfig?.hasFallbackApiKey ? 'configured' : 'not configured'}</p>
