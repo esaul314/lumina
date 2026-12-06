@@ -8061,6 +8061,53 @@ async function runDashboardFallbackAccess(browser) {
   console.log('PASS: Dashboard fallback keyboard, real HTTP mutation and uncertain response');
 }
 
+async function runSplitSyncCurrent(browser) {
+  const photos=[...portraitPhotos().filter(row=>!row.url.includes('broken')),{...photo('landscape'),height:480}];
+  await withFixture(browser,async({fixture,page})=>{
+    const remote=await page.context().newPage();
+    try {
+      await remote.setViewportSize({width:320,height:850});
+      await remote.goto(fixture.url+'/?mode=remote');
+      const preview=async url=>{
+        const status=await remote.evaluate(async url=>(await fetch('/api/photos/preview',{
+          method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url})
+        })).status,url);
+        assert.equal(status,200);
+      };
+      await preview(photos[1].url);
+      await expect.poll(()=>page.evaluate(()=>window.__state?.activePhoto?.url)).toBe(photos[1].url);
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.activePhoto?.url)).toBe(photos[1].url);
+      const secondary=await page.evaluate(()=>window.__state?.activeSecondPhoto?.url);
+      assert.ok(secondary && secondary!==photos[1].url,'portrait selects a distinct second photo');
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.activeSecondPhoto?.url)).toBe(secondary);
+      await expect(page.locator('.slide.active .slide-half-image')).toHaveCount(2);
+      const first=page.locator('.slide.active .slide-half-image').first();
+      const before=await first.evaluate(element=>getComputedStyle(element).backgroundSize);
+      await remote.getByRole('button',{name:'System',exact:true}).click();
+      const area=remote.locator('.remote-card').filter({has:remote.getByText('Display Layout & Scaling',{exact:true})});
+      const slider=area.getByRole('slider',{name:'Split Crop/Zoom Balance',exact:true});
+      await slider.fill('80');
+      await area.getByRole('button',{name:'Save crop/zoom balance',exact:true}).click();
+      await expect.poll(()=>fixture.state.splitCropPercent).toBe(80);
+      await expect.poll(()=>page.evaluate(()=>window.__state?.splitCropPercent)).toBe(80);
+      await expect.poll(()=>first.evaluate(element=>getComputedStyle(element).backgroundSize)).not.toBe(before);
+      await preview(photos.at(-1).url);
+      await expect.poll(()=>page.evaluate(()=>window.__state?.activePhoto?.url)).toBe(photos.at(-1).url);
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.activePhoto?.url)).toBe(photos.at(-1).url);
+      const single=page.locator('.slide.active .single-slide-image');
+      await expect(single).toHaveCount(1);
+      const landscapeBefore=await single.evaluate(element=>getComputedStyle(element).backgroundSize);
+      await remote.getByRole('button',{name:'Direct Control',exact:true}).click();
+      const photoCrop=remote.getByRole('slider',{name:'Photo crop/zoom',exact:true});
+      await photoCrop.fill('15');await remote.clock.runFor(40);
+      await expect.poll(()=>fixture.state.activePhoto?.cropPercent).toBe(15);
+      await expect.poll(()=>page.evaluate(()=>window.__state?.activePhoto?.cropPercent)).toBe(15);
+      await expect.poll(()=>single.evaluate(element=>getComputedStyle(element).backgroundSize)).not.toBe(landscapeBefore);
+    } finally {await remote.close();}
+  },photos,{actualStateRoute:true});
+  console.log('PASS: current REST preview and TV/Remote split crop synchronization');
+}
+
 async function runSplitCropSave(browser) {
   for (const mode of ['remote','tv']) {
     await withFixture(browser, async ({fixture,page}) => {
@@ -8809,6 +8856,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_REMOTE_CONSENT==='1'){await runRemoteConsentGuardProbe(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_FEEDS==='1'){await runDashboardFeedThemeAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_FALLBACK==='1'){await runDashboardFallbackAccess(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_SPLIT_SYNC==='1'){await runSplitSyncCurrent(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SPLIT_CROP_SAVE==='1'){await runSplitCropSave(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_LAYOUT==='1'){await runDashboardLayoutSave(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_CONTROLS==='1'){await runDashboardControlsAccessibility(browser);return;}
