@@ -28,7 +28,7 @@ function createApplication() {
   // Modular config and service imports
   const { screensaverState, buildFeedConfigsFromKeywords } = require('./config/state.js');
   const { defaultCuratedCollections, saveCuratedCollections } = require('./config/collections.js');
-  const { loadCollectionsSnapshot, createInitialCollectionsSnapshot, readPhotoCuration, commitPhotoCuration, commitOccurrenceCuration } = require('./config/collectionsCodec.js');
+  const { loadCollectionsSnapshot, createInitialCollectionsSnapshot, readPhotoCuration, commitPhotoCuration, commitOccurrenceCuration, prepareLocalReference } = require('./config/collectionsCodec.js');
   const { publishOccurrenceCuration, readOccurrenceView } = require('./runtime/occurrencePublication.js');
   const {
     createActiveCategoryDispatcher,
@@ -348,6 +348,22 @@ function createApplication() {
           }
           return { local: { status: 'available', collections: curatedCollections }, google };
         } });
+        owner.prepareLocalSelection = selection => {
+          if (!selection || typeof selection.scope !== 'string' || !selection.scope.startsWith('local:')
+            || !selection.scope.slice(6) || typeof selection.url !== 'string'
+            || Object.keys(selection).some(key => !['scope','url'].includes(key))) {
+            throw Object.assign(new Error('Invalid local selection.'), {code:'invalid'});
+          }
+          // This strict owner read refuses an unavailable or malformed retained cache.
+          const google = googlePhotos.getCachedMediaItemsForIdentity({preserveMembership:true});
+          const result = prepareLocalReference({...curationContext(selection.url),
+            externalCollections:{'Google Photos':google}, externalSourcesComplete:true,
+            withLocalReferenceInventory:store.withLocalReferenceInventory},
+          {url:selection.url,pool:selection.scope.slice(6)});
+          if (!result) throw Object.assign(new Error('Local selection requires review.'),{code:'unresolved-members'});
+          curatedCollections[selection.scope.slice(6)] = result.collections[selection.scope.slice(6)];
+          return result.reference;
+        };
         manualFeedStore = store;
         return owner;
       } catch (error) {
@@ -374,7 +390,7 @@ function createApplication() {
         return { scopes: [], photos: [] };
       }
     };
-    const service = Object.fromEntries(['list', 'read', 'preview', 'create', 'resolveGoogleSelection', 'readPlaybackControl', 'setPlaybackControl', 'rename', 'append', 'removeMembers', 'moveMember', 'deleteFeed']
+    const service = Object.fromEntries(['list', 'read', 'preview', 'create', 'prepareLocalSelection', 'resolveGoogleSelection', 'readPlaybackControl', 'setPlaybackControl', 'rename', 'append', 'removeMembers', 'moveMember', 'deleteFeed']
       .map(method => [method, (...args) => getManualFeedOwner()[method](...args)]));
     // ponytail: an observation must not initialize a previously unopened store.
     service.inspectCache = id => {

@@ -722,6 +722,51 @@ function assignLocalReference(options, request) {
   return {status:'assigned',collections};
 }
 
+
+/** Prepare one explicitly selected, unique local occurrence for a manual feed.
+ * The caller owns the process writer lock and supplies the complete external
+ * owner observation plus the SQLite inventory callback. No feed is created.
+ * @param {any} options @param {{url:string,pool:string}} selection */
+function prepareLocalReference(options, selection) {
+  const { isDeepStrictEqual } = require('node:util');
+  const { randomUUID } = require('node:crypto');
+  const { isManualFeedId, resolveManualMembers } = require('../domain/manualFeedIdentity.js');
+  const { observeOccurrence, observeSavedDocument } = require('../domain/occurrenceCuration.js');
+  if (!selection || typeof selection.url !== 'string' || !selection.url.trim()
+    || selection.url.length > 8192 || typeof selection.pool !== 'string' || !selection.pool
+    || selection.pool.length > 1024 || Object.keys(selection).some(key => !['url','pool'].includes(key))
+    || options?.externalSourcesComplete !== true || typeof options.withLocalReferenceInventory !== 'function') return null;
+  return options.withLocalReferenceInventory(referenceInventory => {
+    const {snapshot, raw, current} = readPhotoCuration({...options, url:selection.url});
+    if (!current.editable || !Buffer.isBuffer(raw)) return null;
+    const matches = Object.entries(snapshot.feeds).flatMap(([pool,rows]) =>
+      rows.flatMap((row,index) => row?.url === selection.url ? [{pool,index}] : []));
+    if (matches.length !== 1 || matches[0].pool !== selection.pool) return null;
+    const {pool,index} = matches[0], row = snapshot.feeds[pool][index];
+    const saved = occurrenceRuntimeFeeds(snapshot.feeds, options.normalizeFeeds);
+    const runtime = occurrenceRuntimeFeeds(options.collections, options.normalizeFeeds);
+    if (!saved || !runtime || !isDeepStrictEqual(saved,runtime)) return null;
+    // ponytail: an existing, unique ID can be reused after an interrupted flow.
+    if (row.localReferenceId !== undefined) {
+      const id = row.localReferenceId;
+      const members = resolveManualMembers([{source:'local',id}], {local:{status:'available',collections:options.collections}});
+      return isManualFeedId(id) && members[0]?.status === 'resolved'
+        && members[0].observation.pool === pool && members[0].observation.position === index
+        ? {status:'confirmed',reference:{source:'local',id},collections:options.collections} : null;
+    }
+    const target = {url:selection.url,pool,index};
+    const request = {...target,id:randomUUID(),expected:observeOccurrence(options.collections,target),
+      savedExpected:observeSavedDocument(raw)};
+    let result;
+    try { result = assignLocalReference({...options,referenceInventory},request); }
+    catch {
+      // The same observation and ID may reconcile a rename whose acknowledgement was lost.
+      result = assignLocalReference({...options,referenceInventory},request);
+    }
+    return result ? {...result,reference:{source:'local',id:request.id}} : null;
+  });
+}
+
 module.exports = {
   readPhotoCuration,
   commitPhotoCuration,
@@ -731,6 +776,7 @@ module.exports = {
   writeCollectionsFile,
   serializeWithOpaqueExtensions,
   assignLocalReference,
+  prepareLocalReference,
   createInitialCollectionsSnapshot,
   loadCollectionsSnapshot,
   normalizePersistedSnapshot,

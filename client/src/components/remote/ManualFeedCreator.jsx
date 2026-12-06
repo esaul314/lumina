@@ -66,7 +66,9 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         || !['resolved','missing','ambiguous','unavailable'].includes(member.status))
       || !validStoredReferences(data.members) || !(data.visibleCount === null && data.exclusionReasons === null
         || (Number.isSafeInteger(data.visibleCount) && data.visibleCount >= 0 && data.visibleCount <= data.members.length
-          && data.members.every(member => member.status === 'resolved' && member.reference.source === 'google')
+          && data.members.every(member => member.status === 'resolved')
+          && (data.members.every(member => member.reference.source === 'google')
+            || (data.members.length === 1 && data.members[0].reference.source === 'local'))
           && validExclusionReasons(data.exclusionReasons, data.members.length - data.visibleCount)))) {
       throw new Error('References unavailable.');
     }
@@ -152,6 +154,9 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       const control = await readControl(), current = await request(path), selectedMembers = await resolveSelection(items);
       if (current?.capability !== 'manual-feeds-v1' || current.id !== feed.id || !validStoredReferences(current.members)) {
         throw new Error('Feed unavailable.');
+      }
+      if (mode === 'add' && current.members.some(member => member.reference.source === 'local')) {
+        setStatus('Adding photos to a local feed is not supported yet.'); return;
       }
       if (currentKey.current !== key) { setStatus('Selection changed. Review it again.'); return; }
       const present = new Set(current.members.map(({reference}) => JSON.stringify([reference.source,reference.id])));
@@ -243,7 +248,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       const reasons = result.exclusionReasons && Object.entries(result.exclusionReasons)
         .map(([reason,count]) => `${count} ${exclusionLabels[reason]}`).join(' · ');
       setShowCacheCheck(true);
-      setStatus(`${result.resolved} of ${result.count} references resolved. Missing: ${result.missing} · ambiguous: ${result.ambiguous} · source unavailable: ${result.unavailable}.${result.local ? ` ${result.local} local reference${result.local === 1 ? '' : 's'} not supported for playback.` : ''} ${result.visibleCount === null ? 'Feed visibility unavailable.' : `${result.visibleCount} of ${result.count} currently visible in this feed alone.`}${reasons ? ` Excluded: ${reasons}.` : ''} This does not verify photo files or provider connectivity; time, preferences and other feeds can change playback.`);
+      setStatus(`${result.resolved} of ${result.count} references resolved. Missing: ${result.missing} · ambiguous: ${result.ambiguous} · source unavailable: ${result.unavailable}.${result.local && !(result.local === 1 && result.count === 1) ? ' This local feed is not supported for playback.' : ''} ${result.visibleCount === null ? 'Feed visibility unavailable.' : `${result.visibleCount} of ${result.count} currently visible in this feed alone.`}${reasons ? ` Excluded: ${reasons}.` : ''} This does not verify photo files or provider connectivity; time, preferences and other feeds can change playback.`);
     } catch { setStatus('Reference status unavailable.'); }
   });
   const inspectCache = () => perform(async () => {
@@ -261,7 +266,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     try {
       const result = await checkReferences();
       if (result.resolved !== result.count) { setStatus('Some references are unavailable or ambiguous; nothing selected.'); return; }
-      if (result.local) { setStatus('Local references are not supported for playback; nothing selected.'); return; }
+      if (result.local && !(result.local === 1 && result.count === 1)) { setStatus('This local feed is not supported for playback; nothing selected.'); return; }
       const selection = await onPlay(feed.id);
       setStatus(selection.hasPhotos
         ? 'Selected for this session. Photo files and restart persistence are not confirmed.'
@@ -400,7 +405,10 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
   const onDeleted = id => setCatalog(current => current && ({ ...current,
     feeds: current.feeds.filter(feed => feed.id !== id) }));
 
-  const eligible = items.length > 0 && items.length <= 200 && items.every(item => validSelectionScope(item.observedScopeId));
+  const googleEligible = items.length > 0 && items.length <= 200 && items.every(item => validSelectionScope(item.observedScopeId));
+  const localEligible = items.length === 1 && typeof items[0].observedScopeId === 'string'
+    && items[0].observedScopeId.startsWith('local:') && items[0].observedScopeId.length > 6;
+  const eligible = googleEligible || localEligible;
   const post = async (suffix, body) => {
     const response = await fetch(endpoint + suffix, { method: 'POST', cache: 'no-store',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -440,18 +448,23 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
     busy.current = true; setState({kind:'preparing'});
     const preparedKey = draft ? null : key;
     try {
-      const members = draft ? draft.members : await resolveSelection(items);
+      const members = draft ? draft.members : localEligible ? await (async () => {
+        const result = await post('/prepare-local-selection',{scope:items[0].observedScopeId,url:items[0].url});
+        if (result?.capability !== 'local-selection-v1' || result.reference?.source !== 'local'
+          || !validId(result.reference.id)) throw new Error('Local preparation unconfirmed.');
+        return [result.reference];
+      })() : await resolveSelection(items);
       const payload = { requestId: globalThis.crypto.randomUUID(), name: cleanName, members };
       const preview = await post('/preview', payload);
       if (preview?.capability !== 'manual-feeds-v1' || preview.name !== cleanName || preview.canCreate !== true
         || preview.reason !== null || typeof preview.revision !== 'string' || !preview.revision || preview.revision.length > 128 || !Array.isArray(preview.members) || preview.members.length !== payload.members.length
-        || preview.members.some((row, index) => row.status !== 'resolved' || row.reference?.source !== 'google'
+        || preview.members.some((row, index) => row.status !== 'resolved' || row.reference?.source !== payload.members[index].source
           || row.reference?.id !== payload.members[index].id)) throw new Error('Selection unavailable.');
       if (preparedKey !== null && currentKey.current !== preparedKey) throw new Error('Selection changed.');
       setState({kind:'ready', payload:{...payload, expected:preview.revision}, key:preparedKey, draft});
     } catch {
       const message = preparedKey !== null && currentKey.current !== preparedKey
-        ? 'Selection changed. Review it and preview again.' : 'Preview unavailable. Check the name and photo references, then retry.';
+        ? 'Selection changed. Review it and preview again.' : localEligible ? 'Local preparation or preview was not confirmed. Check the photo before retrying; its reference may already have been saved.' : 'Preview unavailable. Check the name and photo references, then retry.';
       setState(draft ? {...draft, message} : {kind:'error', message});
     } finally { busy.current = false; }
   };
@@ -490,7 +503,8 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
   const locked = ['preparing','ready','saving','uncertain'].includes(state.kind);
   return <section className="gallery-manual-feed" aria-label="Create manual feed">
     <h4>Create a manual feed</h4>
-    <p>Google-cache selections only. Saving stores references, not photo files; new feeds start with playback disabled.</p>
+    <p>Select Google-cache photos or one local photo. Saving stores references, not photo files; new feeds start with playback disabled.</p>
+    {localEligible && <p>Preparing a local photo adds a persistent reference to it, even if you discard the preview. The photo itself is unchanged.</p>}
     <details><summary>Saved manual feeds</summary>
       <button type="button" onClick={refresh}>Refresh saved feeds</button>
       {catalogError && <p role="alert">Feed list could not be refreshed; the previous list may be stale.</p>}
@@ -499,17 +513,17 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
         {catalog.feeds.map(feed => <ManualFeedControl key={feed.id} feed={feed}
           selected={selectedCategories.includes(`manual:${feed.id}`)} onPlay={onPlayManual} onStop={onStopManual}
           fallbackCategory={selectedCategories.length <= 1 ? fallbackCategory : null} onObserved={onObserved} onRenamed={onRenamed} onDeleted={onDeleted}
-          onDuplicate={duplicate} duplicateLocked={locked || state.kind === 'duplicate'} refresh={refresh} items={items} eligible={eligible} currentKey={currentKey} />)}
+          onDuplicate={duplicate} duplicateLocked={locked || state.kind === 'duplicate'} refresh={refresh} items={items} eligible={googleEligible} currentKey={currentKey} />)}
       </ul>}
     </details>
-    {!eligible && state.kind !== 'duplicate' && <p>Select Google photos from the retained cache or a saved manual feed.</p>}
+    {!eligible && state.kind !== 'duplicate' && <p>Select Google photos from the retained cache or a saved manual feed, or one photo from a local pool.</p>}
     <label>Feed name <input value={name} maxLength={80} disabled={locked} onChange={event => setName(event.target.value)} /></label>
     {state.kind === 'duplicate' && <>
       <p>Snapshot of {state.source}: {state.members.length} references in saved order. Later membership or order changes to the original feed will not update this copy. Photos and ratings remain shared; playback starts disabled.</p>
       {state.message && <p role="alert">{state.message}</p>}
       <button type="button" onClick={() => setState({kind:'idle'})}>Cancel duplicate</button>
     </>}
-    {!locked && <button type="button" disabled={state.kind !== 'duplicate' && !eligible} onClick={prepare}>Preview manual feed</button>}
+    {!locked && <button type="button" disabled={state.kind !== 'duplicate' && !eligible} onClick={prepare}>{localEligible && state.kind !== 'duplicate' ? 'Prepare local photo and preview' : 'Preview manual feed'}</button>}
     {state.kind === 'preparing' && <p role="status">Checking current selection…</p>}
     {state.kind === 'ready' && <>
       <p role="status">{state.payload.name}: {state.payload.members.length} {state.key === null ? 'references in snapshot' : 'selected'}. Image availability is not verified.</p>

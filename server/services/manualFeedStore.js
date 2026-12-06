@@ -293,6 +293,10 @@ const initializeManualFeedStore = db => {
       if (!current) throw Object.assign(new Error('Manual feed not found.'), {code:'not-found'});
       if (current.revision !== expected) throw Object.assign(new Error('Manual feed changed.'), {code:'playback-conflict'});
       const saved = read(id);
+      // ponytail: this pilot cannot project a mix of local and Google members.
+      if (saved.members.length === 1 && saved.members[0].source === 'local') {
+        throw Object.assign(new Error('Local feed additions are not supported.'), {code:'member-conflict'});
+      }
       if (saved.members.length + members.length > 200) throw Object.assign(new Error('Manual feed limit exceeded.'), {code:'member-limit'});
       const existing = new Set(saved.members.filter(member => member.source === 'google').map(member => member.id));
       if (members.some(member => existing.has(member.id))) throw Object.assign(new Error('Manual feed already contains a member.'), {code:'member-conflict'});
