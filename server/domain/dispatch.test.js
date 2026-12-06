@@ -294,11 +294,11 @@ test('public projection preserves proxy fields, ordering and unchanged reference
   const original=Object.freeze({photosList:Object.freeze([plain,privateRow]),activePhoto:privateRow,currentFrame:Object.freeze({primary:privateRow,secondary:null}),library:Object.freeze({collections:Object.freeze({A:Object.freeze([plain])}),externalCollections:Object.freeze({Google:Object.freeze([privateRow])}),photosList:Object.freeze([privateRow])})});
   const out=publicSnapshot(original);
   assert.deepEqual(out.photosList.map(row=>row.url),['plain','/api/google-photos/media/id']);
-  assert.equal(out.photosList[0],plain);assert.equal(out.photosList[1].id,'id');assert.equal(out.photosList[1].rating,8);
+  assert.deepEqual(JSON.parse(JSON.stringify(out.photosList[0])),plain);assert.equal(Object.hasOwn(out.photosList[1],'id'),false);assert.equal(out.photosList[1].rating,8);
   assert.ok(!JSON.stringify(out).includes('googleBaseUrl'));assert.ok(!JSON.stringify(out).includes('googlePickerSessionId'));
   assert.equal(privateRow.googleBaseUrl,'secret'); assert.equal(Object.hasOwn(out,'library'),false);
   assert.equal(original.library.collections.A[0],plain);
-  const unchanged=Object.freeze({photosList:Object.freeze([plain]),activePhoto:plain});assert.equal(publicSnapshot(unchanged),unchanged);
+  const unchanged=Object.freeze({photosList:Object.freeze([plain]),activePhoto:plain});assert.deepEqual(JSON.parse(JSON.stringify(publicSnapshot(unchanged))),JSON.parse(JSON.stringify(unchanged)));
 });
 
 
@@ -822,4 +822,21 @@ test('failed newer dispatch does not suppress a successful older explicit select
   first.resolve();
   await older;
   assert.deepEqual(saved, [['A']]);
+});
+
+test('active-list snapshots omit discovery bookkeeping without changing frame or source', () => {
+  const {publicSnapshot}=require('./snapshot.js');
+  const row=Object.freeze({url:'sample',title:'Sample',author:'Artist',category:'A',source:'test',
+    rating:8,loved:true,orientation:'portrait',width:100,height:200,cropPercent:40,cropPositionY:60,
+    preventPairing:true,createTime:'2026-01-02T00:00:00Z',id:'internal-id',queryKeyword:'forest',
+    unknownExtension:'not sent',addedAt:'2026-01-01',mimeType:'image/jpeg',isRain:false,isCloudy:false,isSnowy:false,isNight:false,isSunny:true});
+  const state=Object.freeze({photosList:Object.freeze([row]),activePhoto:row,currentFrame:Object.freeze({primary:row})});
+  const result=publicSnapshot(state),list=result.photosList[0];
+  for(const key of ['id','queryKeyword','addedAt','mimeType','isRain','isCloudy','isSnowy','isNight','isSunny'])
+    assert.equal(Object.hasOwn(list,key),false,key);
+  for(const key of ['url','title','author','category','source','rating','loved','orientation','width','height','cropPercent','cropPositionY','preventPairing','createTime'])
+    assert.deepEqual(list[key],row[key],key);
+  assert.equal(result.activePhoto,row);assert.equal(result.currentFrame.primary,row);
+  assert.equal(state.photosList[0],row);assert.equal(row.id,'internal-id');
+  assert.equal(Object.hasOwn(list,'unknownExtension'),false);
 });

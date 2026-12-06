@@ -38,6 +38,16 @@ const fixture = (t, version = 'v' + pin) => {
   return { directory, bin, node, unit, controlLog, run };
 };
 
+test('npm registry lock entries identify the archive version they declare', () => {
+  const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+  for (const [name, entry] of Object.entries(lock.packages)) {
+    if (!name.startsWith('node_modules/') || typeof entry.version !== 'string' || typeof entry.resolved !== 'string') continue;
+    const url = new URL(entry.resolved);
+    if (url.hostname !== 'registry.npmjs.org') continue;
+    assert.ok(url.pathname.endsWith(`-${entry.version}.tgz`), `${name} archive/version mismatch`);
+  }
+});
+
 test('runtime mismatch cannot overwrite an existing unit or call systemctl', t => {
   const f = fixture(t, 'v0.0.0');
   fs.mkdirSync(path.dirname(f.unit), { recursive: true });

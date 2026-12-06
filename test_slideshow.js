@@ -5510,6 +5510,11 @@ async function runGalleryOrientation(browser) {
 }
 
 async function runGalleryAddedSort(browser) {
+  const googlePhotos = [
+    {...photo('capture-old'),title:'Capture old',source:'google_photos',createTime:'2020-01-01T12:00:00+02:00',addedAt:'2026-01-01T00:00:00Z'},
+    {...photo('capture-new'),title:'Capture new',source:'google_photos',createTime:'2024-02-03T00:00:00Z',addedAt:'2020-01-01T00:00:00Z'},
+    {...photo('capture-unknown'),title:'Capture unknown',source:'google_photos',addedAt:'2019-01-01T00:00:00Z'}
+  ];
   await withFixture(browser, async ({page,fixture}) => {
     fixture.collections.Acquired = [
       {...photo('z-tie'),title:'Tie Z',addedAt:'2026-06-01T12:00:00+02:00'},
@@ -5559,13 +5564,29 @@ async function runGalleryAddedSort(browser) {
       await search.fill('Tie');await search.press('Enter');
       await expect(gallery.locator('p[role="status"]')).toContainText('30 images · 2 matching · Page 1 of 1');
       await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      await search.fill('');await search.press('Enter');
+      await scope.selectOption('google-cache');
+      await sort.selectOption('captured');
+      await expect.poll(()=>items.first().getByRole('button').first().getAttribute('aria-label')).toBe('Open Capture old');
+      await expect(items.first()).toContainText('Google creation (UTC): 2020-01-01');
+      await gallery.getByRole('button',{name:'Open Capture old',exact:true}).click();
+      await detail.getByText('Image details',{exact:true}).click();
+      await expect(detail).toContainText('Google-reported creation time (UTC): 2020-01-01T10:00:00.000Z');
+      await expect(detail).toContainText('Added to Lumina: 2026-01-01T00:00:00.000Z');
+      await remote.keyboard.press('Escape');
+      await sort.selectOption('captured-desc');
+      await expect.poll(()=>items.first().getByRole('button').first().getAttribute('aria-label')).toBe('Open Capture new');
+      await gallery.getByRole('button',{name:'Open Capture unknown',exact:true}).click();
+      await detail.getByText('Image details',{exact:true}).click();
+      await expect(detail).toContainText('Google-reported creation time (UTC): Unknown');
+      await remote.keyboard.press('Escape');
       assert(await gallery.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'gallery fits narrow width');
       assert.deepEqual(fixture.collections,before);assert.deepEqual(writes,[]);
       assert.equal(fixture.persistence.collections.length,0);
       assert.equal(fixture.events.filter(e=>['next-photo','mark-photo-broken','patch-state'].includes(e.event)).length,0);
     } finally {await remote.close();}
-  });
-  console.log('PASS: gallery acquisition-date sorting, unknowns, context and read-only behavior');
+  },landscapePhotos(),{googlePhotos});
+  console.log('PASS: gallery acquisition and recorded Google creation sorting, selection and read-only behavior');
 }
 
 async function runScopedGallery(browser) {
@@ -7223,7 +7244,15 @@ async function runRatingDeckCuration(browser) {
     try {
       const first=fixture.collections.Fixture[0],second=fixture.collections.Fixture[1];
       fixture.commentStore.write(first,'Fixture retained private note','');
+      const actualState = await (await remote.request.get(fixture.url + '/api/state')).json();
+      assert.equal(actualState.photosList.length, 3);
+      assert.equal(Object.hasOwn(actualState.photosList[0], 'id'), false);
+      assert.equal(Object.hasOwn(actualState.photosList[0], 'queryKeyword'), false);
       await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await expect.poll(() => remote.evaluate(() => Array.isArray(window.__state?.photosList)
+        && window.__state.photosList.length === 3
+        && !Object.hasOwn(window.__state.photosList[0], 'id')
+        && !Object.hasOwn(window.__state.photosList[0], 'queryKeyword'))).toBe(true);
       await done();await expand();await score.selectOption('8');await member.selectOption('false');await save();await done();
       assert.equal(fixture.readPersisted().feeds.Fixture[0].rating,8);assert.equal(fixture.readReconstructed().Fixture[0].loved,false);
       assert.equal(fixture.commentStore.read(first).comment,'Fixture retained private note');
@@ -7292,12 +7321,12 @@ async function runRatingDeckCuration(browser) {
       fixture.curationExternal.push(external);fixture.state.photosList=[external];fixture.state.splitPortrait=false;fixture.broadcastStateSync();
       await expect(deck.locator('.direct-curation-context')).toContainText(external.title);
       const legacy=deck.getByText('Legacy external controls · best effort',{exact:true});await expect(legacy).toBeVisible();await legacy.press('Enter');
-      await deck.getByRole('button',{name:'Set rating 5 for '+external.title,exact:true}).click();await expect(deck.getByRole('status').last()).toContainText('persistence not confirmed');
+      await deck.getByRole('button',{name:'Set rating 5 for '+external.title,exact:true}).click();await expect(legacy.locator('..').getByRole('status')).toContainText('persistence not confirmed');
       await expect.poll(()=>generic.some(p=>p.url===external.url&&p.rating===5)).toBe(true);await expect(editor.getByRole('status').first()).not.toHaveText('Curation saved locally');
     } finally {
       release?.();if(held)await held.continue().catch(()=>{});await remote.close();
     }
-  },portraitPhotos().filter(p=>!p.url.includes('broken')).map(p=>({...p,loved:true,cropPercent:17})));
+  },portraitPhotos().filter(p=>!p.url.includes('broken')).map(p=>({...p,loved:true,cropPercent:17,id:'fixture-id',queryKeyword:'fixture-query'})),{actualStateRoute:true});
   console.log('PASS: Rating Deck shared conditional drafts/disk/reconstruction, conflict/held-ack/read isolation, capability boundaries and preview controls');
 }
 
@@ -8312,7 +8341,16 @@ async function runDashboardControlsAccessibility(browser) {
 }
 
 async function runDashboardFeedThemeAccessibility(browser) {
-  await withFixture(browser, async ({ fixture, page }) => {
+  await withFixture(browser, async ({ fixture, page, shown }) => {
+    const actualState = await (await page.request.get(fixture.url + '/api/state')).json();
+    assert.equal(Object.hasOwn(actualState.photosList[0], 'id'), false);
+    assert.equal(Object.hasOwn(actualState.photosList[0], 'queryKeyword'), false);
+    assert.equal(actualState.activePhoto.id, 'fixture-id');
+    await expect.poll(() => page.evaluate(() => Array.isArray(window.__state?.photosList)
+      && !Object.hasOwn(window.__state.photosList[0], 'id')
+      && !Object.hasOwn(window.__state.photosList[0], 'queryKeyword'))).toBe(true);
+    await fixture.select('b');
+    await shown('b');
     fixture.state.searchKeywords = { Fixture: ['fixture'], Other: ['other'], 'Liminal Space': ['alias'] };
     fixture.collections.Other = []; fixture.collections['Liminal Spaces'] = [];
     fixture.broadcastStateSync();
@@ -8373,7 +8411,7 @@ async function runDashboardFeedThemeAccessibility(browser) {
     await expect(drawer).toHaveAttribute('inert', '');
     await hidden.focus();
     assert.equal(await hidden.evaluate(el => document.activeElement === el), false);
-  });
+  },landscapePhotos().map(p=>({...p,id:'fixture-id',queryKeyword:'fixture-query'})),{actualStateRoute:true});
   console.log('PASS: Dashboard feed/theme accessibility and transport');
 }
 

@@ -927,8 +927,8 @@ async function runClientStateTests({
     });
     assert.strictEqual(typeof telemetryHarness.state.tvViewport.updatedAt, 'number');
     assert.deepStrictEqual(
-      telemetryHarness.ioEmits.findLast(([event]) => event === 'state-sync'),
-      ['state-sync', telemetryHarness.state]
+      JSON.parse(JSON.stringify(telemetryHarness.ioEmits.findLast(([event]) => event === 'state-sync'))),
+      JSON.parse(JSON.stringify(['state-sync', telemetryHarness.state]))
     );
   });
 

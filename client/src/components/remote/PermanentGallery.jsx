@@ -23,7 +23,7 @@ function GalleryImage({ photo, expanded = false }) {
 }
 
 const defaultQuery = { q: '', sort: 'stored', score: 'any', scoreMin: 'any', scoreMax: 'any', membership: 'any', orientation: 'any', source: 'any', exclusion: 'all', commentPresence: 'any', privateCommentSearch: false };
-const sortOptions = [['stored','Stored order'],['title','Title A–Z'],['title-desc','Title Z–A'],['author','Author A–Z'],['author-desc','Author Z–A'],['pool','Pool A–Z'],['pool-desc','Pool Z–A'],['score','Saved score low–high'],['score-desc','Saved score high–low'],['added','Added to Lumina: oldest first'],['added-desc','Added to Lumina: newest first']];
+const sortOptions = [['stored','Stored order'],['title','Title A–Z'],['title-desc','Title Z–A'],['author','Author A–Z'],['author-desc','Author Z–A'],['pool','Pool A–Z'],['pool-desc','Pool Z–A'],['score','Saved score low–high'],['score-desc','Saved score high–low'],['captured','Google creation: oldest first'],['captured-desc','Google creation: newest first'],['added','Added to Lumina: oldest first'],['added-desc','Added to Lumina: newest first']];
 const scoreOptions = [['any','Any score state'],['scored','Scored'],['unrated','Unrated'],['unknown','Unknown / invalid'],...Array.from({length:10},(_,i)=>[String(i+1),String(i+1)])];
 const membershipOptions = [['any','Any membership'],['true','Permanent'],['false','Not permanent'],['unknown','Unknown membership']];
 const orientationOptions = [['any','Any orientation'],['portrait','Recorded portrait'],['landscape','Recorded landscape'],['unknown','Unknown / invalid']];
@@ -418,7 +418,8 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
               <PhotoCurationEditor url={photo.url} session={curationSession} quickGallery
                 onSaved={url=>refreshCuration(url,{quick:true})} onReview={()=>openImage(index)} />
             </div>}
-            <small>{photo.pool}{photo.exclusions.length > 0 && ` · ${photo.exclusions.join(' · ')}`}</small>
+            <small>{photo.pool}{photo.exclusions.length > 0 && ` · ${photo.exclusions.join(' · ')}`}
+              {request.sort.startsWith('captured') && ` · Google creation (UTC): ${photo.capturedAt?.slice(0,10) ?? 'Unknown'}`}</small>
           </li>;})}
         </ul>
         <nav aria-label="Collection pages">
@@ -453,6 +454,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
         <summary>Image details</summary>
         <p>Saved score: {selectedPhoto.scoreState === 'scored' ? selectedPhoto.savedScore : selectedPhoto.scoreState ?? 'unknown'} · Membership: {selectedPhoto.membership ?? 'unknown'}</p>
         <p>Added to Lumina: {selectedPhoto.addedAt ?? 'Unknown'}</p>
+        <p>Google-reported creation time (UTC): {selectedPhoto.capturedAt ?? 'Unknown'}</p>
         <p>Recorded orientation: {selectedPhoto.orientation ?? 'Unknown'}</p>
         <p>{selectedPhoto.pool}{selectedPhoto.exclusions.length > 0 && ` · ${selectedPhoto.exclusions.join(' · ')}`}</p>
       </details>
