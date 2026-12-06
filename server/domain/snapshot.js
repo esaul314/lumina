@@ -308,6 +308,20 @@ function mapPublicFields(value, fields) {
 
 /** @param {any} value @returns {any} */
 const publicPhotos = value => mapPublicArray(value, publicPhoto);
+
+// ponytail: the active deck needs a small wire view, not discovery metadata.
+// Full active frames and the separate Gallery projection retain their fields.
+// Add a field here when a current deck consumer needs it; unlisted fields are omitted from this list.
+/** @param {any} photo @returns {any} */
+const publicActiveListPhoto = photo => !photo || typeof photo !== 'object' || Array.isArray(photo) ? photo : ({
+  url: photo.url, title: photo.title, author: photo.author, category: photo.category,
+  source: photo.source, rating: photo.rating, loved: photo.loved, orientation: photo.orientation,
+  width: photo.width, height: photo.height, cropPercent: photo.cropPercent,
+  cropPositionY: photo.cropPositionY, preventPairing: photo.preventPairing,
+  createTime: photo.createTime, isBroken: photo.isBroken
+});
+const publicActiveList = value => mapPublicArray(value, publicActiveListPhoto);
+
 /** Only explicitly public settings cross the wire; URLs may contain secrets
  * anywhere, including paths and queries, so expose their presence only.
  * @param {any} value @returns {any}
@@ -334,7 +348,7 @@ function publicSnapshot(state) {
   return mapPublicFields(visible, {
     visionConfig: publicVisionConfig,
     config: value => mapPublicFields(value, { visionConfig: publicVisionConfig }),
-    photosList: publicPhotos,
+    photosList: publicActiveList,
     activePhoto: publicPhoto,
     activeSecondPhoto: publicPhoto,
     currentFrame: value => mapPublicFields(value, { primary: publicPhoto, secondary: publicPhoto })
