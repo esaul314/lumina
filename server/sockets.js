@@ -179,23 +179,7 @@ module.exports = function configureSockets({
 
     const acknowledgedStrictCommands = new Set(['rate-photo', 'set-photo-crop', 'set-photo-prevent-pairing', 'add-category', 'delete-category', 'update-excluded-keywords']);
     const listenForCommand = (spec) => {
-      const preview = spec.event === 'set-active-photo';
-      const run = createCommandListener({
-        dispatchCommand, ...spec,
-        ...(preview ? {
-          afterDispatch: (result) => {
-            if (!(result?.reducerResult?.events?.length || result?.reducerResult?.effects?.length)) {
-              throw new Error('Photo is not eligible for playback');
-            }
-          }
-        } : {})
-      });
-      if (preview) {
-        socket.on(spec.event, (payload, acknowledge) => Promise.resolve()
-          .then(() => run(payload, acknowledge))
-          .catch(buildSocketErrorLogger(spec.event)));
-        return;
-      }
+      const run = createCommandListener({ dispatchCommand, ...spec });
       if (!acknowledgedStrictCommands.has(spec.event)) {
         registerSocketListeners(socket, [{ event: spec.event, handler: run }]);
         return;

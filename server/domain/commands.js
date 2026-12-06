@@ -791,7 +791,6 @@ const ADVANCE_PHOTO_TRANSPORT_SPECS = [
 ];
 
 const SOCKET_DURABLE_COMMAND_SPECS = [
-  createSocketCommandSpec('set-active-photo', decodeActivePhotoCommand),
   ...PHOTO_SOCKET_COMMAND_SPECS,
   ...POOL_PATCH_SOCKET_COMMAND_SPECS,
   createSocketCommandSpec('update-excluded-keywords', decodeExcludedKeywordsCommand),

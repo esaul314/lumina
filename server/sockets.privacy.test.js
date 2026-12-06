@@ -181,12 +181,12 @@ test('category REST reports failed save and an identical retry persists', async 
   const second=await select();assert.equal(second.status,200);assert.deepEqual(saved,['B']);
 });
 
-test('obsolete category socket cannot dispatch while other socket commands remain', async t => {
+test('obsolete category and preview sockets cannot dispatch while other commands remain', async t => {
   const calls=[],registered=[],server=http.createServer(),io=new Server(server);
   loadSockets(async()=> '')({io,state:{},collections:{},getLocalIpAddresses:()=>[],port:0,
     dispatchCommand:async command=>{calls.push(command);}});
   io.on('connection',socket=>{
-    registered.push(socket.listenerCount('change-category'),socket.listenerCount('next-photo'));
+    registered.push(socket.listenerCount('change-category'),socket.listenerCount('set-active-photo'),socket.listenerCount('next-photo'));
     socket.on('fixture-barrier',ack=>setImmediate(ack));
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -194,6 +194,7 @@ test('obsolete category socket cannot dispatch while other socket commands remai
   t.after(async()=>{client.disconnect();await new Promise(resolve=>io.close(resolve));});
   await new Promise((resolve,reject)=>{client.once('connect',resolve);client.once('connect_error',reject);});
   client.emit('change-category','B');
+  client.emit('set-active-photo',{url:'fixture'});
   await new Promise((resolve,reject)=>client.timeout(2000).emit('fixture-barrier',error=>error?reject(error):resolve()));
-  assert.deepEqual(registered,[0,1]);assert.deepEqual(calls,[]);
+  assert.deepEqual(registered,[0,0,1]);assert.deepEqual(calls,[]);
 });

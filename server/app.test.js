@@ -2957,8 +2957,11 @@ test('preview route refuses premium aliases and accepts eligible stored photos',
   app.curatedCollections.A.push(shared);
   h.state.photosList.push(shared);
   externalCollections.External = [{ url: 'shared', source: 'unsplash', premium: true }];
+  const photoUpdates = () => h.effects.filter(([kind, event]) => kind === 'emit' && event === 'photo-update').length;
+  const beforeUpdates = photoUpdates();
   assert.equal((await invoke({ url: 'shared' })).status, 404);
   assert.equal(h.state.activePhoto.url, 'eligible');
+  assert.equal(photoUpdates(), beforeUpdates, 'a refused preview must not emit a photo update');
   delete externalCollections.External;
   assert.equal((await invoke({ url: 'shared' })).status, 200);
   assert.equal(h.state.activePhoto.title, 'Local');
