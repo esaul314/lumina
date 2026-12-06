@@ -96,7 +96,6 @@ const DEFAULT_UNITS = Object.freeze({
  * @property {(adapterId: string, settings: AdapterDeviceSettings) => {valid: boolean, error?: string}} [validateDevice]
  */
 
-const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 const toPositiveNumber = (value, fallback) => {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
@@ -293,54 +292,30 @@ const projectLegacySettings = settings => {
 };
 
 /**
- * Apply a legacy flat patch through the same immutable catalog algebra.
- *
- * @param {EnvironmentSettings} settings
- * @param {EnvironmentSettingsInput} [patch={}]
- * @returns {EnvironmentSettings}
- */
-const applyLegacyPatch = (settings, patch = {}) => {
-  const active = getActiveDevice(settings) || settings.devices[0] || null;
-  const shouldCreate = !active && (patch.enabled === true || Boolean(normalizeUrl(patch.baseUrl)));
-  const baseDevice = active || (shouldCreate ? legacyDeviceFrom(patch) : null);
-  const nextDevice = baseDevice && {
-    ...baseDevice,
-    ...Object.fromEntries(
-      ['baseUrl', 'pollIntervalMs', 'timeoutMs']
-        .filter(key => hasOwn(patch, key))
-        .map(key => [key, patch[key]])
-    )
-  };
-  const withDevice = nextDevice ? upsertDevice(settings, nextDevice) : settings;
-  const nextActiveId = patch.enabled === false
-    ? null
-    : patch.enabled === true
-      ? nextDevice?.id || null
-      : withDevice.activeDeviceId;
-
-  return normalizeEnvironmentSettings({
-    ...withDevice,
-    activeDeviceId: nextActiveId,
-    units: { ...settings.units, ...(patch.units || {}) }
-  });
-};
-
-/**
- * Decode either the catalog form or legacy flat form without mutating current.
+ * Decode only the current catalogue update shape. Saved flat configuration is
+ * still migrated by normalizeEnvironmentSettings when the app starts.
  *
  * @param {EnvironmentSettings} current
  * @param {EnvironmentSettingsInput} [payload={}]
- * @returns {EnvironmentSettings}
+ * @returns {EnvironmentSettings|null}
  */
-const decodeEnvironmentSettings = (current, payload = {}) => (
-  Array.isArray(payload.devices) || hasOwn(payload, 'activeDeviceId')
-    ? normalizeEnvironmentSettings({
-      ...current,
-      ...payload,
-      units: { ...current.units, ...(payload.units || {}) }
-    })
-    : applyLegacyPatch(current, payload)
-);
+const decodeEnvironmentSettings = (current, payload = {}) => {
+  if (!payload || !Array.isArray(payload.devices)
+    || !payload.devices.every(device => device && typeof device === 'object' && !Array.isArray(device)
+      && typeof device.id === 'string' && device.id.length > 0)
+    || (payload.units !== undefined && (!payload.units || typeof payload.units !== 'object' || Array.isArray(payload.units)
+      || !Object.keys(DEFAULT_UNITS).every(key => payload.units?.[key] === undefined
+        || typeof payload.units?.[key] === 'string')))) return null;
+
+  const devices = normalizeDevices(payload.devices);
+  if (!devices.every((device, index) => device.id === payload.devices?.[index]?.id)
+    || (payload.activeDeviceId !== null && !devices.some(device => device.id === payload.activeDeviceId))) return null;
+
+  return normalizeEnvironmentSettings({
+    ...current, ...payload, devices,
+    units: { ...current.units, ...(payload.units || {}) }
+  });
+};
 
 /**
  * Validate the canonical catalog against registered adapter capabilities.
@@ -381,7 +356,6 @@ module.exports = {
   DEFAULT_CONNECTION,
   DEFAULT_UNITS,
   LEGACY_DEVICE_ID,
-  applyLegacyPatch,
   createDeviceId,
   decodeEnvironmentSettings,
   getActiveDevice,

@@ -28,7 +28,7 @@ function loadIsolated(filename, dependencies, globals = {}, onImport = () => {},
 }
 // App is executed with closed fixture imports, fake timers and the actual vision
 // job module. No private config load, history DB, provider or service is touched.
-function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport = false, port, collectionWriter, weatherService = {}, sentimentService = {}, environmentRefreshFactory, initialState, snapshotLoader, environmentSettings, environmentRead, historyStore, curationCodec = {}, consoleSink = quiet, visionRestriction, realApp = false, extraEnv = {}, googleIdentityReader, googleCacheInspector, googleAdapter, activeCategoriesLoader, activeCategoryWriter, activeCategoryRead, manualDispatch, realPlayback = false, realDispatcher = false, recrawlModule, crawlFn, visionAnalyze, writerOwner = () => {}, envOnConfigImport = {}, dotenvFile } = {}) {
+function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport = false, port, collectionWriter, weatherService = {}, sentimentService = {}, environmentRefreshFactory, initialState, snapshotLoader, environmentSettings, environmentRead, historyStore, curationCodec = {}, consoleSink = quiet, visionRestriction, realApp = false, realEnvironment = false, initialEcowitt, extraEnv = {}, googleIdentityReader, googleCacheInspector, googleAdapter, activeCategoriesLoader, activeCategoryWriter, activeCategoryRead, manualDispatch, realPlayback = false, realDispatcher = false, recrawlModule, crawlFn, visionAnalyze, writerOwner = () => {}, envOnConfigImport = {}, dotenvFile } = {}) {
   const captured = {}, timers = [], intervals = [], effects = [], calls = [], imports = [], history = [];
   const hit = name => { calls.push(name); failAt[name]?.(); };
   const state = initialState ?? {};
@@ -72,7 +72,7 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
   const dependencies = {
     express: Object.assign(() => app, { json: realApp ? express.json : noop, static: realApp ? () => (_req, _res, next) => next() : noop }), fs: fixtureFs, http: { createServer: () => server },
     'socket.io': { Server: function (_server, options) { if (realTransport) io = new (require('socket.io').Server)(server, options); return io; } }, './accessBoundary.js': require('./accessBoundary.js'), path, os: { networkInterfaces: () => ({}) },
-    './config/configLoader.js': { port: port ?? (realTransport ? 0 : undefined), sensorHistory: { enabled: historyEnabled } }, './config/env.js': { readEnvVar: () => '', persistEnvVars: entries => effects.push(['persist-env', entries]) },
+    './config/configLoader.js': { port: port ?? (realTransport ? 0 : undefined), sensorHistory: { enabled: historyEnabled }, ecowitt: initialEcowitt }, './config/env.js': { readEnvVar: () => '', persistEnvVars: entries => effects.push(['persist-env', entries]) },
     './jobs/recrawl.js': recrawlModule ?? { createRecrawlJobService: capture('recrawl', fakeJob), executeRecrawlPass: capture('recrawlPass', Promise.resolve()) },
     './jobs/jobService.js': require('./jobs/jobService.js'),
     './jobs/visionAnalysis.js': {
@@ -107,11 +107,19 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
     './runtime/kioskControl.js': { createKioskControlRuntime: () => ({ getRuntimeContext: () => ({}), killKioskBrowser: () => hit('kiosk.stop') }) },
     './services/system.js': {}, './services/weather.js': weatherService, './services/googlePhotos.js': googleAdapter ?? { isGooglePhotoProxyUrl:value=>Boolean(require('./services/googlePhotosCache.js').getGooglePhotoMediaItemId(value)), getCachedMediaItems: options => { captured.googleReadOptions=options; return []; }, getCachedMediaItemsForIdentity: googleIdentityReader, inspectLocalMedia: googleCacheInspector },
     './services/sentiment.js': sentimentService, './services/ecowitt.js': { createEcowittRuntime: capture('ecowitt', {}) }, './services/sensorHistory.js': { ...require('./services/sensorHistory.js'), createSensorHistoryStore: options => { hit('history.open'); history.push(options); return historyStore ?? { close: () => hit('history.close'), record: () => hit('history.record') }; } },
-    './config/localSettings.js': {}, './services/sensorPlatform.js': { createSensorPlatform: () => ({ read: async () => environmentRead?.(), start: () => hit('sensor.start'), stop: () => hit('sensor.stop') }) },
-    './domain/environmentSettings.js': { normalizeEnvironmentSettings: () => environmentSettings ?? ({}), toRuntimeSettings: () => ({}) },
+    './config/localSettings.js': { saveLocalConfigPatch: options => effects.push(['config.save', options.patch]) },
+    './services/sensorPlatform.js': { createSensorPlatform: () => ({
+      read: async () => environmentRead?.(), start: () => hit('sensor.start'), stop: () => hit('sensor.stop'),
+      describe: () => [{ id: 'ecowitt-local-http' }], validateSettings: () => ({ valid: true }),
+      updateSettings: (_adapter, settings) => { effects.push(['sensor.update', settings]); return { valid: true }; }
+    }) },
+    './domain/environmentSettings.js': realEnvironment ? require('./domain/environmentSettings.js')
+      : { normalizeEnvironmentSettings: () => environmentSettings ?? ({}), toRuntimeSettings: () => ({}) },
     './services/crawler.js': { crawlAllCollections: crawlFn }, './utils/fn.js': require('./utils/fn.js'),
     './services/vision.js': { analyzeImageContent: visionAnalyze ?? (async (...args) => { effects.push(['analyze', ...args]); return tags; }) },
-    './routes.js': capture('routes'), './sockets.js': capture('sockets'),
+    './routes.js': realEnvironment && realApp
+      ? options => { captured.routes = options; return require('./routes.js')(options); }
+      : capture('routes'), './sockets.js': capture('sockets'),
     './services/manualFeedStore.js': require('./services/manualFeedStore.js'),
     './services/manualFeedService.js': require('./services/manualFeedService.js'),
     './manualFeedRoutes.js': require('./manualFeedRoutes.js')
@@ -131,6 +139,59 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
   });
   return { exports, captured, timers, intervals, effects, state, calls, imports, history };
 }
+
+test('sensor catalogue rejects flat updates before runtime or persistence and retains loaded settings', () => {
+  const h = appFixture('test', { realEnvironment: true, initialEcowitt: {
+    enabled: true, baseUrl: 'http://fixture.local', units: { temperature: 'F' }
+  } });
+  h.exports.createApplication();
+  const { getEnvironmentSettings, updateEnvironmentSettings } = h.captured.routes;
+  const before = getEnvironmentSettings();
+  assert.equal(before.devices[0].baseUrl, 'http://fixture.local');
+  assert.equal(before.units.temperature, 'F');
+  for (const payload of [{ enabled: false }, { devices: null, activeDeviceId: null }, { devices: [] },
+    { devices: [null], activeDeviceId: null }, { ...before, activeDeviceId: 'missing' },
+    { ...before, units: { temperature: { x: 1 } } }]) {
+    const result = updateEnvironmentSettings(payload);
+    assert.equal(result.valid, false);
+    assert.deepEqual(getEnvironmentSettings(), before);
+    assert.deepEqual(h.effects, []);
+  }
+  const next = { ...before, activeDeviceId: null, units: { ...before.units, temperature: 'C' } };
+  assert.equal(updateEnvironmentSettings(next).valid, true);
+  assert.equal(getEnvironmentSettings().activeDeviceId, null);
+  assert.equal(getEnvironmentSettings().devices[0].baseUrl, 'http://fixture.local');
+  assert.equal(getEnvironmentSettings().units.temperature, 'C');
+  assert.deepEqual(h.effects.map(([type]) => type), ['sensor.update', 'config.save']);
+});
+
+test('real HTTP rejects flat sensor update without changing runtime or persisted config', async () => {
+  const h = appFixture('test', { realEnvironment: true, realApp: true, realTransport: true, port: 0,
+    initialEcowitt: { enabled: true, baseUrl: 'http://fixture.local', units: { temperature: 'F' } } });
+  const application = h.exports.createApplication();
+  await new Promise(resolve => application.server.listen(0, resolve));
+  try {
+    const base = `http://127.0.0.1:${application.server.address().port}`;
+    const headers = { Origin: base, 'Content-Type': 'application/json' };
+    const before = await (await fetch(`${base}/api/environment/settings`, { headers })).json();
+    for (const payload of [{ enabled: false }, { devices: [null], activeDeviceId: null },
+      { ...before, activeDeviceId: 'missing' }, { ...before, units: { temperature: null } }]) {
+      const invalid = await fetch(`${base}/api/environment/settings`, { method: 'POST', headers,
+        body: JSON.stringify(payload) });
+      assert.equal(invalid.status, 400);
+      assert.deepEqual(await (await fetch(`${base}/api/environment/settings`, { headers })).json(), before);
+      assert.deepEqual(h.effects, []);
+    }
+    const updated = await fetch(`${base}/api/environment/settings`, { method: 'POST', headers,
+      body: JSON.stringify({ ...before, activeDeviceId: null }) });
+    assert.equal(updated.status, 200);
+    assert.equal((await updated.json()).settings.activeDeviceId, null);
+    assert.deepEqual(h.effects.map(([type]) => type), ['sensor.update', 'config.save']);
+  } finally {
+    application.server.closeAllConnections();
+    await new Promise(resolve => application.server.close(resolve));
+  }
+});
 
 test('app binds and exports the same runner for daily, recrawl and manual callbacks and reads config live', async () => {
   const { exports, captured, timers, effects, state } = appFixture('test');

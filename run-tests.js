@@ -5398,7 +5398,6 @@ assertTest('environment settings expose checked pure projection contracts', () =
   assert.match(environmentSettingsSource, /@returns \{RuntimeEnvironmentSettings\}/);
   assert.match(environmentSettingsSource, /@returns \{LegacyEnvironmentSettings\}/);
   assert.match(environmentSettingsSource, /Normalize legacy flat settings or the saved device catalog/);
-  assert.match(environmentSettingsSource, /Decode either the catalog form or legacy flat form without mutating current/);
 });
 
 assertAsyncTest('Rating Deck preview fitting grows with a focused responsive slot', async () => {

@@ -2335,7 +2335,14 @@ async function runEnvironmentAdminRecovery(browser) {
       await remote.addStyleTag({ content: 'html{font-size:100% !important}' }); await remote.setViewportSize({ width: 1280, height: 900 });
       await expect(historyCard).not.toContainText('0 hourly snapshots available');
       await deviceName.fill('Unsaved room'); await unit.selectOption('F');
-      await historyCard.locator('summary').filter({ hasText: 'Advanced settings JSON' }).click(); await json.fill('{"note":"unsaved local JSON"}');
+      await historyCard.locator('summary').filter({ hasText: 'Advanced settings JSON' }).click();
+      for (const invalid of [{ ...settings, activeDeviceId: 'missing' }, { ...settings, units: { temperature: { x: 1 } } }]) {
+        await json.fill(JSON.stringify(invalid));
+        await admin.getByRole('button', { name: 'Apply to form', exact: true }).click();
+        await expect(admin.getByText('Configuration JSON must include a valid device catalogue and active selection.', { exact: true })).toBeVisible();
+        await expect(deviceName).toHaveValue('Unsaved room'); await expect(unit).toHaveValue('F'); assert.equal(writes.length, 0);
+      }
+      await json.fill('{"note":"unsaved local JSON"}');
       const settingsReads = counts.settings, adapterReads = counts.adapters;
       modes.history = 'hold'; await retryHistory.click(); await expect.poll(() => held.some(item => item.key === 'history')).toBe(true);
       await expect(retryHistory).toBeDisabled(); const pendingHistory = counts.history;
