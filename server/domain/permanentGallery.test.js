@@ -953,6 +953,8 @@ test('manual feed scope keeps source order without changing normal owner scopes'
   const before=structuredClone(input),first=projectPermanentGallery(input);
   assert.equal(first.status,'available'); assert.equal(first.matching,2);
   assert.equal(first.photos[0].url,'g2'); assert.equal(first.photos[0].pool,'Google Photos');
+  const local=projectPermanentGallery({...input,manualGallery:{...manualGallery,pool:'Scenic',photos:[{url:'local',title:'Local'}]}});
+  assert.equal(local.photos[0].pool,'Scenic');
   assert.equal(projectPermanentGallery({...input,page:2}).photos[0].url,'g1');
   assert.equal(projectPermanentGallery({...input,scope:'permanent'}).matching,2);
   assert.equal(projectPermanentGallery({...input,scope,manualGallery:{...manualGallery,

@@ -84,7 +84,7 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery
   const status = source?.status ?? 'unavailable';
   const owners = scope === 'permanent' ? Object.entries(collections).concat([['Google Photos', googlePhotos]])
     : scope === 'google-cache' ? [['Google Photos', googlePhotos]]
-      : scope.startsWith('manual:') && source?.status === 'available' ? [['Google Photos', manualGallery.photos]]
+      : scope.startsWith('manual:') && source?.status === 'available' ? [[manualGallery.pool || 'Google Photos', manualGallery.photos]]
         : scope.startsWith('local:') && Object.prototype.hasOwnProperty.call(collections, scope.slice(6)) ? [[scope.slice(6), collections[scope.slice(6)]]] : [];
   const seen = new Set();
   const rows = owners.flatMap(([pool, photos]) => Array.isArray(photos) ? photos
