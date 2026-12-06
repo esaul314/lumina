@@ -28,7 +28,7 @@ function createApplication() {
   // Modular config and service imports
   const { screensaverState, buildFeedConfigsFromKeywords } = require('./config/state.js');
   const { defaultCuratedCollections, saveCuratedCollections } = require('./config/collections.js');
-  const { loadCollectionsSnapshot, createInitialCollectionsSnapshot, readPhotoCuration, commitPhotoCuration, commitOccurrenceCuration, prepareLocalReference } = require('./config/collectionsCodec.js');
+  const { loadCollectionsSnapshot, createInitialCollectionsSnapshot, readPhotoCuration, commitPhotoCuration, commitOccurrenceCuration, prepareLocalReference, occurrenceRuntimeFeeds } = require('./config/collectionsCodec.js');
   const { publishOccurrenceCuration, readOccurrenceView } = require('./runtime/occurrencePublication.js');
   const {
     createActiveCategoryDispatcher,
@@ -326,6 +326,14 @@ function createApplication() {
           if (!row || row.localReferenceId !== reference.id || typeof row.url !== 'string') return false;
           const view = readOccurrenceView({...curationContext(row.url),url:row.url},readPhotoCuration);
           return view.editable && view.occurrences.some(item => item.pool === observation.pool && item.index === observation.position);
+        }, confirmLocalMissing: reference => {
+          const options = {jsonPath,collections:curatedCollections,normalizeFeeds:normalizeLocalFeeds};
+          const {snapshot} = readPhotoCuration({...options,url:'__local_missing_reference_check__'});
+          const runtime = occurrenceRuntimeFeeds(options.collections,options.normalizeFeeds);
+          const saved = occurrenceRuntimeFeeds(snapshot.feeds,options.normalizeFeeds);
+          if (!runtime || !saved || !require('node:util').isDeepStrictEqual(runtime,saved)) return false;
+          const {resolveManualMembers}=require('./domain/manualFeedIdentity.js');
+          return resolveManualMembers([reference],{local:{status:'available',collections:saved}})[0]?.status === 'missing';
         }, canDeleteFeed: id => {
           const category = `manual:${id}`;
           if (splitCategorySelection(screensaverState.currentCategory).includes(category)) return false;
@@ -662,9 +670,9 @@ function createApplication() {
   };
 
   /** @param {string} url */
-  const curationContext = url => ({jsonPath, collections:curatedCollections,
-    normalizeFeeds:feeds => Object.fromEntries(Object.entries(feeds).map(([category, rows]) =>
-      [category, tagPhotosWithKeywords(rows, category === 'Cosmic Space')])),
+  const normalizeLocalFeeds = feeds => Object.fromEntries(Object.entries(feeds).map(([category, rows]) =>
+    [category, tagPhotosWithKeywords(rows, category === 'Cosmic Space')]));
+  const curationContext = url => ({jsonPath, collections:curatedCollections, normalizeFeeds:normalizeLocalFeeds,
     externalCollections:{'Google Photos':googlePhotos.getCachedMediaItems({readOnly:true, includeUnavailable:true})},
     googleProxy:googlePhotos.isGooglePhotoProxyUrl(url)});
   const { dispatchCommand, broadcastStateSync, refreshSnapshot } = createDomainDispatcher({

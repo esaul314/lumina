@@ -733,6 +733,27 @@ test('local feed references survive curation, comments, generic save and SQLite 
   assert.equal(db.prepare('SELECT total_changes() AS count').get().count,count);
 });
 
+test('missing local recovery rechecks runtime and saved owners and keeps one member', t => {
+  const {randomUUID}=require('node:crypto'),{resolveManualMembers}=require('../domain/manualFeedIdentity.js');
+  const {isDeepStrictEqual}=require('node:util'), db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  const store=initializeManualFeedStore(db), first=randomUUID(), missing=randomUUID();
+  let collections={A:[{localReferenceId:first,url:'one'},{localReferenceId:missing,url:'two'}]}, saved=structuredClone(collections);
+  const observeOwners=()=>({local:{status:'available',collections},google:{status:'available',items:[]}});
+  const confirmLocalMissing=ref=>isDeepStrictEqual(saved,collections)
+    && resolveManualMembers([ref],{local:{status:'available',collections:saved}})[0].status==='missing';
+  const service=createManualFeedService({store,observeOwners,confirmLocalMissing});
+  const made=createReviewed(service,{requestId:randomUUID(),name:'Local missing',members:[{source:'local',id:first},{source:'local',id:missing}]});
+  collections={A:[collections.A[0]]};
+  let revision=service.readPlaybackControl(made.id).revision;
+  assert.throws(()=>service.removeMembers(made.id,[{source:'local',id:missing}],revision,undefined,true),{code:'preview-conflict'},'saved/runtime disagreement refuses removal');
+  saved=structuredClone(collections);
+  revision=service.readPlaybackControl(made.id).revision;
+  const result=service.removeMembers(made.id,[{source:'local',id:missing}],revision,undefined,true);
+  assert.equal(result.removed,1);assert.deepEqual(store.read(made.id).members,[{source:'local',id:first}]);
+  assert.throws(()=>service.removeMembers(made.id,[{source:'local',id:first}],result.revision,undefined,true),{code:'empty-feed'});
+  assert.equal(saved.A[0].localReferenceId,first);
+});
+
 test('one local manual feed resolves for Gallery and playback without guessing by URL', t => {
   const f = fixture(t), input = {requestId: require('node:crypto').randomUUID(), name:'Local fixture',
     members:[{source:'local', id:'l1'}]};

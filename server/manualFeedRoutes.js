@@ -215,14 +215,15 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
   router.post('/:id/members/remove', async (req, res) => {
     if (!available('removeMembers', res)) return;
     const members = isRecord(req.body) ? decodeEditableMembers(req.body.members) : null;
-    const local = members?.[0]?.source === 'local';
+    const local = members?.[0]?.source === 'local', missingOnly = req.body?.missingOnly === true;
     if (!isManualFeedId(req.params.id) || !members || !validRevision(req.body.expectedRevision)
-      || (local ? typeof req.body.sourceExpected !== 'string' || !/^[a-f0-9]{64}$/.test(req.body.sourceExpected) : req.body.sourceExpected !== undefined)
-      || Object.keys(req.body).some(key => !['members', 'expectedRevision', 'sourceExpected'].includes(key))) {
+      || (req.body.missingOnly !== undefined && (!missingOnly || !local))
+      || (local && !missingOnly ? typeof req.body.sourceExpected !== 'string' || !/^[a-f0-9]{64}$/.test(req.body.sourceExpected) : req.body.sourceExpected !== undefined)
+      || Object.keys(req.body).some(key => !['members', 'expectedRevision', 'sourceExpected', 'missingOnly'].includes(key))) {
       return res.status(400).json({code:'invalid', error:'Invalid manual feed removals.'});
     }
     return mutateAndRefresh(res, req.params.id, () => {
-      const result = requireSynchronous(service.removeMembers(req.params.id, members, req.body.expectedRevision, req.body.sourceExpected));
+      const result = requireSynchronous(service.removeMembers(req.params.id, members, req.body.expectedRevision, req.body.sourceExpected, missingOnly));
       if (!isRecord(result) || result.id !== req.params.id || result.removed !== members.length
         || typeof result.total !== 'number' || !validCount(result.total) || !validRevision(result.revision)) {
         throw new Error('Invalid manual feed removals result.');

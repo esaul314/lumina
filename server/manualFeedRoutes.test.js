@@ -21,7 +21,7 @@ const fixture = async (t, { missing = false, loseCommit = false, onPlaybackChang
     return result;
   } };
   const store = initializeManualFeedStore(adapter);
-  const service = createManualFeedService({ store, observeOwners: () => owners, canDeleteFeed: () => !selected, inspectCachedMedia, confirmLocalReference:()=>true });
+  const service = createManualFeedService({ store, observeOwners: () => owners, canDeleteFeed: () => !selected, inspectCachedMedia, confirmLocalReference:()=>true, confirmLocalMissing:()=>true });
   const app = express(), server = http.createServer(app);
   const access = createAccessBoundary({ getPort: () => server.address().port });
   app.use(access.middleware); app.use(express.json());
@@ -588,4 +588,19 @@ test('local addition binds source and store observations through the real HTTP r
   const removed=await f.request('POST',`/${made.body.id}/members/remove`,{members:added,expectedRevision:revision,sourceExpected:token});
   assert.equal(removed.status,200);assert.equal(removed.body.total,1);
   assert.equal(owners.local.collections.Scenic[1].localReferenceId,id);
+});
+
+test('missing local recovery through HTTP refuses resolved and stale members', async t => {
+  const {randomUUID}=require('node:crypto'),f=await fixture(t),owners=sources(),id=randomUUID();
+  owners.local.collections.Scenic.push({localReferenceId:id,url:'local-second'});f.update(owners);
+  const made=f.seed({...input(),name:'Local missing',members:[{source:'local',id:'l1'},{source:'local',id}]});
+  const path=`/${made.id}/members/remove`,member=[{source:'local',id}];
+  let revision=(await f.request('GET',`/${made.id}/playback`)).body.revision;
+  assert.equal((await f.request('POST',path,{members:member,expectedRevision:revision,missingOnly:true})).status,409,'resolved is not missing');
+  const absent=structuredClone(owners);absent.local.collections.Scenic.pop();f.update(absent);
+  revision=(await f.request('GET',`/${made.id}/playback`)).body.revision;
+  const removed=await f.request('POST',path,{members:member,expectedRevision:revision,missingOnly:true});
+  assert.equal(removed.status,200);assert.equal(removed.body.total,1);
+  assert.equal((await f.request('GET',`/${made.id}`)).body.members.length,1);
+  assert.equal((await f.request('POST',path,{members:[{source:'google',id:'g1'}],expectedRevision:revision,missingOnly:true})).status,400);
 });

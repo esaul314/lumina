@@ -166,6 +166,12 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
         const view=require('./server/runtime/occurrencePublication.js').readOccurrenceView({...curationOptions(row.url),url:row.url},fixtureCodec.readPhotoCuration);
         return view.editable && view.occurrences.some(item=>item.pool===observation.pool && item.index===observation.position);
       },
+      confirmLocalMissing:reference=>{
+        const options=curationOptions('__missing_fixture__');
+        const saved=fixtureCodec.readPhotoCuration({...options,url:'__missing_fixture__'}).snapshot.feeds;
+        return require('node:util').isDeepStrictEqual(fixtureCodec.occurrenceRuntimeFeeds(saved),fixtureCodec.occurrenceRuntimeFeeds(collections))
+          && require('./server/domain/manualFeedIdentity.js').resolveManualMembers([reference],{local:{status:'available',collections:saved}})[0].status==='missing';
+      },
       canDeleteFeed:id=>!String(state.currentCategory??'').split(',').map(name=>name.trim()).includes(`manual:${id}`),
       previewVisibility:(id,rows)=>{
         const category=`manual:${id}`,{buildBalancedFeed,photoVisibilityExclusion}=require('./server/domain/selectors.js');
@@ -4170,15 +4176,28 @@ async function runLocalManualFeed(browser) {
       await expect(creator).toContainText('Removed 1 photo reference');
       assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(feed.id).n,1);
       assert.equal(JSON.stringify(fixture.readPersisted()),savedBeforeRemoval,'removing a member never changes source metadata');
+      await creator.getByRole('button',{name:'Review adding selection to Local fixture feed'}).click();
+      await creator.getByRole('button',{name:'Add reviewed photos'}).click();
+      await expect(creator).toContainText('Added 1 photo reference');
+      fixture.collections.Other=[];
+      fixture.writePersistedFixture({feeds:fixture.collections});
+      const sourceAfterMissing=JSON.stringify(fixture.readPersisted());
+      await creator.getByRole('button',{name:'Review missing references for Local fixture feed'}).click();
+      await expect(creator).toContainText('Local reference');
+      await creator.getByRole('checkbox',{name:'Select missing reference 2'}).check();
+      await creator.getByRole('button',{name:'Remove selected missing references'}).click();
+      await expect(creator).toContainText('Removed 1 missing reference');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(feed.id).n,1);
+      assert.equal(JSON.stringify(fixture.readPersisted()),sourceAfterMissing,'missing-reference recovery must not edit source data');
       await gallery.getByLabel('Library').selectOption('local:Fixture');
       await gallery.getByRole('checkbox',{name:'Select c',exact:true}).check();
       await gallery.getByRole('button',{name:'Remove selection 1'}).click();
       await creator.getByRole('button',{name:'Review removing selection from Local fixture feed'}).click();
       await expect(creator).toContainText('must already have a saved reference');
-      assert.equal(JSON.stringify(fixture.readPersisted()),savedBeforeRemoval,'reviewing an unprepared photo must not assign an ID');
+      assert.equal(JSON.stringify(fixture.readPersisted()),sourceAfterMissing,'reviewing an unprepared photo must not assign an ID');
       await creator.getByRole('button',{name:'Review ordering selection in Local fixture feed'}).click();
       await expect(creator).toContainText('must already have a saved reference');
-      assert.equal(JSON.stringify(fixture.readPersisted()),savedBeforeRemoval,'reorder review must not assign an ID');
+      assert.equal(JSON.stringify(fixture.readPersisted()),sourceAfterMissing,'reorder review must not assign an ID');
       await creator.getByRole('button',{name:'Enable playback for Local fixture feed'}).click();
       await expect(creator).toContainText('Playback enabled');
       await creator.getByRole('button',{name:'Play only Local fixture feed'}).click();
@@ -4191,7 +4210,7 @@ async function runLocalManualFeed(browser) {
       const result=await response.json();assert.deepEqual(result.photos.map(row=>row.pool),['Fixture']);
     } finally { await remote.close(); }
   }, landscapePhotos(), {manualFeeds:true});
-  console.log('PASS: local manual feed create, add, reorder, remove, playback selection and Gallery');
+  console.log('PASS: local manual feed create, add, reorder, remove, missing-reference recovery and Gallery');
 }
 
 async function runGalleryManualFeeds(browser) {
@@ -4831,7 +4850,7 @@ async function runGalleryManualFeeds(browser) {
         await route.fulfill({response,json:body});
       });
       await feed.getByRole('button',{name:'Review missing references for Recovery set'}).click();
-      await expect(feed.getByRole('status')).toContainText('No missing Google references');
+      await expect(feed.getByRole('status')).toContainText('No missing references');
       await expect(feed.getByRole('button',{name:'Remove selected missing references'})).toHaveCount(0);
       await remote.unroute(feedRead);
       const missingRow=recoveryRows.pop();
