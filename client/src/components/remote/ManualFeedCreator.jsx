@@ -100,12 +100,13 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
   const [renameDraft, setRenameDraft] = useState('');
   const [renameObservation, setRenameObservation] = useState(null);
   const [membershipReview, setMembershipReview] = useState(null);
+  const [moveUndo, setMoveUndo] = useState(null);
   const [batchResult, setBatchResult] = useState(null);
   const [deleteRevision, setDeleteRevision] = useState(null);
   const [missingReview, setMissingReview] = useState(null);
-  const busy = useRef(false), batchAbort = useRef(null), activeRef = useRef(active), path = `${endpoint}/${encodeURIComponent(feed.id)}`;
+  const busy = useRef(false), batchAbort = useRef(null), activeRef = useRef(active), reviewEpoch = useRef(0), path = `${endpoint}/${encodeURIComponent(feed.id)}`;
   activeRef.current = active;
-  useEffect(() => { if (!active) batchAbort.current?.abort(); }, [active]);
+  useEffect(() => { if (!active) { reviewEpoch.current++; batchAbort.current?.abort(); setMoveUndo(null); } }, [active]);
   useEffect(() => () => batchAbort.current?.abort(), []);
   const readControl = () => readFeedControl(feed.id);
   const checkReferences = async () => {
@@ -284,6 +285,8 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     }
     if (membershipReview.mode === 'add-local-batch') { await addLocalBatch(membershipReview); return; }
     const {mode,revision,total} = membershipReview, moving = mode === 'move', adding = mode === 'add';
+    const actionEpoch = reviewEpoch.current;
+    setMoveUndo(null);
     const position = Number(membershipReview.position);
     if (moving && !validMovePosition(membershipReview)) {
       setStatus('Choose a different position within this feed.'); return;
@@ -307,11 +310,32 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       }
       setMembershipReview(null);
       await refresh();
+      if (moving && activeRef.current && reviewEpoch.current === actionEpoch) setMoveUndo({member:membershipReview.member,from:membershipReview.from,
+        position,total,revision:result.revision,sourceExpected:membershipReview.sourceExpected});
       setStatus(moving ? `Moved the selected reference to position ${position}. Original photos are unchanged.`
         : `${adding ? 'Added' : 'Removed'} ${membershipReview.members.length} photo reference${membershipReview.members.length === 1 ? '' : 's'}${adding ? '' : ' from this feed'}. Original photos are unchanged.`);
     } catch {
       setMembershipReview(null);
       setStatus(`${moving ? 'Move' : adding ? 'Add' : 'Remove'} not confirmed. Refresh the feed and review its members before trying again.`);
+    }
+  });
+  const undoMove = () => perform(async () => {
+    if (!moveUndo || !activeRef.current) return;
+    const undo = moveUndo;
+    // ponytail: consume once; a lost response is uncertain, never replay it.
+    setMoveUndo(null);
+    try {
+      const result = await request(path + '/members/move', {method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({member:undo.member,position:undo.from,expectedRevision:undo.revision,
+          ...(undo.sourceExpected ? {sourceExpected:undo.sourceExpected} : {})})});
+      if (result?.capability !== 'manual-feed-move-v1' || result.id !== feed.id || result.from !== undo.position
+        || result.position !== undo.from || result.total !== undo.total || typeof result.revision !== 'string' || !result.revision) {
+        throw new Error('Undo unconfirmed.');
+      }
+      await refresh();
+      setStatus('Previous photo order restored. Original photos are unchanged.');
+    } catch {
+      setStatus('Undo not confirmed. Refresh the feed and review its order before trying again.');
     }
   });
   const reviewMissing = () => perform(async () => {
@@ -458,6 +482,11 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       aria-label={`Stop using ${feed.name}`}>Stop using{fallbackCategory ? ` · switch to ${fallbackCategory} if needed` : ''}</button>
       : <button type="button" disabled={pending || !feed.playbackEnabled || typeof onPlay !== 'function'} onClick={play}
         aria-label={`Play only ${feed.name}`}>Play only this feed</button>}
+    {moveUndo && active && <div>
+      <button type="button" disabled={pending} onClick={undoMove}
+        aria-label={`Undo last photo move in ${feed.name}`}>Undo last move</button>
+      <small>Available until you leave this review. Feed or source changes can prevent undo; playback may refresh.</small>
+    </div>}
     {status && <p role="status">{status}</p>}
     {batchResult && <section aria-label="Local batch result report">
       <p>Observed results for this session; refresh the feed before retrying. Closing Gallery or reloading clears this report.</p>
