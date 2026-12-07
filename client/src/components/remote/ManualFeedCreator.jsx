@@ -472,12 +472,11 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
       const control = await readFeedControl(id);
       const feed = await request(`${endpoint}/${encodeURIComponent(id)}`);
       if (feed?.capability !== 'manual-feeds-v1' || feed.id !== id || typeof feed.name !== 'string'
-        || !validStoredReferences(feed.members) || feed.members.some(member => member.status !== 'resolved')
-        || !feed.members.every(member => member.reference.source === feed.members[0].reference.source)) throw new Error('Feed unavailable.');
+        || !validStoredReferences(feed.members) || feed.members.some(member => member.status !== 'resolved')) throw new Error('Feed unavailable.');
       // ponytail: an explicit snapshot reuses the existing create and retry path.
       setName(feed.name.length <= 75 ? `${feed.name} copy` : '');
       setState({kind:'duplicate', source:feed.name, members:feed.members.map(member => member.reference), sourceRevision:control.revision});
-    } catch { setState({kind:'error', message:'Cannot duplicate this feed: its photo references must be available, unambiguous and from one source.'}); }
+    } catch { setState({kind:'error', message:'Cannot duplicate this feed: its photo references must be available and unambiguous.'}); }
     finally { busy.current = false; }
   };
   const prepare = async () => {
@@ -502,7 +501,7 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
         ? [(await prepareLocalSelection(items[0])).reference] : scoped ? scoped.selection.members : await resolveSelection(items);
       const payload = { requestId: globalThis.crypto.randomUUID(), name: cleanName, members };
       const preview = await post('/preview', payload);
-      if (draft?.members[0].source === 'local' && typeof preview?.revision === 'string'
+      if (draft?.members.some(member => member.source === 'local') && typeof preview?.revision === 'string'
         && !preview.revision.startsWith(`${draft.sourceRevision}.`)) {
         const error = new Error('Feed list changed. Cancel this copy and duplicate the feed again.');
         error.code = 'source-changed';
