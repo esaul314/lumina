@@ -15,7 +15,7 @@ const { Server } = require('socket.io');
 const { chromium, expect } = require('@playwright/test');
 const { createDomainDispatcher } = require('./server/domain/dispatch.js');
 const { buildDomainState, buildSnapshot } = require('./server/domain/snapshot.js');
-const { SOCKET_DURABLE_COMMAND_SPECS, SOCKET_STATE_PATCH_SPECS, decodeStatePatchCommand } = require('./server/domain/commands.js');
+const { SOCKET_DURABLE_COMMAND_SPECS, decodeStatePatchCommand } = require('./server/domain/commands.js');
 
 // Keep captures with this run's isolated assets, never overwrite another review.
 const captureDirectory = process.env.LUMINA_TEST_ARTIFACTS || path.join(__dirname, '.agents/instruction-archives/browser');
@@ -53,7 +53,7 @@ function createFixtureCodec(directory, control = {}) {
   return module.exports;
 }
 
-async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, actualLayoutSockets = false, strictPhotoEdits = false, strictPoolDeletion = false, manualFeeds = false, googlePhotos = [], observeActivePhoto = false, emptyPlayback = false } = {}) {
+async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, strictPhotoEdits = false, strictPoolDeletion = false, manualFeeds = false, googlePhotos = [], observeActivePhoto = false, emptyPlayback = false } = {}) {
   const app = express();
   const server = http.createServer(app);
   // Clock jumps must not simulate Socket.IO heartbeat failure.
@@ -282,8 +282,8 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     for (const event of ['change-scale-mode', 'toggle-split-portrait', 'toggle-align-time', 'toggle-align-weather', 'change-split-crop', 'change-night-percentage', 'change-theme', 'change-category']) {
       socket.on(event, payload => events.push({ event, payload }));
     }
-    const supported = new Set(['next-photo', 'mark-photo-broken', 'report-photo-metadata', ...(actualLayoutSockets ? ['change-scale-mode', 'toggle-split-portrait', 'change-split-crop'] : [])]);
-    [...SOCKET_DURABLE_COMMAND_SPECS, ...(actualLayoutSockets ? SOCKET_STATE_PATCH_SPECS : [])].filter(spec => supported.has(spec.event)).forEach(spec => {
+    const supported = new Set(['next-photo', 'mark-photo-broken', 'report-photo-metadata']);
+    SOCKET_DURABLE_COMMAND_SPECS.filter(spec => supported.has(spec.event)).forEach(spec => {
       socket.on(spec.event, payload => {
         events.push({ event: spec.event, payload });
         const command = spec.decode(payload);
@@ -8415,7 +8415,7 @@ async function runSplitCropSave(browser) {
         await expect(area.getByText(/Draft — not saved/)).toBeVisible();
         assert.equal(fixture.events.filter(e=>e.event==='change-split-crop').length,0,'no slider socket writes or replay');
       } finally {if(view!==page)await view.close();}
-    },landscapePhotos(),{actualStateRoute:true,actualLayoutSockets:true});
+    },landscapePhotos(),{actualStateRoute:true});
   }
   console.log('PASS: split crop draft, durable save, failure and concurrency in both interfaces');
 }
@@ -8500,7 +8500,7 @@ async function runDashboardLayoutSave(browser) {
       assert.equal(fixture.readPersisted().scaleMode,'contain','late HTTP receipt must not replace a newer socket observation');
     } finally {releaseOld();await page.unroute('**/api/state');}
     assert.equal(fixture.events.filter(e=>e.event==='change-scale-mode'||e.event==='toggle-split-portrait').length,0,'no legacy socket writes or reconnect replay');
-  },landscapePhotos(),{actualStateRoute:true,actualLayoutSockets:true});
+  },landscapePhotos(),{actualStateRoute:true});
   console.log('PASS: Dashboard layout failures, duplicate preservation and explicit retry');
 }
 

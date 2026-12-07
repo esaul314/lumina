@@ -1571,21 +1571,19 @@ for (const [field, beforeValue, desired] of [
   }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, [field]: beforeValue } }));
 }
 
-for (const [field, event, beforeValue, desired] of [
-  ['scaleMode', 'change-scale-mode', 'cover', 'contain'],
-  ['splitPortrait', 'toggle-split-portrait', false, true]
+for (const [field, beforeValue, desired] of [
+  ['scaleMode', 'cover', 'contain'],
+  ['splitPortrait', false, true]
 ]) {
-  test(`layout guard: ${field} registered socket contains failures and identical retry persists`, () => withBadgeFixture(async f => {
+  test(`layout guard: ${field} REST reports failures and identical retry persists`, () => withBadgeFixture(async f => {
     const oldBytes = fs.readFileSync(f.jsonPath);
     f.fail(true);
-    f.listeners.get(event)(desired);
-    await new Promise(setImmediate);
+    assert.equal((await f.patch({ [field]: desired })).status, 500);
     assert.equal(f.h.state[field], desired);
     assert.deepEqual(fs.readFileSync(f.jsonPath), oldBytes);
     f.fail(false);
     const writes = f.writes();
-    f.listeners.get(event)(desired);
-    await new Promise(setImmediate);
+    assert.equal((await f.patch({ [field]: desired })).status, 200);
     assert.equal(f.writes(), writes + 1);
     assert.equal(f.disk()[field], desired);
     assert.equal(f.reconstruct().state[field], desired);
@@ -1633,13 +1631,13 @@ for (const value of [0, 100]) {
   },{raw:{feeds:{A:[{url:'old-fixture'}]},splitCropPercent:50}}));
 }
 
-test('split crop guard: registered socket failure and identical retry persist', () => withBadgeFixture(async f => {
+test('split crop guard: REST failure and identical retry persist', () => withBadgeFixture(async f => {
   const before=fs.readFileSync(f.jsonPath);f.fail(true);
-  f.listeners.get('change-split-crop')(75);await new Promise(setImmediate);
+  assert.equal((await f.patch({splitCropPercent:75})).status,500);
   assert.equal(f.h.state.splitCropPercent,75);
   assert.deepEqual(fs.readFileSync(f.jsonPath),before);
   f.fail(false);const writes=f.writes();
-  f.listeners.get('change-split-crop')(75);await new Promise(setImmediate);
+  assert.equal((await f.patch({splitCropPercent:75})).status,200);
   assert.equal(f.writes(),writes+1);
   assert.equal(f.disk().splitCropPercent,75);
 },{raw:{feeds:{A:[{url:'old-fixture'}]},splitCropPercent:50}}));
