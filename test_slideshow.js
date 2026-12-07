@@ -549,6 +549,7 @@ const cases = [
     await fixture.select('broken');
     await exhaustRetries(env);
     await expect.poll(() => fixture.count('mark-photo-broken')).toBe(1);
+    assert.equal(fixture.events.find(({ event }) => event === 'mark-photo-broken')?.payload?.url, '/fixtures/broken.svg');
     await expect.poll(() => fixture.state.activePhoto.url).not.toContain('broken');
     const replacement = fixture.state.activePhoto.url.split('/').at(-1).replace('.svg', '');
     await shown(replacement);
@@ -9078,6 +9079,10 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_REST_ONLY_CREDENTIALS==='1'){await runRestOnlyCredentialJourney(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_PHOTO_BOOTSTRAP==='1'){await runPhotoBootstrapSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SLIDESHOW_OFFLINE==='1'){await runOfflineSlideshow(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_BROKEN_IMAGE==='1'){
+      const [, run, photos] = cases.find(([name]) => name === 'a primary failure reports once and the server selects exactly one healthy replacement');
+      await withFixture(browser, run, photos); return;
+    }
     if(process.env.LUMINA_TEST_ONLY_FEEDS_BLOCKED_STORAGE==='1'){await runImageFeedsBlockedStorage(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_REMOTE_CONSENT==='1'){await runRemoteConsentGuardProbe(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_FEEDS==='1'){await runDashboardFeedThemeAccessibility(browser);return;}

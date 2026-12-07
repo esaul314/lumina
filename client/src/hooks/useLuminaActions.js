@@ -213,12 +213,6 @@ export function useLuminaActions(setState) {
       setState(current => current === observedState ? normalizeSnapshotResponse(response.state) : current);
       return response;
     },
-    updatePoolKeywords: (category, keywords) => {
-      void runAction(async () => {
-        await patchPool(category, { keywords });
-        await refreshState();
-      });
-    },
     // Return the acknowledged policy, not a whole stale snapshot or swallowed error.
     updatePoolPolicy: async (category, policy) => {
       const response = await patchPool(category, { policy });
@@ -241,12 +235,6 @@ export function useLuminaActions(setState) {
     triggerPrev: () => {
       void runAction(async () => {
         await prevPhoto();
-        await refreshState();
-      });
-    },
-    markPhotoBroken: (url) => {
-      void runAction(async () => {
-        await patchPhoto({ url, isBroken: true });
         await refreshState();
       });
     },
