@@ -707,7 +707,7 @@ test('actual socket registration contains ignored listener promises; old boundar
     const { createRequire } = require('node:module');
     const filename = path.resolve('server/sockets.js'), nativeRequire = createRequire(filename);
     const commands = nativeRequire('./domain/commands.js');
-    const policySpec = commands.SOCKET_COMMAND_LISTENER_SPECS.find(spec => spec.event === 'update-pool-policy');
+    const policySpec = commands.SOCKET_COMMAND_LISTENER_SPECS.find(spec => spec.event === 'next-photo');
     assert.ok(policySpec);
     const failure = new Error('Fixture socket failure'), logs = [], emitted = [], listeners = new Map();
     const mode = process.argv[1], negative = process.argv[2] === 'old';
@@ -729,10 +729,10 @@ test('actual socket registration contains ignored listener promises; old boundar
       dispatchCommand: () => mode === 'null' ? Promise.reject(null) : mode === 'dispatch' ? Promise.reject(failure) : Promise.resolve({})
     });
     // Deliberately ignore the promise, just like Socket.IO/EventEmitter.
-    listeners.get('update-pool-policy')({ name: 'A', policy: { maxPhotos: 500 } });
+    listeners.get('next-photo')({ name: 'A', policy: { maxPhotos: 500 } });
     setTimeout(() => {
       assert.equal(logs.length, 1);
-      assert.match(logs[0][0], /update-pool-policy/);
+      assert.match(logs[0][0], /next-photo/);
       assert.equal(logs[0][1], mode === 'null' ? 'null' : failure.message);
       assert.equal(emitted.some(([event]) => event === 'state-sync'), true, 'initial sync only');
       assert.equal(emitted.length, 2, 'no success emitted after failure');

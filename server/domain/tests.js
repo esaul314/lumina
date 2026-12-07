@@ -6924,7 +6924,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     ]);
     assert.strictEqual(findSocketCommandSpec('set-photo-loved'), null);
     assert.ok(findSocketCommandSpec('report-photo-metadata'));
-    assert.ok(findSocketCommandSpec('update-feed-config'));
+    assert.strictEqual(findSocketCommandSpec('update-feed-config'), null);
   });
 
   assertTest('pool retention policies normalize and prune only eligible aged photos', () => {
@@ -6989,56 +6989,19 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     assert.deepStrictEqual(result.effects.map(({ type }) => type), ['persist', 'refresh-active-feed']);
   });
 
-  assertTest('shared pool transport specs keep overlapping REST patch and socket pool commands in one declarative family', () => {
-    const specs = createPoolPatchCommandRouteSpecs({
-      feedConfigs: {
-        reddit: { enabled: false },
-        unsplash: { enabled: true, keywords: ['forest'] }
-      }
-    });
+  assertTest('pool REST patch specs decode current keyword and source settings', () => {
+    const specs = createPoolPatchCommandRouteSpecs({ feedConfigs: { reddit: { enabled: false } } });
     const keywordsSpec = findPoolPatchRouteSpec(specs, 'keywords');
     const redditSpec = findPoolPatchRouteSpec(specs, 'feed-config:reddit');
-    const keywordsSocketSpec = findSocketCommandSpec('update-keywords');
-    const feedConfigSocketSpec = findSocketCommandSpec('update-feed-config');
-
-    assert.strictEqual(keywordsSpec?.active({
-      body: { keywords: ['forest'] }
-    }), true);
-    assert.deepStrictEqual(
-      keywordsSpec?.decode({
-        name: 'Scenic Nature',
-        body: { keywords: ['forest'] }
-      }),
-      keywordsSocketSpec?.decode({
-        category: 'Scenic Nature',
-        keywords: ['forest']
-      })
-    );
-    assert.deepStrictEqual(redditSpec?.decode({
-      name: 'Scenic Nature',
-    }), {
-      type: 'merge-pool-feed-config',
-      payload: {
-        name: 'Scenic Nature',
-        source: 'reddit',
-        config: { enabled: false }
-      }
+    assert.strictEqual(keywordsSpec?.active({ body: { keywords: ['forest'] } }), true);
+    assert.deepStrictEqual(keywordsSpec?.decode({ name: 'Scenic Nature', body: { keywords: ['forest'] } }), {
+      type: 'set-pool-keywords', payload: { name: 'Scenic Nature', keywords: ['forest'] }
     });
-    assert.deepStrictEqual(
-      redditSpec?.decode({
-        name: 'Scenic Nature'
-      }),
-      feedConfigSocketSpec?.decode({
-        category: 'Scenic Nature',
-        source: 'reddit',
-        config: { enabled: false }
-      })
-    );
+    assert.deepStrictEqual(redditSpec?.decode({ name: 'Scenic Nature' }), {
+      type: 'merge-pool-feed-config', payload: { name: 'Scenic Nature', source: 'reddit', config: { enabled: false } }
+    });
     assert.deepStrictEqual(decodePoolScopedRecrawlCommand(' Scenic Nature '), {
-      type: 'trigger-recrawl',
-      payload: {
-        categories: ['Scenic Nature']
-      }
+      type: 'trigger-recrawl', payload: { categories: ['Scenic Nature'] }
     });
   });
 
