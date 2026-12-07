@@ -9896,6 +9896,16 @@ assertAsyncTest('createEnvironmentRefreshRuntime persists refreshed collections,
 // ============================================================================
 logSuite('Customizable Keyword Search Manager');
 
+assertAsyncTest('confirmed source edits preserve a newer source observation', async () => {
+  const { applyObservedFeedSource } = await importClientModule('./client/src/state/feedMutations.js');
+  const original = { enabled: false }, updated = { enabled: true };
+  const snapshot = { config: { searchKeywords: { Fixture: ['forest'] }, feedConfigs: { Fixture: { source: original } } } };
+  const applied = applyObservedFeedSource(snapshot, 'Fixture', 'source', original, updated);
+  assert.deepStrictEqual(applied.config.feedConfigs.Fixture.source, updated);
+  const newer = { ...snapshot, config: { ...snapshot.config, feedConfigs: { Fixture: { source: { enabled: true, keywords: ['newer'] } } } } };
+  assert.strictEqual(applyObservedFeedSource(newer, 'Fixture', 'source', original, updated), newer);
+});
+
 assertAsyncTest('pool observations add only a missing catalogue entry and refuse newer or existing owners', async () => {
   const { readPoolObservation, applyPoolObservation } = await importClientModule('./client/src/state/feedMutations.js');
   const pool = readPoolObservation({ name: 'New', keywords: ['forest'], feedConfigs: { unsplash: { enabled: true, keywords: ['forest'] } }, state: { theme: 'obsolete' } });

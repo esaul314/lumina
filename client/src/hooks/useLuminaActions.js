@@ -26,7 +26,6 @@ import {
 } from '../state/frameSelectors';
 import {
   applyCategorySelection,
-  applyFeedSourceConfigPatch,
   applyObservedFeedSource,
   applyPoolObservation,
   readPoolObservation,
@@ -159,7 +158,7 @@ export function useLuminaActions(setState) {
         await refreshState();
       });
     },
-    // Source cards await scoped runtime observations. The legacy action below stays unchanged.
+    // Source cards await scoped runtime observations.
     updateFeedSource: async (category, source, patch, expected, accept) => {
       const observed = readFeedSourceReceipt(await patchPoolFeedSource(category, source, patch), category, source, patch);
       if (accept()) applySnapshotPatch(current => applyObservedFeedSource(current, category, source, expected, observed));
@@ -169,13 +168,6 @@ export function useLuminaActions(setState) {
       const observed = readFeedSourceSnapshot(await getStateSnapshot(), category, source);
       if (accept()) applySnapshotPatch(current => applyObservedFeedSource(current, category, source, expected, observed));
       return observed;
-    },
-    updateFeedConfig: (category, source, config) => {
-      void runAction(async () => {
-        applySnapshotPatch((current) => applyFeedSourceConfigPatch(current, category, source, config));
-        await patchPoolFeedSource(category, source, config);
-        await refreshState();
-      }, refreshState);
     },
     changeInterval: patchStateField('slideshowInterval'),
     toggleWidget: (widgetName, visible) => applyStatePatch(
