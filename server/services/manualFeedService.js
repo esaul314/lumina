@@ -127,7 +127,7 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
       const current = assess(decoded);
       if (!current.canCreate) throw Object.assign(new Error('Manual feed selection is no longer ready.'), { code: current.reason });
       if (hasLocal && current.localStamp !== sourceExpected) throw Object.assign(new Error('Manual feed preview changed.'), {code:'preview-conflict'});
-      if (decoded.members.every(member => member.source === 'local') && (typeof confirmLocalCollection !== 'function' || !confirmLocalCollection())) {
+      if (hasLocal && (typeof confirmLocalCollection !== 'function' || !confirmLocalCollection())) {
         throw Object.assign(new Error('Saved local collection changed.'), {code:'preview-conflict'});
       }
       return true;
@@ -208,11 +208,10 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
       if (feed.members === null) { collections[key] = []; availability[key] = 'not-loaded'; continue; }
       const current = resolved.slice(offset, offset + feed.members.length);
       offset += feed.members.length;
-      // ponytail: resolve homogeneous local feeds without permitting mixed-source playback.
-      const localOnly = feed.members.every(member => member.source === 'local');
+      // ponytail: use each saved reference's owner; an incomplete feed stays unavailable.
       const rows = current.map((entry, index) => {
         if (entry.status !== 'resolved') return null;
-        if (localOnly) {
+        if (feed.members[index].source === 'local') {
           const row = localCollections[entry.observation.pool]?.[entry.observation.position];
           return isRecord(row) && typeof row.url === 'string' && row.url.trim()
             && row.localReferenceId === feed.members[index].id ? { ...row } : null;
@@ -228,6 +227,31 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
       availability[key] = validRows.length === feed.members.length ? 'resolved' : 'unavailable';
     }
     return { collections, availability };
+  };
+  // ponytail: resolve against current saved membership, never infer an owner from a URL or label.
+  const resolveManualSelection = input => {
+    if (!isRecord(input) || !isManualFeedId(input.id) || typeof input.url !== 'string'
+      || !input.url.trim() || input.url.length > 8192 || input.url.trim() !== input.url
+      || Object.keys(input).some(key => !['id','url'].includes(key))) {
+      throw Object.assign(new Error('Invalid manual selection.'), {code:'invalid'});
+    }
+    const feed = store.read(input.id), owners = observeOwners({preserveMembership:true});
+    if (!feed || !isRecord(owners)) throw Object.assign(new Error('Manual selection unavailable.'), {code:'unresolved-members'});
+    const key = `manual:${input.id}`, projection = projectFeedSources([feed], owners);
+    const rows = projection.collections[key];
+    const matches = rows.flatMap((row,index) => row.url === input.url ? [index] : []);
+    if (projection.availability[key] !== 'resolved' || matches.length !== 1) {
+      throw Object.assign(new Error('Manual selection changed or ambiguous.'), {code:'unresolved-members'});
+    }
+    const reference = feed.members[matches[0]];
+    if (reference.source === 'google') return {reference};
+    const resolved = resolveManualMembers([reference], owners);
+    const observer = createLocalOccurrenceSetObserver(owners.local?.collections);
+    const sourceExpected = observer?.(resolved);
+    if (!sourceExpected || !validLocalSelection([reference], sourceExpected, owners)) {
+      throw Object.assign(new Error('Local selection changed.'), {code:'unresolved-members'});
+    }
+    return {reference,sourceExpected};
   };
   // Gallery resolves the saved references without enabling or selecting playback.
   const gallerySnapshot = scope => {
@@ -248,12 +272,13 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
       const owners = observeOwners({ preserveMembership: true });
       const projection = projectFeedSources([feed], owners);
       if (projection.availability[scope] !== 'resolved') throw new Error('Manual feed source unavailable.');
+      const hasLocal = feed.members.some(member => member.source === 'local');
       const local = feed.members.every(member => member.source === 'local');
-      const resolved = local ? resolveManualMembers(feed.members, owners) : [];
+      const resolved = hasLocal ? resolveManualMembers(feed.members, owners) : [];
       const localPools = local ? [...new Set(resolved.map(item => item.observation?.pool))] : [];
-      const pool = local ? (localPools.length === 1 && typeof localPools[0] === 'string' ? localPools[0] : 'Manual feed') : 'Google Photos';
+      const pool = local ? (localPools.length === 1 && typeof localPools[0] === 'string' ? localPools[0] : 'Manual feed') : hasLocal ? 'Manual feed' : 'Google Photos';
       const photos = projection.collections[scope];
-      const entries = local ? resolved.map((item,index) => ({pool:item.observation.pool, photo:photos[index]})) : undefined;
+      const entries = hasLocal ? resolved.map((item,index) => ({pool:feed.members[index].source === 'local' ? item.observation.pool : 'Google Photos', photo:photos[index]})) : undefined;
       return { scopes, photos, pool, ...(entries ? {entries} : {}) };
     } catch {
       return { scopes: scopes.map(item => item.id === scope ? { ...item, status: 'unavailable' } : item), photos: [] };
@@ -304,8 +329,12 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
   };
   const append = (id, members, expected, sourceExpected) => {
     if (typeof store.append !== 'function') throw new Error('Manual feed additions unavailable.');
-    return store.append(id, members, expected, selected => {
+    return store.append(id, members, expected, (selected, saved) => {
       const owners = observeOwners(), local = selected[0].source === 'local';
+      if ((local || saved.members.some(member => member.source === 'local'))
+        && (typeof confirmLocalCollection !== 'function' || !confirmLocalCollection())) {
+        throw Object.assign(new Error('Saved local collection changed.'), {code:'preview-conflict'});
+      }
       if (local) {
         if (!validLocalSelection(selected,sourceExpected,owners)) {
           throw Object.assign(new Error('Local selection changed.'), {code:'preview-conflict'});
@@ -341,7 +370,7 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
     if (typeof store.deleteFeed !== 'function' || typeof canDeleteFeed !== 'function') throw new Error('Manual feed deletion unavailable.');
     return store.deleteFeed(id, expected, () => canDeleteFeed(id));
   };
-  return { resolveGoogleSelection, preview, create, list, read, inspectCache, gallerySnapshot, playbackSnapshot, readPlaybackControl, setPlaybackControl, rename, append, removeMembers, moveMember, deleteFeed };
+  return { resolveGoogleSelection, resolveManualSelection, preview, create, list, read, inspectCache, gallerySnapshot, playbackSnapshot, readPlaybackControl, setPlaybackControl, rename, append, removeMembers, moveMember, deleteFeed };
 };
 
 module.exports = { createManualFeedService, validExclusionReasons };

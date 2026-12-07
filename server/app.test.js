@@ -3769,11 +3769,13 @@ test('local addition rejects changed saved data through real app owner wiring', 
   const {projectPhotoCuration}=require('./domain/photoCuration.js');
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-local-append-app-'));
   const collections={A:photos(2)}, ids=[randomUUID(),randomUUID()];
+  const googleUrl='/api/google-photos/media/mixed-owner?w=200';
+  const googleItems=[{id:'mixed-owner',url:googleUrl}];
   let saved, googleCacheUnavailable=false;
   const h=appFixture('test',{realTransport:true,realApp:true,port:0,realPlayback:true,
     failAt:{googleCacheRead:()=>{if(googleCacheUnavailable)throw new Error('Google cache unavailable');}},
     extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
-    snapshotLoader:()=>({collections,persistedState:{}}),googleIdentityReader:()=>[],
+    snapshotLoader:()=>({collections,persistedState:{}}),googleIdentityReader:()=>googleItems,
     curationCodec:{
       prepareLocalReference:(options,selection)=>options.withLocalReferenceInventory(()=>{
         const index=selection.url==='photo-0'?0:1;
@@ -3795,6 +3797,22 @@ test('local addition rejects changed saved data through real app owner wiring', 
   const preview=await (await post('/api/admin/manual-feeds/preview',payload)).json();
   const created=await (await post('/api/admin/manual-feeds',{...payload,expected:preview.revision})).json();
   const second=await prepare(1);
+  const mixed={requestId:randomUUID(),name:'Mixed owner wiring',members:[{source:'google',id:'mixed-owner'},first.reference]};
+  const mixedPreview=await (await post('/api/admin/manual-feeds/preview',mixed)).json();
+  assert.equal(mixedPreview.canCreate,true);
+  saved.A[0].url='independently-changed-before-mixed-create';
+  const staleMixed=await post('/api/admin/manual-feeds',{...mixed,expected:mixedPreview.revision});
+  assert.equal(staleMixed.status,409);assert.equal((await staleMixed.json()).code,'preview-conflict');
+  saved=structuredClone(collections);
+  const acceptedMixed=await post('/api/admin/manual-feeds',{...mixed,expected:mixedPreview.revision});
+  assert.equal(acceptedMixed.status,201);const mixedFeed=await acceptedMixed.json();
+  const beforeSelection=structuredClone(collections);
+  const resolve=url=>post('/api/admin/manual-feeds/resolve-manual-selection',{id:mixedFeed.id,url});
+  const localResolved=await resolve('photo-0');assert.equal(localResolved.status,200);
+  const localSelection=await localResolved.json();assert.deepEqual(localSelection.reference,first.reference);assert.match(localSelection.sourceExpected,/^[a-f0-9]{64}$/);
+  const googleResolved=await resolve(googleUrl);assert.equal(googleResolved.status,200);
+  assert.deepEqual((await googleResolved.json()).reference,{source:'google',id:'mixed-owner'});
+  assert.deepEqual(collections,beforeSelection,'resolving mixed members does not change source rows');
   const single={requestId:randomUUID(),name:'Single local copy',members:[first.reference]};
   const singlePreview=await (await post('/api/admin/manual-feeds/preview',single)).json();
   saved.A[0].url='independently-changed-before-single-create';

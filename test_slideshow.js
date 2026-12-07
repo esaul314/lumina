@@ -4284,7 +4284,106 @@ async function runLocalManualFeed(browser) {
       assert.equal(JSON.stringify(fixture.readPersisted()),sourceBeforeCopy,'stale scoped preview never changes source metadata');
     } finally { await remote.close(); }
   }, landscapePhotos(), {manualFeeds:true});
-  console.log('PASS: local manual feed create, add, reorder, remove, missing-reference recovery and Gallery');
+  await withFixture(browser,async ({page,fixture})=>{
+    const remote=await page.context().newPage();
+    try {
+      await remote.setViewportSize({width:320,height:800});
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByLabel('Feed name').fill('Mixed journey');
+      await creator.getByRole('button',{name:'Prepare local photo and preview'}).click();
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator).toContainText('Mixed journey saved with playback disabled');
+      const feed=fixture.manualDb.prepare('SELECT id FROM manual_feeds WHERE name=?').get('Mixed journey');
+      await creator.getByText('Saved manual feeds').click();
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await gallery.getByLabel('Library').selectOption('google-cache');
+      await gallery.getByRole('checkbox',{name:'Select Mixed Google',exact:true}).check();
+      await creator.getByRole('button',{name:'Review adding selection to Mixed journey',exact:true}).click();
+      await expect(creator).toContainText('References with the same URL appear once in Gallery and playback.');
+      await creator.getByRole('button',{name:'Add reviewed photos'}).click();
+      await expect(creator).toContainText('Added 1 photo reference');
+      const members=fixture.manualDb.prepare('SELECT source,source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id);
+      assert.deepEqual(members.map(row=>row.source),['local','google']);
+      const response=await remote.request.get(fixture.url+'/api/admin/permanent-gallery?scope='+encodeURIComponent('manual:'+feed.id));
+      assert.equal(response.status(),200);
+      assert.deepEqual((await response.json()).photos.map(row=>row.pool),['Fixture','Google Photos']);
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await gallery.getByLabel('Library').selectOption('manual:'+feed.id);
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await creator.getByRole('button',{name:'Review ordering selection in Mixed journey',exact:true}).click();
+      await expect(creator).toContainText('Selected photo: position 1 of 2.');
+      await creator.getByLabel('Move to position').fill('2');
+      await creator.getByRole('button',{name:'Save photo order'}).click();
+      await expect(creator).toContainText('Moved the selected reference to position 2');
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await gallery.getByRole('checkbox',{name:'Select Mixed Google',exact:true}).check();
+      await creator.getByLabel('Feed name').fill('Stale mixed scoped copy');
+      let changedDuringPreview=false;
+      await remote.route('**/api/admin/manual-feeds/preview',async route=>{
+        const endpoint=fixture.url+'/api/admin/manual-feeds/'+feed.id, headers={Origin:new URL(fixture.url).origin};
+        const control=await (await remote.request.get(endpoint+'/playback')).json();
+        const renamed=await remote.request.patch(endpoint,{headers,data:{name:'Mixed temporarily renamed',expectedRevision:control.revision}});
+        assert.equal(renamed.status(),200);
+        assert.equal((await remote.request.patch(endpoint,{headers,data:{name:'Mixed journey',expectedRevision:(await renamed.json()).revision}})).status(),200);
+        changedDuringPreview=true; await route.continue();
+      });
+      try {
+        await creator.getByRole('button',{name:'Preview manual feed'}).click();
+        await expect(creator.getByText('Preview unavailable. Check the name and photo references, then retry.',{exact:true})).toBeVisible();
+      } finally {await remote.unroute('**/api/admin/manual-feeds/preview');}
+      assert.equal(changedDuringPreview,true);
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds WHERE name=?').get('Stale mixed scoped copy').n,0);
+      await creator.getByRole('button',{name:'Review ordering selection in Mixed journey',exact:true}).click();
+      await expect(creator).toContainText('Selected photo: position 1 of 2.');
+      await creator.getByLabel('Move to position').fill('2');
+      await creator.getByRole('button',{name:'Save photo order'}).click();
+      await expect(creator).toContainText('Moved the selected reference to position 2');
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await gallery.getByLabel('Library').selectOption('google-cache');
+      await gallery.getByRole('checkbox',{name:'Select Mixed Google',exact:true}).check();
+      await creator.getByRole('button',{name:'Check references for Mixed journey',exact:true}).click();
+      await expect(creator).toContainText('2 of 2 references resolved');
+      await expect(creator).not.toContainText('This local feed is not supported for playback');
+      await creator.getByRole('button',{name:'Enable playback for Mixed journey',exact:true}).click();
+      await expect(creator).toContainText('Playback enabled');
+      await creator.getByRole('button',{name:'Play only Mixed journey',exact:true}).click();
+      await expect(creator).toContainText('Selected for this session.');
+      assert.equal(fixture.state.currentCategory,'manual:'+feed.id);
+      await creator.getByRole('button',{name:'Review ordering selection in Mixed journey',exact:true}).click();
+      await creator.getByLabel('Move to position').fill('1');
+      await creator.getByRole('button',{name:'Save photo order'}).click();
+      await expect(creator).toContainText('Moved the selected reference to position 1');
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id).map(row=>row.source),['google','local']);
+      await creator.getByRole('button',{name:'Duplicate Mixed journey',exact:true}).click();
+      const endpoint=fixture.url+'/api/admin/manual-feeds/'+feed.id, headers={Origin:new URL(fixture.url).origin};
+      const control=await (await remote.request.get(endpoint+'/playback')).json();
+      const renamed=await remote.request.patch(endpoint,{headers,data:{name:'Mixed renamed',expectedRevision:control.revision}});
+      assert.equal(renamed.status(),200);
+      assert.equal((await remote.request.patch(endpoint,{headers,data:{name:'Mixed journey',expectedRevision:(await renamed.json()).revision}})).status(),200);
+      await creator.getByRole('button',{name:'Preview manual feed'}).click();
+      await expect(creator.getByRole('alert')).toContainText('Feed list changed. Cancel this copy and duplicate the feed again.');
+      await creator.getByRole('button',{name:'Cancel duplicate'}).click();
+      await creator.getByRole('button',{name:'Duplicate Mixed journey',exact:true}).click();
+      await creator.getByRole('button',{name:'Preview manual feed'}).click();
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator).toContainText('Mixed journey copy saved with playback disabled');
+      const copy=fixture.manualDb.prepare('SELECT id,playback_enabled FROM manual_feeds WHERE name=?').get('Mixed journey copy');
+      assert.equal(copy.playback_enabled,0);
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(copy.id).map(row=>row.source),['google','local']);
+      await creator.getByRole('button',{name:'Review removing selection from Mixed journey',exact:true}).click();
+      await creator.getByRole('button',{name:'Remove from this feed',exact:true}).click();
+      await expect(creator).toContainText('Removed 1 photo reference');
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id).map(row=>row.source),['local']);
+    } finally {await remote.close();}
+  },landscapePhotos(),{manualFeeds:true,googlePhotos:[{id:'mixed-google',url:'/api/google-photos/media/mixed-google?w=2560',title:'Mixed Google',loved:true}]});
+  console.log('PASS: local manual feed create, add, reorder, remove, missing-reference recovery, mixed addition and Gallery');
 }
 
 async function runGalleryManualFeeds(browser) {
@@ -4633,9 +4732,9 @@ async function runGalleryManualFeeds(browser) {
         await route.fulfill({response,json:body});
       });
       await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
-      await expect(feed.getByRole('status')).toContainText('This local feed is not supported for playback');
+      await expect(feed.getByRole('status')).toContainText('Reference status unavailable');
       await feed.getByRole('button',{name:'Play only Renamed set'}).click();
-      await expect(feed.getByRole('status')).toContainText('This local feed is not supported for playback; nothing selected');
+      await expect(feed.getByRole('status')).toContainText('Selection not confirmed');
       assert.equal(fixture.state.currentCategory,'Fixture'); assert.equal(fixture.count('change-category'),0);
       await remote.unroute(savedFeedRead);
       await remote.route(savedFeedRead,async route=>{

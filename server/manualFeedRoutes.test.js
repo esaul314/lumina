@@ -13,7 +13,7 @@ const sources = () => ({
   local: { status: 'available', collections: { Scenic: [{ localReferenceId: 'l1', url: 'secret-url', comment: 'PRIVATE-COMMENT' }] } },
   google: { status: 'available', items: [{ id: 'g1', url: 'private-google-url' }, { id:'g2', url:'private-google-url-2' }] }
 });
-const fixture = async (t, { missing = false, loseCommit = false, onPlaybackChange, inspectCachedMedia } = {}) => {
+const fixture = async (t, { missing = false, loseCommit = false, onPlaybackChange, inspectCachedMedia, previewVisibility } = {}) => {
   const db = new DatabaseSync(':memory:'); let fault = false, selected = false, owners = sources();
   const adapter = { prepare: db.prepare.bind(db), exec(sql) {
     const result = db.exec(sql);
@@ -21,7 +21,7 @@ const fixture = async (t, { missing = false, loseCommit = false, onPlaybackChang
     return result;
   } };
   const store = initializeManualFeedStore(adapter);
-  const service = createManualFeedService({ store, observeOwners: () => owners, canDeleteFeed: () => !selected, inspectCachedMedia, confirmLocalReference:()=>true, confirmLocalMissing:()=>true, confirmLocalCollection:()=>true });
+  const service = createManualFeedService({ store, observeOwners: () => owners, canDeleteFeed: () => !selected, inspectCachedMedia, previewVisibility, confirmLocalReference:()=>true, confirmLocalMissing:()=>true, confirmLocalCollection:()=>true });
   const app = express(), server = http.createServer(app);
   const access = createAccessBoundary({ getPort: () => server.address().port });
   app.use(access.middleware); app.use(express.json());
@@ -96,13 +96,29 @@ test('lost acknowledgement followed by deletion leaves a stale retry unconfirmed
   assert.equal((await f.request('GET')).body.feeds.length, 0);
 });
 
-test('local pilot rejects mixed preview requests without changing feeds', async t => {
-  const f = await fixture(t);
-  for (const members of [[{source:'local',id:'l1'}, {source:'google',id:'g1'}]]) {
-    const result = await f.request('POST', '/preview', {...input(),members});
-    assert.equal(result.status, 400); assert.equal(result.body.code, 'invalid');
-  }
-  assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 0);
+test('manual scope resolves current source identity without assigning IDs and rejects equal URL ambiguity', async t => {
+  const f=await fixture(t), owners=sources(), localId=require('node:crypto').randomUUID(), googleUrl='/api/google-photos/media/g1?w=200';
+  owners.local.collections.Scenic[0].localReferenceId=localId;owners.google.items[0].url=googleUrl;f.update(owners);
+  const made=await f.request('POST','',{...input(),members:[{source:'local',id:localId},{source:'google',id:'g1'}]});
+  assert.equal(made.status,201);
+  const local=await f.request('POST','/resolve-manual-selection',{id:made.body.id,url:'secret-url'});
+  assert.equal(local.status,200);assert.equal(local.body.reference.id,localId);assert.match(local.body.sourceExpected,/^[a-f0-9]{64}$/);
+  const google=await f.request('POST','/resolve-manual-selection',{id:made.body.id,url:googleUrl});
+  assert.deepEqual(google.body,{capability:'manual-selection-v1',reference:{source:'google',id:'g1'}});
+  owners.local.collections.Scenic[0].url=googleUrl;
+  const ambiguous=await f.request('POST','/resolve-manual-selection',{id:made.body.id,url:googleUrl});
+  assert.equal(ambiguous.status,409);assert.equal(ambiguous.body.code,'unresolved-members');
+  assert.equal((await f.request('POST','/resolve-manual-selection',{id:made.body.id,url:googleUrl},null)).status,403);
+});
+
+test('mixed preview and create preserve source-qualified order and remain disabled', async t => {
+  const f=await fixture(t), members=[{source:'google',id:'g1'},{source:'local',id:'l1'}], data={...input(),members};
+  const preview=await f.request('POST','/preview',data);
+  assert.equal(preview.status,200);assert.equal(preview.body.canCreate,true);
+  const made=await f.request('POST','',{...data,expected:preview.body.revision},f.origin,true);
+  assert.equal(made.status,201);assert.equal(made.body.playbackEnabled,false);
+  const saved=await f.request('GET',`/${made.body.id}`);
+  assert.deepEqual(saved.body.members.map(row=>row.reference),members);
 });
 
 test('local pilot refuses mixed create even with a Google preview revision', async t => {
@@ -317,6 +333,21 @@ test('rename requires an observed revision and preserves the creation retry resu
   assert.equal(retry.body.name, 'Renamed');
   const read = await f.request('GET', `/${id}`);
   assert.deepEqual(read.body.members.map(item=>item.reference), input().members);
+});
+
+test('HTTP adds Google references to a local feed under the current control revision', async t => {
+  const f=await fixture(t,{previewVisibility:(_id,rows)=>({count:rows.length,reasons:{}})}), owners=sources();
+  owners.google.items[0].url='/api/google-photos/media/g1?w=200'; f.update(owners);
+  const local={...input(),members:[{source:'local',id:'l1'}]};
+  const made=await f.request('POST','',local); assert.equal(made.status,201);
+  const path=`/${made.body.id}/members`, control=await f.request('GET',`/${made.body.id}/playback`);
+  const body={members:[{source:'google',id:'g1'}],expectedRevision:control.body.revision};
+  const added=await f.request('POST',path,body); assert.equal(added.status,200);
+  const read=await f.request('GET',`/${made.body.id}`);
+  assert.equal(read.status,200); assert.equal(read.body.visibleCount,2);
+  assert.deepEqual(read.body.members.map(row=>row.reference),[...local.members,...body.members]);
+  const stale=await f.request('POST',path,body); assert.equal(stale.status,409);
+  assert.equal((await f.request('GET',`/${made.body.id}`)).body.members.length,2);
 });
 
 test('append requires current revision and origin, preserves membership and reports a lost commit honestly', async t => {
