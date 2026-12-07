@@ -4313,6 +4313,14 @@ async function runLocalManualFeed(browser) {
       const response=await remote.request.get(fixture.url+'/api/admin/permanent-gallery?scope='+encodeURIComponent('manual:'+feed.id));
       assert.equal(response.status(),200);
       assert.deepEqual((await response.json()).photos.map(row=>row.pool),['Fixture','Google Photos']);
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await gallery.getByLabel('Library').selectOption('manual:'+feed.id);
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await creator.getByRole('button',{name:'Review ordering selection in Mixed journey',exact:true}).click();
+      await expect(creator).toContainText('Select this photo from its original local pool or Google cache to edit a feed.');
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await gallery.getByLabel('Library').selectOption('google-cache');
+      await gallery.getByRole('checkbox',{name:'Select Mixed Google',exact:true}).check();
       await creator.getByRole('button',{name:'Enable playback for Mixed journey',exact:true}).click();
       await expect(creator).toContainText('Playback enabled');
       await creator.getByRole('button',{name:'Play only Mixed journey',exact:true}).click();
@@ -4678,9 +4686,9 @@ async function runGalleryManualFeeds(browser) {
         await route.fulfill({response,json:body});
       });
       await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
-      await expect(feed.getByRole('status')).toContainText('This local feed is not supported for playback');
+      await expect(feed.getByRole('status')).toContainText('Reference status unavailable');
       await feed.getByRole('button',{name:'Play only Renamed set'}).click();
-      await expect(feed.getByRole('status')).toContainText('This local feed is not supported for playback; nothing selected');
+      await expect(feed.getByRole('status')).toContainText('Selection not confirmed');
       assert.equal(fixture.state.currentCategory,'Fixture'); assert.equal(fixture.count('change-category'),0);
       await remote.unroute(savedFeedRead);
       await remote.route(savedFeedRead,async route=>{
