@@ -383,6 +383,31 @@ test('overlapping Picker poll ticks cannot run concurrent recovery workers', () 
   },{getPickerSessionImpl:async()=>{checks++;await barrier;return {mediaItemsSet:true};}});
 });
 
+test('stalled Picker requests time out and late completion cannot trigger writes', async () => {
+  for (const recovery of [false, true]) {
+    let release;
+    const barrier = new Promise(resolve => { release = resolve; });
+    const realNow = Date.now;
+    let clock = 1000;
+    Date.now = () => clock;
+    try {
+      await withAuthServer(async f => {
+        await f.request(recovery ? '/api/auth/google/picker/recovery' : '/api/auth/google/picker', {}, 'POST');
+        const tick = [...f.intervalHandles][0].callback;
+        const pending = tick();
+        clock += 300001;
+        await tick();
+        assert.equal(f.intervalHandles.size, 0);
+        if (recovery) assert.match(f.calls.recoveryEvents[0].message, /timed out/);
+        release({ mediaItemsSet: true });
+        await pending;
+        assert.equal(f.calls.sandboxSyncs, 0);
+        assert.equal(f.calls.recoveries.length, 0);
+      }, { getPickerSessionImpl: () => barrier });
+    } finally { Date.now = realNow; }
+  }
+});
+
 test('saved Picker rejects untrusted redirect and provider failure without leaking details', async () => {
   for (const savedPicker of [
     async()=>({id:'valid',pickerUri:'https://photos.google.com.evil.test/picker/x'}),

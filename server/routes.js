@@ -689,26 +689,31 @@ module.exports = function configureRoutes({
   function startPickerSessionPoller(sessionId, { recoveryOnly = false } = {}) {
     const startTime = Date.now();
     let inFlight = false;
+    let closed = false;
+    let timedOut = false;
     const intervalId = setInterval(async () => {
+      if (closed) return;
+      if (Date.now() - startTime > 300000) {
+        closed = true;
+        timedOut = true;
+        if (recoveryOnly) io?.emit?.('google-photos-recovery-result', {
+          ok: false, message: 'Google Photos selection timed out; no recovery result was confirmed.'
+        });
+        console.log(`Google Picker Poller: Session ${sessionId} timed out.`);
+        clearInterval(intervalId);
+        try {
+          await googlePhotos.deletePickerSession(sessionId);
+        } catch (error) {
+          console.error(`Google Picker Poller: Failed to delete timed out session ${sessionId}:`, error.message);
+        }
+        return;
+      }
       if (inFlight) return;
       inFlight = true;
       try {
-        if (Date.now() - startTime > 300000) {
-          if (recoveryOnly) io?.emit?.('google-photos-recovery-result', {
-            ok: false, message: 'Google Photos selection timed out; no recovery result was confirmed.'
-          });
-          console.log(`Google Picker Poller: Session ${sessionId} timed out.`);
-          clearInterval(intervalId);
-          try {
-            await googlePhotos.deletePickerSession(sessionId);
-          } catch (error) {
-            console.error(`Google Picker Poller: Failed to delete timed out session ${sessionId}:`, error.message);
-          }
-          return;
-        }
-
         const session = await googlePhotos.getPickerSession(sessionId);
-        if (!session.mediaItemsSet) return;
+        if (closed || !session.mediaItemsSet) return;
+        closed = true;
 
         console.log(`Google Picker Poller: Session ${sessionId} completed. ${recoveryOnly ? 'Recovering selected items' : 'Syncing items'}...`);
         clearInterval(intervalId);
@@ -736,6 +741,7 @@ module.exports = function configureRoutes({
         broadcast();
         console.log(`Google Picker Poller: Session ${sessionId} completed and cached successfully.`);
       } catch (error) {
+        if (timedOut) return;
         if (recoveryOnly) io?.emit?.('google-photos-recovery-result', {
           ok: false,
           message: 'Recovery could not be confirmed. Check the Gallery before retrying; selected metadata may already have been recorded.'
