@@ -904,7 +904,7 @@ async function syncGoogleAlbum(sessionId, {
  * Repair only the media selected in one explicit Picker session.
  *
  * Unlike normal sync this never applies pool retention or removes files. It
- * preserves every raw cache row and merges refreshed provider fields into the
+ * preserves every raw cache row and refreshes only provider access fields in the
  * unique selected row, refusing malformed caches and ambiguous identities. A
  * byte comparison immediately before writing rejects observed stale snapshots;
  * it is not a cross-process transaction. Only selected rows are downloaded.
@@ -943,7 +943,14 @@ async function recoverSelectedGooglePhotosMedia(sessionId, {
     if (matches.length > 1) throw new Error('Photo cache occurrence unavailable or ambiguous');
     const index = matches[0];
     const existing = index === undefined ? {} : rawRows[index];
-    return { index, row: { ...existing, ...buildCachedMediaItem(item, sessionId, existing) } };
+    const fresh = buildCachedMediaItem(item, sessionId, existing);
+    const row = index === undefined ? fresh : {
+      ...existing,
+      googleBaseUrl: fresh.googleBaseUrl,
+      googlePickerSessionId: fresh.googlePickerSessionId,
+      googleBaseUrlFetchedAt: fresh.googleBaseUrlFetchedAt
+    };
+    return { index, row };
   });
   const updatesByIndex = new Map(recovered.filter(entry => entry.index !== undefined).map(({ index, row }) => [index, row]));
   const updatedRows = rawRows.map((row, index) => updatesByIndex.get(index) ?? row);

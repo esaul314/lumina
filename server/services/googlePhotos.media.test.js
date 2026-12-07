@@ -936,7 +936,7 @@ test('prefetch attempts fresh selected media before retained expired rows',async
 
 test('selected-media recovery preserves the raw library and downloads only selected rows',async t=>{
   const exposing=source.replace('module.exports = {','module.exports = { recoverSelectedGooglePhotosMedia,');
-  const selected=[{id:'recover_me',rating:8,loved:true,custom:{keep:'yes'},googleBaseUrl:'https://lh3.googleusercontent.com/old'}];
+  const selected=[{id:'recover_me',title:'Kept title',author:'Kept author',width:777,height:555,rating:8,loved:true,custom:{keep:'yes'},googleBaseUrl:'https://lh3.googleusercontent.com/old'}];
   const unrelated={id:'unrelated',rating:2,custom:'untouched'};
   const f=fixture(t,{serviceSource:exposing});
   fs.writeFileSync(f.cache,JSON.stringify([unrelated,...selected]));
@@ -947,7 +947,7 @@ test('selected-media recovery preserves the raw library and downloads only selec
     downloadMediaItems:async(rows,ids)=>{downloaded=rows;assert.deepEqual([...ids],['recover_me']);fs.writeFileSync(path.join(f.media,'recover_me.jpg'),bytes);}
   });
   const saved=JSON.parse(fs.readFileSync(f.cache,'utf8'));
-  assert.deepEqual(saved[0],unrelated);assert.equal(saved[1].rating,8);assert.equal(saved[1].loved,true);
+  assert.deepEqual(saved[0],unrelated);assert.equal(saved[1].title,"Kept title");assert.equal(saved[1].author,"Kept author");assert.equal(saved[1].width,777);assert.equal(saved[1].height,555);assert.equal(saved[1].rating,8);assert.equal(saved[1].loved,true);
   assert.deepEqual(saved[1].custom,{keep:'yes'});assert.equal(saved[1].googleBaseUrl,'https://lh3.googleusercontent.com/new');
   assert.deepEqual(downloaded.map(row=>row.id),['recover_me']);assert.deepEqual(result,[{id:'recover_me',localStatus:'nonempty'}]);
   assert.equal(fs.readFileSync(path.join(f.media,'unrelated.jpg'),'utf8'),'keep existing bytes');
