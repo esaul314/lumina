@@ -6848,47 +6848,24 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     });
   });
 
-  assertTest('shared photo transport specs keep overlapping REST patch and socket photo commands in one declarative family', () => {
-    const ratingRouteSpec = findPhotoPatchRouteSpec('rating');
-    const cropRouteSpec = findPhotoPatchRouteSpec('crop');
-    const pairingRouteSpec = findPhotoPatchRouteSpec('prevent-pairing');
-    const brokenRouteSpec = findPhotoPatchRouteSpec('broken');
-    const ratingSocketSpec = findSocketCommandSpec('rate-photo');
-    const cropSocketSpec = findSocketCommandSpec('set-photo-crop');
-    const pairingSocketSpec = findSocketCommandSpec('set-photo-prevent-pairing');
-    const brokenSocketSpec = findSocketCommandSpec('mark-photo-broken');
-    const metadataSocketSpec = findSocketCommandSpec('report-photo-metadata');
-    const lovedSocketSpec = findSocketCommandSpec('set-photo-loved');
-
-    assert.deepStrictEqual(
-      ratingRouteSpec?.decode({ url: 'photo-1', body: { rating: 6 } }),
-      ratingSocketSpec?.decode({ url: 'photo-1', rating: 6 })
-    );
-    assert.deepStrictEqual(
-      cropRouteSpec?.decode({ url: 'photo-2', body: { cropPercent: 144, cropPositionY: 28 } }),
-      cropSocketSpec?.decode({ url: 'photo-2', cropPercent: 144, cropPositionY: 28 })
-    );
-    assert.deepStrictEqual(
-      pairingRouteSpec?.decode({ url: 'photo-3', body: { preventPairing: true, preserveActive: true } }),
-      pairingSocketSpec?.decode({ url: 'photo-3', preventPairing: true, preserveActive: true })
-    );
-    assert.deepStrictEqual(
-      brokenRouteSpec?.decode({ url: 'photo-4' }),
-      brokenSocketSpec?.decode({ url: 'photo-4' })
-    );
-    assert.deepStrictEqual(metadataSocketSpec?.decode({
-      url: 'photo-5',
-      orientation: 'portrait',
-      width: 1080
-    }), {
-      type: 'report-photo-metadata',
-      payload: {
-        url: 'photo-5',
-        orientation: 'portrait',
-        width: 1080
-      }
-    });
-    assert.strictEqual(lovedSocketSpec, null);
+  assertTest('photo REST edits retain decoders while TV recovery sockets remain', () => {
+    const rating = findPhotoPatchRouteSpec('rating');
+    const crop = findPhotoPatchRouteSpec('crop');
+    const pairing = findPhotoPatchRouteSpec('prevent-pairing');
+    assert.deepStrictEqual(rating?.decode({ url: 'photo-1', body: { rating: 6 } }),
+      { type: 'rate-photo', payload: { url: 'photo-1', rating: 6 } });
+    assert.deepStrictEqual(crop?.decode({ url: 'photo-2', body: { cropPercent: 144, cropPositionY: 28 } }),
+      { type: 'set-photo-crop', payload: { url: 'photo-2', cropPercent: 144, cropPositionY: 28 } });
+    assert.deepStrictEqual(pairing?.decode({ url: 'photo-3', body: { preventPairing: true, preserveActive: true } }),
+      { type: 'set-photo-prevent-pairing', payload: { url: 'photo-3', preventPairing: true, preserveActive: true } });
+    for (const event of ['rate-photo', 'set-photo-crop', 'set-photo-prevent-pairing', 'set-photo-loved']) {
+      assert.strictEqual(findSocketCommandSpec(event), null);
+    }
+    assert.deepStrictEqual(findPhotoPatchRouteSpec('broken')?.decode({ url: 'photo-4' }),
+      findSocketCommandSpec('mark-photo-broken')?.decode({ url: 'photo-4' }));
+    assert.deepStrictEqual(findSocketCommandSpec('report-photo-metadata')?.decode({
+      url: 'photo-5', orientation: 'portrait', width: 1080
+    }), { type: 'report-photo-metadata', payload: { url: 'photo-5', orientation: 'portrait', width: 1080 } });
   });
 
   assertTest('shared patch transport builder keeps route-only, socket-only, and dynamic route expansions explicit', () => {

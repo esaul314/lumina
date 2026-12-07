@@ -12251,18 +12251,14 @@ async function runIntegrationTests() {
     assert.deepStrictEqual(completed, ['rate-photo', 'mark-photo-broken']);
     const socketCommands = [];
     const { socketHandlers } = createSocketHarness({ dispatchCommand: async command => socketCommands.push(command) });
-    await socketHandlers['rate-photo']({ url: 'land-1', rating: '7legacy' });
     await socketHandlers['mark-photo-broken']({ url: 'land-1' });
-    assert.deepStrictEqual(socketCommands, dispatched);
+    assert.deepStrictEqual(socketCommands, [dispatched[1]]);
     // Socket decoding preserves raw spelling; only the REST batch trims upstream.
-    await socketHandlers['rate-photo']({ url: ' land-1 ', rating: '7legacy' });
     await socketHandlers['mark-photo-broken']({ url: ' land-1 ' });
-    assert.deepStrictEqual(socketCommands.slice(2), dispatched.map(command => ({
-      ...command, payload: { ...command.payload, url: ' land-1 ' }
-    })));
+    assert.deepStrictEqual(socketCommands[1], { ...dispatched[1], payload: { url: ' land-1 ' } });
   });
 
-  await assertAsyncTest('individual rating/broken patches retain socket parity without activating absent or false fields', async () => {
+  await assertAsyncTest('individual rating/broken patches preserve dispatch and broken socket parity', async () => {
     const cases = [
       { body: { rating: '10.9', isBroken: false }, event: 'rate-photo', patch: { rating: 10 } },
       { body: { isBroken: true }, event: 'mark-photo-broken', patch: { isBroken: true, rating: 1 } }
@@ -12274,11 +12270,14 @@ async function runIntegrationTests() {
         return { reducerResult: { events: [{ type: 'state-sync' }] } };
       } });
       const response = await invokeRoute(app, 'patch', '/api/photos', { body: { url: 'land-1', ...body } });
-      const { socketHandlers } = createSocketHarness({ dispatchCommand: async command => socket.push(command) });
-      await socketHandlers[event]({ url: 'land-1', ...body });
       assert.deepStrictEqual(response, { status: 200, body: { success: true, photo: { url: 'land-1', ...patch } } });
       assert.strictEqual(rest.length, 1);
-      assert.deepStrictEqual(socket, rest);
+      assert.strictEqual(rest[0].type, event);
+      if (event === 'mark-photo-broken') {
+        const { socketHandlers } = createSocketHarness({ dispatchCommand: async command => socket.push(command) });
+        await socketHandlers[event]({ url: 'land-1', ...body });
+        assert.deepStrictEqual(socket, rest);
+      }
     }, null)(cases);
   });
 
@@ -12292,7 +12291,6 @@ async function runIntegrationTests() {
     assert.deepStrictEqual(reads, ['broken']);
     assert.deepStrictEqual(dispatched, []);
     const { socketHandlers } = createSocketHarness({ dispatchCommand: async command => dispatched.push(command) });
-    await socketHandlers['rate-photo']({ url: 'land-1', rating: 11 });
     await socketHandlers['mark-photo-broken']({ url: ' ' });
     assert.deepStrictEqual(dispatched, []);
   });
@@ -12330,8 +12328,8 @@ async function runIntegrationTests() {
     assert.deepStrictEqual(response, { status: 500, body: { error: failure.message } });
     assert.deepStrictEqual(dispatched, [{ type: 'rate-photo', payload: { url: 'land-1', rating: 8 } }]);
     const { socketHandlers } = createSocketHarness({ dispatchCommand });
-    await assert.doesNotReject(socketHandlers['rate-photo']({ url: 'land-1', rating: 8 }));
-    assert.deepStrictEqual(dispatched.map(command => command.type), ['rate-photo', 'rate-photo']);
+    await assert.doesNotReject(socketHandlers['mark-photo-broken']({ url: 'land-1' }));
+    assert.deepStrictEqual(dispatched.map(command => command.type), ['rate-photo', 'mark-photo-broken']);
   });
 
   await assertAsyncTest('PATCH /api/photos rejects an empty url before dispatching the shared photo batch route', async () => {
