@@ -289,7 +289,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     if (!membershipReview || !(membershipReview.mode === 'add-local-batch' ? batchEligible : addEligible) || currentKey.current !== membershipReview.key) {
       setStatus('Selection changed. Review it again.'); return;
     }
-    if (membershipReview.mode === 'add-local-batch') { await addLocalBatch(membershipReview); return; }
+    if (membershipReview.mode === 'add-local-batch') { setLastUndo(null); await addLocalBatch(membershipReview); return; }
     const {mode,revision,total} = membershipReview, moving = mode === 'move', adding = mode === 'add';
     const actionEpoch = reviewEpoch.current;
     setLastUndo(null);
@@ -316,8 +316,12 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       }
       setMembershipReview(null);
       await refresh();
-      if (moving && activeRef.current && reviewEpoch.current === actionEpoch) setLastUndo({kind:'move',member:membershipReview.member,from:membershipReview.from,
-        position,total,revision:result.revision,sourceExpected:membershipReview.sourceExpected});
+      if (activeRef.current && reviewEpoch.current === actionEpoch) {
+        if (moving) setLastUndo({kind:'move',member:membershipReview.member,from:membershipReview.from,
+          position,total,revision:result.revision,sourceExpected:membershipReview.sourceExpected});
+        else if (adding) setLastUndo({kind:'add',members:membershipReview.members,total,
+          revision:result.revision,sourceExpected:membershipReview.sourceExpected});
+      }
       setStatus(moving ? `Moved the selected reference to position ${position}. Original photos are unchanged.`
         : `${adding ? 'Added' : 'Removed'} ${membershipReview.members.length} photo reference${membershipReview.members.length === 1 ? '' : 's'}${adding ? '' : ' from this feed'}. Original photos are unchanged.`);
     } catch {
@@ -339,6 +343,15 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         onRenamed(feed.id, result.name);
         void refresh();
         setStatus('Previous feed name restored. Photos and playback setting are unchanged.');
+      } else if (undo.kind === 'add') {
+        const result = await request(path + '/members/remove', {method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({members:undo.members,expectedRevision:undo.revision,
+            ...(undo.sourceExpected ? {sourceExpected:undo.sourceExpected} : {})})});
+        if (result?.capability !== 'manual-feed-remove-v1' || result.id !== feed.id
+          || result.removed !== undo.members.length || result.total !== undo.total - undo.members.length
+          || typeof result.revision !== 'string' || !result.revision) throw new Error('Undo unconfirmed.');
+        await refresh();
+        setStatus('Feed addition undone. Original photos are unchanged; any prepared local reference remains.');
       } else {
         const result = await request(path + '/members/move', {method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({member:undo.member,position:undo.from,expectedRevision:undo.revision,
@@ -553,8 +566,8 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         aria-label={`Play only ${feed.name}`}>Play only this feed</button>}
     {lastUndo && active && <div>
       <button type="button" disabled={pending} onClick={undoLast}
-        aria-label={`Undo last ${lastUndo.kind === 'rename' ? 'rename' : 'photo move'} in ${feed.name}`}>
-        Undo last {lastUndo.kind === 'rename' ? 'rename' : 'move'}</button>
+        aria-label={`Undo last ${lastUndo.kind === 'rename' ? 'rename' : lastUndo.kind === 'add' ? 'addition' : 'photo move'} in ${feed.name}`}>
+        Undo last {lastUndo.kind === 'rename' ? 'rename' : lastUndo.kind === 'add' ? 'addition' : 'move'}</button>
       <small>Available until you leave this review. Feed or source changes can prevent undo; playback may refresh.</small>
     </div>}
     {status && <p role="status">{status}</p>}
