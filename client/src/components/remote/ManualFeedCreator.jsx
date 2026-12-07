@@ -355,6 +355,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     }
   });
   const reviewMissing = () => perform(async () => {
+    setReplacementReview(null);
     try {
       const control = await readControl(), current = await checkReferences();
       const missing = current.members.flatMap(({reference,status}, index) =>
@@ -364,6 +365,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     } catch { setStatus('Missing references could not be reviewed. Refresh and try again.'); }
   });
   const removeMissing = () => perform(async () => {
+    setReplacementReview(null);
     try {
       const members = missingReview.missing.filter(({reference}) => missingReview.selected.includes(referenceKey(reference)))
         .map(({reference}) => reference);
@@ -388,6 +390,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     }
   });
   const reviewReplacement = entry => perform(async () => {
+    setReplacementReview(null);
     if (!missingReview || !localEligible || items.length !== 1 || !activeRef.current) return;
     const key = selectionKey(items), actionEpoch = reviewEpoch.current;
     try {
@@ -395,6 +398,9 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       if (control.revision !== missingReview.revision || current.members[entry.position - 1]?.status !== 'missing'
         || referenceKey(current.members[entry.position - 1]?.reference ?? {}) !== referenceKey(entry.reference)) {
         throw new Error('Feed changed.');
+      }
+      if (!activeRef.current || actionEpoch !== reviewEpoch.current || currentKey.current !== key) {
+        setStatus('Selection changed. Review the replacement again.'); return;
       }
       const prepared = await prepareLocalSelection(items[0]);
       if (!activeRef.current || actionEpoch !== reviewEpoch.current || currentKey.current !== key) {
