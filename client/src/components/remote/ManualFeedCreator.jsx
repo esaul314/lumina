@@ -100,13 +100,13 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
   const [renameDraft, setRenameDraft] = useState('');
   const [renameObservation, setRenameObservation] = useState(null);
   const [membershipReview, setMembershipReview] = useState(null);
-  const [moveUndo, setMoveUndo] = useState(null);
+  const [lastUndo, setLastUndo] = useState(null);
   const [batchResult, setBatchResult] = useState(null);
   const [deleteRevision, setDeleteRevision] = useState(null);
   const [missingReview, setMissingReview] = useState(null);
   const busy = useRef(false), batchAbort = useRef(null), activeRef = useRef(active), reviewEpoch = useRef(0), path = `${endpoint}/${encodeURIComponent(feed.id)}`;
   activeRef.current = active;
-  useEffect(() => { if (!active) { reviewEpoch.current++; batchAbort.current?.abort(); setMoveUndo(null); } }, [active]);
+  useEffect(() => { if (!active) { reviewEpoch.current++; batchAbort.current?.abort(); setLastUndo(null); } }, [active]);
   useEffect(() => () => batchAbort.current?.abort(), []);
   const readControl = () => readFeedControl(feed.id);
   const checkReferences = async () => {
@@ -163,12 +163,17 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     if (!name || name.length > 80 || /[\p{Cc}]/u.test(name)) {
       setStatus('Enter a valid name of up to 80 characters.'); return;
     }
+    const actionEpoch = reviewEpoch.current, previousName = renameObservation.name;
+    setLastUndo(null);
     try {
       const result = await request(path, {method:'PATCH',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({name,expectedRevision:renameObservation.revision})});
       if (result?.capability !== 'manual-feed-rename-v1' || result.id !== feed.id || result.name !== name
         || typeof result.revision !== 'string' || !result.revision) throw new Error('Rename unconfirmed.');
       onRenamed(feed.id, result.name);
+      if (name !== previousName && activeRef.current && reviewEpoch.current === actionEpoch) {
+        setLastUndo({kind:'rename',name:previousName,revision:result.revision});
+      }
       setRenameObservation(null);
       void refresh();
       setStatus('Feed renamed. Its photos and playback setting are unchanged.');
@@ -286,7 +291,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     if (membershipReview.mode === 'add-local-batch') { await addLocalBatch(membershipReview); return; }
     const {mode,revision,total} = membershipReview, moving = mode === 'move', adding = mode === 'add';
     const actionEpoch = reviewEpoch.current;
-    setMoveUndo(null);
+    setLastUndo(null);
     const position = Number(membershipReview.position);
     if (moving && !validMovePosition(membershipReview)) {
       setStatus('Choose a different position within this feed.'); return;
@@ -310,7 +315,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       }
       setMembershipReview(null);
       await refresh();
-      if (moving && activeRef.current && reviewEpoch.current === actionEpoch) setMoveUndo({member:membershipReview.member,from:membershipReview.from,
+      if (moving && activeRef.current && reviewEpoch.current === actionEpoch) setLastUndo({kind:'move',member:membershipReview.member,from:membershipReview.from,
         position,total,revision:result.revision,sourceExpected:membershipReview.sourceExpected});
       setStatus(moving ? `Moved the selected reference to position ${position}. Original photos are unchanged.`
         : `${adding ? 'Added' : 'Removed'} ${membershipReview.members.length} photo reference${membershipReview.members.length === 1 ? '' : 's'}${adding ? '' : ' from this feed'}. Original photos are unchanged.`);
@@ -319,23 +324,33 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       setStatus(`${moving ? 'Move' : adding ? 'Add' : 'Remove'} not confirmed. Refresh the feed and review its members before trying again.`);
     }
   });
-  const undoMove = () => perform(async () => {
-    if (!moveUndo || !activeRef.current) return;
-    const undo = moveUndo;
+  const undoLast = () => perform(async () => {
+    if (!lastUndo || !activeRef.current) return;
+    const undo = lastUndo;
     // ponytail: consume once; a lost response is uncertain, never replay it.
-    setMoveUndo(null);
+    setLastUndo(null);
     try {
-      const result = await request(path + '/members/move', {method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({member:undo.member,position:undo.from,expectedRevision:undo.revision,
-          ...(undo.sourceExpected ? {sourceExpected:undo.sourceExpected} : {})})});
-      if (result?.capability !== 'manual-feed-move-v1' || result.id !== feed.id || result.from !== undo.position
-        || result.position !== undo.from || result.total !== undo.total || typeof result.revision !== 'string' || !result.revision) {
-        throw new Error('Undo unconfirmed.');
+      if (undo.kind === 'rename') {
+        const result = await request(path, {method:'PATCH',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({name:undo.name,expectedRevision:undo.revision})});
+        if (result?.capability !== 'manual-feed-rename-v1' || result.id !== feed.id || result.name !== undo.name
+          || typeof result.revision !== 'string' || !result.revision) throw new Error('Undo unconfirmed.');
+        onRenamed(feed.id, result.name);
+        void refresh();
+        setStatus('Previous feed name restored. Photos and playback setting are unchanged.');
+      } else {
+        const result = await request(path + '/members/move', {method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({member:undo.member,position:undo.from,expectedRevision:undo.revision,
+            ...(undo.sourceExpected ? {sourceExpected:undo.sourceExpected} : {})})});
+        if (result?.capability !== 'manual-feed-move-v1' || result.id !== feed.id || result.from !== undo.position
+          || result.position !== undo.from || result.total !== undo.total || typeof result.revision !== 'string' || !result.revision) {
+          throw new Error('Undo unconfirmed.');
+        }
+        await refresh();
+        setStatus('Previous photo order restored. Original photos are unchanged.');
       }
-      await refresh();
-      setStatus('Previous photo order restored. Original photos are unchanged.');
     } catch {
-      setStatus('Undo not confirmed. Refresh the feed and review its order before trying again.');
+      setStatus('Undo not confirmed. Refresh the feed and review its name and order before trying again.');
     }
   });
   const reviewMissing = () => perform(async () => {
@@ -482,9 +497,10 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       aria-label={`Stop using ${feed.name}`}>Stop using{fallbackCategory ? ` · switch to ${fallbackCategory} if needed` : ''}</button>
       : <button type="button" disabled={pending || !feed.playbackEnabled || typeof onPlay !== 'function'} onClick={play}
         aria-label={`Play only ${feed.name}`}>Play only this feed</button>}
-    {moveUndo && active && <div>
-      <button type="button" disabled={pending} onClick={undoMove}
-        aria-label={`Undo last photo move in ${feed.name}`}>Undo last move</button>
+    {lastUndo && active && <div>
+      <button type="button" disabled={pending} onClick={undoLast}
+        aria-label={`Undo last ${lastUndo.kind === 'rename' ? 'rename' : 'photo move'} in ${feed.name}`}>
+        Undo last {lastUndo.kind === 'rename' ? 'rename' : 'move'}</button>
       <small>Available until you leave this review. Feed or source changes can prevent undo; playback may refresh.</small>
     </div>}
     {status && <p role="status">{status}</p>}
