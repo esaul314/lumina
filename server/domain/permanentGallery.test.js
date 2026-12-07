@@ -971,7 +971,8 @@ test('private crawl-query search stays separate from public and comment modes', 
   const collections={A:[
     {url:'one',title:'A photo',loved:true,queryKeyword:'Café forest SECRET-QUERY'},
     {url:'two',title:'cafe forest',loved:true,queryKeyword:'Different'},
-    {url:'three',title:'Other',loved:true,queryKeyword:{secret:'must-not-match'}}
+    {url:'three',title:'Other',loved:true,queryKeyword:{secret:'must-not-match'}},
+    {url:'one',title:'Duplicate',loved:true,queryKeyword:'later-only'}
   ]};
   const base={collections,page:1,pageSize:24,scope:'local:A',q:'cafe forest'};
   const normal=projectPermanentGallery(base);
@@ -983,6 +984,7 @@ test('private crawl-query search stays separate from public and comment modes', 
   assert(!JSON.stringify(crawl).includes('SECRET-QUERY'));
   assert(!JSON.stringify(comments).includes('SECRET-COMMENT'));
   assert.equal(projectPermanentGallery({...base,q:'must-not-match',privateCrawlSearch:true}).matching,0);
+  assert.equal(projectPermanentGallery({...base,q:'later-only',privateCrawlSearch:true}).matching,0,'first exact URL observation retains precedence');
 });
 
 test('private crawl-query POST is isolated and fails closed across gallery and selection', async () => {

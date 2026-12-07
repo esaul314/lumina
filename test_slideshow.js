@@ -5380,6 +5380,7 @@ async function runGalleryCommentPresence(browser) {
       await gallery.getByRole('button',{name:'Search images'}).click();
       await expect(gallery.locator('p[role="status"]')).toContainText('1 matching');
       await expect(grid.getByRole('button',{name:'Open Comment image 000',exact:true})).toBeVisible();
+      await expect(gallery).toContainText('may be stale or unverified');
       const crawlResponse=remote.waitForResponse(response=>new URL(response.url()).pathname==='/api/admin/permanent-gallery-selection' && response.request().method()==='POST');
       await gallery.getByRole('button',{name:'Preview all matching images'}).click();
       const crawlPreview=await crawlResponse;assert.equal(crawlPreview.status(),200);
