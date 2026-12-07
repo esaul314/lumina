@@ -1264,6 +1264,17 @@ for (const setting of ['qrcode', 'blueLightFilter', 'unratedPlaybackWeight']) {
   }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode:false, blueLightFilter:false }, unratedPlaybackWeight:10 } }));
 }
 
+test('manual and automatic location settings survive a REST save and reconstruction', () => withBadgeFixture(async f => {
+  const manualLocation = { lat: 45.5, lon: -73.6, city: 'Fixture City', regionName: 'Fixture Region', country: 'Fixture Country' };
+  const result = await f.patch({ autoLocation: false, manualLocation });
+  assert.equal(result.status, 200);
+  assert.equal(f.disk().locationSettings.autoLocation, false);
+  assert.deepEqual(f.disk().locationSettings.manualLocation, manualLocation);
+  const restored = f.reconstruct().state;
+  assert.equal(restored.autoLocation, false);
+  assert.deepEqual(restored.manualLocation, manualLocation);
+}, { raw: { feeds: { A: [{ url: 'fixture-photo' }] }, locationSettings: { autoLocation: true, manualLocation: {} } } }));
+
 test('weather location save protects duplicate memberships and retries after refusal and disk failure', () => withBadgeFixture(async f => {
   const clean = f.disk(), duplicate = structuredClone(clean);
   duplicate.feeds.B = [{ ...duplicate.feeds.A[0], title: 'Other occurrence' }];
