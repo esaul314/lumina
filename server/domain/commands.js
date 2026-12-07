@@ -450,9 +450,7 @@ const SOCKET_STATE_PATCH_SPECS = [
   createSocketStatePatchSpec('change-unrated-playback-weight', (/** @type {unknown} */ value) => ({ unratedPlaybackWeight: value })),
   createSocketStatePatchSpec('change-night-percentage', buildPercentFieldPatch('nightPercentage')),
   createSocketStatePatchSpec('change-interval', buildFiniteNumberFieldPatch('slideshowInterval')),
-  createSocketStatePatchSpec('change-theme', buildTrimmedStringFieldPatch('theme')),
-  createSocketStatePatchSpec('toggle-auto-location', buildBooleanFieldPatch('autoLocation')),
-  createSocketStatePatchSpec('update-manual-location', buildObjectFieldPatch('manualLocation'))
+  createSocketStatePatchSpec('change-theme', buildTrimmedStringFieldPatch('theme'))
 ];
 
 /** @type {CommandDecoder} */

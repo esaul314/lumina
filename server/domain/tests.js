@@ -3511,7 +3511,6 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     const decodeThemeCommand = findSocketStatePatchDecode('change-theme');
     const decodeIntervalCommand = findSocketStatePatchDecode('change-interval');
     const decodeAlignWeatherCommand = findSocketStatePatchDecode('toggle-align-weather');
-    const decodeManualLocationCommand = findSocketStatePatchDecode('update-manual-location');
 
     assert.deepStrictEqual(decodeWidgetCommand({ widgetName: 'clock', visible: 0 }), {
       type: 'patch-state',
@@ -3537,13 +3536,13 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
         alignWeather: true
       }
     });
-    assert.deepStrictEqual(decodeManualLocationCommand({
+    assert.deepStrictEqual(decodeStatePatchCommand({ manualLocation: {
       lat: '45.50',
       lon: '-73.57',
       city: ' Verdun ',
       regionName: ' Quebec ',
       country: ' Canada '
-    }), {
+    } }), {
       type: 'patch-state',
       payload: {
         manualLocation: {
