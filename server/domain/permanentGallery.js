@@ -74,10 +74,10 @@ const lexical = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
 /**
  * Shared scope/query projection; never playback filtering or durable identities.
- * @param {{collections: Record<string, unknown>, googlePhotos?: unknown[], manualGallery?: {scopes:{id:string,label:string,status:string}[],photos:unknown[],pool?:string,entries?:{pool:string,photo:unknown}[]}, excludedKeywords?: unknown, page: number, pageSize: number, scope?: string, q?: string, sort?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, creationYear?: string, commentKeys?: Set<string>, privateCommentEntries?: Map<string,string>}} input
+ * @param {{collections: Record<string, unknown>, googlePhotos?: unknown[], manualGallery?: {scopes:{id:string,label:string,status:string}[],photos:unknown[],pool?:string,entries?:{pool:string,photo:unknown}[]}, excludedKeywords?: unknown, page: number, pageSize: number, scope?: string, q?: string, sort?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, creationYear?: string, commentKeys?: Set<string>, privateCommentEntries?: Map<string,string>, privateCrawlSearch?: boolean}} input
  */
 const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery = { scopes: [], photos: [] }, excludedKeywords, page, pageSize,
-  scope = 'permanent', q = '', sort = 'stored', score = 'any', scoreMin = 'any', scoreMax = 'any', membership = 'any', orientation = 'any', source:sourceFilter = 'any', exclusion = 'all', commentPresence = 'any', creationYear = 'any', commentKeys, privateCommentEntries }) => {
+  scope = 'permanent', q = '', sort = 'stored', score = 'any', scoreMin = 'any', scoreMax = 'any', membership = 'any', orientation = 'any', source:sourceFilter = 'any', exclusion = 'all', commentPresence = 'any', creationYear = 'any', commentKeys, privateCommentEntries, privateCrawlSearch = false }) => {
   if (commentPresence !== 'any' && !(commentKeys instanceof Set)) throw new Error('Comment presence unavailable.');
   const scopes = galleryScopes(collections, googlePhotos, manualGallery.scopes);
   const source = scopes.find(item => item.id === scope);
@@ -96,7 +96,7 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery
     .map(photo => ({
       url: photo.url, title: savedText(photo.title) ?? 'Untitled image', pool: String(pool),
       author: savedText(photo.author), savedScore: savedScore(photo.rating), scoreState: scoreState(photo.rating), membership: membershipState(photo.loved), sortTitle: savedText(photo.title),
-      searchSource: savedText(photo.source), rawAddedAt: photo.addedAt, rawCaptureTime: photo.createTime,
+      searchSource: savedText(photo.source), searchCrawl: privateCrawlSearch ? savedText(photo.queryKeyword) : null, rawAddedAt: photo.addedAt, rawCaptureTime: photo.createTime,
       sourceClass: sourceClass(photo.source),
       ...(photo.orientation === 'portrait' || photo.orientation === 'landscape' ? { orientation: photo.orientation } : {}),
       exclusions: [photo.rating === 1 && 'Banned rating', photo.isBroken && 'Marked broken',
@@ -115,7 +115,8 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery
     const commentKey = commentPresence !== 'any' || privateCommentEntries ? photoCommentKey(row) : null;
     const text = !tokens.length ? '' : privateCommentEntries
       ? searchKey(commentKey === null ? '' : privateCommentEntries.get(commentKey) ?? '')
-      : searchKey([row.sortTitle, row.author, row.pool, row.searchSource].filter(Boolean).join(' '));
+      : privateCrawlSearch ? searchKey(row.searchCrawl ?? '')
+        : searchKey([row.sortTitle, row.author, row.pool, row.searchSource].filter(Boolean).join(' '));
     const presence = commentKey === null ? 'unknown' : commentKeys?.has(commentKey) ? 'present' : 'absent';
     return (creationYear === 'any' || captureTime(row)?.slice(0, 4) === creationYear)
       && (commentPresence === 'any' || commentPresence === presence)
@@ -157,7 +158,7 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery
   return {
     scope, status, scopes, q, sort, creationYear, creationYears, score, scoreMin, scoreMax, membership, orientation, source:sourceFilter, exclusion, commentPresence, page: currentPage, pageSize, total, matching, pages,
     photos: sorted.slice((currentPage - 1) * pageSize, currentPage * pageSize)
-      .map(({ sortTitle: _sortTitle, searchSource: _searchSource, sourceClass, rawAddedAt, rawCaptureTime, ...photo }) => {
+      .map(({ sortTitle: _sortTitle, searchSource: _searchSource, searchCrawl: _searchCrawl, sourceClass, rawAddedAt, rawCaptureTime, ...photo }) => {
         const addedAt = normalizePhotoAddedAt(rawAddedAt);
         const capturedAt = captureTime({sourceClass, rawCaptureTime});
         return { ...photo, ...(addedAt ? {addedAt} : {}), ...(capturedAt ? {capturedAt} : {}) };
