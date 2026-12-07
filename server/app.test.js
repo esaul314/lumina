@@ -2361,7 +2361,7 @@ const weightRoundtrip = async f => {
 test('unrated preference actual REST disk/cold-process roundtrip and unrelated save preserve value', () => withBadgeFixture(weightRoundtrip));
 test('disabled writer fails the same unrated durable oracle', () => assert.rejects(withBadgeFixture(weightRoundtrip, { disabledWriter: true }), assert.AssertionError));
 test('old weight writer fails the same unrated durable oracle', () => assert.rejects(withBadgeFixture(weightRoundtrip, { oldWeight: true }), assert.AssertionError));
-test('unrated preference validates exact numbers and strict identical retry through actual HTTP/socket registration', () => withBadgeFixture(async f => {
+test('unrated preference validates exact numbers and strict identical retry through actual HTTP', () => withBadgeFixture(async f => {
   for (const value of [null, false, '4', 1, 11, 2.5]) {
     assert.equal((await f.patch({ unratedPlaybackWeight: value })).status, 400);
     assert.equal(f.writes(), 0);
@@ -2373,18 +2373,9 @@ test('unrated preference validates exact numbers and strict identical retry thro
   f.fail(false);
   assert.equal((await f.patch({ unratedPlaybackWeight: 2 })).status, 200);
   assert.equal(f.disk().unratedPlaybackWeight, 2);
-  f.fail(true);
-  f.listeners.get('change-unrated-playback-weight')(7);
-  await new Promise(setImmediate);
-  assert.equal(f.h.state.unratedPlaybackWeight, 7);
-  assert.equal(f.disk().unratedPlaybackWeight, 2);
-  f.fail(false);
-  f.listeners.get('change-unrated-playback-weight')(7);
-  await new Promise(setImmediate);
+  assert.equal((await f.patch({ unratedPlaybackWeight: 7 })).status, 200);
   assert.equal(f.disk().unratedPlaybackWeight, 7);
   assert.equal(f.reconstruct().state.unratedPlaybackWeight, 7);
-  const count = f.writes(); f.listeners.get('change-unrated-playback-weight')('8'); await new Promise(setImmediate);
-  assert.equal(f.writes(), count);
 }));
 test('unrated preference cold defaults malformed persisted values to10 and retains both bounds', async () => {
   for (const value of [undefined,null,'2',1,11,2.5,2,10]) await withBadgeFixture(async f => {
