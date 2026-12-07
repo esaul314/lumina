@@ -4440,6 +4440,18 @@ async function runLocalManualFeed(browser) {
       await gallery.getByLabel('Library').selectOption('local:Other');
       await gallery.getByRole('checkbox',{name:'Select b',exact:true}).check();
       await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      let heldAddControl, addPreparations=0;
+      await remote.route('**/api/admin/manual-feeds/*/playback',route=>{heldAddControl=route;});
+      await remote.route('**/api/admin/manual-feeds/prepare-local-selection',route=>{addPreparations++;void route.continue();});
+      await creator.getByRole('button',{name:'Review adding selection to Local fixture feed',exact:true}).click();
+      await expect.poll(()=>Boolean(heldAddControl)).toBe(true);
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await heldAddControl.continue();await remote.unroute('**/api/admin/manual-feeds/*/playback');
+      await expect(creator.getByRole('button',{name:'Review adding selection to Local fixture feed',exact:true})).toBeEnabled();
+      assert.equal(addPreparations,0,'leaving during an earlier read must not prepare the local photo');
+      assert.equal(fixture.readPersisted().feeds.Other[0].localReferenceId,undefined);
+      await remote.unroute('**/api/admin/manual-feeds/prepare-local-selection');
       await creator.getByRole('button',{name:'Review adding selection to Local fixture feed',exact:true}).click();
       await expect(creator).toContainText('1 new');
       await creator.getByRole('button',{name:'Add reviewed photos'}).click();
@@ -5009,6 +5021,7 @@ async function runGalleryManualFeeds(browser) {
         fixture.manualControl.failCommit=true;
         await target.getByRole('button',{name:'Undo last addition in Scoped target'}).click();
         await expect(target.getByRole('status')).toContainText('Undo not confirmed');
+        await expect(target.getByRole('status')).toContainText('name, order and members');
         assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal')
           .all(targetId).map(row=>row.source_id),['pilot-two']);
         await expect(target.getByRole('button',{name:'Undo last addition in Scoped target'})).toHaveCount(0);
@@ -5623,6 +5636,43 @@ async function runGalleryManualFeeds(browser) {
     } finally {await remote.close();}
   },landscapePhotos(),{manualFeeds:true,googlePhotos:recoveryRows});
 
+  const batchRows = [
+    {id:'pilot-one',url:'/api/google-photos/media/pilot-one?w=2560&h=1440',title:'Pilot Google',loved:true},
+    {id:'pilot-two',url:'/api/google-photos/media/pilot-two?w=2560&h=1440',title:'Pilot Google 2',loved:true},
+    {id:'pilot-three',url:'/api/google-photos/media/pilot-three?w=2560&h=1440',title:'Pilot Google 3',loved:true}
+  ];
+  await withFixture(browser,async ({page,fixture})=>{
+    const remote=await page.context().newPage();await remote.setViewportSize({width:320,height:800});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      const targetId=await remote.evaluate(async()=>{
+        const payload={requestId:crypto.randomUUID(),name:'Undo batch fixture',members:[{source:'google',id:'pilot-one'}]};
+        const options=body=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+        const preview=await fetch('/api/admin/manual-feeds/preview',options(payload));
+        if(!preview.ok)throw new Error('fixture preview failed');
+        const saved=await fetch('/api/admin/manual-feeds',options({...payload,expected:(await preview.json()).revision}));
+        if(!saved.ok)throw new Error('fixture save failed');return (await saved.json()).id;
+      });
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('google-cache');
+      await gallery.getByRole('checkbox',{name:'Select Pilot Google 2',exact:true}).check();
+      await gallery.getByRole('checkbox',{name:'Select Pilot Google 3',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByText('Saved manual feeds').click();
+      const feed=creator.getByRole('listitem').filter({hasText:'Undo batch fixture'});
+      await feed.getByRole('button',{name:'Review adding selection to Undo batch fixture'}).click();
+      await expect(feed).toContainText('2 new');
+      await feed.getByRole('button',{name:'Add reviewed photos'}).click();
+      await expect(feed.getByRole('status')).toContainText('Added 2 photo references');
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(targetId).map(row=>row.source_id),['pilot-one','pilot-two','pilot-three']);
+      await feed.getByRole('button',{name:'Undo last addition in Undo batch fixture'}).click();
+      await expect(feed.getByRole('status')).toContainText('Feed addition undone');
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(targetId).map(row=>row.source_id),['pilot-one']);
+    } finally {await remote.close();}
+  },landscapePhotos(),{manualFeeds:true,googlePhotos:batchRows});
   console.log('PASS: manual-feed add/remove/order and duplicate snapshot review, playback and uncertain commits');
 }
 

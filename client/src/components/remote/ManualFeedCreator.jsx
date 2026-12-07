@@ -205,24 +205,29 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     }
   });
   const reviewMembership = mode => perform(async () => {
-    const key = selectionKey(items);
+    const key = selectionKey(items), actionEpoch = reviewEpoch.current;
+    const selectionIsCurrent = () => activeRef.current && reviewEpoch.current === actionEpoch && currentKey.current === key;
     try {
       const control = await readControl(), current = await request(path);
       if (current?.capability !== 'manual-feeds-v1' || current.id !== feed.id || !validStoredReferences(current.members)) {
         throw new Error('Feed unavailable.');
       }
       if (mode === 'add' && batchEligible) {
-        if (currentKey.current !== key || !activeRef.current) { setStatus('Selection changed. Review it again.'); return; }
+        if (!selectionIsCurrent()) { setStatus('Selection changed. Review it again.'); return; }
         if (current.members.length >= 200) { setStatus('This feed has reached the 200-photo limit.'); return; }
         setMembershipReview({mode:'add-local-batch',key,revision:control.revision,total:current.members.length,
           items:items.map(({observedScopeId,observedScope,title,url}) => ({observedScopeId,observedScope,title,url})),
           present:current.members.map(({reference}) => referenceKey(reference))});
         return;
       }
+      if (!selectionIsCurrent()) { setStatus('Selection changed. Review it again.'); return; }
       const scoped = items.length === 1 && isManualScope(items[0].observedScopeId) ? await resolveScopedSelection(items[0]) : null;
+      if (!selectionIsCurrent()) { setStatus('Selection changed. Review it again.'); return; }
       const prepared = localEligible ? await prepareLocalSelection(items[0],mode !== 'add') : scoped?.sourceExpected ? scoped : null;
       const selectedMembers = scoped ? scoped.members : prepared ? [prepared.reference] : await resolveSelection(items);
-      if (currentKey.current !== key) { setStatus('Selection changed. Review it again.'); return; }
+      if (!selectionIsCurrent()) {
+        setStatus('Selection changed. Review it again; a photo reference may already have been saved.'); return;
+      }
       const present = new Set(current.members.map(({reference}) => JSON.stringify([reference.source,reference.id])));
       if (mode === 'move') {
         const member = selectedMembers[0], from = current.members.findIndex(({reference}) =>
@@ -364,7 +369,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         setStatus('Previous photo order restored. Original photos are unchanged.');
       }
     } catch {
-      setStatus('Undo not confirmed. Refresh the feed and review its name and order before trying again.');
+      setStatus('Undo not confirmed. Refresh the feed and review its name, order and members before trying again.');
     }
   });
   const reviewMissing = () => perform(async () => {
