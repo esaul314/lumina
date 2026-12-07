@@ -64,9 +64,13 @@ const resolveScopedSelection = async item => {
     return {members:await resolveSelection([item])};
   }
   if (!source.members.every(member => member.reference.source === 'local')) {
-    const error = new Error('Select this photo from its original local pool or Google cache to edit a feed.');
-    error.code = 'mixed-scope';
-    throw error;
+    const result = await request(endpoint + '/resolve-manual-selection', {method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({id,url:item.url})});
+    if (result?.capability !== 'manual-selection-v1' || !result.reference || !['local','google'].includes(result.reference.source)
+      || typeof result.reference.id !== 'string' || !result.reference.id.trim()
+      || (result.reference.source === 'local' ? !validId(result.reference.id) || !/^[a-f0-9]{64}$/.test(result.sourceExpected)
+        : result.sourceExpected !== undefined)) throw new Error('Source feed selection changed.');
+    return {members:[result.reference],...(result.sourceExpected ? {sourceExpected:result.sourceExpected} : {})};
   }
   if (typeof item.pool !== 'string' || !item.pool) throw new Error('Source feed unavailable.');
   const prepared = await prepareLocalSelection({...item,observedScopeId:`local:${item.pool}`},true);
@@ -213,7 +217,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       const total = current.members.length + (mode === 'add' ? members.length : -members.length);
       if (total > 200) { setStatus('This feed would exceed the 200-photo limit.'); return; }
       setMembershipReview({mode, key, revision:control.revision, members, other:selectedMembers.length - members.length, total, sourceExpected:prepared?.sourceExpected});
-    } catch (error) { setStatus(error?.code === 'mixed-scope' ? error.message : localEligible && mode === 'add'
+    } catch { setStatus(localEligible && mode === 'add'
       ? 'Local preparation or review was not confirmed. Its reference may already have been saved; refresh and review before trying again.'
       : localEligible && (mode === 'remove' || mode === 'move')
         ? 'Could not review this local photo. It must already have a saved reference; refresh and try again.'
@@ -511,13 +515,13 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
         || preview.reason !== null || typeof preview.revision !== 'string' || !preview.revision || preview.revision.length > 128 || !Array.isArray(preview.members) || preview.members.length !== payload.members.length
         || preview.members.some((row, index) => row.status !== 'resolved' || row.reference?.source !== payload.members[index].source
           || row.reference?.id !== payload.members[index].id)
-        || (scoped?.selection.sourceExpected && preview.revision !== `${scoped.control.revision}.${scoped.selection.sourceExpected}`)) {
+        || (scoped && preview.revision !== `${scoped.control.revision}${scoped.selection.sourceExpected ? `.${scoped.selection.sourceExpected}` : ''}`)) {
         throw new Error('Selection unavailable.');
       }
       if (preparedKey !== null && currentKey.current !== preparedKey) throw new Error('Selection changed.');
       setState({kind:'ready', payload:{...payload, expected:preview.revision}, key:preparedKey, draft});
     } catch (error) {
-      const message = ['source-changed','mixed-scope'].includes(error?.code) ? error.message
+      const message = error?.code === 'source-changed' ? error.message
         : preparedKey !== null && currentKey.current !== preparedKey
         ? 'Selection changed. Review it and preview again.' : !draft && localEligible ? 'Local preparation or preview was not confirmed. Check the photo before retrying; its reference may already have been saved.' : 'Preview unavailable. Check the name and photo references, then retry.';
       setState(draft ? {...draft, message} : {kind:'error', message});
