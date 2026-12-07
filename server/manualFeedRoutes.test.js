@@ -319,6 +319,20 @@ test('rename requires an observed revision and preserves the creation retry resu
   assert.deepEqual(read.body.members.map(item=>item.reference), input().members);
 });
 
+test('HTTP adds Google references to a local feed under the current control revision', async t => {
+  const f=await fixture(t), owners=sources();
+  owners.google.items[0].url='/api/google-photos/media/g1?w=200'; f.update(owners);
+  const local={...input(),members:[{source:'local',id:'l1'}]};
+  const made=await f.request('POST','',local); assert.equal(made.status,201);
+  const path=`/${made.body.id}/members`, control=await f.request('GET',`/${made.body.id}/playback`);
+  const body={members:[{source:'google',id:'g1'}],expectedRevision:control.body.revision};
+  const added=await f.request('POST',path,body); assert.equal(added.status,200);
+  const read=await f.request('GET',`/${made.body.id}`);
+  assert.deepEqual(read.body.members.map(row=>row.reference),[...local.members,...body.members]);
+  const stale=await f.request('POST',path,body); assert.equal(stale.status,409);
+  assert.equal((await f.request('GET',`/${made.body.id}`)).body.members.length,2);
+});
+
 test('append requires current revision and origin, preserves membership and reports a lost commit honestly', async t => {
   let refreshes=0;const f=await fixture(t,{loseCommit:true,onPlaybackChange:()=>{refreshes++;}}),owners=sources();
   owners.google.items=[{id:'g1',url:'/api/google-photos/media/g1?w=100'},{id:'g2',url:'/api/google-photos/media/g2?w=100',secret:'PRIVATE'}];

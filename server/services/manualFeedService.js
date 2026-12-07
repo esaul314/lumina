@@ -304,8 +304,12 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
   };
   const append = (id, members, expected, sourceExpected) => {
     if (typeof store.append !== 'function') throw new Error('Manual feed additions unavailable.');
-    return store.append(id, members, expected, selected => {
+    return store.append(id, members, expected, (selected, saved) => {
       const owners = observeOwners(), local = selected[0].source === 'local';
+      if ((local || saved.members.some(member => member.source === 'local'))
+        && (typeof confirmLocalCollection !== 'function' || !confirmLocalCollection())) {
+        throw Object.assign(new Error('Saved local collection changed.'), {code:'preview-conflict'});
+      }
       if (local) {
         if (!validLocalSelection(selected,sourceExpected,owners)) {
           throw Object.assign(new Error('Local selection changed.'), {code:'preview-conflict'});

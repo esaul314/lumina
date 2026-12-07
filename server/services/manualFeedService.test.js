@@ -756,6 +756,45 @@ test('missing local recovery rechecks runtime and saved owners and keeps one mem
   assert.equal(saved.A[0].localReferenceId,first);
 });
 
+test('adding one local reference to a Google feed rechecks the local source and its saved collection', t => {
+  const {randomUUID}=require('node:crypto');
+  const {resolveManualMembers}=require('../domain/manualFeedIdentity.js');
+  const {createLocalOccurrenceSetObserver}=require('../domain/occurrenceCuration.js');
+  const db=new DatabaseSync(':memory:'); t.after(()=>db.close());
+  const store=initializeManualFeedStore(db), owners=sourceOwners(), id=randomUUID();
+  owners.local.collections.Scenic[0].localReferenceId=id;
+  owners.google.items[0].url='/api/google-photos/media/g1?w=200';
+  let savedMatches=true;
+  const service=createManualFeedService({store,observeOwners:()=>owners,confirmLocalCollection:()=>savedMatches,confirmLocalReference:()=>true});
+  const made=createReviewed(service,{...request(),name:'Mixed local add',members:[{source:'google',id:'g1'}]});
+  const selected=[{source:'local',id}], resolved=resolveManualMembers(selected,owners);
+  const token=createLocalOccurrenceSetObserver(owners.local.collections)(resolved);
+  savedMatches=false;
+  assert.throws(()=>service.append(made.id,selected,service.readPlaybackControl(made.id).revision,token),{code:'preview-conflict'});
+  assert.equal(store.read(made.id).members.length,1);
+  savedMatches=true;
+  service.append(made.id,selected,service.readPlaybackControl(made.id).revision,token);
+  assert.deepEqual(store.read(made.id).members.map(member=>member.source),['google','local']);
+});
+
+test('adding Google to a local feed requires matching saved collection and retains both sources', t => {
+  const db=new DatabaseSync(':memory:'); t.after(()=>db.close());
+  const store=initializeManualFeedStore(db), owners=sourceOwners();
+  owners.google.items[0].url='/api/google-photos/media/g1?w=200';
+  let savedMatches=true;
+  const service=createManualFeedService({store,observeOwners:()=>owners,confirmLocalCollection:()=>savedMatches});
+  const input={...request(),name:'Mixed addition',members:[{source:'local',id:'l1'}]};
+  const made=createReviewed(service,input), google=[{source:'google',id:'g1'}];
+  savedMatches=false;
+  assert.throws(()=>service.append(made.id,google,service.readPlaybackControl(made.id).revision),{code:'preview-conflict'});
+  assert.deepEqual(store.read(made.id).members,input.members);
+  savedMatches=true;
+  service.append(made.id,google,service.readPlaybackControl(made.id).revision);
+  assert.deepEqual(store.read(made.id).members,[...input.members,...google]);
+  service.setPlaybackControl(made.id,true,service.readPlaybackControl(made.id).revision);
+  assert.deepEqual(service.playbackSnapshot([made.id]).collections[`manual:${made.id}`].map(row=>row.url),['local','/api/google-photos/media/g1?w=200']);
+});
+
 test('mixed references project in saved order and fail closed when either source disappears', t => {
   const f=fixture(t), owners=sourceOwners();
   owners.google.items[0].url='/api/google-photos/media/g1?w=200';
@@ -820,7 +859,7 @@ test('append one prepared local photo, reject stale observation and keep ordered
   f.service.setPlaybackControl(first.id,true,f.service.readPlaybackControl(first.id).revision);
   assert.deepEqual(f.service.playbackSnapshot([first.id]).collections['manual:'+first.id].map(row=>row.url),['local','other']);
   assert.throws(()=>f.service.append(first.id,selected,f.service.readPlaybackControl(first.id).revision,token),{code:'member-conflict'});
-  assert.throws(()=>f.service.append(first.id,[{source:'google',id:'g1'}],f.service.readPlaybackControl(first.id).revision),{code:'member-conflict'});
+  assert.throws(()=>f.service.append(first.id,[{source:'google',id:'g1'}],f.service.readPlaybackControl(first.id).revision),{code:'unresolved-members'});
 });
 
 test('one local member can be removed with fresh observations without changing photo owners', t => {
