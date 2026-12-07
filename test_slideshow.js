@@ -5327,7 +5327,7 @@ async function runGalleryManualFeeds(browser) {
 }
 
 async function runGalleryCommentPresence(browser) {
-  const photos=Array.from({length:52},(_,i)=>({...photo('comment-filter-'+i),title:'Comment image '+String(i).padStart(3,'0'),loved:true}));
+  const photos=Array.from({length:52},(_,i)=>({...photo('comment-filter-'+i),title:'Comment image '+String(i).padStart(3,'0'),loved:true,...(i===0?{queryKeyword:'Café forest PRIVATE CRAWL SENTINEL'}:{})}));
   await withFixture(browser,async({page,fixture})=>{
     for(let i=0;i<30;i++)fixture.commentStore.write(photos[i],i===0?'Café atelier PRIVATE SENTINEL':'PRIVATE SENTINEL','');
     const remote=await page.context().newPage(),writes=[];
@@ -5375,9 +5375,33 @@ async function runGalleryCommentPresence(browser) {
       await expect(gallery.getByRole('searchbox',{name:'Search images'})).toHaveValue('');
       await expect(gallery.locator('p[role="status"]')).toContainText('30 matching');
       assert(searches.every(request=>!request.url.includes('cafe') && !request.url.includes('atelier')));
+      await gallery.getByLabel('Search recorded crawl queries').check();
+      await gallery.getByRole('searchbox',{name:'Search images'}).fill('cafe forest');
+      await gallery.getByRole('button',{name:'Search images'}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('1 matching');
+      await expect(grid.getByRole('button',{name:'Open Comment image 000',exact:true})).toBeVisible();
+      const crawlResponse=remote.waitForResponse(response=>new URL(response.url()).pathname==='/api/admin/permanent-gallery-selection' && response.request().method()==='POST');
+      await gallery.getByRole('button',{name:'Preview all matching images'}).click();
+      const crawlPreview=await crawlResponse;assert.equal(crawlPreview.status(),200);
+      const crawlText=await crawlPreview.text();assert(!crawlText.includes('PRIVATE CRAWL SENTINEL'));assert(!crawlText.includes('queryKeyword'));
+      await expect(gallery.getByRole('region',{name:'Matching image preview'})).toContainText('1 observed matches');
+      assert(searches.some(request=>request.method==='POST' && JSON.parse(request.body).privateCrawlSearch===true && JSON.parse(request.body).q==='cafe forest'));
+      assert(searches.every(request=>!request.url.includes('cafe') && !request.url.includes('forest')));
+      await remote.route('**/api/admin/permanent-gallery',async route=>{
+        if(route.request().method()!=='POST')return route.continue();
+        const response=await route.fetch(),body=await response.json();delete body.privateCrawlSearch;await route.fulfill({response,json:body});
+      });
+      await gallery.getByRole('button',{name:'Search images'}).click();
+      await expect(gallery.getByRole('alert')).toContainText('Private crawl-query search is unavailable');
+      await remote.unroute('**/api/admin/permanent-gallery');
+      await gallery.getByRole('button',{name:'Retry collection'}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('1 matching');
+      await gallery.getByLabel('Search private comments').check();
+      await expect(gallery.getByLabel('Search recorded crawl queries')).not.toBeChecked();
+      await expect(gallery.getByRole('searchbox',{name:'Search images'})).toHaveValue('');
     } finally {await remote.close();}
   },photos);
-  console.log('PASS: private comment presence and private search, paging, selection and no URL query leakage');
+  console.log('PASS: private comment and crawl-query search, paging, selection and no URL query leakage');
 }
 
 async function runGalleryScoreRange(browser) {

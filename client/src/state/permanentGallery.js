@@ -14,12 +14,12 @@ export const galleryThumbnailUrl = url => {
     ? url.replace('&w=2560&', '&w=512&') : url;
 };
 
-/** @param {number} page @param {{scope?: string, q?: string, sort?: string, creationYear?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, privateCommentSearch?: boolean}} context */
+/** @param {number} page @param {{scope?: string, q?: string, sort?: string, creationYear?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, privateCommentSearch?: boolean, privateCrawlSearch?: boolean}} context */
 export const permanentGalleryRequest = (page, context = {}) => {
-  const {privateCommentSearch, ...query} = context;
-  return privateCommentSearch === true
+  const {privateCommentSearch, privateCrawlSearch, ...query} = context;
+  return privateCommentSearch === true || privateCrawlSearch === true
     ? {path:'/api/admin/permanent-gallery', options:{method:'POST', cache:'no-store',
-      headers:{'Content-Type':'application/json'}, body:JSON.stringify({page:String(page),pageSize:'24',...query,privateCommentSearch:true})}}
+      headers:{'Content-Type':'application/json'}, body:JSON.stringify({page:String(page),pageSize:'24',...query,...(privateCommentSearch ? {privateCommentSearch:true} : {privateCrawlSearch:true})})}}
     : {path:`/api/admin/permanent-gallery?page=${page}&pageSize=24${Object.entries(query).map(([key, value]) => `&${key}=${encodeURIComponent(value)}`).join('')}`,
       options:{method:'GET',cache:'no-store'}};
 };

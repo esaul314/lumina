@@ -84,6 +84,9 @@ test('client read plan uses body-only private search and validates bounded respo
   const source = fs.readFileSync(path.join(__dirname, '../../client/src/state/permanentGallery.js'), 'utf8');
   const { permanentGalleryRequest, readPermanentGallery } = await import('data:text/javascript,' + encodeURIComponent(source));
   assert.deepEqual(permanentGalleryRequest(2), { path: '/api/admin/permanent-gallery?page=2&pageSize=24', options: { method: 'GET', cache: 'no-store' } });
+  const crawlRequest=permanentGalleryRequest(2,{q:'private crawl phrase',privateCrawlSearch:true});
+  assert.equal(crawlRequest.options.method,'POST');assert(!crawlRequest.path.includes('private'));
+  assert.equal(JSON.parse(crawlRequest.options.body).privateCrawlSearch,true);
   const privateRequest=permanentGalleryRequest(2,{q:'private phrase',privateCommentSearch:true});
   assert.equal(privateRequest.path,'/api/admin/permanent-gallery');assert.equal(privateRequest.options.method,'POST');
   assert(!privateRequest.path.includes('private'));assert.equal(JSON.parse(privateRequest.options.body).q,'private phrase');
@@ -960,4 +963,47 @@ test('manual feed scope keeps source order without changing normal owner scopes'
   assert.equal(projectPermanentGallery({...input,scope,manualGallery:{...manualGallery,
     scopes:[{...manualGallery.scopes[0],status:'unavailable'}],photos:[]}}).status,'unavailable');
   assert.deepEqual(input,before);
+});
+
+
+test('private crawl-query search stays separate from public and comment modes', () => {
+  const { projectPermanentGallery } = require('./permanentGallery.js');
+  const collections={A:[
+    {url:'one',title:'A photo',loved:true,queryKeyword:'Café forest SECRET-QUERY'},
+    {url:'two',title:'cafe forest',loved:true,queryKeyword:'Different'},
+    {url:'three',title:'Other',loved:true,queryKeyword:{secret:'must-not-match'}}
+  ]};
+  const base={collections,page:1,pageSize:24,scope:'local:A',q:'cafe forest'};
+  const normal=projectPermanentGallery(base);
+  const crawl=projectPermanentGallery({...base,privateCrawlSearch:true});
+  const comments=projectPermanentGallery({...base,privateCommentEntries:new Map([['url:two','cafe forest SECRET-COMMENT']])});
+  assert.deepEqual(normal.photos.map(row=>row.url),['two']);
+  assert.deepEqual(crawl.photos.map(row=>row.url),['one']);
+  assert.deepEqual(comments.photos.map(row=>row.url),['two']);
+  assert(!JSON.stringify(crawl).includes('SECRET-QUERY'));
+  assert(!JSON.stringify(comments).includes('SECRET-COMMENT'));
+  assert.equal(projectPermanentGallery({...base,q:'must-not-match',privateCrawlSearch:true}).matching,0);
+});
+
+test('private crawl-query POST is isolated and fails closed across gallery and selection', async () => {
+  const filename=path.join(__dirname,'../routes.js'),module={exports:{}},nativeRequire=createRequire(filename);
+  compileFunction(fs.readFileSync(filename,'utf8'),['module','require'],{filename})(module,
+    name=>name==='./services/googlePhotos.js'?{getCachedMediaItems:()=>[]}:name==='./services/weather.js'?{}:nativeRequire(name));
+  const express=require('express'),app=express(),state={currentCategory:'Other',photosList:[],excludedKeywords:[]};
+  const collections={A:[{url:'one',title:'Photo',loved:true,queryKeyword:'forest PRIVATE-QUERY'}]};let server;
+  app.use(express.json());app.use(require('../accessBoundary.js').createAccessBoundary({getPort:()=>server.address().port}).middleware);
+  module.exports({app,state,collections,io:{emit:()=>assert.fail()},port:0,getWeatherData:()=>null,setWeatherData:()=>assert.fail()});
+  server=app.listen(0,'127.0.0.1');try{
+    await new Promise(resolve=>server.once('listening',resolve));const origin=`http://127.0.0.1:${server.address().port}`;
+    const body={page:'1',pageSize:'24',q:'forest',privateCrawlSearch:true};
+    const post=(path,patch={},headers={})=>fetch(origin+path,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',...headers},body:JSON.stringify({...body,...patch})});
+    const res=await post('/api/admin/permanent-gallery');assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');
+    const text=await res.text(),data=JSON.parse(text);assert.equal(data.matching,1);assert.equal(data.privateCrawlSearch,true);assert(!text.includes('PRIVATE-QUERY'));assert(!text.includes('queryKeyword'));
+    const selection=await post('/api/admin/permanent-gallery-selection');assert.equal(selection.status,200);assert.equal((await selection.json()).privateCrawlSearch,true);
+    assert.equal((await fetch(origin+'/api/admin/permanent-gallery?privateCrawlSearch=true')).status,400);
+    assert.equal((await post('/api/admin/permanent-gallery',{privateCommentSearch:true})).status,400);
+    assert.equal((await post('/api/admin/permanent-gallery',{privateCrawlSearch:false})).status,400);
+    assert.equal((await post('/api/admin/permanent-gallery',{}, {Origin:'https://outside.example'})).status,403);
+    const normal=await (await fetch(origin+'/api/admin/permanent-gallery?q=forest')).json();assert.equal(normal.matching,0);
+  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
