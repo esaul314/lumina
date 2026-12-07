@@ -22,7 +22,7 @@ const fixture = t => {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   const store = initializeManualFeedStore(db);
   let owners = sourceOwners(), reads = 0;
-  const service = createManualFeedService({ store, observeOwners: () => { reads++; return owners; }, confirmLocalReference:()=>true });
+  const service = createManualFeedService({ store, observeOwners: () => { reads++; return owners; }, confirmLocalReference:()=>true, confirmLocalCollection:()=>true });
   return { db, store, service, update: value => { owners = value; }, reads: () => reads };
 };
 
@@ -553,7 +553,7 @@ test('saved-feed visibility fails closed on unavailable sources and evaluator fa
     {id:'g1',url:'/api/google-photos/media/g1?w=100',rating:1},
     {id:'g2',url:'/api/google-photos/media/g2?w=100',rating:5}]}};
   let observations=0, evaluate=rows=>({count:rows.filter(row=>row.rating!==1).length,reasons:{rating:1}});
-  const service=createManualFeedService({store,observeOwners:()=>{observations++;return owners;},previewVisibility:(_id,rows)=>evaluate(rows)});
+  const service=createManualFeedService({store,observeOwners:()=>{observations++;return owners;},previewVisibility:(_id,rows)=>evaluate(rows),confirmLocalCollection:()=>true});
   const made=createReviewed(service, {requestId:randomUUID(),name:'Fixture',members:[{source:'google',id:'g1'},{source:'google',id:'g2'}]});
   const before=structuredClone(store.read(made.id)), observedBefore=observations;
   const observed=service.read(made.id);assert.equal(observed.visibleCount,1);assert.deepEqual(observed.exclusionReasons,{rating:1});assert.equal(observations-observedBefore,1);
@@ -694,7 +694,7 @@ test('local feed references survive curation, comments, generic save and SQLite 
   const open=()=>{
     db=new DatabaseSync(dbPath);
     const store=initializeManualFeedStore(db);
-    return {store,service:createManualFeedService({store,observeOwners})};
+    return {store,service:createManualFeedService({store,observeOwners,confirmLocalCollection:()=>true})};
   };
   let {store,service}=open();
   const request={requestId:'75f2a975-826c-4cb2-8813-f30c94ff7031',name:'Fixture set',
@@ -741,7 +741,7 @@ test('missing local recovery rechecks runtime and saved owners and keeps one mem
   const observeOwners=()=>({local:{status:'available',collections},google:{status:'available',items:[]}});
   const confirmLocalMissing=ref=>isDeepStrictEqual(saved,collections)
     && resolveManualMembers([ref],{local:{status:'available',collections:saved}})[0].status==='missing';
-  const service=createManualFeedService({store,observeOwners,confirmLocalMissing});
+  const service=createManualFeedService({store,observeOwners,confirmLocalMissing,confirmLocalCollection:()=>isDeepStrictEqual(saved,collections)});
   const made=createReviewed(service,{requestId:randomUUID(),name:'Local missing',members:[{source:'local',id:first},{source:'local',id:missing}]});
   collections={A:[collections.A[0]]};
   let revision=service.readPlaybackControl(made.id).revision;
@@ -845,4 +845,42 @@ test('one local member can be reordered under fresh source and store observation
   assert.deepEqual(f.store.read(made.id).members,[selected[0],{source:'local',id:first}]);assert.deepEqual(owners,before);
   assert.throws(()=>f.service.moveMember(made.id,selected[0],1,result.revision,token),{code:'position-unchanged'});
   assert.throws(()=>f.service.moveMember(made.id,selected[0],2,revision,token),{code:'playback-conflict'});
+});
+
+
+test('multi-local create checks saved collection once and preserves ordered members', t => {
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  const store=initializeManualFeedStore(db), owners=sourceOwners();
+  owners.local.collections.Scenic.push({localReferenceId:'l2',url:'other'});
+  let matches=false, checks=0;
+  const service=createManualFeedService({store,observeOwners:()=>owners,confirmLocalCollection:()=>{checks++;return matches;}});
+  const input={...request(),members:[{source:'local',id:'l2'},{source:'local',id:'l1'}]};
+  const preview=service.preview(input);assert.equal(preview.canCreate,true);
+  assert.throws(()=>service.create({...input,expected:preview.revision}),{code:'preview-conflict'});
+  assert.equal(checks,1);assert.equal(store.list().feeds.length,0);
+  matches=true;
+  const created=service.create({...input,expected:preview.revision});
+  assert.equal(checks,2);assert.equal(created.playbackEnabled,false);
+  assert.deepEqual(store.read(created.id).members,input.members);
+  assert.equal(service.create({...input,expected:preview.revision}).reconciled,true);
+  assert.equal(checks,2,'identical committed retry does not re-read the collection');
+});
+
+
+test('single-local create refuses a changed saved collection and accepts a matching retry', t => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const store = initializeManualFeedStore(db), owners = sourceOwners();
+  let matches = false, checks = 0;
+  const service = createManualFeedService({store, observeOwners: () => owners,
+    confirmLocalCollection: () => { checks++; return matches; }});
+  const input = {...request(), members: [{source:'local', id:'l1'}]};
+  const preview = service.preview(input);
+  assert.equal(preview.canCreate, true);
+  assert.throws(() => service.create({...input, expected:preview.revision}), {code:'preview-conflict'});
+  assert.equal(store.list().feeds.length, 0);
+  matches = true;
+  const created = service.create({...input, expected:preview.revision});
+  assert.equal(created.playbackEnabled, false);
+  assert.equal(service.create({...input, expected:preview.revision}).reconciled, true);
+  assert.equal(checks, 2, 'a reconciled retry does not reread the collection');
 });

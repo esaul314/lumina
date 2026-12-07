@@ -474,14 +474,15 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
     if (busy.current) return;
     busy.current = true; setState({kind:'preparing'});
     try {
+      const control = await readFeedControl(id);
       const feed = await request(`${endpoint}/${encodeURIComponent(id)}`);
       if (feed?.capability !== 'manual-feeds-v1' || feed.id !== id || typeof feed.name !== 'string'
-        || !validStoredReferences(feed.members) || feed.members.some(member => member.status !== 'resolved'
-          || member.reference.source !== 'google')) throw new Error('Feed unavailable.');
+        || !validStoredReferences(feed.members) || feed.members.some(member => member.status !== 'resolved')
+        || !feed.members.every(member => member.reference.source === feed.members[0].reference.source)) throw new Error('Feed unavailable.');
       // ponytail: an explicit snapshot reuses the existing create and retry path.
       setName(feed.name.length <= 75 ? `${feed.name} copy` : '');
-      setState({kind:'duplicate', source:feed.name, members:feed.members.map(member => member.reference)});
-    } catch { setState({kind:'error', message:'Cannot duplicate this feed: its Google photo references must be available and unambiguous.'}); }
+      setState({kind:'duplicate', source:feed.name, members:feed.members.map(member => member.reference), sourceRevision:control.revision});
+    } catch { setState({kind:'error', message:'Cannot duplicate this feed: its photo references must be available, unambiguous and from one source.'}); }
     finally { busy.current = false; }
   };
   const prepare = async () => {
@@ -506,6 +507,12 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
         ? [(await prepareLocalSelection(items[0])).reference] : scoped ? scoped.selection.members : await resolveSelection(items);
       const payload = { requestId: globalThis.crypto.randomUUID(), name: cleanName, members };
       const preview = await post('/preview', payload);
+      if (draft?.members[0].source === 'local' && typeof preview?.revision === 'string'
+        && !preview.revision.startsWith(`${draft.sourceRevision}.`)) {
+        const error = new Error('Feed list changed. Cancel this copy and duplicate the feed again.');
+        error.code = 'source-changed';
+        throw error;
+      }
       if (preview?.capability !== 'manual-feeds-v1' || preview.name !== cleanName || preview.canCreate !== true
         || preview.reason !== null || typeof preview.revision !== 'string' || !preview.revision || preview.revision.length > 128 || !Array.isArray(preview.members) || preview.members.length !== payload.members.length
         || preview.members.some((row, index) => row.status !== 'resolved' || row.reference?.source !== payload.members[index].source
@@ -515,9 +522,10 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
       }
       if (preparedKey !== null && currentKey.current !== preparedKey) throw new Error('Selection changed.');
       setState({kind:'ready', payload:{...payload, expected:preview.revision}, key:preparedKey, draft});
-    } catch {
-      const message = preparedKey !== null && currentKey.current !== preparedKey
-        ? 'Selection changed. Review it and preview again.' : localEligible ? 'Local preparation or preview was not confirmed. Check the photo before retrying; its reference may already have been saved.' : 'Preview unavailable. Check the name and photo references, then retry.';
+    } catch (error) {
+      const message = error?.code === 'source-changed' ? error.message
+        : preparedKey !== null && currentKey.current !== preparedKey
+        ? 'Selection changed. Review it and preview again.' : !draft && localEligible ? 'Local preparation or preview was not confirmed. Check the photo before retrying; its reference may already have been saved.' : 'Preview unavailable. Check the name and photo references, then retry.';
       setState(draft ? {...draft, message} : {kind:'error', message});
     } finally { busy.current = false; }
   };

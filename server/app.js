@@ -326,6 +326,12 @@ function createApplication() {
           if (!row || row.localReferenceId !== reference.id || typeof row.url !== 'string') return false;
           const view = readOccurrenceView({...curationContext(row.url),url:row.url},readPhotoCuration);
           return view.editable && view.occurrences.some(item => item.pool === observation.pool && item.index === observation.position);
+        }, confirmLocalCollection: () => {
+          const options = {jsonPath,collections:curatedCollections,normalizeFeeds:normalizeLocalFeeds};
+          const {snapshot} = readPhotoCuration({...options,url:'__local_collection_check__'});
+          const runtime = occurrenceRuntimeFeeds(options.collections,options.normalizeFeeds);
+          const saved = occurrenceRuntimeFeeds(snapshot.feeds,options.normalizeFeeds);
+          return Boolean(runtime && saved && require('node:util').isDeepStrictEqual(runtime,saved));
         }, confirmLocalMissing: reference => {
           const options = {jsonPath,collections:curatedCollections,normalizeFeeds:normalizeLocalFeeds};
           const {snapshot} = readPhotoCuration({...options,url:'__local_missing_reference_check__'});

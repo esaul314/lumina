@@ -3760,7 +3760,8 @@ test('application wires local preparation to the actual store inventory and curr
         return {status:'assigned',reference:{source:'local',id},
           collections:{...options.collections,A:[{...options.collections.A[0],localReferenceId:id}]}};
       });
-    }}});
+    }, readPhotoCuration:options=>({snapshot:{feeds:structuredClone(options.collections)}}),
+    occurrenceRuntimeFeeds:require('./config/collectionsCodec.js').occurrenceRuntimeFeeds}});
   const app=h.exports.createApplication();
   await new Promise(resolve=>app.server.listen(0,resolve));
   t.after(async()=>{await app.stopServer();fs.rmSync(directory,{recursive:true,force:true});});
@@ -3812,6 +3813,23 @@ test('local addition rejects changed saved data through real app owner wiring', 
   const preview=await (await post('/api/admin/manual-feeds/preview',payload)).json();
   const created=await (await post('/api/admin/manual-feeds',{...payload,expected:preview.revision})).json();
   const second=await prepare(1);
+  const single={requestId:randomUUID(),name:'Single local copy',members:[first.reference]};
+  const singlePreview=await (await post('/api/admin/manual-feeds/preview',single)).json();
+  saved.A[0].url='independently-changed-before-single-create';
+  const staleSingle=await post('/api/admin/manual-feeds',{...single,expected:singlePreview.revision});
+  assert.equal(staleSingle.status,409);assert.equal((await staleSingle.json()).code,'preview-conflict');
+  saved=structuredClone(collections);
+  const acceptedSingle=await post('/api/admin/manual-feeds',{...single,expected:singlePreview.revision});
+  assert.equal(acceptedSingle.status,201);assert.equal((await acceptedSingle.json()).playbackEnabled,false);
+  const copy={requestId:randomUUID(),name:'Multi local copy',members:[second.reference,first.reference]};
+  const copyPreview=await (await post('/api/admin/manual-feeds/preview',copy)).json();
+  assert.equal(copyPreview.canCreate,true);
+  saved.A[1].url='independently-changed-before-create';
+  const staleCopy=await post('/api/admin/manual-feeds',{...copy,expected:copyPreview.revision});
+  assert.equal(staleCopy.status,409);assert.equal((await staleCopy.json()).code,'preview-conflict');
+  saved=structuredClone(collections);
+  const acceptedCopy=await post('/api/admin/manual-feeds',{...copy,expected:copyPreview.revision});
+  assert.equal(acceptedCopy.status,201);assert.equal((await acceptedCopy.json()).playbackEnabled,false);
   const control=async()=> (await (await fetch(root+'/api/admin/manual-feeds/'+created.id+'/playback')).json()).revision;
   const append=revision=>post('/api/admin/manual-feeds/'+created.id+'/members',
     {members:[second.reference],sourceExpected:second.sourceExpected,expectedRevision:revision});

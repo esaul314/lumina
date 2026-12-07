@@ -70,9 +70,9 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
   const validBody = (req, res, create = false) => {
     const {expected, ...request} = isRecord(req.body) ? req.body : {};
     const decoded = decodeCreate(create ? request : req.body);
-    // ponytail: keep the first local pilot to one local member, with no mixed feeds.
+    // ponytail: homogeneous snapshots reuse the existing preview and create owner.
     if (decoded && (decoded.members.every(member => member.source === 'google')
-      || (decoded.members.length === 1 && decoded.members[0].source === 'local'))
+      || decoded.members.every(member => member.source === 'local'))
       && (!create || validRevision(expected))) return true;
     res.status(400).json({ code: 'invalid', error: 'Invalid manual feed request.' });
     return false;
