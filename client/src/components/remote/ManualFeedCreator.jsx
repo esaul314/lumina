@@ -405,14 +405,16 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
 }
 
 // ponytail: a closed/unavailable API adds no alternate selection or persistence store.
-export default function ManualFeedCreator({ items, selectedCategories = [], onPlayManual, onStopManual, fallbackCategory, onCatalogRefresh }) {
+export default function ManualFeedCreator({ items, active = true, selectedCategories = [], onPlayManual, onStopManual, fallbackCategory, onCatalogRefresh }) {
   const [catalog, setCatalog] = useState(null);
   const [catalogError, setCatalogError] = useState(false);
   const catalogRequest = useRef(0);
   const [name, setName] = useState('');
   const [state, setState] = useState({ kind: 'idle' });
   const key = selectionKey(items), currentKey = useRef(key), busy = useRef(false), localPreparation = useRef(null);
-  currentKey.current = key;
+  const activeRef = useRef(active);
+  currentKey.current = key; activeRef.current = active;
+  useEffect(() => { if (!active) localPreparation.current?.abort(); }, [active]);
   const readCatalog = async signal => {
     const response = await fetch(endpoint, { cache: 'no-store', signal });
     if (response.status === 404) return null; // Pilot not enabled on this server.
@@ -512,10 +514,10 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
         members = [];
         // ponytail: sequential preparation stops before assigning another reference to a stale selection.
         for (const item of items) {
-          if (controller.signal.aborted || currentKey.current !== preparedKey) throw new Error('Selection changed.');
+          if (controller.signal.aborted || !activeRef.current || currentKey.current !== preparedKey) throw new Error('Selection changed.');
           members.push((await prepareLocalSelection(item, false, controller.signal)).reference);
         }
-        if (controller.signal.aborted || currentKey.current !== preparedKey) throw new Error('Selection changed.');
+        if (controller.signal.aborted || !activeRef.current || currentKey.current !== preparedKey) throw new Error('Selection changed.');
       } else members = scoped ? scoped.selection.members : await resolveSelection(items);
       const payload = { requestId: globalThis.crypto.randomUUID(), name: cleanName, members };
       const preview = await post('/preview', payload);
