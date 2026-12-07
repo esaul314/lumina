@@ -686,32 +686,48 @@ module.exports = function configureRoutes({
     state.photosList = getVisibleFeed();
   };
 
-  function startPickerSessionPoller(sessionId) {
+  function startPickerSessionPoller(sessionId, { recoveryOnly = false } = {}) {
     const startTime = Date.now();
+    let inFlight = false;
     const intervalId = setInterval(async () => {
-      if (Date.now() - startTime > 300000) {
-        console.log(`Google Picker Poller: Session ${sessionId} timed out.`);
-        clearInterval(intervalId);
-        try {
-          await googlePhotos.deletePickerSession(sessionId);
-        } catch (error) {
-          console.error(`Google Picker Poller: Failed to delete timed out session ${sessionId}:`, error.message);
-        }
-        return;
-      }
-
+      if (inFlight) return;
+      inFlight = true;
       try {
-        const session = await googlePhotos.getPickerSession(sessionId);
-        if (!session.mediaItemsSet) {
+        if (Date.now() - startTime > 300000) {
+          if (recoveryOnly) io?.emit?.('google-photos-recovery-result', {
+            ok: false, message: 'Google Photos selection timed out; no recovery result was confirmed.'
+          });
+          console.log(`Google Picker Poller: Session ${sessionId} timed out.`);
+          clearInterval(intervalId);
+          try {
+            await googlePhotos.deletePickerSession(sessionId);
+          } catch (error) {
+            console.error(`Google Picker Poller: Failed to delete timed out session ${sessionId}:`, error.message);
+          }
           return;
         }
 
-        console.log(`Google Picker Poller: Session ${sessionId} completed. Syncing items...`);
+        const session = await googlePhotos.getPickerSession(sessionId);
+        if (!session.mediaItemsSet) return;
+
+        console.log(`Google Picker Poller: Session ${sessionId} completed. ${recoveryOnly ? 'Recovering selected items' : 'Syncing items'}...`);
         clearInterval(intervalId);
 
-        await googlePhotos.syncGoogleAlbum(sessionId, {
-          poolPolicy: state.poolPolicies?.[GOOGLE_PHOTOS_CATEGORY]
-        });
+        const result = recoveryOnly
+          ? await googlePhotos.recoverSelectedGooglePhotosMedia(sessionId)
+          : await googlePhotos.syncGoogleAlbum(sessionId, {
+            poolPolicy: state.poolPolicies?.[GOOGLE_PHOTOS_CATEGORY]
+          });
+        if (recoveryOnly) {
+          io?.emit?.('google-photos-recovery-result', {
+            ok: true,
+            items: result.map(({ localStatus }, index) => ({ index: index + 1, localStatus }))
+          });
+          const present = result.filter(item => item.localStatus === 'nonempty').length;
+          const missing = result.filter(item => item.localStatus === 'missing').length;
+          const unavailable = result.filter(item => item.localStatus === 'unavailable').length;
+          console.log(`Google Picker Recovery: selected=${result.length}, localBytesPresent=${present}, missing=${missing}, unavailable=${unavailable}.`);
+        }
 
         if (getSelectedCategories().includes(GOOGLE_PHOTOS_CATEGORY)) {
           refreshActiveFeed();
@@ -720,8 +736,14 @@ module.exports = function configureRoutes({
         broadcast();
         console.log(`Google Picker Poller: Session ${sessionId} completed and cached successfully.`);
       } catch (error) {
+        if (recoveryOnly) io?.emit?.('google-photos-recovery-result', {
+          ok: false,
+          message: 'Recovery could not be confirmed. Check the Gallery before retrying; selected metadata may already have been recorded.'
+        });
         console.error(`Google Picker Poller error for session ${sessionId}:`, error.message);
         clearInterval(intervalId);
+      } finally {
+        inFlight = false;
       }
     }, 3000);
   }
@@ -904,6 +926,26 @@ module.exports = function configureRoutes({
       res.redirect(303, `${picker.toString().replace(/\/$/, '')}/autoclose`);
     } catch {
       res.status(503).send('Google Photos selection could not start. Existing authorization may need to be renewed; return to Lumina and check its Google Photos setup.');
+    }
+  });
+
+  // Explicit recovery selection bypasses retention and orphan cleanup.
+  app.post('/api/auth/google/picker/recovery', async (_req, res) => {
+    try {
+      const session = await googlePhotos.createPickerSessionUsingSavedAuthorization();
+      const picker = new URL(session.pickerUri);
+      if (picker.protocol !== 'https:' || picker.hostname !== 'photos.google.com'
+        || picker.username || picker.password || picker.port || picker.search || picker.hash
+        || picker.pathname === '/' || typeof session.id !== 'string' || !session.id) {
+        throw new Error('Invalid Google Picker session');
+      }
+      startPickerSessionPoller(session.id, { recoveryOnly: true });
+      res.redirect(303, `${picker.toString().replace(/\/$/, '')}/autoclose`);
+    } catch {
+      io?.emit?.('google-photos-recovery-result', {
+        ok: false, message: 'Google Photos recovery selection could not start. Check Google Photos authorization in Lumina.'
+      });
+      res.status(503).send('Google Photos recovery selection could not start. Existing authorization may need to be renewed; return to Lumina and check its Google Photos setup.');
     }
   });
 

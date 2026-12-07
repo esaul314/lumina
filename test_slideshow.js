@@ -3435,6 +3435,14 @@ async function runGooglePickerSetupUX(browser) {
       await remote.getByRole('button',{name:'Focus Google Photos Picker',exact:true}).click();
       const picker=remote.locator('.image-feeds-google form[action="/api/auth/google/picker"]');
       await expect(picker.getByRole('button',{name:'Choose photos in Google Photos'})).toBeVisible();
+      const recovery=remote.locator('.image-feeds-google form[action="/api/auth/google/picker/recovery"]');
+      await expect(recovery.getByRole('button',{name:'Recover missing images'})).toBeVisible();
+      await expect(recovery).toContainText('keeps every existing library entry and file');
+      let recoveryMethod='';
+      await remote.context().route('**/api/auth/google/picker/recovery',route=>{recoveryMethod=route.request().method();return route.fulfill({status:200,contentType:'text/html',body:'<h1>Fixture recovery Picker</h1>'});});
+      const [recoveryPopup]=await Promise.all([remote.waitForEvent('popup'),recovery.getByRole('button',{name:'Recover missing images'}).click()]);
+      await expect(recoveryPopup.getByRole('heading',{name:'Fixture recovery Picker'})).toBeVisible();assert.equal(recoveryMethod,'POST');await recoveryPopup.close();
+      await remote.context().unroute('**/api/auth/google/picker/recovery');
       let pickerMethod='';
       await remote.context().route('**/api/auth/google/picker',route=>{pickerMethod=route.request().method();return route.fulfill({status:200,contentType:'text/html',body:'<h1>Fixture Picker</h1>'});});
       const [popup]=await Promise.all([remote.waitForEvent('popup'),picker.getByRole('button',{name:'Choose photos in Google Photos'}).click()]);

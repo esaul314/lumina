@@ -95,6 +95,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
   const [googleClientSecret, setGoogleClientSecret] = useState('');
   const [isSavedEnv, setIsSavedEnv] = useState(false);
   const [googleSaveStatus, setGoogleSaveStatus] = useState({ phase: 'idle', message: '' });
+  const [googleRecoveryStatus, setGoogleRecoveryStatus] = useState(null);
   const googleSaveInFlight = useRef(false);
   const googleNavigationOwner = useRef(0), googleOwnerMounted = useRef(true);
   useEffect(() => { googleOwnerMounted.current = true; return () => { googleOwnerMounted.current = false; googleNavigationOwner.current += 1; }; }, []);
@@ -334,11 +335,16 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
       applyJobUpdate(projected?.type, projected?.update);
     };
 
+    const handleGoogleRecovery = result => {
+      if (result && typeof result.ok === 'boolean') setGoogleRecoveryStatus(result);
+    };
     socket.on('job-status', handleJobEvent);
+    socket.on('google-photos-recovery-result', handleGoogleRecovery);
 
     return () => {
       clearVisionReset();
       socket.off('job-status', handleJobEvent);
+      socket.off('google-photos-recovery-result', handleGoogleRecovery);
     };
   }, [socket]);
 
@@ -794,6 +800,8 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
           curationSession={curationSession}
           state={state}
           socket={socket}
+          googleRecoveryStatus={googleRecoveryStatus}
+          onGoogleRecoveryStarted={() => setGoogleRecoveryStatus(null)}
           actions={actions}
           categories={categories}
           selectedCategories={selectedCategories}

@@ -901,6 +901,63 @@ async function syncGoogleAlbum(sessionId, {
 }
 
 /**
+ * Repair only the media selected in one explicit Picker session.
+ *
+ * Unlike normal sync this never applies pool retention or removes files. It
+ * preserves every raw cache row and merges refreshed provider fields into the
+ * unique selected row, refusing malformed caches and ambiguous identities. A
+ * byte comparison immediately before writing rejects observed stale snapshots;
+ * it is not a cross-process transaction. Only selected rows are downloaded.
+ * Results report local-file presence after the downloader, not image validity.
+ * @param {string} sessionId
+ * @param {{listMediaItems?: (id: string) => Promise<{mediaItems?: unknown[]}>, downloadMediaItems?: (rows: GooglePhotoSyncRow[], ids: Set<string>) => Promise<void>}} [options]
+ * @returns {Promise<Array<{id: string; localStatus: 'nonempty'|'missing'|'unavailable'}>>}
+ */
+async function recoverSelectedGooglePhotosMedia(sessionId, {
+  listMediaItems = listPickerMediaItems,
+  downloadMediaItems = downloadSyncMediaItems
+} = {}) {
+  if (typeof sessionId !== 'string' || !sessionId) throw new Error('Picker session required');
+  if (!tokens.accessToken && listMediaItems === listPickerMediaItems) {
+    throw new Error('Google Photos Service: No active token session.');
+  }
+
+  const listed = await listMediaItems(sessionId);
+  if (!Array.isArray(listed?.mediaItems)) throw new Error('Picker media list unavailable');
+  const selected = listed.mediaItems.filter(item => {
+    const mime = getPickerItemMimeType(item);
+    return !mime || mime.startsWith('image');
+  });
+  const ids = selected.map(item => item?.id);
+  if (ids.some(id => typeof id !== 'string' || !id || id !== id.trim())) throw new Error('Invalid Picker media ID');
+  ids.forEach(requireLocalMediaId);
+  if (new Set(ids).size !== ids.length) throw new Error('Duplicate selected media identity');
+  if (selected.length === 0) return [];
+
+  const originalText = fs.existsSync(CACHE_PATH) ? fs.readFileSync(CACHE_PATH, 'utf8') : '[]';
+  const rawRows = JSON.parse(originalText);
+  if (!Array.isArray(rawRows)) throw new Error('Invalid photo cache');
+  const recovered = selected.map(item => {
+    const matches = rawRows.flatMap((row, index) => row?.id === item.id
+      || (typeof row?.id === 'string' && row.id.trim() === item.id) ? [index] : []);
+    if (matches.length > 1) throw new Error('Photo cache occurrence unavailable or ambiguous');
+    const index = matches[0];
+    const existing = index === undefined ? {} : rawRows[index];
+    return { index, row: { ...existing, ...buildCachedMediaItem(item, sessionId, existing) } };
+  });
+  const updatesByIndex = new Map(recovered.filter(entry => entry.index !== undefined).map(({ index, row }) => [index, row]));
+  const updatedRows = rawRows.map((row, index) => updatesByIndex.get(index) ?? row);
+  const appendedRows = recovered.filter(entry => entry.index === undefined).map(entry => entry.row);
+  const nextRows = [...updatedRows, ...appendedRows];
+
+  const currentText = fs.existsSync(CACHE_PATH) ? fs.readFileSync(CACHE_PATH, 'utf8') : '[]';
+  if (currentText !== originalText) throw new Error('Photo cache changed during recovery; retry with a fresh selection');
+  writeCachedMediaItems(nextRows);
+  await downloadMediaItems(recovered.map(entry => entry.row), new Set(ids));
+  return ids.map(id => ({ id, localStatus: inspectLocalMedia(id) }));
+}
+
+/**
  * Create a synthetic or authenticated Picker session from service-owned state.
  *
  * A falsy access token rejects before refresh, even with a refresh token.
@@ -1740,6 +1797,7 @@ module.exports = {
   getGoogleAuthUrl,
   exchangeGoogleCode,
   syncGoogleAlbum,
+  recoverSelectedGooglePhotosMedia,
   createPickerSession,
   createPickerSessionUsingSavedAuthorization,
   getPickerSession,
