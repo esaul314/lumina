@@ -105,8 +105,6 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       || !validStoredReferences(data.members) || !(data.visibleCount === null && data.exclusionReasons === null
         || (Number.isSafeInteger(data.visibleCount) && data.visibleCount >= 0 && data.visibleCount <= data.members.length
           && data.members.every(member => member.status === 'resolved')
-          && (data.members.every(member => member.reference.source === 'google')
-            || data.members.every(member => member.reference.source === 'local'))
           && validExclusionReasons(data.exclusionReasons, data.members.length - data.visibleCount)))) {
       throw new Error('References unavailable.');
     }
@@ -193,16 +191,9 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       if (current?.capability !== 'manual-feeds-v1' || current.id !== feed.id || !validStoredReferences(current.members)) {
         throw new Error('Feed unavailable.');
       }
-      if (mode === 'add' && localEligible && current.members.some(member => member.reference.source !== 'local')) {
-        setStatus('Local and Google photos cannot be mixed in a feed.'); return;
-      }
       const scoped = items.length === 1 && isManualScope(items[0].observedScopeId) ? await resolveScopedSelection(items[0]) : null;
       const prepared = localEligible ? await prepareLocalSelection(items[0],mode !== 'add') : scoped?.sourceExpected ? scoped : null;
       const selectedMembers = scoped ? scoped.members : prepared ? [prepared.reference] : await resolveSelection(items);
-      if (mode === 'add' && ((selectedMembers[0].source === 'local' && current.members.some(member => member.reference.source !== 'local'))
-        || (selectedMembers[0].source === 'google' && current.members.every(member => member.reference.source === 'local')))) {
-        setStatus('Local and Google photos cannot be mixed in a feed.'); return;
-      }
       if (currentKey.current !== key) { setStatus('Selection changed. Review it again.'); return; }
       const present = new Set(current.members.map(({reference}) => JSON.stringify([reference.source,reference.id])));
       if (mode === 'move') {

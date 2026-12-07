@@ -4284,7 +4284,38 @@ async function runLocalManualFeed(browser) {
       assert.equal(JSON.stringify(fixture.readPersisted()),sourceBeforeCopy,'stale scoped preview never changes source metadata');
     } finally { await remote.close(); }
   }, landscapePhotos(), {manualFeeds:true});
-  console.log('PASS: local manual feed create, add, reorder, remove, missing-reference recovery and Gallery');
+  await withFixture(browser,async ({page,fixture})=>{
+    const remote=await page.context().newPage();
+    try {
+      await remote.setViewportSize({width:320,height:800});
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByLabel('Feed name').fill('Mixed journey');
+      await creator.getByRole('button',{name:'Prepare local photo and preview'}).click();
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator).toContainText('Mixed journey saved with playback disabled');
+      const feed=fixture.manualDb.prepare('SELECT id FROM manual_feeds WHERE name=?').get('Mixed journey');
+      await creator.getByText('Saved manual feeds').click();
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await gallery.getByLabel('Library').selectOption('google-cache');
+      await gallery.getByRole('checkbox',{name:'Select Mixed Google',exact:true}).check();
+      await creator.getByRole('button',{name:'Review adding selection to Mixed journey',exact:true}).click();
+      await creator.getByRole('button',{name:'Add reviewed photos'}).click();
+      await expect(creator).toContainText('Added 1 photo reference');
+      const members=fixture.manualDb.prepare('SELECT source,source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id);
+      assert.deepEqual(members.map(row=>row.source),['local','google']);
+      const response=await remote.request.get(fixture.url+'/api/admin/permanent-gallery?scope='+encodeURIComponent('manual:'+feed.id));
+      assert.equal(response.status(),200);
+      assert.deepEqual((await response.json()).photos.map(row=>row.pool),['Fixture','Google Photos']);
+    } finally {await remote.close();}
+  },landscapePhotos(),{manualFeeds:true,googlePhotos:[{id:'mixed-google',url:'/api/google-photos/media/mixed-google?w=2560',title:'Mixed Google',loved:true}]});
+  console.log('PASS: local manual feed create, add, reorder, remove, missing-reference recovery, mixed addition and Gallery');
 }
 
 async function runGalleryManualFeeds(browser) {
