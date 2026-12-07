@@ -96,6 +96,21 @@ test('lost acknowledgement followed by deletion leaves a stale retry unconfirmed
   assert.equal((await f.request('GET')).body.feeds.length, 0);
 });
 
+test('manual scope resolves current source identity without assigning IDs and rejects equal URL ambiguity', async t => {
+  const f=await fixture(t), owners=sources(), localId=require('node:crypto').randomUUID(), googleUrl='/api/google-photos/media/g1?w=200';
+  owners.local.collections.Scenic[0].localReferenceId=localId;owners.google.items[0].url=googleUrl;f.update(owners);
+  const made=await f.request('POST','',{...input(),members:[{source:'local',id:localId},{source:'google',id:'g1'}]});
+  assert.equal(made.status,201);
+  const local=await f.request('POST','/resolve-manual-selection',{id:made.body.id,url:'secret-url'});
+  assert.equal(local.status,200);assert.equal(local.body.reference.id,localId);assert.match(local.body.sourceExpected,/^[a-f0-9]{64}$/);
+  const google=await f.request('POST','/resolve-manual-selection',{id:made.body.id,url:googleUrl});
+  assert.deepEqual(google.body,{capability:'manual-selection-v1',reference:{source:'google',id:'g1'}});
+  owners.local.collections.Scenic[0].url=googleUrl;
+  const ambiguous=await f.request('POST','/resolve-manual-selection',{id:made.body.id,url:googleUrl});
+  assert.equal(ambiguous.status,409);assert.equal(ambiguous.body.code,'unresolved-members');
+  assert.equal((await f.request('POST','/resolve-manual-selection',{id:made.body.id,url:googleUrl},null)).status,403);
+});
+
 test('mixed preview and create preserve source-qualified order and remain disabled', async t => {
   const f=await fixture(t), members=[{source:'google',id:'g1'},{source:'local',id:'l1'}], data={...input(),members};
   const preview=await f.request('POST','/preview',data);

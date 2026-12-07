@@ -833,6 +833,33 @@ test('mixed references sharing an exact URL stay stored but deduplicate in Galle
   assert.equal(feed.length,1);assert.equal(feed[0].url,url);
 });
 
+test('a mixed-scope observation cannot edit another feed after the source is deleted', t => {
+  const f=fixture(t), owners=sourceOwners(), localId=require('node:crypto').randomUUID();
+  owners.local.collections.Scenic[0].localReferenceId=localId;
+  owners.google.items[0].url='/api/google-photos/media/g1?w=200'; f.update(owners);
+  const source=createReviewed(f.service,{...request(),name:'Mixed source',members:[{source:'local',id:localId},{source:'google',id:'g1'}]});
+  const target=createReviewed(f.service,{...request(),requestId:require('node:crypto').randomUUID(),name:'Other feed',members:[{source:'google',id:'g1'}]});
+  const revision=f.service.readPlaybackControl(target.id).revision;
+  const selected=f.service.resolveManualSelection({id:source.id,url:'local'});
+  f.store.deleteFeed(source.id,revision,()=>true);
+  assert.throws(()=>f.service.append(target.id,[selected.reference],revision,selected.sourceExpected),{code:'playback-conflict'});
+  assert.deepEqual(f.store.read(target.id).members,[{source:'google',id:'g1'}]);
+});
+
+test('mixed-scope selection resolves only an unambiguous current feed member without source writes', t => {
+  const f=fixture(t), owners=sourceOwners(), googleUrl='/api/google-photos/media/g1?w=200', localId=require('node:crypto').randomUUID();
+  owners.local.collections.Scenic[0].localReferenceId=localId;
+  owners.google.items[0].url=googleUrl; f.update(owners);
+  const made=createReviewed(f.service,{...request(),name:'Mixed selection',members:[{source:'local',id:localId},{source:'google',id:'g1'}]}), before=structuredClone(owners);
+  const local=f.service.resolveManualSelection({id:made.id,url:'local'});
+  assert.deepEqual(local.reference,{source:'local',id:localId}); assert.match(local.sourceExpected,/^[a-f0-9]{64}$/);
+  assert.deepEqual(f.service.resolveManualSelection({id:made.id,url:googleUrl}),{reference:{source:'google',id:'g1'}});
+  assert.throws(()=>f.service.resolveManualSelection({id:made.id,url:'missing'}),{code:'unresolved-members'});
+  assert.deepEqual(owners,before);
+  owners.local.collections.Scenic[0].url=googleUrl;
+  assert.throws(()=>f.service.resolveManualSelection({id:made.id,url:googleUrl}),{code:'unresolved-members'});
+});
+
 test('mixed references project in saved order and fail closed when either source disappears', t => {
   const f=fixture(t), owners=sourceOwners();
   owners.google.items[0].url='/api/google-photos/media/g1?w=200';

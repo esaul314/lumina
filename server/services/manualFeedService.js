@@ -228,6 +228,31 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
     }
     return { collections, availability };
   };
+  // ponytail: resolve against current saved membership, never infer an owner from a URL or label.
+  const resolveManualSelection = input => {
+    if (!isRecord(input) || !isManualFeedId(input.id) || typeof input.url !== 'string'
+      || !input.url.trim() || input.url.length > 8192 || input.url.trim() !== input.url
+      || Object.keys(input).some(key => !['id','url'].includes(key))) {
+      throw Object.assign(new Error('Invalid manual selection.'), {code:'invalid'});
+    }
+    const feed = store.read(input.id), owners = observeOwners({preserveMembership:true});
+    if (!feed || !isRecord(owners)) throw Object.assign(new Error('Manual selection unavailable.'), {code:'unresolved-members'});
+    const key = `manual:${input.id}`, projection = projectFeedSources([feed], owners);
+    const rows = projection.collections[key];
+    const matches = rows.flatMap((row,index) => row.url === input.url ? [index] : []);
+    if (projection.availability[key] !== 'resolved' || matches.length !== 1) {
+      throw Object.assign(new Error('Manual selection changed or ambiguous.'), {code:'unresolved-members'});
+    }
+    const reference = feed.members[matches[0]];
+    if (reference.source === 'google') return {reference};
+    const resolved = resolveManualMembers([reference], owners);
+    const observer = createLocalOccurrenceSetObserver(owners.local?.collections);
+    const sourceExpected = observer?.(resolved);
+    if (!sourceExpected || !validLocalSelection([reference], sourceExpected, owners)) {
+      throw Object.assign(new Error('Local selection changed.'), {code:'unresolved-members'});
+    }
+    return {reference,sourceExpected};
+  };
   // Gallery resolves the saved references without enabling or selecting playback.
   const gallerySnapshot = scope => {
     const inventory = store.list();
@@ -345,7 +370,7 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
     if (typeof store.deleteFeed !== 'function' || typeof canDeleteFeed !== 'function') throw new Error('Manual feed deletion unavailable.');
     return store.deleteFeed(id, expected, () => canDeleteFeed(id));
   };
-  return { resolveGoogleSelection, preview, create, list, read, inspectCache, gallerySnapshot, playbackSnapshot, readPlaybackControl, setPlaybackControl, rename, append, removeMembers, moveMember, deleteFeed };
+  return { resolveGoogleSelection, resolveManualSelection, preview, create, list, read, inspectCache, gallerySnapshot, playbackSnapshot, readPlaybackControl, setPlaybackControl, rename, append, removeMembers, moveMember, deleteFeed };
 };
 
 module.exports = { createManualFeedService, validExclusionReasons };

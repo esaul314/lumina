@@ -116,6 +116,22 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
       res.json({ capability: 'google-selection-v1', members: members.map(({ source, id }) => ({ source, id })) });
     } catch (error) { fail(res, error); }
   });
+  router.post('/resolve-manual-selection', (req, res) => {
+    if (!available('resolveManualSelection', res)) return;
+    const {id,url} = isRecord(req.body) ? req.body : {};
+    if (!isManualFeedId(id) || typeof url !== 'string' || !url.trim() || url.trim() !== url
+      || url.length > 8192 || Object.keys(req.body).some(key => !['id','url'].includes(key))) {
+      return res.status(400).json({code:'invalid',error:'Invalid manual selection.'});
+    }
+    try {
+      const result = requireSynchronous(service.resolveManualSelection({id,url})), reference = result?.reference;
+      if (!isManualReference(reference) || (reference.source === 'local'
+        ? !isManualFeedId(reference.id) || typeof result.sourceExpected !== 'string' || !/^[a-f0-9]{64}$/.test(result.sourceExpected)
+        : result.sourceExpected !== undefined)) throw new Error('Invalid manual selection result.');
+      return res.json({capability:'manual-selection-v1',reference:{source:reference.source,id:reference.id},
+        ...(reference.source === 'local' ? {sourceExpected:result.sourceExpected} : {})});
+    } catch (error) { return fail(res,error); }
+  });
   router.post('/preview', (req, res) => {
     if (!available('preview', res) || !validBody(req, res)) return;
     try {
