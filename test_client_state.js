@@ -5,8 +5,6 @@ const fs = require('fs');
 const path = require('path');
 const { SOCKET_COMMAND_LISTENER_SPECS } = require('./server/domain/commands.js');
 const { createSocketCommandSpecInterpreter } = require('./server/sockets.js');
-const googlePhotos = require('./server/services/googlePhotos.js');
-const { buildGooglePhotoProxyUrl } = googlePhotos;
 
 async function runClientStateTests({
   logSuite, assertTest, assertAsyncTest, importClientModule, createSocketHarness

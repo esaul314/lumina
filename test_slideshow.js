@@ -4133,6 +4133,150 @@ async function runGalleryMatchingSelection(browser) {
   console.log('PASS: bounded matching preview, explicit confirmation, old server, stale response and overflow');
 }
 
+async function runMultiLocalAppend(browser) {
+  const longTitle='Long-local-photo-'+('x'.repeat(120));
+  await withFixture(browser,async({page,fixture})=>{
+    fixture.collections.Other=[fixture.collections.Fixture.splice(1,1)[0]];
+    fixture.collections.Fixture.push(photo('d'),{...photo('e'),title:longTitle},photo('f'));
+    fixture.writePersistedFixture({feeds:fixture.collections});
+    const remote=await page.context().newPage();
+    try {
+      await remote.setViewportSize({width:320,height:800});await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByLabel('Feed name').fill('Local batch target');
+      await creator.getByRole('button',{name:'Prepare local photo and preview',exact:true}).click();
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator).toContainText('Local batch target saved with playback disabled');
+      const feed=fixture.manualDb.prepare('SELECT id,playback_enabled FROM manual_feeds WHERE name=?').get('Local batch target');
+      assert.equal(feed.playback_enabled,0);
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      await gallery.getByLabel('Library').selectOption('local:Other');
+      await gallery.getByRole('checkbox',{name:'Select b',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await creator.getByText('Saved manual feeds').click();
+      const review=creator.getByRole('button',{name:'Review adding selection to Local batch target',exact:true});
+      await expect(review).toBeEnabled();
+      const beforeReview=JSON.stringify(fixture.readPersisted());
+      await review.click();
+      await expect(creator).toContainText('2 selected local photos');
+      await expect(creator).toContainText('one at a time');
+      assert.equal(JSON.stringify(fixture.readPersisted()),beforeReview,'review does not assign references');
+      await creator.getByRole('button',{name:'Add reviewed photos',exact:true}).click();
+      await expect(creator).toContainText('1 added, 1 already in this feed');
+      const results=creator.getByRole('list',{name:'Local batch results'});
+      await expect(results.locator('li')).toHaveCount(2);
+      await expect(results.locator('li').nth(0)).toContainText('1. a ·');
+      await expect(results.locator('li').nth(0)).toContainText('Already in feed');
+      await expect(results.locator('li').nth(1)).toContainText('2. b ·');
+      await expect(results.locator('li').nth(1)).toContainText('Added');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(feed.id).n,2);
+      await gallery.getByRole('button',{name:'Clear selection',exact:true}).click();
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select c',exact:true}).check();
+      await gallery.getByRole('checkbox',{name:'Select d',exact:true}).check();
+      await gallery.getByRole('checkbox',{name:`Select ${longTitle}`,exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await review.click();
+      let adds=0;
+      const loseSecond=async route=>{adds++;if(adds===2){await route.fetch();await route.fulfill({status:503,body:'lost acknowledgement'});}else await route.continue();};
+      await remote.route('**/api/admin/manual-feeds/*/members',loseSecond);
+      await creator.getByRole('button',{name:'Add reviewed photos',exact:true}).click();
+      await expect(creator).toContainText('1 confirmed added');
+      await expect(creator).toContainText('may have been added');
+      await expect(results.locator('li')).toHaveCount(3);
+      await expect(results.locator('li').nth(0)).toContainText('1. c ·');
+      await expect(results.locator('li').nth(0)).toContainText('Added');
+      await expect(results.locator('li').nth(1)).toContainText('2. d ·');
+      await expect(results.locator('li').nth(1)).toContainText('Unconfirmed');
+      await expect(results.locator('li').nth(2)).toContainText(`3. ${longTitle} ·`);
+      await expect(results.locator('li').nth(2)).toContainText('Not attempted');
+      const assertReflow=async label=>{
+        const geometry=await results.evaluate(el=>({right:el.getBoundingClientRect().right,viewport:innerWidth,scroll:el.scrollWidth,client:el.clientWidth}));
+        assert(geometry.right <= geometry.viewport + 1 && geometry.scroll <= geometry.client + 1,`${label}: batch report must reflow ${JSON.stringify(geometry)}`);
+      };
+      // Simulate enlarged text; native browser text-only zoom is checked separately.
+      const originalFont=await results.locator('li').first().evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
+      await remote.evaluate(()=>{
+        window.__fixtureFonts=[...document.querySelectorAll('*')].map(el=>({el,px:parseFloat(getComputedStyle(el).fontSize),value:el.style.getPropertyValue('font-size'),priority:el.style.getPropertyPriority('font-size')}));
+        for (const {el,px} of window.__fixtureFonts) if (Number.isFinite(px)) el.style.setProperty('font-size',`${px*2}px`,'important');
+      });
+      assert.equal(await results.locator('li').first().evaluate(el=>parseFloat(getComputedStyle(el).fontSize)),originalFont*2);
+      await assertReflow('200% panel text');
+      const offscreenControls=await creator.locator('button, summary, input, select, li').evaluateAll(elements=>elements.filter(el=>{
+        const r=el.getBoundingClientRect(); return r.width && r.height && (r.right > innerWidth + 1 || r.left < 0);
+      }).length);
+      assert.equal(offscreenControls,0,'enlarged-text controls fit the viewport');
+      await remote.evaluate(()=>{for (const {el,value,priority} of window.__fixtureFonts) value ? el.style.setProperty('font-size',value,priority) : el.style.removeProperty('font-size'); delete window.__fixtureFonts;});
+      await assertReflow('320px');
+      await remote.setViewportSize({width:375,height:800});
+      await assertReflow('375px');
+      await remote.setViewportSize({width:1280,height:800});
+      await assertReflow('1280px');
+      await remote.setViewportSize({width:320,height:800});
+      assert.equal(await results.locator('img').count(),0,'report never loads photo bytes');
+      assert.doesNotMatch(await results.textContent(),/\/fixtures\//,'report never exposes photo URLs');
+      assert.equal(fixture.readPersisted().feeds.Fixture.find(row=>row.title===longTitle).localReferenceId,undefined);
+      assert.equal(adds,2,'no automatic replay after uncertain acknowledgement');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(feed.id).n,4,'the unconfirmed second addition actually committed');
+      await remote.unroute('**/api/admin/manual-feeds/*/members',loseSecond);
+      await gallery.getByRole('button',{name:'Clear selection',exact:true}).click();
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      await gallery.getByRole('checkbox',{name:`Select ${longTitle}`,exact:true}).check();
+      await gallery.getByRole('checkbox',{name:'Select f',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await review.click();
+      let held,preparations=0;
+      const hold=async route=>{preparations++;held=route;};
+      await remote.route('**/prepare-local-selection',hold);
+      await creator.getByRole('button',{name:'Add reviewed photos',exact:true}).click();
+      await expect.poll(()=>Boolean(held)).toBe(true);
+      await gallery.getByRole('button',{name:'Remove selection 2',exact:true}).click();
+      await held.continue().catch(()=>{});
+      await expect(creator).toContainText('0 confirmed added');
+      await expect(results.locator('li').nth(0)).toContainText('Not added');
+      await expect(results.locator('li').nth(0)).toContainText('reference may have been saved');
+      await expect(results.locator('li').nth(1)).toContainText('Not attempted');
+      assert.equal(preparations,1,'selection change stops further preparation');
+      assert.equal(fixture.readPersisted().feeds.Fixture.find(row=>row.title==='f').localReferenceId,undefined);
+      await remote.unroute('**/prepare-local-selection',hold);
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      await gallery.getByRole('checkbox',{name:'Select f',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await review.click(); held=null;preparations=0;
+      await remote.route('**/prepare-local-selection',hold);
+      await creator.getByRole('button',{name:'Add reviewed photos',exact:true}).click();
+      await expect.poll(()=>Boolean(held)).toBe(true);
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      await held.continue().catch(()=>{});await new Promise(resolve=>setTimeout(resolve,1200));
+      assert.equal(preparations,1,'leaving review stops further preparation');
+      assert.equal(fixture.readPersisted().feeds.Fixture.find(row=>row.title==='f').localReferenceId,undefined);
+      await remote.unroute('**/prepare-local-selection',hold);
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await expect(creator).toContainText('0 confirmed added');
+      await expect(results.locator('li')).toHaveCount(2);
+      await expect(results.locator('li').nth(0)).toContainText('Not added');
+      await review.click();held=null;preparations=0;
+      await remote.route('**/prepare-local-selection',hold);
+      await creator.getByRole('button',{name:'Add reviewed photos',exact:true}).click();
+      await expect.poll(()=>Boolean(held)).toBe(true);
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      await held.continue().catch(()=>{});await new Promise(resolve=>setTimeout(resolve,1200));
+      assert.equal(preparations,1,'closing Gallery stops further preparation');
+      assert.equal(fixture.readPersisted().feeds.Fixture.find(row=>row.title==='f').localReferenceId,undefined);
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(feed.id).n,4);
+      await remote.unroute('**/prepare-local-selection',hold);
+    } finally {await remote.close();}
+  },landscapePhotos(),{manualFeeds:true});
+  console.log('PASS: local batch addition skips existing, stops on stale/close, reports uncertain commit without replay');
+}
+
 async function runMultiLocalCreate(browser) {
   await withFixture(browser, async ({page,fixture}) => {
     fixture.collections.Other=[fixture.collections.Fixture.splice(1,1)[0]];
@@ -5183,7 +5327,7 @@ async function runGalleryManualFeeds(browser) {
 }
 
 async function runGalleryCommentPresence(browser) {
-  const photos=Array.from({length:52},(_,i)=>({...photo('comment-filter-'+i),title:'Comment image '+String(i).padStart(3,'0'),loved:true}));
+  const photos=Array.from({length:52},(_,i)=>({...photo('comment-filter-'+i),title:'Comment image '+String(i).padStart(3,'0'),loved:true,...(i===0?{queryKeyword:'Café forest PRIVATE CRAWL SENTINEL'}:{})}));
   await withFixture(browser,async({page,fixture})=>{
     for(let i=0;i<30;i++)fixture.commentStore.write(photos[i],i===0?'Café atelier PRIVATE SENTINEL':'PRIVATE SENTINEL','');
     const remote=await page.context().newPage(),writes=[];
@@ -5231,9 +5375,34 @@ async function runGalleryCommentPresence(browser) {
       await expect(gallery.getByRole('searchbox',{name:'Search images'})).toHaveValue('');
       await expect(gallery.locator('p[role="status"]')).toContainText('30 matching');
       assert(searches.every(request=>!request.url.includes('cafe') && !request.url.includes('atelier')));
+      await gallery.getByLabel('Search recorded crawl queries').check();
+      await gallery.getByRole('searchbox',{name:'Search images'}).fill('cafe forest');
+      await gallery.getByRole('button',{name:'Search images'}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('1 matching');
+      await expect(grid.getByRole('button',{name:'Open Comment image 000',exact:true})).toBeVisible();
+      await expect(gallery).toContainText('may be stale or unverified');
+      const crawlResponse=remote.waitForResponse(response=>new URL(response.url()).pathname==='/api/admin/permanent-gallery-selection' && response.request().method()==='POST');
+      await gallery.getByRole('button',{name:'Preview all matching images'}).click();
+      const crawlPreview=await crawlResponse;assert.equal(crawlPreview.status(),200);
+      const crawlText=await crawlPreview.text();assert(!crawlText.includes('PRIVATE CRAWL SENTINEL'));assert(!crawlText.includes('queryKeyword'));
+      await expect(gallery.getByRole('region',{name:'Matching image preview'})).toContainText('1 observed matches');
+      assert(searches.some(request=>request.method==='POST' && JSON.parse(request.body).privateCrawlSearch===true && JSON.parse(request.body).q==='cafe forest'));
+      assert(searches.every(request=>!request.url.includes('cafe') && !request.url.includes('forest')));
+      await remote.route('**/api/admin/permanent-gallery',async route=>{
+        if(route.request().method()!=='POST')return route.continue();
+        const response=await route.fetch(),body=await response.json();delete body.privateCrawlSearch;await route.fulfill({response,json:body});
+      });
+      await gallery.getByRole('button',{name:'Search images'}).click();
+      await expect(gallery.getByRole('alert')).toContainText('Private crawl-query search is unavailable');
+      await remote.unroute('**/api/admin/permanent-gallery');
+      await gallery.getByRole('button',{name:'Retry collection'}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('1 matching');
+      await gallery.getByLabel('Search private comments').check();
+      await expect(gallery.getByLabel('Search recorded crawl queries')).not.toBeChecked();
+      await expect(gallery.getByRole('searchbox',{name:'Search images'})).toHaveValue('');
     } finally {await remote.close();}
   },photos);
-  console.log('PASS: private comment presence and private search, paging, selection and no URL query leakage');
+  console.log('PASS: private comment and crawl-query search, paging, selection and no URL query leakage');
 }
 
 async function runGalleryScoreRange(browser) {
@@ -9340,6 +9509,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SOURCE==='1'){await runGallerySourceFilter(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SOURCE_ENTRY==='1'){await runGallerySourceEntry(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_MATCHING_SELECTION==='1'){await runGalleryMatchingSelection(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_MULTI_LOCAL_APPEND==='1'){await runMultiLocalAppend(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MULTI_LOCAL_CREATE==='1'){await runMultiLocalCreate(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_LOCAL_MANUAL_FEED==='1'){await runLocalManualFeed(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_MANUAL_FEEDS==='1'){await runGalleryManualFeeds(browser);return;}

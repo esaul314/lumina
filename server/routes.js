@@ -814,17 +814,21 @@ module.exports = function configureRoutes({
   // ponytail: both views use the same projection; selection is one bounded observation.
   const galleryRoute = (selection, privateSearch = false) => createAsyncRoute(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (privateSearch && (Object.keys(req.query).length || !isObject(req.body) || req.body.privateCommentSearch !== true)
-      || !privateSearch && Object.hasOwn(req.query, 'privateCommentSearch')) {
+    const commentSearch = privateSearch && req.body?.privateCommentSearch === true;
+    const crawlSearch = privateSearch && req.body?.privateCrawlSearch === true;
+    if (privateSearch && (Object.keys(req.query).length || !isObject(req.body) || commentSearch === crawlSearch
+      || Object.hasOwn(req.body, 'privateCommentSearch') && !commentSearch
+      || Object.hasOwn(req.body, 'privateCrawlSearch') && !crawlSearch)
+      || !privateSearch && (Object.hasOwn(req.query, 'privateCommentSearch') || Object.hasOwn(req.query, 'privateCrawlSearch'))) {
       return sendError(res, 400, 'Invalid gallery search mode.');
     }
     const paging = galleryPageRequest(privateSearch ? req.body : req.query);
     if (!paging) return sendError(res, 400, 'Invalid gallery scope, query, sort or paging (maximum 60 rows).');
     let commentKeys, privateCommentEntries;
-    if (privateSearch || paging.commentPresence !== 'any') {
+    if (commentSearch || paging.commentPresence !== 'any') {
       try {
         // Both observations are synchronous; private values never enter the response.
-        if (privateSearch) {
+        if (commentSearch) {
           privateCommentEntries = typeof readPhotoCommentEntries === 'function' ? readPhotoCommentEntries() : null;
           if (!(privateCommentEntries instanceof Map) || [...privateCommentEntries.values()].some(value => typeof value !== 'string')) {
             return sendError(res, 503, 'Private comment search unavailable.');
@@ -836,15 +840,16 @@ module.exports = function configureRoutes({
         }
       } catch { return sendError(res, 503, 'Private comment search unavailable.'); }
     }
-    const result = projectPermanentGallery({ collections, commentKeys, privateCommentEntries,
+    const result = projectPermanentGallery({ collections, commentKeys, privateCommentEntries, privateCrawlSearch:crawlSearch,
       googlePhotos: googlePhotos.getCachedMediaItems({ readOnly: true, includeUnavailable: true, preserveMembership: true }),
       manualGallery: typeof readManualGallery === 'function' ? readManualGallery(paging.scope) : undefined,
       excludedKeywords: state.excludedKeywords, ...paging, ...(selection ? {page: 1, pageSize: 200} : {}) });
     if (selection && result.status !== 'available') return sendError(res, 409, 'Library unavailable for selection.');
     if (selection && result.matching > 200) return sendError(res, 409, 'More than 200 matches; narrow the query.');
-    const response = privateSearch ? {...result, privateCommentSearch:true} : result;
+    const response = commentSearch ? {...result, privateCommentSearch:true}
+      : crawlSearch ? {...result, privateCrawlSearch:true} : result;
     return res.json(selection ? { ...response, capability: 'bounded-gallery-observation-v1' } : response);
-  }, (res, error) => privateSearch ? sendError(res, 503, 'Private comment search unavailable.')
+  }, (res, error) => privateSearch ? sendError(res, 503, 'Private search unavailable.')
     : sendError(res, 500, toErrorMessage(error)));
   app.get('/api/admin/permanent-gallery', galleryRoute(false));
   app.get('/api/admin/permanent-gallery-selection', galleryRoute(true));
