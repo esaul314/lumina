@@ -4134,9 +4134,10 @@ async function runGalleryMatchingSelection(browser) {
 }
 
 async function runMultiLocalAppend(browser) {
+  const longTitle='Long-local-photo-'+('x'.repeat(120));
   await withFixture(browser,async({page,fixture})=>{
     fixture.collections.Other=[fixture.collections.Fixture.splice(1,1)[0]];
-    fixture.collections.Fixture.push(photo('d'),photo('e'),photo('f'));
+    fixture.collections.Fixture.push(photo('d'),{...photo('e'),title:longTitle},photo('f'));
     fixture.writePersistedFixture({feeds:fixture.collections});
     const remote=await page.context().newPage();
     try {
@@ -4180,7 +4181,7 @@ async function runMultiLocalAppend(browser) {
       await gallery.getByLabel('Library').selectOption('local:Fixture');
       await gallery.getByRole('checkbox',{name:'Select c',exact:true}).check();
       await gallery.getByRole('checkbox',{name:'Select d',exact:true}).check();
-      await gallery.getByRole('checkbox',{name:'Select e',exact:true}).check();
+      await gallery.getByRole('checkbox',{name:`Select ${longTitle}`,exact:true}).check();
       await gallery.getByRole('button',{name:'Review selection'}).click();
       await review.click();
       let adds=0;
@@ -4194,17 +4195,27 @@ async function runMultiLocalAppend(browser) {
       await expect(results.locator('li').nth(0)).toContainText('Added');
       await expect(results.locator('li').nth(1)).toContainText('2. d ·');
       await expect(results.locator('li').nth(1)).toContainText('Unconfirmed');
-      await expect(results.locator('li').nth(2)).toContainText('3. e ·');
+      await expect(results.locator('li').nth(2)).toContainText(`3. ${longTitle} ·`);
       await expect(results.locator('li').nth(2)).toContainText('Not attempted');
+      const assertReflow=async label=>{
+        const geometry=await results.evaluate(el=>({right:el.getBoundingClientRect().right,viewport:innerWidth,scroll:el.scrollWidth,client:el.clientWidth}));
+        assert(geometry.right <= geometry.viewport + 1 && geometry.scroll <= geometry.client + 1,`${label}: batch report must reflow ${JSON.stringify(geometry)}`);
+      };
+      await assertReflow('320px');
+      await remote.setViewportSize({width:375,height:800});
+      await assertReflow('375px');
+      await remote.setViewportSize({width:1280,height:800});
+      await assertReflow('1280px');
+      await remote.setViewportSize({width:320,height:800});
       assert.equal(await results.locator('img').count(),0,'report never loads photo bytes');
       assert.doesNotMatch(await results.textContent(),/\/fixtures\//,'report never exposes photo URLs');
-      assert.equal(fixture.readPersisted().feeds.Fixture.find(row=>row.title==='e').localReferenceId,undefined);
+      assert.equal(fixture.readPersisted().feeds.Fixture.find(row=>row.title===longTitle).localReferenceId,undefined);
       assert.equal(adds,2,'no automatic replay after uncertain acknowledgement');
       assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(feed.id).n,4,'the unconfirmed second addition actually committed');
       await remote.unroute('**/api/admin/manual-feeds/*/members',loseSecond);
       await gallery.getByRole('button',{name:'Clear selection',exact:true}).click();
       await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
-      await gallery.getByRole('checkbox',{name:'Select e',exact:true}).check();
+      await gallery.getByRole('checkbox',{name:`Select ${longTitle}`,exact:true}).check();
       await gallery.getByRole('checkbox',{name:'Select f',exact:true}).check();
       await gallery.getByRole('button',{name:'Review selection'}).click();
       await review.click();

@@ -109,3 +109,5 @@ body:has(.permanent-gallery-dialog[open]) { overflow: hidden; }
 .gallery-manual-feed input { max-width: 100%; }
 .gallery-manual-feed p, .gallery-manual-feed h4 { margin: 0; }
 .gallery-manual-feed button { justify-self: start; }
+/* ponytail: a result title must wrap instead of widening the review panel. */
+.gallery-manual-feed .local-batch-results { overflow-wrap: anywhere; }

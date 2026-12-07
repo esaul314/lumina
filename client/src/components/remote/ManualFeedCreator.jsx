@@ -461,7 +461,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     {status && <p role="status">{status}</p>}
     {batchResult && <section aria-label="Local batch result report">
       <p>Observed results for this session; refresh the feed before retrying. Closing Gallery or reloading clears this report.</p>
-      <ol aria-label="Local batch results">{batchResult.map((row,index) => <li key={index}>
+      <ol className="local-batch-results" aria-label="Local batch results">{batchResult.map((row,index) => <li key={index}>
         {index + 1}. {row.title} · {row.scope} — {({
           'not-attempted':'Not attempted', already:'Already in feed when reviewed', added:'Added',
           unconfirmed:'Unconfirmed · may have been added',
