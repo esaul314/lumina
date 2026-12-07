@@ -96,13 +96,14 @@ test('lost acknowledgement followed by deletion leaves a stale retry unconfirmed
   assert.equal((await f.request('GET')).body.feeds.length, 0);
 });
 
-test('local pilot rejects mixed preview requests without changing feeds', async t => {
-  const f = await fixture(t);
-  for (const members of [[{source:'local',id:'l1'}, {source:'google',id:'g1'}]]) {
-    const result = await f.request('POST', '/preview', {...input(),members});
-    assert.equal(result.status, 400); assert.equal(result.body.code, 'invalid');
-  }
-  assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 0);
+test('mixed preview and create preserve source-qualified order and remain disabled', async t => {
+  const f=await fixture(t), members=[{source:'google',id:'g1'},{source:'local',id:'l1'}], data={...input(),members};
+  const preview=await f.request('POST','/preview',data);
+  assert.equal(preview.status,200);assert.equal(preview.body.canCreate,true);
+  const made=await f.request('POST','',{...data,expected:preview.body.revision},f.origin,true);
+  assert.equal(made.status,201);assert.equal(made.body.playbackEnabled,false);
+  const saved=await f.request('GET',`/${made.body.id}`);
+  assert.deepEqual(saved.body.members.map(row=>row.reference),members);
 });
 
 test('local pilot refuses mixed create even with a Google preview revision', async t => {

@@ -127,7 +127,7 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
       const current = assess(decoded);
       if (!current.canCreate) throw Object.assign(new Error('Manual feed selection is no longer ready.'), { code: current.reason });
       if (hasLocal && current.localStamp !== sourceExpected) throw Object.assign(new Error('Manual feed preview changed.'), {code:'preview-conflict'});
-      if (decoded.members.every(member => member.source === 'local') && (typeof confirmLocalCollection !== 'function' || !confirmLocalCollection())) {
+      if (hasLocal && (typeof confirmLocalCollection !== 'function' || !confirmLocalCollection())) {
         throw Object.assign(new Error('Saved local collection changed.'), {code:'preview-conflict'});
       }
       return true;

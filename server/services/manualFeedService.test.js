@@ -194,7 +194,7 @@ test('lost acknowledgement after actual commit reconciles without re-reading una
     }
   };
   const store = initializeManualFeedStore(adapter);
-  const service = createManualFeedService({ store, observeOwners: () => { reads++; return owners; } });
+  const service = createManualFeedService({ store, observeOwners: () => { reads++; return owners; }, confirmLocalCollection:()=>true });
   const reviewed = { ...request(), expected: service.preview(request()).revision };
   failCommit = true;
   assert.throws(() => service.create(reviewed), error => error === failure);
@@ -503,7 +503,7 @@ test('a lost rename acknowledgement leaves the new name and rejects the stale re
     return value;
   } };
   const store = initializeManualFeedStore(adapter);
-  const service = createManualFeedService({ store, observeOwners:sourceOwners });
+  const service = createManualFeedService({ store, observeOwners:sourceOwners, confirmLocalCollection:()=>true });
   const created = createReviewed(service, request()), revision = service.readPlaybackControl(created.id).revision;
   loseCommit = true;
   assert.throws(() => service.rename(created.id, 'New label', revision), /lost acknowledgement/);
@@ -941,6 +941,21 @@ test('one local member can be reordered under fresh source and store observation
   assert.throws(()=>f.service.moveMember(made.id,selected[0],2,revision,token),{code:'playback-conflict'});
 });
 
+
+test('mixed create confirms the saved local collection regardless of member order', t => {
+  const db=new DatabaseSync(':memory:'); t.after(()=>db.close());
+  const store=initializeManualFeedStore(db), owners=sourceOwners(); let matches=false, checks=0;
+  const service=createManualFeedService({store,observeOwners:()=>owners,confirmLocalCollection:()=>{checks++;return matches;}});
+  const input={...request(),members:[{source:'google',id:'g1'},{source:'local',id:'l1'}]};
+  const preview=service.preview(input); assert.equal(preview.canCreate,true);
+  assert.throws(()=>service.create({...input,expected:preview.revision}),{code:'preview-conflict'});
+  assert.equal(checks,1); assert.equal(store.list().feeds.length,0);
+  matches=true;
+  const made=service.create({...input,expected:preview.revision});
+  assert.equal(made.playbackEnabled,false);assert.deepEqual(store.read(made.id).members,input.members);
+  matches=false; assert.equal(service.create({...input,expected:preview.revision}).reconciled,true);
+  assert.equal(checks,2,'committed identical retry must not reread owners');
+});
 
 test('multi-local create checks saved collection once and preserves ordered members', t => {
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());
