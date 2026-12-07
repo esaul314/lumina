@@ -795,6 +795,29 @@ test('adding Google to a local feed requires matching saved collection and retai
   assert.deepEqual(service.playbackSnapshot([made.id]).collections[`manual:${made.id}`].map(row=>row.url),['local','/api/google-photos/media/g1?w=200']);
 });
 
+test('mixed manual playback uses the real dispatcher, visibility and privacy boundaries', async t => {
+  const {createDomainDispatcher}=require('../domain/dispatch.js');
+  const {publicSnapshot}=require('../domain/snapshot.js');
+  const f=fixture(t), owners=sourceOwners();
+  owners.local.collections.Scenic[0]={localReferenceId:'l1',url:'local',rating:8,comment:'PRIVATE-COMMENT'};
+  owners.google.items=[{id:'g1',url:'/api/google-photos/media/g1?w=200',rating:8,googleBaseUrl:'PRIVATE-URL'}];
+  f.update(owners); const before=structuredClone(owners);
+  const made=createReviewed(f.service,{...request(),name:'Mixed playback'}), category=`manual:${made.id}`;
+  f.service.setPlaybackControl(made.id,true,f.service.readPlaybackControl(made.id).revision);
+  const collections=structuredClone(owners.local.collections), initial=collections.Scenic[0];
+  const state={currentCategory:'Scenic',photosList:[initial],activePhoto:initial,widgets:{},poolPolicies:{},searchKeywords:{},feedConfigs:{},excludedKeywords:[]};
+  const dispatcher=createDomainDispatcher({state,collections,io:{emit(){}},persistCollections(){},getRuntimeContext:()=>({externalCollections:f.service.playbackSnapshot().collections})});
+  await dispatcher.dispatchCommand({type:'select-categories',payload:{categories:[category]}},{rng:()=>0});
+  assert.deepEqual(state.photosList.map(row=>row.url),['local','/api/google-photos/media/g1?w=200']);
+  assert.deepEqual(owners,before);
+  assert(!JSON.stringify(publicSnapshot(state)).includes('PRIVATE-URL'));
+  assert(!JSON.stringify(publicSnapshot(state)).includes('PRIVATE-COMMENT'));
+  owners.local.collections.Scenic[0].rating=1;
+  const {buildBalancedFeed}=require('../domain/selectors.js');
+  const visible=buildBalancedFeed({selectedCategories:[category],collections:owners.local.collections,externalCollections:f.service.playbackSnapshot().collections,rng:()=>0});
+  assert.deepEqual(visible.map(row=>row.url),['/api/google-photos/media/g1?w=200']);
+});
+
 test('mixed references project in saved order and fail closed when either source disappears', t => {
   const f=fixture(t), owners=sourceOwners();
   owners.google.items[0].url='/api/google-photos/media/g1?w=200';

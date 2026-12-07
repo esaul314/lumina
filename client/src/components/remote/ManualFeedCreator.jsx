@@ -306,7 +306,6 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     try {
       const result = await checkReferences();
       if (result.resolved !== result.count) { setStatus('Some references are unavailable or ambiguous; nothing selected.'); return; }
-      if (result.local && result.local !== result.count) { setStatus('This local feed is not supported for playback; nothing selected.'); return; }
       const selection = await onPlay(feed.id);
       setStatus(selection.hasPhotos
         ? 'Selected for this session. Photo files and restart persistence are not confirmed.'

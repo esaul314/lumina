@@ -4313,6 +4313,20 @@ async function runLocalManualFeed(browser) {
       const response=await remote.request.get(fixture.url+'/api/admin/permanent-gallery?scope='+encodeURIComponent('manual:'+feed.id));
       assert.equal(response.status(),200);
       assert.deepEqual((await response.json()).photos.map(row=>row.pool),['Fixture','Google Photos']);
+      await creator.getByRole('button',{name:'Enable playback for Mixed journey',exact:true}).click();
+      await expect(creator).toContainText('Playback enabled');
+      await creator.getByRole('button',{name:'Play only Mixed journey',exact:true}).click();
+      await expect(creator).toContainText('Selected for this session.');
+      assert.equal(fixture.state.currentCategory,'manual:'+feed.id);
+      await creator.getByRole('button',{name:'Review ordering selection in Mixed journey',exact:true}).click();
+      await creator.getByLabel('Move to position').fill('1');
+      await creator.getByRole('button',{name:'Save photo order'}).click();
+      await expect(creator).toContainText('Moved the selected reference to position 1');
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id).map(row=>row.source),['google','local']);
+      await creator.getByRole('button',{name:'Review removing selection from Mixed journey',exact:true}).click();
+      await creator.getByRole('button',{name:'Remove from this feed',exact:true}).click();
+      await expect(creator).toContainText('Removed 1 photo reference');
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id).map(row=>row.source),['local']);
     } finally {await remote.close();}
   },landscapePhotos(),{manualFeeds:true,googlePhotos:[{id:'mixed-google',url:'/api/google-photos/media/mixed-google?w=2560',title:'Mixed Google',loved:true}]});
   console.log('PASS: local manual feed create, add, reorder, remove, missing-reference recovery, mixed addition and Gallery');
