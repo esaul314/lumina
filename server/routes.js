@@ -227,9 +227,9 @@ module.exports = function configureRoutes({
     library: state.library || null,
     playback: state.playback || null
   });
-  const broadcast = () => {
+  const broadcast = (options) => {
     if (typeof broadcastStateSync === 'function') {
-      broadcastStateSync();
+      broadcastStateSync(options);
       return;
     }
     io.emit('state-sync', publicSnapshot(state));
@@ -738,7 +738,7 @@ module.exports = function configureRoutes({
           refreshActiveFeed();
         }
 
-        broadcast();
+        broadcast(recoveryOnly ? { readOnly: true } : undefined);
         console.log(`Google Picker Poller: Session ${sessionId} completed and cached successfully.`);
       } catch (error) {
         if (timedOut) return;

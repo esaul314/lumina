@@ -2966,7 +2966,9 @@ test('assembled app routes a recovery result only to its initiating socket', { t
     deletePickerSession:async()=>{},getCachedMediaItems:()=>[]};
   compileFunction(fs.readFileSync(routePath,'utf8'),['module','require'],{filename:routePath})(routeModule,
     name=>name==='./services/googlePhotos.js'?google:name==='./services/weather.js'?{}:nativeRequire(name));
-  const h=appFixture('test',{realTransport:true,realApp:true,port:0,routeAdapter:routeModule.exports});
+  let repairWrites = 0;
+  const googleAdapter = {getCachedMediaItems: options => { if (!options?.readOnly) repairWrites++; return []; }};
+  const h=appFixture('test',{realTransport:true,realApp:true,realDispatcher:true,port:0,routeAdapter:routeModule.exports,googleAdapter});
   const instance=h.exports.createApplication(); t.after(()=>instance.stopServer());
   await new Promise(resolve=>instance.server.listen(0,'127.0.0.1',resolve));
   const url=`http://127.0.0.1:${instance.server.address().port}`;
@@ -2976,9 +2978,11 @@ test('assembled app routes a recovery result only to its initiating socket', { t
   await Promise.all([connected(a),connected(b)]);
   const seenA=[],seenB=[];a.on('google-photos-recovery-result',value=>seenA.push(value));b.on('google-photos-recovery-result',value=>seenB.push(value));
   const id='11111111-1111-4111-8111-111111111111';
+  repairWrites = 0;
   const ack=await new Promise((resolve,reject)=>a.timeout(2000).emit('google-photos-recovery-start',id,(error,value)=>error?reject(error):resolve(value)));
   assert.equal(ack.ok,true);await new Promise(resolve=>setTimeout(resolve,3500));
   assert.equal(seenA.length,1);assert.equal(seenA[0].requestId,id);assert.equal(seenA[0].items[0].filename,'fixture.jpg');assert.deepEqual(seenB,[]);
+  assert.equal(repairWrites,0,'recovery broadcast must not repair or rewrite unrelated cache rows');
 });
 
 test('real app owns optional private manual feeds, origin boundary and shutdown', async t => {
