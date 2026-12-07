@@ -1327,7 +1327,7 @@ for (const [field, value] of [['rating', 7], ['cropPercent', 30], ['preventPairi
   }, { raw: { feeds: { A: [{ url: 'old-fixture', rating: 8 }] } } }));
 }
 
-test('pool creation protects duplicate data and retries through REST and socket', () => withBadgeFixture(async f => {
+test('pool creation protects duplicate data and retries through REST', () => withBadgeFixture(async f => {
   const clean = f.disk(), duplicate = structuredClone(clean);
   duplicate.feeds.B = [{ ...duplicate.feeds.A[0] }];
   const original = JSON.stringify(duplicate);
@@ -1335,9 +1335,7 @@ test('pool creation protects duplicate data and retries through REST and socket'
   const body = { name: 'New', keywords: ['forest'] };
   const request = async () => fetch(`${f.baseUrl}/api/pools`, { method: 'POST',
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  const emit = () => new Promise(resolve => f.listeners.get('add-category')(body, resolve));
   assert.equal((await request()).status, 500);
-  assert.deepEqual(await emit(), { success: false });
   assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), original);
   assert.equal(f.h.captured.domain.collections.New, undefined);
   fs.writeFileSync(f.jsonPath, JSON.stringify(clean));
@@ -1353,30 +1351,15 @@ test('pool creation protects duplicate data and retries through REST and socket'
   assert.deepEqual(f.disk().searchKeywords.New, ['forest']);
   assert.deepEqual(f.reconstruct().captured.domain.collections.New, []);
   assert.equal((await request()).status, 409);
-  assert.deepEqual(await emit(), { success: false });
 }, { raw: { feeds: { A: [{ url: 'old-fixture' }] } } }));
 
-test('pool creation socket retry commits after a failed save', () => withBadgeFixture(async f => {
-  const body = { name: 'New', keywords: ['forest'] };
-  const emit = () => new Promise(resolve => f.listeners.get('add-category')(body, resolve));
-  f.fail(true);
-  assert.deepEqual(await emit(), { success: false });
-  assert.equal(f.h.captured.domain.collections.New, undefined);
-  f.fail(false);
-  assert.deepEqual(await emit(), { success: true });
-  assert.deepEqual(f.disk().feeds.New, []);
-  assert.deepEqual(f.reconstruct().captured.domain.collections.New, []);
-}, { raw: { feeds: { A: [{ url: 'old-fixture' }] } } }));
-
-test('pool deletion preserves disk and original memory duplicates and retries over REST and socket', () => withBadgeFixture(async f => {
+test('pool deletion preserves disk and original memory duplicates and retries over REST', () => withBadgeFixture(async f => {
   const clean = f.disk(), duplicate = structuredClone(clean);
   duplicate.feeds.B = [{ ...duplicate.feeds.Target[0] }];
   const original = JSON.stringify(duplicate);
   fs.writeFileSync(f.jsonPath, original);
   const request = () => fetch(`${f.baseUrl}/api/pools/Target`, { method: 'DELETE' });
-  const emit = () => new Promise(resolve => f.listeners.get('delete-category')('Target', resolve));
   assert.equal((await request()).status, 500);
-  assert.deepEqual(await emit(), { success: false });
   assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), original);
   assert.equal(f.h.captured.domain.collections.Target.length, 1);
   fs.writeFileSync(f.jsonPath, JSON.stringify(clean));
@@ -1387,16 +1370,15 @@ test('pool deletion preserves disk and original memory duplicates and retries ov
   assert.deepEqual(f.disk(), clean);
   f.h.captured.domain.collections.Target.pop();
   f.fail(true);
-  assert.deepEqual(await emit(), { success: false });
+  assert.equal((await request()).status, 500);
   assert.equal(f.h.captured.domain.collections.Target.length, 1);
   assert.deepEqual(f.disk(), clean);
   f.fail(false);
-  assert.deepEqual(await emit(), { success: true });
+  assert.equal((await request()).status, 200);
   assert.equal(f.h.captured.domain.collections.Target, undefined);
   assert.equal(f.disk().feeds.Target, undefined);
   assert.equal(f.reconstruct().captured.domain.collections.Target, undefined);
   assert.equal((await request()).status, 404);
-  assert.deepEqual(await emit(), { success: false });
 }, { raw: { feeds: { Target: [{ url: 'old-fixture' }], Keep: [{ url: 'keep-fixture' }] }, searchKeywords: { Target: ['forest'], Keep: ['keep'] } } }));
 
 test('pool deletion retries the identical REST request after a failed write', () => withBadgeFixture(async f => {

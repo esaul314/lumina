@@ -176,7 +176,7 @@ module.exports = function configureSockets({
       socket.emit('job-status', job);
     });
 
-    const acknowledgedStrictCommands = new Set(['rate-photo', 'set-photo-crop', 'set-photo-prevent-pairing', 'add-category', 'delete-category', 'update-excluded-keywords']);
+    const acknowledgedStrictCommands = new Set(['rate-photo', 'set-photo-crop', 'set-photo-prevent-pairing']);
     const listenForCommand = (spec) => {
       const run = createCommandListener({ dispatchCommand, ...spec });
       if (!acknowledgedStrictCommands.has(spec.event)) {

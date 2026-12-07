@@ -769,9 +769,8 @@ async function runClientStateTests({
       subreddits: ['CityPorn']
     }
   });
-  await dispatchHarness.socketHandlers['update-excluded-keywords'](['forest', ' mist ']);
 
-  assertTest('socket pool, photo and excluded-keyword events dispatch shared domain commands', () => {
+  assertTest('socket pool and photo events dispatch shared domain commands', () => {
     assert.deepStrictEqual(dispatchedCommands, [
       {
         type: 'rate-photo',
@@ -809,12 +808,6 @@ async function runClientStateTests({
             enabled: false,
             subreddits: ['CityPorn']
           }
-        }
-      },
-      {
-        type: 'update-excluded-keywords',
-        payload: {
-          keywords: ['forest', ' mist ']
         }
       }
     ]);
@@ -862,21 +855,6 @@ async function runClientStateTests({
         }
       }
     ]);
-  });
-
-  await assertAsyncTest('socket add-category uses the dispatcher and reports failure', async () => {
-    const commands = [];
-    const harness = createSocketHarness({ dispatchCommand: async command => {
-      commands.push(command);
-      if (commands.length > 1) throw new Error('dispatch unavailable');
-    } });
-    const payload = { name: ' New Pool ', keywords: 'mist, forest' }, acknowledgements = [];
-    await harness.socketHandlers['add-category'](payload, value => acknowledgements.push(value));
-    await harness.socketHandlers['add-category'](payload, value => acknowledgements.push(value));
-    assert.deepStrictEqual(commands, Array.from({ length: 2 }, () => ({
-      type: 'add-pool', payload: { name: 'New Pool', keywords: ['mist', 'forest'] }
-    })));
-    assert.deepStrictEqual(acknowledgements, [{ success: true }, { success: false }]);
   });
 
   const telemetryHarness = createSocketHarness({
