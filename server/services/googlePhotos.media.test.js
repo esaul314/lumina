@@ -21,9 +21,9 @@ function fixture(t,{manualFeeds=false,nodeEnv='isolated-media-fixture',serviceSo
     return resolved;
   };
   const fixtureFs={...fs};
-  for(const method of ['existsSync','lstatSync','readFileSync','writeFileSync','mkdirSync','unlinkSync','readdirSync','openSync','renameSync','rmSync']){
+  for(const method of ['existsSync','lstatSync','readFileSync','writeFileSync','mkdirSync','unlinkSync','readdirSync','openSync','renameSync','linkSync','rmSync']){
     fixtureFs[method]=(...args)=>{
-      const file=inside(args[0]);if(method==='renameSync')inside(args[1]);io.push([method,file]);
+      const file=inside(args[0]);if(method==='renameSync'||method==='linkSync')inside(args[1]);io.push([method,file]);
       if(method==='openSync')onOpen(file,args[1]);
       const result=(ioEffects[method]??(perform=>perform()))(()=>fs[method](...args),...args);
       if(method==='openSync')descriptors.set(result,file);
@@ -944,7 +944,7 @@ test('selected-media recovery preserves the raw library and downloads only selec
   let downloaded;
   const result=await f.recoverSelectedGooglePhotosMedia('fresh-session',{
     listMediaItems:async()=>({mediaItems:[{id:'recover_me',mediaFile:{filename:'selected.jpg',baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}}]}),
-    downloadMediaItems:async(rows,ids)=>{downloaded=rows;assert.deepEqual([...ids],['recover_me']);fs.writeFileSync(path.join(f.media,'recover_me.jpg'),bytes);}
+    downloadMediaItems:async(rows,ids,options)=>{downloaded=rows;assert.deepEqual(options,{preserveExisting:true});assert.deepEqual([...ids],['recover_me']);fs.writeFileSync(path.join(f.media,'recover_me.jpg'),bytes);}
   });
   const saved=JSON.parse(fs.readFileSync(f.cache,'utf8'));
   assert.deepEqual(saved[0],unrelated);assert.equal(saved[1].title,'Kept title');assert.equal(saved[1].author,'Kept author');assert.equal(saved[1].width,777);assert.equal(saved[1].height,555);assert.equal(saved[1].rating,8);assert.equal(saved[1].loved,true);
@@ -952,6 +952,29 @@ test('selected-media recovery preserves the raw library and downloads only selec
   assert.deepEqual(downloaded.map(row=>row.id),['recover_me']);assert.deepEqual(result,[{id:'recover_me',filename:'selected.jpg',localStatus:'nonempty'}]);
   assert.equal(fs.readFileSync(path.join(f.media,'unrelated.jpg'),'utf8'),'keep existing bytes');
   assert.equal(f.io.some(([method])=>method==='unlinkSync'),false);
+});
+
+test('preservation download never replaces concurrently created or empty files',async t=>{
+  let f;
+  f=fixture(t,{fetchImpl:async()=>({ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>{
+    fs.writeFileSync(path.join(f.media,'race.jpg'),'other-writer-bytes'); return bytes;
+  }})});
+  fs.writeFileSync(path.join(f.media,'empty.jpg'),'');
+  await f.downloadSyncMediaItems([{id:'race',googleBaseUrl:'https://lh3.googleusercontent.com/race'},
+    {id:'empty',googleBaseUrl:'https://lh3.googleusercontent.com/empty'}],new Set(),{preserveExisting:true});
+  assert.equal(fs.readFileSync(path.join(f.media,'race.jpg'),'utf8'),'other-writer-bytes');
+  assert.equal(fs.statSync(path.join(f.media,'empty.jpg')).size,0);assert.equal(f.calls.length,1);
+  assert.equal(fs.readdirSync(f.media).some(name=>name.startsWith('.lumina-media-')),false);
+});
+
+test('selected-media recovery refuses a padded existing identity without writes',async t=>{
+  const f=fixture(t), before=JSON.stringify([{id:' padded ',title:'keep'}]);fs.writeFileSync(f.cache,before);
+  let downloaded=false;
+  await assert.rejects(f.recoverSelectedGooglePhotosMedia('fixture',{
+    listMediaItems:async()=>({mediaItems:[{id:'padded',mimeType:'image/jpeg'}]}),
+    downloadMediaItems:async()=>{downloaded=true;}
+  }),/ambiguous/);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);assert.equal(downloaded,false);
 });
 
 test('selected-media recovery rejects ambiguous identities before any cache write or download',async t=>{
