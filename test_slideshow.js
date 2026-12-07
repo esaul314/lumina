@@ -4201,6 +4201,19 @@ async function runMultiLocalAppend(browser) {
         const geometry=await results.evaluate(el=>({right:el.getBoundingClientRect().right,viewport:innerWidth,scroll:el.scrollWidth,client:el.clientWidth}));
         assert(geometry.right <= geometry.viewport + 1 && geometry.scroll <= geometry.client + 1,`${label}: batch report must reflow ${JSON.stringify(geometry)}`);
       };
+      // Simulate enlarged text; native browser text-only zoom is checked separately.
+      const originalFont=await results.locator('li').first().evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
+      await remote.evaluate(()=>{
+        window.__fixtureFonts=[...document.querySelectorAll('*')].map(el=>({el,px:parseFloat(getComputedStyle(el).fontSize),value:el.style.getPropertyValue('font-size'),priority:el.style.getPropertyPriority('font-size')}));
+        for (const {el,px} of window.__fixtureFonts) if (Number.isFinite(px)) el.style.setProperty('font-size',`${px*2}px`,'important');
+      });
+      assert.equal(await results.locator('li').first().evaluate(el=>parseFloat(getComputedStyle(el).fontSize)),originalFont*2);
+      await assertReflow('200% panel text');
+      const offscreenControls=await creator.locator('button, summary, input, select, li').evaluateAll(elements=>elements.filter(el=>{
+        const r=el.getBoundingClientRect(); return r.width && r.height && (r.right > innerWidth + 1 || r.left < 0);
+      }).length);
+      assert.equal(offscreenControls,0,'enlarged-text controls fit the viewport');
+      await remote.evaluate(()=>{for (const {el,value,priority} of window.__fixtureFonts) value ? el.style.setProperty('font-size',value,priority) : el.style.removeProperty('font-size'); delete window.__fixtureFonts;});
       await assertReflow('320px');
       await remote.setViewportSize({width:375,height:800});
       await assertReflow('375px');
