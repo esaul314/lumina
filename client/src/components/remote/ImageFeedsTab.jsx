@@ -1166,15 +1166,15 @@ function ImageFeedsTab({
             <form method="post" action="/api/auth/google/picker" target="_blank" className="google-picker-form">
               <button type="submit" className="remote-btn google-picker-continue">{GOOGLE_PHOTOS_PICKER_COPY.readyActionLabel}</button>
             </form>
-            <form method="post" action="/api/auth/google/picker/recovery" target="_blank" className="google-picker-form" onSubmit={onGoogleRecoveryStarted}>
-              <button type="submit" className="remote-btn google-picker-continue">Recover missing images</button>
+            <div className="google-picker-form">
+              <button type="button" className="remote-btn google-picker-continue" onClick={onGoogleRecoveryStarted} disabled={googleRecoveryStatus?.pending}>Recover missing images</button>
               <p>Choose only the missing photos. This recovery keeps every existing library entry and file; it does not apply retention or remove anything.</p>
-            </form>
+            </div>
             <p>Uses saved Google authorization and opens a new tab. Sign in with the same Google account and finish within five minutes; choose in batches if needed.</p>
-            {googleRecoveryStatus && <p role={googleRecoveryStatus.ok ? 'status' : 'alert'}>
-              {googleRecoveryStatus.ok
+            {googleRecoveryStatus && <p role={googleRecoveryStatus.ok || googleRecoveryStatus.pending ? 'status' : 'alert'}>
+              {googleRecoveryStatus.pending ? 'Waiting for Google Photos selection and recovery…' : googleRecoveryStatus.ok
                 ? googleRecoveryStatus.items.length
-                  ? googleRecoveryStatus.items.map(item => `Selected item ${item.index}: ${item.localStatus === 'nonempty' ? 'local bytes present (not image-validated)' : item.localStatus === 'missing' ? 'local file missing' : 'local file unavailable'}`).join('; ')
+                  ? googleRecoveryStatus.items.map(item => `${item.filename || `Unnamed item ${item.index}`} (names may repeat): ${item.localStatus === 'nonempty' ? 'local bytes present (not image-validated)' : item.localStatus === 'missing' ? 'local file missing' : 'local file unavailable'}`).join('; ')
                   : 'No image items were selected; nothing changed.'
                 : googleRecoveryStatus.message}
             </p>}

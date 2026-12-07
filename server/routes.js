@@ -686,7 +686,7 @@ module.exports = function configureRoutes({
     state.photosList = getVisibleFeed();
   };
 
-  function startPickerSessionPoller(sessionId, { recoveryOnly = false } = {}) {
+  function startPickerSessionPoller(sessionId, { recoveryOnly = false, recoverySocket = null, requestId = null } = {}) {
     const startTime = Date.now();
     let inFlight = false;
     let closed = false;
@@ -696,8 +696,8 @@ module.exports = function configureRoutes({
       if (Date.now() - startTime > 300000) {
         closed = true;
         timedOut = true;
-        if (recoveryOnly) io?.emit?.('google-photos-recovery-result', {
-          ok: false, message: 'Google Photos selection timed out; no recovery result was confirmed.'
+        if (recoveryOnly) recoverySocket?.emit('google-photos-recovery-result', {
+          requestId, ok: false, message: 'Google Photos selection timed out; no recovery result was confirmed.'
         });
         console.log(`Google Picker Poller: Session ${sessionId} timed out.`);
         clearInterval(intervalId);
@@ -724,9 +724,9 @@ module.exports = function configureRoutes({
             poolPolicy: state.poolPolicies?.[GOOGLE_PHOTOS_CATEGORY]
           });
         if (recoveryOnly) {
-          io?.emit?.('google-photos-recovery-result', {
-            ok: true,
-            items: result.map(({ localStatus }, index) => ({ index: index + 1, localStatus }))
+          recoverySocket?.emit('google-photos-recovery-result', {
+            requestId, ok: true,
+            items: result.map(({ filename, localStatus }, index) => ({ index: index + 1, filename, localStatus }))
           });
           const present = result.filter(item => item.localStatus === 'nonempty').length;
           const missing = result.filter(item => item.localStatus === 'missing').length;
@@ -742,8 +742,8 @@ module.exports = function configureRoutes({
         console.log(`Google Picker Poller: Session ${sessionId} completed and cached successfully.`);
       } catch (error) {
         if (timedOut) return;
-        if (recoveryOnly) io?.emit?.('google-photos-recovery-result', {
-          ok: false,
+        if (recoveryOnly) recoverySocket?.emit('google-photos-recovery-result', {
+          requestId, ok: false,
           message: 'Recovery could not be confirmed. Check the Gallery before retrying; selected metadata may already have been recorded.'
         });
         console.error(`Google Picker Poller error for session ${sessionId}:`, error.message);
@@ -935,24 +935,30 @@ module.exports = function configureRoutes({
     }
   });
 
-  // Explicit recovery selection bypasses retention and orphan cleanup.
-  app.post('/api/auth/google/picker/recovery', async (_req, res) => {
-    try {
-      const session = await googlePhotos.createPickerSessionUsingSavedAuthorization();
-      const picker = new URL(session.pickerUri);
-      if (picker.protocol !== 'https:' || picker.hostname !== 'photos.google.com'
-        || picker.username || picker.password || picker.port || picker.search || picker.hash
-        || picker.pathname === '/' || typeof session.id !== 'string' || !session.id) {
-        throw new Error('Invalid Google Picker session');
+  // The initiating socket itself owns the recovery result; no socket ID or
+  // selection metadata is broadcast to other clients.
+  io?.on?.('connection', socket => {
+    socket.on('google-photos-recovery-start', async (requestId, acknowledge) => {
+      if (typeof acknowledge !== 'function' || typeof requestId !== 'string'
+        || !/^[0-9a-f-]{36}$/i.test(requestId)) return;
+      try {
+        const session = await googlePhotos.createPickerSessionUsingSavedAuthorization();
+        const picker = new URL(session.pickerUri);
+        if (picker.protocol !== 'https:' || picker.hostname !== 'photos.google.com'
+          || picker.username || picker.password || picker.port || picker.search || picker.hash
+          || picker.pathname === '/' || typeof session.id !== 'string' || !session.id) {
+          throw new Error('Invalid Google Picker session');
+        }
+        if (!socket.connected) {
+          await googlePhotos.deletePickerSession(session.id).catch(() => {});
+          return;
+        }
+        startPickerSessionPoller(session.id, { recoveryOnly: true, recoverySocket: socket, requestId });
+        acknowledge({ ok: true, pickerUrl: `${picker.toString().replace(/\/$/, '')}/autoclose` });
+      } catch {
+        acknowledge({ ok: false, message: 'Google Photos recovery selection could not start. Check Google Photos authorization in Lumina.' });
       }
-      startPickerSessionPoller(session.id, { recoveryOnly: true });
-      res.redirect(303, `${picker.toString().replace(/\/$/, '')}/autoclose`);
-    } catch {
-      io?.emit?.('google-photos-recovery-result', {
-        ok: false, message: 'Google Photos recovery selection could not start. Check Google Photos authorization in Lumina.'
-      });
-      res.status(503).send('Google Photos recovery selection could not start. Existing authorization may need to be renewed; return to Lumina and check its Google Photos setup.');
-    }
+    });
   });
 
   app.get('/api/auth/google/login', (_req, res) => {

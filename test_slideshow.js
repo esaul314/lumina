@@ -226,7 +226,11 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
   const routesPath = path.join(__dirname, 'server/routes.js');
   const routeModule = { exports: {} }, nativeRequire = createRequire(routesPath);
   compileFunction(fs.readFileSync(routesPath, 'utf8'), ['module', 'require'], { filename: routesPath })(
-    routeModule, name => name === './services/googlePhotos.js' ? { getCachedMediaItems: () => googlePhotos }
+    routeModule, name => name === './services/googlePhotos.js' ? { getCachedMediaItems: () => googlePhotos,
+      createPickerSessionUsingSavedAuthorization: async () => ({id:'fixture-session',pickerUri:'https://photos.google.com/picker/fixture'}),
+      getPickerSession: async () => ({mediaItemsSet:true}),
+      recoverSelectedGooglePhotosMedia: async () => [{id:'fixture',filename:'fixture-photo.jpg',localStatus:'nonempty'}],
+      deletePickerSession: async () => {} }
       : name === './services/weather.js' ? {} : nativeRequire(name)
   );
   const remoteDispatch = manualFeeds ? require('./server/config/activeCategories.js').createActiveCategoryDispatcher({
@@ -3435,14 +3439,14 @@ async function runGooglePickerSetupUX(browser) {
       await remote.getByRole('button',{name:'Focus Google Photos Picker',exact:true}).click();
       const picker=remote.locator('.image-feeds-google form[action="/api/auth/google/picker"]');
       await expect(picker.getByRole('button',{name:'Choose photos in Google Photos'})).toBeVisible();
-      const recovery=remote.locator('.image-feeds-google form[action="/api/auth/google/picker/recovery"]');
-      await expect(recovery.getByRole('button',{name:'Recover missing images'})).toBeVisible();
+      const recovery=remote.locator('.image-feeds-google .google-picker-form').filter({has:remote.getByRole('button',{name:'Recover missing images'})});
       await expect(recovery).toContainText('keeps every existing library entry and file');
-      let recoveryMethod='';
-      await remote.context().route('**/api/auth/google/picker/recovery',route=>{recoveryMethod=route.request().method();return route.fulfill({status:200,contentType:'text/html',body:'<h1>Fixture recovery Picker</h1>'});});
+      await remote.context().route('https://photos.google.com/picker/fixture/autoclose',route=>route.fulfill({status:200,contentType:'text/html',body:'<h1>Fixture recovery Picker</h1>'}));
       const [recoveryPopup]=await Promise.all([remote.waitForEvent('popup'),recovery.getByRole('button',{name:'Recover missing images'}).click()]);
-      await expect(recoveryPopup.getByRole('heading',{name:'Fixture recovery Picker'})).toBeVisible();assert.equal(recoveryMethod,'POST');await recoveryPopup.close();
-      await remote.context().unroute('**/api/auth/google/picker/recovery');
+      await expect(recoveryPopup.getByRole('heading',{name:'Fixture recovery Picker'})).toBeVisible();
+      await expect(remote.getByRole('status').filter({hasText:'fixture-photo.jpg'})).toContainText('local bytes present');
+      await recoveryPopup.close();
+      await remote.context().unroute('https://photos.google.com/picker/fixture/autoclose');
       let pickerMethod='';
       await remote.context().route('**/api/auth/google/picker',route=>{pickerMethod=route.request().method();return route.fulfill({status:200,contentType:'text/html',body:'<h1>Fixture Picker</h1>'});});
       const [popup]=await Promise.all([remote.waitForEvent('popup'),picker.getByRole('button',{name:'Choose photos in Google Photos'}).click()]);

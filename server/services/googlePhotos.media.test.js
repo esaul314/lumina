@@ -943,13 +943,13 @@ test('selected-media recovery preserves the raw library and downloads only selec
   fs.writeFileSync(path.join(f.media,'unrelated.jpg'),'keep existing bytes');
   let downloaded;
   const result=await f.recoverSelectedGooglePhotosMedia('fresh-session',{
-    listMediaItems:async()=>({mediaItems:[{id:'recover_me',baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}]}),
+    listMediaItems:async()=>({mediaItems:[{id:'recover_me',mediaFile:{filename:'selected.jpg',baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}}]}),
     downloadMediaItems:async(rows,ids)=>{downloaded=rows;assert.deepEqual([...ids],['recover_me']);fs.writeFileSync(path.join(f.media,'recover_me.jpg'),bytes);}
   });
   const saved=JSON.parse(fs.readFileSync(f.cache,'utf8'));
-  assert.deepEqual(saved[0],unrelated);assert.equal(saved[1].title,"Kept title");assert.equal(saved[1].author,"Kept author");assert.equal(saved[1].width,777);assert.equal(saved[1].height,555);assert.equal(saved[1].rating,8);assert.equal(saved[1].loved,true);
+  assert.deepEqual(saved[0],unrelated);assert.equal(saved[1].title,'Kept title');assert.equal(saved[1].author,'Kept author');assert.equal(saved[1].width,777);assert.equal(saved[1].height,555);assert.equal(saved[1].rating,8);assert.equal(saved[1].loved,true);
   assert.deepEqual(saved[1].custom,{keep:'yes'});assert.equal(saved[1].googleBaseUrl,'https://lh3.googleusercontent.com/new');
-  assert.deepEqual(downloaded.map(row=>row.id),['recover_me']);assert.deepEqual(result,[{id:'recover_me',localStatus:'nonempty'}]);
+  assert.deepEqual(downloaded.map(row=>row.id),['recover_me']);assert.deepEqual(result,[{id:'recover_me',filename:'selected.jpg',localStatus:'nonempty'}]);
   assert.equal(fs.readFileSync(path.join(f.media,'unrelated.jpg'),'utf8'),'keep existing bytes');
   assert.equal(f.io.some(([method])=>method==='unlinkSync'),false);
 });

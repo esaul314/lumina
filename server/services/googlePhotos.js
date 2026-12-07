@@ -911,7 +911,7 @@ async function syncGoogleAlbum(sessionId, {
  * Results report local-file presence after the downloader, not image validity.
  * @param {string} sessionId
  * @param {{listMediaItems?: (id: string) => Promise<{mediaItems?: unknown[]}>, downloadMediaItems?: (rows: GooglePhotoSyncRow[], ids: Set<string>) => Promise<void>}} [options]
- * @returns {Promise<Array<{id: string; localStatus: 'nonempty'|'missing'|'unavailable'}>>}
+ * @returns {Promise<Array<{id: string; filename: string; localStatus: 'nonempty'|'missing'|'unavailable'}>>}
  */
 async function recoverSelectedGooglePhotosMedia(sessionId, {
   listMediaItems = listPickerMediaItems,
@@ -961,7 +961,11 @@ async function recoverSelectedGooglePhotosMedia(sessionId, {
   if (currentText !== originalText) throw new Error('Photo cache changed during recovery; retry with a fresh selection');
   writeCachedMediaItems(nextRows);
   await downloadMediaItems(recovered.map(entry => entry.row), new Set(ids));
-  return ids.map(id => ({ id, localStatus: inspectLocalMedia(id) }));
+  return selected.map(item => ({
+    id: item.id,
+    filename: typeof item.mediaFile?.filename === 'string' ? item.mediaFile.filename.trim().slice(0, 255) : '',
+    localStatus: inspectLocalMedia(item.id)
+  }));
 }
 
 /**
