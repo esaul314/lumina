@@ -6515,6 +6515,7 @@ async function runGalleryBatchRating(browser) {
       fixture.curationExternal.push({...fixture.collections.Fixture[2]});
       await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
       await batch.locator('summary').click();
+      await expect(batch).toContainText('There is no Undo for these changes.');
       await batch.getByLabel('Batch score').selectOption('9');
       await review();
       await expect(row('p1')).toContainText('Ready');
