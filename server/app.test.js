@@ -3783,7 +3783,7 @@ test('local addition rejects changed saved data through real app owner wiring', 
   const os=require('node:os'), {randomUUID}=require('node:crypto');
   const {projectPhotoCuration}=require('./domain/photoCuration.js');
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-local-append-app-'));
-  const collections={A:photos(2)}, ids=[randomUUID(),randomUUID()];
+  const collections={A:photos(3)}, ids=[randomUUID(),randomUUID(),randomUUID()];
   const googleUrl='/api/google-photos/media/mixed-owner?w=200';
   const googleItems=[{id:'mixed-owner',url:googleUrl}];
   let saved, googleCacheUnavailable=false;
@@ -3793,10 +3793,10 @@ test('local addition rejects changed saved data through real app owner wiring', 
     snapshotLoader:()=>({collections,persistedState:{}}),googleIdentityReader:()=>googleItems,
     curationCodec:{
       prepareLocalReference:(options,selection)=>options.withLocalReferenceInventory(()=>{
-        const index=selection.url==='photo-0'?0:1;
-        const rows=options.collections.A.map((row,i)=>i===index?{...row,localReferenceId:ids[index]}:row);
+        const idIndex=Number(selection.url.slice('photo-'.length));
+        const rows=options.collections.A.map(row=>row.url===selection.url?{...row,localReferenceId:ids[idIndex]}:row);
         saved=structuredClone({...options.collections,A:rows});
-        return {status:'assigned',reference:{source:'local',id:ids[index]},collections:{...options.collections,A:rows}};
+        return {status:'assigned',reference:{source:'local',id:ids[idIndex]},collections:{...options.collections,A:rows}};
       }),
       readPhotoCuration:options=>({snapshot:{feeds:saved},current:projectPhotoCuration({
         url:options.url,collections:options.collections,persisted:saved,externalCollections:options.externalCollections,googleProxy:options.googleProxy})}),
@@ -3811,6 +3811,7 @@ test('local addition rejects changed saved data through real app owner wiring', 
   const first=await prepare(0),payload={requestId:randomUUID(),name:'Local fixture',members:[first.reference]};
   const preview=await (await post('/api/admin/manual-feeds/preview',payload)).json();
   const created=await (await post('/api/admin/manual-feeds',{...payload,expected:preview.revision})).json();
+  await prepare(2);
   const second=await prepare(1);
   const mixed={requestId:randomUUID(),name:'Mixed owner wiring',members:[{source:'google',id:'mixed-owner'},first.reference]};
   const mixedPreview=await (await post('/api/admin/manual-feeds/preview',mixed)).json();
@@ -3844,7 +3845,7 @@ test('local addition rejects changed saved data through real app owner wiring', 
   assert.equal(staleCopy.status,409);assert.equal((await staleCopy.json()).code,'preview-conflict');
   saved=structuredClone(collections);
   const acceptedCopy=await post('/api/admin/manual-feeds',{...copy,expected:copyPreview.revision});
-  assert.equal(acceptedCopy.status,201);assert.equal((await acceptedCopy.json()).playbackEnabled,false);
+  assert.equal(acceptedCopy.status,201);const copyFeed=await acceptedCopy.json();assert.equal(copyFeed.playbackEnabled,false);
   const control=async()=> (await (await fetch(root+'/api/admin/manual-feeds/'+created.id+'/playback')).json()).revision;
   const append=revision=>post('/api/admin/manual-feeds/'+created.id+'/members',
     {members:[second.reference],sourceExpected:second.sourceExpected,expectedRevision:revision});
@@ -3869,11 +3870,24 @@ test('local addition rejects changed saved data through real app owner wiring', 
   assert.equal((await removed.json()).total,1);
   assert.equal(collections.A[1].localReferenceId,ids[1],'removing a member must not edit the original');
   const readded=await append(await control());assert.equal(readded.status,200);
-  const absent=collections.A.pop();googleCacheUnavailable=true;
+  const [absent]=collections.A.splice(1,1);googleCacheUnavailable=true;
   const removeMissing=revision=>post('/api/admin/manual-feeds/'+created.id+'/members/remove',
     {members:[second.reference],missingOnly:true,expectedRevision:revision});
   const staleMissing=await removeMissing(await control());assert.equal(staleMissing.status,409,'saved/runtime disagreement must refuse missing cleanup');
   saved=structuredClone(collections);
   const cleaned=await removeMissing(await control());assert.equal(cleaned.status,200);
   assert.equal((await cleaned.json()).total,1);assert.equal(absent.localReferenceId,ids[1]);
+  googleCacheUnavailable=false;
+  const third=await prepare(2);
+  const replacementRevision=(await (await fetch(root+'/api/admin/manual-feeds/'+copyFeed.id+'/playback')).json()).revision;
+  const replacement={missing:second.reference,replacement:third.reference,sourceExpected:third.sourceExpected,expectedRevision:replacementRevision};
+  saved.A[0].url='independently-changed-before-replacement';
+  const staleReplace=await post('/api/admin/manual-feeds/'+copyFeed.id+'/members/replace-missing-local',replacement);
+  assert.equal(staleReplace.status,409);assert.equal((await staleReplace.json()).code,'preview-conflict');
+  saved=structuredClone(collections);
+  const replaced=await post('/api/admin/manual-feeds/'+copyFeed.id+'/members/replace-missing-local',replacement);
+  assert.equal(replaced.status,200);assert.equal((await replaced.json()).position,1);
+  const result=await (await fetch(root+'/api/admin/manual-feeds/'+copyFeed.id)).json();
+  assert.deepEqual(result.members.map(({reference})=>reference),[third.reference,first.reference]);
+  assert.equal(result.playbackEnabled,false);assert.equal(absent.localReferenceId,ids[1]);
 });

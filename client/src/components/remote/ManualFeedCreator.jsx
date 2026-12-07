@@ -104,9 +104,10 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
   const [batchResult, setBatchResult] = useState(null);
   const [deleteRevision, setDeleteRevision] = useState(null);
   const [missingReview, setMissingReview] = useState(null);
+  const [replacementReview, setReplacementReview] = useState(null);
   const busy = useRef(false), batchAbort = useRef(null), activeRef = useRef(active), reviewEpoch = useRef(0), path = `${endpoint}/${encodeURIComponent(feed.id)}`;
   activeRef.current = active;
-  useEffect(() => { if (!active) { reviewEpoch.current++; batchAbort.current?.abort(); setLastUndo(null); } }, [active]);
+  useEffect(() => { if (!active) { reviewEpoch.current++; batchAbort.current?.abort(); setLastUndo(null); setReplacementReview(null); } }, [active]);
   useEffect(() => () => batchAbort.current?.abort(), []);
   const readControl = () => readFeedControl(feed.id);
   const checkReferences = async () => {
@@ -354,6 +355,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     }
   });
   const reviewMissing = () => perform(async () => {
+    setReplacementReview(null);
     try {
       const control = await readControl(), current = await checkReferences();
       const missing = current.members.flatMap(({reference,status}, index) =>
@@ -363,6 +365,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     } catch { setStatus('Missing references could not be reviewed. Refresh and try again.'); }
   });
   const removeMissing = () => perform(async () => {
+    setReplacementReview(null);
     try {
       const members = missingReview.missing.filter(({reference}) => missingReview.selected.includes(referenceKey(reference)))
         .map(({reference}) => reference);
@@ -384,6 +387,47 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     } catch {
       setMissingReview(null);
       setStatus('Removal not confirmed. Refresh the feed and review its references before trying again.');
+    }
+  });
+  const reviewReplacement = entry => perform(async () => {
+    setReplacementReview(null);
+    if (!missingReview || !localEligible || items.length !== 1 || !activeRef.current) return;
+    const key = selectionKey(items), actionEpoch = reviewEpoch.current;
+    try {
+      const control = await readControl(), current = await checkReferences();
+      if (control.revision !== missingReview.revision || current.members[entry.position - 1]?.status !== 'missing'
+        || referenceKey(current.members[entry.position - 1]?.reference ?? {}) !== referenceKey(entry.reference)) {
+        throw new Error('Feed changed.');
+      }
+      if (!activeRef.current || actionEpoch !== reviewEpoch.current || currentKey.current !== key) {
+        setStatus('Selection changed. Review the replacement again.'); return;
+      }
+      const prepared = await prepareLocalSelection(items[0]);
+      if (!activeRef.current || actionEpoch !== reviewEpoch.current || currentKey.current !== key) {
+        setStatus('Selection changed. Review it again; a photo reference may already have been saved.'); return;
+      }
+      setReplacementReview({key,revision:control.revision,missing:entry.reference,position:entry.position,
+        total:current.count,replacement:prepared.reference,sourceExpected:prepared.sourceExpected,title:items[0].title});
+    } catch {
+      setStatus('Replacement review not confirmed. A photo reference may already have been saved; refresh and review before trying again.');
+    }
+  });
+  const replaceMissing = () => perform(async () => {
+    if (!replacementReview || !activeRef.current || currentKey.current !== replacementReview.key) {
+      setReplacementReview(null); setStatus('Selection changed. Review the replacement again.'); return;
+    }
+    const review = replacementReview;
+    // ponytail: a lost acknowledgement is uncertain; never replay this replacement.
+    setReplacementReview(null); setMissingReview(null); setLastUndo(null);
+    try {
+      const result = await request(path + '/members/replace-missing-local', {method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({missing:review.missing,replacement:review.replacement,expectedRevision:review.revision,sourceExpected:review.sourceExpected})});
+      if (result?.capability !== 'manual-feed-replace-local-v1' || result.id !== feed.id || result.position !== review.position
+        || result.total !== review.total || typeof result.revision !== 'string' || !result.revision) throw new Error('Replacement unconfirmed.');
+      void refresh();
+      setStatus(`Replaced the missing reference at position ${result.position}. Original photos are unchanged.`);
+    } catch {
+      setStatus('Replacement not confirmed. It may have succeeded; refresh the feed and review its references before trying again.');
     }
   });
   const inspect = () => perform(async () => {
@@ -438,12 +482,22 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
               : current.selected.filter(key => key !== referenceKey(reference))}));
           }} />
           Position {position} · {reference.source === 'google' ? 'Google ID' : 'Local reference'}: {reference.id}</label>
+        {reference.source === 'local' && validId(reference.id) && <button type="button" disabled={pending || !localEligible}
+          aria-label={`Review replacement of missing reference ${position} in ${feed.name}`}
+          onClick={() => reviewReplacement({reference,position})}>Review selected local replacement</button>}
       </li>)}</ul>
+      <p>Choose one local photo in the selection to replace a missing local reference. Preparing it may save a reference even if you leave; it does not prove the photos are the same. If playing, playback may refresh.</p>
+      {replacementReview && <div>
+        <p>Replace missing position {replacementReview.position} with {replacementReview.title}? Other references and original photos remain unchanged.</p>
+        {currentKey.current !== replacementReview.key && <p role="alert">Selection changed. Review again.</p>}
+        <button type="button" disabled={pending || currentKey.current !== replacementReview.key} onClick={replaceMissing}>Replace reviewed reference</button>
+        <button type="button" disabled={pending} onClick={() => setReplacementReview(null)}>Cancel replacement</button>
+      </div>}
       <p>{missingReview.selected.length} selected. Keep at least one reference in this feed. Remove local references one at a time. Original photos, ratings and comments stay unchanged.</p>
       <button type="button" disabled={pending || !missingReview.selected.length || missingReview.selected.length >= missingReview.count
         || (missingReview.selected.length > 1 && missingReview.missing.some(({reference}) => reference.source === 'local' && missingReview.selected.includes(referenceKey(reference))))}
         onClick={removeMissing}>Remove selected missing references</button>
-      <button type="button" disabled={pending} onClick={() => setMissingReview(null)}>Cancel missing reference review</button>
+      <button type="button" disabled={pending} onClick={() => { setMissingReview(null); setReplacementReview(null); }}>Cancel missing reference review</button>
     </div> : <button type="button" disabled={pending} aria-label={`Review missing references for ${feed.name}`}
       onClick={reviewMissing}>Review missing references</button>}
     <button type="button" disabled={pending || duplicateLocked} aria-label={`Duplicate ${feed.name}`} onClick={() => onDuplicate(feed.id)}>Duplicate</button>

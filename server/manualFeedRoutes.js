@@ -1,6 +1,6 @@
 // @ts-check
 const express = require('express');
-const { decodeCreate, decodeGoogleMembers, decodeEditableMembers, normalizeManualName, isManualFeedId } = require('./services/manualFeedStore.js');
+const { decodeCreate, decodeEditableMembers, normalizeManualName, isManualFeedId } = require('./services/manualFeedStore.js');
 const { validExclusionReasons } = require('./services/manualFeedService.js');
 const { isRecord, isManualReference } = require('./domain/manualFeedIdentity.js');
 
@@ -243,6 +243,26 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
         throw new Error('Invalid manual feed removals result.');
       }
       return {capability:'manual-feed-remove-v1', id:result.id, removed:result.removed, total:result.total, revision:result.revision};
+    });
+  });
+  router.post('/:id/members/replace-missing-local', async (req, res) => {
+    if (!available('replaceMissingLocal', res)) return;
+    const oldMember = isRecord(req.body) ? decodeEditableMembers([req.body.missing]) : null;
+    const newMember = isRecord(req.body) ? decodeEditableMembers([req.body.replacement]) : null;
+    if (!isManualFeedId(req.params.id) || !oldMember || !newMember
+      || oldMember[0].source !== 'local' || newMember[0].source !== 'local'
+      || oldMember[0].id === newMember[0].id || !validRevision(req.body.expectedRevision)
+      || typeof req.body.sourceExpected !== 'string' || !/^[a-f0-9]{64}$/.test(req.body.sourceExpected)
+      || Object.keys(req.body).some(key => !['missing','replacement','expectedRevision','sourceExpected'].includes(key))) {
+      return res.status(400).json({code:'invalid',error:'Invalid manual feed replacement.'});
+    }
+    return mutateAndRefresh(res, req.params.id, () => {
+      const result = requireSynchronous(service.replaceMissingLocal(req.params.id,oldMember[0],newMember[0],
+        req.body.expectedRevision,req.body.sourceExpected));
+      if (!isRecord(result) || result.id !== req.params.id || !validCount(result.total)
+        || !Number.isSafeInteger(result.position) || result.position < 1 || result.position > result.total
+        || !validRevision(result.revision)) throw new Error('Invalid manual feed replacement result.');
+      return {capability:'manual-feed-replace-local-v1',id:result.id,position:result.position,total:result.total,revision:result.revision};
     });
   });
   router.post('/:id/members/move', async (req, res) => {

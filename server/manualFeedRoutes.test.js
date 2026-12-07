@@ -635,3 +635,55 @@ test('missing local recovery through HTTP refuses resolved and stale members', a
   assert.equal((await f.request('GET',`/${made.id}`)).body.members.length,1);
   assert.equal((await f.request('POST',path,{members:[{source:'google',id:'g1'}],expectedRevision:revision,missingOnly:true})).status,400);
 });
+
+
+test('replace one missing local member through guarded HTTP and refuse stale retries', async t => {
+  const {randomUUID}=require('node:crypto'),{resolveManualMembers}=require('./domain/manualFeedIdentity.js');
+  const {createLocalOccurrenceSetObserver}=require('./domain/occurrenceCuration.js');
+  const f=await fixture(t), missing={source:'local',id:randomUUID()}, replacement={source:'local',id:randomUUID()};
+  const owners={local:{status:'available',collections:{A:[{url:'fixture',localReferenceId:replacement.id}]}},google:{status:'available',items:[]}};
+  f.update(owners);
+  const made=f.seed({requestId:randomUUID(),name:'Fixture',members:[missing]});
+  const control=await f.request('GET',`/${made.id}/playback`);
+  const token=createLocalOccurrenceSetObserver(owners.local.collections)(resolveManualMembers([replacement],owners));
+  const body={missing,replacement,expectedRevision:control.body.revision,sourceExpected:token};
+  assert.equal((await f.request('POST',`/${made.id}/members/replace-missing-local`,body,null)).status,403);
+  assert.equal((await f.request('POST',`/${made.id}/members/replace-missing-local`,{...body,unexpected:true})).status,400);
+  const response=await f.request('POST',`/${made.id}/members/replace-missing-local`,body);
+  assert.equal(response.status,200);assert.equal(response.body.position,1);assert.equal(response.body.total,1);
+  assert.equal(response.body.capability,'manual-feed-replace-local-v1');assert.equal(response.cache,'no-store');
+  assert.deepEqual(f.db.prepare('SELECT source,source_id FROM manual_feed_members WHERE feed_id=?').all(made.id).map(row=>({...row})),[{source:'local',source_id:replacement.id}]);
+  assert.equal((await f.request('POST',`/${made.id}/members/replace-missing-local`,body)).status,409);
+});
+
+test('lost replacement acknowledgement is unconfirmed and does not auto-replay', async t => {
+  const {randomUUID}=require('node:crypto'),{resolveManualMembers}=require('./domain/manualFeedIdentity.js');
+  const {createLocalOccurrenceSetObserver}=require('./domain/occurrenceCuration.js');
+  const f=await fixture(t,{loseCommit:true}),missing={source:'local',id:randomUUID()},replacement={source:'local',id:randomUUID()};
+  const owners={local:{status:'available',collections:{A:[{url:'fixture',localReferenceId:replacement.id}]}},google:{status:'available',items:[]}};
+  f.update(owners);
+  const made=f.seed({requestId:randomUUID(),name:'Fixture',members:[missing]});
+  const revision=(await f.request('GET',`/${made.id}/playback`)).body.revision;
+  const sourceExpected=createLocalOccurrenceSetObserver(owners.local.collections)(resolveManualMembers([replacement],owners));
+  f.fault();
+  const response=await f.request('POST',`/${made.id}/members/replace-missing-local`,{missing,replacement,expectedRevision:revision,sourceExpected});
+  assert.equal(response.status,503);assert.equal(response.body.code,'unconfirmed');
+  assert.equal(f.db.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=?').get(made.id).source_id,replacement.id);
+});
+
+
+test('replacement whose playback refresh fails reports an unconfirmed committed result', async t => {
+  const {randomUUID}=require('node:crypto'),{resolveManualMembers}=require('./domain/manualFeedIdentity.js');
+  const {createLocalOccurrenceSetObserver}=require('./domain/occurrenceCuration.js');
+  let refreshes=0;
+  const f=await fixture(t,{onPlaybackChange:()=>{refreshes++;throw new Error('fixture refresh');}});
+  const missing={source:'local',id:randomUUID()},replacement={source:'local',id:randomUUID()};
+  const owners={local:{status:'available',collections:{A:[{url:'fixture',localReferenceId:replacement.id}]}},google:{status:'available',items:[]}};
+  f.update(owners);
+  const made=f.seed({requestId:randomUUID(),name:'Fixture',members:[missing]});
+  const expectedRevision=(await f.request('GET',`/${made.id}/playback`)).body.revision;
+  const sourceExpected=createLocalOccurrenceSetObserver(owners.local.collections)(resolveManualMembers([replacement],owners));
+  const response=await f.request('POST',`/${made.id}/members/replace-missing-local`,{missing,replacement,expectedRevision,sourceExpected});
+  assert.equal(response.status,503);assert.equal(response.body.code,'unconfirmed');assert.equal(refreshes,1);
+  assert.equal(f.db.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=?').get(made.id).source_id,replacement.id);
+});
