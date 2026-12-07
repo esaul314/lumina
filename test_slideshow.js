@@ -4691,6 +4691,67 @@ async function runLocalManualFeed(browser) {
       assert.deepEqual(fixture.manualDb.prepare('SELECT source FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id).map(row=>row.source),['local']);
     } finally {await remote.close();}
   },landscapePhotos(),{manualFeeds:true,googlePhotos:[{id:'mixed-google',url:'/api/google-photos/media/mixed-google?w=2560',title:'Mixed Google',loved:true}]});
+  for (const lost of [false,true]) await withFixture(browser,async ({page,fixture})=>{
+    const remote=await page.context().newPage(); await remote.setViewportSize({width:320,height:800});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByLabel('Feed name').fill('Replacement fixture');
+      await creator.getByRole('button',{name:'Prepare local photo and preview'}).click();
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator).toContainText('Replacement fixture saved with playback disabled');
+      const feed=fixture.manualDb.prepare('SELECT id,playback_enabled FROM manual_feeds WHERE name=?').get('Replacement fixture');
+      const original=fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=?').get(feed.id).source_id;
+      fixture.collections.Fixture=fixture.collections.Fixture.filter(row=>row.title!=='a');
+      fixture.writePersistedFixture({feeds:fixture.collections});
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await gallery.getByLabel('Library').selectOption('permanent');
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select b',exact:true}).check();
+      await creator.getByText('Saved manual feeds').click();
+      await creator.getByRole('button',{name:'Review missing references for Replacement fixture'}).click();
+      await expect(creator).toContainText('does not prove the photos are the same');
+      if (!lost) {
+        let heldPreparation;
+        await remote.route('**/api/admin/manual-feeds/prepare-local-selection',route=>{heldPreparation=route;});
+        await creator.getByRole('button',{name:'Review replacement of missing reference 1 in Replacement fixture'}).click();
+        await expect.poll(()=>Boolean(heldPreparation)).toBe(true);
+        await gallery.getByRole('button',{name:'Back to photos'}).click();
+        await gallery.getByRole('button',{name:'Review selection'}).click();
+        await heldPreparation.continue();await remote.unroute('**/api/admin/manual-feeds/prepare-local-selection');
+        await expect(creator).toContainText('a photo reference may already have been saved');
+        await expect(creator.getByRole('button',{name:'Replace reviewed reference'})).toHaveCount(0);
+      }
+      await creator.getByRole('button',{name:'Review replacement of missing reference 1 in Replacement fixture'}).click();
+      await expect(creator).toContainText('Replace missing position 1 with b?');
+      if (!lost) {
+        await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+        await expect(creator.getByRole('button',{name:'Replace reviewed reference'})).toBeDisabled();
+        await expect(creator.getByRole('alert')).toContainText('Selection changed');
+        await gallery.getByRole('button',{name:'Back to photos'}).click();
+        await gallery.getByRole('checkbox',{name:'Select b',exact:true}).check();
+        await gallery.getByRole('button',{name:'Review selection'}).click();
+        await creator.getByRole('button',{name:'Review replacement of missing reference 1 in Replacement fixture'}).click();
+        await expect(creator).toContainText('Replace missing position 1 with b?');
+      }
+      const before=fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=?').get(feed.id).source_id;
+      assert.equal(before,original);
+      if(lost) fixture.manualControl.failCommit=true;
+      await creator.getByRole('button',{name:'Replace reviewed reference'}).click();
+      await expect(creator).toContainText(lost ? 'Replacement not confirmed. It may have succeeded' : 'Replaced the missing reference at position 1');
+      const after=fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=?').get(feed.id).source_id;
+      assert.notEqual(after,original);
+      assert.equal(fixture.manualDb.prepare('SELECT playback_enabled FROM manual_feeds WHERE id=?').get(feed.id).playback_enabled,0);
+      assert.equal(fixture.readPersisted().feeds.Fixture.find(row=>row.title==='b').localReferenceId,after);
+      await expect(creator.getByRole('button',{name:'Replace reviewed reference'})).toHaveCount(0);
+    } finally {await remote.close();}
+  },landscapePhotos(),{manualFeeds:true});
   console.log('PASS: local manual feed create, add, reorder, remove, missing-reference recovery, mixed addition and Gallery');
 }
 
