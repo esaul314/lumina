@@ -176,17 +176,10 @@ module.exports = function configureSockets({
       socket.emit('job-status', job);
     });
 
-    const acknowledgedStrictCommands = new Set(['rate-photo', 'set-photo-crop', 'set-photo-prevent-pairing']);
-    const listenForCommand = (spec) => {
-      const run = createCommandListener({ dispatchCommand, ...spec });
-      if (!acknowledgedStrictCommands.has(spec.event)) {
-        registerSocketListeners(socket, [{ event: spec.event, handler: run }]);
-        return;
-      }
-      socket.on(spec.event, (payload, acknowledge) => Promise.resolve()
-        .then(() => run(payload, acknowledge))
-        .catch(buildSocketErrorLogger(spec.event)));
-    };
+    const listenForCommand = (spec) => registerSocketListeners(socket, [{
+      event: spec.event,
+      handler: createCommandListener({ dispatchCommand, ...spec })
+    }]);
 
     const registerCommands = registerCommandSpecs(listenForCommand);
 

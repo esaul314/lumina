@@ -576,10 +576,6 @@ const PHOTO_TRANSPORT_SPECS = [
       responsePatch: (command) => ({
         rating: command.payload.rating
       })
-    },
-    socket: {
-      socketEvent: 'rate-photo',
-      decodeSocket: decodePhotoRatingCommand,
     }
   }),
   createPatchTransportSpec({
@@ -613,10 +609,6 @@ const PHOTO_TRANSPORT_SPECS = [
         ...(command.payload.cropPercent !== undefined ? { cropPercent: command.payload.cropPercent } : {}),
         ...(command.payload.cropPositionY !== undefined ? { cropPositionY: command.payload.cropPositionY } : {})
       })
-    },
-    socket: {
-      socketEvent: 'set-photo-crop',
-      decodeSocket: decodePhotoCropCommand,
     }
   }),
   createPatchTransportSpec({
@@ -632,10 +624,6 @@ const PHOTO_TRANSPORT_SPECS = [
       responsePatch: (command) => ({
         preventPairing: command.payload.preventPairing
       })
-    },
-    socket: {
-      socketEvent: 'set-photo-prevent-pairing',
-      decodeSocket: decodePhotoPreventPairingCommand,
     }
   }),
   createPatchTransportSpec({

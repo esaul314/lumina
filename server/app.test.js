@@ -1402,16 +1402,17 @@ test('pool deletion retries the identical REST request after a failed write', ()
   assert.equal(f.disk().feeds.Target, undefined);
 }, { raw: { feeds: { Target: [{ url: 'old-fixture' }] }, searchKeywords: { Target: ['forest'] } } }));
 
-test('photo edit socket acknowledges duplicate refusal and identical retry', () => withBadgeFixture(async f => {
+test('photo edit REST refuses duplicates and persists an identical retry', () => withBadgeFixture(async f => {
   const clean = f.disk(), duplicate = structuredClone(clean);
   duplicate.feeds.B = [{ ...duplicate.feeds.A[0] }];
   const original = JSON.stringify(duplicate);
   fs.writeFileSync(f.jsonPath, original);
-  const emit = () => new Promise(resolve => f.listeners.get('set-photo-crop')({ url: 'old-fixture', cropPercent: 30 }, resolve));
-  assert.deepEqual(await emit(), { success: false });
+  const request = () => fetch(`${f.baseUrl}/api/photos`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: 'old-fixture', cropPercent: 30 }) });
+  assert.equal((await request()).status, 500);
   assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), original);
   fs.writeFileSync(f.jsonPath, JSON.stringify(clean));
-  assert.deepEqual(await emit(), { success: true });
+  assert.equal((await request()).status, 200);
   assert.equal(f.disk().feeds.A[0].cropPercent, 30);
 }, { raw: { feeds: { A: [{ url: 'old-fixture' }] } } }));
 
