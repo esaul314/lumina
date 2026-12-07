@@ -141,21 +141,6 @@ test('photo edit socket acknowledgement reports failure without exposing error t
   assert.deepEqual(await emit({url:'fixture', rating:20}), {success:false});
 });
 
- test('legacy exclusions socket acknowledges failure and retry', async t => {
-  let fail = true;
-  const server = http.createServer(), io = new Server(server);
-  loadSockets(async () => '')({io, state:{}, collections:{}, getLocalIpAddresses:()=>[], port:0,
-    dispatchCommand: async () => { if (fail) throw new Error('private'); }});
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const client = connect(`http://127.0.0.1:${server.address().port}`, {reconnection:false});
-  t.after(async () => { client.disconnect(); await new Promise(resolve => io.close(resolve)); });
-  await new Promise((resolve, reject) => { client.once('connect', resolve); client.once('connect_error', reject); });
-  const emit = () => new Promise((resolve, reject) => client.timeout(2000).emit('update-excluded-keywords', ['fixture'], (error, result) => error ? reject(error) : resolve(result)));
-  assert.deepEqual(await emit(), {success:false});
-  fail = false;
-  assert.deepEqual(await emit(), {success:true});
- });
-
 test('category REST reports failed save and an identical retry persists', async t => {
   const {createActiveCategoryDispatcher}=require('./config/activeCategories.js');
   const state={currentCategory:'A'},saved=['A']; let fail=true;
@@ -181,12 +166,12 @@ test('category REST reports failed save and an identical retry persists', async 
   const second=await select();assert.equal(second.status,200);assert.deepEqual(saved,['B']);
 });
 
-test('obsolete category, preview and job-start sockets cannot dispatch while current commands remain', async t => {
+test('obsolete mutation sockets cannot dispatch while current navigation remains', async t => {
   const calls=[],registered=[],server=http.createServer(),io=new Server(server);
   loadSockets(async()=> '')({io,state:{},collections:{},getLocalIpAddresses:()=>[],port:0,
     dispatchCommand:async command=>{calls.push(command);}});
   io.on('connection',socket=>{
-    registered.push(socket.listenerCount('change-category'),socket.listenerCount('set-active-photo'),socket.listenerCount('next-photo'),socket.listenerCount('trigger-recrawl'),socket.listenerCount('trigger-vision-analysis'));
+    registered.push(...['change-category','set-active-photo','trigger-recrawl','trigger-vision-analysis','add-category','delete-category','update-excluded-keywords','set-screensaver-active','next-photo'].map(event=>socket.listenerCount(event)));
     socket.on('fixture-barrier',ack=>setImmediate(ack));
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -197,8 +182,12 @@ test('obsolete category, preview and job-start sockets cannot dispatch while cur
   client.emit('set-active-photo',{url:'fixture'});
   client.emit('trigger-recrawl',{categories:['fixture']});
   client.emit('trigger-vision-analysis',{categories:['fixture']});
+  client.emit('add-category',{name:'fixture'});
+  client.emit('delete-category',{name:'fixture'});
+  client.emit('update-excluded-keywords',['fixture']);
+  client.emit('set-screensaver-active',true);
   await new Promise((resolve,reject)=>client.timeout(2000).emit('fixture-barrier',error=>error?reject(error):resolve()));
-  assert.deepEqual(registered,[0,0,1,0,0]);assert.deepEqual(calls,[]);
+  assert.deepEqual(registered,[0,0,0,0,0,0,0,0,1]);assert.deepEqual(calls,[]);
 });
 
 test('current REST job starts still submit the correct effect', async t => {

@@ -437,7 +437,6 @@ function decodeScreensaverActiveCommand(payload) {
   });
 }
 
-const decodeScreensaverActiveFromSocket = (active) => decodeScreensaverActiveCommand({ active });
 
 const SOCKET_STATE_PATCH_SPECS = [
   createSocketStatePatchSpec('toggle-widget', buildWidgetPatch),
@@ -785,11 +784,7 @@ const ADVANCE_PHOTO_TRANSPORT_SPECS = [
 const SOCKET_DURABLE_COMMAND_SPECS = [
   ...PHOTO_SOCKET_COMMAND_SPECS,
   ...POOL_PATCH_SOCKET_COMMAND_SPECS,
-  createSocketCommandSpec('update-excluded-keywords', decodeExcludedKeywordsCommand),
-  createSocketCommandSpec('add-category', decodeAddPoolCommand),
-  createSocketCommandSpec('delete-category', decodeDeletePoolCommand),
-  ...ADVANCE_PHOTO_TRANSPORT_SPECS.map(({ socketEvent, decodeSocket }) => createSocketCommandSpec(socketEvent, decodeSocket)),
-  createSocketCommandSpec('set-screensaver-active', decodeScreensaverActiveFromSocket)
+  ...ADVANCE_PHOTO_TRANSPORT_SPECS.map(({ socketEvent, decodeSocket }) => createSocketCommandSpec(socketEvent, decodeSocket))
 ];
 
 const REST_ADMIN_SECRET_ROUTE_SPECS = ENV_SECRET_TRANSPORT_SPECS.map(({
