@@ -4133,6 +4133,117 @@ async function runGalleryMatchingSelection(browser) {
   console.log('PASS: bounded matching preview, explicit confirmation, old server, stale response and overflow');
 }
 
+async function runMultiLocalCreate(browser) {
+  await withFixture(browser, async ({page,fixture}) => {
+    fixture.collections.Other=[fixture.collections.Fixture.splice(1,1)[0]];
+    fixture.writePersistedFixture({feeds:fixture.collections});
+    const remote=await page.context().newPage();
+    try {
+      await remote.setViewportSize({width:320,height:800});
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await gallery.getByLabel('Library').selectOption('local:Other');
+      await gallery.getByRole('checkbox',{name:'Select b',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByLabel('Feed name').fill('Multi local fixture');
+      const prepare=creator.getByRole('button',{name:'Prepare local photos and preview',exact:true});
+      await expect(prepare).toBeEnabled();
+      await expect(creator).toContainText('references may already have been saved');
+      let calls=0;
+      const failSecond=async route=>{calls++;if(calls===2)await route.fulfill({status:503,body:'fixture failure'});else await route.continue();};
+      await remote.route('**/prepare-local-selection',failSecond);
+      await prepare.click();
+      await expect(creator.getByRole('alert')).toContainText('references may already have been saved');
+      assert.equal(calls,2);
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds WHERE name=?').get('Multi local fixture').n,0);
+      const first=fixture.readPersisted().feeds.Fixture.find(row=>row.title==='a').localReferenceId;
+      assert.match(first,/^[0-9a-f-]{36}$/);
+      assert.equal(fixture.readPersisted().feeds.Other[0].localReferenceId,undefined);
+      await remote.unroute('**/prepare-local-selection',failSecond);
+      await prepare.click();
+      await expect(creator.getByRole('status')).toContainText('2 selected');
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator).toContainText('Multi local fixture saved with playback disabled');
+      const feed=fixture.manualDb.prepare('SELECT id,playback_enabled FROM manual_feeds WHERE name=?').get('Multi local fixture');
+      assert.equal(feed.playback_enabled,0);
+      const second=fixture.readPersisted().feeds.Other[0].localReferenceId;
+      const rows=fixture.manualDb.prepare('SELECT source,source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id);
+      assert.deepEqual(rows.map(row=>[row.source,row.source_id]),[['local',first],['local',second]]);
+      assert.equal(fixture.readPersisted().feeds.Fixture.find(row=>row.title==='a').localReferenceId,first,'retry reuses earlier saved reference');
+      await gallery.getByRole('button',{name:'Clear selection',exact:true}).click();
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await gallery.getByRole('checkbox',{name:'Select c',exact:true}).check();
+      await creator.getByLabel('Feed name').fill('Changed selection fixture');
+      let held,seen=0;
+      const hold=async route=>{seen++;held=route;};
+      await remote.route('**/prepare-local-selection',hold);
+      await prepare.click();
+      await expect.poll(()=>Boolean(held)).toBe(true);
+      await gallery.getByRole('button',{name:'Remove selection 2',exact:true}).click();
+      await held.continue();
+      await expect(creator.getByRole('alert')).toContainText('Selection changed');
+      assert.equal(seen,1,'changed selection stops subsequent reference preparation');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds WHERE name=?').get('Changed selection fixture').n,0);
+      assert.equal(fixture.readPersisted().feeds.Fixture.find(row=>row.title==='c').localReferenceId,undefined);
+      await remote.unroute('**/prepare-local-selection',hold);
+      await gallery.getByRole('checkbox',{name:'Select c',exact:true}).check();
+      await creator.getByLabel('Feed name').fill('Back selection fixture');
+      held=null; seen=0;
+      await remote.route('**/prepare-local-selection',hold);
+      await prepare.click();
+      await expect.poll(()=>Boolean(held)).toBe(true);
+      const inFlight=held;
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      await inFlight.continue().catch(()=>{});
+      await new Promise(resolve=>setTimeout(resolve,1200));
+      assert.equal(seen,1,'leaving review stops subsequent reference preparation');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds WHERE name=?').get('Back selection fixture').n,0);
+      assert.equal(fixture.readPersisted().feeds.Fixture.find(row=>row.title==='c').localReferenceId,undefined);
+      await remote.unroute('**/prepare-local-selection',hold);
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await creator.getByLabel('Feed name').fill('Closed selection fixture');
+      held=null; seen=0;
+      await remote.route('**/prepare-local-selection',hold);
+      await prepare.click();
+      await expect.poll(()=>Boolean(held)).toBe(true);
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      await held.continue().catch(()=>{});
+      await new Promise(resolve=>setTimeout(resolve,500));
+      assert.equal(seen,1,'closing Gallery stops subsequent reference preparation');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds WHERE name=?').get('Closed selection fixture').n,0);
+      assert.equal(fixture.readPersisted().feeds.Fixture.find(row=>row.title==='c').localReferenceId,undefined);
+      await remote.unroute('**/prepare-local-selection',hold);
+    } finally {await remote.close();}
+  },landscapePhotos(),{manualFeeds:true});
+  await withFixture(browser,async({page,fixture})=>{
+    const remote=await page.context().newPage();
+    try {
+      await remote.setViewportSize({width:320,height:800});
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await expect(gallery.locator('.permanent-gallery-grid > li')).toHaveCount(21);
+      await openGalleryOptions(gallery);
+      await gallery.getByRole('button',{name:'Add current page to selection',exact:true}).click();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await expect(creator).toContainText('up to 20 photos from local pools');
+      await expect(creator.getByRole('button',{name:'Preview manual feed',exact:true})).toBeDisabled();
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,0);
+      assert(fixture.readPersisted().feeds.Fixture.every(row=>row.localReferenceId===undefined));
+    } finally {await remote.close();}
+  },Array.from({length:21},(_,i)=>photo(`limit-${i}`)),{manualFeeds:true});
+  console.log('PASS: multi-local creation, partial retry, selection/close stop and 20-photo bound');
+}
+
 async function runLocalManualFeed(browser) {
   await withFixture(browser, async ({page,fixture}) => {
     fixture.collections.Other=[fixture.collections.Fixture.splice(1,1)[0]];
@@ -9229,6 +9340,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SOURCE==='1'){await runGallerySourceFilter(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SOURCE_ENTRY==='1'){await runGallerySourceEntry(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_MATCHING_SELECTION==='1'){await runGalleryMatchingSelection(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_MULTI_LOCAL_CREATE==='1'){await runMultiLocalCreate(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_LOCAL_MANUAL_FEED==='1'){await runLocalManualFeed(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_MANUAL_FEEDS==='1'){await runGalleryManualFeeds(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_COMMENT_PRESENCE==='1'){await runGalleryCommentPresence(browser);return;}

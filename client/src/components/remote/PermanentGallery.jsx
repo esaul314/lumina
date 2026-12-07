@@ -504,7 +504,7 @@ function GalleryBrowser({ commentSession, curationSession, scopeRequest, selecte
         </ol>
       </>}
       <BatchRating items={selection.items} session={curationSession} active={reviewOpen} onUpdated={() => refreshCuration(null)} />
-      <ManualFeedCreator items={selection.items} selectedCategories={selectedCategories} onPlayManual={onPlayManual} onStopManual={onStopManual} fallbackCategory={fallbackCategory}
+      <ManualFeedCreator items={selection.items} active={reviewOpen} selectedCategories={selectedCategories} onPlayManual={onPlayManual} onStopManual={onStopManual} fallbackCategory={fallbackCategory}
         onCatalogRefresh={refreshCatalog} />
     </section>
   </div>;

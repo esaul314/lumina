@@ -35,9 +35,9 @@ const resolveSelection = async items => {
   }
   return result.members;
 };
-const prepareLocalSelection = async (item, existingOnly = false) => {
+const prepareLocalSelection = async (item, existingOnly = false, signal) => {
   const result = await request(endpoint + '/prepare-local-selection', {method:'POST',
-    headers:{'Content-Type':'application/json'},body:JSON.stringify({scope:item.observedScopeId,url:item.url,...(existingOnly ? {existingOnly:true} : {})})});
+    headers:{'Content-Type':'application/json'},signal,body:JSON.stringify({scope:item.observedScopeId,url:item.url,...(existingOnly ? {existingOnly:true} : {})})});
   if (result?.capability !== 'local-selection-v1' || result.reference?.source !== 'local'
     || !validId(result.reference.id) || typeof result.sourceExpected !== 'string'
     || !/^[a-f0-9]{64}$/.test(result.sourceExpected)) throw new Error('Local preparation unconfirmed.');
@@ -405,14 +405,16 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
 }
 
 // ponytail: a closed/unavailable API adds no alternate selection or persistence store.
-export default function ManualFeedCreator({ items, selectedCategories = [], onPlayManual, onStopManual, fallbackCategory, onCatalogRefresh }) {
+export default function ManualFeedCreator({ items, active = true, selectedCategories = [], onPlayManual, onStopManual, fallbackCategory, onCatalogRefresh }) {
   const [catalog, setCatalog] = useState(null);
   const [catalogError, setCatalogError] = useState(false);
   const catalogRequest = useRef(0);
   const [name, setName] = useState('');
   const [state, setState] = useState({ kind: 'idle' });
-  const key = selectionKey(items), currentKey = useRef(key), busy = useRef(false);
-  currentKey.current = key;
+  const key = selectionKey(items), currentKey = useRef(key), busy = useRef(false), localPreparation = useRef(null);
+  const activeRef = useRef(active);
+  currentKey.current = key; activeRef.current = active;
+  useEffect(() => { if (!active) localPreparation.current?.abort(); }, [active]);
   const readCatalog = async signal => {
     const response = await fetch(endpoint, { cache: 'no-store', signal });
     if (response.status === 404) return null; // Pilot not enabled on this server.
@@ -429,7 +431,7 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
     readCatalog(controller.signal).then(setCatalog).catch(() => {
       if (!controller.signal.aborted) setCatalogError(true);
     });
-    return () => controller.abort();
+    return () => { controller.abort(); localPreparation.current?.abort(); };
   }, []);
   const refresh = async () => {
     const request = ++catalogRequest.current;
@@ -458,6 +460,9 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
   const localEligible = items.length === 1 && typeof items[0].observedScopeId === 'string'
     && items[0].observedScopeId.startsWith('local:') && items[0].observedScopeId.length > 6;
   const eligible = googleEligible || localEligible;
+  const localCreateEligible = items.length > 0 && items.length <= 20 && items.every(item =>
+    typeof item.observedScopeId === 'string' && item.observedScopeId.startsWith('local:') && item.observedScopeId.length > 6);
+  const createEligible = googleEligible || localCreateEligible;
   const post = async (suffix, body) => {
     const response = await fetch(endpoint + suffix, { method: 'POST', cache: 'no-store',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -485,7 +490,7 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
   };
   const prepare = async () => {
     const draft = state.kind === 'duplicate' ? state : null;
-    if (busy.current || (!draft && !eligible)) return;
+    if (busy.current || (!draft && !createEligible)) return;
     const cleanName = name.normalize('NFKC').trim();
     if (!cleanName || cleanName.length > 80 || /[\p{Cc}]/u.test(cleanName) || !globalThis.crypto?.randomUUID) {
       const message = 'Enter a valid name of up to 80 characters in a secure browser.';
@@ -501,8 +506,19 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
       const scoped = !draft && items.length === 1 && isManualScope(items[0].observedScopeId)
         ? {control:await readFeedControl(items[0].observedScopeId.slice('manual:'.length)),
           selection:await resolveScopedSelection(items[0])} : null;
-      const members = draft ? draft.members : localEligible
-        ? [(await prepareLocalSelection(items[0])).reference] : scoped ? scoped.selection.members : await resolveSelection(items);
+      let members;
+      if (draft) members = draft.members;
+      else if (localCreateEligible) {
+        const controller = new AbortController();
+        localPreparation.current = controller;
+        members = [];
+        // ponytail: sequential preparation stops before assigning another reference to a stale selection.
+        for (const item of items) {
+          if (controller.signal.aborted || !activeRef.current || currentKey.current !== preparedKey) throw new Error('Selection changed.');
+          members.push((await prepareLocalSelection(item, false, controller.signal)).reference);
+        }
+        if (controller.signal.aborted || !activeRef.current || currentKey.current !== preparedKey) throw new Error('Selection changed.');
+      } else members = scoped ? scoped.selection.members : await resolveSelection(items);
       const payload = { requestId: globalThis.crypto.randomUUID(), name: cleanName, members };
       const preview = await post('/preview', payload);
       if (draft?.members.some(member => member.source === 'local') && typeof preview?.revision === 'string'
@@ -523,9 +539,9 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
     } catch (error) {
       const message = error?.code === 'source-changed' ? error.message
         : preparedKey !== null && currentKey.current !== preparedKey
-        ? 'Selection changed. Review it and preview again.' : !draft && localEligible ? 'Local preparation or preview was not confirmed. Check the photo before retrying; its reference may already have been saved.' : 'Preview unavailable. Check the name and photo references, then retry.';
+        ? `Selection changed. Review it and preview again.${localCreateEligible ? ' Some photo references may already have been saved.' : ''}` : !draft && localCreateEligible ? 'Local preparation or preview was not confirmed. Check the photos before retrying; some photo references may already have been saved.' : 'Preview unavailable. Check the name and photo references, then retry.';
       setState(draft ? {...draft, message} : {kind:'error', message});
-    } finally { busy.current = false; }
+    } finally { localPreparation.current = null; busy.current = false; }
   };
   const save = async () => {
     if (busy.current || !['ready','uncertain'].includes(state.kind)) return;
@@ -562,9 +578,10 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
   const locked = ['preparing','ready','saving','uncertain'].includes(state.kind);
   return <section className="gallery-manual-feed" aria-label="Create manual feed">
     <h4>Create a manual feed</h4>
-    <p>Select Google-cache photos or one local photo. Saving stores references, not photo files; new feeds start with playback disabled.</p>
+    <p>Select Google-cache photos or up to 20 local photos. Saving stores references, not photo files; new feeds start with playback disabled.</p>
     <p>A local pool’s retention rules may remove a photo. A feed reference does not keep it in the source pool.</p>
     {localEligible && <p>Adding a local photo may add a persistent reference even if you discard the preview. Removing or reordering a reference does not assign one or delete the photo.</p>}
+    {localCreateEligible && !localEligible && <p>Preparing photos may assign persistent references; some references may already have been saved even if you discard or retry. Photos are not deleted.</p>}
     <details><summary>Saved manual feeds</summary>
       <button type="button" onClick={refresh}>Refresh saved feeds</button>
       {catalogError && <p role="alert">Feed list could not be refreshed; the previous list may be stale.</p>}
@@ -576,14 +593,14 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
           onDuplicate={duplicate} duplicateLocked={locked || state.kind === 'duplicate'} refresh={refresh} items={items} eligible={googleEligible} addEligible={eligible} localEligible={localEligible} currentKey={currentKey} />)}
       </ul>}
     </details>
-    {!eligible && state.kind !== 'duplicate' && <p>Select Google photos from the retained cache or a saved manual feed, or one photo from a local pool.</p>}
+    {!createEligible && state.kind !== 'duplicate' && <p>Select Google photos from the retained cache or a saved manual feed, or up to 20 photos from local pools.</p>}
     <label>Feed name <input value={name} maxLength={80} disabled={locked} onChange={event => setName(event.target.value)} /></label>
     {state.kind === 'duplicate' && <>
       <p>Snapshot of {state.source}: {state.members.length} references in saved order. Later membership or order changes to the original feed will not update this copy. Photos and ratings remain shared; playback starts disabled.</p>
       {state.message && <p role="alert">{state.message}</p>}
       <button type="button" onClick={() => setState({kind:'idle'})}>Cancel duplicate</button>
     </>}
-    {!locked && <button type="button" disabled={state.kind !== 'duplicate' && !eligible} onClick={prepare}>{localEligible && state.kind !== 'duplicate' ? 'Prepare local photo and preview' : 'Preview manual feed'}</button>}
+    {!locked && <button type="button" disabled={state.kind !== 'duplicate' && !createEligible} onClick={prepare}>{localCreateEligible && state.kind !== 'duplicate' ? (localEligible ? 'Prepare local photo and preview' : 'Prepare local photos and preview') : 'Preview manual feed'}</button>}
     {state.kind === 'preparing' && <p role="status">Checking current selection…</p>}
     {state.kind === 'ready' && <>
       <p role="status">{state.payload.name}: {state.payload.members.length} {state.key === null ? 'references in snapshot' : 'selected'}. Image availability is not verified.</p>
