@@ -100,6 +100,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
   const [renameDraft, setRenameDraft] = useState('');
   const [renameObservation, setRenameObservation] = useState(null);
   const [membershipReview, setMembershipReview] = useState(null);
+  const [batchResult, setBatchResult] = useState(null);
   const [deleteRevision, setDeleteRevision] = useState(null);
   const [missingReview, setMissingReview] = useState(null);
   const busy = useRef(false), batchAbort = useRef(null), activeRef = useRef(active), path = `${endpoint}/${encodeURIComponent(feed.id)}`;
@@ -207,7 +208,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         if (currentKey.current !== key || !activeRef.current) { setStatus('Selection changed. Review it again.'); return; }
         if (current.members.length >= 200) { setStatus('This feed has reached the 200-photo limit.'); return; }
         setMembershipReview({mode:'add-local-batch',key,revision:control.revision,total:current.members.length,
-          items:items.map(({observedScopeId,url}) => ({observedScopeId,url})),
+          items:items.map(({observedScopeId,observedScope,title,url}) => ({observedScopeId,observedScope,title,url})),
           present:current.members.map(({reference}) => referenceKey(reference))});
         return;
       }
@@ -238,30 +239,40 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     const controller = new AbortController(), present = new Set(review.present);
     batchAbort.current = controller;
     let added = 0, skipped = 0, total = review.total, revision = review.revision, pendingAdd = false, stopped = false;
+    let currentIndex = -1, stage = 'idle';
+    const rows = review.items.map(({title,observedScope}) => ({
+      title:typeof title === 'string' && title.trim() ? title : 'Untitled photo',
+      scope:typeof observedScope === 'string' && observedScope.trim() ? observedScope : 'Local pool', status:'not-attempted'
+    }));
+    const mark = (index, status) => { rows[index] = {...rows[index],status}; setBatchResult([...rows]); };
+    setBatchResult([...rows]);
     const stale = () => controller.signal.aborted || !activeRef.current || currentKey.current !== review.key;
     try {
       if ((await readControl()).revision !== revision) throw new Error('Feed changed.');
       // ponytail: existing one-photo guards avoid a long transaction and never replay an uncertain add.
-      for (const item of review.items) {
+      for (const [index,item] of review.items.entries()) {
         if (stale() || total >= 200) { stopped = true; break; }
+        currentIndex = index; stage = 'preparing';
         const prepared = await prepareLocalSelection(item, false, controller.signal);
-        if (stale()) { stopped = true; break; }
+        if (stale()) { mark(index,'preparation-unconfirmed'); stage = 'idle'; stopped = true; break; }
         const key = referenceKey(prepared.reference);
-        if (present.has(key)) { skipped++; continue; }
-        pendingAdd = true;
+        if (present.has(key)) { skipped++; mark(index,'already'); stage = 'idle'; continue; }
+        pendingAdd = true; stage = 'adding';
         const result = await request(path + '/members', {method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
           body:JSON.stringify({members:[prepared.reference],expectedRevision:revision,sourceExpected:prepared.sourceExpected})});
         if (result?.capability !== 'manual-feed-append-v1' || result.id !== feed.id || result.added !== 1
           || result.total !== total + 1 || typeof result.revision !== 'string' || !result.revision || result.revision.length > 128) {
           throw new Error('Add unconfirmed.');
         }
-        pendingAdd = false; added++; total = result.total; revision = result.revision; present.add(key);
+        pendingAdd = false; stage = 'idle'; added++; total = result.total; revision = result.revision; present.add(key); mark(index,'added');
       }
       if (stale()) stopped = true;
       if (!stopped && (await readControl()).revision !== revision) throw new Error('Feed changed.');
       setStatus(stopped ? `${added} confirmed added, ${skipped} already in this feed. Remaining photos, if any, were not attempted. Refresh and review again; references may have been saved.`
         : `${added} added, ${skipped} already in this feed. Original photos are unchanged.`);
     } catch {
+      if (stage === 'adding') mark(currentIndex,'unconfirmed');
+      else if (stage === 'preparing') mark(currentIndex,'preparation-unconfirmed');
       setStatus(`${added} confirmed added, ${skipped} already in this feed. ${pendingAdd ? 'The current photo may have been added. ' : ''}Remaining photos, if any, were not attempted. Refresh and review again; references may have been saved.`);
     } finally {
       batchAbort.current = null; setMembershipReview(null); void refresh();
@@ -448,6 +459,16 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       : <button type="button" disabled={pending || !feed.playbackEnabled || typeof onPlay !== 'function'} onClick={play}
         aria-label={`Play only ${feed.name}`}>Play only this feed</button>}
     {status && <p role="status">{status}</p>}
+    {batchResult && <section aria-label="Local batch result report">
+      <p>Observed results for this session; refresh the feed before retrying. Closing Gallery or reloading clears this report.</p>
+      <ol aria-label="Local batch results">{batchResult.map((row,index) => <li key={index}>
+        {index + 1}. {row.title} · {row.scope} — {({
+          'not-attempted':'Not attempted', already:'Already in feed when reviewed', added:'Added',
+          unconfirmed:'Unconfirmed · may have been added',
+          'preparation-unconfirmed':'Not added · photo reference may have been saved'
+        })[row.status]}
+      </li>)}</ol>
+    </section>}
   </li>;
 }
 
