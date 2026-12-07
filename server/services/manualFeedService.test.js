@@ -1020,3 +1020,33 @@ test('single-local create refuses a changed saved collection and accepts a match
   assert.equal(service.create({...input, expected:preview.revision}).reconciled, true);
   assert.equal(checks, 2, 'a reconciled retry does not reread the collection');
 });
+
+
+test('replace missing local member rechecks missing and selected owners without changing photos', t => {
+  const {randomUUID}=require('node:crypto'),{resolveManualMembers}=require('../domain/manualFeedIdentity.js');
+  const {createLocalOccurrenceSetObserver}=require('../domain/occurrenceCuration.js');
+  const {isDeepStrictEqual}=require('node:util'),db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  const store=initializeManualFeedStore(db), old={source:'local',id:randomUUID()}, replacement={source:'local',id:randomUUID()};
+  let collections={A:[{localReferenceId:old.id,url:'old'},{localReferenceId:replacement.id,url:'new'}]};
+  let saved=structuredClone(collections);
+  const observeOwners=()=>({local:{status:'available',collections},google:{status:'available',items:[]}});
+  const equal=()=>isDeepStrictEqual(saved,collections);
+  const service=createManualFeedService({store,observeOwners,confirmLocalCollection:equal,
+    confirmLocalMissing:reference=>equal() && resolveManualMembers([reference],{local:{status:'available',collections:saved}})[0].status==='missing',
+    confirmLocalReference:(reference,observation)=>equal() && saved[observation.pool][observation.position].localReferenceId===reference.id});
+  const made=createReviewed(service,{requestId:randomUUID(),name:'Replace',members:[old]});
+  collections={A:[collections.A[1]]}; saved=structuredClone(collections);
+  const resolved=resolveManualMembers([replacement],observeOwners()), token=createLocalOccurrenceSetObserver(collections)(resolved);
+  const revision=service.readPlaybackControl(made.id).revision, before=structuredClone(collections);
+  assert.throws(()=>service.replaceMissingLocal(made.id,old,replacement,revision,'0'.repeat(64)),{code:'preview-conflict'});
+  saved={A:[]};assert.throws(()=>service.replaceMissingLocal(made.id,old,replacement,revision,token),{code:'preview-conflict'});
+  saved=structuredClone(collections);
+  collections={A:[...collections.A,{localReferenceId:old.id,url:'old'}]};saved=structuredClone(collections);
+  assert.throws(()=>service.replaceMissingLocal(made.id,old,replacement,revision,token),{code:'preview-conflict'});
+  collections=structuredClone(before);saved=structuredClone(before);
+  const result=service.replaceMissingLocal(made.id,old,replacement,revision,token);
+  assert.equal(result.position,1);assert.equal(result.total,1);
+  assert.deepEqual(store.read(made.id).members,[replacement]);
+  assert.equal(store.read(made.id).playbackEnabled,false);
+  assert.deepEqual(collections,before);assert.deepEqual(saved,before);
+});
