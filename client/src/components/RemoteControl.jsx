@@ -372,7 +372,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
       return;
     }
     const requestId = globalThis.crypto.randomUUID();
-    const request = { id: requestId, awaitingOpen: true, result: null };
+    const request = { id: requestId, awaitingOpen: true, result: null, popup };
     googleRecoveryRequest.current = request;
     setGoogleRecoveryStatus({ pending: true });
     socket.timeout(15000).emit('google-photos-recovery-start', requestId, (error, response) => {
@@ -390,6 +390,14 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
       request.awaitingOpen = false;
       if (request.result) { googleRecoveryRequest.current = null; setGoogleRecoveryStatus(request.result); }
     });
+  };
+
+  const stopWaitingForGoogleRecovery = () => {
+    const request = googleRecoveryRequest.current;
+    if (!request) return;
+    googleRecoveryRequest.current = null;
+    if (request.awaitingOpen) request.popup.close();
+    setGoogleRecoveryStatus({ ok: false, message: 'Stopped waiting. Recovery may still finish; check Gallery before retrying.' });
   };
 
   const handleRecrawl = async () => {
@@ -846,6 +854,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
           socket={socket}
           googleRecoveryStatus={googleRecoveryStatus}
           onGoogleRecoveryStarted={startGoogleRecovery}
+          onGoogleRecoveryStopWaiting={stopWaitingForGoogleRecovery}
           actions={actions}
           categories={categories}
           selectedCategories={selectedCategories}

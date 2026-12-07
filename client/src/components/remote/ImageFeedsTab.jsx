@@ -187,6 +187,7 @@ function ImageFeedsTab({
   googleSaveStatus,
   googleRecoveryStatus,
   onGoogleRecoveryStarted,
+  onGoogleRecoveryStopWaiting,
   saveGoogleCredentials
 }) {
   const { name: newCategoryName, keywords: newCategoryKeyword, input: keywordInput } = poolCreation;
@@ -1169,6 +1170,7 @@ function ImageFeedsTab({
             <div className="google-picker-form">
               <button type="button" className="remote-btn google-picker-continue" onClick={onGoogleRecoveryStarted} disabled={googleRecoveryStatus?.pending}>Recover missing images</button>
               <p>Choose only the missing photos. This recovery keeps every existing library entry and file; it does not apply retention or remove anything.</p>
+              {googleRecoveryStatus?.pending && <button type="button" className="remote-btn" onClick={onGoogleRecoveryStopWaiting}>Stop waiting</button>}
             </div>
             <p>Uses saved Google authorization and opens a new tab. Sign in with the same Google account and finish within five minutes; choose in batches if needed.</p>
             {googleRecoveryStatus && <p role={googleRecoveryStatus.ok || googleRecoveryStatus.pending ? 'status' : 'alert'}>

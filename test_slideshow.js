@@ -55,6 +55,7 @@ function createFixtureCodec(directory, control = {}) {
 
 async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, strictPhotoEdits = false, strictPoolDeletion = false, manualFeeds = false, googlePhotos = [], observeActivePhoto = false, emptyPlayback = false } = {}) {
   const app = express();
+  const recoveryControl = { hold:false, started:false, completed:0, release:null };
   const server = http.createServer(app);
   // Clock jumps must not simulate Socket.IO heartbeat failure.
   const io = new Server(server, { pingInterval: 1000000000, pingTimeout: 1000000000 });
@@ -229,7 +230,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     routeModule, name => name === './services/googlePhotos.js' ? { getCachedMediaItems: () => googlePhotos,
       createPickerSessionUsingSavedAuthorization: async () => ({id:'fixture-session',pickerUri:'https://photos.google.com/picker/fixture'}),
       getPickerSession: async () => ({mediaItemsSet:true}),
-      recoverSelectedGooglePhotosMedia: async () => [{id:'fixture',filename:'fixture-photo.jpg',localStatus:'nonempty'}],
+      recoverSelectedGooglePhotosMedia: async () => { recoveryControl.started=true; if (recoveryControl.hold) await new Promise(resolve=>{recoveryControl.release=resolve;}); recoveryControl.completed++; return [{id:'fixture',filename:'fixture-photo.jpg',localStatus:'nonempty'}]; },
       deletePickerSession: async () => {} }
       : name === './services/weather.js' ? {} : nativeRequire(name)
   );
@@ -311,7 +312,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
   }
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   return {
-    state, collections, weather, events, errors, logs, persistence, dispatch, commentStore, environmentControl, sensorHistory, curationExternal,
+    state, collections, weather, events, errors, logs, persistence, dispatch, commentStore, environmentControl, sensorHistory, curationExternal, recoveryControl,
     emitJob: (event, payload) => io.emit(event, payload),
     holdInitialSync: value => { holdInitialSync = value; },
     get reportedViewport() { return reportedViewport; },
@@ -3446,6 +3447,15 @@ async function runGooglePickerSetupUX(browser) {
       await expect(recoveryPopup.getByRole('heading',{name:'Fixture recovery Picker'})).toBeVisible();
       await expect(remote.getByRole('status').filter({hasText:'fixture-photo.jpg'})).toContainText('local bytes present');
       await recoveryPopup.close();
+      fixture.recoveryControl.started=false; fixture.recoveryControl.hold=true;
+      const [heldPopup]=await Promise.all([remote.waitForEvent('popup'),recovery.getByRole('button',{name:'Recover missing images'}).click()]);
+      await expect.poll(()=>fixture.recoveryControl.started).toBe(true);
+      await recovery.getByRole('button',{name:'Stop waiting'}).click();
+      await expect(remote.getByRole('alert').filter({hasText:'Stopped waiting'})).toContainText('may still finish');
+      fixture.recoveryControl.release();
+      await expect.poll(()=>fixture.recoveryControl.completed).toBe(2);
+      await expect(remote.getByRole('alert').filter({hasText:'Stopped waiting'})).toBeVisible();
+      await heldPopup.close();
       await remote.context().unroute('https://photos.google.com/picker/fixture/autoclose');
       let pickerMethod='';
       await remote.context().route('**/api/auth/google/picker',route=>{pickerMethod=route.request().method();return route.fulfill({status:200,contentType:'text/html',body:'<h1>Fixture Picker</h1>'});});
