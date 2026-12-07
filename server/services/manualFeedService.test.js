@@ -818,6 +818,21 @@ test('mixed manual playback uses the real dispatcher, visibility and privacy bou
   assert.deepEqual(visible.map(row=>row.url),['/api/google-photos/media/g1?w=200']);
 });
 
+test('mixed references sharing an exact URL stay stored but deduplicate in Gallery and playback', t => {
+  const {projectPermanentGallery}=require('../domain/permanentGallery.js');
+  const {buildBalancedFeed}=require('../domain/selectors.js');
+  const f=fixture(t), owners=sourceOwners(), url='/api/google-photos/media/g1?w=200';
+  owners.local.collections.Scenic[0].url=url; owners.google.items[0].url=url; f.update(owners);
+  const made=createReviewed(f.service,{...request(),name:'Shared URL fixture'}), scope=`manual:${made.id}`;
+  assert.equal(f.store.read(made.id).members.length,2);
+  const manualGallery=f.service.gallerySnapshot(scope);
+  const page=projectPermanentGallery({collections:owners.local.collections,googlePhotos:owners.google.items,manualGallery,scope,page:1,pageSize:24});
+  assert.equal(page.photos.length,1);
+  f.service.setPlaybackControl(made.id,true,f.service.readPlaybackControl(made.id).revision);
+  const feed=buildBalancedFeed({selectedCategories:[scope],collections:owners.local.collections,externalCollections:f.service.playbackSnapshot([made.id]).collections,rng:()=>0});
+  assert.equal(feed.length,1);assert.equal(feed[0].url,url);
+});
+
 test('mixed references project in saved order and fail closed when either source disappears', t => {
   const f=fixture(t), owners=sourceOwners();
   owners.google.items[0].url='/api/google-photos/media/g1?w=200';

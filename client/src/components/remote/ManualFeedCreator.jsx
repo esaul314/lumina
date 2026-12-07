@@ -293,7 +293,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       const reasons = result.exclusionReasons && Object.entries(result.exclusionReasons)
         .map(([reason,count]) => `${count} ${exclusionLabels[reason]}`).join(' · ');
       setShowCacheCheck(true);
-      setStatus(`${result.resolved} of ${result.count} references resolved. Missing: ${result.missing} · ambiguous: ${result.ambiguous} · source unavailable: ${result.unavailable}.${result.local && result.local !== result.count ? ' This local feed is not supported for playback.' : ''} ${result.visibleCount === null ? 'Feed visibility unavailable.' : `${result.visibleCount} of ${result.count} currently visible in this feed alone.`}${reasons ? ` Excluded: ${reasons}.` : ''} This does not verify photo files or provider connectivity; time, preferences and other feeds can change playback.`);
+      setStatus(`${result.resolved} of ${result.count} references resolved. Missing: ${result.missing} · ambiguous: ${result.ambiguous} · source unavailable: ${result.unavailable}. ${result.visibleCount === null ? 'Feed visibility unavailable.' : `${result.visibleCount} of ${result.count} currently visible in this feed alone.`}${reasons ? ` Excluded: ${reasons}.` : ''} This does not verify photo files or provider connectivity; time, preferences and other feeds can change playback.`);
     } catch { setStatus('Reference status unavailable.'); }
   });
   const inspectCache = () => perform(async () => {
@@ -370,7 +370,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
           disabled={pending} onChange={event => setMembershipReview({...membershipReview,position:event.target.value})} /></label>
         <p>Previous/Next use stored order for visible photos; smart playback remains weighted. Saving may change the current photo.</p>
       </> : membershipReview.mode === 'add'
-        ? <p>{membershipReview.members.length} new · {membershipReview.other} already in this feed. Photo files are not checked.</p>
+        ? <p>{membershipReview.members.length} new · {membershipReview.other} already in this feed. Photo files are not checked. References with the same URL appear once in Gallery and playback.</p>
         : <p>{membershipReview.members.length} in this feed · {membershipReview.other} not in this feed.
           Removes only references from this feed; original photos, ratings and comments stay unchanged.</p>}
       {currentKey.current !== membershipReview.key && <p role="alert">Selection changed; cancel and review again.</p>}

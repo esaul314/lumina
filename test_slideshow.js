@@ -4306,6 +4306,7 @@ async function runLocalManualFeed(browser) {
       await gallery.getByLabel('Library').selectOption('google-cache');
       await gallery.getByRole('checkbox',{name:'Select Mixed Google',exact:true}).check();
       await creator.getByRole('button',{name:'Review adding selection to Mixed journey',exact:true}).click();
+      await expect(creator).toContainText('References with the same URL appear once in Gallery and playback.');
       await creator.getByRole('button',{name:'Add reviewed photos'}).click();
       await expect(creator).toContainText('Added 1 photo reference');
       const members=fixture.manualDb.prepare('SELECT source,source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id);
@@ -4321,6 +4322,9 @@ async function runLocalManualFeed(browser) {
       await gallery.getByRole('button',{name:'Remove selection 1'}).click();
       await gallery.getByLabel('Library').selectOption('google-cache');
       await gallery.getByRole('checkbox',{name:'Select Mixed Google',exact:true}).check();
+      await creator.getByRole('button',{name:'Check references for Mixed journey',exact:true}).click();
+      await expect(creator).toContainText('2 of 2 references resolved');
+      await expect(creator).not.toContainText('This local feed is not supported for playback');
       await creator.getByRole('button',{name:'Enable playback for Mixed journey',exact:true}).click();
       await expect(creator).toContainText('Playback enabled');
       await creator.getByRole('button',{name:'Play only Mixed journey',exact:true}).click();
