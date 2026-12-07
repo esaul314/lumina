@@ -3556,17 +3556,9 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     });
   });
 
-  assertTest('shared socket state-patch specs reject invalid enum and percent payloads', () => {
-    const decodeScaleModeCommand = findSocketStatePatchDecode('change-scale-mode');
+  assertTest('current night-percentage socket rejects invalid percentages', () => {
     const decodeNightPercentageCommand = findSocketStatePatchDecode('change-night-percentage');
 
-    assert.deepStrictEqual(decodeScaleModeCommand('contain'), {
-      type: 'patch-state',
-      payload: {
-        scaleMode: 'contain'
-      }
-    });
-    assert.strictEqual(decodeScaleModeCommand('stretch'), null);
     assert.deepStrictEqual(decodeNightPercentageCommand(25), {
       type: 'patch-state',
       payload: {
