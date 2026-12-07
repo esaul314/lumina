@@ -299,16 +299,11 @@ const initializeManualFeedStore = db => {
       if (!current) throw Object.assign(new Error('Manual feed not found.'), {code:'not-found'});
       if (current.revision !== expected) throw Object.assign(new Error('Manual feed changed.'), {code:'playback-conflict'});
       const saved = read(id);
-      // ponytail: retain old mixed feeds, but never add a different source to a homogeneous feed.
       const source = members[0].source;
-      if ((source === 'local' && saved.members.some(member => member.source !== 'local'))
-        || (source === 'google' && saved.members.every(member => member.source === 'local'))) {
-        throw Object.assign(new Error('Mixed feed additions are not supported.'), {code:'member-conflict'});
-      }
       if (saved.members.length + members.length > 200) throw Object.assign(new Error('Manual feed limit exceeded.'), {code:'member-limit'});
       const existing = new Set(saved.members.filter(member => member.source === source).map(member => member.id));
       if (members.some(member => existing.has(member.id))) throw Object.assign(new Error('Manual feed already contains a member.'), {code:'member-conflict'});
-      const accepted = validate(members);
+      const accepted = validate(members, saved);
       if (accepted && typeof accepted.then === 'function') Promise.resolve(accepted).catch(() => {});
       if (accepted !== true) throw new Error('Manual feed validation failed.');
       const insert = db.prepare('INSERT INTO manual_feed_members (feed_id, ordinal, source, source_id) VALUES (?, ?, ?, ?)');

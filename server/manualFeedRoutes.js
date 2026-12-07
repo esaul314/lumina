@@ -70,10 +70,8 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
   const validBody = (req, res, create = false) => {
     const {expected, ...request} = isRecord(req.body) ? req.body : {};
     const decoded = decodeCreate(create ? request : req.body);
-    // ponytail: homogeneous snapshots reuse the existing preview and create owner.
-    if (decoded && (decoded.members.every(member => member.source === 'google')
-      || decoded.members.every(member => member.source === 'local'))
-      && (!create || validRevision(expected))) return true;
+    // ponytail: all source combinations use the same reviewed create owner.
+    if (decoded && (!create || validRevision(expected))) return true;
     res.status(400).json({ code: 'invalid', error: 'Invalid manual feed request.' });
     return false;
   };
@@ -117,6 +115,22 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
         || new Set(members.map(member => member.id)).size !== members.length) throw new Error('Invalid manual feed result.');
       res.json({ capability: 'google-selection-v1', members: members.map(({ source, id }) => ({ source, id })) });
     } catch (error) { fail(res, error); }
+  });
+  router.post('/resolve-manual-selection', (req, res) => {
+    if (!available('resolveManualSelection', res)) return;
+    const {id,url} = isRecord(req.body) ? req.body : {};
+    if (!isManualFeedId(id) || typeof url !== 'string' || !url.trim() || url.trim() !== url
+      || url.length > 8192 || Object.keys(req.body).some(key => !['id','url'].includes(key))) {
+      return res.status(400).json({code:'invalid',error:'Invalid manual selection.'});
+    }
+    try {
+      const result = requireSynchronous(service.resolveManualSelection({id,url})), reference = result?.reference;
+      if (!isManualReference(reference) || (reference.source === 'local'
+        ? !isManualFeedId(reference.id) || typeof result.sourceExpected !== 'string' || !/^[a-f0-9]{64}$/.test(result.sourceExpected)
+        : result.sourceExpected !== undefined)) throw new Error('Invalid manual selection result.');
+      return res.json({capability:'manual-selection-v1',reference:{source:reference.source,id:reference.id},
+        ...(reference.source === 'local' ? {sourceExpected:result.sourceExpected} : {})});
+    } catch (error) { return fail(res,error); }
   });
   router.post('/preview', (req, res) => {
     if (!available('preview', res) || !validBody(req, res)) return;
@@ -304,8 +318,6 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
       if (!(result.visibleCount === null && result.exclusionReasons === null
         || (Number.isSafeInteger(result.visibleCount) && result.visibleCount >= 0 && result.visibleCount <= members.length
           && members.every(member => member.status === 'resolved')
-          && (members.every(member => member.reference.source === 'google')
-            || members.every(member => member.reference.source === 'local'))
           && validExclusionReasons(result.exclusionReasons, members.length - result.visibleCount)))) {
         throw new Error('Invalid manual feed visibility.');
       }

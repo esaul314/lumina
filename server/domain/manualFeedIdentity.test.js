@@ -99,3 +99,13 @@ test('manual preview explanations share the playback filter and preserve its eva
   assert.throws(()=>oldFilter([throwing],[]),error=>error===failure);
   assert.throws(()=>filterVisiblePhotos([throwing],[]),error=>error===failure);
 });
+
+test('local feed reference becomes missing if pool retention removes its source row', () => {
+  const { pruneExpiredPhotos } = require('./poolRetention.js');
+  const photo = { url: 'fixture', localReferenceId: 'fixture-id', addedAt: '2020-01-01T00:00:00Z', loved: false };
+  const reference = { source: 'local', id: 'fixture-id' };
+  const owner = rows => ({ local: { status: 'available', collections: { Fixture: rows } } });
+  assert.equal(resolveManualMembers([reference], owner([photo]))[0].status, 'resolved');
+  const retained = pruneExpiredPhotos('2026-12-07T00:00:00Z', { retentionDays: 30 })([photo]);
+  assert.equal(resolveManualMembers([reference], owner(retained))[0].status, 'missing');
+});

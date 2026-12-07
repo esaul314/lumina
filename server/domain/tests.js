@@ -3511,7 +3511,6 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     const decodeThemeCommand = findSocketStatePatchDecode('change-theme');
     const decodeIntervalCommand = findSocketStatePatchDecode('change-interval');
     const decodeAlignWeatherCommand = findSocketStatePatchDecode('toggle-align-weather');
-    const decodeManualLocationCommand = findSocketStatePatchDecode('update-manual-location');
 
     assert.deepStrictEqual(decodeWidgetCommand({ widgetName: 'clock', visible: 0 }), {
       type: 'patch-state',
@@ -3537,13 +3536,13 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
         alignWeather: true
       }
     });
-    assert.deepStrictEqual(decodeManualLocationCommand({
+    assert.deepStrictEqual(decodeStatePatchCommand({ manualLocation: {
       lat: '45.50',
       lon: '-73.57',
       city: ' Verdun ',
       regionName: ' Quebec ',
       country: ' Canada '
-    }), {
+    } }), {
       type: 'patch-state',
       payload: {
         manualLocation: {
@@ -3557,17 +3556,9 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     });
   });
 
-  assertTest('shared socket state-patch specs reject invalid enum and percent payloads', () => {
-    const decodeScaleModeCommand = findSocketStatePatchDecode('change-scale-mode');
+  assertTest('current night-percentage socket rejects invalid percentages', () => {
     const decodeNightPercentageCommand = findSocketStatePatchDecode('change-night-percentage');
 
-    assert.deepStrictEqual(decodeScaleModeCommand('contain'), {
-      type: 'patch-state',
-      payload: {
-        scaleMode: 'contain'
-      }
-    });
-    assert.strictEqual(decodeScaleModeCommand('stretch'), null);
     assert.deepStrictEqual(decodeNightPercentageCommand(25), {
       type: 'patch-state',
       payload: {

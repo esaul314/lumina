@@ -354,12 +354,6 @@ const buildBooleanFieldPatch = curry((field, value) => ({
   [field]: Boolean(value)
 }));
 
-const buildEnumFieldPatch = curry((field, allowedValues, value) => (
-  allowedValues.includes(value)
-    ? { [field]: value }
-    : null
-));
-
 const buildFiniteNumberFieldPatch = curry((field, value) => (
   Number.isFinite(value)
     ? { [field]: value }
@@ -443,16 +437,10 @@ const SOCKET_STATE_PATCH_SPECS = [
   createSocketStatePatchSpec('toggle-align-time', buildBooleanFieldPatch('alignTimeOfDay')),
   createSocketStatePatchSpec('toggle-align-weather', buildBooleanFieldPatch('alignWeather')),
   createSocketStatePatchSpec('toggle-allow-openai-fallback', buildBooleanFieldPatch('allowOpenAiFallback')),
-  createSocketStatePatchSpec('change-scale-mode', buildEnumFieldPatch('scaleMode', ['cover', 'contain'])),
-  createSocketStatePatchSpec('toggle-split-portrait', buildBooleanFieldPatch('splitPortrait')),
-  createSocketStatePatchSpec('change-split-crop', buildPercentFieldPatch('splitCropPercent')),
   createSocketStatePatchSpec('update-vision-config', buildObjectFieldPatch('visionConfig')),
-  createSocketStatePatchSpec('change-unrated-playback-weight', (/** @type {unknown} */ value) => ({ unratedPlaybackWeight: value })),
   createSocketStatePatchSpec('change-night-percentage', buildPercentFieldPatch('nightPercentage')),
   createSocketStatePatchSpec('change-interval', buildFiniteNumberFieldPatch('slideshowInterval')),
-  createSocketStatePatchSpec('change-theme', buildTrimmedStringFieldPatch('theme')),
-  createSocketStatePatchSpec('toggle-auto-location', buildBooleanFieldPatch('autoLocation')),
-  createSocketStatePatchSpec('update-manual-location', buildObjectFieldPatch('manualLocation'))
+  createSocketStatePatchSpec('change-theme', buildTrimmedStringFieldPatch('theme'))
 ];
 
 /** @type {CommandDecoder} */
@@ -880,7 +868,6 @@ module.exports = {
   STATE_PATCH_FIELDS,
   createStatePatchCommandDecoder,
   buildBooleanFieldPatch,
-  buildEnumFieldPatch,
   buildFiniteNumberFieldPatch,
   buildObjectFieldPatch,
   buildPercentFieldPatch,

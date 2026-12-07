@@ -63,9 +63,16 @@ const resolveScopedSelection = async item => {
   if (source.members.every(member => member.reference.source === 'google')) {
     return {members:await resolveSelection([item])};
   }
-  if (!source.members.every(member => member.reference.source === 'local') || typeof item.pool !== 'string' || !item.pool) {
-    throw new Error('Source feed unavailable.');
+  if (!source.members.every(member => member.reference.source === 'local')) {
+    const result = await request(endpoint + '/resolve-manual-selection', {method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({id,url:item.url})});
+    if (result?.capability !== 'manual-selection-v1' || !result.reference || !['local','google'].includes(result.reference.source)
+      || typeof result.reference.id !== 'string' || !result.reference.id.trim()
+      || (result.reference.source === 'local' ? !validId(result.reference.id) || !/^[a-f0-9]{64}$/.test(result.sourceExpected)
+        : result.sourceExpected !== undefined)) throw new Error('Source feed selection changed.');
+    return {members:[result.reference],...(result.sourceExpected ? {sourceExpected:result.sourceExpected} : {})};
   }
+  if (typeof item.pool !== 'string' || !item.pool) throw new Error('Source feed unavailable.');
   const prepared = await prepareLocalSelection({...item,observedScopeId:`local:${item.pool}`},true);
   const current = await read();
   if (!current.members.some(member => member.reference.source === 'local' && member.reference.id === prepared.reference.id
@@ -101,12 +108,12 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     const data = await request(path);
     if (data?.capability !== 'manual-feeds-v1' || data.id !== feed.id
       || !Array.isArray(data.members) || data.members.some(member => !member || typeof member !== 'object'
-        || !['resolved','missing','ambiguous','unavailable'].includes(member.status))
+        || !['resolved','missing','ambiguous','unavailable'].includes(member.status)
+        || (member.status === 'resolved' && (!Number.isSafeInteger(member.observation?.position) || member.observation.position < 0
+          || (member.reference?.source === 'local' && (typeof member.observation.pool !== 'string' || !member.observation.pool)))))
       || !validStoredReferences(data.members) || !(data.visibleCount === null && data.exclusionReasons === null
         || (Number.isSafeInteger(data.visibleCount) && data.visibleCount >= 0 && data.visibleCount <= data.members.length
           && data.members.every(member => member.status === 'resolved')
-          && (data.members.every(member => member.reference.source === 'google')
-            || data.members.every(member => member.reference.source === 'local'))
           && validExclusionReasons(data.exclusionReasons, data.members.length - data.visibleCount)))) {
       throw new Error('References unavailable.');
     }
@@ -193,16 +200,9 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       if (current?.capability !== 'manual-feeds-v1' || current.id !== feed.id || !validStoredReferences(current.members)) {
         throw new Error('Feed unavailable.');
       }
-      if (mode === 'add' && localEligible && current.members.some(member => member.reference.source !== 'local')) {
-        setStatus('Local and Google photos cannot be mixed in a feed.'); return;
-      }
       const scoped = items.length === 1 && isManualScope(items[0].observedScopeId) ? await resolveScopedSelection(items[0]) : null;
       const prepared = localEligible ? await prepareLocalSelection(items[0],mode !== 'add') : scoped?.sourceExpected ? scoped : null;
       const selectedMembers = scoped ? scoped.members : prepared ? [prepared.reference] : await resolveSelection(items);
-      if (mode === 'add' && ((selectedMembers[0].source === 'local' && current.members.some(member => member.reference.source !== 'local'))
-        || (selectedMembers[0].source === 'google' && current.members.every(member => member.reference.source === 'local')))) {
-        setStatus('Local and Google photos cannot be mixed in a feed.'); return;
-      }
       if (currentKey.current !== key) { setStatus('Selection changed. Review it again.'); return; }
       const present = new Set(current.members.map(({reference}) => JSON.stringify([reference.source,reference.id])));
       if (mode === 'move') {
@@ -297,7 +297,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       const reasons = result.exclusionReasons && Object.entries(result.exclusionReasons)
         .map(([reason,count]) => `${count} ${exclusionLabels[reason]}`).join(' · ');
       setShowCacheCheck(true);
-      setStatus(`${result.resolved} of ${result.count} references resolved. Missing: ${result.missing} · ambiguous: ${result.ambiguous} · source unavailable: ${result.unavailable}.${result.local && result.local !== result.count ? ' This local feed is not supported for playback.' : ''} ${result.visibleCount === null ? 'Feed visibility unavailable.' : `${result.visibleCount} of ${result.count} currently visible in this feed alone.`}${reasons ? ` Excluded: ${reasons}.` : ''} This does not verify photo files or provider connectivity; time, preferences and other feeds can change playback.`);
+      setStatus(`${result.resolved} of ${result.count} references resolved. Missing: ${result.missing} · ambiguous: ${result.ambiguous} · source unavailable: ${result.unavailable}. ${result.visibleCount === null ? 'Feed visibility unavailable.' : `${result.visibleCount} of ${result.count} currently visible in this feed alone.`}${reasons ? ` Excluded: ${reasons}.` : ''} This does not verify photo files or provider connectivity; time, preferences and other feeds can change playback.`);
     } catch { setStatus('Reference status unavailable.'); }
   });
   const inspectCache = () => perform(async () => {
@@ -315,7 +315,6 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     try {
       const result = await checkReferences();
       if (result.resolved !== result.count) { setStatus('Some references are unavailable or ambiguous; nothing selected.'); return; }
-      if (result.local && result.local !== result.count) { setStatus('This local feed is not supported for playback; nothing selected.'); return; }
       const selection = await onPlay(feed.id);
       setStatus(selection.hasPhotos
         ? 'Selected for this session. Photo files and restart persistence are not confirmed.'
@@ -375,7 +374,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
           disabled={pending} onChange={event => setMembershipReview({...membershipReview,position:event.target.value})} /></label>
         <p>Previous/Next use stored order for visible photos; smart playback remains weighted. Saving may change the current photo.</p>
       </> : membershipReview.mode === 'add'
-        ? <p>{membershipReview.members.length} new · {membershipReview.other} already in this feed. Photo files are not checked.</p>
+        ? <p>{membershipReview.members.length} new · {membershipReview.other} already in this feed. Photo files are not checked. References with the same URL appear once in Gallery and playback.</p>
         : <p>{membershipReview.members.length} in this feed · {membershipReview.other} not in this feed.
           Removes only references from this feed; original photos, ratings and comments stay unchanged.</p>}
       {currentKey.current !== membershipReview.key && <p role="alert">Selection changed; cancel and review again.</p>}
@@ -477,12 +476,11 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
       const control = await readFeedControl(id);
       const feed = await request(`${endpoint}/${encodeURIComponent(id)}`);
       if (feed?.capability !== 'manual-feeds-v1' || feed.id !== id || typeof feed.name !== 'string'
-        || !validStoredReferences(feed.members) || feed.members.some(member => member.status !== 'resolved')
-        || !feed.members.every(member => member.reference.source === feed.members[0].reference.source)) throw new Error('Feed unavailable.');
+        || !validStoredReferences(feed.members) || feed.members.some(member => member.status !== 'resolved')) throw new Error('Feed unavailable.');
       // ponytail: an explicit snapshot reuses the existing create and retry path.
       setName(feed.name.length <= 75 ? `${feed.name} copy` : '');
       setState({kind:'duplicate', source:feed.name, members:feed.members.map(member => member.reference), sourceRevision:control.revision});
-    } catch { setState({kind:'error', message:'Cannot duplicate this feed: its photo references must be available, unambiguous and from one source.'}); }
+    } catch { setState({kind:'error', message:'Cannot duplicate this feed: its photo references must be available and unambiguous.'}); }
     finally { busy.current = false; }
   };
   const prepare = async () => {
@@ -507,7 +505,7 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
         ? [(await prepareLocalSelection(items[0])).reference] : scoped ? scoped.selection.members : await resolveSelection(items);
       const payload = { requestId: globalThis.crypto.randomUUID(), name: cleanName, members };
       const preview = await post('/preview', payload);
-      if (draft?.members[0].source === 'local' && typeof preview?.revision === 'string'
+      if (draft?.members.some(member => member.source === 'local') && typeof preview?.revision === 'string'
         && !preview.revision.startsWith(`${draft.sourceRevision}.`)) {
         const error = new Error('Feed list changed. Cancel this copy and duplicate the feed again.');
         error.code = 'source-changed';
@@ -517,7 +515,7 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
         || preview.reason !== null || typeof preview.revision !== 'string' || !preview.revision || preview.revision.length > 128 || !Array.isArray(preview.members) || preview.members.length !== payload.members.length
         || preview.members.some((row, index) => row.status !== 'resolved' || row.reference?.source !== payload.members[index].source
           || row.reference?.id !== payload.members[index].id)
-        || (scoped?.selection.sourceExpected && preview.revision !== `${scoped.control.revision}.${scoped.selection.sourceExpected}`)) {
+        || (scoped && preview.revision !== `${scoped.control.revision}${scoped.selection.sourceExpected ? `.${scoped.selection.sourceExpected}` : ''}`)) {
         throw new Error('Selection unavailable.');
       }
       if (preparedKey !== null && currentKey.current !== preparedKey) throw new Error('Selection changed.');
@@ -565,6 +563,7 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
   return <section className="gallery-manual-feed" aria-label="Create manual feed">
     <h4>Create a manual feed</h4>
     <p>Select Google-cache photos or one local photo. Saving stores references, not photo files; new feeds start with playback disabled.</p>
+    <p>A local pool’s retention rules may remove a photo. A feed reference does not keep it in the source pool.</p>
     {localEligible && <p>Adding a local photo may add a persistent reference even if you discard the preview. Removing or reordering a reference does not assign one or delete the photo.</p>}
     <details><summary>Saved manual feeds</summary>
       <button type="button" onClick={refresh}>Refresh saved feeds</button>

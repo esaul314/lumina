@@ -801,7 +801,6 @@ async function runClientStateTests({
     }
   });
   await statePatchHarness.socketHandlers['change-theme'](' Cosmic Night ');
-  await statePatchHarness.socketHandlers['toggle-auto-location'](true);
   await statePatchHarness.socketHandlers['toggle-widget']({ widgetName: 'clock', visible: 0 });
 
   assertTest('socket state-patch listener specs dispatch shared patch-state commands declaratively', () => {
@@ -810,12 +809,6 @@ async function runClientStateTests({
         type: 'patch-state',
         payload: {
           theme: 'Cosmic Night'
-        }
-      },
-      {
-        type: 'patch-state',
-        payload: {
-          autoLocation: true
         }
       },
       {

@@ -1264,6 +1264,17 @@ for (const setting of ['qrcode', 'blueLightFilter', 'unratedPlaybackWeight']) {
   }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode:false, blueLightFilter:false }, unratedPlaybackWeight:10 } }));
 }
 
+test('manual and automatic location settings survive a REST save and reconstruction', () => withBadgeFixture(async f => {
+  const manualLocation = { lat: 45.5, lon: -73.6, city: 'Fixture City', regionName: 'Fixture Region', country: 'Fixture Country' };
+  const result = await f.patch({ autoLocation: false, manualLocation });
+  assert.equal(result.status, 200);
+  assert.equal(f.disk().locationSettings.autoLocation, false);
+  assert.deepEqual(f.disk().locationSettings.manualLocation, manualLocation);
+  const restored = f.reconstruct().state;
+  assert.equal(restored.autoLocation, false);
+  assert.deepEqual(restored.manualLocation, manualLocation);
+}, { raw: { feeds: { A: [{ url: 'fixture-photo' }] }, locationSettings: { autoLocation: true, manualLocation: {} } } }));
+
 test('weather location save protects duplicate memberships and retries after refusal and disk failure', () => withBadgeFixture(async f => {
   const clean = f.disk(), duplicate = structuredClone(clean);
   duplicate.feeds.B = [{ ...duplicate.feeds.A[0], title: 'Other occurrence' }];
@@ -1560,21 +1571,19 @@ for (const [field, beforeValue, desired] of [
   }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, [field]: beforeValue } }));
 }
 
-for (const [field, event, beforeValue, desired] of [
-  ['scaleMode', 'change-scale-mode', 'cover', 'contain'],
-  ['splitPortrait', 'toggle-split-portrait', false, true]
+for (const [field, beforeValue, desired] of [
+  ['scaleMode', 'cover', 'contain'],
+  ['splitPortrait', false, true]
 ]) {
-  test(`layout guard: ${field} registered socket contains failures and identical retry persists`, () => withBadgeFixture(async f => {
+  test(`layout guard: ${field} REST reports failures and identical retry persists`, () => withBadgeFixture(async f => {
     const oldBytes = fs.readFileSync(f.jsonPath);
     f.fail(true);
-    f.listeners.get(event)(desired);
-    await new Promise(setImmediate);
+    assert.equal((await f.patch({ [field]: desired })).status, 500);
     assert.equal(f.h.state[field], desired);
     assert.deepEqual(fs.readFileSync(f.jsonPath), oldBytes);
     f.fail(false);
     const writes = f.writes();
-    f.listeners.get(event)(desired);
-    await new Promise(setImmediate);
+    assert.equal((await f.patch({ [field]: desired })).status, 200);
     assert.equal(f.writes(), writes + 1);
     assert.equal(f.disk()[field], desired);
     assert.equal(f.reconstruct().state[field], desired);
@@ -1622,13 +1631,13 @@ for (const value of [0, 100]) {
   },{raw:{feeds:{A:[{url:'old-fixture'}]},splitCropPercent:50}}));
 }
 
-test('split crop guard: registered socket failure and identical retry persist', () => withBadgeFixture(async f => {
+test('split crop guard: REST failure and identical retry persist', () => withBadgeFixture(async f => {
   const before=fs.readFileSync(f.jsonPath);f.fail(true);
-  f.listeners.get('change-split-crop')(75);await new Promise(setImmediate);
+  assert.equal((await f.patch({splitCropPercent:75})).status,500);
   assert.equal(f.h.state.splitCropPercent,75);
   assert.deepEqual(fs.readFileSync(f.jsonPath),before);
   f.fail(false);const writes=f.writes();
-  f.listeners.get('change-split-crop')(75);await new Promise(setImmediate);
+  assert.equal((await f.patch({splitCropPercent:75})).status,200);
   assert.equal(f.writes(),writes+1);
   assert.equal(f.disk().splitCropPercent,75);
 },{raw:{feeds:{A:[{url:'old-fixture'}]},splitCropPercent:50}}));
@@ -2350,7 +2359,7 @@ const weightRoundtrip = async f => {
 test('unrated preference actual REST disk/cold-process roundtrip and unrelated save preserve value', () => withBadgeFixture(weightRoundtrip));
 test('disabled writer fails the same unrated durable oracle', () => assert.rejects(withBadgeFixture(weightRoundtrip, { disabledWriter: true }), assert.AssertionError));
 test('old weight writer fails the same unrated durable oracle', () => assert.rejects(withBadgeFixture(weightRoundtrip, { oldWeight: true }), assert.AssertionError));
-test('unrated preference validates exact numbers and strict identical retry through actual HTTP/socket registration', () => withBadgeFixture(async f => {
+test('unrated preference validates exact numbers and strict identical retry through actual HTTP', () => withBadgeFixture(async f => {
   for (const value of [null, false, '4', 1, 11, 2.5]) {
     assert.equal((await f.patch({ unratedPlaybackWeight: value })).status, 400);
     assert.equal(f.writes(), 0);
@@ -2362,18 +2371,9 @@ test('unrated preference validates exact numbers and strict identical retry thro
   f.fail(false);
   assert.equal((await f.patch({ unratedPlaybackWeight: 2 })).status, 200);
   assert.equal(f.disk().unratedPlaybackWeight, 2);
-  f.fail(true);
-  f.listeners.get('change-unrated-playback-weight')(7);
-  await new Promise(setImmediate);
-  assert.equal(f.h.state.unratedPlaybackWeight, 7);
-  assert.equal(f.disk().unratedPlaybackWeight, 2);
-  f.fail(false);
-  f.listeners.get('change-unrated-playback-weight')(7);
-  await new Promise(setImmediate);
+  assert.equal((await f.patch({ unratedPlaybackWeight: 7 })).status, 200);
   assert.equal(f.disk().unratedPlaybackWeight, 7);
   assert.equal(f.reconstruct().state.unratedPlaybackWeight, 7);
-  const count = f.writes(); f.listeners.get('change-unrated-playback-weight')('8'); await new Promise(setImmediate);
-  assert.equal(f.writes(), count);
 }));
 test('unrated preference cold defaults malformed persisted values to10 and retains both bounds', async () => {
   for (const value of [undefined,null,'2',1,11,2.5,2,10]) await withBadgeFixture(async f => {
@@ -3769,11 +3769,13 @@ test('local addition rejects changed saved data through real app owner wiring', 
   const {projectPhotoCuration}=require('./domain/photoCuration.js');
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-local-append-app-'));
   const collections={A:photos(2)}, ids=[randomUUID(),randomUUID()];
+  const googleUrl='/api/google-photos/media/mixed-owner?w=200';
+  const googleItems=[{id:'mixed-owner',url:googleUrl}];
   let saved, googleCacheUnavailable=false;
   const h=appFixture('test',{realTransport:true,realApp:true,port:0,realPlayback:true,
     failAt:{googleCacheRead:()=>{if(googleCacheUnavailable)throw new Error('Google cache unavailable');}},
     extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
-    snapshotLoader:()=>({collections,persistedState:{}}),googleIdentityReader:()=>[],
+    snapshotLoader:()=>({collections,persistedState:{}}),googleIdentityReader:()=>googleItems,
     curationCodec:{
       prepareLocalReference:(options,selection)=>options.withLocalReferenceInventory(()=>{
         const index=selection.url==='photo-0'?0:1;
@@ -3795,6 +3797,22 @@ test('local addition rejects changed saved data through real app owner wiring', 
   const preview=await (await post('/api/admin/manual-feeds/preview',payload)).json();
   const created=await (await post('/api/admin/manual-feeds',{...payload,expected:preview.revision})).json();
   const second=await prepare(1);
+  const mixed={requestId:randomUUID(),name:'Mixed owner wiring',members:[{source:'google',id:'mixed-owner'},first.reference]};
+  const mixedPreview=await (await post('/api/admin/manual-feeds/preview',mixed)).json();
+  assert.equal(mixedPreview.canCreate,true);
+  saved.A[0].url='independently-changed-before-mixed-create';
+  const staleMixed=await post('/api/admin/manual-feeds',{...mixed,expected:mixedPreview.revision});
+  assert.equal(staleMixed.status,409);assert.equal((await staleMixed.json()).code,'preview-conflict');
+  saved=structuredClone(collections);
+  const acceptedMixed=await post('/api/admin/manual-feeds',{...mixed,expected:mixedPreview.revision});
+  assert.equal(acceptedMixed.status,201);const mixedFeed=await acceptedMixed.json();
+  const beforeSelection=structuredClone(collections);
+  const resolve=url=>post('/api/admin/manual-feeds/resolve-manual-selection',{id:mixedFeed.id,url});
+  const localResolved=await resolve('photo-0');assert.equal(localResolved.status,200);
+  const localSelection=await localResolved.json();assert.deepEqual(localSelection.reference,first.reference);assert.match(localSelection.sourceExpected,/^[a-f0-9]{64}$/);
+  const googleResolved=await resolve(googleUrl);assert.equal(googleResolved.status,200);
+  assert.deepEqual((await googleResolved.json()).reference,{source:'google',id:'mixed-owner'});
+  assert.deepEqual(collections,beforeSelection,'resolving mixed members does not change source rows');
   const single={requestId:randomUUID(),name:'Single local copy',members:[first.reference]};
   const singlePreview=await (await post('/api/admin/manual-feeds/preview',single)).json();
   saved.A[0].url='independently-changed-before-single-create';

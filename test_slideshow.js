@@ -15,7 +15,7 @@ const { Server } = require('socket.io');
 const { chromium, expect } = require('@playwright/test');
 const { createDomainDispatcher } = require('./server/domain/dispatch.js');
 const { buildDomainState, buildSnapshot } = require('./server/domain/snapshot.js');
-const { SOCKET_DURABLE_COMMAND_SPECS, SOCKET_STATE_PATCH_SPECS, decodeStatePatchCommand } = require('./server/domain/commands.js');
+const { SOCKET_DURABLE_COMMAND_SPECS, decodeStatePatchCommand } = require('./server/domain/commands.js');
 
 // Keep captures with this run's isolated assets, never overwrite another review.
 const captureDirectory = process.env.LUMINA_TEST_ARTIFACTS || path.join(__dirname, '.agents/instruction-archives/browser');
@@ -53,7 +53,7 @@ function createFixtureCodec(directory, control = {}) {
   return module.exports;
 }
 
-async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, actualLayoutSockets = false, strictPhotoEdits = false, strictPoolDeletion = false, manualFeeds = false, googlePhotos = [], observeActivePhoto = false, emptyPlayback = false } = {}) {
+async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, strictPhotoEdits = false, strictPoolDeletion = false, manualFeeds = false, googlePhotos = [], observeActivePhoto = false, emptyPlayback = false } = {}) {
   const app = express();
   const server = http.createServer(app);
   // Clock jumps must not simulate Socket.IO heartbeat failure.
@@ -282,8 +282,8 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     for (const event of ['change-scale-mode', 'toggle-split-portrait', 'toggle-align-time', 'toggle-align-weather', 'change-split-crop', 'change-night-percentage', 'change-theme', 'change-category']) {
       socket.on(event, payload => events.push({ event, payload }));
     }
-    const supported = new Set(['next-photo', 'mark-photo-broken', 'report-photo-metadata', ...(actualLayoutSockets ? ['change-scale-mode', 'toggle-split-portrait', 'change-split-crop'] : [])]);
-    [...SOCKET_DURABLE_COMMAND_SPECS, ...(actualLayoutSockets ? SOCKET_STATE_PATCH_SPECS : [])].filter(spec => supported.has(spec.event)).forEach(spec => {
+    const supported = new Set(['next-photo', 'mark-photo-broken', 'report-photo-metadata']);
+    SOCKET_DURABLE_COMMAND_SPECS.filter(spec => supported.has(spec.event)).forEach(spec => {
       socket.on(spec.event, payload => {
         events.push({ event: spec.event, payload });
         const command = spec.decode(payload);
@@ -4148,6 +4148,7 @@ async function runLocalManualFeed(browser) {
       await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
       await gallery.getByRole('button',{name:'Review selection'}).click();
       const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await expect(creator).toContainText('A local pool’s retention rules may remove a photo');
       await expect(creator).toContainText('may add a persistent reference');
       await creator.getByLabel('Feed name').fill('Local fixture feed');
       await creator.getByRole('button',{name:'Prepare local photo and preview'}).click();
@@ -4283,7 +4284,106 @@ async function runLocalManualFeed(browser) {
       assert.equal(JSON.stringify(fixture.readPersisted()),sourceBeforeCopy,'stale scoped preview never changes source metadata');
     } finally { await remote.close(); }
   }, landscapePhotos(), {manualFeeds:true});
-  console.log('PASS: local manual feed create, add, reorder, remove, missing-reference recovery and Gallery');
+  await withFixture(browser,async ({page,fixture})=>{
+    const remote=await page.context().newPage();
+    try {
+      await remote.setViewportSize({width:320,height:800});
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByLabel('Feed name').fill('Mixed journey');
+      await creator.getByRole('button',{name:'Prepare local photo and preview'}).click();
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator).toContainText('Mixed journey saved with playback disabled');
+      const feed=fixture.manualDb.prepare('SELECT id FROM manual_feeds WHERE name=?').get('Mixed journey');
+      await creator.getByText('Saved manual feeds').click();
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await gallery.getByLabel('Library').selectOption('google-cache');
+      await gallery.getByRole('checkbox',{name:'Select Mixed Google',exact:true}).check();
+      await creator.getByRole('button',{name:'Review adding selection to Mixed journey',exact:true}).click();
+      await expect(creator).toContainText('References with the same URL appear once in Gallery and playback.');
+      await creator.getByRole('button',{name:'Add reviewed photos'}).click();
+      await expect(creator).toContainText('Added 1 photo reference');
+      const members=fixture.manualDb.prepare('SELECT source,source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id);
+      assert.deepEqual(members.map(row=>row.source),['local','google']);
+      const response=await remote.request.get(fixture.url+'/api/admin/permanent-gallery?scope='+encodeURIComponent('manual:'+feed.id));
+      assert.equal(response.status(),200);
+      assert.deepEqual((await response.json()).photos.map(row=>row.pool),['Fixture','Google Photos']);
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await gallery.getByLabel('Library').selectOption('manual:'+feed.id);
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await creator.getByRole('button',{name:'Review ordering selection in Mixed journey',exact:true}).click();
+      await expect(creator).toContainText('Selected photo: position 1 of 2.');
+      await creator.getByLabel('Move to position').fill('2');
+      await creator.getByRole('button',{name:'Save photo order'}).click();
+      await expect(creator).toContainText('Moved the selected reference to position 2');
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await gallery.getByRole('checkbox',{name:'Select Mixed Google',exact:true}).check();
+      await creator.getByLabel('Feed name').fill('Stale mixed scoped copy');
+      let changedDuringPreview=false;
+      await remote.route('**/api/admin/manual-feeds/preview',async route=>{
+        const endpoint=fixture.url+'/api/admin/manual-feeds/'+feed.id, headers={Origin:new URL(fixture.url).origin};
+        const control=await (await remote.request.get(endpoint+'/playback')).json();
+        const renamed=await remote.request.patch(endpoint,{headers,data:{name:'Mixed temporarily renamed',expectedRevision:control.revision}});
+        assert.equal(renamed.status(),200);
+        assert.equal((await remote.request.patch(endpoint,{headers,data:{name:'Mixed journey',expectedRevision:(await renamed.json()).revision}})).status(),200);
+        changedDuringPreview=true; await route.continue();
+      });
+      try {
+        await creator.getByRole('button',{name:'Preview manual feed'}).click();
+        await expect(creator.getByText('Preview unavailable. Check the name and photo references, then retry.',{exact:true})).toBeVisible();
+      } finally {await remote.unroute('**/api/admin/manual-feeds/preview');}
+      assert.equal(changedDuringPreview,true);
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds WHERE name=?').get('Stale mixed scoped copy').n,0);
+      await creator.getByRole('button',{name:'Review ordering selection in Mixed journey',exact:true}).click();
+      await expect(creator).toContainText('Selected photo: position 1 of 2.');
+      await creator.getByLabel('Move to position').fill('2');
+      await creator.getByRole('button',{name:'Save photo order'}).click();
+      await expect(creator).toContainText('Moved the selected reference to position 2');
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await gallery.getByLabel('Library').selectOption('google-cache');
+      await gallery.getByRole('checkbox',{name:'Select Mixed Google',exact:true}).check();
+      await creator.getByRole('button',{name:'Check references for Mixed journey',exact:true}).click();
+      await expect(creator).toContainText('2 of 2 references resolved');
+      await expect(creator).not.toContainText('This local feed is not supported for playback');
+      await creator.getByRole('button',{name:'Enable playback for Mixed journey',exact:true}).click();
+      await expect(creator).toContainText('Playback enabled');
+      await creator.getByRole('button',{name:'Play only Mixed journey',exact:true}).click();
+      await expect(creator).toContainText('Selected for this session.');
+      assert.equal(fixture.state.currentCategory,'manual:'+feed.id);
+      await creator.getByRole('button',{name:'Review ordering selection in Mixed journey',exact:true}).click();
+      await creator.getByLabel('Move to position').fill('1');
+      await creator.getByRole('button',{name:'Save photo order'}).click();
+      await expect(creator).toContainText('Moved the selected reference to position 1');
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id).map(row=>row.source),['google','local']);
+      await creator.getByRole('button',{name:'Duplicate Mixed journey',exact:true}).click();
+      const endpoint=fixture.url+'/api/admin/manual-feeds/'+feed.id, headers={Origin:new URL(fixture.url).origin};
+      const control=await (await remote.request.get(endpoint+'/playback')).json();
+      const renamed=await remote.request.patch(endpoint,{headers,data:{name:'Mixed renamed',expectedRevision:control.revision}});
+      assert.equal(renamed.status(),200);
+      assert.equal((await remote.request.patch(endpoint,{headers,data:{name:'Mixed journey',expectedRevision:(await renamed.json()).revision}})).status(),200);
+      await creator.getByRole('button',{name:'Preview manual feed'}).click();
+      await expect(creator.getByRole('alert')).toContainText('Feed list changed. Cancel this copy and duplicate the feed again.');
+      await creator.getByRole('button',{name:'Cancel duplicate'}).click();
+      await creator.getByRole('button',{name:'Duplicate Mixed journey',exact:true}).click();
+      await creator.getByRole('button',{name:'Preview manual feed'}).click();
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator).toContainText('Mixed journey copy saved with playback disabled');
+      const copy=fixture.manualDb.prepare('SELECT id,playback_enabled FROM manual_feeds WHERE name=?').get('Mixed journey copy');
+      assert.equal(copy.playback_enabled,0);
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(copy.id).map(row=>row.source),['google','local']);
+      await creator.getByRole('button',{name:'Review removing selection from Mixed journey',exact:true}).click();
+      await creator.getByRole('button',{name:'Remove from this feed',exact:true}).click();
+      await expect(creator).toContainText('Removed 1 photo reference');
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id).map(row=>row.source),['local']);
+    } finally {await remote.close();}
+  },landscapePhotos(),{manualFeeds:true,googlePhotos:[{id:'mixed-google',url:'/api/google-photos/media/mixed-google?w=2560',title:'Mixed Google',loved:true}]});
+  console.log('PASS: local manual feed create, add, reorder, remove, missing-reference recovery, mixed addition and Gallery');
 }
 
 async function runGalleryManualFeeds(browser) {
@@ -4632,9 +4732,9 @@ async function runGalleryManualFeeds(browser) {
         await route.fulfill({response,json:body});
       });
       await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
-      await expect(feed.getByRole('status')).toContainText('This local feed is not supported for playback');
+      await expect(feed.getByRole('status')).toContainText('Reference status unavailable');
       await feed.getByRole('button',{name:'Play only Renamed set'}).click();
-      await expect(feed.getByRole('status')).toContainText('This local feed is not supported for playback; nothing selected');
+      await expect(feed.getByRole('status')).toContainText('Selection not confirmed');
       assert.equal(fixture.state.currentCategory,'Fixture'); assert.equal(fixture.count('change-category'),0);
       await remote.unroute(savedFeedRead);
       await remote.route(savedFeedRead,async route=>{
@@ -6415,6 +6515,7 @@ async function runGalleryBatchRating(browser) {
       fixture.curationExternal.push({...fixture.collections.Fixture[2]});
       await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
       await batch.locator('summary').click();
+      await expect(batch).toContainText('There is no Undo for these changes.');
       await batch.getByLabel('Batch score').selectOption('9');
       await review();
       await expect(row('p1')).toContainText('Ready');
@@ -8415,7 +8516,7 @@ async function runSplitCropSave(browser) {
         await expect(area.getByText(/Draft — not saved/)).toBeVisible();
         assert.equal(fixture.events.filter(e=>e.event==='change-split-crop').length,0,'no slider socket writes or replay');
       } finally {if(view!==page)await view.close();}
-    },landscapePhotos(),{actualStateRoute:true,actualLayoutSockets:true});
+    },landscapePhotos(),{actualStateRoute:true});
   }
   console.log('PASS: split crop draft, durable save, failure and concurrency in both interfaces');
 }
@@ -8500,7 +8601,7 @@ async function runDashboardLayoutSave(browser) {
       assert.equal(fixture.readPersisted().scaleMode,'contain','late HTTP receipt must not replace a newer socket observation');
     } finally {releaseOld();await page.unroute('**/api/state');}
     assert.equal(fixture.events.filter(e=>e.event==='change-scale-mode'||e.event==='toggle-split-portrait').length,0,'no legacy socket writes or reconnect replay');
-  },landscapePhotos(),{actualStateRoute:true,actualLayoutSockets:true});
+  },landscapePhotos(),{actualStateRoute:true});
   console.log('PASS: Dashboard layout failures, duplicate preservation and explicit retry');
 }
 
