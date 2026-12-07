@@ -565,6 +565,7 @@ export default function ManualFeedCreator({ items, selectedCategories = [], onPl
   return <section className="gallery-manual-feed" aria-label="Create manual feed">
     <h4>Create a manual feed</h4>
     <p>Select Google-cache photos or one local photo. Saving stores references, not photo files; new feeds start with playback disabled.</p>
+    <p>A local pool’s retention rules may remove a photo. A feed reference does not keep it in the source pool.</p>
     {localEligible && <p>Adding a local photo may add a persistent reference even if you discard the preview. Removing or reordering a reference does not assign one or delete the photo.</p>}
     <details><summary>Saved manual feeds</summary>
       <button type="button" onClick={refresh}>Refresh saved feeds</button>

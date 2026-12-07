@@ -4148,6 +4148,7 @@ async function runLocalManualFeed(browser) {
       await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
       await gallery.getByRole('button',{name:'Review selection'}).click();
       const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await expect(creator).toContainText('A local pool’s retention rules may remove a photo');
       await expect(creator).toContainText('may add a persistent reference');
       await creator.getByLabel('Feed name').fill('Local fixture feed');
       await creator.getByRole('button',{name:'Prepare local photo and preview'}).click();
