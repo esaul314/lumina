@@ -953,3 +953,41 @@ test('a create with a lost commit acknowledgement invalidates old control revisi
   assert.throws(() => store.setPlaybackControl(first.id, true, stale, () => true), {code:'playback-conflict'});
   assert.equal(store.create(second, () => assert.fail('committed retry must not revalidate')).reconciled, true);
 });
+
+
+test('missing local replacement preserves ordinal, other references and disabled state at capacity', t => {
+  const {randomUUID}=require('node:crypto'),{store}=fixture(t);
+  const old={source:'local',id:randomUUID()}, replacement={source:'local',id:randomUUID()};
+  const others=Array.from({length:199},(_,index)=>({source:'google',id:'google-'+index}));
+  const made=store.create({requestId:randomUUID(),name:'Full',members:[...others.slice(0,80),old,...others.slice(80)]},allowFixtureSources);
+  const before=store.read(made.id), revision=store.readPlaybackControl(made.id).revision;
+  let checked=false;
+  const result=store.replaceMissingLocal(made.id,old,replacement,revision,(a,b)=>{checked=true;assert.deepEqual([a,b],[old,replacement]);return true;});
+  assert.equal(checked,true);assert.equal(result.position,81);assert.equal(result.total,200);
+  assert.deepEqual(store.read(made.id),{...before,members:before.members.map(member=>member.id===old.id ? replacement : member)});
+  assert.throws(()=>store.replaceMissingLocal(made.id,replacement,old,revision,()=>true),{code:'playback-conflict'});
+});
+
+test('missing local replacement refuses collisions and validator failure without a partial write', t => {
+  const {randomUUID}=require('node:crypto'),{db,store}=fixture(t);
+  const old={source:'local',id:randomUUID()}, existing={source:'local',id:randomUUID()}, replacement={source:'local',id:randomUUID()};
+  const made=store.create({requestId:randomUUID(),name:'Small',members:[old,existing]},allowFixtureSources);
+  const before=store.read(made.id), revision=store.readPlaybackControl(made.id).revision;
+  assert.throws(()=>store.replaceMissingLocal(made.id,old,existing,revision,()=>true),{code:'member-conflict'});
+  assert.throws(()=>store.replaceMissingLocal(made.id,old,replacement,revision,()=>false),{code:'preview-conflict'});
+  assert.throws(()=>store.replaceMissingLocal(made.id,old,old,revision,()=>true),{code:'invalid'});
+  assert.deepEqual(store.read(made.id),before);
+  db.exec("CREATE TRIGGER reject_replace BEFORE UPDATE ON manual_feed_members BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;");
+  assert.throws(()=>store.replaceMissingLocal(made.id,old,replacement,revision,()=>true),/fixture failure/);
+  assert.deepEqual(store.read(made.id),before);
+});
+
+test('missing local replacement rejects asynchronous validation and contains rejection', async t => {
+  const {randomUUID}=require('node:crypto'),{store}=fixture(t);
+  const old={source:'local',id:randomUUID()},replacement={source:'local',id:randomUUID()};
+  const made=store.create({requestId:randomUUID(),name:'Async',members:[old]},allowFixtureSources);
+  const revision=store.readPlaybackControl(made.id).revision;
+  assert.throws(()=>store.replaceMissingLocal(made.id,old,replacement,revision,()=>Promise.reject(new Error('private'))),{code:'preview-conflict'});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(store.read(made.id).members,[old]);
+});

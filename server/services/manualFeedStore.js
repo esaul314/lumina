@@ -345,6 +345,34 @@ const initializeManualFeedStore = db => {
     });
   };
 
+  /** Replace one missing local reference in place under the feed revision.
+   * The caller confirms both source observations within the same writer admission. */
+  const replaceMissingLocal = (id, missing, replacement, expected, validate) => {
+    const oldMember = decodeEditableMembers([missing]), newMember = decodeEditableMembers([replacement]);
+    if (!oldMember || !newMember || oldMember[0].source !== 'local' || newMember[0].source !== 'local'
+      || oldMember[0].id === newMember[0].id || typeof expected !== 'string' || !expected || expected.length > 128
+      || typeof validate !== 'function') {
+      throw Object.assign(new Error('Invalid manual feed replacement.'), {code:'invalid'});
+    }
+    return withImmediate(() => {
+      const current = controlRow(id);
+      if (!current) throw Object.assign(new Error('Manual feed not found.'), {code:'not-found'});
+      if (current.revision !== expected) throw Object.assign(new Error('Manual feed changed.'), {code:'playback-conflict'});
+      const saved = read(id);
+      const position = saved.members.findIndex(member => member.source === 'local' && member.id === oldMember[0].id);
+      if (position < 0 || saved.members.some(member => member.source === 'local' && member.id === newMember[0].id)) {
+        throw Object.assign(new Error('Manual feed member changed.'), {code:'member-conflict'});
+      }
+      const accepted = validate(oldMember[0], newMember[0]);
+      if (accepted && typeof accepted.then === 'function') Promise.resolve(accepted).catch(() => {});
+      if (accepted !== true) throw Object.assign(new Error('Local selection changed.'), {code:'preview-conflict'});
+      const result = db.prepare('UPDATE manual_feed_members SET source_id = ? WHERE feed_id = ? AND ordinal = ?')
+        .run(newMember[0].id, id, position);
+      if (result.changes !== 1) throw new Error('Manual feed replacement unconfirmed.');
+      return {id, position:position + 1, total:saved.members.length, revision:controlRevision()};
+    });
+  };
+
   /** Move one exact reference; all other members retain their order. */
   const moveMember = (id, input, position, expected, validate) => {
     const members = decodeEditableMembers([input]);
@@ -416,7 +444,7 @@ const initializeManualFeedStore = db => {
     }
   };
 
-  return { create, read, list, readEnabled, withCreatePreview, withLocalReferenceInventory, readPlaybackControl, setPlaybackControl, rename, append, removeMembers, moveMember, deleteFeed };
+  return { create, read, list, readEnabled, withCreatePreview, withLocalReferenceInventory, readPlaybackControl, setPlaybackControl, rename, append, removeMembers, replaceMissingLocal, moveMember, deleteFeed };
 };
 
 /** Open the fixed store name in a pre-existing private directory.
