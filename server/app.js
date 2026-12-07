@@ -416,7 +416,7 @@ function createApplication() {
         return { scopes: [], photos: [] };
       }
     };
-    const service = Object.fromEntries(['list', 'read', 'preview', 'create', 'prepareLocalSelection', 'resolveGoogleSelection', 'readPlaybackControl', 'setPlaybackControl', 'rename', 'append', 'removeMembers', 'moveMember', 'deleteFeed']
+    const service = Object.fromEntries(['list', 'read', 'preview', 'create', 'prepareLocalSelection', 'resolveGoogleSelection', 'resolveManualSelection', 'readPlaybackControl', 'setPlaybackControl', 'rename', 'append', 'removeMembers', 'moveMember', 'deleteFeed']
       .map(method => [method, (...args) => getManualFeedOwner()[method](...args)]));
     // ponytail: an observation must not initialize a previously unopened store.
     service.inspectCache = id => {
