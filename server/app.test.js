@@ -1402,19 +1402,6 @@ test('pool deletion retries the identical REST request after a failed write', ()
   assert.equal(f.disk().feeds.Target, undefined);
 }, { raw: { feeds: { Target: [{ url: 'old-fixture' }] }, searchKeywords: { Target: ['forest'] } } }));
 
-test('photo edit socket acknowledges duplicate refusal and identical retry', () => withBadgeFixture(async f => {
-  const clean = f.disk(), duplicate = structuredClone(clean);
-  duplicate.feeds.B = [{ ...duplicate.feeds.A[0] }];
-  const original = JSON.stringify(duplicate);
-  fs.writeFileSync(f.jsonPath, original);
-  const emit = () => new Promise(resolve => f.listeners.get('set-photo-crop')({ url: 'old-fixture', cropPercent: 30 }, resolve));
-  assert.deepEqual(await emit(), { success: false });
-  assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), original);
-  fs.writeFileSync(f.jsonPath, JSON.stringify(clean));
-  assert.deepEqual(await emit(), { success: true });
-  assert.equal(f.disk().feeds.A[0].cropPercent, 30);
-}, { raw: { feeds: { A: [{ url: 'old-fixture' }] } } }));
-
 test('photo edit refuses duplicates introduced in memory', () => withBadgeFixture(async f => {
   const original = fs.readFileSync(f.jsonPath);
   f.h.captured.domain.collections.B = [{ ...f.h.captured.domain.collections.A[0] }];

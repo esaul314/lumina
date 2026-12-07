@@ -122,25 +122,6 @@ test('socket setup rejects a missing dispatcher before registering any listener'
   assert.deepEqual(registrations, []);
 });
 
-test('photo edit socket acknowledgement reports failure without exposing error text', async t => {
-  let fail = true;
-  const server = http.createServer();
-  const io = new Server(server);
-  loadSockets(async () => '')({
-    io, state: {}, collections: {}, getLocalIpAddresses: () => [], port: 0,
-    dispatchCommand: async () => { if (fail) throw new Error('private fixture detail'); }
-  });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const client = connect(`http://127.0.0.1:${server.address().port}`, { reconnection: false });
-  t.after(async () => { client.disconnect(); await new Promise(resolve => io.close(resolve)); });
-  await new Promise((resolve, reject) => { client.once('connect', resolve); client.once('connect_error', reject); });
-  const emit = payload => new Promise((resolve, reject) => client.timeout(2000).emit('rate-photo', payload, (error, result) => error ? reject(error) : resolve(result)));
-  assert.deepEqual(await emit({url:'fixture', rating:7}), {success:false});
-  fail = false;
-  assert.deepEqual(await emit({url:'fixture', rating:7}), {success:true});
-  assert.deepEqual(await emit({url:'fixture', rating:20}), {success:false});
-});
-
 test('category REST reports failed save and an identical retry persists', async t => {
   const {createActiveCategoryDispatcher}=require('./config/activeCategories.js');
   const state={currentCategory:'A'},saved=['A']; let fail=true;
@@ -171,7 +152,7 @@ test('obsolete mutation sockets cannot dispatch while current navigation remains
   loadSockets(async()=> '')({io,state:{},collections:{},getLocalIpAddresses:()=>[],port:0,
     dispatchCommand:async command=>{calls.push(command);}});
   io.on('connection',socket=>{
-    registered.push(...['change-category','set-active-photo','trigger-recrawl','trigger-vision-analysis','add-category','delete-category','update-excluded-keywords','set-screensaver-active','update-keywords','update-pool-policy','update-feed-config','toggle-auto-location','update-manual-location','change-unrated-playback-weight','change-scale-mode','toggle-split-portrait','change-split-crop','next-photo'].map(event=>socket.listenerCount(event)));
+    registered.push(...['change-category','set-active-photo','trigger-recrawl','trigger-vision-analysis','add-category','delete-category','update-excluded-keywords','set-screensaver-active','update-keywords','update-pool-policy','update-feed-config','toggle-auto-location','update-manual-location','change-unrated-playback-weight','change-scale-mode','toggle-split-portrait','change-split-crop','rate-photo','set-photo-crop','set-photo-prevent-pairing','next-photo'].map(event=>socket.listenerCount(event)));
     socket.on('fixture-barrier',ack=>setImmediate(ack));
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -195,8 +176,11 @@ test('obsolete mutation sockets cannot dispatch while current navigation remains
   client.emit('change-scale-mode','contain');
   client.emit('toggle-split-portrait',true);
   client.emit('change-split-crop',60);
+  client.emit('rate-photo',{url:'fixture',rating:7});
+  client.emit('set-photo-crop',{url:'fixture',cropPercent:30});
+  client.emit('set-photo-prevent-pairing',{url:'fixture',preventPairing:true});
   await new Promise((resolve,reject)=>client.timeout(2000).emit('fixture-barrier',error=>error?reject(error):resolve()));
-  assert.deepEqual(registered,[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1]);assert.deepEqual(calls,[]);
+  assert.deepEqual(registered,[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1]);assert.deepEqual(calls,[]);
 });
 
 test('current REST job starts still submit the correct effect', async t => {

@@ -754,34 +754,10 @@ async function runClientStateTests({
     }
   });
 
-  await dispatchHarness.socketHandlers['rate-photo']({ url: 'land-1', rating: 7 });
   await dispatchHarness.socketHandlers['mark-photo-broken']({ url: 'land-1' });
-  await dispatchHarness.socketHandlers['set-photo-crop']({
-    url: buildGooglePhotoProxyUrl('picker-123'),
-    cropPercent: 62
-  });
-  assertTest('socket photo events dispatch shared domain commands', () => {
+  assertTest('TV broken-image socket dispatches the shared domain command', () => {
     assert.deepStrictEqual(dispatchedCommands, [
-      {
-        type: 'rate-photo',
-        payload: {
-          url: 'land-1',
-          rating: 7
-        }
-      },
-      {
-        type: 'mark-photo-broken',
-        payload: {
-          url: 'land-1'
-        }
-      },
-      {
-        type: 'set-photo-crop',
-        payload: {
-          url: buildGooglePhotoProxyUrl('picker-123'),
-          cropPercent: 62
-        }
-      }
+      { type: 'mark-photo-broken', payload: { url: 'land-1' } }
     ]);
   });
 
