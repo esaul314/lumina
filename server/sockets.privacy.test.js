@@ -171,7 +171,7 @@ test('obsolete mutation sockets cannot dispatch while current navigation remains
   loadSockets(async()=> '')({io,state:{},collections:{},getLocalIpAddresses:()=>[],port:0,
     dispatchCommand:async command=>{calls.push(command);}});
   io.on('connection',socket=>{
-    registered.push(...['change-category','set-active-photo','trigger-recrawl','trigger-vision-analysis','add-category','delete-category','update-excluded-keywords','set-screensaver-active','next-photo'].map(event=>socket.listenerCount(event)));
+    registered.push(...['change-category','set-active-photo','trigger-recrawl','trigger-vision-analysis','add-category','delete-category','update-excluded-keywords','set-screensaver-active','update-keywords','update-pool-policy','update-feed-config','next-photo'].map(event=>socket.listenerCount(event)));
     socket.on('fixture-barrier',ack=>setImmediate(ack));
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -186,8 +186,11 @@ test('obsolete mutation sockets cannot dispatch while current navigation remains
   client.emit('delete-category',{name:'fixture'});
   client.emit('update-excluded-keywords',['fixture']);
   client.emit('set-screensaver-active',true);
+  client.emit('update-keywords',{category:'fixture',keywords:['fixture']});
+  client.emit('update-pool-policy',{name:'fixture',policy:{}});
+  client.emit('update-feed-config',{category:'fixture',source:'fixture',config:{}});
   await new Promise((resolve,reject)=>client.timeout(2000).emit('fixture-barrier',error=>error?reject(error):resolve()));
-  assert.deepEqual(registered,[0,0,0,0,0,0,0,0,1]);assert.deepEqual(calls,[]);
+  assert.deepEqual(registered,[0,0,0,0,0,0,0,0,0,0,0,1]);assert.deepEqual(calls,[]);
 });
 
 test('current REST job starts still submit the correct effect', async t => {

@@ -682,10 +682,6 @@ const POOL_PATCH_TRANSPORT_SPECS = [
       routeActive: ({ body }) => body?.keywords !== undefined,
       decodeRoute: ({ name, body }) => decodePoolKeywordsCommand({ name, keywords: body?.keywords }),
       routeError: 'Invalid parameter: "keywords" must be an array of strings or time-based keyword objects.'
-    },
-    socket: {
-      socketEvent: 'update-keywords',
-      decodeSocket: decodePoolKeywordsCommand,
     }
   }),
   createPatchTransportSpec({
@@ -694,10 +690,6 @@ const POOL_PATCH_TRANSPORT_SPECS = [
       routeActive: ({ body }) => body?.policy !== undefined,
       decodeRoute: ({ name, body }) => decodePoolPolicyCommand({ name, policy: body?.policy }),
       routeError: 'Invalid parameter: "policy" must be an object.'
-    },
-    socket: {
-      socketEvent: 'update-pool-policy',
-      decodeSocket: decodePoolPolicyCommand,
     }
   }),
   createPatchTransportSpec({
@@ -705,16 +697,11 @@ const POOL_PATCH_TRANSPORT_SPECS = [
         routeKey: `feed-config:${source}`,
         decodeRoute: ({ name }) => decodePoolFeedConfigCommand({ name, source, config }),
         routeError: `Invalid feed config payload for source "${source}".`
-      })),
-    socket: {
-      socketEvent: 'update-feed-config',
-      decodeSocket: decodePoolFeedConfigCommand,
-    }
+      }))
   })
 ];
 
 const createPoolPatchCommandRouteSpecs = (context = {}) => buildPatchRouteSpecs(POOL_PATCH_TRANSPORT_SPECS, context);
-const POOL_PATCH_SOCKET_COMMAND_SPECS = buildPatchSocketSpecs(POOL_PATCH_TRANSPORT_SPECS);
 
 const ENV_SECRET_TRANSPORT_SPECS = [
   createEnvSecretTransportSpec({
@@ -783,7 +770,6 @@ const ADVANCE_PHOTO_TRANSPORT_SPECS = [
 
 const SOCKET_DURABLE_COMMAND_SPECS = [
   ...PHOTO_SOCKET_COMMAND_SPECS,
-  ...POOL_PATCH_SOCKET_COMMAND_SPECS,
   ...ADVANCE_PHOTO_TRANSPORT_SPECS.map(({ socketEvent, decodeSocket }) => createSocketCommandSpec(socketEvent, decodeSocket))
 ];
 

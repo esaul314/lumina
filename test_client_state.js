@@ -760,17 +760,7 @@ async function runClientStateTests({
     url: buildGooglePhotoProxyUrl('picker-123'),
     cropPercent: 62
   });
-  await dispatchHarness.socketHandlers['update-keywords']({ category: 'Scenic Nature', keywords: ['forest', 'mist'] });
-  await dispatchHarness.socketHandlers['update-feed-config']({
-    category: 'Scenic Nature',
-    source: 'reddit',
-    config: {
-      enabled: false,
-      subreddits: ['CityPorn']
-    }
-  });
-
-  assertTest('socket pool and photo events dispatch shared domain commands', () => {
+  assertTest('socket photo events dispatch shared domain commands', () => {
     assert.deepStrictEqual(dispatchedCommands, [
       {
         type: 'rate-photo',
@@ -790,24 +780,6 @@ async function runClientStateTests({
         payload: {
           url: buildGooglePhotoProxyUrl('picker-123'),
           cropPercent: 62
-        }
-      },
-      {
-        type: 'set-pool-keywords',
-        payload: {
-          name: 'Scenic Nature',
-          keywords: ['forest', 'mist']
-        }
-      },
-      {
-        type: 'merge-pool-feed-config',
-        payload: {
-          name: 'Scenic Nature',
-          source: 'reddit',
-          config: {
-            enabled: false,
-            subreddits: ['CityPorn']
-          }
         }
       }
     ]);
