@@ -208,11 +208,10 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
       if (feed.members === null) { collections[key] = []; availability[key] = 'not-loaded'; continue; }
       const current = resolved.slice(offset, offset + feed.members.length);
       offset += feed.members.length;
-      // ponytail: resolve homogeneous local feeds without permitting mixed-source playback.
-      const localOnly = feed.members.every(member => member.source === 'local');
+      // ponytail: use each saved reference's owner; an incomplete feed stays unavailable.
       const rows = current.map((entry, index) => {
         if (entry.status !== 'resolved') return null;
-        if (localOnly) {
+        if (feed.members[index].source === 'local') {
           const row = localCollections[entry.observation.pool]?.[entry.observation.position];
           return isRecord(row) && typeof row.url === 'string' && row.url.trim()
             && row.localReferenceId === feed.members[index].id ? { ...row } : null;
@@ -248,12 +247,13 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
       const owners = observeOwners({ preserveMembership: true });
       const projection = projectFeedSources([feed], owners);
       if (projection.availability[scope] !== 'resolved') throw new Error('Manual feed source unavailable.');
+      const hasLocal = feed.members.some(member => member.source === 'local');
       const local = feed.members.every(member => member.source === 'local');
-      const resolved = local ? resolveManualMembers(feed.members, owners) : [];
+      const resolved = hasLocal ? resolveManualMembers(feed.members, owners) : [];
       const localPools = local ? [...new Set(resolved.map(item => item.observation?.pool))] : [];
-      const pool = local ? (localPools.length === 1 && typeof localPools[0] === 'string' ? localPools[0] : 'Manual feed') : 'Google Photos';
+      const pool = local ? (localPools.length === 1 && typeof localPools[0] === 'string' ? localPools[0] : 'Manual feed') : hasLocal ? 'Manual feed' : 'Google Photos';
       const photos = projection.collections[scope];
-      const entries = local ? resolved.map((item,index) => ({pool:item.observation.pool, photo:photos[index]})) : undefined;
+      const entries = hasLocal ? resolved.map((item,index) => ({pool:feed.members[index].source === 'local' ? item.observation.pool : 'Google Photos', photo:photos[index]})) : undefined;
       return { scopes, photos, pool, ...(entries ? {entries} : {}) };
     } catch {
       return { scopes: scopes.map(item => item.id === scope ? { ...item, status: 'unavailable' } : item), photos: [] };

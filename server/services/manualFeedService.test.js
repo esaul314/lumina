@@ -318,7 +318,7 @@ test('enabled Google manual feed projects stable membership into the real dispat
   assert.equal(f.service.playbackSnapshot().collections[category][1].url,'/api/google-photos/media/g1?w=200');
 });
 
-test('unavailable, missing, ambiguous, malformed or mixed members never become a partial manual feed', t => {
+test('unavailable, missing, ambiguous or malformed members never become a partial manual feed', t => {
   const {randomUUID}=require('node:crypto'), f=fixture(t);
   const owners=sourceOwners();
   owners.google.items=[{id:'g1',url:'/api/google-photos/media/g1?w=100'},{id:'g2',url:'/api/google-photos/media/g2?w=100'}];
@@ -338,6 +338,8 @@ test('unavailable, missing, ambiguous, malformed or mixed members never become a
   }
   f.update(owners);
   f.db.prepare("UPDATE manual_feed_members SET source='local',source_id='l1' WHERE feed_id=? AND ordinal=1").run(id);
+  assert.deepEqual(f.service.playbackSnapshot().collections[category].map(row=>row.url),['/api/google-photos/media/g1?w=100','local']);
+  const withoutLocal=structuredClone(owners); withoutLocal.local.collections.Scenic=[]; f.update(withoutLocal);
   assert.deepEqual(f.service.playbackSnapshot().collections[category],[]);
   owners.local.collections[category]=[];f.update(owners);
   assert.throws(()=>f.service.playbackSnapshot(),/inventory unavailable/);
@@ -752,6 +754,21 @@ test('missing local recovery rechecks runtime and saved owners and keeps one mem
   assert.equal(result.removed,1);assert.deepEqual(store.read(made.id).members,[{source:'local',id:first}]);
   assert.throws(()=>service.removeMembers(made.id,[{source:'local',id:first}],result.revision,undefined,true),{code:'empty-feed'});
   assert.equal(saved.A[0].localReferenceId,first);
+});
+
+test('mixed references project in saved order and fail closed when either source disappears', t => {
+  const f=fixture(t), owners=sourceOwners();
+  owners.google.items[0].url='/api/google-photos/media/g1?w=200';
+  f.update(owners);
+  const made=createReviewed(f.service,{...request(),name:'Mixed fixture'}), scope=`manual:${made.id}`;
+  const gallery=f.service.gallerySnapshot(scope);
+  assert.deepEqual(gallery.photos.map(row=>row.url),['local','/api/google-photos/media/g1?w=200']);
+  assert.deepEqual(gallery.entries.map(row=>row.pool),['Scenic','Google Photos']);
+  f.service.setPlaybackControl(made.id,true,f.service.readPlaybackControl(made.id).revision);
+  assert.deepEqual(f.service.playbackSnapshot([made.id]).collections[scope].map(row=>row.url),gallery.photos.map(row=>row.url));
+  const missing=structuredClone(owners); missing.google.items=[]; f.update(missing);
+  assert.deepEqual(f.service.playbackSnapshot([made.id]).collections[scope],[]);
+  assert.equal(f.service.gallerySnapshot(scope).scopes.find(row=>row.id===scope).status,'unavailable');
 });
 
 test('one local manual feed resolves for Gallery and playback without guessing by URL', t => {
