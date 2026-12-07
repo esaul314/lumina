@@ -185,6 +185,9 @@ function ImageFeedsTab({
   googleClientSecret,
   setGoogleClientSecret,
   googleSaveStatus,
+  googleRecoveryStatus,
+  onGoogleRecoveryStarted,
+  onGoogleRecoveryStopWaiting,
   saveGoogleCredentials
 }) {
   const { name: newCategoryName, keywords: newCategoryKeyword, input: keywordInput } = poolCreation;
@@ -1164,7 +1167,19 @@ function ImageFeedsTab({
             <form method="post" action="/api/auth/google/picker" target="_blank" className="google-picker-form">
               <button type="submit" className="remote-btn google-picker-continue">{GOOGLE_PHOTOS_PICKER_COPY.readyActionLabel}</button>
             </form>
+            <div className="google-picker-form">
+              <button type="button" className="remote-btn google-picker-continue" onClick={onGoogleRecoveryStarted} disabled={googleRecoveryStatus?.pending}>Recover missing images</button>
+              <p>Choose only the missing photos. This recovery keeps every existing library entry and file; it does not apply retention or remove anything.</p>
+              {googleRecoveryStatus?.pending && <button type="button" className="remote-btn" onClick={onGoogleRecoveryStopWaiting}>Stop waiting</button>}
+            </div>
             <p>Uses saved Google authorization and opens a new tab. Sign in with the same Google account and finish within five minutes; choose in batches if needed.</p>
+            {googleRecoveryStatus && <p role={googleRecoveryStatus.ok || googleRecoveryStatus.pending ? 'status' : 'alert'}>
+              {googleRecoveryStatus.pending ? 'Waiting for Google Photos selection and recovery…' : googleRecoveryStatus.ok
+                ? googleRecoveryStatus.items.length
+                  ? googleRecoveryStatus.items.map(item => `${item.filename || `Unnamed item ${item.index}`} (names may repeat): ${item.localStatus === 'nonempty' ? 'local bytes present (not image-validated)' : item.localStatus === 'missing' ? 'local file missing' : 'local file unavailable'}`).join('; ')
+                  : 'No image items were selected; nothing changed.'
+                : googleRecoveryStatus.message}
+            </p>}
             {!isSavedEnv && (
               <p style={{ fontSize: '0.75rem', lineHeight: 1.4, color: 'rgba(255,255,255,0.5)', marginBottom: '16px' }}>
                 {GOOGLE_PHOTOS_PICKER_COPY.credentialNote}

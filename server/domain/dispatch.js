@@ -299,12 +299,12 @@ function createDomainDispatcher({
   advanceConsentRevision();
   // Opaque boot-scoped token; every model intent consumes it, even a no-op.
   state.visionModelRevision = randomUUID();
-  function refreshSnapshot() {
-    return syncLegacySnapshot(state, collections, getRuntimeContext());
+  function refreshSnapshot(options) {
+    return syncLegacySnapshot(state, collections, getRuntimeContext(options));
   }
 
-  function broadcastStateSync() {
-    refreshSnapshot();
+  function broadcastStateSync(options) {
+    refreshSnapshot(options);
     io.emit('state-sync', publicSnapshot(state));
   }
 

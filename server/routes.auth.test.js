@@ -25,12 +25,15 @@ function loadRoutes(googlePhotos) {
 }
 
 async function withAuthServer(run, {
+  pickerReady = false,
+  recoverMedia = async () => [{ id: 'safe-id', localStatus: 'missing' }],
+  getPickerSessionImpl = async () => ({ mediaItemsSet: pickerReady }),
   configuredRedirectUri = trustedRedirectUri,
   providerConfigured = true,
   savedPicker = async () => ({ id: 'picker-session', pickerUri: 'https://photos.google.com/picker/session' }),
   now = () => Date.now(), externalCollections, externalReader, collections = {}, currentCategory = 'Scenic Nature', isManualCategory, captureCategories = false, stateOverrides = {}
 } = {}) {
-  const calls = { auth: [], exchanges: [], picker: 0, sandboxSyncs: 0, googleReads: [] };
+  const calls = { auth: [], exchanges: [], picker: 0, sandboxSyncs: 0, recoveries: [], recoveryEvents: [], googleReads: [], deletedSessions: [] };
   const googlePhotos = {
     getCachedMediaItems: options => { calls.googleReads.push(options); return []; },
     getGoogleAuthUrl(redirectUri, state) {
@@ -46,14 +49,26 @@ async function withAuthServer(run, {
     },
     async createPickerSessionUsingSavedAuthorization() { calls.picker += 1; return savedPicker(); },
     async syncGoogleAlbum() { calls.sandboxSyncs += 1; },
-    async getPickerSession() { return { mediaItemsSet: false }; },
-    async deletePickerSession() {}
+    async recoverSelectedGooglePhotosMedia(sessionId) { calls.recoveries.push(sessionId); return recoverMedia(sessionId); },
+    async getPickerSession(...args) { return getPickerSessionImpl(...args); },
+    async deletePickerSession(id) { calls.deletedSessions.push(id); }
   };
   const state = {
     currentCategory, photosList: [], activePhoto: null, widgets: {},
     searchKeywords: {}, feedConfigs: {}, poolPolicies: {}, excludedKeywords: [], manualLocation: {}, ...stateOverrides
   };
   const app = require('express')(), commands=[];
+  let onConnection;
+  const ioFixture = {
+    on(event, handler) { if (event === 'connection') onConnection = handler; },
+    emit(event, payload) { if (event === 'google-photos-recovery-result') calls.recoveryEvents.push(payload); }
+  };
+  const connect = () => {
+    const handlers = new Map(), events = [];
+    const socket = { connected: true, on: (event, handler) => handlers.set(event, handler), emit: (event, payload) => events.push({event, payload}) };
+    onConnection(socket);
+    return { socket, events, start: requestId => new Promise(resolve => handlers.get('google-photos-recovery-start')(requestId, resolve)) };
+  };
   const dispatchFixture = async command => {
     commands.push(command);
     state.currentCategory = Array.isArray(command.payload.categories) ? command.payload.categories.join(',') : command.payload.categories;
@@ -69,7 +84,7 @@ async function withAuthServer(run, {
     ...(captureCategories ? {dispatchCommand: dispatchFixture} : {}),
     getWeatherData: () => null,
     setWeatherData() {},
-    io: { emit() {} },
+    io: ioFixture,
     port: 0,
     googleRedirectUri: configuredRedirectUri,
     now
@@ -107,7 +122,7 @@ async function withAuthServer(run, {
       req.once('error', reject);
       req.end(body === undefined ? undefined : JSON.stringify(body));
     });
-    await run({ request, calls, intervalHandles, commands, state });
+    await run({ request, calls, intervalHandles, commands, state, connect });
   } finally {
     intervalHandles.forEach(handle => global.clearInterval(handle));
     global.setInterval = originalSetInterval;
@@ -342,6 +357,108 @@ test('saved authorization starts Picker only on explicit POST and schedules exis
   assert.equal(result.headers.location,'https://photos.google.com/picker/session/autoclose');
   assert.equal(f.calls.picker,1); assert.equal(f.intervalHandles.size,1);
 }));
+
+const recoveryRequest = '11111111-1111-4111-8111-111111111111';
+test('recovery is delivered only to the initiating socket', () => withAuthServer(async f => {
+  const first = f.connect(), second = f.connect();
+  const result = await first.start(recoveryRequest);
+  assert.equal(result.ok, true); assert.match(result.pickerUrl, /autoclose$/);
+  assert.equal(f.calls.picker,1); assert.equal(f.intervalHandles.size,1);
+  await [...f.intervalHandles][0].callback();
+  assert.deepEqual(f.calls.recoveries,['picker-session']); assert.equal(f.calls.sandboxSyncs,0);
+  assert.deepEqual(first.events,[{event:'google-photos-recovery-result', payload:{requestId:recoveryRequest,ok:true,items:[{index:1,filename:'fixture.jpg',localStatus:'missing'}]}}]);
+  assert.deepEqual(second.events,[]); assert.deepEqual(f.calls.recoveryEvents,[]);
+},{pickerReady:true,recoverMedia:async()=>[{id:'safe-id',filename:'fixture.jpg',localStatus:'missing'}]}));
+
+test('disconnect while Picker session is being created prevents recovery', () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  return withAuthServer(async f => {
+    const client=f.connect(); void client.start(recoveryRequest);
+    client.socket.connected=false;
+    release({id:'picker-session',pickerUri:'https://photos.google.com/picker/session'});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.calls.deletedSessions,['picker-session']);
+    assert.equal(f.intervalHandles.size,0); assert.deepEqual(f.calls.recoveries,[]); assert.deepEqual(client.events,[]);
+  },{savedPicker:()=>pending});
+});
+
+test('recovery failure is private and excludes provider details', () => withAuthServer(async f => {
+  const first=f.connect(), second=f.connect(); await first.start(recoveryRequest);
+  await [...f.intervalHandles][0].callback();
+  assert.equal(first.events[0].payload.ok,false); assert.equal(first.events[0].payload.requestId,recoveryRequest);
+  assert.match(first.events[0].payload.message,/could not be confirmed/);
+  assert.doesNotMatch(JSON.stringify(first.events),/PRIVATE|fixture secret/); assert.deepEqual(second.events,[]);
+},{pickerReady:true,recoverMedia:async()=>{throw new Error('PRIVATE provider detail');}}));
+
+test('overlapping Picker poll ticks cannot run concurrent recovery workers', () => {
+  let release, checks = 0;
+  const barrier = new Promise(resolve => { release = resolve; });
+  return withAuthServer(async f => {
+    const first=f.connect(); await first.start(recoveryRequest);
+    const tick = [...f.intervalHandles][0].callback;
+    const pending = tick(), overlapping = tick();
+    await Promise.resolve(); assert.equal(checks,1); release();
+    await Promise.all([pending,overlapping]); assert.deepEqual(f.calls.recoveries,['picker-session']);
+  },{getPickerSessionImpl:async()=>{checks++;await barrier;return {mediaItemsSet:true};}});
+});
+
+test('stalled Picker requests time out and late completion cannot trigger writes', async () => {
+  for (const recovery of [false, true]) {
+    let release;
+    const barrier = new Promise(resolve => { release = resolve; });
+    const realNow = Date.now;
+    let clock = 1000;
+    Date.now = () => clock;
+    try {
+      await withAuthServer(async f => {
+        const client = f.connect();
+        if (recovery) await client.start(recoveryRequest);
+        else await f.request('/api/auth/google/picker', {}, 'POST');
+        const tick = [...f.intervalHandles][0].callback;
+        const pending = tick(); clock += 300001; await tick();
+        assert.equal(f.intervalHandles.size, 0);
+        if (recovery) assert.match(client.events[0].payload.message, /timed out/);
+        release({ mediaItemsSet: true }); await pending;
+        assert.equal(f.calls.sandboxSyncs, 0); assert.equal(f.calls.recoveries.length, 0);
+      }, { getPickerSessionImpl: () => barrier });
+    } finally { Date.now = realNow; }
+  }
+});
+
+test('real Socket.IO clients receive only their own recovery result', {timeout:12000}, async () => {
+  const app = require('express')(), server = http.createServer(app);
+  const {Server} = require('socket.io');
+  const {io: connect} = require('../client/node_modules/socket.io-client');
+  const io = new Server(server);
+  let sequence = 0;
+  const google = {
+    createPickerSessionUsingSavedAuthorization: async () => ({id:`session-${++sequence}`,pickerUri:'https://photos.google.com/picker/session'}),
+    getPickerSession: async () => ({mediaItemsSet:true}),
+    recoverSelectedGooglePhotosMedia: async id => [{id,filename:`${id}.jpg`,localStatus:'nonempty'}],
+    deletePickerSession: async () => {}, getCachedMediaItems: () => []
+  };
+  loadRoutes(google)({app,io,state:{currentCategory:'Scenic',photosList:[],widgets:{},searchKeywords:{},feedConfigs:{},poolPolicies:{},excludedKeywords:[],manualLocation:{}},collections:{},getWeatherData:()=>null,setWeatherData(){},port:0});
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  const url=`http://127.0.0.1:${server.address().port}`;
+  const a=connect(url,{transports:['websocket']}), b=connect(url,{transports:['websocket']});
+  const connected = socket => new Promise((resolve,reject) => { socket.once('connect',resolve); socket.once('connect_error',reject); });
+  try {
+    await Promise.all([connected(a),connected(b)]);
+    const seenA=[],seenB=[];
+    a.on('google-photos-recovery-result', data=>seenA.push(data));
+    b.on('google-photos-recovery-result', data=>seenB.push(data));
+    const idA='11111111-1111-4111-8111-111111111111', idB='22222222-2222-4222-8222-222222222222';
+    const start=(socket,id)=>new Promise((resolve,reject)=>socket.timeout(2000).emit('google-photos-recovery-start',id,(err,data)=>err?reject(err):resolve(data)));
+    assert.equal((await start(a,idA)).ok,true); assert.equal((await start(b,idB)).ok,true);
+    await new Promise(resolve=>setTimeout(resolve,3500));
+    assert.equal(seenA.length,1); assert.equal(seenB.length,1);
+    assert.equal(seenA[0].requestId,idA); assert.equal(seenB[0].requestId,idB);
+    assert.equal(seenA[0].items[0].filename,'session-1.jpg'); assert.equal(seenB[0].items[0].filename,'session-2.jpg');
+  } finally {
+    a.disconnect(); b.disconnect(); await new Promise(resolve=>io.close(resolve));
+  }
+});
 
 test('saved Picker rejects untrusted redirect and provider failure without leaking details', async () => {
   for (const savedPicker of [

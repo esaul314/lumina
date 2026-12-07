@@ -21,9 +21,9 @@ function fixture(t,{manualFeeds=false,nodeEnv='isolated-media-fixture',serviceSo
     return resolved;
   };
   const fixtureFs={...fs};
-  for(const method of ['existsSync','lstatSync','readFileSync','writeFileSync','mkdirSync','unlinkSync','readdirSync','openSync','renameSync','rmSync']){
+  for(const method of ['existsSync','lstatSync','readFileSync','writeFileSync','mkdirSync','unlinkSync','readdirSync','openSync','renameSync','linkSync','rmSync']){
     fixtureFs[method]=(...args)=>{
-      const file=inside(args[0]);if(method==='renameSync')inside(args[1]);io.push([method,file]);
+      const file=inside(args[0]);if(method==='renameSync'||method==='linkSync')inside(args[1]);io.push([method,file]);
       if(method==='openSync')onOpen(file,args[1]);
       const result=(ioEffects[method]??(perform=>perform()))(()=>fs[method](...args),...args);
       if(method==='openSync')descriptors.set(result,file);
@@ -933,6 +933,93 @@ test('prefetch attempts fresh selected media before retained expired rows',async
   assert.deepEqual(fs.readFileSync(path.join(f.media,'fresh.jpg')),Buffer.from('fresh'));
 });
 
+
+test('selected-media recovery preserves the raw library and downloads only selected rows',async t=>{
+  const exposing=source.replace('module.exports = {','module.exports = { recoverSelectedGooglePhotosMedia,');
+  const selected=[{id:'recover_me',title:'Kept title',author:'Kept author',width:777,height:555,rating:8,loved:true,custom:{keep:'yes'},googleBaseUrl:'https://lh3.googleusercontent.com/old'}];
+  const unrelated={id:'unrelated',rating:2,custom:'untouched'};
+  const f=fixture(t,{serviceSource:exposing});
+  fs.writeFileSync(f.cache,JSON.stringify([unrelated,...selected]));
+  fs.writeFileSync(path.join(f.media,'unrelated.jpg'),'keep existing bytes');
+  let downloaded;
+  const result=await f.recoverSelectedGooglePhotosMedia('fresh-session',{
+    listMediaItems:async()=>({mediaItems:[{id:'recover_me',mediaFile:{filename:'selected.jpg',baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}}]}),
+    downloadMediaItems:async(rows,ids,options)=>{downloaded=rows;assert.deepEqual(options,{preserveExisting:true});assert.deepEqual([...ids],['recover_me']);fs.writeFileSync(path.join(f.media,'recover_me.jpg'),bytes);}
+  });
+  const saved=JSON.parse(fs.readFileSync(f.cache,'utf8'));
+  assert.deepEqual(saved[0],unrelated);assert.equal(saved[1].title,'Kept title');assert.equal(saved[1].author,'Kept author');assert.equal(saved[1].width,777);assert.equal(saved[1].height,555);assert.equal(saved[1].rating,8);assert.equal(saved[1].loved,true);
+  assert.deepEqual(saved[1].custom,{keep:'yes'});assert.equal(saved[1].googleBaseUrl,'https://lh3.googleusercontent.com/new');
+  assert.deepEqual(downloaded.map(row=>row.id),['recover_me']);assert.deepEqual(result,[{id:'recover_me',filename:'selected.jpg',localStatus:'nonempty'}]);
+  assert.equal(fs.readFileSync(path.join(f.media,'unrelated.jpg'),'utf8'),'keep existing bytes');
+  assert.equal(f.io.some(([method])=>method==='unlinkSync'),false);
+});
+
+test('preservation download never replaces concurrently created or empty files',async t=>{
+  let f;
+  f=fixture(t,{fetchImpl:async()=>({ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>{
+    fs.writeFileSync(path.join(f.media,'race.jpg'),'other-writer-bytes'); return bytes;
+  }})});
+  fs.writeFileSync(path.join(f.media,'empty.jpg'),'');
+  await f.downloadSyncMediaItems([{id:'race',googleBaseUrl:'https://lh3.googleusercontent.com/race'},
+    {id:'empty',googleBaseUrl:'https://lh3.googleusercontent.com/empty'}],new Set(),{preserveExisting:true});
+  assert.equal(fs.readFileSync(path.join(f.media,'race.jpg'),'utf8'),'other-writer-bytes');
+  assert.equal(fs.statSync(path.join(f.media,'empty.jpg')).size,0);assert.equal(f.calls.length,1);
+  assert.equal(fs.readdirSync(f.media).some(name=>name.startsWith('.lumina-media-')),false);
+});
+
+test('selected-media recovery refuses a padded existing identity without writes',async t=>{
+  const f=fixture(t), before=JSON.stringify([{id:' padded ',title:'keep'}]);fs.writeFileSync(f.cache,before);
+  let downloaded=false;
+  await assert.rejects(f.recoverSelectedGooglePhotosMedia('fixture',{
+    listMediaItems:async()=>({mediaItems:[{id:'padded',mimeType:'image/jpeg'}]}),
+    downloadMediaItems:async()=>{downloaded=true;}
+  }),/ambiguous/);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);assert.equal(downloaded,false);
+});
+
+test('selected-media recovery rejects ambiguous identities before any cache write or download',async t=>{
+  const exposing=source.replace('module.exports = {','module.exports = { recoverSelectedGooglePhotosMedia,');
+  const f=fixture(t,{serviceSource:exposing});
+  const before=JSON.stringify([{id:'DUP',rating:1},{id:'DUP',rating:2}]);fs.writeFileSync(f.cache,before);
+  let downloads=0;
+  await assert.rejects(f.recoverSelectedGooglePhotosMedia('fresh-session',{
+    listMediaItems:async()=>({mediaItems:[{id:'DUP',baseUrl:'https://lh3.googleusercontent.com/new'}]}),
+    downloadMediaItems:async()=>{downloads++;}
+  }),/ambiguous/);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);assert.equal(downloads,0);assert.equal(f.calls.length,0);
+});
+
+test('selected-media recovery refuses a stale cache snapshot without overwriting it',async t=>{
+  const exposing=source.replace('module.exports = {','module.exports = { recoverSelectedGooglePhotosMedia,');
+  let cacheReads=0;const f=fixture(t,{serviceSource:exposing,ioEffects:{readFileSync:perform=>{
+    cacheReads++;
+    if(cacheReads===2)fs.writeFileSync(f.cache,JSON.stringify([{id:'concurrent',rating:7}]));
+    return perform();
+  }}});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'keep',rating:3}]));
+  let downloads=0;
+  await assert.rejects(f.recoverSelectedGooglePhotosMedia('fresh-session',{
+    listMediaItems:async()=>({mediaItems:[{id:'recover',baseUrl:'https://lh3.googleusercontent.com/new'}]}),
+    downloadMediaItems:async()=>{downloads++;}
+  }),/changed during recovery/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')),[{id:'concurrent',rating:7}]);
+  assert.equal(downloads,0);
+});
+
+test('selected-media recovery leaves cache bytes intact and skips download when atomic write fails',async t=>{
+  const exposing=source.replace('module.exports = {','module.exports = { recoverSelectedGooglePhotosMedia,');
+  const before=JSON.stringify([{id:'keep',rating:3}]);let failRename=true;
+  const f=fixture(t,{serviceSource:exposing,ioEffects:{renameSync:perform=>{
+    if(failRename)throw new Error('fixture rename failure');return perform();
+  }}});
+  fs.writeFileSync(f.cache,before);let downloads=0;
+  await assert.rejects(f.recoverSelectedGooglePhotosMedia('fresh-session',{
+    listMediaItems:async()=>({mediaItems:[{id:'recover',baseUrl:'https://lh3.googleusercontent.com/new'}]}),
+    downloadMediaItems:async()=>{downloads++;}
+  }),/fixture rename failure/);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);assert.equal(downloads,0);
+  failRename=false;
+});
 
 test('Picker sync passes fresh IDs to the existing retained-union downloader',async t=>{
   const f=fixture(t);let retained,priority;

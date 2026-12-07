@@ -95,6 +95,8 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
   const [googleClientSecret, setGoogleClientSecret] = useState('');
   const [isSavedEnv, setIsSavedEnv] = useState(false);
   const [googleSaveStatus, setGoogleSaveStatus] = useState({ phase: 'idle', message: '' });
+  const [googleRecoveryStatus, setGoogleRecoveryStatus] = useState(null);
+  const googleRecoveryRequest = useRef(null);
   const googleSaveInFlight = useRef(false);
   const googleNavigationOwner = useRef(0), googleOwnerMounted = useRef(true);
   useEffect(() => { googleOwnerMounted.current = true; return () => { googleOwnerMounted.current = false; googleNavigationOwner.current += 1; }; }, []);
@@ -334,13 +336,69 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
       applyJobUpdate(projected?.type, projected?.update);
     };
 
+    const handleGoogleRecovery = result => {
+      const request = googleRecoveryRequest.current;
+      if (!request || result?.requestId !== request.id || typeof result?.ok !== 'boolean') return;
+      if (request.awaitingOpen) { request.result = result; return; }
+      googleRecoveryRequest.current = null;
+      setGoogleRecoveryStatus(result);
+    };
+    const handleRecoveryDisconnect = () => {
+      if (!googleRecoveryRequest.current) return;
+      googleRecoveryRequest.current = null;
+      setGoogleRecoveryStatus({ ok: false, message: 'Connection lost. Recovery may still finish; check Gallery before retrying.' });
+    };
     socket.on('job-status', handleJobEvent);
+    socket.on('google-photos-recovery-result', handleGoogleRecovery);
+    socket.on('disconnect', handleRecoveryDisconnect);
 
     return () => {
       clearVisionReset();
       socket.off('job-status', handleJobEvent);
+      socket.off('google-photos-recovery-result', handleGoogleRecovery);
+      socket.off('disconnect', handleRecoveryDisconnect);
     };
   }, [socket]);
+
+  const startGoogleRecovery = () => {
+    if (googleRecoveryRequest.current) return;
+    if (!socket?.connected || !globalThis.crypto?.randomUUID) {
+      setGoogleRecoveryStatus({ ok: false, message: 'Connect to Lumina before starting recovery.' });
+      return;
+    }
+    const popup = window.open('', '_blank');
+    if (!popup) {
+      setGoogleRecoveryStatus({ ok: false, message: 'Allow pop-ups to open Google Photos recovery.' });
+      return;
+    }
+    const requestId = globalThis.crypto.randomUUID();
+    const request = { id: requestId, awaitingOpen: true, result: null, popup };
+    googleRecoveryRequest.current = request;
+    setGoogleRecoveryStatus({ pending: true });
+    socket.timeout(15000).emit('google-photos-recovery-start', requestId, (error, response) => {
+      if (googleRecoveryRequest.current !== request) { popup.close(); return; }
+      if (error || !response?.ok) {
+        googleRecoveryRequest.current = null;
+        popup.close();
+        setGoogleRecoveryStatus({ ok: false, message: error
+          ? 'Recovery start was not confirmed. Check Gallery before retrying.'
+          : response?.message || 'Recovery could not start.' });
+        return;
+      }
+      popup.opener = null;
+      popup.location.replace(response.pickerUrl);
+      request.awaitingOpen = false;
+      if (request.result) { googleRecoveryRequest.current = null; setGoogleRecoveryStatus(request.result); }
+    });
+  };
+
+  const stopWaitingForGoogleRecovery = () => {
+    const request = googleRecoveryRequest.current;
+    if (!request) return;
+    googleRecoveryRequest.current = null;
+    if (request.awaitingOpen) request.popup.close();
+    setGoogleRecoveryStatus({ ok: false, message: 'Stopped waiting. Recovery may still finish; check Gallery before retrying.' });
+  };
 
   const handleRecrawl = async () => {
     // ponytail: one explicit request, no automatic retry or extra status polling.
@@ -794,6 +852,9 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
           curationSession={curationSession}
           state={state}
           socket={socket}
+          googleRecoveryStatus={googleRecoveryStatus}
+          onGoogleRecoveryStarted={startGoogleRecovery}
+          onGoogleRecoveryStopWaiting={stopWaitingForGoogleRecovery}
           actions={actions}
           categories={categories}
           selectedCategories={selectedCategories}

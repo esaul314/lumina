@@ -901,6 +901,75 @@ async function syncGoogleAlbum(sessionId, {
 }
 
 /**
+ * Repair only the media selected in one explicit Picker session.
+ *
+ * Unlike normal sync this never applies pool retention or removes files. It
+ * preserves every raw cache row and refreshes only provider access fields in the
+ * unique selected row, refusing malformed caches and ambiguous identities. A
+ * byte comparison immediately before writing rejects observed stale snapshots;
+ * it is not a cross-process transaction. Only selected rows are downloaded.
+ * Results report local-file presence after the downloader, not image validity.
+ * @param {string} sessionId
+ * @param {{listMediaItems?: (id: string) => Promise<{mediaItems?: unknown[]}>, downloadMediaItems?: (rows: GooglePhotoSyncRow[], ids: Set<string>, options: {preserveExisting: boolean}) => Promise<void>}} [options]
+ * @returns {Promise<Array<{id: string; filename: string; localStatus: 'nonempty'|'missing'|'unavailable'}>>}
+ */
+async function recoverSelectedGooglePhotosMedia(sessionId, {
+  listMediaItems = listPickerMediaItems,
+  downloadMediaItems = downloadSyncMediaItems
+} = {}) {
+  if (typeof sessionId !== 'string' || !sessionId) throw new Error('Picker session required');
+  if (!tokens.accessToken && listMediaItems === listPickerMediaItems) {
+    throw new Error('Google Photos Service: No active token session.');
+  }
+
+  const listed = await listMediaItems(sessionId);
+  if (!Array.isArray(listed?.mediaItems)) throw new Error('Picker media list unavailable');
+  const selected = listed.mediaItems.filter(item => {
+    const mime = getPickerItemMimeType(item);
+    return !mime || mime.startsWith('image');
+  });
+  const ids = selected.map(item => item?.id);
+  if (ids.some(id => typeof id !== 'string' || !id || id !== id.trim())) throw new Error('Invalid Picker media ID');
+  ids.forEach(requireLocalMediaId);
+  if (new Set(ids).size !== ids.length) throw new Error('Duplicate selected media identity');
+  if (selected.length === 0) return [];
+
+  const originalText = fs.existsSync(CACHE_PATH) ? fs.readFileSync(CACHE_PATH, 'utf8') : '[]';
+  const rawRows = JSON.parse(originalText);
+  if (!Array.isArray(rawRows)) throw new Error('Invalid photo cache');
+  const recovered = selected.map(item => {
+    const matches = rawRows.flatMap((row, index) => row?.id === item.id
+      || (typeof row?.id === 'string' && row.id.trim() === item.id) ? [index] : []);
+    if (matches.length > 1) throw new Error('Photo cache occurrence unavailable or ambiguous');
+    const index = matches[0];
+    if (index !== undefined && rawRows[index].id !== item.id) throw new Error('Photo cache occurrence unavailable or ambiguous');
+    const existing = index === undefined ? {} : rawRows[index];
+    const fresh = buildCachedMediaItem(item, sessionId, existing);
+    const row = index === undefined ? fresh : {
+      ...existing,
+      googleBaseUrl: fresh.googleBaseUrl,
+      googlePickerSessionId: fresh.googlePickerSessionId,
+      googleBaseUrlFetchedAt: fresh.googleBaseUrlFetchedAt
+    };
+    return { index, row };
+  });
+  const updatesByIndex = new Map(recovered.filter(entry => entry.index !== undefined).map(({ index, row }) => [index, row]));
+  const updatedRows = rawRows.map((row, index) => updatesByIndex.get(index) ?? row);
+  const appendedRows = recovered.filter(entry => entry.index === undefined).map(entry => entry.row);
+  const nextRows = [...updatedRows, ...appendedRows];
+
+  const currentText = fs.existsSync(CACHE_PATH) ? fs.readFileSync(CACHE_PATH, 'utf8') : '[]';
+  if (currentText !== originalText) throw new Error('Photo cache changed during recovery; retry with a fresh selection');
+  writeCachedMediaItems(nextRows);
+  await downloadMediaItems(recovered.map(entry => entry.row), new Set(ids), { preserveExisting: true });
+  return selected.map(item => ({
+    id: item.id,
+    filename: typeof item.mediaFile?.filename === 'string' ? item.mediaFile.filename.trim().slice(0, 255) : '',
+    localStatus: inspectLocalMedia(item.id)
+  }));
+}
+
+/**
  * Create a synthetic or authenticated Picker session from service-owned state.
  *
  * A falsy access token rejects before refresh, even with a refresh token.
@@ -1494,7 +1563,7 @@ async function fetchLocalThumbnail(mediaItemId) {
  * Configured ancestry/local staging remains trusted; no fsync/power-loss guarantee.
  * @param {string} filePath @param {Buffer} buffer
  */
-const writeLocalMediaFile = (filePath, buffer) => {
+const writeLocalMediaFile = (filePath, buffer, { onlyIfAbsent = false } = {}) => {
   assertLocalMediaPath(filePath);
   const stagedPath = path.join(MEDIA_DIR, `.lumina-media-${randomUUID()}.tmp`);
   let fd;
@@ -1511,8 +1580,14 @@ const writeLocalMediaFile = (filePath, buffer) => {
     fs.closeSync(completedFd);
     assertLocalMediaPath(stagedPath);
     assertLocalMediaPath(filePath);
-    fs.renameSync(stagedPath, filePath);
-    ownsStage = false;
+    if (onlyIfAbsent) {
+      try { fs.linkSync(stagedPath, filePath); }
+      catch (error) { if (mediaErrorCode(error) === 'EEXIST') return false; throw error; }
+    } else {
+      fs.renameSync(stagedPath, filePath);
+      ownsStage = false;
+    }
+    return true;
   } catch (error) {
     if (mediaErrorCode(error) === 'ELOOP') throw unsafeLocalMediaPath();
     throw error;
@@ -1622,9 +1697,10 @@ async function fetchMediaContent(url, headers = {}) {
  *
  * @param {ReadonlyArray<{id?: unknown, googleBaseUrl?: string} | null | undefined>} items Untrusted selected media; valid later items still run.
  * @param {Set<unknown>} [priorityIds] Freshly selected IDs to attempt before older retained rows.
+ * @param {{preserveExisting?: boolean}} [options] Never replace an existing file, including an empty one.
  * @returns {Promise<void>} Resolves after the sequential download attempts.
  */
-const downloadSyncMediaItems = async (items, priorityIds = new Set()) => {
+const downloadSyncMediaItems = async (items, priorityIds = new Set(), { preserveExisting = false } = {}) => {
   if (process.env.NODE_ENV === 'test') {
     return;
   }
@@ -1636,7 +1712,7 @@ const downloadSyncMediaItems = async (items, priorityIds = new Set()) => {
       const id = item?.id;
       const filePath = getLocalMediaFilePath(id);
       assertLocalMediaPath(filePath);
-      if (fs.existsSync(filePath) && withLocalMediaFile(filePath, fs.constants.O_RDONLY, fd => fs.fstatSync(fd).size > 0)) continue;
+      if (fs.existsSync(filePath) && (preserveExisting || withLocalMediaFile(filePath, fs.constants.O_RDONLY, fd => fs.fstatSync(fd).size > 0))) continue;
       const url = buildGooglePhotoContentUrl(item?.googleBaseUrl);
       if (!url) continue;
       const requiresAuth = !id.startsWith('MOCK_');
@@ -1644,8 +1720,9 @@ const downloadSyncMediaItems = async (items, priorityIds = new Set()) => {
       const token = requiresAuth ? await getValidToken() : null;
       const media = await fetchMediaContent(url, requiresAuth ? { Authorization: `Bearer ${token}` } : {});
       if (!media.ok) continue;
-      writeLocalMediaFile(filePath, media.buffer);
-      console.log(`Google Photos Service: Successfully pre-downloaded item: ${id}`);
+      if (writeLocalMediaFile(filePath, media.buffer, { onlyIfAbsent: preserveExisting })) {
+        console.log(`Google Photos Service: Successfully pre-downloaded item: ${id}`);
+      }
     } catch (err) {
       // Do not interpolate a rejected unknown id or let it terminate the batch.
       console.warn('Google Photos Service: Failed to pre-download media item:', err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
@@ -1740,6 +1817,7 @@ module.exports = {
   getGoogleAuthUrl,
   exchangeGoogleCode,
   syncGoogleAlbum,
+  recoverSelectedGooglePhotosMedia,
   createPickerSession,
   createPickerSessionUsingSavedAuthorization,
   getPickerSession,
