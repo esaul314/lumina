@@ -304,8 +304,6 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
       if (!(result.visibleCount === null && result.exclusionReasons === null
         || (Number.isSafeInteger(result.visibleCount) && result.visibleCount >= 0 && result.visibleCount <= members.length
           && members.every(member => member.status === 'resolved')
-          && (members.every(member => member.reference.source === 'google')
-            || members.every(member => member.reference.source === 'local'))
           && validExclusionReasons(result.exclusionReasons, members.length - result.visibleCount)))) {
         throw new Error('Invalid manual feed visibility.');
       }

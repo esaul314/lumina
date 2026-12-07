@@ -13,7 +13,7 @@ const sources = () => ({
   local: { status: 'available', collections: { Scenic: [{ localReferenceId: 'l1', url: 'secret-url', comment: 'PRIVATE-COMMENT' }] } },
   google: { status: 'available', items: [{ id: 'g1', url: 'private-google-url' }, { id:'g2', url:'private-google-url-2' }] }
 });
-const fixture = async (t, { missing = false, loseCommit = false, onPlaybackChange, inspectCachedMedia } = {}) => {
+const fixture = async (t, { missing = false, loseCommit = false, onPlaybackChange, inspectCachedMedia, previewVisibility } = {}) => {
   const db = new DatabaseSync(':memory:'); let fault = false, selected = false, owners = sources();
   const adapter = { prepare: db.prepare.bind(db), exec(sql) {
     const result = db.exec(sql);
@@ -21,7 +21,7 @@ const fixture = async (t, { missing = false, loseCommit = false, onPlaybackChang
     return result;
   } };
   const store = initializeManualFeedStore(adapter);
-  const service = createManualFeedService({ store, observeOwners: () => owners, canDeleteFeed: () => !selected, inspectCachedMedia, confirmLocalReference:()=>true, confirmLocalMissing:()=>true, confirmLocalCollection:()=>true });
+  const service = createManualFeedService({ store, observeOwners: () => owners, canDeleteFeed: () => !selected, inspectCachedMedia, previewVisibility, confirmLocalReference:()=>true, confirmLocalMissing:()=>true, confirmLocalCollection:()=>true });
   const app = express(), server = http.createServer(app);
   const access = createAccessBoundary({ getPort: () => server.address().port });
   app.use(access.middleware); app.use(express.json());
@@ -320,7 +320,7 @@ test('rename requires an observed revision and preserves the creation retry resu
 });
 
 test('HTTP adds Google references to a local feed under the current control revision', async t => {
-  const f=await fixture(t), owners=sources();
+  const f=await fixture(t,{previewVisibility:(_id,rows)=>({count:rows.length,reasons:{}})}), owners=sources();
   owners.google.items[0].url='/api/google-photos/media/g1?w=200'; f.update(owners);
   const local={...input(),members:[{source:'local',id:'l1'}]};
   const made=await f.request('POST','',local); assert.equal(made.status,201);
@@ -328,6 +328,7 @@ test('HTTP adds Google references to a local feed under the current control revi
   const body={members:[{source:'google',id:'g1'}],expectedRevision:control.body.revision};
   const added=await f.request('POST',path,body); assert.equal(added.status,200);
   const read=await f.request('GET',`/${made.body.id}`);
+  assert.equal(read.status,200); assert.equal(read.body.visibleCount,2);
   assert.deepEqual(read.body.members.map(row=>row.reference),[...local.members,...body.members]);
   const stale=await f.request('POST',path,body); assert.equal(stale.status,409);
   assert.equal((await f.request('GET',`/${made.body.id}`)).body.members.length,2);
