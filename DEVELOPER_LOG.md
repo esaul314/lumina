@@ -4896,9 +4896,9 @@ The screensaver automatically maps live conditions and global sentiment to activ
 * **Rule**: The integration test suite tolerates single crawler failures (e.g., Lexica 500) as long as backup crawler pools return at least one valid image, preventing the entire suite from failing due to external network instability. Do not disable or break tests due to transient endpoint errors.
 
 ### 6. Target Host Execution Only (Never Copy to Gateway)
-* **Failed Assumption**: Attempting to run tests, build the client, or start server daemons locally on the gateway host environment (`filament`) instead of the target TV host (`playwright`).
+* **Failed Assumption**: Attempting to test, build, or run the application on a separate controller instead of the intended target environment.
 * **Why it Fails**: The local gateway lacks graphical libraries, Wayland/X11 displays, Chromium dependencies, and the DBus session connections required by Mutter.
-* **Rule**: Perform all edits through the sshfs mount, but execute all commands, tests, and server processes strictly on the `playwright` host (`alex@playwright`).
+* **Rule**: Use the authoritative project checkout and execute tests and server processes in the documented target environment; do not assume a particular mount or machine.
 
 ### 2026-06-29 (Phase 12): Proxy-backed Google Photos Exposed Two Separate Jump Loops
 - **Issue**: After Google Photos started rendering on the TV again, the slideshow still appeared to "jump" rapidly as if many photos were broken or inaccessible.
