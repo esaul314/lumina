@@ -101,7 +101,10 @@ function App() {
         const parsed = parseConsentRevision(next.fallbackConsentRevision);
         // A partial photo hint cannot be confirmed by an incomplete snapshot.
         if (previous.photoPending && (!parsed || !Array.isArray(next.photosList)
-          || typeof next.slideshowRevision !== 'string' || !next.slideshowRevision)) {
+          || typeof next.slideshowRevision !== 'string' || !next.slideshowRevision
+          || !['activePhoto', 'activeSecondPhoto'].every(key => Object.hasOwn(syncedState ?? {}, key))
+          || !['layout', 'primary', 'secondary', 'crop', 'context']
+            .every(key => Object.hasOwn(syncedState?.currentFrame ?? {}, key)))) {
           return { ...previous, fresh: false };
         }
         if (!parsed) {
@@ -149,6 +152,15 @@ function App() {
       socket.off('ip-info');
     };
   }, []);
+
+  // ponytail: request the existing socket snapshot without interrupting a Picker session.
+  useEffect(() => {
+    if (deviceMode !== 'remote' || !photoPending || !connected) return undefined;
+    const timer = setTimeout(() => {
+      if (socket.connected) socket.emit('request-state-sync');
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [deviceMode, photoPending, connected]);
 
   // Expose state for testing
   useEffect(() => {
@@ -243,6 +255,7 @@ function App() {
           state={state} 
           socket={socket} 
           setClientState={setClientState}
+          photoPending={photoPending}
           fallbackAvailable={fallbackAvailable}
           fallbackConsent={fallbackConsent}
           connectionInfo={connectionInfo}

@@ -85,7 +85,7 @@ function formatTvPreviewMetaLabel(displayInfo, viewport) {
   return displayName;
 }
 
-function RemoteControl({ state, socket, setClientState, connectionInfo, fallbackAvailable, fallbackConsent }) {
+function RemoteControl({ state, socket, setClientState, connectionInfo, fallbackAvailable, fallbackConsent, photoPending = false }) {
   // One bounded private session survives panel/inspector unmounts, never browser storage.
   const commentSession = useState([]);
   const curationSession = useState([]);
@@ -110,7 +110,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
 
   // 1. Socket Actions Helper Hook
   const actions = useLuminaActions(setClientState);
-  const photoBlocked = actions.photoEditFailures.some(failure => failure.selectionChanged);
+  const photoBlocked = photoPending || actions.photoEditFailures.some(failure => failure.selectionChanged);
 
   // 2. Active Photo Orientation & Secondary Split Pairing Sync Hook
   const { 
@@ -782,6 +782,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
 
   return (
     <div className={`lumina-remote-container theme-${state.theme.toLowerCase().replace(' ', '-')}`}>
+      {photoPending && <p role="status">Waiting for the current photo update. Finish any active review before reloading if this does not recover.</p>}
       {actions.photoEditFailures.map(failure => <div key={failure.id} role="alert">
         {failure.selectionChanged ? <>
           <p>Photo selection changed or could not be confirmed. This attempt was not applied; an earlier attempt may already have applied: {failure.description}. Review the current photo before editing again. This notice is lost when you leave Remote or reload.</p>
@@ -789,7 +790,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
         </> : <>
           <p>{failure.label} save could not be confirmed. The change may already be in memory. Retrying can replace a newer edit.</p>
           <button type="button" className="remote-btn" disabled={failure.pending || (photoBlocked && failure.guarded)}
-            onClick={() => actions.retryPhotoEdit(failure)}>Retry {failure.label.toLowerCase()} save</button>
+            onClick={() => { if (!photoPending || !failure.guarded) actions.retryPhotoEdit(failure); }}>Retry {failure.label.toLowerCase()} save</button>
         </>}
       </div>)}
       {/* 2. Navigation Tabs */}
