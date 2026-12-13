@@ -7,8 +7,8 @@ const scoreState = value => value === null || value === undefined ? 'unrated' : 
 /** @param {unknown} value */
 const membershipState = value => value === true ? 'true' : value === false ? 'false' : 'unknown';
 // Saved-field fingerprints are observations, not media identities or durable revisions.
-/** @typedef {{rating?:number|null,loved?:boolean}} CurationPatch */
-/** @typedef {{url:string,patch:CurationPatch,expected:{revision:string,owners:string},capability:string}} CurationPayload */
+/** @typedef {{rating?:number|null,loved?:boolean,isBroken?:false}} CurationPatch */
+/** @typedef {{url:string,patch:CurationPatch,expected:{revision:string,owners:string,generation?:string},capability:string}} CurationPayload */
 /** @typedef {{pool:string,index:number,row:Record<string,unknown>}} CurationRow */
 /** @param {unknown} value */
 const fingerprint = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -22,34 +22,37 @@ const observedFields = row => [scoreState(row.rating), savedScore(row.rating), m
   scoreState(row.rating) === 'unknown' ? fingerprint(row.rating) : null,
   membershipState(row.loved) === 'unknown' ? fingerprint(row.loved ?? null) : null];
 /** @param {CurationRow[]} rows @param {string} url */
-const curationRevision = (rows,url) => fingerprint([url,rows.map(({pool,index,row}) => [pool,index,...observedFields(row)])]);
+const curationRevision = (rows,url,recovery = false) => fingerprint([url,...(recovery ? ['recovery'] : []),rows.map(({pool,index,row}) => [pool,index,...observedFields(row),...(recovery ? [membershipState(row.isBroken),fingerprint(row.localReferenceId ?? null)] : [])])]);
 /** @param {CurationRow[]} rows @param {string} url */
 const curationOwners = (rows,url) => fingerprint([url,rows.map(({pool,index}) => [pool,index])]);
 /** @param {unknown} patch @returns {patch is CurationPatch} */
 const curationPatchValid = patch => record(patch) && Object.keys(patch).length > 0
   && Object.keys(patch).every(key => key === 'rating' ? patch.rating === null || savedScore(patch.rating) !== null
-    : key === 'loved' && typeof patch.loved === 'boolean');
+    : key === 'loved' ? typeof patch.loved === 'boolean' : key === 'isBroken' && patch.isBroken === false);
 /** @param {unknown} value */
 const token = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 /** @param {unknown} input @returns {CurationPayload|null} */
 const curationPatchRequest = input => record(input) && typeof input.url === 'string' && input.url.trim() && input.url.length <= 8192
   && input.capability === 'curated-fields-v1' && curationPatchValid(input.patch)
   && record(input.expected) && token(input.expected.revision) && token(input.expected.owners)
+  && (input.patch.isBroken !== false || token(input.expected.generation))
+  && Object.keys(input.expected).every(key => ['revision','owners','generation'].includes(key))
   && Object.keys(input).every(key => ['url', 'patch', 'expected', 'capability'].includes(key))
-  ? {url:input.url, patch:{...input.patch}, expected:{revision:/** @type {string} */(input.expected.revision), owners:/** @type {string} */(input.expected.owners)}, capability:input.capability} : null;
+  ? {url:input.url, patch:{...input.patch}, expected:{revision:/** @type {string} */(input.expected.revision), owners:/** @type {string} */(input.expected.owners), ...(input.patch.isBroken === false ? {generation:/** @type {string} */(input.expected.generation)} : {})}, capability:input.capability} : null;
 
 /** Pure readiness and allowlisted confirmation; raw private/provider fields never leave this boundary.
- * @param {{url:string,collections:Record<string,unknown>,persisted:Record<string,unknown>,externalCollections?:Record<string,unknown>,googleProxy?:boolean}} input */
-const projectPhotoCuration = ({url, collections, persisted, externalCollections = {}, googleProxy = false}) => {
+ * @param {{url:string,collections:Record<string,unknown>,persisted:Record<string,unknown>,externalCollections?:Record<string,unknown>,googleProxy?:boolean,recovery?:boolean,recoveryGeneration?:string}} input */
+const projectPhotoCuration = ({url, collections, persisted, externalCollections = {}, googleProxy = false, recovery = false, recoveryGeneration = ''}) => {
   const rows = curationRows(persisted, url), runtime = curationRows(collections, url);
   const external = curationRows(externalCollections, url).length > 0;
   const reason = googleProxy ? 'Google proxy rows are read-only in this editor.'
     : external ? (runtime.length ? 'Mixed local/external ownership is read-only.' : 'External rows are read-only.')
       : !rows.length || !runtime.length ? 'Image is no longer present in both local runtime and saved collections.'
-        : curationRevision(rows,url) !== curationRevision(runtime,url) ? 'Runtime and saved curation differ. Refresh the admin after resolving the existing writer.' : '';
+        : recovery && (rows.length !== 1 || runtime.length !== 1) ? 'Recovery requires exactly one saved local occurrence.'
+          : curationRevision(rows,url,recovery) !== curationRevision(runtime,url,recovery) ? 'Runtime and saved curation differ. Refresh the admin after resolving the existing writer.' : '';
   return {url, capability:'curated-fields-v1', editable:!reason, reason,
     legacyEditable: !rows.length && !runtime.length && external, count:rows.length,
-    expected:{revision:curationRevision(rows,url), owners:curationOwners(rows,url)},
+    expected:{revision:curationRevision(rows,url,recovery), owners:curationOwners(rows,url), ...(recovery ? {generation:recoveryGeneration} : {})},
     occurrences:rows.slice(0, 20).map(({pool, index, row}) => ({pool:pool.slice(0,200), position:index + 1, savedScore:savedScore(row.rating), scoreState:scoreState(row.rating), membership:membershipState(row.loved)}))};
 };
 /** CAS decision protects owner changes; identical retry confirms actual current disk, not a prior echo.

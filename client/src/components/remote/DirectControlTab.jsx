@@ -231,7 +231,7 @@ function DirectControlTab({
             }}>
               {isSplitLayoutActive && selectedPhoto
                 ? `FOCUS: ${selectedPhoto.title} (${selectedPhotoSide === 'left' ? 'LEFT' : 'RIGHT'})`
-                : `TV PREVIEW: ${state.activePhoto.title}`}
+                : `SELECTED PHOTO: ${state.activePhoto.title}`}
             </span>
           )}
         </div>
@@ -302,9 +302,10 @@ function DirectControlTab({
         {selectedPhoto?.url && (
           <div className="photo-curation-controls">
             <p className="direct-curation-context">
-              Editing {isSplitLayoutActive ? (selectedPhotoSide === 'left' ? 'left photo' : 'right photo') : 'current photo'}:
+              Editing {isSplitLayoutActive ? (selectedPhotoSide === 'left' ? 'selected left photo' : 'selected right photo') : 'selected photo'}:
               {' '}{selectedPhoto.title || 'Untitled photo'}
             </p>
+            <p className="direct-transition-hint">The TV may still show the previous image while this selection loads.</p>
             <PhotoRatingControl photo={selectedPhoto} onRate={actions.ratePhoto}
               sideLabel={sideLabel} />
             <div className="direct-permanent-control">

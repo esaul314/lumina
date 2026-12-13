@@ -44,7 +44,8 @@ async function withHttp(run, { missingWriter = false, missingReader = false, fai
       fs.renameSync(...args);failures.renames++;
       if (failures.afterRename) {failures.afterRename=false;throw new Error('Injected uncertainty after actual rename');}
     }}});
-  const io = { emit: (...args) => { if (failures.emit) throw new Error('Injected lost acknowledgement'); events.push(args); } };
+  const sockets = new Map([['timer-socket', {connected: true, emit: (...args) => events.push(args)}]]);
+  const io = { sockets: {sockets}, emit: (...args) => { if (failures.emit) throw new Error('Injected lost acknowledgement'); events.push(args); } };
   const dispatcher = createDomainDispatcher({
     state, collections, io, getRuntimeContext: () => ({ externalCollections: { 'Google Photos': googleRows } }),
     persistCollections(collections, state) {
@@ -74,13 +75,14 @@ async function withHttp(run, { missingWriter = false, missingReader = false, fai
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const origin = `http://127.0.0.1:${server.address().port}`;
     const request = async (method, body = {}, url = '/api/admin/photo-comment') => {
+      if (url === '/api/photos/next-smart' && body.expectedRevision && !Object.hasOwn(body, 'socketId')) body = {...body, socketId: 'timer-socket'};
       if (method === 'PATCH' && url === '/api/admin/photo-comment' && !Object.hasOwn(body, 'expected')) body = { ...body, expected: store.read({url:body.url || 'fixture-unknown'}).comment };
       const response = await fetch(origin + (method === 'GET' ? url + '?url=' + encodeURIComponent(body.url ?? '') : url), {
         method, ...(method !== 'GET' ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {})
       });
       return { status: response.status, body: await response.json(), cache: response.headers.get('cache-control') };
     };
-    await run({ request, state, collections, store, jsonPath, events, saved, dispatcher, origin, googleRows, cacheReads, failures, curationOptions });
+    await run({ request, state, collections, store, jsonPath, events, saved, dispatcher, origin, googleRows, cacheReads, failures, curationOptions, sockets, io });
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
@@ -380,9 +382,10 @@ test('curation rating1 recovers playback; unrate leaves broken flag and global f
 }));
 test('curation allowlist rejects coercion, missing preconditions, capability downgrade and unknown fields', () => withHttp(async f => {
   const read=await observeCuration(f), valid=curationBody(read,{rating:5});
-  for (const patch of [{rating:'5'},{rating:0},{rating:11},{rating:1.5},{loved:1},{loved:null},{comment:'no'},{isBroken:false},{rating:5,title:'no'},{}]) {
+  for (const patch of [{rating:'5'},{rating:0},{rating:11},{rating:1.5},{loved:1},{loved:null},{comment:'no'},{isBroken:true},{isBroken:'false'},{rating:5,title:'no'},{}]) {
     assert.equal((await f.request('PATCH',{...valid,patch},curationPath)).status,400);
   }
+  assert.equal((await f.request('PATCH',{...valid,patch:{isBroken:false}},curationPath)).status,400,'recovery requires its generation');
   assert.equal((await f.request('PATCH',{...valid,capability:'old'},curationPath)).status,400);
   assert.equal((await f.request('PATCH',{...valid,comment:'no'},curationPath)).status,400);
   const missing={...valid};delete missing.expected;
@@ -615,7 +618,7 @@ test('Google transport views omit private upstream fields without mutating the c
 test('initial socket omits private Google fields and has no secondary-photo mutation', async () => {
   const socketsPath=path.join(__dirname,'../sockets.js'), sockets={exports:{}}, nativeRequire=createRequire(socketsPath);
   compileFunction(fs.readFileSync(socketsPath,'utf8'),['module','require','console'],{filename:socketsPath})(sockets,
-    name => ['./services/googlePhotos.js','./services/notifier.js','./services/system.js'].includes(name)
+    name => ['./services/googlePhotos.js','./services/system.js'].includes(name)
       ? {} : nativeRequire(name), {log(){},warn(){},error(){}});
   const configureSockets=sockets.exports, handlers=new Map(), sent=[], broadcast=[];
   const photo={url:'/api/google-photos/media/synthetic',googleBaseUrl:'SOCKET_BASE_SENTINEL',googlePickerSessionId:'SOCKET_SESSION_SENTINEL',googleBaseUrlFetchedAt:123};
@@ -633,10 +636,52 @@ test('initial socket omits private Google fields and has no secondary-photo muta
 });
 
 
+test('obsolete broken socket cannot alter photo, while deliberate REST flag still persists', () => withHttp(async f => {
+  const socketsPath=path.join(__dirname,'../sockets.js'), sockets={exports:{}}, nativeRequire=createRequire(socketsPath);
+  compileFunction(fs.readFileSync(socketsPath,'utf8'),['module','require','console'],{filename:socketsPath})(sockets,
+    name => ['./services/googlePhotos.js','./services/system.js'].includes(name)
+      ? {} : nativeRequire(name), {log(){},warn(){},error(){}});
+  const {Server}=require('socket.io'), {io:connectClient}=require('../../client/node_modules/socket.io-client');
+  const server=http.createServer(), io=new Server(server,{transports:['websocket']}), broadcasts=[];
+  const emit=io.emit.bind(io);io.emit=(event,...args)=>{broadcasts.push(event);return emit(event,...args);};
+  sockets.exports({io,state:f.state,collections:f.collections,dispatchCommand:f.dispatcher.dispatchCommand,
+    broadcastStateSync:f.dispatcher.broadcastStateSync,getLocalIpAddresses:()=>[],port:0});
+  // The barrier establishes packet order, not completion of arbitrary async work.
+  let serverSocket;
+  io.on('connection',socket=>{serverSocket=socket;socket.on('fixture-barrier',ack=>setImmediate(ack));});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const client=connectClient(`http://127.0.0.1:${server.address().port}`,{autoConnect:false,transports:['websocket'],reconnection:false});
+  try {
+    const connected=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('socket fixture timed out')),5000);
+      client.once('state-sync',()=>{clearTimeout(timer);resolve();});});
+    client.connect();await connected;
+    assert.equal(serverSocket.listeners('mark-photo-broken').length,0,'the real socket registers no legacy handler');
+    assert.equal(serverSocket.listenersAny().length,0,'no wildcard handler can receive the legacy event');
+    const disk=fs.readFileSync(f.jsonPath), before=structuredClone({state:f.state,collections:f.collections});
+    const events=f.events.length, received=[];
+    client.onAny(event=>received.push(event));
+    client.emit('mark-photo-broken',{url:a.url});
+    await new Promise((resolve,reject)=>client.timeout(5000).emit('fixture-barrier',error=>error?reject(error):resolve()));
+    assert.deepEqual({state:f.state,collections:f.collections},before,'old socket must not alter in-memory state');
+    assert.deepEqual(fs.readFileSync(f.jsonPath),disk,'old socket must not alter saved photos');
+    assert.equal(f.events.length,events,'old socket must not dispatch changes');
+    assert.deepEqual(broadcasts,[],'the real socket server must not broadcast changes');
+    assert.equal(received.filter(event=>event==='photo-update'||event==='state-sync').length,0);
+    const response=await f.request('PATCH',{url:a.url,isBroken:true},'/api/photos');
+    assert.equal(response.status,200);
+    assert.deepEqual(response.body.photo,{url:a.url,isBroken:true});
+    assert.equal(f.collections.A[0].isBroken,true);
+    assert.equal(f.collections.A[0].rating,7);
+    const saved=JSON.parse(fs.readFileSync(f.jsonPath,'utf8')).feeds.A[0];
+    assert.equal(saved.isBroken,true);assert.equal(saved.rating,7);
+  } finally {client.disconnect();await new Promise(resolve=>io.close(resolve));}
+}, {uniqueInitial:true,persistRatings:true}));
+
+
 test('actual socket transport redacts connect, broadcast and photo-update while retaining server rows', async () => {
   const socketsPath=path.join(__dirname,'../sockets.js'), sockets={exports:{}}, nativeRequire=createRequire(socketsPath);
   compileFunction(fs.readFileSync(socketsPath,'utf8'),['module','require','console'],{filename:socketsPath})(sockets,
-    name => ['./services/googlePhotos.js','./services/notifier.js','./services/system.js'].includes(name)
+    name => ['./services/googlePhotos.js','./services/system.js'].includes(name)
       ? {} : nativeRequire(name), {log(){},warn(){},error(){}});
   const {Server}=require('socket.io'), {io:connectClient}=require('../../client/node_modules/socket.io-client');
   const bad={url:'socket-bad',title:'Bad',rating:8},next={url:'socket-next',source:'google_photos',title:'Next',rating:8,googleBaseUrl:'SOCKET_REAL_BASE',googlePickerSessionId:'SOCKET_REAL_SESSION',googleBaseUrlFetchedAt:123,baseUrl:'SOCKET_FLAT',mediaFile:{baseUrl:'SOCKET_NESTED',mimeType:'image/jpeg'}};
@@ -652,8 +697,15 @@ test('actual socket transport redacts connect, broadcast and photo-update while 
     assert.ok(!JSON.stringify(value).includes('SOCKET_FLAT'));assert.ok(!JSON.stringify(value).includes('SOCKET_NESTED'));
     nextState=received(client);dispatcher.broadcastStateSync();value=await nextState;
     assert.ok(!JSON.stringify(value).includes('SOCKET_REAL_BASE'));assert.ok(!JSON.stringify(value).includes('SOCKET_FALLBACK_SECRET'));assert.ok(value.photosList.some(row=>row.url==='socket-next'));
+    const initialRevision = value.slideshowRevision;
+    assert.equal(typeof initialRevision, 'string');
     const photo=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('photo update timed out')),5000);client.once('photo-update',value=>{clearTimeout(timer);resolve(value);});});
-    client.emit('mark-photo-broken',{url:'socket-bad'});value=await photo;
+    nextState = received(client);
+    await dispatcher.dispatchCommand({type:'mark-photo-broken',payload:{url:'socket-bad'}});value=await photo;
+    const changedState = await nextState;
+    assert.equal(changedState.activePhoto.url, 'socket-next');
+    assert.notEqual(changedState.slideshowRevision, initialRevision);
+    assert.equal(changedState.slideshowRevision, state.slideshowRevision);
     assert.equal(value.url,'socket-next');assert.ok(!JSON.stringify(value).includes('SOCKET_REAL_BASE'));
     assert.ok(!JSON.stringify(value).includes('SOCKET_FLAT'));assert.ok(!JSON.stringify(value).includes('SOCKET_NESTED'));assert.equal(value.mediaFile.mimeType,'image/jpeg');
     assert.equal(collections.A[1].googleBaseUrl,'SOCKET_REAL_BASE');
@@ -682,3 +734,138 @@ test('Vision secrets stay private and unguarded model updates preserve keys', ()
   result=await f.request('PATCH',{visionConfig:{fallbackApiKey:'SYNTHETIC_REPLACEMENT'}},'/api/state');assert.equal(result.status,500);
   assert.ok(!JSON.stringify(result.body).includes('SYNTHETIC_REPLACEMENT'));assert.equal(f.state.visionConfig.fallbackApiKey,fallback);
 }, {persistRatings:true}));
+
+// A delayed automatic tick must not override a different current selection.
+test('smart timer rejects stale photo or feed without dispatch', () => withHttp(async f => {
+  const url = '/api/photos/next-smart';
+  assert.equal((await f.request('POST', {}, url)).status, 400);
+  assert.equal((await f.request('POST', {expectedRevision: 'stale'}, url)).status, 409);
+  assert.equal((await f.request('POST', {expectedRevision: 'stale-again'}, url)).status, 409);
+  assert.equal(f.state.activePhoto.url, a.url);
+  assert.deepEqual(f.events.map(([event]) => event), ['state-sync', 'state-sync']);
+  f.collections.A.push({url: 'https://images.example.test/b.jpg'});
+  f.state.photosList = structuredClone(f.collections.A);
+  const fresh = await f.request('POST', {expectedRevision: f.state.slideshowRevision}, url);
+  assert.equal(fresh.status, 200);
+  assert.equal(f.state.activePhoto.url, 'https://images.example.test/b.jpg');
+}));
+
+// A delayed timer must not survive an A→B→A selection change.
+test('smart timer rejects a delayed tick after selection ABA', () => withHttp(async f => {
+  const observed = {expectedRevision: f.state.slideshowRevision};
+  const b = {url: 'https://images.example.test/b.jpg'};
+  f.collections.A.push(b);
+  f.state.photosList = structuredClone(f.collections.A);
+  assert.equal((await f.request('POST', {}, '/api/photos/next')).status, 200);
+  assert.equal(f.state.activePhoto.url, b.url);
+  assert.equal((await f.request('POST', {}, '/api/photos/prev')).status, 200);
+  assert.equal(f.state.activePhoto.url, a.url);
+  const result = await f.request('POST', observed, '/api/photos/next-smart');
+  assert.equal(result.status, 409);
+  assert.equal(f.state.activePhoto.url, a.url);
+}));
+
+// No-op ticks consume their revision but publish a replacement for the next interval.
+test('smart timer consumes and publishes a revision even when no advance occurs', () => withHttp(async f => {
+  const observed = {expectedRevision: f.state.slideshowRevision};
+  assert.equal((await f.request('POST', observed, '/api/photos/next-smart')).status, 200);
+  assert.notEqual(f.state.slideshowRevision, observed.expectedRevision);
+  assert.ok(f.events.some(([event, payload]) => event === 'state-sync' && payload?.slideshowRevision === f.state.slideshowRevision));
+  assert.equal((await f.request('POST', observed, '/api/photos/next-smart')).status, 409);
+  assert.equal((await f.request('POST', {expectedRevision: f.state.slideshowRevision}, '/api/photos/next-smart')).status, 200);
+}));
+
+// Even a same-photo tick must not be applied twice.
+test('smart timer rejects overlapping no-op ticks', () => withHttp(async f => {
+  const observed = {expectedRevision: f.state.slideshowRevision};
+  const responses = await Promise.all([
+    f.request('POST', observed, '/api/photos/next-smart'),
+    f.request('POST', observed, '/api/photos/next-smart')
+  ]);
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 409]);
+  assert.ok(f.events.some(([event, payload]) => event === 'state-sync' && payload?.slideshowRevision === f.state.slideshowRevision));
+}));
+
+// Concurrent ticks from the same revision cannot both change the selection.
+test('smart timer rejects overlapping ticks after a selection change', () => withHttp(async f => {
+  f.collections.A.push({url: 'https://images.example.test/b.jpg'});
+  f.state.photosList = structuredClone(f.collections.A);
+  const observed = {expectedRevision: f.state.slideshowRevision};
+  const responses = await Promise.all([
+    f.request('POST', observed, '/api/photos/next-smart'),
+    f.request('POST', observed, '/api/photos/next-smart')
+  ]);
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 409]);
+  assert.equal(f.state.activePhoto.url, 'https://images.example.test/b.jpg');
+}));
+
+// Feed switches must invalidate the timer even when both feeds contain the same URL.
+test('smart timer rejects a delayed tick after same-photo feed ABA', () => withHttp(async f => {
+  const observed = {expectedRevision: f.state.slideshowRevision};
+  await f.dispatcher.dispatchCommand({type: 'select-categories', payload: {categories: ['B']}});
+  assert.equal(f.state.currentCategory, 'B');
+  assert.equal(f.state.activePhoto.url, a.url);
+  await f.dispatcher.dispatchCommand({type: 'select-categories', payload: {categories: ['A']}});
+  assert.equal(f.state.currentCategory, 'A');
+  assert.equal(f.state.activePhoto.url, a.url);
+  assert.equal((await f.request('POST', observed, '/api/photos/next-smart')).status, 409);
+}));
+
+// A request delayed beyond a server-observed disconnect must not advance playback.
+test('smart timer rejects a disconnected socket generation', () => withHttp(async f => {
+  const observed = {expectedRevision: f.state.slideshowRevision};
+  f.sockets.delete('timer-socket');
+  assert.equal((await f.request('POST', observed, '/api/photos/next-smart')).status, 409);
+  assert.equal(f.state.slideshowRevision, observed.expectedRevision);
+  assert.equal(f.state.activePhoto.url, a.url);
+}));
+
+// Exercise the guard against actual Socket.IO connection lifecycle, not a simulated map.
+test('smart timer fences a real server-observed socket disconnect', () => withHttp(async f => {
+  const { Server } = require('socket.io');
+  const { io: connectClient } = require('../../client/node_modules/socket.io-client');
+  const transport = http.createServer();
+  const io = new Server(transport, { transports: ['websocket'] });
+  await new Promise(resolve => transport.listen(0, '127.0.0.1', resolve));
+  const client = connectClient(`http://127.0.0.1:${transport.address().port}`, { transports: ['websocket'], reconnection: false });
+  try {
+    await new Promise((resolve, reject) => { client.once('connect', resolve); client.once('connect_error', reject); });
+    f.io.sockets.sockets = io.sockets.sockets;
+    const socketId = client.id;
+    const revision = f.state.slideshowRevision;
+    const serverSocket = io.sockets.sockets.get(socketId);
+    const disconnected = new Promise(resolve => serverSocket.once('disconnect', resolve));
+    client.disconnect();
+    await disconnected;
+    const stale = await f.request('POST', { expectedRevision: revision, socketId }, '/api/photos/next-smart');
+    assert.equal(stale.status, 409);
+    assert.equal(f.state.slideshowRevision, revision);
+    assert.equal(f.state.activePhoto.url, a.url);
+  } finally {
+    client.disconnect();
+    await new Promise(resolve => io.close(resolve));
+  }
+}));
+
+// A failed revision broadcast must not silently strand an unchanged timer.
+test('smart timer recovers after revision broadcast fails', () => withHttp(async f => {
+  const observed = { expectedRevision: f.state.slideshowRevision };
+  f.failures.emit = true;
+  assert.equal((await f.request('POST', observed, '/api/photos/next-smart')).status, 500);
+  f.failures.emit = false;
+  assert.equal((await f.request('POST', observed, '/api/photos/next-smart')).status, 200);
+}));
+
+// A broadcast may reach a client before failing; its stale revision must resynchronize.
+test('smart timer resynchronizes after a partially delivered failed broadcast', () => withHttp(async f => {
+  const old = f.state.slideshowRevision;
+  const original = f.io.emit;
+  f.io.emit = (...args) => { original(...args); throw new Error('Injected partial delivery'); };
+  assert.equal((await f.request('POST', {expectedRevision: old}, '/api/photos/next-smart')).status, 500);
+  const delivered = f.events.find(([event, payload]) => event === 'state-sync' && payload.slideshowRevision !== old)[1].slideshowRevision;
+  f.io.emit = original;
+  assert.equal(f.state.slideshowRevision, old);
+  assert.equal((await f.request('POST', {expectedRevision: delivered}, '/api/photos/next-smart')).status, 409);
+  assert.equal(f.events.at(-1)[1].slideshowRevision, old);
+  assert.equal((await f.request('POST', {expectedRevision: old}, '/api/photos/next-smart')).status, 200);
+}));

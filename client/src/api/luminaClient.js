@@ -115,11 +115,11 @@ export function setPhotoOccurrence(body) {
   return requestJson('/api/admin/photo-occurrence', {method:'PATCH',body});
 }
 
-export function getPhotoCuration(url) {
-  return readJson(`/api/admin/photo-curation?url=${encodeURIComponent(url)}`);
+export function getPhotoCuration(url, {recovery = false, signal} = {}) {
+  return requestJson(`/api/admin/photo-curation?url=${encodeURIComponent(url)}${recovery ? '&recovery=true' : ''}`, {requireJson:true,signal});
 }
-/** @param {string} url @param {{rating?:number|null,loved?:boolean}} patch @param {{revision:string,owners:string}} expected */
-export function setPhotoCuration(url, patch, expected) {
+/** @param {string} url @param {{rating?:number|null,loved?:boolean,isBroken?:false}} patch @param {{revision:string,owners:string}} expected */
+export function setPhotoCuration(url, patch, expected, {signal} = {}) {
   // No legacy/socket fallback: a decoded request echo is not a durable confirmation.
-  return requestJson('/api/admin/photo-curation', {method:'PATCH',body:{url,patch,expected,capability:'curated-fields-v1'}});
+  return requestJson('/api/admin/photo-curation', {method:'PATCH',body:{url,patch,expected,capability:'curated-fields-v1'},signal});
 }

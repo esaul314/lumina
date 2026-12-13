@@ -5,6 +5,7 @@ import RemoteControl from './components/RemoteControl';
 import { useFallbackConsent } from './hooks/useFallbackConsent';
 import {
   applyPhotoUpdate,
+  getFramePhoto,
   normalizeSnapshotResponse
 } from './state/frameSelectors';
 
@@ -24,6 +25,14 @@ const mergeSocketConsent = (previous, next, firstSnapshot) => {
   };
 };
 
+// ponytail: crop and other same-photo metadata do not interrupt a preload.
+const photoHintChangesAuthority = (state, photo) => {
+  const current = getFramePhoto(state);
+  return current?.url !== photo?.url
+    || Boolean(current?.isBroken) !== Boolean(photo?.isBroken)
+    || (current?.rating === 1) !== (photo?.rating === 1);
+};
+
 // Create a single socket connection to the server
 const socketUrl = window.location.port === '5173'
   ? `${window.location.protocol}//${window.location.hostname}:5000`
@@ -36,8 +45,8 @@ function App() {
   const [deviceMode, setDeviceMode] = useState(null); // 'tv' or 'remote'
   // Keep snapshot and consent freshness in one React update so a late socket
   // observation cannot make a retained newer consent value appear freshly read.
-  const [snapshot, setSnapshot] = useState({ value: null, fresh: false, epoch: null, conflict: false });
-  const { value: state, fresh: freshSnapshot } = snapshot;
+  const [snapshot, setSnapshot] = useState({ value: null, fresh: false, epoch: null, conflict: false, photoPending: false });
+  const { value: state, fresh: freshSnapshot, photoPending } = snapshot;
   const setState = update => setSnapshot(previous => ({
     ...previous,
     value: typeof update === 'function' ? update(previous.value) : update
@@ -90,12 +99,18 @@ function App() {
           return { ...previous, fresh: false };
         }
         const parsed = parseConsentRevision(next.fallbackConsentRevision);
+        // A partial photo hint cannot be confirmed by an incomplete snapshot.
+        if (previous.photoPending && (!parsed || !Array.isArray(next.photosList)
+          || typeof next.slideshowRevision !== 'string' || !next.slideshowRevision)) {
+          return { ...previous, fresh: false };
+        }
         if (!parsed) {
           // Other controls remain usable, but unversioned consent is never fresh.
           return { ...previous, value: mergeSocketConsent(previous.value, next, false), fresh: false };
         }
         const before = parseConsentRevision(previous.value?.fallbackConsentRevision);
         const stale = before && before.epoch === parsed.epoch && parsed.sequence < before.sequence;
+        if (stale && previous.photoPending) return { ...previous, fresh: false };
         if (stale) return { ...previous, value: mergeSocketConsent(previous.value, next, false) };
         if (previous.epoch && parsed.epoch !== previous.epoch) {
           return { ...previous, fresh: false, conflict: true };
@@ -104,13 +119,17 @@ function App() {
           ...previous,
           value: mergeSocketConsent(previous.value, next, !previous.epoch),
           fresh: true,
-          epoch: parsed.epoch
+          epoch: parsed.epoch,
+          photoPending: false
         };
       });
     });
 
     // ponytail: split-frame changes arrive together in the canonical state sync.
-    const handlePhotoUpdate = photo => setState(prev => applyPhotoUpdate(prev, photo));
+    const handlePhotoUpdate = photo => setSnapshot(previous => ({
+      ...previous, value: applyPhotoUpdate(previous.value, photo),
+      photoPending: previous.photoPending || photoHintChangesAuthority(previous.value, photo)
+    }));
     socket.on('photo-update', handlePhotoUpdate);
 
     socket.on('ip-info', (info) => {
@@ -230,7 +249,8 @@ function App() {
         />
       ) : (
         <Dashboard 
-          state={state} 
+          state={state}
+          photoPending={photoPending}
           socket={socket}
           setClientState={setClientState}
           fallbackAvailable={fallbackAvailable}

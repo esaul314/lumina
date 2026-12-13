@@ -1,4 +1,4 @@
-// Synthetic socket and collection fixtures: persistence is always a no-op.
+// Synthetic collection fixtures: persistence is always a no-op.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -15,28 +15,14 @@ const load = (filename, overrides, globals) => {
   return module.exports;
 };
 
-test('socket and collection photo mutation logs omit signed photo URLs', async () => {
+test('collection photo mutation logs omit signed photo URLs', () => {
   const entries = [], writes = [];
   const consoleFixture = Object.fromEntries(['log', 'warn', 'error'].map(level => [level, (...args) => entries.push(args)]));
   const writer = load('config/collections.js', {
     './collectionsCodec.js': { saveCollectionsSnapshot: input => writes.push(input) }
   }, { process: { env: { NODE_ENV: 'synthetic-fixture' } }, __dirname: path.join(__dirname, 'config'), console: consoleFixture });
-  const sockets = load('sockets.js', {
-    './services/notifier.js': {}, './services/system.js': {}
-  }, { console: consoleFixture });
   const url = 'https://photos.invalid/private-photo?signature=SYNTHETIC_SIGNATURE';
   const photo = { url, rating: 5 }, collections = { Fixture: [photo] }, state = { photosList: [photo] };
-  const handlers = new Map(), commands = [];
-  let connect;
-  const io = { on: (_event, callback) => { connect = callback; }, emit() {} };
-  const setup = dispatchCommand => {
-    sockets({ io, state, collections, getLocalIpAddresses: () => [], getSmartPhoto: () => null, dispatchCommand });
-    connect({ id: 'synthetic', on: (event, handler) => handlers.set(event, handler), emit() {} });
-  };
-
-  setup(command => { commands.push(command); });
-  await handlers.get('mark-photo-broken')({ url });
-  assert.equal(commands[0].payload.url, url, 'the registered socket receives the original URL');
   for (const [method, args, property, expected] of [
     ['updatePhotoRating', [7], 'rating', 7],
     ['updatePhotoCrop', [60, 40], 'cropPercent', 60],
@@ -49,7 +35,6 @@ test('socket and collection photo mutation logs omit signed photo URLs', async (
   assert.equal(collections.Fixture[0].isBroken, true);
   assert.equal(writes.length, 4, 'all mutation logs are exercised with persistence stubbed');
   const logs = JSON.stringify(entries);
-  assert.match(logs, /mark-photo-broken received/);
   assert.match(logs, /Saved photo rating/);
   assert.match(logs, /Saved photo crop details/);
   assert.match(logs, /Saved photo pairing preference/);

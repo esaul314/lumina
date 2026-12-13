@@ -24,6 +24,19 @@ function normalizePhotoAddedAt(value) {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
+/** Normalize only an unambiguous, valid instant representable by a four-digit UTC year.
+ * @param {unknown} value @returns {string | null} */
+function normalizeReliablePhotoAddedAt(value) {
+  if (typeof value === 'string') {
+    const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value);
+    const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(value);
+    const local = dateOnly ? `${value}T00:00:00.000Z` : match && `${match[1]}.000Z`;
+    if (!local || normalizePhotoAddedAt(local) !== local) return null;
+  }
+  const timestamp = normalizePhotoAddedAt(value);
+  return timestamp && /^\d{4}-/.test(timestamp) ? timestamp : null;
+}
+
 /**
  * Stamp only photos that do not already carry a valid acquisition timestamp.
  * The returned list is immutable and legacy undated entries remain undated.
@@ -69,11 +82,13 @@ function normalizePhotoTimestamp(photo) {
     return withoutTimestamp;
   }
 
-  return { ...photo, addedAt };
+  // Preserve parseable-but-ambiguous input; Gallery and public output classify it as unknown.
+  return { ...photo, addedAt: normalizeReliablePhotoAddedAt(photo.addedAt) ?? photo.addedAt };
 }
 
 module.exports = {
   normalizePhotoAddedAt,
+  normalizeReliablePhotoAddedAt,
   normalizePhotoTimestamp,
   stampNewPhotos
 };

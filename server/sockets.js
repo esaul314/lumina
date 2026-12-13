@@ -1,6 +1,5 @@
 // @ts-check
 
-const { sendEmailAlert } = require('./services/notifier.js');
 const { getHostDisplayInfo } = require('./services/system.js');
 const { publicSnapshot } = require('./domain/snapshot.js');
 const {
@@ -10,40 +9,21 @@ const { createClosedInterpreter } = require('./utils/fn.js');
 const buildSocketErrorLogger = (label) => (error) => {
   console.error(`Socket Event: ${label} failed:`, error?.message ?? String(error));
 };
-const createLoggedDecoder = (buildMessage, decode) => (payload) => {
-  console.log(typeof buildMessage === 'function' ? buildMessage(payload) : buildMessage);
-  return decode(payload);
-};
-const resolveCommandDecode = ({ decode, logMessage }) => (
-  logMessage
-    ? createLoggedDecoder(logMessage, decode)
-    : decode
-);
 const registerCommandSpecs = (listenForCommand) => (specs) => specs.forEach(listenForCommand);
 const toViewportDimensions = (payload) => ({
   width: Number(payload?.width),
   height: Number(payload?.height)
 });
-const hasValidViewport = ({ width, height }) => width > 0 && height > 0;
+const hasValidViewport = ({ width, height }) => (
+  Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0
+  && Number.isFinite(width / height) && width / height > 0
+);
 const buildViewportSnapshot = ({ width, height }) => ({
   width,
   height,
   aspectRatio: width / height,
   updatedAt: Date.now()
 });
-const normalizeFailedUrls = (failedUrls) => Array.isArray(failedUrls) ? failedUrls : [];
-const buildMediaFailureAlertBody = ({ category, failedUrls, message }) => (
-  `Lumina screensaver client has reported a media loading failure on your smart display.
-
-Category: ${category}
-
-Problem: ${message}
-
-Failed Wallpaper URLs:
-${failedUrls.join('\n')}
-
-Action: The client is rate-limiting skips and holding an offline visual boundary. Please check your network connection.`
-);
 const runWithErrorBoundary = async (handler, onError) => {
   try {
     await handler();
@@ -68,12 +48,10 @@ const runWithErrorBoundary = async (handler, onError) => {
  */
 function createCommandListener({ dispatchCommand, decode, intercept, afterDispatch, onError }) {
 
-  return async (payload, acknowledge) => {
+  // ponytail: registered command events forward only a payload.
+  return async (payload) => {
     const command = decode(payload);
-    if (!command) {
-      if (typeof acknowledge === 'function') acknowledge({ success: false });
-      return;
-    }
+    if (!command) return;
 
     await runWithErrorBoundary(async () => {
       if (typeof intercept === 'function' && await intercept(command, payload)) {
@@ -85,9 +63,7 @@ function createCommandListener({ dispatchCommand, decode, intercept, afterDispat
       if (typeof afterDispatch === 'function') {
         await afterDispatch(result, command, payload);
       }
-      if (typeof acknowledge === 'function') acknowledge({ success: true });
     }, async (error) => {
-      if (typeof acknowledge === 'function') acknowledge({ success: false });
       if (onError) return onError(error, command, payload);
       throw error;
     });
@@ -129,7 +105,7 @@ const registerSocketListeners = (socket, listeners) => listeners.forEach(({ even
 const createSocketCommandSpecInterpreter = () => {
   const interpretFamily = createClosedInterpreter({
     'state-patch': (spec) => spec,
-    'durable-command': (spec) => ({ ...spec, decode: resolveCommandDecode(spec) })
+    'durable-command': (spec) => spec
   }, (interpret, spec) => interpret(spec), (spec) => spec);
 
   return ({ family, ...spec }) => interpretFamily(family, spec);
@@ -148,7 +124,6 @@ module.exports = function configureSockets({
   dispatchCommand,
   broadcastStateSync,
   getLatestJobs = null,
-  notifyMediaFailure = sendEmailAlert,
   resolveTvDisplayInfo = getHostDisplayInfo
 }) {
   // ponytail: all socket mutations share the application's persistence dispatcher.
@@ -184,24 +159,6 @@ module.exports = function configureSockets({
     const registerCommands = registerCommandSpecs(listenForCommand);
 
     registerSocketListeners(socket, [
-      {
-        event: 'report-media-failure',
-        handler: createTelemetryListener({
-          label: 'report-media-failure',
-          handler: ({ category, failedUrls, message }) => {
-            const normalizedFailedUrls = normalizeFailedUrls(failedUrls);
-            console.error(`CLIENT ERROR REPORT: Media loading failed in category "${category}":`, message);
-            notifyMediaFailure(
-              '🚨 LUMINA CRITICAL ALERT: Display Feed Failure Detected',
-              buildMediaFailureAlertBody({
-                category,
-                failedUrls: normalizedFailedUrls,
-                message
-              })
-            );
-          }
-        })
-      },
       {
         event: 'report-tv-viewport',
         handler: createTelemetryListener({

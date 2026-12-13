@@ -45,11 +45,11 @@ const projectPhotoPairingUpdater = (preventPairing) => (photo) => ({
 });
 
 /**
- * Mark a photo as broken using the same rating-1 feed-pruning policy.
+ * Mark availability without overwriting the user's saved rating.
  *
  * @type {PhotoUpdater}
  */
-const projectBrokenPhoto = (photo) => ({ ...photo, rating: 1, isBroken: true });
+const projectBrokenPhoto = (photo) => ({ ...photo, isBroken: true });
 
 module.exports = {
   projectPhotoRatingUpdate,

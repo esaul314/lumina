@@ -13,19 +13,29 @@ const { randomUUID } = require('node:crypto');
 function writeAtomicFile(jsonPath, serialized, fsImpl = fs, { createOnly = false, mode = 0o600 } = {}) {
   const temporaryPath = `${jsonPath}.${randomUUID()}.tmp`;
   let ownsStage = false;
+  let published = false;
   try {
     fsImpl.writeFileSync(temporaryPath, serialized, { encoding: 'utf8', mode, flag: 'wx' });
     ownsStage = true;
     if (createOnly) {
       fsImpl.linkSync(temporaryPath, jsonPath);
+      published = true;
       fsImpl.rmSync(temporaryPath);
     } else {
       fsImpl.renameSync(temporaryPath, jsonPath);
     }
   } catch (error) {
     // Never delete an EEXIST stage owned by another writer.
+    let cleaned = false;
     if (ownsStage || error?.code !== 'EEXIST') {
-      try { fsImpl.rmSync(temporaryPath, { force: true }); } catch { /* original error wins */ }
+      try { fsImpl.rmSync(temporaryPath, { force: true }); cleaned = true; } catch { /* original error wins */ }
+    }
+    // A successful second cleanup confirms this writer completed publication.
+    if (published && cleaned) return;
+    if (published) {
+      const uncertain = new Error('Save may have been published but cleanup could not be confirmed. Do not retry until the file is inspected.');
+      uncertain.code = 'PUBLICATION_UNCERTAIN';
+      throw uncertain;
     }
     throw error;
   }

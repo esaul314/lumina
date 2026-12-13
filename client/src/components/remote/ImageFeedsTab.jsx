@@ -1,4 +1,5 @@
 import PermanentGallery from './PermanentGallery';
+import GooglePhotosReview from './GooglePhotosReview';
 import PhotoCurationEditor, { LegacyExternalCuration } from './PhotoCurationEditor';
 import { Children, useState, useEffect, useRef } from 'react';
 import { HelpCircle, RefreshCw, Trash2, Check, ChevronLeft, ChevronRight, ChevronDown, Plus, Focus, ArrowUp, ArrowDown } from 'lucide-react';
@@ -154,7 +155,10 @@ function ImageFeedsTab({
   sourceSetupSession,
   commentSession,
   curationSession,
+  recoverySession,
+  recoveryPending,
   state,
+  socket,
   actions,
   categories,
   selectedCategories,
@@ -186,6 +190,8 @@ function ImageFeedsTab({
   setGoogleClientSecret,
   googleSaveStatus,
   googleRecoveryStatus,
+  googleImportStatus,
+  onGoogleImportStarted,
   onGoogleRecoveryStarted,
   onGoogleRecoveryStopWaiting,
   saveGoogleCredentials
@@ -466,7 +472,7 @@ function ImageFeedsTab({
 
   return (
     <div className="image-feeds-page">
-      <PermanentGallery commentSession={commentSession} curationSession={curationSession}
+      <PermanentGallery commentSession={commentSession} curationSession={curationSession} recoverySession={recoverySession} recoveryPending={recoveryPending}
         selectedCategories={selectedCategories}
         onPlayManual={id => actions.selectCategoriesConfirmed([`manual:${id}`], state)}
         onStopManual={id => {
@@ -581,8 +587,8 @@ function ImageFeedsTab({
                 <div className="pool-lifecycle-panel">
                   <p className="pool-lifecycle-help">
                     {category === 'Google Photos'
-                      ? 'Google Photos also applies age and size rules when syncing, importing, or rebuilding the cached feed. Its visible feed can change after saving; this is not an immediate cache cleanup.'
-                      : 'Crawls retain up to 12 initial curated entries and loved photos. Size capping is published only when a crawl grows the pool; lowering this target alone does not shrink it.'}
+                      ? 'Google Photos applies age and size rules when syncing and in its visible feed. Current Lumina versions keep existing cache entries and files referenced by manual feeds from automatic sync cleanup; the size target can be exceeded. A retained entry may still be hidden from the Google feed. Older backends or a rollback may not provide this protection; refresh after changing versions.'
+                      : 'Crawls retain up to 12 initial curated entries and loved photos. Current Lumina versions also keep local rows referenced by manual feeds from automatic cleanup; unsafe source or reference checks can stop a crawl. Size capping is published only when a crawl grows the pool; lowering this target alone does not shrink it. Older backends or a rollback may not provide reference protection; refresh after changing versions.'}
                   </p>
                   <div className="pool-lifecycle-limits">
                     <label className="pool-lifecycle-field">Age threshold
@@ -1164,15 +1170,24 @@ function ImageFeedsTab({
             <p style={{ fontSize: '0.85rem', lineHeight: 1.4, color: 'rgba(255,255,255,0.7)', marginBottom: '8px' }}>
               {googlePhotosPickerStatus.description}
             </p>
-            <form method="post" action="/api/auth/google/picker" target="_blank" className="google-picker-form">
-              <button type="submit" className="remote-btn google-picker-continue">{GOOGLE_PHOTOS_PICKER_COPY.readyActionLabel}</button>
+            <p id="google-account-identity-warning">Use the same Google account as before. Lumina cannot verify which account older Google data belongs to. If IDs overlap, selecting from a different account may associate a photo with earlier cached image bytes, private notes or manual-feed references. This warning does not prevent that.</p>
+            <GooglePhotosReview socket={socket} />
+            <p>Quick import applies the configured retention policy and may clean old cached files. Selections with existing history may require review instead.</p>
+            <form method="post" action="/api/auth/google/picker" target="_blank" className="google-picker-form" onSubmit={onGoogleImportStarted}>
+              <button type="submit" className="remote-btn google-picker-continue" aria-describedby="google-account-identity-warning">{GOOGLE_PHOTOS_PICKER_COPY.readyActionLabel}</button>
             </form>
+            {googleImportStatus && <p role={googleImportStatus.ok ? 'status' : 'alert'}>
+              Last Google sync report received in this tab; it may refer to an earlier selection. {googleImportStatus.ok
+                ? 'A sync finished. Image downloads may still be in progress; check the Gallery.'
+                : googleImportStatus.reviewRequired ? 'Some selections have existing history and need review. Check the Gallery before using the review flow.'
+                  : 'A sync was not confirmed. Some changes may already be saved; check the Gallery and manual-feed access before retrying.'}
+            </p>}
             <div className="google-picker-form">
-              <button type="button" className="remote-btn google-picker-continue" onClick={onGoogleRecoveryStarted} disabled={googleRecoveryStatus?.pending}>Recover missing images</button>
-              <p>Choose only the missing photos. This recovery keeps every existing library entry and file; it does not apply retention or remove anything.</p>
+              <button type="button" className="remote-btn google-picker-continue" onClick={onGoogleRecoveryStarted} disabled={googleRecoveryStatus?.pending} aria-describedby="google-account-identity-warning">Recover missing images</button>
+              <p>Choose only the missing photos. This recovery keeps every existing library entry and file; it does not apply retention or remove anything. Existing history may require the review flow above.</p>
               {googleRecoveryStatus?.pending && <button type="button" className="remote-btn" onClick={onGoogleRecoveryStopWaiting}>Stop waiting</button>}
             </div>
-            <p>Uses saved Google authorization and opens a new tab. Sign in with the same Google account and finish within five minutes; choose in batches if needed.</p>
+            <p>Uses saved Google authorization and opens a new tab. Finish within five minutes; choose in batches if needed.</p>
             {googleRecoveryStatus && <p role={googleRecoveryStatus.ok || googleRecoveryStatus.pending ? 'status' : 'alert'}>
               {googleRecoveryStatus.pending ? 'Waiting for Google Photos selection and recovery…' : googleRecoveryStatus.ok
                 ? googleRecoveryStatus.items.length
@@ -1218,10 +1233,10 @@ function ImageFeedsTab({
                   />
                 </div>
                 <p id="google-picker-save-status" role={googleSaveStatus.phase === 'invalid' || googleSaveStatus.phase === 'error' ? 'alert' : 'status'}>{googleSaveStatus.message}</p>
-                <button type="submit" className="remote-btn" disabled={googleSaveStatus.phase === 'pending' || googleSaveStatus.phase === 'redirecting'} style={{ background: '#4285f4', borderColor: '#4285f4', fontWeight: 600 }}>
+                <button type="submit" className="remote-btn" aria-describedby="google-account-identity-warning" disabled={googleSaveStatus.phase === 'pending' || googleSaveStatus.phase === 'redirecting'} style={{ background: '#4285f4', borderColor: '#4285f4', fontWeight: 600 }}>
                   {googleSaveStatus.phase === 'pending' ? 'Saving…' : googlePhotosPickerStatus.actionLabel}
                 </button>
-                {googleSaveStatus.phase === 'saved' && <a className="remote-btn google-picker-continue" href="/api/auth/google/login">Continue to Google authorization</a>}
+                {googleSaveStatus.phase === 'saved' && <a className="remote-btn google-picker-continue" href="/api/auth/google/login" aria-describedby="google-account-identity-warning">Continue to Google authorization</a>}
               </form>
             )}
           </div>

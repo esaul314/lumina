@@ -1,5 +1,7 @@
 // @ts-check
 
+const { normalizeReliablePhotoAddedAt } = require('./photoTimestamps.js');
+
 const DEFAULT_POOL_RETENTION_DAYS = 30;
 const MIN_POOL_RETENTION_DAYS = 1;
 const MAX_POOL_RETENTION_DAYS = 3650;
@@ -104,20 +106,23 @@ const normalizePoolPolicy = (policy = {}) => ({
 });
 
 /**
- * Keep loved photos first and retain the newest regular suffix within the cap.
+ * Keep permanent or explicitly protected photos first, then the newest
+ * regular suffix within the cap. Protection observes rows without mutating them.
  *
  * @param {PoolPhoto[]} [photos=[]]
  * @param {unknown} [maxPhotos=2000]
+ * @param {(photo:PoolPhoto) => boolean} [protect]
  * @returns {PoolPhoto[]}
  */
-const capPoolPhotos = (photos = [], maxPhotos = 2000) => {
+const capPoolPhotos = (photos = [], maxPhotos = 2000, protect = () => false) => {
   const limit = Math.max(0, Math.round(Number(maxPhotos) || 0));
-  const lovedPhotos = photos.filter((photo) => photo?.loved === true);
-  const regularPhotos = photos.filter((photo) => photo?.loved !== true);
+  const isProtected = photo => photo?.loved === true || protect(photo);
+  const protectedPhotos = photos.filter(isProtected);
+  const regularPhotos = photos.filter(photo => !isProtected(photo));
 
-  return lovedPhotos.length >= limit
-    ? lovedPhotos
-    : lovedPhotos.concat(regularPhotos.slice(-Math.max(0, limit - lovedPhotos.length)));
+  return protectedPhotos.length >= limit
+    ? protectedPhotos
+    : protectedPhotos.concat(regularPhotos.slice(-Math.max(0, limit - protectedPhotos.length)));
 };
 
 /**
@@ -125,15 +130,16 @@ const capPoolPhotos = (photos = [], maxPhotos = 2000) => {
  *
  * @param {Date | string | number} now
  * @param {PoolPolicyInput} policy
+ * @param {(photo:PoolPhoto) => boolean} [protect]
  * @returns {(photos?: PoolPhoto[]) => PoolPhoto[]}
  */
-const pruneExpiredPhotos = (now, policy) => (photos = []) => {
+const pruneExpiredPhotos = (now, policy, protect = () => false) => (photos = []) => {
   const { retentionDays } = normalizePoolPolicy(policy);
   const cutoff = new Date(now).getTime() - retentionDays * 24 * 60 * 60 * 1000;
   return photos.filter((photo) => {
-    if (!photo?.addedAt || photo.loved === true) return true;
-    const addedAt = new Date(photo.addedAt).getTime();
-    return !Number.isFinite(addedAt) || addedAt >= cutoff;
+    if (!photo?.addedAt || photo.loved === true || protect(photo)) return true;
+    const timestamp = normalizeReliablePhotoAddedAt(photo.addedAt);
+    return timestamp === null || Date.parse(timestamp) >= cutoff;
   });
 };
 
@@ -142,13 +148,15 @@ const pruneExpiredPhotos = (now, policy) => (photos = []) => {
  *
  * @param {Date | string | number} now
  * @param {PoolPolicyInput} policy
+ * @param {(photo:PoolPhoto) => boolean} [protect] Pure source-owner protection predicate.
  * @returns {(photos?: PoolPhoto[]) => PoolPhoto[]}
  */
-const applyPoolPolicy = (now, policy) => (photos = []) => {
+const applyPoolPolicy = (now, policy, protect = () => false) => (photos = []) => {
   const normalizedPolicy = normalizePoolPolicy(policy);
   return capPoolPhotos(
-    pruneExpiredPhotos(now, normalizedPolicy)(photos),
-    normalizedPolicy.maxPhotos
+    pruneExpiredPhotos(now, normalizedPolicy, protect)(photos),
+    normalizedPolicy.maxPhotos,
+    protect
   );
 };
 

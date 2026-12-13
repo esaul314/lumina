@@ -27,6 +27,7 @@ function createKioskControlRuntime({
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
   retryDelayMs = 1000,
+  stopTimeoutMs = 3000,
   notifyActivity = () => {},
   setCpuGovernor,
   launchChromiumKiosk,
@@ -39,11 +40,33 @@ function createKioskControlRuntime({
   };
   let pendingLaunchRetry = null;
   let kioskProcess = null;
-  let expectedExit = false;
+  let dismissalRequested = false;
+  let pendingStop = null;
   let launchGeneration = 0;
 
-  /** @param {unknown} error */
-  const warnCpuRestore = error => log.warn('CPU policy restore failed:', error instanceof Error ? error.message : String(error));
+  // ponytail: one real writer plus the latest desired policy; never queue stale work.
+  let cpuWork = null, desiredCpuPolicy = null;
+  const requestCpuPolicy = profile => {
+    desiredCpuPolicy = profile;
+    if (cpuWork) return;
+    cpuWork = Promise.resolve().then(async () => {
+      while (desiredCpuPolicy !== null) {
+        const desired = desiredCpuPolicy;
+        desiredCpuPolicy = null;
+        try { await setCpuGovernor?.(desired); }
+        catch (error) { log.warn(`CPU policy ${desired} failed:`, error instanceof Error ? error.message : String(error)); }
+      }
+    }).finally(() => {
+      cpuWork = null;
+      if (desiredCpuPolicy !== null) requestCpuPolicy(desiredCpuPolicy);
+    });
+  };
+  const restoreCpuPolicy = () => { void requestCpuPolicy('schedutil'); };
+  // Publication must not prevent child cleanup or escape a child event callback.
+  const emitStateSafely = () => {
+    try { emitStateSync(); }
+    catch (error) { log.warn('Kiosk state sync failed:', error instanceof Error ? error.message : String(error)); }
+  };
 
   const readPort = () => typeof getPort === 'function' ? getPort() : getPort;
   const getRuntimeContext = () => projectKioskRuntimeContext(runtimeState);
@@ -71,7 +94,7 @@ function createKioskControlRuntime({
 
     runtimeState.manualOverride = false;
     state.screensaverActive = false;
-    emitStateSync();
+    emitStateSafely();
     return true;
   };
   const MAX_RAPID_FAILURES = 3;
@@ -80,15 +103,10 @@ function createKioskControlRuntime({
   let cooldownUntil = 0;
 
   const handleUnexpectedExit = () => {
-    if (expectedExit) {
-      expectedExit = false;
-      kioskProcess = null;
-      return false;
-    }
-
     kioskProcess = null;
     setBrowserRunning(false);
     resetManualOverrideOnUnexpectedExit();
+    restoreCpuPolicy();
     consecutiveFailures += 1;
     if (consecutiveFailures >= MAX_RAPID_FAILURES) {
       cooldownUntil = Date.now() + FAILURE_COOLDOWN_MS;
@@ -96,6 +114,18 @@ function createKioskControlRuntime({
       log.error(`System Service: Kiosk browser crashed ${consecutiveFailures} times consecutively. Cooling down launch retries for ${FAILURE_COOLDOWN_MS / 1000}s to prevent CPU thrashing.`);
     }
     return true;
+  };
+  const publishActivity = (active, force = false) => {
+    if (state.screensaverActive === active && !force) return;
+    state.screensaverActive = active;
+    emitStateSafely();
+  };
+  const settleStop = (attempt, error) => {
+    if (pendingStop !== attempt) return;
+    pendingStop = null;
+    clearTimeoutImpl(attempt.timer);
+    if (error) attempt.reject(error);
+    else attempt.resolve(true);
   };
   const scheduleDeferredLaunch = (forceManual = false) => {
     if (pendingLaunchRetry !== null) {
@@ -113,11 +143,39 @@ function createKioskControlRuntime({
   };
   const relaunchChromiumKiosk = () => {
     const generation = launchGeneration;
-    return Promise.resolve(setCpuGovernor?.('performance')).then(() => {
-      if (generation !== launchGeneration || !runtimeState.browserRunning) return null;
-      const onExit = () => { if (generation === launchGeneration) handleUnexpectedExit(); };
-      kioskProcess = launchChromiumKiosk?.(readPort(), 'tv', onExit) ?? null;
+    void requestCpuPolicy('performance');
+    return Promise.resolve().then(() => {
+      if (generation !== launchGeneration || !runtimeState.browserRunning) {
+        // The cancelling stop already queued its restore behind this request.
+        return null;
+      }
+      let child;
+      const onExit = () => {
+        // A callback from an older child cannot release a newer handle.
+        if (!child || kioskProcess !== child) return;
+        if (!dismissalRequested) {
+          handleUnexpectedExit();
+          return;
+        }
+        kioskProcess = null;
+        setBrowserRunning(false);
+        dismissalRequested = false;
+        // Restore only after close: an unsuccessful stop still owns an active child.
+        restoreCpuPolicy();
+        if (pendingStop) settleStop(pendingStop);
+        // A newer manual-on wins, but only after the old child really closed.
+        if (runtimeState.manualOverride) {
+          launchKioskBrowser(true);
+          publishActivity(true);
+        } else publishActivity(false);
+      };
+      child = launchChromiumKiosk?.(readPort(), 'tv', onExit) ?? null;
+      kioskProcess = child;
       return kioskProcess;
+    }).catch(error => {
+      log.warn('Kiosk launch failed:', error instanceof Error ? error.message : String(error));
+      if (generation === launchGeneration && runtimeState.browserRunning) handleUnexpectedExit();
+      return null;
     });
   };
 
@@ -146,38 +204,47 @@ function createKioskControlRuntime({
     clearLaunchRetry();
     log.log('Lumina System Idle: Spawning Fullscreen Kiosk Screensaver...');
     setBrowserRunning(true);
-    expectedExit = false;
+    dismissalRequested = false;
     void relaunchChromiumKiosk();
     return true;
   }
 
   function killKioskBrowser(forceManual = false) {
     notifyActivity();
-    if (forceManual) {
-      setManualOverride(false);
-    }
+    if (forceManual) setManualOverride(false);
 
     clearLaunchRetry();
     launchGeneration += 1;
     runtimeState.launchBlocked = false;
     consecutiveFailures = 0;
     cooldownUntil = 0;
-    if (!runtimeState.browserRunning && !kioskProcess) {
-      return false;
+    if (!kioskProcess) {
+      const wasRunning = runtimeState.browserRunning;
+      setBrowserRunning(false); // Also cancels a not-yet-spawned kiosk continuation.
+      if (wasRunning) restoreCpuPolicy();
+      publishActivity(false);
+      return wasRunning;
     }
 
+    // Signalling is not exit. Keep ownership and observable activity until close.
+    state.screensaverActive = true;
+    if (pendingStop) return pendingStop.promise;
     log.log('Lumina System Active: Dismissing Kiosk Browser...');
-    expectedExit = true;
-    setBrowserRunning(false);
-    // ponytail: CPU policy failure must never forbid stopping the owned child.
+    dismissalRequested = true;
+    // ponytail: CPU policy must never delay or precede confirmed child teardown.
+    const attempt = {};
+    attempt.promise = new Promise((resolve, reject) => { attempt.resolve = resolve; attempt.reject = reject; });
+    pendingStop = attempt;
+    attempt.timer = setTimeoutImpl(() => settleStop(attempt, new Error('Kiosk close timed out; process remains owned.')), stopTimeoutMs);
     try {
-      void Promise.resolve(setCpuGovernor?.('schedutil')).catch(warnCpuRestore);
+      if (kioskProcess.kill('SIGTERM') === false) throw new Error('Kiosk termination was not confirmed.');
     } catch (error) {
-      warnCpuRestore(error);
+      settleStop(attempt, error);
     }
-    kioskProcess?.kill?.('SIGTERM');
-    kioskProcess = null;
-    return true;
+    // Never let publication delay the termination signal; a synchronous close
+    // has already published the final state instead.
+    if (kioskProcess) publishActivity(true, true);
+    return attempt.promise;
   }
 
   return {

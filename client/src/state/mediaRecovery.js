@@ -7,21 +7,20 @@
 export const MEDIA_RETRY_DELAYS_MS = Object.freeze([1000, 2000, 4000, 8000]);
 
 /**
- * @typedef {'retry'|'hold'|'skip'} MediaRecoveryAction
+ * @typedef {'retry'|'unavailable'} MediaRecoveryAction
  * @typedef {{ action: MediaRecoveryAction, attempt: number, delayMs?: number }} MediaRecoveryDecision
  */
 
 /**
  * Decide what the effect shell should do after one image-load failure.
  *
- * The decision is pure: browser connectivity probes and timers stay outside
- * this module, while a reachable host is the only condition that permits a
- * failed URL to be classified as broken.
+ * The decision is pure: browser image loading and timers stay outside
+ * this module. A failed image request alone cannot establish permanent failure.
  *
- * @param {{ attempt?: number, hostReachable: boolean }} input
+ * @param {{ attempt?: number }} input
  * @returns {MediaRecoveryDecision}
  */
-export const decideMediaFailure = ({ attempt = 0, hostReachable }) => {
+export const decideMediaFailure = ({ attempt = 0 }) => {
   const normalizedAttempt = Number.isInteger(attempt) && attempt >= 0 ? attempt : 0;
   const delayMs = MEDIA_RETRY_DELAYS_MS[normalizedAttempt];
 
@@ -34,23 +33,7 @@ export const decideMediaFailure = ({ attempt = 0, hostReachable }) => {
   }
 
   return {
-    action: hostReachable ? 'skip' : 'hold',
+    action: 'unavailable',
     attempt: normalizedAttempt
   };
-};
-
-/**
- * Build a lightweight same-origin probe URL for an image host. A request to
- * the host root tests DNS/connectivity without downloading the image again.
- *
- * @param {string} imageUrl
- * @param {string} baseUrl
- * @returns {string|null}
- */
-export const buildMediaOriginProbeUrl = (imageUrl, baseUrl) => {
-  try {
-    return new URL(imageUrl, baseUrl).origin;
-  } catch (_error) {
-    return null;
-  }
 };

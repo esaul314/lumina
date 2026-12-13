@@ -21,9 +21,9 @@ const createReviewed = (service, input) => {
 const fixture = t => {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   const store = initializeManualFeedStore(db);
-  let owners = sourceOwners(), reads = 0;
-  const service = createManualFeedService({ store, observeOwners: () => { reads++; return owners; }, confirmLocalReference:()=>true, confirmLocalCollection:()=>true });
-  return { db, store, service, update: value => { owners = value; }, reads: () => reads };
+  let owners = sourceOwners(), reads = 0, collectionConfirmed = true;
+  const service = createManualFeedService({ store, observeOwners: () => { reads++; return owners; }, confirmLocalReference:()=>true, confirmLocalCollection:()=>collectionConfirmed });
+  return { db, store, service, update: value => { owners = value; }, reads: () => reads, confirmCollection: value => { collectionConfirmed=value; } };
 };
 
 test('preview and create use source-qualified members, disabled default and no private rows', t => {
@@ -572,7 +572,11 @@ test('saved-feed visibility fails closed on unavailable sources and evaluator fa
   assert.equal(service.read(made.id).visibleCount,null);
   assert.deepEqual(store.read(made.id),before);
   owners.local.collections.Pool=[{localReferenceId:'local-1',url:'local-url'}];
-  const local=createReviewed(service, {requestId:randomUUID(),name:'Local',members:[{source:'local',id:'local-1'}]});
+  const localRequest={requestId:randomUUID(),name:'Local',members:[{source:'local',id:'local-1'}]};
+  assert.equal(service.preview(localRequest).reason,'owner-unavailable','new local additions cannot assume unavailable Google ownership');
+  owners.google={status:'available',items:[]};
+  const local=createReviewed(service,localRequest);
+  owners.google={status:'unavailable'};
   let localEvaluations=0;evaluate=()=>{localEvaluations++;return {count:0,reasons:{}};};
   assert.equal(service.read(local.id).visibleCount,null);assert.equal(localEvaluations,1);
   assert.equal(store.read(local.id).playbackEnabled,false);
@@ -822,8 +826,9 @@ test('mixed references sharing an exact URL stay stored but deduplicate in Galle
   const {projectPermanentGallery}=require('../domain/permanentGallery.js');
   const {buildBalancedFeed}=require('../domain/selectors.js');
   const f=fixture(t), owners=sourceOwners(), url='/api/google-photos/media/g1?w=200';
-  owners.local.collections.Scenic[0].url=url; owners.google.items[0].url=url; f.update(owners);
+  owners.google.items[0].url=url; f.update(owners);
   const made=createReviewed(f.service,{...request(),name:'Shared URL fixture'}), scope=`manual:${made.id}`;
+  owners.local.collections.Scenic[0].url=url; // A later alias cannot invalidate already-stored references.
   assert.equal(f.store.read(made.id).members.length,2);
   const manualGallery=f.service.gallerySnapshot(scope);
   const page=projectPermanentGallery({collections:owners.local.collections,googlePhotos:owners.google.items,manualGallery,scope,page:1,pageSize:24});
@@ -831,6 +836,125 @@ test('mixed references sharing an exact URL stay stored but deduplicate in Galle
   f.service.setPlaybackControl(made.id,true,f.service.readPlaybackControl(made.id).revision);
   const feed=buildBalancedFeed({selectedCategories:[scope],collections:owners.local.collections,externalCollections:f.service.playbackSnapshot([made.id]).collections,rng:()=>0});
   assert.equal(feed.length,1);assert.equal(feed[0].url,url);
+});
+
+
+
+test('Google additions compare decoded proxy IDs without blocking unrelated legacy references', t => {
+  const f=fixture(t),owners=sourceOwners(),local=request().members[0];
+  owners.local.collections.Scenic[0].url='/api/google-photos/media/legacy-local?w=100';
+  owners.google.items=[
+    {id:'legacy-local',url:'/api/google-photos/media/legacy-local?w=2560&h=1440',identitySourceUrls:['different-source']},
+    {id:'unrelated',url:'/api/google-photos/media/unrelated?w=2560&h=1440',identitySourceUrls:['another-source']}
+  ];
+  f.update(owners);
+  const made=f.store.create({...request(),name:'Legacy local proxy',members:[local]},()=>true);
+  const before=f.store.read(made.id),revision=f.service.readPlaybackControl(made.id).revision;
+  assert.throws(()=>f.service.append(made.id,[{source:'google',id:'legacy-local'}],revision),{code:'preview-conflict'});
+  assert.deepEqual(f.store.read(made.id),before);
+  for (const url of ['/api/google-photos/media/legacy-local#preview',
+    '/api/google-photos/other/../media/legacy-local#preview',
+    '/api/google-photos/media/../media/legacy-local#preview',
+    String.fromCharCode(92)+'api/google-photos/media/legacy-local',
+    '/API/GOOGLE-PHOTOS/MEDIA/legacy-local/']) {
+    owners.local.collections.Scenic[0].url=url;
+    assert.throws(()=>f.service.append(made.id,[{source:'google',id:'legacy-local'}],revision),{code:'preview-conflict'});
+    assert.deepEqual(f.store.read(made.id),before);
+  }
+  assert.equal(f.service.append(made.id,[{source:'google',id:'unrelated'}],revision).total,2);
+});
+
+test('encoded fragment, slash and ID case remain part of a proxy ID', t => {
+  for (const url of ['/api/google-photos/media/legacy-local%23preview',
+    '/api/google-photos/media/legacy-local%2F','/API/GOOGLE-PHOTOS/MEDIA/LEGACY-local/']) {
+    const f=fixture(t),owners=sourceOwners(),local=request().members[0];
+    owners.local.collections.Scenic[0].url=url;
+    owners.google.items=[{id:'legacy-local',url:'/api/google-photos/media/legacy-local?w=200',identitySourceUrls:[]}];
+    f.update(owners);
+    const made=f.store.create({...request(),name:'Distinct proxy ID',members:[local]},()=>true);
+    assert.equal(f.service.append(made.id,[{source:'google',id:'legacy-local'}],f.service.readPlaybackControl(made.id).revision).total,2);
+  }
+});
+
+
+test('an unrelated absolute or protocol-relative host is not presumed to be Lumina', t => {
+  for (const url of ['https://other.invalid/api/google-photos/media/legacy-local',
+    '//other.invalid/api/google-photos/media/legacy-local',
+    '/\\lumina.invalid/api/google-photos/media/legacy-local',
+    '/\t/lumina.invalid/api/google-photos/media/legacy-local']) {
+    const f=fixture(t),owners=sourceOwners(),local=request().members[0];
+    owners.local.collections.Scenic[0].url=url;
+    owners.google.items=[{id:'legacy-local',url:'/api/google-photos/media/legacy-local?w=200',identitySourceUrls:[]}];
+    f.update(owners);
+    const made=f.store.create({...request(),name:'Other origin',members:[local]},()=>true);
+    assert.equal(f.service.append(made.id,[{source:'google',id:'legacy-local'}],f.service.readPlaybackControl(made.id).revision).total,2);
+  }
+});
+
+
+test('nested proxy-like paths do not conflate encoded-slash Google IDs', t => {
+  const {getRootRelativeGoogleProxyId}=require('../domain/googlePhotoProxy.js');
+  const nested='/API/GOOGLE-PHOTOS/MEDIA/a/b',encoded='/api/google-photos/media/a%2Fb';
+  assert.equal(getRootRelativeGoogleProxyId(nested),'');
+  assert.equal(getRootRelativeGoogleProxyId(encoded),'a/b');
+  const f=fixture(t),owners=sourceOwners(),local=request().members[0];
+  owners.local.collections.Scenic[0].url=nested;
+  owners.google.items=[{id:'a/b',url:encoded+'?w=200',identitySourceUrls:[]}];
+  f.update(owners);
+  const made=f.store.create({...request(),name:'Nested path',members:[local]},()=>true);
+  assert.equal(f.service.append(made.id,[{source:'google',id:'a/b'}],f.service.readPlaybackControl(made.id).revision).total,2);
+});
+
+test('Google append refuses a known selected-source alias of an existing local reference', t => {
+  const f=fixture(t),owners=sourceOwners(),local=request().members[0],google=request().members[1];
+  owners.google.items[0].url='/api/google-photos/media/g1?w=100';
+  owners.google.items[0].identitySourceUrls=['not-local'];
+  f.update(owners);
+  const made=createReviewed(f.service,{...request(),name:'Local then Google',members:[local]});
+  const before=f.store.read(made.id),revision=f.service.readPlaybackControl(made.id).revision;
+  owners.google.items[0].identitySourceUrls=['local'];
+  assert.throws(()=>f.service.append(made.id,[google],revision),{code:'preview-conflict'});
+  assert.deepEqual(f.store.read(made.id),before);
+  owners.google.items[0].identitySourceUrls=['not-local'];
+  owners.google.items.push({id:'g2',url:'/api/google-photos/media/g2?w=100',identitySourceUrls:['local']});
+  const result=f.service.append(made.id,[google],revision);
+  assert.equal(result.total,2,'an unrelated cached Google alias does not block this selected source');
+});
+
+test('Google restore refuses a known selected-source alias of an existing local reference', t => {
+  const f=fixture(t),owners=sourceOwners(),google=request().members[1];
+  owners.google.items[0].url='/api/google-photos/media/g1?w=100';
+  owners.google.items[0].identitySourceUrls=['not-local'];
+  f.update(owners);
+  const made=createReviewed(f.service,{...request(),name:'Restore Google'});
+  const control=f.service.readPlaybackControl(made.id);
+  const removed=f.service.removeMembers(made.id,[google],control.revision);
+  const before=f.store.read(made.id),entries=[{member:google,position:2}];
+  owners.google.items[0].identitySourceUrls=['local'];
+  assert.throws(()=>f.service.restoreMembers(made.id,entries,removed.revision),{code:'preview-conflict'});
+  assert.deepEqual(f.store.read(made.id),before);
+  owners.google.items[0].identitySourceUrls=['not-local'];
+  assert.equal(f.service.restoreMembers(made.id,entries,removed.revision).total,2);
+});
+
+test('Google replacement refuses a known selected-source alias of an existing local reference', t => {
+  const f=fixture(t),owners=sourceOwners(),old=request().members[1],replacement={source:'google',id:'g2'};
+  owners.google.items[0].url='/api/google-photos/media/g1?w=100';
+  owners.google.items[0].identitySourceUrls=['not-local'];
+  f.update(owners);
+  const made=createReviewed(f.service,{...request(),name:'Replace Google'});
+  const before=f.store.read(made.id),revision=f.service.readPlaybackControl(made.id).revision;
+  const row={id:'g2',url:'/api/google-photos/media/g2?w=100',identitySourceUrls:['local']};
+  owners.google.items=[row];
+  const observation={scope:'google-cache',url:row.url};
+  assert.throws(()=>f.service.replaceMissing(made.id,old,replacement,revision,undefined,observation),{code:'preview-conflict'});
+  assert.deepEqual(f.store.read(made.id),before);
+  row.identitySourceUrls=['not-local'];
+  f.confirmCollection(false);
+  assert.throws(()=>f.service.replaceMissing(made.id,old,replacement,revision,undefined,observation),{code:'preview-conflict'},'stale saved local collection cannot authorize replacement');
+  assert.deepEqual(f.store.read(made.id),before);
+  f.confirmCollection(true);
+  assert.equal(f.service.replaceMissing(made.id,old,replacement,revision,undefined,observation).total,2);
 });
 
 test('a mixed-scope observation cannot edit another feed after the source is deleted', t => {
@@ -1029,7 +1153,8 @@ test('replace missing local member rechecks missing and selected owners without 
   const store=initializeManualFeedStore(db), old={source:'local',id:randomUUID()}, replacement={source:'local',id:randomUUID()};
   let collections={A:[{localReferenceId:old.id,url:'old'},{localReferenceId:replacement.id,url:'new'}]};
   let saved=structuredClone(collections);
-  const observeOwners=()=>({local:{status:'available',collections},google:{status:'available',items:[]}});
+  let google={status:'available',items:[]};
+  const observeOwners=()=>({local:{status:'available',collections},google});
   const equal=()=>isDeepStrictEqual(saved,collections);
   const service=createManualFeedService({store,observeOwners,confirmLocalCollection:equal,
     confirmLocalMissing:reference=>equal() && resolveManualMembers([reference],{local:{status:'available',collections:saved}})[0].status==='missing',
@@ -1038,15 +1163,143 @@ test('replace missing local member rechecks missing and selected owners without 
   collections={A:[collections.A[1]]}; saved=structuredClone(collections);
   const resolved=resolveManualMembers([replacement],observeOwners()), token=createLocalOccurrenceSetObserver(collections)(resolved);
   const revision=service.readPlaybackControl(made.id).revision, before=structuredClone(collections);
-  assert.throws(()=>service.replaceMissingLocal(made.id,old,replacement,revision,'0'.repeat(64)),{code:'preview-conflict'});
-  saved={A:[]};assert.throws(()=>service.replaceMissingLocal(made.id,old,replacement,revision,token),{code:'preview-conflict'});
+  assert.throws(()=>service.replaceMissing(made.id,old,replacement,revision,'0'.repeat(64)),{code:'preview-conflict'});
+  saved={A:[]};assert.throws(()=>service.replaceMissing(made.id,old,replacement,revision,token),{code:'preview-conflict'});
   saved=structuredClone(collections);
   collections={A:[...collections.A,{localReferenceId:old.id,url:'old'}]};saved=structuredClone(collections);
-  assert.throws(()=>service.replaceMissingLocal(made.id,old,replacement,revision,token),{code:'preview-conflict'});
+  assert.throws(()=>service.replaceMissing(made.id,old,replacement,revision,token),{code:'preview-conflict'});
   collections=structuredClone(before);saved=structuredClone(before);
-  const result=service.replaceMissingLocal(made.id,old,replacement,revision,token);
+  google={status:'available',items:[{id:'synthetic-google',url:'/api/google-photos/media/synthetic-google',identitySourceUrls:['new']}]};
+  assert.throws(()=>service.replaceMissing(made.id,old,replacement,revision,token),{code:'preview-conflict'});
+  assert.deepEqual(store.read(made.id).members,[old]);
+  google={status:'unavailable'};
+  assert.throws(()=>service.replaceMissing(made.id,old,replacement,revision,token),{code:'preview-conflict'});
+  assert.deepEqual(store.read(made.id).members,[old]);
+  google={status:'available',items:[]};
+  const result=service.replaceMissing(made.id,old,replacement,revision,token);
   assert.equal(result.position,1);assert.equal(result.total,1);
   assert.deepEqual(store.read(made.id).members,[replacement]);
   assert.equal(store.read(made.id).playbackEnabled,false);
   assert.deepEqual(collections,before);assert.deepEqual(saved,before);
+});
+
+test('Google missing-reference replacement rechecks both sources and the selected observation', t => {
+  const {randomUUID}=require('node:crypto'),f=fixture(t);
+  const old={source:'google',id:'old-google'}, chosen={source:'google',id:'new-google'}, other={source:'google',id:'other-google'};
+  const row={id:chosen.id,url:'/api/google-photos/media/new-google?w=2560'};
+  const owners={local:{status:'available',collections:{}},google:{status:'available',items:[row,{id:other.id,url:'/api/google-photos/media/other-google?w=2560'}]}};
+  f.update(owners);
+  const made=f.store.create({requestId:randomUUID(),name:'Google missing',members:[other,old]},()=>true);
+  const revision=f.store.readPlaybackControl(made.id).revision, before=f.store.read(made.id);
+  const observation={scope:'google-cache',url:row.url};
+  const attempt=()=>f.service.replaceMissing(made.id,old,chosen,revision,undefined,observation);
+  for (const google of [
+    {status:'unavailable'},
+    {status:'available',items:[row,row]},
+    {status:'available',items:[row,{id:old.id,url:'/api/google-photos/media/old-google?w=2560'}]},
+    {status:'available',items:[{...row,url:'/api/google-photos/media/new-google?w=100'}]}
+  ]) {
+    f.update({...owners,google}); assert.throws(attempt); assert.deepEqual(f.store.read(made.id),before);
+  }
+  f.update(owners);
+  assert.throws(()=>f.service.replaceMissing(made.id,old,chosen,revision,undefined,{...observation,scope:'manual:'+made.id}));
+  assert.deepEqual(f.store.read(made.id),before);
+  const result=attempt();
+  assert.equal(result.position,2); assert.equal(result.total,2);
+  assert.deepEqual(f.store.read(made.id).members,[other,chosen]);
+  assert.throws(attempt,{code:'playback-conflict'});
+  assert.deepEqual(owners.google.items,[row,{id:other.id,url:'/api/google-photos/media/other-google?w=2560'}]);
+});
+
+test('Google replacement refuses ambiguous and unavailable manual source scopes in either order', t => {
+  const {randomUUID}=require('node:crypto'),f=fixture(t),localId=randomUUID();
+  const url='/api/google-photos/media/shared-google?w=200';
+  const old={source:'google',id:'missing-google'},chosen={source:'google',id:'shared-google'},local={source:'local',id:localId};
+  const owners={local:{status:'available',collections:{A:[{localReferenceId:localId,url}]}},google:{status:'available',items:[{id:chosen.id,url}]}};
+  f.update(owners);
+  const first=f.store.create({requestId:randomUUID(),name:'Local first',members:[local,chosen]},()=>true);
+  const second=f.store.create({requestId:randomUUID(),name:'Google first',members:[chosen,local]},()=>true);
+  const target=f.store.create({requestId:randomUUID(),name:'Target',members:[old]},()=>true);
+  const revision=f.store.readPlaybackControl(target.id).revision,before=f.store.read(target.id);
+  for (const source of [first,second]) {
+    assert.throws(()=>f.service.replaceMissing(target.id,old,chosen,revision,undefined,{scope:'manual:'+source.id,url}),{code:'preview-conflict'});
+    assert.deepEqual(f.store.read(target.id),before);
+  }
+  const distinct=structuredClone(owners);distinct.local.collections.A[0].url='different-local';f.update(distinct);
+  assert.deepEqual(f.service.resolveManualSelection({id:first.id,url}).reference,chosen);
+  const unavailable=structuredClone(distinct);unavailable.local.collections.A=[];f.update(unavailable);
+  assert.equal(f.service.gallerySnapshot('manual:'+first.id).scopes.find(scope=>scope.id==='manual:'+first.id).status,'unavailable');
+  assert.throws(()=>f.service.replaceMissing(target.id,old,chosen,revision,undefined,{scope:'manual:'+first.id,url}),{code:'preview-conflict'});
+  assert.deepEqual(f.store.read(target.id),before);
+  const ambiguousOld=structuredClone(distinct);ambiguousOld.google.items.push({id:old.id,url:'/api/google-photos/media/missing-google?w=200'}, {id:old.id,url:'/api/google-photos/media/missing-google?w=200'});f.update(ambiguousOld);
+  assert.throws(()=>f.service.replaceMissing(target.id,old,chosen,revision,undefined,{scope:'google-cache',url}),{code:'preview-conflict'});
+  f.update(distinct);
+  assert.throws(()=>f.service.replaceMissing(target.id,old,chosen,revision,undefined,{scope:'manual:'+first.id,url}),{code:'preview-conflict'});
+  assert.equal(f.service.replaceMissing(target.id,old,chosen,revision,undefined,{scope:'google-cache',url}).position,1);
+  assert.deepEqual(f.store.read(target.id).members,[chosen]);
+});
+
+test('restore removed Google references requires a current unambiguous owner and preserves source data', t => {
+  const f=fixture(t),owners=sourceOwners();
+  owners.google.items[0].url='/api/google-photos/media/g1?w=100';f.update(owners);
+  const made=createReviewed(f.service,request()),before=f.store.read(made.id);
+  const revision=f.service.readPlaybackControl(made.id).revision;
+  const removed=f.service.removeMembers(made.id,[{source:'google',id:'g1'}],revision);
+  const entries=[{member:{source:'google',id:'g1'},position:2}],saved=f.store.read(made.id);
+  for (const google of [{status:'unavailable'},{status:'available',items:[]},
+    {status:'available',items:[owners.google.items[0],owners.google.items[0]]}]) {
+    f.update({...owners,google});
+    assert.throws(()=>f.service.restoreMembers(made.id,entries,removed.revision),{code:'unresolved-members'});
+    assert.deepEqual(f.store.read(made.id),saved);
+  }
+  f.update(owners);const sourceBefore=structuredClone(owners);
+  const restored=f.service.restoreMembers(made.id,entries,removed.revision);
+  assert.equal(restored.restored,1);assert.deepEqual(f.store.read(made.id),before);
+  assert.deepEqual(owners,sourceBefore);
+});
+
+test('restore removed local reference rechecks its saved source observation', t => {
+  const {randomUUID}=require('node:crypto'),{resolveManualMembers}=require('../domain/manualFeedIdentity.js');
+  const {createLocalOccurrenceSetObserver}=require('../domain/occurrenceCuration.js');
+  const f=fixture(t),owners=sourceOwners(),first=randomUUID(),second=randomUUID();
+  owners.local.collections.Scenic=[{localReferenceId:first,url:'one'},{localReferenceId:second,url:'two',rating:7}];f.update(owners);
+  const members=[{source:'local',id:first},{source:'local',id:second}];
+  const made=createReviewed(f.service,{requestId:randomUUID(),name:'Undo local',members});
+  const selected=[members[1]], token=createLocalOccurrenceSetObserver(owners.local.collections)(resolveManualMembers(selected,owners));
+  const removed=f.service.removeMembers(made.id,selected,f.service.readPlaybackControl(made.id).revision,token);
+  const entries=[{member:members[1],position:2}],changed=structuredClone(owners);
+  changed.local.collections.Scenic[1].url='new-owner';f.update(changed);
+  assert.throws(()=>f.service.restoreMembers(made.id,entries,removed.revision,token),{code:'preview-conflict'});
+  assert.deepEqual(f.store.read(made.id).members,[members[0]]);
+  f.update(owners);const sourceBefore=structuredClone(owners);
+  const restored=f.service.restoreMembers(made.id,entries,removed.revision,token);
+  assert.equal(restored.restored,1);assert.deepEqual(f.store.read(made.id).members,members);
+  assert.deepEqual(owners,sourceBefore);
+});
+
+test('restoring Google into a mixed feed refuses a changed saved local owner', t => {
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());const store=initializeManualFeedStore(db);
+  const owners=sourceOwners();owners.google.items[0].url='/api/google-photos/media/g1?w=100';
+  let currentLocal=true;
+  const service=createManualFeedService({store,observeOwners:()=>owners,confirmLocalReference:()=>true,confirmLocalCollection:()=>currentLocal});
+  const made=store.create(request(),()=>true),before=store.read(made.id);
+  const removed=service.removeMembers(made.id,[{source:'google',id:'g1'}],store.readPlaybackControl(made.id).revision);
+  const entries=[{member:{source:'google',id:'g1'},position:2}];currentLocal=false;
+  assert.throws(()=>service.restoreMembers(made.id,entries,removed.revision),{code:'preview-conflict'});
+  assert.deepEqual(store.read(made.id).members,[before.members[0]]);
+  currentLocal=true;service.restoreMembers(made.id,entries,removed.revision);
+  assert.deepEqual(store.read(made.id),before);
+});
+
+
+test('possible Google proxy IDs are conflict hints, not absolute-origin identity',()=>{
+  const {getRootRelativeGoogleProxyId,getPossibleGoogleProxyId}=require('../domain/googlePhotoProxy.js');
+  const path='/api/google-photos/media/A%5fB?w=64';
+  assert.equal(getPossibleGoogleProxyId(path),'A_B');
+  assert.equal(getPossibleGoogleProxyId('https://other.invalid'+path),'A_B');
+  assert.equal(getPossibleGoogleProxyId('//other.invalid'+path),'A_B');
+  assert.equal(getRootRelativeGoogleProxyId('https://other.invalid'+path),'');
+  assert.equal(getPossibleGoogleProxyId('https://other.invalid/unrelated'),'');
+  assert.equal(getPossibleGoogleProxyId('ftp://other.invalid'+path),'');
+  assert.throws(()=>getPossibleGoogleProxyId('https://other.invalid/api/google-photos/media/%ZZ'));
 });

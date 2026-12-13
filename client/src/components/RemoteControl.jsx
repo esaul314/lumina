@@ -89,6 +89,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
   // One bounded private session survives panel/inspector unmounts, never browser storage.
   const commentSession = useState([]);
   const curationSession = useState([]);
+  const recoverySession = useState(null), recoveryPending = useRef(false);
   const sourceSetupSession = useState({});
   const [activeTab, setActiveTab] = useState('controls'); // controls, settings, photos
   const [googleClientId, setGoogleClientId] = useState('');
@@ -96,6 +97,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
   const [isSavedEnv, setIsSavedEnv] = useState(false);
   const [googleSaveStatus, setGoogleSaveStatus] = useState({ phase: 'idle', message: '' });
   const [googleRecoveryStatus, setGoogleRecoveryStatus] = useState(null);
+  const [googleImportStatus, setGoogleImportStatus] = useState(null);
   const googleRecoveryRequest = useRef(null);
   const googleSaveInFlight = useRef(false);
   const googleNavigationOwner = useRef(0), googleOwnerMounted = useRef(true);
@@ -270,7 +272,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
     }, 4000);
   };
   const scheduleTokenStatusReset = (setStatus) => {
-    setTimeout(() => setStatus('idle'), 4000);
+    setTimeout(() => setStatus(status => status === 'success' ? 'idle' : status), 4000);
   };
 
   useEffect(() => {
@@ -343,6 +345,9 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
       googleRecoveryRequest.current = null;
       setGoogleRecoveryStatus(result);
     };
+    const handleGoogleImport = result => {
+      if (typeof result?.ok === 'boolean') setGoogleImportStatus({ok:result.ok,...(result.reviewRequired === true ? {reviewRequired:true} : {})});
+    };
     const handleRecoveryDisconnect = () => {
       if (!googleRecoveryRequest.current) return;
       googleRecoveryRequest.current = null;
@@ -350,12 +355,14 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
     };
     socket.on('job-status', handleJobEvent);
     socket.on('google-photos-recovery-result', handleGoogleRecovery);
+    socket.on('google-photos-import-result', handleGoogleImport);
     socket.on('disconnect', handleRecoveryDisconnect);
 
     return () => {
       clearVisionReset();
       socket.off('job-status', handleJobEvent);
       socket.off('google-photos-recovery-result', handleGoogleRecovery);
+      socket.off('google-photos-import-result', handleGoogleImport);
       socket.off('disconnect', handleRecoveryDisconnect);
     };
   }, [socket]);
@@ -463,7 +470,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
       setUseapiStatus('error');
     }
 
-    scheduleTokenStatusReset(setUseapiStatus);
+    if (result.success) scheduleTokenStatusReset(setUseapiStatus);
   };
 
   const handleSaveTumblrApiKey = async () => {
@@ -476,7 +483,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
       setTumblrApiStatus('error');
     }
 
-    scheduleTokenStatusReset(setTumblrApiStatus);
+    if (result.success) scheduleTokenStatusReset(setTumblrApiStatus);
   };
 
   useEffect(() => {
@@ -531,10 +538,10 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
       } else if (data?.success === true) {
         setGoogleSaveStatus({ phase: 'saved', message: 'Credentials saved. Continue to Google authorization when ready.' });
       } else {
-        setGoogleSaveStatus({ phase: 'error', message: 'Credential save was not confirmed. Your entries are kept; check before retrying.' });
+        setGoogleSaveStatus({ phase: 'error', message: 'Credential save was not confirmed. Your entries are kept. Do not restart; check the saved settings before retrying.' });
       }
     } catch {
-      if (googleOwnerMounted.current) setGoogleSaveStatus({ phase: 'error', message: 'Credential save was not confirmed; it may have been saved. Your entries are kept; check before retrying.' });
+      if (googleOwnerMounted.current) setGoogleSaveStatus({ phase: 'error', message: 'Credential save was not confirmed; it may have been saved. Your entries are kept. Do not restart; check the saved settings before retrying.' });
     } finally {
       clearTimeout(deadline);
       googleSaveInFlight.current = false;
@@ -579,7 +586,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
 
   const handleDeleteCategory = async (catToDelete) => {
     if (poolDeletionBusy.current || ['pending', 'uncertain', 'checking', 'read-error'].includes(poolDeletion?.kind)) return;
-    if (!window.confirm(`Are you sure you want to delete the scenic pool "${catToDelete}"? This cannot be undone.`)) return;
+    if (!window.confirm(`Delete the scenic pool "${catToDelete}"? Its saved entries and scores will be removed from Lumina. Manual feeds using those entries may become unavailable and report missing references when checked. This cannot be undone.`)) return;
     poolDeletionBusy.current = true;
     setPoolDeletion({ kind: 'pending', name: catToDelete });
     try {
@@ -850,9 +857,13 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
           sourceSetupSession={sourceSetupSession}
           commentSession={commentSession}
           curationSession={curationSession}
+          recoverySession={recoverySession}
+          recoveryPending={recoveryPending}
           state={state}
           socket={socket}
           googleRecoveryStatus={googleRecoveryStatus}
+          googleImportStatus={googleImportStatus}
+          onGoogleImportStarted={() => setGoogleImportStatus(null)}
           onGoogleRecoveryStarted={startGoogleRecovery}
           onGoogleRecoveryStopWaiting={stopWaitingForGoogleRecovery}
           actions={actions}

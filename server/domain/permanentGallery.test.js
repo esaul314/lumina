@@ -20,8 +20,33 @@ test('permanent projection ignores feed selection, retains exclusions, exact ded
   assert.equal(projectPermanentGallery({ collections: {}, page: 3, pageSize: 24 }).page, 1);
 });
 
+test('Gallery shows only a pending-review flag, never the private source receipt', async () => {
+  const { GOOGLE_SOURCE_UNDO }=require('./googleSourceReview.js');
+  const pending={url:'/api/google-photos/media/fixture?w=2560&h=1440',source:'google_photos',loved:true,
+    [GOOGLE_SOURCE_UNDO]:{before:{googleBaseUrl:'PRIVATE_OLD'},expected:{googlePickerSessionId:'PRIVATE_SESSION'},mediaDigest:'PRIVATE_DIGEST'}};
+  const input={collections:{},googlePhotos:[pending],scope:'google-cache',page:1,pageSize:24};
+  const page=projectPermanentGallery(input);assert.equal(page.photos[0].sourceReviewPending,true);
+  assert.doesNotMatch(JSON.stringify(page),/PRIVATE|luminaGoogleSourceUndo/);
+  const ordinary=Array.from({length:25},(_,index)=>({url:`ordinary-${index}`,source:'google_photos'}));
+  const many={...input,googlePhotos:[...ordinary,pending]};
+  const before=JSON.stringify(many);
+  assert.equal(projectPermanentGallery(many).photos.some(photo=>photo.sourceReviewPending),false);
+  const first=projectPermanentGallery({...many,sort:'review'});
+  assert.equal(first.photos[0].url,pending.url);assert.equal(first.photos[0].sourceReviewPending,true);
+  assert.deepEqual(first.photos.slice(1).map(photo=>photo.url),ordinary.slice(0,23).map(photo=>photo.url));
+  assert.equal(galleryPageRequest({scope:'google-cache',sort:'review'}).sort,'review');
+  assert.doesNotMatch(JSON.stringify(first),/PRIVATE|luminaGoogleSourceUndo/);
+  assert.equal(JSON.stringify(many),before);
+  const local=projectPermanentGallery({collections:{Local:[pending]},scope:'local:Local',page:1,pageSize:24});
+  assert.equal(Object.hasOwn(local.photos[0],'sourceReviewPending'),false);
+  const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/permanentGallery.js'),'utf8');
+  const {readPermanentGallery}=await import('data:text/javascript,'+encodeURIComponent(source));
+  assert.equal(readPermanentGallery(page),page);
+  assert.throws(()=>readPermanentGallery({...page,photos:[{...page.photos[0],sourceReviewPending:'yes'}]}),/Invalid permanent/);
+});
+
 test('page decode rejects arrays, coercions, fractions, zero, unsafe values and oversized responses', () => {
-  assert.deepEqual(galleryPageRequest({}), { page: 1, pageSize: 24, scope: 'permanent', q: '', sort: 'stored', creationYear: 'any', score: 'any', scoreMin: 'any', scoreMax: 'any', membership: 'any', orientation: 'any', source: 'any', exclusion: 'all', commentPresence: 'any' });
+  assert.deepEqual(galleryPageRequest({}), { page: 1, pageSize: 24, scope: 'permanent', q: '', sort: 'stored', creationYear: 'any', addedYear: 'any', score: 'any', scoreMin: 'any', scoreMax: 'any', membership: 'any', orientation: 'any', source: 'any', exclusion: 'all', commentPresence: 'any' });
   for (const value of ['', '0', '-1', '1.2', '1e2', 'Infinity', '9007199254740992', ['1'], {}, 1, null]) {
     assert.equal(galleryPageRequest({ page: value }), null);
   }
@@ -1008,4 +1033,129 @@ test('private crawl-query POST is isolated and fails closed across gallery and s
     assert.equal((await post('/api/admin/permanent-gallery',{}, {Origin:'https://outside.example'})).status,403);
     const normal=await (await fetch(origin+'/api/admin/permanent-gallery?q=forest')).json();assert.equal(normal.matching,0);
   }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+});
+
+
+test('gallery acquisition-year filter uses only recorded UTC acquisition timestamps before paging', () => {
+  const collections={Pool:[
+    ...Array.from({length:26},(_,i)=>({url:'dated-'+i,title:'Fixture',rating:i%2?4:7,loved:true,addedAt:'2021-01-01T00:30:00+01:00'})),
+    {url:'new',title:'Fixture',rating:7,addedAt:'2021-01-01T00:00:00Z',createTime:'2020-01-01T00:00:00Z'},
+    {url:'invalid',title:'Fixture',addedAt:'not-a-date',createTime:'2020-01-01T00:00:00Z'},
+    {url:'missing',title:'Fixture'},
+    {url:'object',title:'Fixture',addedAt:{year:2020}}
+  ], Other:[{url:'outside',addedAt:'1999-01-01T00:00:00Z'}]};
+  const input={collections,scope:'local:Pool',page:1,pageSize:24};
+  const before=structuredClone(collections);
+  assert.equal(galleryPageRequest({}).addedYear,'any');
+  for(const value of ['2020','unknown']) assert.equal(galleryPageRequest({addedYear:value}).addedYear,value);
+  for(const value of ['', '20', '20200', '20x0', ['2020'], null]) assert.equal(galleryPageRequest({addedYear:value}),null);
+  const all=projectPermanentGallery(input);
+  assert.deepEqual(all.addedYears,['2021','2020']);
+  const first=projectPermanentGallery({...input,addedYear:'2020'});
+  const second=projectPermanentGallery({...input,addedYear:'2020',page:2});
+  assert.equal(first.matching,26);assert.equal(first.pages,2);assert.equal(first.photos.length,24);
+  assert.deepEqual(second.photos.map(row=>row.url),['dated-24','dated-25']);
+  assert.deepEqual(first.addedYears,['2021','2020']);
+  assert.equal(projectPermanentGallery({...input,addedYear:'2020',scoreMin:'5'}).matching,13);
+  assert.equal(projectPermanentGallery({...input,addedYear:'2020',q:'not found'}).matching,0);
+  const unknown=projectPermanentGallery({...input,addedYear:'unknown'});
+  assert.deepEqual(unknown.photos.map(row=>row.url),['invalid','missing','object']);
+  const manualGallery={scopes:[{id:'manual:fixture',label:'Fixture',status:'available'}],
+    entries:[{pool:'Pool',photo:collections.Pool[0]},{pool:'Google Photos',photo:{url:'google',source:'google_photos',addedAt:'2020-04-01T00:00:00Z'}}],photos:[]};
+  const manual=projectPermanentGallery({...input,scope:'manual:fixture',manualGallery,addedYear:'2020'});
+  assert.deepEqual(manual.photos.map(row=>row.url),['dated-0','google']);
+  assert.deepEqual(manual.addedYears,['2020']);
+  assert(!JSON.stringify(unknown).includes('createTime'));
+  assert.deepEqual(collections,before);
+});
+
+test('gallery acquisition-year filter is echoed by read-only HTTP, preview and client boundaries', async () => {
+  const filename=path.join(__dirname,'../routes.js'),module={exports:{}},nativeRequire=createRequire(filename);
+  compileFunction(fs.readFileSync(filename,'utf8'),['module','require'],{filename})(module,
+    name=>name==='./services/googlePhotos.js'?{getCachedMediaItems:()=>[]}:name==='./services/weather.js'?{}:nativeRequire(name));
+  const app=require('express')(),state={currentCategory:'Other',photosList:[],excludedKeywords:[]};
+  app.use(require('express').json());
+  const collections={A:[{url:'one',title:'One',loved:true,addedAt:'2020-01-01T00:00:00Z'},
+    {url:'two',title:'Two',loved:true,addedAt:'2021-01-01T00:00:00Z'},
+    {url:'three',title:'Three',loved:true}]};
+  const before=structuredClone(collections);
+  module.exports({app,state,collections,getWeatherData:()=>null,setWeatherData:()=>assert.fail(),
+    io:{emit:()=>assert.fail()},port:0,dispatchCommand:()=>assert.fail(),
+    readPhotoCommentEntries:()=>new Map([['url:one','PRIVATE SENTINEL'],['url:two','PRIVATE SENTINEL']])});
+  const server=app.listen(0,'127.0.0.1');
+  try {
+    await new Promise(resolve=>server.once('listening',resolve));
+    const origin='http://127.0.0.1:'+server.address().port;
+    for(const suffix of ['permanent-gallery','permanent-gallery-selection']) {
+      const response=await fetch(origin+'/api/admin/'+suffix+'?scope=local%3AA&addedYear=2020');
+      assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store');
+      const body=await response.json();assert.equal(body.addedYear,'2020');assert.equal(body.matching,1);
+      assert.deepEqual(body.addedYears,['2021','2020']);assert.deepEqual(body.photos.map(photo=>photo.url),['one']);
+    }
+    const privateResponse=await fetch(origin+'/api/admin/permanent-gallery',{method:'POST',
+      headers:{Origin:origin,'Content-Type':'application/json'},
+      body:JSON.stringify({scope:'local:A',addedYear:'2020',q:'sentinel',privateCommentSearch:true})});
+    assert.equal(privateResponse.status,200);
+    const privateText=await privateResponse.text(),privateBody=JSON.parse(privateText);
+    assert.equal(privateBody.matching,1);assert.equal(privateBody.addedYear,'2020');
+    assert(!privateText.includes('PRIVATE SENTINEL'));assert(!privateText.includes('url:one'));
+    assert.equal((await fetch(origin+'/api/admin/permanent-gallery?addedYear=20')).status,400);
+    assert.equal((await fetch(origin+'/api/admin/permanent-gallery-selection?addedYear=2020&addedYear=2021')).status,400);
+    const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/permanentGallery.js'),'utf8');
+    const {readGalleryQuery,readGallerySelectionPreview}=await import('data:text/javascript,'+encodeURIComponent(source));
+    const request={scope:'local:A',sort:'stored',score:'any',exclusion:'all',scoreMin:'any',scoreMax:'any',
+      membership:'any',creationYear:'any',addedYear:'2020',orientation:'any',source:'any',commentPresence:'any',q:'',page:1};
+    const response=await fetch(origin+'/api/admin/permanent-gallery?scope=local%3AA&addedYear=2020');
+    const data=await response.json();assert.equal(readGalleryQuery(data,request),data);
+    assert.throws(()=>readGalleryQuery({...data,addedYear:undefined},request),/acquisition-year/i);
+    const preview=await (await fetch(origin+'/api/admin/permanent-gallery-selection?scope=local%3AA&addedYear=2020')).json();
+    assert.equal(readGallerySelectionPreview(preview,{scope:'local:A',addedYear:'2020'}),preview);
+    assert.throws(()=>readGallerySelectionPreview({...preview,addedYear:'2021'},{scope:'local:A',addedYear:'2020'}),/unavailable/);
+    assert.deepEqual(collections,before);
+  } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+});
+
+
+test('acquisition years reject ambiguous, impossible and unsupported recorded timestamps', () => {
+  const timestamps = [
+    ['offset', '2020-12-31T23:30:00-05:00'],
+    ['leap', '2020-02-29T00:00:00Z'],
+    ['date-only', '2020-12-31'],
+    ['number', 0],
+    ['ambiguous', '2020-12-31T23:30:00'],
+    ['impossible', '2021-02-30T00:00:00Z'],
+    ['invalid-leap', '2019-02-29T00:00:00Z'],
+    ['invalid-date-only', '2019-02-29'],
+    ['extended', '+010000-01-01T00:00:00.000Z'],
+    ['missing', undefined]
+  ];
+  const collections={A:timestamps.map(([url,addedAt])=>({url,addedAt}))};
+  const project=addedYear=>projectPermanentGallery({collections,scope:'local:A',page:1,pageSize:24,addedYear});
+  assert.deepEqual(project('any').addedYears,['2021','2020','1970']);
+  assert.deepEqual(project('2021').photos.map(p=>p.url),['offset']);
+  assert.deepEqual(project('unknown').photos.map(p=>p.url),['ambiguous','impossible','invalid-leap','invalid-date-only','extended','missing']);
+  assert(project('unknown').photos.every(p=>!Object.hasOwn(p,'addedAt')));
+  assert.deepEqual(projectPermanentGallery({collections,scope:'local:A',page:1,pageSize:24,sort:'added'}).photos.slice(-6).map(p=>p.url),['ambiguous','extended','impossible','invalid-date-only','invalid-leap','missing']);
+});
+
+
+test('real collection codec retains ambiguous recorded dates without inventing years or leaking them', () => {
+  const {normalizePersistedSnapshot,buildPersistedSnapshot}=require('../config/collectionsCodec.js');
+  const {publicPhoto}=require('./snapshot.js');
+  const raw={feeds:{A:[
+    {url:'ambiguous',addedAt:'2020-12-31T23:30:00'},
+    {url:'impossible',addedAt:'2021-02-30T00:00:00Z'},
+    {url:'extended',addedAt:'+010000-01-01T00:00:00.000Z'},
+    {url:'valid',addedAt:'2020-12-31T23:30:00-05:00'}
+  ]}};
+  const before=structuredClone(raw);
+  const {collections}=normalizePersistedSnapshot(raw,{defaultCollections:{},defaultState:{},buildFeedConfigsFromKeywords:()=>({})});
+  const project=addedYear=>projectPermanentGallery({collections,scope:'local:A',page:1,pageSize:24,addedYear});
+  assert.deepEqual(project('unknown').photos.map(p=>p.url),['ambiguous','impossible','extended']);
+  assert.deepEqual(project('2021').photos.map(p=>p.url),['valid']);
+  assert.deepEqual(collections.A.slice(0,3).map(p=>p.addedAt),raw.feeds.A.slice(0,3).map(p=>p.addedAt));
+  assert.deepEqual(buildPersistedSnapshot(collections).feeds.A.slice(0,3).map(p=>p.addedAt),raw.feeds.A.slice(0,3).map(p=>p.addedAt));
+  assert(collections.A.slice(0,3).every(p=>!Object.hasOwn(publicPhoto(p),'addedAt')));
+  assert.equal(publicPhoto(collections.A[3]).addedAt,'2021-01-01T04:30:00.000Z');
+  assert.deepEqual(raw,before);
 });

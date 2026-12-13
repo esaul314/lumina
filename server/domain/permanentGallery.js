@@ -1,7 +1,8 @@
 // @ts-check
 const { photoCommentKey } = require('./photoComments.js');
+const { hasGoogleSourceUndo } = require('./googleSourceReview.js');
 const { matchesExcludedKeywords } = require('./selectors.js');
-const { normalizePhotoAddedAt } = require('./photoTimestamps.js');
+const { normalizePhotoAddedAt, normalizeReliablePhotoAddedAt } = require('./photoTimestamps.js');
 
 /** @param {unknown} value @param {number} fallback @returns {number|null} */
 const pageInteger = (value, fallback) => value === undefined ? fallback
@@ -14,7 +15,7 @@ const normalize = value => value.normalize('NFKC').toLowerCase().replace(/\s+/gu
 const searchKey = value => normalize(value).normalize('NFD')
   .replace(/(\p{Script=Latin})\p{M}+/gu, '$1').normalize('NFC');
 
-const sorts = ['stored', 'title', 'title-desc', 'author', 'author-desc', 'pool', 'pool-desc', 'score', 'score-desc', 'captured', 'captured-desc', 'added', 'added-desc'];
+const sorts = ['stored', 'title', 'title-desc', 'author', 'author-desc', 'pool', 'pool-desc', 'score', 'score-desc', 'captured', 'captured-desc', 'added', 'added-desc', 'review'];
 
 const { savedScore, scoreState, membershipState } = require('./photoCuration.js');
 const exclusionLabels = { banned: 'Banned rating', broken: 'Marked broken', keyword: 'Excluded keyword' };
@@ -39,14 +40,15 @@ const decodeFilters = query => {
 /** Validate bounded lexical queries, never regex or private fields. @param {Record<string, unknown>} query */
 const galleryPageRequest = query => {
   const page = pageInteger(query.page, 1), pageSize = pageInteger(query.pageSize, 24);
-  const { scope = 'permanent', q = '', sort = 'stored', creationYear = 'any' } = query;
+  const { scope = 'permanent', q = '', sort = 'stored', creationYear = 'any', addedYear = 'any' } = query;
   const filters = decodeFilters(query);
   if (!filters || page === null || pageSize === null || pageSize > 60 || typeof scope !== 'string' || scope.length > 1024
     || typeof q !== 'string' || q.length > 200 || normalize(q).length > 200
     || normalize(q).split(' ').length > 12 || typeof sort !== 'string' || !sorts.includes(sort)
-    || typeof creationYear !== 'string' || !/^(?:any|[0-9]{4})$/.test(creationYear)) return null;
+    || typeof creationYear !== 'string' || !/^(?:any|[0-9]{4})$/.test(creationYear)
+    || typeof addedYear !== 'string' || !/^(?:any|unknown|[0-9]{4})$/.test(addedYear)) return null;
   if (filters.scoreMin !== 'any' && filters.scoreMax !== 'any' && Number(filters.scoreMin) > Number(filters.scoreMax)) return null;
-  return { page, pageSize, scope, q: normalize(q), sort, creationYear, ...filters };
+  return { page, pageSize, scope, q: normalize(q), sort, creationYear, addedYear, ...filters };
 };
 
 /** Explicit owner keys avoid collisions; zero Google rows do not prove an empty cache.
@@ -74,10 +76,10 @@ const lexical = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
 /**
  * Shared scope/query projection; never playback filtering or durable identities.
- * @param {{collections: Record<string, unknown>, googlePhotos?: unknown[], manualGallery?: {scopes:{id:string,label:string,status:string}[],photos:unknown[],pool?:string,entries?:{pool:string,photo:unknown}[]}, excludedKeywords?: unknown, page: number, pageSize: number, scope?: string, q?: string, sort?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, creationYear?: string, commentKeys?: Set<string>, privateCommentEntries?: Map<string,string>, privateCrawlSearch?: boolean}} input
+ * @param {{collections: Record<string, unknown>, googlePhotos?: unknown[], manualGallery?: {scopes:{id:string,label:string,status:string}[],photos:unknown[],pool?:string,entries?:{pool:string,photo:unknown}[]}, excludedKeywords?: unknown, page: number, pageSize: number, scope?: string, q?: string, sort?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, creationYear?: string, addedYear?: string, commentKeys?: Set<string>, privateCommentEntries?: Map<string,string>, privateCrawlSearch?: boolean}} input
  */
 const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery = { scopes: [], photos: [] }, excludedKeywords, page, pageSize,
-  scope = 'permanent', q = '', sort = 'stored', score = 'any', scoreMin = 'any', scoreMax = 'any', membership = 'any', orientation = 'any', source:sourceFilter = 'any', exclusion = 'all', commentPresence = 'any', creationYear = 'any', commentKeys, privateCommentEntries, privateCrawlSearch = false }) => {
+  scope = 'permanent', q = '', sort = 'stored', score = 'any', scoreMin = 'any', scoreMax = 'any', membership = 'any', orientation = 'any', source:sourceFilter = 'any', exclusion = 'all', commentPresence = 'any', creationYear = 'any', addedYear = 'any', commentKeys, privateCommentEntries, privateCrawlSearch = false }) => {
   if (commentPresence !== 'any' && !(commentKeys instanceof Set)) throw new Error('Comment presence unavailable.');
   const scopes = galleryScopes(collections, googlePhotos, manualGallery.scopes);
   const source = scopes.find(item => item.id === scope);
@@ -96,8 +98,9 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery
     .map(photo => ({
       url: photo.url, title: savedText(photo.title) ?? 'Untitled image', pool: String(pool),
       author: savedText(photo.author), savedScore: savedScore(photo.rating), scoreState: scoreState(photo.rating), membership: membershipState(photo.loved), sortTitle: savedText(photo.title),
-      searchSource: savedText(photo.source), searchCrawl: privateCrawlSearch ? savedText(photo.queryKeyword) : null, rawAddedAt: photo.addedAt, rawCaptureTime: photo.createTime,
+      searchSource: savedText(photo.source), searchCrawl: privateCrawlSearch ? savedText(photo.queryKeyword) : null, recordedAddedAt: normalizeReliablePhotoAddedAt(photo.addedAt), rawCaptureTime: photo.createTime,
       sourceClass: sourceClass(photo.source),
+      ...(pool === 'Google Photos' && hasGoogleSourceUndo(photo) ? {sourceReviewPending:true} : {}),
       ...(photo.orientation === 'portrait' || photo.orientation === 'landscape' ? { orientation: photo.orientation } : {}),
       exclusions: [photo.rating === 1 && 'Banned rating', photo.isBroken && 'Marked broken',
         matchesExcludedKeywords(excludedKeywords, photo) && 'Excluded keyword'].filter(Boolean)
@@ -107,8 +110,11 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery
   const captureTime = row => row.sourceClass === 'google_photos' && typeof row.rawCaptureTime === 'string' && row.rawCaptureTime.trim()
     ? normalizePhotoAddedAt(row.rawCaptureTime) : null;
   // ponytail: suggest known years from this scope, independent of current filters.
-  const creationYears = [...new Set(rows.map(row => captureTime(row)?.slice(0, 4))
+  /** @param {(string|null)[]} timestamps */
+  const years = timestamps => [...new Set(timestamps.map(value => value?.slice(0, 4))
     .filter(year => typeof year === 'string' && /^[0-9]{4}$/.test(year)))].sort().reverse();
+  const creationYears = years(rows.map(captureTime));
+  const addedYears = years(rows.map(row => row.recordedAddedAt));
   const tokens = searchKey(q).split(' ').filter(Boolean);
   const filtered = rows.filter(row => {
     // ponytail: avoid Unicode folding for the common unfiltered gallery.
@@ -118,7 +124,9 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery
       : privateCrawlSearch ? searchKey(row.searchCrawl ?? '')
         : searchKey([row.sortTitle, row.author, row.pool, row.searchSource].filter(Boolean).join(' '));
     const presence = commentKey === null ? 'unknown' : commentKeys?.has(commentKey) ? 'present' : 'absent';
+    const addedAt = row.recordedAddedAt;
     return (creationYear === 'any' || captureTime(row)?.slice(0, 4) === creationYear)
+      && (addedYear === 'any' || (addedYear === 'unknown' ? addedAt === null : addedAt?.slice(0, 4) === addedYear))
       && (commentPresence === 'any' || commentPresence === presence)
       && tokens.every(token => text.includes(token))
       && (score === 'any' || score === row.scoreState || score === String(row.savedScore))
@@ -140,11 +148,14 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery
   };
   /** @param {typeof rows[number]} row */
   const sortValue = row => field === 'score' ? row.savedScore
-    : field === 'added' ? acquisitionTime(row.rawAddedAt)
+    : field === 'added' ? acquisitionTime(row.recordedAddedAt)
       : field === 'captured' ? acquisitionTime(captureTime(row))
       : field === 'title' ? row.sortTitle : field === 'author' ? row.author : row.pool;
   // ponytail: normalize each sort key once, rather than on every comparison.
-  const sorted = sort === 'stored' ? filtered : filtered.map(row => {
+  // ponytail: the existing cache observation owns pending decisions; no extra index.
+  const sorted = sort === 'review' && scope === 'google-cache'
+    ? [...filtered.filter(row => row.sourceReviewPending), ...filtered.filter(row => !row.sourceReviewPending)]
+    : sort === 'stored' || sort === 'review' ? filtered : filtered.map(row => {
     const value = sortValue(row);
     return { row, key: value === null || typeof value === 'number' ? value : normalize(String(value)) };
   }).sort((a, b) => {
@@ -156,10 +167,9 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery
   const total = rows.length, matching = sorted.length, pages = Math.max(1, Math.ceil(matching / pageSize));
   const currentPage = Math.min(page, pages);
   return {
-    scope, status, scopes, q, sort, creationYear, creationYears, score, scoreMin, scoreMax, membership, orientation, source:sourceFilter, exclusion, commentPresence, page: currentPage, pageSize, total, matching, pages,
+    scope, status, scopes, q, sort, creationYear, creationYears, addedYear, addedYears, score, scoreMin, scoreMax, membership, orientation, source:sourceFilter, exclusion, commentPresence, page: currentPage, pageSize, total, matching, pages,
     photos: sorted.slice((currentPage - 1) * pageSize, currentPage * pageSize)
-      .map(({ sortTitle: _sortTitle, searchSource: _searchSource, searchCrawl: _searchCrawl, sourceClass, rawAddedAt, rawCaptureTime, ...photo }) => {
-        const addedAt = normalizePhotoAddedAt(rawAddedAt);
+      .map(({ sortTitle: _sortTitle, searchSource: _searchSource, searchCrawl: _searchCrawl, sourceClass, recordedAddedAt: addedAt, rawCaptureTime, ...photo }) => {
         const capturedAt = captureTime({sourceClass, rawCaptureTime});
         return { ...photo, ...(addedAt ? {addedAt} : {}), ...(capturedAt ? {capturedAt} : {}) };
       })

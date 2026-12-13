@@ -46,11 +46,12 @@ test('pool deletion commits before applying memory and leaves later failures unc
       assert.equal(previous, h.collections);
       assert.equal(previous.A.length, 1);
     },
-    io: { emit: () => { order.push('broadcast'); throw failure; } }
+    io: { emit: event => { order.push(event); throw failure; } }
   });
   const command = { type: 'delete-pool', payload: { name: 'A' } };
   await assert.rejects(h.dispatcher.dispatchCommand(command), error => error === failure);
-  assert.deepEqual(order, ['commit', 'broadcast']);
+  assert.deepEqual(order, ['commit', 'state-sync', 'photo-update'],
+    'both ordered notifications are attempted after the durable commit');
   assert.equal(h.collections.A, undefined);
   assert.deepEqual(h.events, []);
   await assert.rejects(h.dispatcher.dispatchCommand(command), /could not be confirmed/);
@@ -239,7 +240,7 @@ test('broken automatic photo keeps external effect after guarded local save', as
   const h = harness({getRuntimeContext:()=>({externalCollections:{Google:[external]}}),
     persistCollections:()=>{ throw new Error('legacy snapshot selected'); },
     persistPhotoMetadata:()=>calls.push('local'),
-    persistExternalPhotoMetadata:({metadata})=>{calls.push('external');assert.equal(metadata.isBroken,true);assert.equal(metadata.rating,1);} });
+    persistExternalPhotoMetadata:({metadata})=>{calls.push('external');assert.deepEqual(metadata,{isBroken:true});} });
   await h.dispatcher.dispatchCommand({type:'mark-photo-broken',payload:{url:'fixture'}});
   assert.deepEqual(calls,['local','external']);
   assert.ok(h.events.some(([event]) => event === 'state-sync'));
@@ -285,6 +286,21 @@ test('state and photo broadcasts redact provider refresh fields but preserve int
   assert.equal(h.collections.A[1].googleBaseUrl,'SYNTHETIC_BASE_SENTINEL');
 });
 
+
+test('failed state announcement still attempts the replacement photo hint', async () => {
+  const attempts = [], failure = new Error('synthetic state announcement failure');
+  const h = harness({ io: { emit: event => {
+    attempts.push(event);
+    if (event === 'state-sync') throw failure;
+  } } });
+  const next = { url: 'next-fixture', title: 'Next', category: 'A', rating: 8 };
+  h.collections.A.push(next);
+  h.state.photosList.push(next);
+  await assert.rejects(h.dispatcher.dispatchCommand({type:'mark-photo-broken',payload:{url:'fixture'}}),
+    error => error === failure);
+  assert.deepEqual(attempts, ['state-sync', 'photo-update']);
+  assert.equal(h.state.activePhoto.url, 'next-fixture', 'the already-applied change is not rolled back');
+});
 
 test('public projection preserves proxy fields, ordering and unchanged references', () => {
   const {publicPhoto,publicSnapshot}=require('./snapshot.js');

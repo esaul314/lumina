@@ -29,7 +29,7 @@ and the intended removal reviewable.
 
 ![Reference target responsibilities](diagrams/target-components.svg)
 
-CURRENT describes the source after callback injection, vision extraction, lifecycle and concrete writer injection (AR-1–AR-4), qualified in release 1.0.3, plus the source-only removal of the no-dispatch socket fallback. The latter is not yet deployed. AR-5 test navigation and the selected provider repairs are also accepted. The target is a reference responsibility view, not another runtime module queue; AR-1–AR-4 runtime bridge work is accepted at the documented source boundary.
+CURRENT describes the source after callback injection, vision extraction, lifecycle and concrete writer injection (AR-1–AR-4), qualified in release 1.0.3, and the later deployed removal of the no-dispatch socket fallback. The private manual-feed store and its service/route boundary are also represented; it is a separate optional SQLite file, not the sensor-history database. AR-5 test navigation and the selected provider repairs are also accepted. The target is a reference responsibility view, not another runtime module queue; AR-1–AR-4 runtime bridge work is accepted at the documented source boundary.
 Both component sets share one modeled daemon to make responsibility views comparable;
 they do not represent two concurrent backends. The container view is unchanged.
 Arrows describe runtime use/dependency, including injected callbacks; they are not
@@ -38,13 +38,13 @@ Views deliberately omit some startup wiring/read-model details for readability.
 
 The TV and admin/remote are roles of ONE React bundle in different browsers.
 Browser-local timers, preload state and UI drafts are not duplicate durable domain
-stores. JSON and SQLite are existing file stores, not database-server processes.
+stores. Collections/settings JSON, the separate Google cache JSON and local media, the sensor-history SQLite file and the optional manual-feed SQLite file are existing stores, not database-server processes. Configuring the manual-feed directory permits lazy opening; this diagram does not assert that a particular installation has an open or nonempty feed store.
 The development control plane (orchestrator, task tracker and command node) is
 outside Lumina's runtime: Beads is not an application dependency or state owner.
 
 ## Source-grounded observations
 
-Import-scan baseline: documentation HEAD 897783c, before the subsequent documentation-only Spotlight commit; deployed application release 1.0.2.
+The initial import scan described a prior source version; the current model follows the source reviewed below.
 A literal-runtime-import scan with the already installed TypeScript AST covers
 91 application JS/JSX files and 169 relative edges. JSDoc imports are excluded.
 The historical audit found one strongly connected set: `app.js -> sockets.js -> socketLegacyCompatibility.js -> app.js`. AR-1 removed the back-reference and AR-2 moved execution to the vision-job boundary. Current source retires the unused no-dispatch socket compatibility module altogether; sockets require the dispatcher before registering listeners. Static acyclicity is not a claim that every runtime callback points in one direction.
@@ -52,13 +52,13 @@ The historical audit found one strongly connected set: `app.js -> sockets.js -> 
 | Responsibility | Actual source and important qualification |
 | --- | --- |
 | Composition and startup | `server.js`, `server/app.js`: app imports 32 relative application modules; bare import defers app dependencies; createApplication assembles snapshot/state/adapters. Idempotent startServer acquires resources; retryable stopServer disposes timers/pollers/history/transport/tracked kiosk, and the native entrypoint owns process signals. |
-| Transport | `server/routes.js`, `server/sockets.js`: durable command adapters plus deliberate source-local read/auth/media and telemetry endpoints. |
+| Transport | `server/routes.js`, `server/sockets.js`: durable command adapters plus deliberate source-local read/auth/media and telemetry endpoints. Photo-curation reads invoke an injected saved-collection reader; occurrence-curation routes invoke an injected workflow that reads persistence and commits before publishing state. |
 | Command/effect shell | `server/domain/dispatch.js` plus `snapshot.js` helpers `replaceCollections`, `applyDomainState`, `syncLegacySnapshot`: mutate caller-owned collections/legacy state, run ordered effects and emit events. Dispatch receives concrete collection/env writers through existing dependencies; it still mutates, awaits effects and emits. No direct I/O import does NOT make these helpers pure. |
-| Functional core | Reducers, selectors, deterministic policy/codecs and `snapshot.js` projections `buildDomainState`/`buildSnapshot`, NOT its mutable application helpers. Non-dispatch domain imports stay in domain/utilities; that is an import observation, not a purity proof. Time/RNG defaults and caller callbacks require explicit deterministic inputs. |
-| Workflows | `server/jobs`, `server/runtime`: existing jobs, refresh, idle/kiosk and schedules; image-analysis execution now has one home in jobs/visionAnalysis, with concrete effects supplied by app. |
-| External adapters | `server/services` excluding history: network/device/desktop effects. Crawler failure policy bounds Unsplash/Reddit/Wallhaven/Art Institute, including the shared Wallhaven keyless-fallback path. Unsplash retains accepted partial-query results after later request/JSON/deadline failure; other providers retain explicit limits. |
-| Persistence | `server/config` codecs/writers (excluding the state singleton), `server/services/sensorHistory.js`, Google Photos source cache. Keep source-specific formats and atomic merge semantics. |
-| State owner | Existing shell-owned state/collections and necessary runtime caches. Domain snapshots and client snapshots are projections, not new authoritative stores. |
+| Functional core | Reducers, selectors, deterministic policy/codecs and `snapshot.js` projections `buildDomainState`/`buildSnapshot`, NOT its mutable application helpers. Relative non-dispatch domain imports in this candidate stay in domain/utilities; this excludes built-in imports and is not a purity proof. For example, occurrenceCuration imports node:crypto and creates a process-local observation key at module load. Time/RNG defaults and caller callbacks require explicit deterministic inputs. |
+| Workflows | `server/jobs`, `server/runtime`, `server/services/manualFeedService.js`: existing jobs, refresh, idle/kiosk, schedules and manual-feed orchestration; image-analysis execution has one home in jobs/visionAnalysis, with concrete effects supplied by app. |
+| External adapters | `server/services` excluding history and manual-feed owners: network/device/desktop effects. Google Photos also owns its separate cache JSON and local media files and invokes an injected manual-feed inventory callback for guarded sync; the crawler and Google sync use shared domain retention policy. Crawler failure policy bounds Unsplash/Reddit/Wallhaven/Art Institute, including the shared Wallhaven keyless-fallback path. Unsplash retains accepted partial-query results after later request/JSON/deadline failure; other providers retain explicit limits. |
+| Persistence | `server/config` codecs/writers (excluding the state singleton), `server/services/sensorHistory.js`, the optional `server/services/manualFeedStore.js` SQLite owner, and Google Photos source cache. Keep source-specific formats and atomic file replacement; read/merge/write is not serialized across processes. |
+| State owner | Existing shell-owned display state/collections and necessary runtime caches; the optional manual-feed SQLite store owns its persisted feed membership. Domain and client snapshots are projections, not new authoritative stores. |
 | Client boundary | `App.jsx` normalizes live snapshots; API/hooks interpret requests; `client/src/state` literal imports stay within that directory. |
 
 Audit-baseline application sizes (physical lines, including comments/types; not a current-state mirror):
@@ -91,11 +91,55 @@ The Gallery presentation update changes none of them. No DSL/view redraw was
 needed for these changes. This targeted source check is distinct from the
 historical import audit and 1.0.3 runtime qualification above and below.
 
+### Architecture-pattern sweep against 1.1.133 and later source
+
+A fresh literal TypeScript-AST scan of 116 non-test JS/JSX/MJS application
+files at the 1.1.133 baseline found 254 resolved relative import edges and no
+multi-node static cycle. Client state imports remained inside that directory. This scan is limited to literal relative imports, not built-in modules, dynamic dependencies or runtime effects.
+The scan found one lower-layer exception: photo-comment identity imported its
+Google proxy decoder from the service cache module. That module also uses the
+clock, so moving the whole cache into the pure core would misrepresent it.
+
+The reviewed source moves the existing decoder and shared prefix to a single
+domain-owned codec. Photo comments and the cache adapter use that same function;
+the cache retains its actively used export. This removes the backward dependency
+without a second parser, generic port or runtime state. Caller coercion and
+decoding errors remain part of the contract. The private manual-feed store was
+also missing from the previous container view: it is now modeled separately
+from sensor history. These are source/model observations, not a live-provider,
+physical-display or data-migration claim. The collections JSON's atomic file
+replacement is not cross-process serialization: two existing TODO tests in
+server/config/collectionsCodec.occurrence.test.js demonstrate that an independent
+writer's update can be lost between read and rename. Guarded writes can detect
+some conflicts but do not eliminate that race; the current design depends on a
+single writer for the affected operations. Do not infer multiwriter safety from
+the storage or state-owner boxes.
+
+Absolute sizes are not a mandate to split a module. Prefer the existing explicit
+composition, functional core/effect shell and bounded owner-specific services;
+only introduce a pattern where it removes a demonstrated coupling or clarifies
+a real failure boundary.
+
+Other candidates are deliberately not automatic migrations:
+
+- The manual-feed setup in the composition root includes substantial identity,
+  owner-observation and callback wiring. A future bounded move into its existing
+  service may improve navigation only if it actually removes composition logic
+  and retains lazy opening, fail-closed source observations, writer ordering and
+  teardown. It must not prejudge the separate durable-identity decision.
+- The quick-setting, badge and layout save hooks look similar, but differ in
+  per-field retry ownership, stale observations and retained drafts. A generic
+  save framework would hide those contracts; keep the specific policies until
+  an actual duplication can be removed without losing their failure behavior.
+- No change remains preferable when a proposed layer only renames or forwards
+  existing calls. C4 is a guide to real dependencies, not a request to create
+  modules for every box.
+
 ## Target decision
 
 Keep a modular monolith with a functional core and an explicit effect shell:
 
-- ONE daemon, native service, authoritative shell state and existing storage.
+- ONE daemon and native service; existing shell-owned display state and source-specific persistent stores retain their distinct ownership.
 - A composition root supplies concrete dependencies and explicitly starts/stops
   owned resources. Lower layers never load the entrypoint.
 - Transport adapters decode/dispatch/present; retain deliberate source-specific
@@ -121,6 +165,91 @@ The bridge has bounded acceptance/removal criteria in the engineering companion.
 It preserves existing product priorities, reported physical-TV limits and explicit
 security/provider/strict-type debt. This audit does not silently commission those
 implementation steps or claim that they are complete.
+
+### Source-backed sweep through 1.1.147
+
+A bounded source sweep inspected Gallery recovery, occurrence
+persistence, transient media failures, display lifecycle, private search and
+socket removal. The literal import scan covered 118 JS/JSX/MJS files and 278
+resolved relative edges, with no multi-node static cycle; it does not prove
+runtime callback direction or purity. Independent source review found that the
+photo-curation reads directly use an injected saved-collection reader, while
+occurrence routes invoke a workflow that reads persistence and publishes committed
+changes. The current component view includes these previously omitted relationships. They predate the sweep baseline, not a new
+service or a migration. The occurrence workflow commits before publication,
+but JSON replacement still does not serialize independent writers. Kiosk intent
+is process-local; first-restart transfer and physical display behavior remain
+limited. No new layer or automatic migration is justified by this sweep.
+Detailed operational verification is separate from this source review.
+
+
+### Source-backed sweep through 1.1.155
+
+A later source review includes
+Gallery selection and manual-reference review, same-source replacement, and
+local/Google automatic-retention protection. A manual reference is a source
+occurrence, not proof that two photos are the same; browser selection and review
+are transient observations, not another durable owner. The replaced member is
+checked against current source observations and the feed's SQLite revision.
+
+The current model now distinguishes the existing Google cache JSON and local
+media from collections JSON and the feed SQLite file. `googlePhotos.js` directly
+reads and replaces its own cache and files, calls shared retention policy, and
+uses injected synchronous manual-feed inventory admission during a Picker sync.
+The route's sync poller can refresh the selected in-memory photo list and emit
+an uncorrelated success/failure notification; success does not wait for
+background downloads, and failure does not prove no file or cache write occurred.
+
+The local crawl snapshots reference IDs before provider I/O and rechecks the
+current inventory and tagged rows before publication. The configured, existing
+manual-feed store coordinates cooperating writers with SQLite `BEGIN IMMEDIATE`;
+if no store exists, the empty-inventory case relies on the current single-process
+owner, not a database lock. File writes and in-memory updates are not part of a
+SQLite transaction and independently writing older processes are not fenced. In
+particular, local crawl updates memory before its JSON writer; an unconfirmed
+write can leave memory changed. Neither the diagrams nor this sweep establish
+identity migration, real-provider behavior, physical display, or rollback safety.
+No new service or persistence owner is proposed. Detailed review and test
+evidence remain in the existing project plan.
+
+### Source-backed sweep through 1.1.182
+
+A bounded source review inspected the private Google review, existing feed and
+comment owners, snapshot projection, slideshow delivery and current socket
+adapter; it is not a full repository or independent review.
+
+The private Picker review is ephemeral and scoped to the initiating socket and
+authorization epoch. It observes existing cache/media, comment and manual-feed
+owners; its legacy-data summary omits note text and owner IDs. New-only
+selections use one provider listing and at most one cache publication;
+overlaps require an explicit choice. A reviewed source change keeps its
+pending Undo receipt in that photo's existing Google-cache row, and the public
+snapshot removes that receipt. Resolving the decision rechecks the source and
+image observation. A backend downgrade must account for pending receipts; old
+code does not necessarily preserve or hide them.
+
+The existing diagram's transport-to-adapter, transport-to-persistence and
+adapter-to-cache relationships cover these calls; no new owner or model edge is
+needed. Feed SQLite admission, the Google-cache rename and media files are not
+one cross-file transaction, and uncooperative or older writers are not fenced.
+An unconfigured manual-feed owner cannot provide the same review guarantees.
+The source review does not establish real Google, physical-display or rollback
+behavior.
+
+The route and Google adapter have grown substantially; size alone does not
+justify another layer. Their admission and I/O boundaries should be simplified
+when a concrete duplicate can be removed without hiding ownership or failure
+semantics. A later change removed unreachable socket acknowledgement code; existing socket and consent tests covered that cleanup.
+
+## Repeat the source-backed sweep
+
+Revisit the source, ownership, effects and failure paths against this record and
+the C4 model during normal development, especially after substantial changes.
+Check the functional-core/effect-shell boundary, persistence owners, dependencies
+and lifecycle. Record the inspected revision and meaningful findings in the
+project's normal review; a no-change result is valid. Update the model only when
+responsibilities actually change. This is a development practice, not a watcher
+or an emergency-repair gate.
 
 ## Maintain and validate without another service
 

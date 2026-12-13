@@ -1,8 +1,7 @@
 // @ts-check
 
 const fs = require('fs');
-const { captureCrawlRows, resolveCrawlResult } = require('../domain/crawlRebase.js');
-const { curry } = require('../utils/fn.js');
+const { captureCrawlRows, resolveCrawlResult, tagCrawlCollections } = require('../domain/crawlRebase.js');
 
 const NEWS_RSS_URL = 'https://news.google.com/rss?hl=en-CA&gl=CA&ceid=CA:en';
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
@@ -17,8 +16,6 @@ const ONE_DAY_MS = 24 * 60 * 60 * 1000;
  * @typedef {{location: WeatherLocation, current: CurrentWeatherSnapshot | null | undefined, daily: unknown}} WeatherDataSnapshot
  * @typedef {{temp: number, condition: WeatherCondition, weatherMatch: WeatherMatch}} PhysicalWeatherSnapshot
  */
-
-const withCategory = curry((category, photo) => ({ ...photo, category }));
 
 function createNewsRssFetcher({
   fetchImpl = fetch,
@@ -132,12 +129,6 @@ const weatherLocationKey = (state) => JSON.stringify([
     : [])
 ]);
 
-function mergeUpdatedCollections(collections, updatedCollections = {}) {
-  Object.entries(updatedCollections).forEach(([category, photos = []]) => {
-    collections[category] = photos.map(withCategory(category));
-  });
-}
-
 function createEnvironmentRefreshRuntime({
   state,
   collections,
@@ -150,6 +141,7 @@ function createEnvironmentRefreshRuntime({
   analyzeSentiment,
   crawlCollections,
   persistCollections,
+  withCrawlPublication = (_current, _updated, publish) => publish(),
   broadcastStateSync,
   triggerImageAnalysisBackground,
   readNewsRss = createNewsRssFetcher(),
@@ -265,8 +257,11 @@ function createEnvironmentRefreshRuntime({
       };
     }
 
-    mergeUpdatedCollections(collections, updatedCollections);
-    persistCollections(collections, state, { lastFeedUpdated: currentTime });
+    const taggedCollections = tagCrawlCollections(updatedCollections);
+    withCrawlPublication(collections, taggedCollections, () => {
+      Object.assign(collections, taggedCollections);
+      persistCollections(collections, state, { lastFeedUpdated: currentTime });
+    });
     activeFeedRuntime.refreshActiveFeed();
     broadcastStateSync();
     triggerImageAnalysisBackground().catch(() => {
@@ -295,7 +290,6 @@ module.exports = {
   buildWeatherDataSnapshot,
   createEnvironmentRefreshRuntime,
   createNewsRssFetcher,
-  mergeUpdatedCollections,
   readLastUpdatedTimestamp,
   shouldSkipDailyFeedUpdate,
   weatherLocationKey

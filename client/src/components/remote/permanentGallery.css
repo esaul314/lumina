@@ -43,6 +43,7 @@
 .gallery-media { position: relative; min-width: 0; min-height: 0; width: 100%; aspect-ratio: 4 / 3; display: grid; place-items: center; overflow: hidden; background: #080c12; }
 .gallery-media img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .gallery-media > span { padding: 8px; text-align: center; color: #cbd5e1; font-size: .85rem; }
+.gallery-image-unavailable { display: grid; justify-items: center; gap: 8px; padding: 8px; text-align: center; color: #cbd5e1; font-size: .85rem; }
 .gallery-card-actions { display: flex; align-items: center; gap: 4px; }
 .gallery-card-actions .gallery-select-image { flex: 1 1 auto; min-width: 0; font-size: .76rem; }
 .gallery-card-actions .gallery-rate-toggle { flex: 0 0 auto; min-width: 48px; min-height: 44px; padding: 6px; border: 1px solid #ffffff33; border-radius: 9px; color: #e8f5fb; background: #ffffff0a; font: inherit; font-size: .8rem; cursor: pointer; }

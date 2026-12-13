@@ -65,4 +65,50 @@ function rebaseCrawlMetadata(observed, originalRows, current, updated) {
 const resolveCrawlResult = (observed, originalRows, current, updated) =>
   isDeepStrictEqual(observed, current) ? updated : rebaseCrawlMetadata(observed, originalRows, current, updated);
 
-module.exports = { captureCrawlRows, rebaseCrawlMetadata, resolveCrawlResult };
+/** The preflight must see exactly the category-tagged rows the writer will publish.
+ * @param {CrawlCollections} updated @returns {CrawlCollections} */
+const tagCrawlCollections = updated => Object.fromEntries(Object.entries(updated)
+  .map(([category, rows = []]) => [category, rows.map(row => ({...row, category}))]));
+
+/** Refuse a crawl that drops, changes or ambiguously aliases a currently
+ * referenced local occurrence. Only affected pools are compared; the reference
+ * identity remains source-qualified and no row is reconstructed here.
+ * @param {CrawlCollections} current @param {CrawlCollections} updated
+ * @param {string[]} referenceIds @returns {boolean} */
+const preservesReferencedCrawlRows = (current, updated, referenceIds) => {
+  if (!current || !updated || !Array.isArray(referenceIds)
+    || referenceIds.some(id => typeof id !== 'string' || !id || id.trim() !== id)) return false;
+  const references = new Set(referenceIds), affected = new Map();
+  for (const [pool, output] of Object.entries(updated)) {
+    if (!Object.hasOwn(current, pool) || !Array.isArray(output) || !Array.isArray(current[pool])) return false;
+    for (const row of current[pool]) {
+      const id = row?.localReferenceId;
+      if (typeof id !== 'string' || !references.has(id)) continue;
+      if (affected.has(id)) return false;
+      affected.set(id, {pool,row});
+    }
+  }
+  const observed = new Set();
+  for (const rows of Object.values(current)) {
+    if (!Array.isArray(rows)) return false;
+    for (const row of rows) {
+      const id = row?.localReferenceId;
+      if (!affected.has(id)) continue;
+      if (observed.has(id)) return false;
+      observed.add(id);
+    }
+  }
+  const retained = new Map();
+  for (const [pool, rows] of Object.entries(updated)) {
+    for (const row of rows) {
+      const id = row?.localReferenceId;
+      if (!affected.has(id)) continue;
+      if (retained.has(id)) return false;
+      retained.set(id, {pool,row});
+    }
+  }
+  return [...affected].every(([id, value]) => retained.has(id)
+    && retained.get(id).pool === value.pool && isDeepStrictEqual(value.row, retained.get(id).row));
+};
+
+module.exports = { captureCrawlRows, rebaseCrawlMetadata, resolveCrawlResult, tagCrawlCollections, preservesReferencedCrawlRows };

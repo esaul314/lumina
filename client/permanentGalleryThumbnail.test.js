@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { galleryThumbnailUrl, emptyGallerySelection, updateGallerySelection } from './src/state/permanentGallery.js';
+import { galleryThumbnailUrl, emptyGallerySelection, updateGallerySelection, readGalleryQuery } from './src/state/permanentGallery.js';
 
 test('thumbnail projection changes only the known Unsplash display variant', () => {
   const base = 'https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?q=80&w=2560&auto=format&fit=crop';
@@ -53,4 +53,37 @@ test('Google cache cards use a same-origin thumbnail while preserving original i
     '/api/google-photos/media/%2e%2e?w=2560&h=1440',
     'https://other.test/api/google-photos/media/fixture?w=2560&h=1440'
   ]) assert.equal(galleryThumbnailUrl(url), url);
+});
+
+const request = { page: 1, scope:'local:Japan', q:'', sort:'stored', creationYear:'any', addedYear:'any',
+  score:'any', scoreMin:'any', scoreMax:'any', membership:'any', orientation:'any',
+  source:'any', exclusion:'all', commentPresence:'any' };
+const response = { ...request, pages:2, addedYears:['2021','2020'] };
+
+test('each echoed query field must match, even defaults after a reset', () => {
+  for (const [key, value] of Object.entries({ scope:'local:Other', sort:'title', creationYear:'2020',
+    score:'1', scoreMin:'1', scoreMax:'10', membership:'true', orientation:'portrait',
+    source:'wallhaven', exclusion:'broken', commentPresence:'present', q:'other', page:2 })) {
+    assert.throws(() => readGalleryQuery({ ...response, [key]:value }, request), undefined, key);
+  }
+  assert.equal(readGalleryQuery(response, request), response);
+});
+
+test('server normalization, clamped pages and private-mode acknowledgements', () => {
+  const normalized = { ...request, q:'  ＪＡＰＡＮ  Snow  ', page:7 };
+  assert.doesNotThrow(() => readGalleryQuery({ ...response, q:'japan snow', page:2 }, normalized));
+  for (const field of ['privateCommentSearch','privateCrawlSearch']) {
+    assert.throws(() => readGalleryQuery(response, { ...request, [field]:true }));
+    assert.throws(() => readGalleryQuery({ ...response, [field]:true }, request));
+    assert.throws(() => readGalleryQuery({ ...response, [field]:'true' }, request));
+    assert.doesNotThrow(() => readGalleryQuery({ ...response, [field]:true }, { ...request, [field]:true }));
+  }
+});
+
+
+test('year suggestions must be a complete, valid server response', () => {
+  for (const addedYears of [undefined, null, '2020', [2020], ['20'], ['2020', '2020']]) {
+    assert.throws(() => readGalleryQuery({ ...response, addedYears }, request), /acquisition-year/i);
+  }
+  assert.doesNotThrow(() => readGalleryQuery({ ...response, addedYears:[] }, request));
 });

@@ -3,7 +3,10 @@
 const os = require('os');
 const { galleryPageRequest, projectPermanentGallery } = require('./domain/permanentGallery.js');
 const { publicPhoto, publicPhotos, publicSnapshot } = require('./domain/snapshot.js');
-const { randomBytes, timingSafeEqual } = require('crypto');
+const { photoCommentKey } = require('./domain/photoComments.js');
+const { getPossibleGoogleProxyId } = require('./domain/googlePhotoProxy.js');
+const { randomBytes, randomUUID, timingSafeEqual, createHash } = require('crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { resolveActiveLocation, fetchWeatherForecast } = require('./services/weather.js');
 const googlePhotos = require('./services/googlePhotos.js');
 const { buildWeatherDataSnapshot, weatherLocationKey } = require('./runtime/environmentRefresh.js');
@@ -56,7 +59,96 @@ const GOOGLE_AUTH_ORIGIN = 'https://accounts.google.com';
 const GOOGLE_CALLBACK_PATH = '/api/auth/google/callback';
 const GOOGLE_STATE_COOKIE = 'lumina_google_oauth_state';
 const GOOGLE_STATE_TTL_SECONDS = 600;
-const GOOGLE_STATE_MAX_PENDING = 256;
+// One validated provider URL shared by saved-authorization selection paths.
+const pickerAutocloseUrl = session => {
+  const picker = new URL(session.pickerUri);
+  if (picker.protocol !== 'https:' || picker.hostname !== 'photos.google.com'
+    || picker.username || picker.password || picker.port || picker.search || picker.hash
+    || picker.pathname === '/' || typeof session.id !== 'string' || !session.id) {
+    throw new Error('Invalid Google Picker session');
+  }
+  return `${picker.toString().replace(/\/$/, '')}/autoclose`;
+};
+// Observe selected private owners only; this does not authorize an association.
+const captureReviewSelection = (id, readComment, withInventory, readGoogle, readLocalIds) => {
+  if (typeof readComment !== 'function') throw new Error('Review unavailable');
+  const comment = () => {
+    const note = readComment({url:`/api/google-photos/media/${encodeURIComponent(id)}`});
+    if (!note || note.key !== `google:${id}` || typeof note.comment !== 'string' || note.precondition !== 'exact-comment-v1') {
+      throw new Error('Review unavailable');
+    }
+    return note.comment;
+  };
+  const google = () => {
+    if (typeof readGoogle !== 'function') throw new Error('Review owner unavailable');
+    const observed = readGoogle(id);
+    if (observed && typeof observed.then === 'function') {
+      Promise.resolve(observed).catch(() => {});
+      throw new Error('Review owner unavailable');
+    }
+    const media = observed?.media;
+    if (!observed || (observed.cache !== null && (typeof observed.cache !== 'object' || Array.isArray(observed.cache)))
+      || !media || !['absent','empty','nonempty'].includes(media.status)
+      || (media.status !== 'absent' && (!Array.isArray(media.stamp) || media.stamp.length !== 5 || media.stamp.some(value => typeof value !== 'string')))) {
+      throw new Error('Review owner unavailable');
+    }
+    return observed;
+  };
+  const localConflict = () => {
+    if (typeof readLocalIds !== 'function') throw new Error('Review owner unavailable');
+    const ids = readLocalIds();
+    if (!(ids instanceof Set) || [...ids].some(value => typeof value !== 'string')) throw new Error('Review owner unavailable');
+    return ids.has(id);
+  };
+  // An unconfigured feed owner is unknown, not proof that old references do not exist.
+  if (typeof withInventory !== 'function') return {id,comment:comment(),google:google(),localConflict:localConflict(),feedInventory:'unconfigured',memberships:null};
+  let active = true, invoked = false, captured, result;
+  try {
+    result = withInventory((inventory,reader) => {
+      if (!active || invoked) throw new Error('Review admission unavailable');
+      invoked = true;
+      if (!inventory || inventory.status !== 'available' || inventory.complete !== true || !Array.isArray(inventory.googleIds)
+        || inventory.googleIds.some(value => typeof value !== 'string') || typeof reader?.list !== 'function' || typeof reader?.read !== 'function') {
+        throw new Error('Review inventory unavailable');
+      }
+      const listing = reader.list();
+      if (!listing || listing.complete !== true || !Array.isArray(listing.feeds) || listing.feeds.length > 200) throw new Error('Review inventory unavailable');
+      const memberships = listing.feeds.flatMap(summary => {
+        const feed = reader.read(summary?.id);
+        if (!feed || feed.id !== summary.id || typeof feed.name !== 'string' || typeof feed.playbackEnabled !== 'boolean'
+          || !Array.isArray(feed.members) || feed.members.length > 200) throw new Error('Review inventory unavailable');
+        return feed.members.flatMap((member,ordinal) => member?.source === 'google' && member.id === id
+          ? [{feedId:feed.id,name:feed.name,playbackEnabled:feed.playbackEnabled,ordinal}] : []);
+      });
+      if (inventory.googleIds.includes(id) !== (memberships.length > 0)) throw new Error('Review inventory unavailable');
+      captured = {id,comment:comment(),google:google(),localConflict:localConflict(),feedInventory:'available',memberships};
+      return captured;
+    });
+  } finally { active = false; }
+  if (result && typeof result.then === 'function') {
+    Promise.resolve(result).catch(() => {});
+    throw new Error('Review admission unavailable');
+  }
+  if (!invoked || result !== captured) throw new Error('Review admission unavailable');
+  return captured;
+};
+
+const hasReviewLegacy = selection => selection.google.cache !== null || selection.google.media.status !== 'absent'
+  || selection.localConflict || Boolean(selection.comment) || (selection.memberships?.length ?? 0) > 0;
+
+// A curator sees only this projection on the initiating socket, never owner IDs or note text.
+const projectReviewSelection = (selection, previewStatus) => {
+  return {
+    cache: selection.google.cache === null ? 'absent' : 'present',
+    media: selection.google.media.status,
+    commentPresent: Boolean(selection.comment),
+    feedInventory: selection.feedInventory,
+    memberships: selection.memberships?.map(({name,playbackEnabled,ordinal}) => ({name,playbackEnabled,position:ordinal+1})) ?? null,
+    ...(selection.localConflict ? {localConflict:true} : {}),
+    comparisonReady: !selection.localConflict && selection.feedInventory === 'available' && (!hasReviewLegacy(selection) || previewStatus === 'available')
+  };
+};
+
 const isGoogleRedirectUri = (value) => {
   if (typeof value !== 'string' || !value.trim()) return null;
 
@@ -130,8 +222,12 @@ const buildWeatherResponse = buildWeatherDataSnapshot;
  *   io: { emit: (event: string, payload: any) => void },
  *   port: number,
  *   dispatchCommand?: (command: Record<string, any>, env?: {protectPoolBatch?: boolean}) => Promise<DispatchResult | null>,
- *   readPhotoCuration?: (url: string) => Record<string, unknown>,
+ *   readPhotoCuration?: (url: string, recovery?: boolean) => Record<string, unknown>,
  *   readPhotoComment?: (photo: Record<string, unknown>) => {key: string, comment: string},
+ *   readPhotoCommentForReview?: (photo: Record<string, unknown>) => {key: string, comment: string, precondition: string},
+ *   readPhotoCommentKeysForReview?: () => Set<string>,
+ *   readLocalGoogleIdsForReview?: () => Set<string>,
+ *   readGoogleForReview?: (id: string) => {cache: unknown, media: {status: string, stamp?: string[]}},
  *   readPhotoCommentKeys?: () => Set<string>,
  *   readPhotoCommentEntries?: () => Map<string,string>,
  *   broadcastStateSync?: () => void
@@ -164,7 +260,8 @@ function didDispatchChange(result) {
   return Boolean(
     result
     && (
-      (result.reducerResult?.events?.length || 0) > 0
+      'displayIntent' in result
+      || (result.reducerResult?.events?.length || 0) > 0
       || (result.reducerResult?.effects?.length || 0) > 0
     )
   );
@@ -177,6 +274,7 @@ module.exports = function configureRoutes({
   getExternalCollections,
   isManualCategory,
   readManualGallery,
+  withManualReferenceInventory,
   getWeatherData,
   setWeatherData,
   resolveWeatherLocation = resolveActiveLocation,
@@ -195,16 +293,18 @@ module.exports = function configureRoutes({
   dispatchCommand,
   broadcastStateSync,
   readPhotoComment,
+  readPhotoCommentForReview,
+  readPhotoCommentKeysForReview,
+  readLocalGoogleIdsForReview,
+  readGoogleForReview,
   readPhotoCommentKeys,
   readPhotoCommentEntries,
   readOccurrenceCuration,
   writeOccurrenceCuration,
-  readPhotoCuration = /** @type {((url:string)=>Record<string,unknown>)|undefined} */ (undefined)
+  readPhotoCuration = /** @type {((url:string,recovery?:boolean)=>Record<string,unknown>)|undefined} */ (undefined)
 }) {
-  const pendingGoogleOAuthStates = new Map();
-  const expireGoogleOAuthStates = (currentTime) => [...pendingGoogleOAuthStates]
-    .filter(([, expiresAt]) => expiresAt <= currentTime)
-    .forEach(([state]) => pendingGoogleOAuthStates.delete(state));
+  let pendingGoogleOAuthState = null;
+  let googleLoginIntent = 0;
   const sendSuccess = (res, status, body = {}) => res.status(status).json({
     success: true,
     ...body
@@ -412,9 +512,9 @@ module.exports = function configureRoutes({
   };
   const createGoogleAuthRoute = (label, failureMessage, handler) => createAsyncRoute(
     handler,
-    (res, error) => {
-      console.error(`${label}:`, toErrorMessage(error));
-      res.status(500).send(`${failureMessage}: ${toErrorMessage(error)}`);
+    (res) => {
+      console.error(`${label}: authorization failed.`);
+      res.status(500).send(`${failureMessage}.`);
     }
   );
   const createAsyncJsonRoute = ({
@@ -685,20 +785,63 @@ module.exports = function configureRoutes({
   const refreshActiveFeed = () => {
     state.photosList = getVisibleFeed();
   };
+  // A saved cache row and a delivered screen update are different outcomes.
+  const announceReviewedGoogleFeed = () => {
+    try {
+      if (!getSelectedCategories().includes(GOOGLE_PHOTOS_CATEGORY)) return 'not-selected';
+      refreshActiveFeed(); broadcast({readOnly:true}); return 'announced';
+    } catch { return 'unavailable'; }
+  };
 
-  function startPickerSessionPoller(sessionId, { recoveryOnly = false, recoverySocket = null, requestId = null } = {}) {
+  // The same current local/comment projection protects reviewed and legacy paths.
+  const readReviewProtectedIds = () => {
+    if (typeof readLocalGoogleIdsForReview !== 'function' || typeof readPhotoCommentKeysForReview !== 'function') throw new Error('Review owner unavailable.');
+    const localIds = readLocalGoogleIdsForReview(), keys = readPhotoCommentKeysForReview();
+    if (!(localIds instanceof Set) || [...localIds].some(id => typeof id !== 'string')
+      || !(keys instanceof Set) || [...keys].some(key => typeof key !== 'string')) throw new Error('Review owner unavailable.');
+    const protectedIds = new Set(localIds);
+    keys.forEach(key => {
+      const canonical = key.startsWith('url:') ? photoCommentKey({url:key.slice(4)}) : key;
+      if (canonical?.startsWith('google:')) protectedIds.add(canonical.slice(7));
+      else if (key.startsWith('url:')) {
+        const possible = getPossibleGoogleProxyId(key.slice(4));
+        if (possible) protectedIds.add(possible);
+      }
+    });
+    return protectedIds;
+  };
+
+  // Import status is an ephemeral report, without provider details or IDs.
+  const reportGoogleImport = (ok, reviewRequired = false) => {
+    try { io.emit('google-photos-import-result', {ok,...(reviewRequired ? {reviewRequired:true} : {})}); }
+    catch { console.warn('Google Photos import status could not be delivered.'); }
+  };
+  function startPickerSessionPoller(sessionId, { ownerEpoch, recoveryOnly = false, recoverySocket = null, requestId = null } = {}) {
+    const isCurrent = () => ownerEpoch === googlePhotos.getGoogleAuthorizationEpoch();
+    const cancelStale = () => {
+      if (isCurrent()) return false;
+      closed = true;
+      clearInterval(intervalId);
+      if (recoveryOnly) recoverySocket?.emit('google-photos-recovery-result', {
+        requestId, ok: false, message: 'Google authorization changed; recovery could not be confirmed. Check the Gallery before retrying.'
+      });
+      else reportGoogleImport(false);
+      return true;
+    };
     const startTime = Date.now();
     let inFlight = false;
     let closed = false;
     let timedOut = false;
     const intervalId = setInterval(async () => {
       if (closed) return;
+      if (cancelStale()) return;
       if (Date.now() - startTime > 300000) {
         closed = true;
         timedOut = true;
         if (recoveryOnly) recoverySocket?.emit('google-photos-recovery-result', {
           requestId, ok: false, message: 'Google Photos selection timed out; no recovery result was confirmed.'
         });
+        else reportGoogleImport(false);
         console.log(`Google Picker Poller: Session ${sessionId} timed out.`);
         clearInterval(intervalId);
         try {
@@ -712,17 +855,23 @@ module.exports = function configureRoutes({
       inFlight = true;
       try {
         const session = await googlePhotos.getPickerSession(sessionId);
-        if (closed || !session.mediaItemsSet) return;
+        if (closed) return;
+        if (cancelStale()) return;
+        if (!session.mediaItemsSet) return;
         closed = true;
 
         console.log(`Google Picker Poller: Session ${sessionId} completed. ${recoveryOnly ? 'Recovering selected items' : 'Syncing items'}...`);
         clearInterval(intervalId);
 
+        const reviewedOwners = typeof withManualReferenceInventory === 'function' ? {readReviewProtectedIds} : {};
         const result = recoveryOnly
-          ? await googlePhotos.recoverSelectedGooglePhotosMedia(sessionId)
+          ? await googlePhotos.recoverSelectedGooglePhotosMedia(sessionId, {withReferenceInventory:withManualReferenceInventory,...reviewedOwners})
           : await googlePhotos.syncGoogleAlbum(sessionId, {
-            poolPolicy: state.poolPolicies?.[GOOGLE_PHOTOS_CATEGORY]
+            poolPolicy: state.poolPolicies?.[GOOGLE_PHOTOS_CATEGORY],
+            withReferenceInventory: withManualReferenceInventory,
+            ...reviewedOwners
           });
+        if (cancelStale()) return;
         if (recoveryOnly) {
           recoverySocket?.emit('google-photos-recovery-result', {
             requestId, ok: true,
@@ -739,13 +888,17 @@ module.exports = function configureRoutes({
         }
 
         broadcast(recoveryOnly ? { readOnly: true } : undefined);
+        if (!recoveryOnly) reportGoogleImport(true);
         console.log(`Google Picker Poller: Session ${sessionId} completed and cached successfully.`);
       } catch (error) {
-        if (timedOut) return;
+        if (timedOut || cancelStale()) return;
+        const reviewRequired = error?.code === 'GOOGLE_REVIEW_REQUIRED';
         if (recoveryOnly) recoverySocket?.emit('google-photos-recovery-result', {
           requestId, ok: false,
-          message: 'Recovery could not be confirmed. Check the Gallery before retrying; selected metadata may already have been recorded.'
+          message: reviewRequired ? 'Selection includes existing history. Use the review flow; check Gallery before retrying.'
+            : 'Recovery could not be confirmed. Check the Gallery before retrying; selected metadata may already have been recorded.'
         });
+        else reportGoogleImport(false,reviewRequired);
         console.error(`Google Picker Poller error for session ${sessionId}:`, error.message);
         clearInterval(intervalId);
       } finally {
@@ -839,6 +992,63 @@ module.exports = function configureRoutes({
     }
   ));
 
+  // The canonical Gallery URL selects an owner; it is not authorization or a revision.
+  const pendingReviewId = url => {
+    if (typeof url !== 'string' || url.length > 4096) return null;
+    try {
+      const id = googlePhotos.getGooglePhotoMediaItemId(url);
+      return typeof id === 'string' && id && googlePhotos.buildGooglePhotoProxyUrl(id) === url ? id : null;
+    } catch { return null; }
+  };
+  const pendingBody = (body, keys) => body && typeof body === 'object' && !Array.isArray(body)
+    && Object.keys(body).sort().join(',') === keys;
+  // ponytail: recovery derives its precondition from the existing row, not a session ledger.
+  app.post('/api/admin/google-photos/review-status', (req,res) => {
+    res.setHeader('Cache-Control','no-store');
+    const id = pendingBody(req.body,'url') && pendingReviewId(req.body.url);
+    if (!id) return res.status(400).json({ok:false,message:'Invalid photo selection.'});
+    try {
+      const status = googlePhotos.getPendingSourceReview(id);
+      if (!status || typeof status.pending !== 'boolean' || (status.pending
+        && (typeof status.revision !== 'string' || !/^[a-f0-9]{64}$/.test(status.revision)
+          || (status.missing !== undefined && typeof status.missing !== 'boolean')
+          || (status.created !== undefined && status.created !== true)
+          || (status.created === true ? typeof status.undoAvailable !== 'boolean' : status.undoAvailable !== undefined)))) throw new Error('Review unavailable');
+      return res.json(status.pending ? {pending:true,revision:status.revision,...(status.missing ? {missing:true} : {}),
+        ...(status.created ? {created:true,undoAvailable:status.undoAvailable} : {})} : {pending:false});
+    } catch { return res.status(503).json({ok:false,message:'The pending source decision is unavailable.'}); }
+  });
+  app.post('/api/admin/google-photos/review-resolve', (req,res) => {
+    res.setHeader('Cache-Control','no-store');
+    const id = pendingBody(req.body,'choice,revision,url') && pendingReviewId(req.body.url);
+    if (!id || !['keep','undo'].includes(req.body.choice) || typeof req.body.revision !== 'string'
+      || !/^[a-f0-9]{64}$/.test(req.body.revision)) return res.status(400).json({ok:false,message:'Invalid review decision.'});
+    let attempted = false;
+    try {
+      const epoch = googlePhotos.getGoogleAuthorizationEpoch(), status = googlePhotos.getPendingSourceReview(id);
+      if (!status?.pending || status.revision !== req.body.revision || (req.body.choice === 'undo' && status.created && !status.undoAvailable)) {
+        return res.status(409).json({ok:false,message:'The source decision changed. Review again.'});
+      }
+      // An exception after entering the owner may follow the atomic rename.
+      attempted = true;
+      const saved = googlePhotos.resolvePendingSourceReview(id,epoch,req.body.revision,req.body.choice);
+      if (!saved || saved.id !== id) throw new Error('Review unavailable');
+      if (!saved.needsDownload) return res.json({ok:true,...(saved.needsRefresh ? {feedStatus:announceReviewedGoogleFeed()} : {})});
+      let localStatus = 'unavailable';
+      try {
+        const owner = googlePhotos.observeGoogleReviewOwners(id);
+        if (!owner?.cache) throw new Error('Review unavailable');
+        Promise.resolve(googlePhotos.downloadSyncMediaItems([owner.cache],new Set([id]),{preserveExisting:true})).catch(() => {});
+        localStatus = 'pending';
+      } catch { /* The source was saved; a download was not confirmed. */ }
+      return res.json({ok:true,localStatus,feedStatus:announceReviewedGoogleFeed()});
+    } catch {
+      return res.status(503).json(attempted
+        ? {ok:false,uncertain:true,message:'The decision could not be confirmed. Check it again before retrying.'}
+        : {ok:false,message:'The pending source decision is unavailable.'});
+    }
+  });
+
   // ponytail: both views use the same projection; selection is one bounded observation.
   const galleryRoute = (selection, privateSearch = false) => createAsyncRoute(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -921,15 +1131,12 @@ module.exports = function configureRoutes({
   // or change saved credentials while rendering the admin page.
   app.post('/api/auth/google/picker', async (_req, res) => {
     try {
+      const ownerEpoch = googlePhotos.getGoogleAuthorizationEpoch();
       const session = await googlePhotos.createPickerSessionUsingSavedAuthorization();
-      const picker = new URL(session.pickerUri);
-      if (picker.protocol !== 'https:' || picker.hostname !== 'photos.google.com'
-        || picker.username || picker.password || picker.port || picker.search || picker.hash
-        || picker.pathname === '/' || typeof session.id !== 'string' || !session.id) {
-        throw new Error('Invalid Google Picker session');
-      }
-      startPickerSessionPoller(session.id);
-      res.redirect(303, `${picker.toString().replace(/\/$/, '')}/autoclose`);
+      if (ownerEpoch !== googlePhotos.getGoogleAuthorizationEpoch()) throw new Error('Google authorization changed');
+      const pickerUrl = pickerAutocloseUrl(session);
+      startPickerSessionPoller(session.id, { ownerEpoch });
+      res.redirect(303, pickerUrl);
     } catch {
       res.status(503).send('Google Photos selection could not start. Existing authorization may need to be renewed; return to Lumina and check its Google Photos setup.');
     }
@@ -938,63 +1145,381 @@ module.exports = function configureRoutes({
   // The initiating socket itself owns the recovery result; no socket ID or
   // selection metadata is broadcast to other clients.
   io?.on?.('connection', socket => {
+    // One ephemeral review belongs only to this socket; no shared review registry.
+    let review = null;
+    // ponytail: discard only this review's session; never retry under a later grant.
+    const discardReviewSession = current => {
+      const sessionId = current.sessionId;
+      current.sessionId = null;
+      try {
+        if (!current.retainSession && sessionId && current.epoch === googlePhotos.getGoogleAuthorizationEpoch()
+          && typeof googlePhotos.deletePickerReviewSession === 'function') {
+          Promise.resolve(googlePhotos.deletePickerReviewSession(sessionId,current.epoch)).catch(() => {});
+        }
+      } catch { /* Cancellation must not depend on best-effort provider cleanup. */ }
+    };
+    const clearReview = current => {
+      if (review !== current) return;
+      review = null;
+      current.selection = null;
+      current.overlaps = null;
+      clearTimeout(current.timer);
+      current.controller.abort();
+      discardReviewSession(current);
+    };
+    const reviewIsCurrent = current => review === current && socket.connected
+      && !current.controller.signal.aborted && current.epoch === googlePhotos.getGoogleAuthorizationEpoch();
+    socket.on('disconnect', () => { if (review) clearReview(review); });
+
+    socket.on('google-photos-review-start', async (requestId, acknowledge) => {
+      if (typeof acknowledge !== 'function' || typeof requestId !== 'string'
+        || !/^[0-9a-f-]{36}$/i.test(requestId)) return;
+      if (![withManualReferenceInventory,readPhotoCommentForReview,readPhotoCommentKeysForReview,
+        readLocalGoogleIdsForReview,readGoogleForReview].every(owner => typeof owner === 'function')) {
+        acknowledge({ok:false,reason:'review-unavailable'}); return;
+      }
+      if (review) { acknowledge({ok:false,message:'Finish or cancel the current review first.'}); return; }
+      // ponytail: observe existing owners before opening Google; publication rechecks them.
+      let active = true, invoked = false, admitted;
+      try {
+        admitted = withManualReferenceInventory(inventory => {
+          if (!active || invoked || !inventory || inventory.status !== 'available' || inventory.complete !== true
+            || !Array.isArray(inventory.googleIds) || inventory.googleIds.some(id => typeof id !== 'string')) throw new Error('Review unavailable.');
+          invoked = true; readReviewProtectedIds(); return true;
+        });
+      } catch { acknowledge({ok:false,reason:'review-unavailable'}); return; }
+      finally { active = false; }
+      if (admitted && typeof admitted.then === 'function') {
+        Promise.resolve(admitted).catch(() => {}); acknowledge({ok:false,reason:'review-unavailable'}); return;
+      }
+      if (!invoked || admitted !== true) { acknowledge({ok:false,reason:'review-unavailable'}); return; }
+      const current = {requestId,epoch:googlePhotos.getGoogleAuthorizationEpoch(),controller:new AbortController(),
+        sessionId:null,busy:false,timer:null,selection:null,overlaps:null,retainSession:false};
+      review = current;
+      current.timer = setTimeout(() => clearReview(current), 5 * 60 * 1000);
+      current.timer.unref?.();
+      try {
+        const session = await googlePhotos.createPickerSessionUsingSavedAuthorization();
+        current.sessionId = typeof session?.id === 'string' ? session.id : null;
+        if (!reviewIsCurrent(current)) {
+          discardReviewSession(current);
+          if (review === current) { clearReview(current); if (socket.connected) acknowledge({ok:false,message:'Review could not start.'}); }
+          return;
+        }
+        const pickerUrl = pickerAutocloseUrl(session);
+        acknowledge({ok:true,pickerUrl});
+      } catch {
+        if (review === current) { clearReview(current); if (socket.connected) acknowledge({ok:false,message:'Review could not start.'}); }
+      }
+    });
+
+    socket.on('google-photos-review-preview', async (requestId, index, acknowledge) => {
+      if (typeof acknowledge !== 'function') return;
+      const current = review;
+      if (!current || current.requestId !== requestId || !reviewIsCurrent(current)
+        || !current.sessionId || current.busy || !Number.isInteger(index) || index < 0 || index >= 2000) {
+        if (current && !reviewIsCurrent(current)) clearReview(current);
+        acknowledge({ok:false,message:'Review is unavailable or has expired.'}); return;
+      }
+      current.busy = true;
+      current.selection = null;
+      let selection = null, receipt = null, response = null, localDigest = null;
+      try {
+        const result = await googlePhotos.getPickerReviewPreview(current.sessionId, index, {
+          signal:current.controller.signal,
+          observeSelected: picked => {
+            if (!reviewIsCurrent(current) || selection || typeof readPhotoCommentForReview !== 'function'
+              || !picked || typeof picked.id !== 'string' || (current.overlaps && current.overlaps.get(index) !== picked.id)
+              || !/^[a-f0-9]{64}$/.test(picked.providerDigest)
+              || !/^[a-f0-9]{64}$/.test(picked.previewDigest)) throw new Error('Review unavailable');
+            receipt = picked;
+            selection = captureReviewSelection(picked.id, readPhotoCommentForReview, withManualReferenceInventory, readGoogleForReview, readLocalGoogleIdsForReview);
+          }
+        });
+        if (!reviewIsCurrent(current)) { if (review === current) clearReview(current); return; }
+        if (!selection || !receipt || !result || result.index !== index || !Number.isInteger(result.total) || result.total < 1 || result.total > 2000
+          || index >= result.total || !Buffer.isBuffer(result.preview) || !result.preview.length || result.preview.length > 2 * 1024 * 1024
+          || createHash('sha256').update(result.preview).digest('hex') !== receipt.previewDigest) {
+          throw new Error('Invalid preview');
+        }
+        let previousPreview = null, previewStatus = 'not-present';
+        if (selection.google.media.status === 'nonempty') {
+          try {
+            previousPreview = await googlePhotos.fetchLocalReviewThumbnail(selection.id, {
+              signal:current.controller.signal,
+              observeInput: digest => {
+                if (!reviewIsCurrent(current) || localDigest !== null || typeof digest !== 'string'
+                  || !/^[a-f0-9]{64}$/.test(digest)) throw new Error('Invalid local comparison');
+                localDigest = digest;
+              }
+            });
+            if (!Buffer.isBuffer(previousPreview) || !previousPreview.length || previousPreview.length > 2 * 1024 * 1024 || localDigest === null) throw new Error('Invalid local preview');
+            previewStatus = 'available';
+          } catch { previousPreview = null; previewStatus = 'unavailable'; localDigest = null; }
+          if (!reviewIsCurrent(current)) { if (review === current) clearReview(current); return; }
+        }
+        // ponytail: one final observation covers both local decoding and an initially absent file.
+        const fresh = captureReviewSelection(selection.id, readPhotoCommentForReview, withManualReferenceInventory, readGoogleForReview, readLocalGoogleIdsForReview);
+        if (!isDeepStrictEqual(selection,fresh)) throw new Error('Review changed');
+        const legacy = projectReviewSelection(selection,previewStatus);
+        const recoveryReady = !selection.localConflict && selection.feedInventory === 'available' && hasReviewLegacy(selection) && selection.google.media.status === 'absent';
+        // This is not authorization: any future write must revalidate it again.
+        current.selection = legacy.comparisonReady || recoveryReady ? {...selection,index,providerDigest:receipt.providerDigest,
+          previewDigest:receipt.previewDigest,localDigest:recoveryReady ? 'absent' : localDigest,missing:recoveryReady} : null;
+        response = {ok:true,index,total:result.total,preview:result.preview,
+          legacy:{...legacy,...(recoveryReady ? {recoveryReady:true} : {}),previewStatus,preview:previousPreview}};
+      } catch {
+        if (reviewIsCurrent(current)) response = {ok:false,message:'Preview unavailable. Finish selecting in Google or try again.'};
+        else if (review === current) clearReview(current);
+      } finally { current.busy = false; }
+      if (response && reviewIsCurrent(current)) acknowledge(response);
+    });
+
+    // Existing photos require an explicit comparison; new photos use the batch path.
+    socket.on('google-photos-review-confirm-existing', async (requestId, index, missingConfirmed, acknowledge) => {
+      if (typeof acknowledge !== 'function') return;
+      const current = review, selected = current?.selection;
+      if (!current || current.requestId !== requestId || !reviewIsCurrent(current) || current.busy
+        || !current.sessionId || !selected || selected.index !== index || selected.feedInventory !== 'available'
+        || (selected.google.cache === null && !hasReviewLegacy(selected)) || typeof missingConfirmed !== 'boolean' || selected.missing !== missingConfirmed
+        || (missingConfirmed ? selected.google.media.status !== 'absent' || selected.localDigest !== 'absent'
+          : selected.google.media.status !== 'nonempty' || typeof selected.localDigest !== 'string' || !/^[a-f0-9]{64}$/.test(selected.localDigest))
+        || typeof withManualReferenceInventory !== 'function') {
+        if (current && !reviewIsCurrent(current)) clearReview(current);
+        acknowledge({ok:false,message:'Review is unavailable or requires a new comparison.'}); return;
+      }
+      current.busy = true;
+      current.selection = null;
+      let attempted = false, saved = null, response = null;
+      try {
+        const result = await googlePhotos.getPickerReviewPreview(current.sessionId,index,{
+          signal:current.controller.signal,
+          observeSelected:(receipt,item,preview) => {
+            if (!reviewIsCurrent(current) || !receipt || receipt.id !== selected.id || item?.id !== selected.id
+              || receipt.providerDigest !== selected.providerDigest || receipt.previewDigest !== selected.previewDigest
+              || !Buffer.isBuffer(preview) || !preview.length || preview.length > 2 * 1024 * 1024
+              || createHash('sha256').update(JSON.stringify(item)).digest('hex') !== selected.providerDigest
+              || createHash('sha256').update(preview).digest('hex') !== selected.previewDigest) {
+              throw new Error('Review changed.');
+            }
+            let active = true, invoked = false, admitted;
+            try {
+              admitted = withManualReferenceInventory((inventory,reader) => {
+                if (!active || invoked) throw new Error('Review admission unavailable.');
+                invoked = true;
+                const fresh = captureReviewSelection(selected.id,readPhotoCommentForReview,(callback) => callback(inventory,reader),readGoogleForReview,readLocalGoogleIdsForReview);
+                const expected = {id:selected.id,comment:selected.comment,google:selected.google,localConflict:selected.localConflict,
+                  feedInventory:selected.feedInventory,memberships:selected.memberships};
+                if (!isDeepStrictEqual(fresh,expected)) throw new Error('Review changed.');
+                // A failed or interrupted write may still have published the JSON rename.
+                attempted = true; current.retainSession = true;
+                saved = googlePhotos.associateReviewedExistingMediaItem(item,current.sessionId,current.epoch,selected.google.cache,selected.localDigest);
+                if (!saved || saved.id !== selected.id) throw new Error('Review publication unavailable.');
+                return saved;
+              });
+            } finally { active = false; }
+            if (admitted && typeof admitted.then === 'function') {
+              Promise.resolve(admitted).catch(() => {}); throw new Error('Review admission unavailable.');
+            }
+            if (!invoked || admitted !== saved) throw new Error('Review admission unavailable.');
+          }
+        });
+        if (!saved || result?.index !== index || !Buffer.isBuffer(result.preview)
+          || createHash('sha256').update(result.preview).digest('hex') !== selected.previewDigest) throw new Error('Review changed.');
+        if (!reviewIsCurrent(current)) { if (review === current) clearReview(current); return; }
+        response = {ok:true,localStatus:'existing',undoAvailable:true};
+      } catch {
+        if (reviewIsCurrent(current)) response = attempted
+          ? {ok:false,uncertain:true,message:'Save could not be confirmed. Review again before retrying.'}
+          : {ok:false,message:'Review changed or is unavailable. Compare again before saving.'};
+        else if (review === current) clearReview(current);
+      } finally { current.busy = false; }
+      if (response && reviewIsCurrent(current)) acknowledge(response);
+    });
+
+    // Explicitly save only selected items with no observed legacy owners.
+    // One provider listing and one cache rename serve the whole selection.
+    socket.on('google-photos-review-confirm-new-batch', async (requestId, acknowledge) => {
+      if (typeof acknowledge !== 'function') return;
+      const current = review;
+      if (!current || current.requestId !== requestId || !reviewIsCurrent(current) || current.busy
+        || !current.sessionId || current.retainSession || typeof withManualReferenceInventory !== 'function'
+        || typeof readPhotoCommentKeysForReview !== 'function' || typeof readLocalGoogleIdsForReview !== 'function') {
+        if (current && !reviewIsCurrent(current)) clearReview(current);
+        acknowledge({ok:false,message:'Review is unavailable or has expired.'}); return;
+      }
+      current.busy = true;
+      current.selection = null;
+      let attempted = false, saved = null, overlaps = null, response = null;
+      try {
+        const result = await googlePhotos.withPickerReviewItems(current.sessionId,{
+          signal:current.controller.signal,
+          observeSelected:items => {
+            if (!reviewIsCurrent(current) || saved || attempted) throw new Error('Review unavailable.');
+            let active = true, invoked = false, admitted;
+            try {
+              admitted = withManualReferenceInventory(inventory => {
+                if (!active || invoked || !inventory || inventory.status !== 'available' || inventory.complete !== true
+                  || !Array.isArray(inventory.googleIds) || inventory.googleIds.some(id => typeof id !== 'string')) {
+                  throw new Error('Review inventory unavailable.');
+                }
+                invoked = true;
+                const protectedIds = new Set([...inventory.googleIds,...readReviewProtectedIds()]);
+                // A thrown error after this point may follow the atomic rename.
+                const retained = current.retainSession;
+                attempted = true; current.retainSession = true;
+                saved = googlePhotos.appendReviewedNewMediaItems(items,current.sessionId,current.epoch,protectedIds);
+                if (!saved || !Array.isArray(saved.rows) || !Array.isArray(saved.reviewIndexes)
+                  || saved.reviewIndexes.some(index => !Number.isInteger(index) || index < 0 || index >= items.length
+                    || typeof items[index]?.id !== 'string')
+                  || new Set(saved.reviewIndexes).size !== saved.reviewIndexes.length
+                  || !Number.isInteger(saved.nonPhotos) || saved.nonPhotos < 0
+                  || saved.rows.length + saved.reviewIndexes.length + saved.nonPhotos !== items.length) throw new Error('Review publication unavailable.');
+                // Bind private IDs to positions so a later provider reorder cannot change the item reviewed.
+                overlaps = new Map(saved.reviewIndexes.map(index => [index,items[index].id]));
+                if (!saved.rows.length) { attempted = false; current.retainSession = retained; }
+                return saved;
+              });
+            } finally { active = false; }
+            if (admitted && typeof admitted.then === 'function') {
+              Promise.resolve(admitted).catch(() => {}); throw new Error('Review admission unavailable.');
+            }
+            if (!invoked || admitted !== saved) throw new Error('Review admission unavailable.');
+            return saved;
+          }
+        });
+        if (!saved || result !== saved || !overlaps) throw new Error('Review publication unavailable.');
+        let localStatus = 'not-started', feedStatus = 'not-needed';
+        if (saved.rows.length) {
+          try {
+            Promise.resolve(googlePhotos.downloadSyncMediaItems(saved.rows,new Set(saved.rows.map(row => row.id)),{preserveExisting:true})).catch(() => {});
+            localStatus = 'pending';
+          } catch { localStatus = 'unavailable'; }
+          feedStatus = announceReviewedGoogleFeed();
+        }
+        if (!reviewIsCurrent(current)) { if (review === current) clearReview(current); return; }
+        current.overlaps = overlaps;
+        response = {ok:true,addedCount:saved.rows.length,reviewIndexes:[...saved.reviewIndexes],nonPhotoCount:saved.nonPhotos,localStatus,feedStatus};
+      } catch {
+        if (reviewIsCurrent(current)) response = attempted
+          ? {ok:false,uncertain:true,message:'Save could not be confirmed. Review again before retrying.'}
+          : {ok:false,message:'Selection or local owners are unavailable. Try again.'};
+        else if (review === current) clearReview(current);
+      } finally { current.busy = false; }
+      if (response && reviewIsCurrent(current)) acknowledge(response);
+    });
+
+    socket.on('google-photos-review-cancel', (requestId, acknowledge) => {
+      if (review && review.requestId === requestId) clearReview(review);
+      if (typeof acknowledge === 'function') acknowledge({ok:true});
+    });
+
     socket.on('google-photos-recovery-start', async (requestId, acknowledge) => {
       if (typeof acknowledge !== 'function' || typeof requestId !== 'string'
         || !/^[0-9a-f-]{36}$/i.test(requestId)) return;
       try {
+        const ownerEpoch = googlePhotos.getGoogleAuthorizationEpoch();
         const session = await googlePhotos.createPickerSessionUsingSavedAuthorization();
-        const picker = new URL(session.pickerUri);
-        if (picker.protocol !== 'https:' || picker.hostname !== 'photos.google.com'
-          || picker.username || picker.password || picker.port || picker.search || picker.hash
-          || picker.pathname === '/' || typeof session.id !== 'string' || !session.id) {
-          throw new Error('Invalid Google Picker session');
-        }
+        if (ownerEpoch !== googlePhotos.getGoogleAuthorizationEpoch()) throw new Error('Google authorization changed');
+        const pickerUrl = pickerAutocloseUrl(session);
         if (!socket.connected) {
           await googlePhotos.deletePickerSession(session.id).catch(() => {});
           return;
         }
-        startPickerSessionPoller(session.id, { recoveryOnly: true, recoverySocket: socket, requestId });
-        acknowledge({ ok: true, pickerUrl: `${picker.toString().replace(/\/$/, '')}/autoclose` });
+        startPickerSessionPoller(session.id, { ownerEpoch, recoveryOnly: true, recoverySocket: socket, requestId });
+        acknowledge({ ok: true, pickerUrl });
       } catch {
         acknowledge({ ok: false, message: 'Google Photos recovery selection could not start. Check Google Photos authorization in Lumina.' });
       }
     });
   });
 
-  app.get('/api/auth/google/login', (_req, res) => {
+  // A readiness check must not create or supersede a browser's one-use state.
+  const resolveGoogleLogin = (state) => {
     const redirectUri = isGoogleRedirectUri(googleRedirectUri);
-    const state = randomBytes(32).toString('hex');
-    const authUrl = googlePhotos.getGoogleAuthUrl(redirectUri || '', state);
+    let authUrl;
+    try {
+      authUrl = googlePhotos.getGoogleAuthUrl(redirectUri || '', state);
+    } catch (err) {
+      if (err?.code === 'GOOGLE_CREDENTIALS_UNCERTAIN') {
+        return { status: 503, error: 'Google credentials may have been saved but are not active. Do not restart; inspect the server before retrying.' };
+      }
+      if (err?.code === 'GOOGLE_AUTH_BUSY') {
+        return { status: 409, error: 'Google authorization is in progress or awaiting recovery. Wait for the request to finish, or inspect the server and retry saving the retained authorization before signing in.' };
+      }
+      return { status: 500, error: 'Google Photos authorization is unavailable.' };
+    }
+    if (typeof authUrl !== 'string') return { status: 500, error: 'Google Photos authorization URL is invalid.' };
     let authOrigin;
-
     try {
       authOrigin = new URL(authUrl, 'https://lumina.invalid').origin;
     } catch {
-      res.status(500).send('Google Photos authorization URL is invalid.');
-      return;
+      return { status: 500, error: 'Google Photos authorization URL is invalid.' };
     }
-
     if (authOrigin === GOOGLE_AUTH_ORIGIN) {
-      if (!redirectUri) {
-        res.status(503).send('Google Photos OAuth callback URI is not configured.');
-        return;
-      }
+      if (!redirectUri) return { status: 503, error: 'Google Photos OAuth callback URI is not configured.' };
+      return { authUrl, redirectUri, provider: true };
+    }
+    if (!authUrl.startsWith('/api/auth/google/sandbox-callback?')) {
+      return { status: 500, error: 'Google Photos authorization URL is invalid.' };
+    }
+    return { authUrl, redirectUri, provider: false };
+  };
 
-      const currentTime = now();
-      expireGoogleOAuthStates(currentTime);
-      if (pendingGoogleOAuthStates.size >= GOOGLE_STATE_MAX_PENDING) {
-        res.status(503).send('Google Photos authorization is temporarily busy.');
-        return;
-      }
+  // The cookie is host-only. Reject a different callback origin before Google
+  // consent rather than letting the browser return without its state cookie.
+  const wrongGoogleLoginOrigin = (req, result) => {
+    if (!result.provider) return false;
+    const callback = new URL(result.redirectUri);
+    return req.method === 'HEAD'
+      ? req.headers.host !== callback.host || (req.headers.origin && req.headers.origin !== callback.origin)
+      : req.headers.origin !== callback.origin;
+  };
 
-      pendingGoogleOAuthStates.set(state, currentTime + GOOGLE_STATE_TTL_SECONDS * 1000);
-      res.setHeader('Set-Cookie', googleStateCookie(state, redirectUri, GOOGLE_STATE_TTL_SECONDS));
-    } else if (!authUrl.startsWith('/api/auth/google/sandbox-callback?')) {
-      res.status(500).send('Google Photos authorization URL is invalid.');
+  app.head('/api/auth/google/login', (req, res) => {
+    const result = resolveGoogleLogin();
+    if (result.status) { res.status(result.status).end(); return; }
+    if (wrongGoogleLoginOrigin(req, result)) { res.status(421).end(); return; }
+    const pending = pendingGoogleOAuthState;
+    const active = pending && pending.expiresAt > now()
+      && pending.epoch === googlePhotos.getGoogleAuthorizationEpoch();
+    res.status(active ? 409 : 204).end();
+  });
+
+  // A GET can be navigated to without an Origin; only the same-origin POST starts a sign-in.
+  app.get('/api/auth/google/login', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; form-action 'self' https://accounts.google.com; frame-ancestors 'none'; base-uri 'none'");
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.type('html').send('<!doctype html><html><head><title>Google Photos authorization</title></head><body><h1>Google Photos authorization</h1><p>Continue only if you intended to connect Google Photos. A new sign-in replaces any earlier pending sign-in. A photo selection already open may finish until authorization changes.</p><form method="post" action="/api/auth/google/login"><button type="submit">Continue to Google</button></form></body></html>');
+  });
+
+  app.post('/api/auth/google/login', (req, res) => {
+    const state = randomBytes(32).toString('hex');
+    const result = resolveGoogleLogin(state);
+    if (result.error) {
+      res.status(result.status).send(result.error);
       return;
     }
+    if (wrongGoogleLoginOrigin(req, result)) {
+      res.status(421).send('Open Lumina at the configured Google callback origin and retry sign-in. The scheme, host and port must match.');
+      return;
+    }
+    if (result.provider) {
+      // A successfully admitted newer sign-in supersedes every earlier attempt.
+      pendingGoogleOAuthState = {
+        state, expiresAt: now() + GOOGLE_STATE_TTL_SECONDS * 1000,
+        epoch: googlePhotos.getGoogleAuthorizationEpoch(), intent: ++googleLoginIntent
+      };
+      res.setHeader('Set-Cookie', googleStateCookie(state, result.redirectUri, GOOGLE_STATE_TTL_SECONDS));
+    }
+    res.redirect(result.authUrl);
+  });
 
-    res.redirect(authUrl);
+  // Express otherwise routes HEAD through GET and would consume an OAuth callback.
+  app.head('/api/auth/google/callback', (_req, res) => {
+    res.setHeader('Allow', 'GET');
+    res.status(405).end();
   });
 
   app.get('/api/auth/google/callback', createGoogleAuthRoute(
@@ -1003,7 +1528,6 @@ module.exports = function configureRoutes({
     async (req, res) => {
       const redirectUri = isGoogleRedirectUri(googleRedirectUri);
       const cookieState = readGoogleStateCookie(req);
-      res.setHeader('Set-Cookie', googleStateCookie('', redirectUri || 'http://localhost', 0));
 
       if (!redirectUri) {
         res.status(503).send('Google Photos OAuth callback URI is not configured.');
@@ -1012,9 +1536,10 @@ module.exports = function configureRoutes({
 
       const state = req.query.state;
       const stateMatchesBrowser = isMatchingGoogleState(state, cookieState);
-      const expiresAt = stateMatchesBrowser ? pendingGoogleOAuthStates.get(state) : undefined;
-      if (stateMatchesBrowser) pendingGoogleOAuthStates.delete(state);
-      if (expiresAt === undefined || expiresAt <= now()) {
+      const pending = stateMatchesBrowser && pendingGoogleOAuthState
+        && isMatchingGoogleState(state, pendingGoogleOAuthState.state) ? pendingGoogleOAuthState : null;
+      if (pending) pendingGoogleOAuthState = null;
+      if (!pending || pending.expiresAt <= now() || pending.epoch !== googlePhotos.getGoogleAuthorizationEpoch()) {
         res.status(400).send('Google Photos authorization state is invalid, expired, or already used.');
         return;
       }
@@ -1030,29 +1555,65 @@ module.exports = function configureRoutes({
         return;
       }
 
-      await googlePhotos.exchangeGoogleCode(code, redirectUri);
+      try {
+        await googlePhotos.exchangeGoogleCode(code, redirectUri);
+      } catch (error) {
+        if (error?.code === 'GOOGLE_GRANT_INCOMPLETE') {
+          res.status(409).type('html').send('<p>Google did not return a usable complete authorization. No new authorization was saved. This callback did not change any previously saved Google refresh token; client credentials changed earlier are not undone.</p><p>Return to Lumina and try the saved authorization if it still works, or try Google consent again. Google may issue a refresh token only on first authorization, so retrying may not resolve this. An earlier selection may need to be restarted. This does not verify the Google account.</p>');
+          return;
+        }
+        if (error?.code !== 'GOOGLE_TOKEN_SAVE_UNCONFIRMED') throw error;
+        res.status(503).type('html').send('<p>Google authorization was received, but saving it was not confirmed. Do not restart Lumina. Inspect the server and resolve any unsafe settings-file links before retrying.</p><form method="post" action="/api/auth/google/retry-token-save"><button type="submit">Retry saving retained authorization</button></form>');
+        return;
+      }
 
+      if (pending.intent !== googleLoginIntent) {
+        res.status(409).send('Google sign-in was superseded. Begin again if needed.');
+        return;
+      }
+      const ownerEpoch = googlePhotos.getGoogleAuthorizationEpoch();
       const session = await googlePhotos.createPickerSession();
-      startPickerSessionPoller(session.id);
+      if (pending.intent !== googleLoginIntent || ownerEpoch !== googlePhotos.getGoogleAuthorizationEpoch()) {
+        res.status(409).send('Google sign-in was superseded. Begin again if needed.');
+        return;
+      }
+      startPickerSessionPoller(session.id, { ownerEpoch });
 
       res.redirect(`${session.pickerUri}/autoclose`);
     }
   ));
+
+  app.post('/api/auth/google/retry-token-save', (_req, res) => {
+    try {
+      googlePhotos.retryGoogleRefreshTokenSave();
+      res.status(200).send('Google authorization saved. Return to Lumina to continue.');
+    } catch {
+      res.status(503).send('Google authorization save remains unconfirmed. Do not restart; inspect the server before retrying.');
+    }
+  });
 
   app.get('/api/auth/google/sandbox-callback', createGoogleAuthRoute(
     'Google Photos Sandbox Callback error',
     'Sandbox Google Photos Link Failed',
     async (req, res) => {
       await googlePhotos.exchangeGoogleCode('sandbox-code', '');
+      const ownerEpoch = googlePhotos.getGoogleAuthorizationEpoch();
       const session = await googlePhotos.createPickerSession();
-      await googlePhotos.syncGoogleAlbum(session.id, {
-        poolPolicy: state.poolPolicies?.[GOOGLE_PHOTOS_CATEGORY]
-      });
+      if (ownerEpoch !== googlePhotos.getGoogleAuthorizationEpoch()) throw new Error('Google authorization changed');
+      try {
+        await googlePhotos.syncGoogleAlbum(session.id, {
+          poolPolicy: state.poolPolicies?.[GOOGLE_PHOTOS_CATEGORY],
+          withReferenceInventory: withManualReferenceInventory,
+          ...(typeof withManualReferenceInventory === 'function' ? {readReviewProtectedIds} : {})
+        });
+      } catch (error) { reportGoogleImport(false,error?.code === 'GOOGLE_REVIEW_REQUIRED'); throw error; }
 
+      if (ownerEpoch !== googlePhotos.getGoogleAuthorizationEpoch()) throw new Error('Google authorization changed');
       if (getSelectedCategories().includes(GOOGLE_PHOTOS_CATEGORY)) {
         refreshActiveFeed();
       }
       broadcast();
+      reportGoogleImport(true);
 
       res.redirect('/?mode=remote&googleAuth=success');
     }
@@ -1155,7 +1716,7 @@ module.exports = function configureRoutes({
     const url = req.query.url;
     if (typeof url !== 'string' || !url.trim() || url.length > 8192) return sendError(res, 400, 'A bounded exact photo URL is required.');
     if (typeof readPhotoCuration !== 'function') return sendError(res, 503, 'Curation reader unavailable.');
-    return res.json(readPhotoCuration(url));
+    return res.json(readPhotoCuration(url, req.query.recovery === 'true'));
   })));
   app.patch('/api/admin/photo-curation', privateCommentRoute(createAsyncRoute(async (/** @type {any} */ req, /** @type {any} */ res) => {
     if (!req.body || !Object.hasOwn(req.body,'expected')) return sendError(res,428,'Reload curation before saving; a last-read precondition is required.');
@@ -1252,8 +1813,32 @@ module.exports = function configureRoutes({
     })
   }));
 
-  const createAdvanceRoute = ({ decode, notFoundMessage, notFoundStatus }) => createCommandRoute({
+  const createAdvanceRoute = ({ path, decode, notFoundMessage, notFoundStatus }) => createCommandRoute({
     decode,
+    // Guard only automatic timer advances; explicit next/previous remains unconditioned.
+    guards: path === '/api/photos/next-smart' ? [({ req }) => {
+      const { expectedRevision, socketId } = req.body ?? {};
+      if (typeof expectedRevision !== 'string' || !expectedRevision || typeof socketId !== 'string' || !socketId) {
+        return createRouteFailure(400, 'Expected slideshow revision.');
+      }
+      const socket = io.sockets?.sockets?.get(socketId);
+      if (!socket?.connected) return createRouteFailure(409, 'Slideshow session or selection changed.');
+      if (state.slideshowRevision !== expectedRevision) {
+        // A failed broadcast can reach some clients before throwing; resync only this timer.
+        socket.emit('state-sync', publicSnapshot(state));
+        return createRouteFailure(409, 'Slideshow session or selection changed.');
+      }
+      // Consume before dispatch, including no-ops; publish the replacement so the timer can rearm.
+      state.slideshowRevision = randomUUID();
+      try {
+        broadcast();
+      } catch (error) {
+        // Dispatch has not run: keep the last known revision usable on retry.
+        state.slideshowRevision = expectedRevision;
+        throw error;
+      }
+      return null;
+    }] : [],
     notFoundMessage,
     notFoundStatus,
     present: () => ({
@@ -1324,6 +1909,7 @@ module.exports = function configureRoutes({
       method: 'post',
       path: '/api/state/screensaver',
       decode: (req) => decodeScreensaverActiveCommand(req.body),
+      allowNoop: true,
       invalidMessage: 'Invalid parameter: "active" must be a boolean.',
       present: () => ({
         screensaverActive: state.screensaverActive,

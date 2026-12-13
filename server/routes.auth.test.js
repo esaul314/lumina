@@ -11,15 +11,18 @@ const routesPath = path.join(__dirname, 'routes.js');
 const callbackPath = '/api/auth/google/callback';
 const stateCookieName = 'lumina_google_oauth_state';
 const trustedRedirectUri = `https://photos.example.test${callbackPath}`;
+const fixtureReviewItem = {id:'fixture-id',type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/fixture',mimeType:'image/jpeg'}};
+const fixtureReviewReceipt = (preview,item=fixtureReviewItem) => ({id:'fixture-id',providerDigest:require('node:crypto').createHash('sha256').update(JSON.stringify(item)).digest('hex'),previewDigest:require('node:crypto').createHash('sha256').update(Buffer.isBuffer(preview)?preview:Buffer.alloc(0)).digest('hex')});
 
-function loadRoutes(googlePhotos) {
+function loadRoutes(googlePhotos, logger = console) {
   const module = { exports: {} };
   const nativeRequire = createRequire(routesPath);
-  compileFunction(fs.readFileSync(routesPath, 'utf8'), ['module', 'require'], { filename: routesPath })(
+  compileFunction(fs.readFileSync(routesPath, 'utf8'), ['module', 'require', 'console'], { filename: routesPath })(
     module,
     name => name === './services/googlePhotos.js'
       ? googlePhotos
-      : name === './services/weather.js' ? {} : nativeRequire(name)
+      : name === './services/weather.js' ? {} : nativeRequire(name),
+    logger
   );
   return module.exports;
 }
@@ -31,27 +34,53 @@ async function withAuthServer(run, {
   configuredRedirectUri = trustedRedirectUri,
   providerConfigured = true,
   savedPicker = async () => ({ id: 'picker-session', pickerUri: 'https://photos.google.com/picker/session' }),
-  now = () => Date.now(), externalCollections, externalReader, collections = {}, currentCategory = 'Scenic Nature', isManualCategory, captureCategories = false, stateOverrides = {}
+  exchangeImpl, pickerImpl, retryTokenSaveImpl, authUrlImpl, syncImpl, referenceInventory, realAccessBoundary = false, logger = console,
+  reviewPreview = async (_session, index) => ({index,total:1,preview:Buffer.from('synthetic-image')}),
+  reviewReceipt = result => fixtureReviewReceipt(result.preview,result.item ?? fixtureReviewItem),
+  reviewComment = photo => ({key:`google:${photo.url.split('/').pop()}`,comment:'PRIVATE_NOTE',precondition:'exact-comment-v1'}),
+  reviewGoogle = () => ({cache:null,media:{status:'absent'}}),
+  reviewLocalPreview = async () => Buffer.from('fixture-local'), reviewEmitLocalDigest = true,
+  reviewDelete = async () => true,
+  reviewAssociate = item => ({id:item.id}), reviewDownload = async () => {},
+  reviewPending = () => ({pending:false}), reviewResolve = id => ({id}), reviewLocalIds = () => new Set(),
+  reviewBatch = async (_session,options) => options.observeSelected([fixtureReviewItem]),
+  reviewBatchAppend = items => ({rows:items,reviewIndexes:[],nonPhotos:0}), reviewKeys = () => new Set(),
+  now = () => Date.now(), externalCollections, externalReader, broadcastImpl, googleRows = () => [], collections = {}, currentCategory = 'Scenic Nature', isManualCategory, captureCategories = false, stateOverrides = {}
 } = {}) {
-  const calls = { auth: [], exchanges: [], picker: 0, sandboxSyncs: 0, recoveries: [], recoveryEvents: [], googleReads: [], deletedSessions: [] };
+  const calls = { auth: [], exchanges: [], picker: 0, sandboxSyncs: 0, syncOptions: [], importEvents: [], recoveries: [], recoveryOptions: [], recoveryEvents: [], googleReads: [], deletedSessions: [], reviewDeletes: [], reviewAssociations: [], pendingReads: [], pendingResolutions: [], reviewBatchAppends: [], reviewBatches: [], reviewDownloads: [], reviewPreviews: [], reviewComments: [], reviewGoogle: [] };
+  let authEpoch = 0;
   const googlePhotos = {
-    getCachedMediaItems: options => { calls.googleReads.push(options); return []; },
+    getGoogleAuthorizationEpoch: () => authEpoch,
+    ...(({getGooglePhotoMediaItemId,buildGooglePhotoProxyUrl})=>({getGooglePhotoMediaItemId,buildGooglePhotoProxyUrl}))(require('./services/googlePhotosCache.js')),
+    getPendingSourceReview(id) { calls.pendingReads.push(id); return reviewPending(id); },
+    observeGoogleReviewOwners(id) { return reviewGoogle(id); },
+    resolvePendingSourceReview(id,epoch,revision,choice) { calls.pendingResolutions.push({id,epoch,revision,choice}); return reviewResolve(id,epoch,revision,choice); },
+    getCachedMediaItems: options => { calls.googleReads.push(options); return googleRows(options); },
     getGoogleAuthUrl(redirectUri, state) {
       calls.auth.push({ redirectUri, state });
+      if (authUrlImpl) return authUrlImpl(redirectUri, state);
       return providerConfigured
         ? `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ redirect_uri: redirectUri, state })}`
         : `/api/auth/google/sandbox-callback?redirect_uri=${encodeURIComponent(redirectUri)}`;
     },
-    async exchangeGoogleCode(code, redirectUri) { calls.exchanges.push({ code, redirectUri }); },
+    async exchangeGoogleCode(code, redirectUri) { authEpoch++; calls.exchanges.push({ code, redirectUri }); if (exchangeImpl) return exchangeImpl(); },
+    retryGoogleRefreshTokenSave() { return retryTokenSaveImpl?.(); },
     async createPickerSession() {
       calls.picker += 1;
-      return { id: 'picker-session', pickerUri: 'https://photos.google.com/picker/session' };
+      return pickerImpl ? pickerImpl() : { id: 'picker-session', pickerUri: 'https://photos.google.com/picker/session' };
     },
     async createPickerSessionUsingSavedAuthorization() { calls.picker += 1; return savedPicker(); },
-    async syncGoogleAlbum() { calls.sandboxSyncs += 1; },
-    async recoverSelectedGooglePhotosMedia(sessionId) { calls.recoveries.push(sessionId); return recoverMedia(sessionId); },
+    async syncGoogleAlbum(_session, options) { calls.sandboxSyncs += 1; calls.syncOptions.push(options); return syncImpl?.(); },
+    async recoverSelectedGooglePhotosMedia(sessionId,options) { calls.recoveries.push(sessionId); calls.recoveryOptions.push(options); return recoverMedia(sessionId,options); },
     async getPickerSession(...args) { return getPickerSessionImpl(...args); },
-    async deletePickerSession(id) { calls.deletedSessions.push(id); }
+    async getPickerReviewPreview(sessionId,index,options) { calls.reviewPreviews.push({sessionId,index,signal:options.signal}); const result=await reviewPreview(sessionId,index,options); options.observeSelected(reviewReceipt(result),result.item ?? fixtureReviewItem,result.preview); return result; },
+    associateReviewedExistingMediaItem(item,sessionId,epoch,row,digest) { calls.reviewAssociations.push({id:item.id,sessionId,epoch,row,digest}); return reviewAssociate(item,sessionId,epoch,row,digest); },
+    async withPickerReviewItems(sessionId,options) { calls.reviewBatches.push({sessionId,signal:options.signal}); return reviewBatch(sessionId,options); },
+    appendReviewedNewMediaItems(items,sessionId,epoch,protectedIds) { calls.reviewBatchAppends.push({items,sessionId,epoch,protectedIds}); return reviewBatchAppend(items,sessionId,epoch,protectedIds); },
+    async downloadSyncMediaItems(items,priority,options) { calls.reviewDownloads.push({items,priority,options}); return reviewDownload(items,priority,options); },
+    async fetchLocalReviewThumbnail(id,options) { const result=await reviewLocalPreview(id,options); if (reviewEmitLocalDigest) options.observeInput?.(require('node:crypto').createHash('sha256').update(result).digest('hex')); return result; },
+    async deletePickerSession(id) { calls.deletedSessions.push(id); },
+    async deletePickerReviewSession(id,epoch) { calls.reviewDeletes.push({id,epoch}); return reviewDelete(id,epoch); }
   };
   const state = {
     currentCategory, photosList: [], activePhoto: null, widgets: {},
@@ -61,35 +90,33 @@ async function withAuthServer(run, {
   let onConnection;
   const ioFixture = {
     on(event, handler) { if (event === 'connection') onConnection = handler; },
-    emit(event, payload) { if (event === 'google-photos-recovery-result') calls.recoveryEvents.push(payload); }
+    emit(event, payload) { if (event === 'google-photos-recovery-result') calls.recoveryEvents.push(payload); if (event === 'google-photos-import-result') calls.importEvents.push(payload); }
   };
   const connect = () => {
     const handlers = new Map(), events = [];
     const socket = { connected: true, on: (event, handler) => handlers.set(event, handler), emit: (event, payload) => events.push({event, payload}) };
     onConnection(socket);
-    return { socket, events, start: requestId => new Promise(resolve => handlers.get('google-photos-recovery-start')(requestId, resolve)) };
+    const invoke = (name, ...args) => handlers.get(name)(...args);
+    return {
+      socket, events, invoke,
+      start: requestId => new Promise(resolve => invoke('google-photos-recovery-start',requestId,resolve)),
+      startReview: requestId => new Promise(resolve => invoke('google-photos-review-start',requestId,resolve)),
+      previewReview: (requestId,index) => new Promise(resolve => invoke('google-photos-review-preview',requestId,index,resolve)),
+      confirmExisting: (requestId,index,missing=false) => new Promise(resolve => invoke('google-photos-review-confirm-existing',requestId,index,missing,resolve)),
+      confirmNewBatch: requestId => new Promise(resolve => invoke('google-photos-review-confirm-new-batch',requestId,resolve)),
+      cancelReview: requestId => new Promise(resolve => invoke('google-photos-review-cancel',requestId,resolve)),
+      disconnect: () => { socket.connected = false; invoke('disconnect'); }
+    };
   };
   const dispatchFixture = async command => {
     commands.push(command);
     state.currentCategory = Array.isArray(command.payload.categories) ? command.payload.categories.join(',') : command.payload.categories;
     return { reducerResult: { events: [{ type: 'state-sync' }] } };
   };
+  let server;
+  if (realAccessBoundary) app.use(require('./accessBoundary.js').createAccessBoundary({ getPort: () => server.address().port }).middleware);
   app.use(require('express').json());
-  loadRoutes(googlePhotos)({
-    app,
-    state,
-    collections,
-    ...(externalReader || externalCollections ? { getExternalCollections: externalReader ?? (() => externalCollections) } : {}),
-    ...(isManualCategory ? {isManualCategory} : {}),
-    ...(captureCategories ? {dispatchCommand: dispatchFixture} : {}),
-    getWeatherData: () => null,
-    setWeatherData() {},
-    io: ioFixture,
-    port: 0,
-    googleRedirectUri: configuredRedirectUri,
-    now
-  });
-  const server = http.createServer(app);
+  server = http.createServer(app);
   const intervalHandles = new Set();
   const originalSetInterval = global.setInterval;
   const originalClearInterval = global.clearInterval;
@@ -106,6 +133,27 @@ async function withAuthServer(run, {
       server.listen(0, '127.0.0.1', resolve);
     });
     const address = server.address();
+    const origin = 'http://127.0.0.1:' + address.port;
+    loadRoutes(googlePhotos, logger)({
+      app,
+      state,
+      collections,
+      ...(externalReader || externalCollections ? { getExternalCollections: externalReader ?? (() => externalCollections) } : {}),
+      ...(broadcastImpl ? {broadcastStateSync:broadcastImpl} : {}),
+      ...(isManualCategory ? {isManualCategory} : {}),
+      ...(referenceInventory ? {withManualReferenceInventory:referenceInventory} : {}),
+      readPhotoCommentForReview: photo => { calls.reviewComments.push(photo); return reviewComment(photo); },
+      readPhotoCommentKeysForReview: () => reviewKeys(),
+      readLocalGoogleIdsForReview: () => reviewLocalIds(),
+      readGoogleForReview: id => { calls.reviewGoogle.push(id); return reviewGoogle(id); },
+      ...(captureCategories ? {dispatchCommand: dispatchFixture} : {}),
+      getWeatherData: () => null,
+      setWeatherData() {},
+      io: ioFixture,
+      port: 0,
+      googleRedirectUri: typeof configuredRedirectUri === 'function' ? configuredRedirectUri(origin) : configuredRedirectUri,
+      now
+    });
     const request = (requestPath, headers = {}, method = 'GET', body) => new Promise((resolve, reject) => {
       const req = http.request({
         hostname: '127.0.0.1', port: address.port, path: requestPath,
@@ -122,7 +170,7 @@ async function withAuthServer(run, {
       req.once('error', reject);
       req.end(body === undefined ? undefined : JSON.stringify(body));
     });
-    await run({ request, calls, intervalHandles, commands, state, connect });
+    await run({ request, calls, intervalHandles, commands, state, connect, changeCredentials: () => authEpoch++, origin });
   } finally {
     intervalHandles.forEach(handle => global.clearInterval(handle));
     global.setInterval = originalSetInterval;
@@ -148,16 +196,282 @@ test('HTTP state omits the internal library while preserving active public photo
   }, {stateOverrides:{library,photosList:[photo],config:{theme:'fixture-theme'}}});
 });
 
-const login = async request => {
+const login = async (request, origin = new URL(trustedRedirectUri).origin) => {
   const response = await request('/api/auth/google/login', {
-    Host: 'attacker.invalid', 'X-Forwarded-Host': 'forwarded-attacker.invalid',
+    Origin: origin, Host: 'attacker.invalid', 'X-Forwarded-Host': 'forwarded-attacker.invalid',
     'X-Forwarded-Proto': 'http'
-  });
+  }, 'POST');
   return { response, authUrl: new URL(response.headers.location, 'http://lumina.test'), cookie: response.headers['set-cookie']?.[0] || '' };
 };
 const getState = authUrl => authUrl.searchParams.get('state');
 const getCookieValue = cookie => cookie.match(new RegExp(`^${stateCookieName}=([a-f0-9]+)`))?.[1] || '';
-const cookieClear = response => response.headers['set-cookie']?.[0] || '';
+
+// Compile the real service with disposable adapters; no Google traffic or disk writes.
+function syntheticGoogleExchange(fetchResponse, persistEnvVars = () => assert.fail('unexpected fixture credential write'), sharpImpl = { concurrency() {}, cache() {} }, fsImpl, cachePath = '/synthetic/google-cache.json', fixtureEnv = {}) {
+  const serviceLogs = [];
+  const servicePath = path.join(__dirname, 'services/googlePhotos.js');
+  const nativeRequire = createRequire(servicePath);
+  const module = { exports: {} };
+  const fakeConsole = { log() {}, warn() {}, error: (...args) => serviceLogs.push(args) };
+  const fakeFs = fsImpl ?? { existsSync: () => true, mkdirSync: () => assert.fail('unexpected fixture write') };
+  const fakeSharp = sharpImpl;
+  const fakeEnv = {
+    readEnvVar: key => ({ GOOGLE_CLIENT_ID: 'fixture-client', GOOGLE_CLIENT_SECRET: 'fixture-secret', GOOGLE_REFRESH_TOKEN: 'fixture-old' })[key] || '',
+    persistEnvVars
+  };
+  const fixtureRequire = name => name === 'fs' ? fakeFs : name === 'sharp' ? fakeSharp
+    : name === '../config/env.js' ? fakeEnv : nativeRequire(name);
+  compileFunction(fs.readFileSync(servicePath, 'utf8'), ['module', 'require', '__dirname', 'process', 'fetch', 'console', 'setTimeout', 'clearTimeout'], { filename: servicePath })(
+    module, fixtureRequire, path.dirname(servicePath),
+    { env: { NODE_ENV: 'test', LUMINA_GOOGLE_PHOTOS_CACHE_PATH: cachePath, ...fixtureEnv } },
+    fetchResponse, fakeConsole, setTimeout, clearTimeout
+  );
+  return { service: module.exports, serviceLogs };
+}
+
+test('assembled Google callback and exchange do not leak provider failure details', async () => {
+  const sentinel = 'SYNTHETIC_TOKEN_HEADER.payload.signature';
+  const routeLogs = [], serviceErrors = [];
+  let providerCalls = 0;
+  const { service, serviceLogs } = syntheticGoogleExchange(async () => {
+    providerCalls++;
+    return { ok: false, status: 400, text: async () => sentinel };
+  });
+  const logger = { ...console, error: (...args) => routeLogs.push(args) };
+  await withAuthServer(async ({ request, calls }) => {
+    const { authUrl, cookie } = await login(request);
+    const result = await request(callbackPath + '?' + new URLSearchParams({ code: 'synthetic-code', state: getState(authUrl) }), { Cookie: cookie });
+    assert.equal(result.status, 500);
+    assert.equal(calls.picker, 0);
+    assert.equal(providerCalls, 1);
+    assert.equal(serviceErrors.length, 1);
+    assert.doesNotMatch(serviceErrors[0].message, /SYNTHETIC_TOKEN/);
+    assert.doesNotMatch(JSON.stringify(serviceLogs), /SYNTHETIC_TOKEN/);
+    assert.doesNotMatch(JSON.stringify(routeLogs), /SYNTHETIC_TOKEN/);
+    assert.doesNotMatch(result.body, /SYNTHETIC_TOKEN/);
+    assert.equal(result.headers['set-cookie'], undefined);
+    const replay = await request(callbackPath + '?' + new URLSearchParams({ code: 'synthetic-code', state: getState(authUrl) }), { Cookie: cookie });
+    assert.equal(replay.status, 400);
+    assert.equal(providerCalls, 1);
+  }, {
+    logger,
+    exchangeImpl: async () => {
+      try { return await service.exchangeGoogleCode('synthetic-code', trustedRedirectUri); }
+      catch (error) { serviceErrors.push(error); throw error; }
+    }
+  });
+});
+
+test('assembled callback rejects an unpaired grant and preserves saved authorization', async () => {
+  const sentinel = 'SYNTHETIC_PRIVATE_ACCESS';
+  let providerCalls = 0, writes = 0;
+  const { service, serviceLogs } = syntheticGoogleExchange(async (url, options) => {
+    providerCalls++;
+    if (url === 'https://oauth2.googleapis.com/token') {
+      const fields = new URLSearchParams(options.body);
+      if (fields.get('grant_type') === 'authorization_code') {
+        return { ok: true, json: async () => ({ access_token: sentinel, expires_in: 3600 }) };
+      }
+      assert.equal(fields.get('grant_type'), 'refresh_token');
+      assert.equal(fields.get('refresh_token'), 'fixture-old');
+      return { ok: true, json: async () => ({ access_token: 'fixture-old-access', expires_in: 3600 }) };
+    }
+    assert.equal(url, 'https://photospicker.googleapis.com/v1/sessions');
+    assert.equal(options.headers.Authorization, 'Bearer fixture-old-access');
+    return { ok: true, json: async () => ({ id: 'old-picker', pickerUri: 'https://photos.google.com/picker/old' }) };
+  }, () => { writes++; });
+  const routeLogs = [];
+  await withAuthServer(async ({ request, calls }) => {
+    const { authUrl, cookie } = await login(request);
+    const path = callbackPath + '?' + new URLSearchParams({ code: 'synthetic-code', state: getState(authUrl) });
+    const result = await request(path, { Cookie: cookie });
+    assert.equal(result.status, 409);
+    assert.match(result.body, /No new authorization was saved/);
+    assert.match(result.body, /saved authorization/);
+    assert.equal(calls.picker, 0);
+    assert.equal(providerCalls, 1);
+    assert.equal(writes, 0);
+    assert.equal(service.isAuthenticated(), false);
+    assert.doesNotMatch(result.body, /SYNTHETIC_PRIVATE_ACCESS|fixture-old/);
+    assert.doesNotMatch(JSON.stringify(serviceLogs), /SYNTHETIC_PRIVATE_ACCESS|fixture-old/);
+    assert.doesNotMatch(JSON.stringify(routeLogs), /SYNTHETIC_PRIVATE_ACCESS|fixture-old/);
+    assert.equal(result.headers['set-cookie'], undefined);
+    assert.equal((await request(path, { Cookie: cookie })).status, 400);
+    assert.equal(providerCalls, 1);
+    const savedPicker = await request('/api/auth/google/picker', {}, 'POST');
+    assert.equal(savedPicker.status, 303);
+    assert.equal(calls.picker, 1);
+    assert.equal(providerCalls, 3);
+    assert.equal(writes, 0);
+  }, {
+    logger: { ...console, error: (...args) => routeLogs.push(args) },
+    exchangeImpl: () => service.exchangeGoogleCode('synthetic-code', trustedRedirectUri),
+    savedPicker: () => service.createPickerSessionUsingSavedAuthorization()
+  });
+});
+
+test('assembled callback refuses malformed token responses without replacing the saved grant', async () => {
+  const valid = { access_token: 'synthetic-access', refresh_token: 'synthetic-refresh', expires_in: 60 };
+  const variants = [
+    { access_token: undefined }, { access_token: 'bad' + String.fromCharCode(10) + 'token' },
+    { refresh_token: 'bad' + String.fromCharCode(10) + 'token' }, { refresh_token: ' padded' },
+    { expires_in: 0 }, { token_type: 'Basic' }
+  ];
+  for (const variant of variants) {
+    let writes = 0;
+    const { service, serviceLogs } = syntheticGoogleExchange(
+      async () => ({ ok: true, json: async () => ({ ...valid, ...variant }) }),
+      () => { writes++; }
+    );
+    const routeLogs = [];
+    await withAuthServer(async ({ request, calls }) => {
+      const { authUrl, cookie } = await login(request);
+      const path = callbackPath + '?' + new URLSearchParams({ code: 'synthetic-code', state: getState(authUrl) });
+      const result = await request(path, { Cookie: cookie });
+      assert.equal(result.status, 409);
+      assert.match(result.body, /No new authorization was saved/);
+      assert.equal(writes, 0);
+      assert.equal(calls.picker, 0);
+      assert.equal(service.isAuthenticated(), false);
+      assert.doesNotMatch(result.body + JSON.stringify(serviceLogs) + JSON.stringify(routeLogs), /synthetic-access|synthetic-refresh|fixture-old/);
+      assert.equal((await request(path, { Cookie: cookie })).status, 400);
+    }, {
+      logger: { ...console, error: (...args) => routeLogs.push(args) },
+      exchangeImpl: () => service.exchangeGoogleCode('synthetic-code', trustedRedirectUri)
+    });
+  }
+});
+
+test('assembled callback retains uncertain authorization for an explicit private retry', async () => {
+  const sentinel = 'SYNTHETIC_TOKEN_HEADER.payload.signature';
+  const routeLogs = [];
+  let providerCalls = 0, writes = 0, failSave = true;
+  const { service, serviceLogs } = syntheticGoogleExchange(
+    async () => { providerCalls++; return { ok: true, json: async () => ({
+      access_token: 'synthetic-access', refresh_token: 'synthetic-refresh', expires_in: 60
+    }) }; },
+    () => { writes++; if (failSave) throw new Error(sentinel); }
+  );
+  const logger = { ...console, error: (...args) => routeLogs.push(args) };
+  await withAuthServer(async ({ request, calls }) => {
+    const { authUrl, cookie } = await login(request);
+    const result = await request(callbackPath + '?' + new URLSearchParams({ code: 'synthetic-code', state: getState(authUrl) }), { Cookie: cookie });
+    assert.equal(result.status, 503);
+    assert.match(result.body, /retry-token-save/);
+    assert.match(result.body, /Do not restart/);
+    assert.equal(calls.picker, 0);
+    assert.equal(providerCalls, 1);
+    assert.equal(writes, 1);
+    assert.doesNotMatch(result.body, /SYNTHETIC_TOKEN|synthetic-refresh/);
+    assert.doesNotMatch(JSON.stringify(serviceLogs), /SYNTHETIC_TOKEN|synthetic-refresh/);
+    assert.doesNotMatch(JSON.stringify(routeLogs), /SYNTHETIC_TOKEN|synthetic-refresh/);
+    failSave = false;
+    assert.equal((await request('/api/auth/google/retry-token-save', {}, 'POST')).status, 200);
+    assert.equal(writes, 2);
+    assert.equal(providerCalls, 1);
+    assert.equal(calls.exchanges.length, 1);
+  }, {
+    logger,
+    exchangeImpl: () => service.exchangeGoogleCode('synthetic-code', trustedRedirectUri),
+    retryTokenSaveImpl: () => service.retryGoogleRefreshTokenSave()
+  });
+});
+
+test('assembled callback does not log a Picker creation response body', async () => {
+  const sentinel = 'SYNTHETIC_TOKEN_HEADER.payload.signature';
+  let providerCalls = 0;
+  const { service, serviceLogs } = syntheticGoogleExchange(async () => {
+    providerCalls++;
+    return providerCalls === 1
+      ? { ok: true, json: async () => ({ access_token: 'synthetic-access', refresh_token: 'synthetic-refresh', expires_in: 3600 }) }
+      : { ok: false, status: 403, text: async () => sentinel };
+  }, () => {});
+  const routeLogs = [];
+  await withAuthServer(async ({ request }) => {
+    const { authUrl, cookie } = await login(request);
+    const result = await request(callbackPath + '?' + new URLSearchParams({ code: 'synthetic-code', state: getState(authUrl) }), { Cookie: cookie });
+    assert.equal(result.status, 500);
+    assert.equal(providerCalls, 2);
+    assert.doesNotMatch(result.body, /SYNTHETIC_TOKEN/);
+    assert.doesNotMatch(JSON.stringify(serviceLogs), /SYNTHETIC_TOKEN/);
+    assert.doesNotMatch(JSON.stringify(routeLogs), /SYNTHETIC_TOKEN/);
+  }, {
+    logger: { ...console, error: (...args) => routeLogs.push(args) },
+    exchangeImpl: () => service.exchangeGoogleCode('synthetic-code', trustedRedirectUri),
+    pickerImpl: () => service.createPickerSession()
+  });
+});
+
+test('assembled sandbox callback does not log a sync adapter failure', async () => {
+  const sentinel = 'SYNTHETIC_TOKEN_HEADER.payload.signature';
+  const { service, serviceLogs } = syntheticGoogleExchange(() => assert.fail('unexpected provider request'));
+  const routeLogs = [];
+  await withAuthServer(async ({ request }) => {
+    const result = await request('/api/auth/google/sandbox-callback');
+    assert.equal(result.status, 500);
+    assert.doesNotMatch(result.body, /SYNTHETIC_TOKEN/);
+    assert.doesNotMatch(JSON.stringify(serviceLogs), /SYNTHETIC_TOKEN/);
+    assert.doesNotMatch(JSON.stringify(routeLogs), /SYNTHETIC_TOKEN/);
+  }, {
+    logger: { ...console, error: (...args) => routeLogs.push(args) },
+    syncImpl: () => service.syncGoogleAlbum('synthetic-session', {
+      listMediaItems: async () => ({ mediaItems: [] }),
+      readCache: () => [],
+      writeCache: () => { throw new Error(sentinel); }
+    })
+  });
+});
+
+test('spoofed unpaired-grant code remains a generic private failure', async () => {
+  const sentinel = 'SYNTHETIC_PRIVATE_PROVIDER_FAILURE';
+  const { service, serviceLogs } = syntheticGoogleExchange(async () => {
+    throw Object.assign(new Error(sentinel), { code: 'GOOGLE_GRANT_INCOMPLETE' });
+  });
+  const routeLogs = [];
+  await withAuthServer(async ({ request, calls }) => {
+    const { authUrl, cookie } = await login(request);
+    const result = await request(callbackPath + '?' + new URLSearchParams({ code: 'synthetic-code', state: getState(authUrl) }), { Cookie: cookie });
+    assert.equal(result.status, 500);
+    assert.doesNotMatch(result.body, /No new authorization was saved|SYNTHETIC_PRIVATE/);
+    assert.doesNotMatch(JSON.stringify(serviceLogs), /SYNTHETIC_PRIVATE/);
+    assert.doesNotMatch(JSON.stringify(routeLogs), /SYNTHETIC_PRIVATE/);
+    assert.equal(calls.picker, 0);
+  }, {
+    logger: { ...console, error: (...args) => routeLogs.push(args) },
+    exchangeImpl: () => service.exchangeGoogleCode('synthetic-code', trustedRedirectUri)
+  });
+});
+
+test('spoofed uncertain-save code never offers retained-token recovery', async () => {
+  const sentinel = 'SYNTHETIC_TOKEN_HEADER.payload.signature';
+  const { service, serviceLogs } = syntheticGoogleExchange(async () => {
+    throw Object.assign(new Error(sentinel), { code: 'GOOGLE_TOKEN_SAVE_UNCONFIRMED' });
+  });
+  const routeLogs = [];
+  await withAuthServer(async ({ request, calls }) => {
+    const { authUrl, cookie } = await login(request);
+    const result = await request(callbackPath + '?' + new URLSearchParams({ code: 'synthetic-code', state: getState(authUrl) }), { Cookie: cookie });
+    assert.equal(result.status, 500);
+    assert.doesNotMatch(result.body, /retry-token-save|SYNTHETIC_TOKEN/);
+    assert.doesNotMatch(JSON.stringify(serviceLogs), /SYNTHETIC_TOKEN/);
+    assert.doesNotMatch(JSON.stringify(routeLogs), /SYNTHETIC_TOKEN/);
+    assert.equal(calls.picker, 0);
+  }, {
+    logger: { ...console, error: (...args) => routeLogs.push(args) },
+    exchangeImpl: () => service.exchangeGoogleCode('synthetic-code', trustedRedirectUri)
+  });
+});
+
+test('Google sandbox callback does not expose arbitrary failure details', () => {
+  const routeLogs = [];
+  const logger = { ...console, error: (...args) => routeLogs.push(args) };
+  return withAuthServer(async ({ request }) => {
+    const result = await request('/api/auth/google/sandbox-callback');
+    assert.equal(result.status, 500);
+    assert.doesNotMatch(result.body, /SYNTHETIC_TOKEN/);
+    assert.doesNotMatch(JSON.stringify(routeLogs), /SYNTHETIC_TOKEN/);
+  }, { logger, exchangeImpl: () => { throw new Error('SYNTHETIC_TOKEN_HEADER.payload.signature'); } });
+});
 
 test('Google login binds one-time state to the browser and uses the configured callback, never Host headers', () => withAuthServer(async f => {
   const { response, authUrl, cookie } = await login(f.request);
@@ -178,7 +492,7 @@ test('Google login binds one-time state to the browser and uses the configured c
   });
   assert.equal(callback.status, 302);
   assert.equal(callback.headers.location, 'https://photos.google.com/picker/session/autoclose');
-  assert.match(cookieClear(callback), /Max-Age=0/);
+  assert.equal(callback.headers['set-cookie'], undefined);
   assert.deepEqual(f.calls.exchanges, [{ code: 'one-use-code', redirectUri: trustedRedirectUri }]);
   assert.equal(f.calls.picker, 1);
 
@@ -204,7 +518,7 @@ test('missing, mismatched, malformed and expired state never reaches token excha
   for (const { suffix, headers } of cases) {
     const response = await f.request(`${callbackPath}${suffix}`, headers);
     assert.equal(response.status, 400);
-    assert.match(cookieClear(response), /Max-Age=0/);
+    assert.equal(response.headers['set-cookie'], undefined);
   }
   assert.deepEqual(f.calls.exchanges, []);
   assert.equal(f.calls.picker, 0);
@@ -238,7 +552,7 @@ test('invalid trusted redirect configuration fails closed before creating a prov
   ];
   for (const configuredRedirectUri of invalidRedirectUris) {
     await withAuthServer(async f => {
-      const response = await f.request('/api/auth/google/login', { Host: 'attacker.invalid' });
+      const response = await f.request('/api/auth/google/login', { Host: 'attacker.invalid' }, 'POST');
       assert.equal(response.status, 503);
       assert.match(response.body, /callback URI is not configured/);
       assert.equal(response.headers.location, undefined);
@@ -248,14 +562,14 @@ test('invalid trusted redirect configuration fails closed before creating a prov
   }
 });
 
-test('loopback HTTP callback URLs remain available for local development without weakening remote callbacks', async () => {
+test('callback URL syntax accepts loopback HTTP examples; listener support is checked separately', async () => {
   for (const configuredRedirectUri of [
     'http://localhost:5000/api/auth/google/callback',
     'http://127.0.0.1:5000/api/auth/google/callback',
     'http://[::1]:5000/api/auth/google/callback'
   ]) {
     await withAuthServer(async f => {
-      const { response, authUrl, cookie } = await login(f.request);
+      const { response, authUrl, cookie } = await login(f.request, new URL(configuredRedirectUri).origin);
       assert.equal(response.status, 302);
       assert.equal(authUrl.searchParams.get('redirect_uri'), configuredRedirectUri);
       assert.equal(getCookieValue(cookie), getState(authUrl));
@@ -298,22 +612,20 @@ test('provider denial consumes a valid challenge without exchanging a code or st
   assert.deepEqual(f.calls.exchanges, []);
 }));
 
-test('pending OAuth challenges are bounded and expired entries are retired on the next login', () => {
+test('only the latest pending OAuth challenge survives and expiry allows a fresh login', () => {
   let clock = 1_800_000_000_000;
   return withAuthServer(async f => {
-  for (let index = 0; index < 256; index += 1) {
-    const result = await f.request('/api/auth/google/login');
-    assert.equal(result.status, 302);
-  }
-  const full = await f.request('/api/auth/google/login');
-  assert.equal(full.status, 503);
-  assert.equal(full.headers['set-cookie'], undefined);
-
-  clock += 600_001;
-  const recovered = await f.request('/api/auth/google/login');
-  assert.equal(recovered.status, 302);
-}, { now: () => clock });
-
+    const first = await login(f.request), second = await login(f.request);
+    const old = await f.request(callbackPath + '?' + new URLSearchParams({ code: 'synthetic', state: getState(first.authUrl) }), { Cookie: first.cookie });
+    assert.equal(old.status, 400);
+    assert.equal(old.headers['set-cookie'], undefined);
+    clock += 600_001;
+    const expired = await f.request(callbackPath + '?' + new URLSearchParams({ code: 'synthetic', state: getState(second.authUrl) }), { Cookie: second.cookie });
+    assert.equal(expired.status, 400);
+    assert.equal(expired.headers['set-cookie'], undefined);
+    const fresh = await login(f.request);
+    assert.equal(fresh.response.status, 302);
+  }, { now: () => clock });
 });
 
 
@@ -358,7 +670,52 @@ test('saved authorization starts Picker only on explicit POST and schedules exis
   assert.equal(f.calls.picker,1); assert.equal(f.intervalHandles.size,1);
 }));
 
+for (const success of [true,false]) {
+  test(`Picker import forwards feed admission and reports ${success?'success':'uncertainty'} without details`, () => {
+    const referenceInventory=callback=>callback({status:'available',complete:true,localIds:[],googleIds:[]});
+    return withAuthServer(async f=>{
+      const result=await f.request('/api/auth/google/picker',{},'POST');assert.equal(result.status,303);
+      await [...f.intervalHandles][0].callback();
+      assert.equal(f.calls.syncOptions.length,1);
+      assert.equal(f.calls.syncOptions[0].withReferenceInventory,referenceInventory);
+      assert.deepEqual(f.calls.importEvents,[{ok:success}]);
+      assert.doesNotMatch(JSON.stringify(f.calls.importEvents),/PRIVATE|secret/);
+    },{pickerReady:true,referenceInventory,syncImpl:success?undefined:()=>{throw new Error('PRIVATE provider detail');}});
+  });
+}
+
 const recoveryRequest = '11111111-1111-4111-8111-111111111111';
+test('guarded legacy Picker reports review-required without exposing identity', async () => {
+  for(const recovery of [false,true]) {
+    const referenceInventory=callback=>callback({status:'available',complete:true,localIds:[],googleIds:[]});
+    const failure=()=>{throw Object.assign(new Error('PRIVATE fixture'),{code:'GOOGLE_REVIEW_REQUIRED'});};
+    await withAuthServer(async f=>{
+      const client=f.connect();
+      if(recovery) assert.equal((await client.start(recoveryRequest)).ok,true);
+      else assert.equal((await f.request('/api/auth/google/picker',{},'POST')).status,303);
+      await [...f.intervalHandles][0].callback();
+      const options=recovery?f.calls.recoveryOptions[0]:f.calls.syncOptions[0];
+      assert.equal(options.withReferenceInventory,referenceInventory);
+      assert.deepEqual([...options.readReviewProtectedIds()].sort(),['ABS_NOTE','LOCAL','NOTE','URL_NOTE']);
+      if(recovery) {
+        assert.equal(client.events[0].payload.ok,false);assert.match(client.events[0].payload.message,/review flow/);
+        assert.doesNotMatch(JSON.stringify(client.events),/PRIVATE|LOCAL|NOTE/);
+      } else assert.deepEqual(f.calls.importEvents,[{ok:false,reviewRequired:true}]);
+    },{pickerReady:true,referenceInventory,reviewLocalIds:()=>new Set(['LOCAL']),
+      reviewKeys:()=>new Set(['google:NOTE','url:/api/google-photos/media/URL_NOTE?w=64','url:https://other.invalid/api/google-photos/media/ABS_NOTE?w=64']),
+      ...(recovery?{recoverMedia:failure}:{syncImpl:failure})});
+  }
+});
+test('sandbox Picker forwards the review-required result without private detail', () => {
+  const referenceInventory=callback=>callback({status:'available',complete:true,localIds:[],googleIds:[]});
+  return withAuthServer(async f=>{
+    const response=await f.request('/api/auth/google/sandbox-callback');assert.equal(response.status,500);
+    assert.deepEqual(f.calls.importEvents,[{ok:false,reviewRequired:true}]);
+    assert.doesNotMatch(response.body,/PRIVATE/);
+  },{configuredRedirectUri:'',providerConfigured:false,referenceInventory,
+    syncImpl:()=>{throw Object.assign(new Error('PRIVATE'),{code:'GOOGLE_REVIEW_REQUIRED'});}});
+});
+
 test('recovery is delivered only to the initiating socket', () => withAuthServer(async f => {
   const first = f.connect(), second = f.connect();
   const result = await first.start(recoveryRequest);
@@ -433,12 +790,14 @@ test('real Socket.IO clients receive only their own recovery result', {timeout:1
   const io = new Server(server);
   let sequence = 0;
   const google = {
+    getGoogleAuthorizationEpoch: () => 0,
     createPickerSessionUsingSavedAuthorization: async () => ({id:`session-${++sequence}`,pickerUri:'https://photos.google.com/picker/session'}),
     getPickerSession: async () => ({mediaItemsSet:true}),
     recoverSelectedGooglePhotosMedia: async id => [{id,filename:`${id}.jpg`,localStatus:'nonempty'}],
+    getPickerReviewPreview: async (_session,index,{observeSelected}) => { const preview=Buffer.from('fixture-binary');observeSelected(fixtureReviewReceipt(preview));return {index,total:1,preview,id:'PRIVATE_ID',baseUrl:'PRIVATE_URL'}; },
     deletePickerSession: async () => {}, getCachedMediaItems: () => []
   };
-  loadRoutes(google)({app,io,state:{currentCategory:'Scenic',photosList:[],widgets:{},searchKeywords:{},feedConfigs:{},poolPolicies:{},excludedKeywords:[],manualLocation:{}},collections:{},getWeatherData:()=>null,setWeatherData(){},port:0});
+  loadRoutes(google)({app,io,state:{currentCategory:'Scenic',photosList:[],widgets:{},searchKeywords:{},feedConfigs:{},poolPolicies:{},excludedKeywords:[],manualLocation:{}},collections:{},withManualReferenceInventory:callback=>callback({status:'available',complete:true,googleIds:[],localIds:[]},{list:()=>({complete:true,feeds:[]}),read:()=>null}),readPhotoCommentKeysForReview:()=>new Set(),readPhotoCommentForReview:()=>({key:'google:fixture-id',comment:'PRIVATE_NOTE',precondition:'exact-comment-v1'}),readLocalGoogleIdsForReview:()=>new Set(),readGoogleForReview:()=>({cache:null,media:{status:'absent'}}),getWeatherData:()=>null,setWeatherData(){},port:0});
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
   const url=`http://127.0.0.1:${server.address().port}`;
   const a=connect(url,{transports:['websocket']}), b=connect(url,{transports:['websocket']});
@@ -455,6 +814,13 @@ test('real Socket.IO clients receive only their own recovery result', {timeout:1
     assert.equal(seenA.length,1); assert.equal(seenB.length,1);
     assert.equal(seenA[0].requestId,idA); assert.equal(seenB[0].requestId,idB);
     assert.equal(seenA[0].items[0].filename,'session-1.jpg'); assert.equal(seenB[0].items[0].filename,'session-2.jpg');
+    const emit=(socket,event,...args)=>new Promise((resolve,reject)=>socket.timeout(2000).emit(event,...args,(err,data)=>err?reject(err):resolve(data)));
+    assert.equal((await emit(a,'google-photos-review-start',idA)).ok,true);
+    assert.equal((await emit(b,'google-photos-review-preview',idA,0)).ok,false);
+    const preview=await emit(a,'google-photos-review-preview',idA,0);
+    assert.deepEqual(preview,{ok:true,index:0,total:1,preview:Buffer.from('fixture-binary'),legacy:{cache:'absent',media:'absent',commentPresent:true,feedInventory:'available',memberships:[],comparisonReady:false,recoveryReady:true,previewStatus:'not-present',preview:null}});
+    assert.doesNotMatch(JSON.stringify(preview),/PRIVATE_ID|PRIVATE_URL/);
+    await emit(a,'google-photos-review-cancel',idA);
   } finally {
     a.disconnect(); b.disconnect(); await new Promise(resolve=>io.close(resolve));
   }
@@ -564,4 +930,1185 @@ test('photo GET requests a manual projection and never substitutes local for an 
     assert.equal(commands.length,0);assert.deepEqual(state,before);
   },{collections:{A:[{url:'local-photo',rating:8}]},currentCategory:'A',externalReader,
     isManualCategory:value=>value.startsWith('manual:'),captureCategories:true});
+});
+
+test('OAuth token save uncertainty offers a private retained-token retry, without replaying the code', () => {
+  let retries = 0;
+  return withAuthServer(async ({request, calls}) => {
+    const {authUrl, cookie} = await login(request);
+    const callback = await request(callbackPath + '?' + new URLSearchParams({code:'synthetic-code', state:getState(authUrl)}), {Cookie:cookie});
+    assert.equal(callback.status, 503);
+    assert.match(callback.body, /Do not restart/);
+    assert.match(callback.body, /retry-token-save/);
+    assert.doesNotMatch(callback.body, /synthetic-code|synthetic-secret/);
+    assert.equal(calls.picker, 0);
+    const retry = await request('/api/auth/google/retry-token-save', {}, 'POST');
+    assert.equal(retry.status, 200);
+    assert.equal(retries, 1);
+    assert.equal(calls.exchanges.length, 1);
+  }, {exchangeImpl: () => { throw Object.assign(new Error('synthetic-secret'), {code:'GOOGLE_TOKEN_SAVE_UNCONFIRMED'}); }, retryTokenSaveImpl: () => { retries++; }});
+});
+test('OAuth retained-token retry failure is sanitized', () => withAuthServer(async ({request}) => {
+  const retry = await request('/api/auth/google/retry-token-save', {}, 'POST');
+  assert.equal(retry.status, 503);
+  assert.doesNotMatch(retry.body, /synthetic-secret/);
+}, {retryTokenSaveImpl: () => { throw new Error('synthetic-secret'); }}));
+
+test('token retry crosses the real origin boundary before reaching the owner', () => {
+  let retries = 0;
+  return withAuthServer(async ({request, origin}) => {
+    const response = await request('/api/auth/google/retry-token-save', {origin: 'https://evil.example.test'}, 'POST');
+    assert.equal(response.status, 403);
+    assert.equal((await request('/api/auth/google/retry-token-save', {}, 'POST')).status, 403);
+    assert.equal(retries, 0);
+    assert.equal((await request('/api/auth/google/retry-token-save', {origin}, 'POST')).status, 200);
+    assert.equal(retries, 1);
+  }, {realAccessBoundary: true, retryTokenSaveImpl: () => { retries++; }});
+});
+
+test('busy login returns recovery guidance without issuing OAuth state', async () => {
+  await withAuthServer(async ({request}) => {
+    const result = await request('/api/auth/google/login', {}, 'POST');
+    assert.equal(result.status, 409);
+    assert.match(result.body, /retry saving the retained authorization/);
+    assert.equal(result.headers['set-cookie'], undefined);
+    assert.equal(result.headers.location, undefined);
+  }, {authUrlImpl: () => {const error=new Error('private');error.code='GOOGLE_AUTH_BUSY';throw error;}});
+});
+
+test('newer admitted sign-in supersedes an older callback before either exchanges', () => withAuthServer(async f => {
+  const older = await login(f.request), newer = await login(f.request);
+  const callback = entry => f.request(callbackPath + '?' + new URLSearchParams({
+    code: 'synthetic', state: getState(entry.authUrl)
+  }), { Cookie: entry.cookie });
+  const stale = await callback(older);
+  assert.equal(stale.status, 400);
+  assert.equal(stale.headers['set-cookie'], undefined);
+  const oldStateWithNewCookie = await f.request(callbackPath + '?' + new URLSearchParams({
+    code: 'synthetic', state: getState(older.authUrl)
+  }), { Cookie: newer.cookie });
+  assert.equal(oldStateWithNewCookie.status, 400);
+  assert.equal(oldStateWithNewCookie.headers['set-cookie'], undefined);
+  assert.equal(f.calls.exchanges.length, 0);
+  assert.equal((await callback(newer)).status, 302);
+  assert.equal(f.calls.exchanges.length, 1);
+}));
+
+test('HEAD readiness neither creates nor supersedes a pending sign-in', () => withAuthServer(async f => {
+  const pending = await login(f.request);
+  const readiness = await f.request('/api/auth/google/login', { Host: 'photos.example.test' }, 'HEAD');
+  assert.equal(readiness.status, 409);
+  assert.equal(readiness.headers['set-cookie'], undefined);
+  assert.equal(readiness.headers.location, undefined);
+  assert.equal(readiness.body, '');
+  const result = await f.request(callbackPath + '?' + new URLSearchParams({
+    code: 'synthetic', state: getState(pending.authUrl)
+  }), { Cookie: pending.cookie });
+  assert.equal(result.status, 302);
+  assert.equal(f.calls.exchanges.length, 1);
+}));
+
+test('HEAD readiness is sanitized on busy, uncertain and unexpected failures', async () => {
+  const cases = [
+    ['GOOGLE_AUTH_BUSY', 409], ['GOOGLE_CREDENTIALS_UNCERTAIN', 503], ['SYNTHETIC_OTHER', 500]
+  ];
+  for (const [code, status] of cases) {
+    await withAuthServer(async f => {
+      const result = await f.request('/api/auth/google/login', {}, 'HEAD');
+      assert.equal(result.status, status);
+      assert.equal(result.headers['set-cookie'], undefined);
+      assert.equal(result.headers.location, undefined);
+      assert.equal(result.body, '');
+      assert.equal(f.calls.exchanges.length, 0);
+    }, { authUrlImpl: () => { throw Object.assign(new Error('SYNTHETIC_PRIVATE'), { code }); } });
+  }
+});
+
+test('HEAD readiness respects the real origin boundary', () => withAuthServer(async f => {
+  const forbidden = await f.request('/api/auth/google/login', {
+    Origin: 'https://attacker.invalid', 'Sec-Fetch-Site': 'cross-site'
+  }, 'HEAD');
+  assert.equal(forbidden.status, 403);
+  const allowed = await f.request('/api/auth/google/login', { 'Sec-Fetch-Site': 'same-origin' }, 'HEAD');
+  assert.equal(allowed.status, 204);
+  assert.equal(allowed.headers['set-cookie'], undefined);
+  assert.equal(f.calls.exchanges.length, 0);
+}, { realAccessBoundary: true, configuredRedirectUri: origin => origin + callbackPath }));
+
+test('a later login is refused while the earlier exchange is in flight', async () => {
+  let entered, release, busy = false;
+  const started = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  await withAuthServer(async f => {
+    const older = await login(f.request);
+    const callback = f.request(callbackPath + '?' + new URLSearchParams({
+      code: 'synthetic', state: getState(older.authUrl)
+    }), { Cookie: older.cookie });
+    await started;
+    const newer = await f.request('/api/auth/google/login', {}, 'POST');
+    assert.equal(newer.status, 409);
+    assert.equal(newer.headers['set-cookie'], undefined);
+    release();
+    assert.equal((await callback).status, 302);
+    assert.equal(f.calls.exchanges.length, 1);
+  }, {
+    authUrlImpl: (redirectUri, state) => {
+      if (busy) throw Object.assign(new Error('private'), { code: 'GOOGLE_AUTH_BUSY' });
+      return 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ redirect_uri: redirectUri, state });
+    },
+    exchangeImpl: async () => { busy = true; entered(); await gate; busy = false; }
+  });
+});
+
+test('plain GET is a frame-denied confirmation and does not supersede a pending login', () => withAuthServer(async f => {
+  const pending = await login(f.request);
+  const page = await f.request('/api/auth/google/login');
+  assert.equal(page.status, 200);
+  assert.match(page.body, /method="post"/i);
+  assert.match(page.headers['content-security-policy'], /frame-ancestors 'none'/);
+  assert.equal(page.headers['x-frame-options'], 'DENY');
+  assert.equal(page.headers['set-cookie'], undefined);
+  const callback = await f.request(callbackPath + '?' + new URLSearchParams({
+    code: 'synthetic', state: getState(pending.authUrl)
+  }), { Cookie: pending.cookie });
+  assert.equal(callback.status, 302);
+}));
+
+test('isolated browser can confirm a synthetic same-origin Google login without provider access',
+  { skip: process.env.LUMINA_TEST_AUTH_BROWSER !== '1' }, async () => {
+    // Require a fresh namespace and reject any non-loopback route or listener.
+    const parentNamespace = process.env.LUMINA_TEST_PARENT_NETNS;
+    assert.match(parentNamespace || '', /^net:\[\d+\]$/);
+    assert.notEqual(fs.readlinkSync('/proc/self/ns/net'), parentNamespace);
+    assert.deepEqual(Object.keys(os.networkInterfaces()).filter(name => name !== 'lo'), []);
+    const execFileSync = require('node:child_process').execFileSync;
+    for (const family of ['-4', '-6']) {
+      const routes = JSON.parse(execFileSync('ip', ['-j', family, 'route', 'show', 'table', 'all'], { encoding: 'utf8' }));
+      assert.ok(routes.every(route => route.dev === 'lo' && ['local', 'broadcast'].includes(route.type)));
+    }
+    assert.equal(execFileSync('ss', ['-H', '-lntu'], { encoding: 'utf8' }).trim(), '');
+    const { chromium } = require('playwright');
+    const executablePath = fs.existsSync('/usr/bin/chromium-browser') ? '/usr/bin/chromium-browser' : undefined;
+    const browser = await chromium.launch({
+      ...(executablePath ? { executablePath } : {}), headless: true,
+      args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-background-networking',
+        '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']
+    });
+    try {
+      await withAuthServer(async f => {
+        const context = await browser.newContext();
+        try {
+          const page = await context.newPage(), unexpected = [];
+          let cspBlocked = false;
+          page.on('console', message => { if (message.text().includes('Content Security Policy')) cspBlocked = true; });
+          page.on('request', request => {
+            const origin = new URL(request.url()).origin;
+            if (origin !== f.origin && origin !== 'https://accounts.google.com' && origin !== 'https://photos.google.com') unexpected.push(origin);
+          });
+          const pageResponse = await page.goto(f.origin + '/api/auth/google/login');
+          assert.equal(pageResponse.status(), 200);
+          const post = page.waitForResponse(response => response.request().method() === 'POST'
+            && new URL(response.url()).origin === f.origin, { timeout: 10000 });
+          const accountFailure = page.waitForEvent('requestfailed', {
+            predicate: request => new URL(request.url()).origin === 'https://accounts.google.com', timeout: 15000
+          });
+          await page.getByRole('button', { name: 'Continue to Google' }).click({ noWaitAfter: true });
+          assert.equal((await post).status(), 302);
+          const failedAccount = await accountFailure;
+          assert.doesNotMatch(failedAccount.failure()?.errorText || '', /BLOCKED_BY_CSP/);
+          assert.equal(cspBlocked, false);
+          const { state, redirectUri } = f.calls.auth.at(-1);
+          assert.match(state, /^[a-f0-9]{64}$/);
+          assert.equal(redirectUri, f.origin + callbackPath);
+          const cookies = await context.cookies(f.origin + callbackPath);
+          assert.equal(cookies.find(cookie => cookie.name === stateCookieName)?.value, state);
+
+          const callback = page.waitForResponse(response => response.url().startsWith(redirectUri), { timeout: 10000 });
+          const photoFailure = page.waitForEvent('requestfailed', {
+            predicate: request => new URL(request.url()).origin === 'https://photos.google.com', timeout: 15000
+          });
+          await page.goto(redirectUri + '?' + new URLSearchParams({ code: 'synthetic', state }), { timeout: 15000 }).catch(() => {});
+          assert.equal((await callback).status(), 302);
+          assert.ok((await photoFailure).failure());
+          assert.equal(f.calls.exchanges.length, 1);
+          assert.equal(f.calls.picker, 1);
+          assert.deepEqual(unexpected, []);
+        } finally {
+          await context.close();
+        }
+      }, { realAccessBoundary: true, configuredRedirectUri: origin => origin + callbackPath });
+    } finally {
+      await browser.close();
+    }
+  });
+
+test('only same-origin POST can start a Google login at the real access boundary', () => withAuthServer(async f => {
+  const missingOrigin = await f.request('/api/auth/google/login', {}, 'POST');
+  const crossOrigin = await f.request('/api/auth/google/login', { Origin: 'https://attacker.invalid' }, 'POST');
+  assert.equal(missingOrigin.status, 403);
+  assert.equal(crossOrigin.status, 403);
+  assert.equal(missingOrigin.headers['set-cookie'], undefined);
+  const accepted = await f.request('/api/auth/google/login', { Origin: f.origin }, 'POST');
+  assert.equal(accepted.status, 302);
+  assert.ok(accepted.headers['set-cookie']);
+}, { realAccessBoundary: true, configuredRedirectUri: origin => origin + callbackPath }));
+
+test('wrong callback origin fails before redirect without cancelling a pending sign-in', () => withAuthServer(async f => {
+  const matching = { Host: 'localhost:5000', Origin: 'http://localhost:5000' };
+  const pending = await f.request('/api/auth/google/login', matching, 'POST');
+  assert.equal(pending.status, 302);
+  const mismatched = [
+    { Host: '127.0.0.1:5000', Origin: 'http://127.0.0.1:5000' },
+    { Host: 'localhost:5000', Origin: 'https://localhost:5000' },
+    { Host: 'localhost:5000', Origin: 'http://localhost:5001' }
+  ];
+  for (const headers of mismatched) {
+    const result = await f.request('/api/auth/google/login', headers, 'POST');
+    assert.equal(result.status, 421);
+    assert.match(result.body, /scheme, host and port must match/);
+    assert.equal(result.headers.location, undefined);
+    assert.equal(result.headers['set-cookie'], undefined);
+  }
+  assert.equal((await f.request('/api/auth/google/login', { Host: '127.0.0.1:5000' }, 'HEAD')).status, 421);
+  assert.equal((await f.request('/api/auth/google/login', matching, 'HEAD')).status, 409);
+  const state = getState(new URL(pending.headers.location));
+  const result = await f.request(callbackPath + '?' + new URLSearchParams({ code: 'synthetic', state }),
+    { Cookie: pending.headers['set-cookie'][0] });
+  assert.equal(result.status, 302);
+  assert.equal(f.calls.exchanges.length, 1);
+}, { configuredRedirectUri: 'http://localhost:5000' + callbackPath }));
+
+test('wrong callback origin is rejected behind the real origin boundary', () => withAuthServer(async f => {
+  const localhost = f.origin.replace('127.0.0.1', 'localhost');
+  const matching = { Host: new URL(localhost).host, Origin: localhost };
+  assert.equal((await f.request('/api/auth/google/login', matching, 'HEAD')).status, 204);
+  const pending = await f.request('/api/auth/google/login', matching, 'POST');
+  assert.equal(pending.status, 302);
+  const wrong = { Host: new URL(f.origin).host, Origin: f.origin };
+  const result = await f.request('/api/auth/google/login', wrong, 'POST');
+  assert.equal(result.status, 421);
+  assert.equal(result.headers['set-cookie'], undefined);
+  assert.equal((await f.request('/api/auth/google/login', { Host: new URL(f.origin).host }, 'HEAD')).status, 421);
+  assert.equal((await f.request('/api/auth/google/login', matching, 'HEAD')).status, 409);
+  const state = getState(new URL(pending.headers.location));
+  const callback = await f.request(callbackPath + '?' + new URLSearchParams({ code: 'synthetic', state }), {
+    Host: matching.Host, Cookie: pending.headers['set-cookie'][0], 'Sec-Fetch-Site': 'cross-site'
+  });
+  assert.equal(callback.status, 302);
+  assert.equal(f.calls.exchanges.length, 1);
+}, { realAccessBoundary: true, configuredRedirectUri: origin => origin.replace('127.0.0.1', 'localhost') + callbackPath }));
+
+test('a delayed older Picker response neither clears nor redirects over a newer login', async () => {
+  let entered, release, calls = 0;
+  const started = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  await withAuthServer(async f => {
+    const older = await login(f.request);
+    const oldCallback = f.request(callbackPath + '?' + new URLSearchParams({
+      code: 'synthetic-old', state: getState(older.authUrl)
+    }), { Cookie: older.cookie });
+    await started;
+    const newer = await login(f.request);
+    release();
+    const oldResult = await oldCallback;
+    assert.equal(oldResult.status, 409);
+    assert.equal(oldResult.headers['set-cookie'], undefined);
+    assert.equal(oldResult.headers.location, undefined);
+    assert.equal(f.intervalHandles.size, 0);
+    const newResult = await f.request(callbackPath + '?' + new URLSearchParams({
+      code: 'synthetic-new', state: getState(newer.authUrl)
+    }), { Cookie: newer.cookie });
+    assert.equal(newResult.status, 302);
+    assert.equal(f.intervalHandles.size, 1);
+  }, { pickerImpl: async () => {
+    calls++;
+    if (calls === 1) { entered(); await gate; }
+    return { id: 'synthetic-picker-' + calls, pickerUri: 'https://photos.google.com/picker/session' };
+  } });
+});
+
+test('reversed login-cookie delivery refuses stale state and supports a fresh attempt', () => withAuthServer(async f => {
+  const older = await login(f.request), newer = await login(f.request);
+  // Model a newer response delivered first, then an older response overwriting the same browser cookie.
+  const result = await f.request(callbackPath + '?' + new URLSearchParams({
+    code: 'synthetic-new', state: getState(newer.authUrl)
+  }), { Cookie: older.cookie });
+  assert.equal(result.status, 400);
+  assert.equal(result.headers['set-cookie'], undefined);
+  assert.equal(f.calls.exchanges.length, 0);
+  const fresh = await login(f.request);
+  const recovered = await f.request(callbackPath + '?' + new URLSearchParams({
+    code: 'synthetic-fresh', state: getState(fresh.authUrl)
+  }), { Cookie: fresh.cookie });
+  assert.equal(recovered.status, 302);
+  assert.equal(f.calls.exchanges.length, 1);
+}));
+
+test('HEAD callback cannot consume a valid login or exchange a code', () => withAuthServer(async f => {
+  const pending = await login(f.request);
+  const path = callbackPath + '?' + new URLSearchParams({ code: 'synthetic', state: getState(pending.authUrl) });
+  const head = await f.request(path, { Cookie: pending.cookie }, 'HEAD');
+  assert.equal(head.status, 405);
+  assert.equal(head.headers.allow, 'GET');
+  assert.equal(head.headers['set-cookie'], undefined);
+  assert.equal(f.calls.exchanges.length, 0);
+  const accepted = await f.request(path, { Cookie: pending.cookie });
+  assert.equal(accepted.status, 302);
+  assert.equal(f.calls.exchanges.length, 1);
+}));
+
+test('a Picker already handed to the user may finish until the authorization changes', () => withAuthServer(async f => {
+  const older = await login(f.request);
+  const callback = await f.request(callbackPath + '?' + new URLSearchParams({
+    code: 'synthetic', state: getState(older.authUrl)
+  }), { Cookie: older.cookie });
+  assert.equal(callback.status, 302);
+  assert.equal(f.intervalHandles.size, 1);
+  const newer = await login(f.request);
+  assert.equal(newer.response.status, 302);
+  await [...f.intervalHandles][0].callback();
+  assert.equal(f.calls.sandboxSyncs, 1);
+}, { pickerReady: true }));
+
+test('a failed later login does not cancel an earlier admitted sign-in', () => {
+  let launches = 0;
+  return withAuthServer(async f => {
+    const pending = await login(f.request);
+    const refused = await f.request('/api/auth/google/login', {}, 'POST');
+    assert.equal(refused.status, 409);
+    const result = await f.request(callbackPath + '?' + new URLSearchParams({
+      code: 'synthetic', state: getState(pending.authUrl)
+    }), { Cookie: pending.cookie });
+    assert.equal(result.status, 302);
+    assert.equal(f.calls.exchanges.length, 1);
+  }, { authUrlImpl: (redirectUri, state) => {
+    if (++launches === 2) throw Object.assign(new Error('synthetic private failure'), { code: 'GOOGLE_AUTH_BUSY' });
+    return 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ redirect_uri: redirectUri, state });
+  } });
+});
+
+test('older browser callback cannot replace newer authorization',()=>withAuthServer(async f=>{
+  const a=await login(f.request),b=await login(f.request);
+  const callback=async entry=>f.request(callbackPath+'?'+new URLSearchParams({code:'synthetic',state:getState(entry.authUrl)}),{Cookie:entry.cookie});
+  assert.equal((await callback(b)).status,302);
+  assert.equal((await callback(a)).status,400);assert.equal(f.calls.exchanges.length,1);
+}));
+
+test('callback created before credential replacement cannot exchange',()=>withAuthServer(async f=>{
+  const old=await login(f.request);f.changeCredentials();
+  const response=await f.request(callbackPath+'?'+new URLSearchParams({code:'synthetic',state:getState(old.authUrl)}),{Cookie:old.cookie});
+  assert.equal(response.status,400);assert.equal(f.calls.exchanges.length,0);
+}));
+
+test('stale Picker creation never redirects or starts a poller', async () => {
+  for (const recovery of [false, true]) {
+    let release, entered;
+    const gate = new Promise(resolve => { release = resolve; });
+    const started = new Promise(resolve => { entered = resolve; });
+    await withAuthServer(async f => {
+      const client = f.connect();
+      const pending = recovery ? client.start(recoveryRequest) : f.request('/api/auth/google/picker', {}, 'POST');
+      await started; f.changeCredentials(); release();
+      const result = await pending;
+      if (recovery) assert.equal(result.ok, false);
+      else { assert.equal(result.status, 503); assert.equal(result.headers.location, undefined); }
+      assert.equal(f.intervalHandles.size, 0);
+    }, { savedPicker: async () => { entered(); await gate; return {id:'old-session',pickerUri:'https://photos.google.com/picker/old'}; } });
+  }
+});
+
+test('stale Picker poll never starts sync or recovery', async () => {
+  for (const recovery of [false, true]) {
+    let release, entered;
+    const gate = new Promise(resolve => { release = resolve; });
+    const started = new Promise(resolve => { entered = resolve; });
+    await withAuthServer(async f => {
+      const client = f.connect();
+      if (recovery) await client.start(recoveryRequest);
+      else await f.request('/api/auth/google/picker', {}, 'POST');
+      const pending = [...f.intervalHandles][0].callback();
+      await started; f.changeCredentials(); release();
+      await pending;
+      assert.equal(f.intervalHandles.size, 0);
+      assert.equal(f.calls.sandboxSyncs, 0);
+      assert.deepEqual(f.calls.recoveries, []);
+      assert.equal(client.events.length, recovery ? 1 : 0);
+      if (recovery) assert.equal(client.events[0].payload.ok, false);
+      assert.deepEqual(f.calls.deletedSessions, []);
+    }, { getPickerSessionImpl: async () => { entered(); await gate; return {mediaItemsSet:true}; } });
+  }
+});
+
+test('authorization change reports one private unconfirmed recovery result', async () => {
+  for (const phase of ['before-poll', 'during-poll', 'during-recovery']) {
+    let release, started;
+    const entered = new Promise(resolve => { started = resolve; });
+    const gate = new Promise(resolve => { release = resolve; });
+    await withAuthServer(async f => {
+      const first=f.connect(), second=f.connect(); await first.start(recoveryRequest);
+      const tick=[...f.intervalHandles][0].callback;
+      let pending;
+      if (phase === 'before-poll') { f.changeCredentials(); await tick(); }
+      else { pending=tick(); await entered; f.changeCredentials(); release(); await pending; }
+      assert.equal(f.intervalHandles.size,0);
+      assert.equal(first.events.length,1); assert.equal(first.events[0].payload.ok,false);
+      assert.match(first.events[0].payload.message,/could not be confirmed/);
+      assert.equal(first.events[0].payload.requestId,recoveryRequest);
+      assert.deepEqual(second.events,[]);
+    }, {getPickerSessionImpl:async()=>{if(phase==='during-poll'){started();await gate;}return {mediaItemsSet:true};},
+      recoverMedia:async()=>{if(phase==='during-recovery'){started();await gate;}return [];}});
+  }
+});
+
+
+test('uncertain credential login fails closed with sanitized recovery guidance', async () => {
+  await withAuthServer(async ({request}) => {
+    const result = await request('/api/auth/google/login', {}, 'POST');
+    assert.equal(result.status, 503);
+    assert.match(result.body, /Do not restart; inspect the server/);
+    assert.doesNotMatch(result.body, /private/);
+    assert.equal(result.headers['set-cookie'], undefined);
+    assert.equal(result.headers.location, undefined);
+  }, {authUrlImpl: () => { const error = new Error('private'); error.code = 'GOOGLE_CREDENTIALS_UNCERTAIN'; throw error; }});
+});
+
+test('review start requires a feed owner before opening a provider session',async()=>{
+  await withAuthServer(async f=>{
+    const result=await f.connect().startReview(recoveryRequest);
+    assert.deepEqual(result,{ok:false,reason:'review-unavailable'});
+    assert.equal(f.calls.picker,0,'no provider session is created for an unavailable review');
+  });
+  const inventory=callback=>callback({status:'available',complete:true,googleIds:[],localIds:[]},
+    {list:()=>({complete:true,feeds:[]}),read:()=>null});
+  await withAuthServer(async f=>{
+    assert.equal((await f.connect().startReview(recoveryRequest)).ok,true);assert.equal(f.calls.picker,1);
+  },{referenceInventory:inventory});
+});
+
+// Review tests default to the configured, empty owner; explicit null tests unconfigured mode.
+const withReviewAuthServer = (run,options={}) => withAuthServer(run,{
+  referenceInventory:callback=>callback({status:'available',complete:true,googleIds:[],localIds:[]},
+    {list:()=>({complete:true,feeds:[]}),read:()=>null}),...options
+});
+// Synthetic private preview: the client never supplies a session ID or URL.
+test('private Picker review delivers only projected bytes to its initiating socket', () => withReviewAuthServer(async f => {
+  const a = f.connect(), b = f.connect(), id = recoveryRequest;
+  const started = await a.startReview(id);
+  assert.deepEqual(started, {ok:true,pickerUrl:'https://photos.google.com/picker/session/autoclose'});
+  const denied = await b.previewReview(id, 0);
+  assert.equal(denied.ok, false);
+  const preview = await a.previewReview(id, 0);
+  assert.deepEqual(preview, {ok:true,index:0,total:1,preview:Buffer.from('synthetic-image'),legacy:{cache:'absent',media:'absent',commentPresent:true,feedInventory:'available',memberships:[],comparisonReady:false,recoveryReady:true,previewStatus:'not-present',preview:null}});
+  assert.deepEqual(Object.keys(preview).sort(), ['index','legacy','ok','preview','total']);
+  assert.equal(f.calls.reviewPreviews.length, 1);
+  assert.equal(f.calls.reviewPreviews[0].sessionId, 'picker-session');
+  assert.deepEqual(f.calls.reviewComments,[{url:'/api/google-photos/media/fixture-id'},{url:'/api/google-photos/media/fixture-id'}]);
+  assert.deepEqual(f.calls.reviewGoogle,['fixture-id','fixture-id']);
+  assert.doesNotMatch(JSON.stringify(preview),/PRIVATE_NOTE/);
+  assert.deepEqual(a.events, []); assert.deepEqual(b.events, []);
+  assert.deepEqual(f.calls.recoveryEvents, []); assert.deepEqual(f.calls.importEvents, []);
+  assert.equal(f.calls.sandboxSyncs, 0); assert.equal(f.intervalHandles.size, 0);
+  await a.cancelReview(id);
+}, {reviewPreview:async (_session,index) => ({index,total:1,preview:Buffer.from('synthetic-image'),id:'PRIVATE_ID',baseUrl:'PRIVATE_URL'})}));
+
+test('private Picker review rejects invalid and concurrent preview requests', () => {
+  let release, started;
+  const barrier = new Promise(resolve => { release = resolve; });
+  const began = new Promise(resolve => { started = resolve; });
+  return withReviewAuthServer(async f => {
+    const a=f.connect(), id=recoveryRequest;
+    await a.startReview(id);
+    for (const index of [-1,2000,1.5,'0']) assert.equal((await a.previewReview(id,index)).ok,false);
+    const first=a.previewReview(id,0); await began;
+    assert.equal((await a.previewReview(id,0)).ok,false);
+    assert.equal((await a.startReview(id)).ok,false);
+    release(); assert.equal((await first).ok,true);
+    assert.equal(f.calls.reviewPreviews.length,1);
+    await a.cancelReview(id);
+  }, {reviewPreview:async (_session,index) => { started(); await barrier; return {index,total:1,preview:Buffer.from('fixture')}; }});
+});
+
+test('private Picker review cancellation and disconnect discard late preview results', async () => {
+  for (const end of ['cancel','disconnect']) {
+    let release, started, observedSignal;
+    const barrier = new Promise(resolve => { release=resolve; });
+    const began = new Promise(resolve => { started=resolve; });
+    await withReviewAuthServer(async f => {
+      const a=f.connect(), id=recoveryRequest, responses=[];
+      await a.startReview(id);
+      const pending=a.invoke('google-photos-review-preview',id,0,response=>responses.push(response));
+      await began;
+      if (end==='cancel') await a.cancelReview(id); else a.disconnect();
+      assert.equal(observedSignal.aborted,true);
+      release(); await pending;
+      assert.deepEqual(responses,[]); assert.deepEqual(a.events,[]);
+      assert.equal(f.calls.sandboxSyncs,0);
+    }, {reviewPreview:async (_session,index,{signal}) => {observedSignal=signal;started();await barrier;return {index,total:1,preview:Buffer.from('fixture')};}});
+  }
+});
+
+test('private Picker existing confirmation is explicit, selected-only and revalidates owners', async () => {
+  for (const mode of ['existing','other-client','skip','provider-changed','owner-changed','feed-changed','source-changed',
+    'async-admission','rowless','rowless-missing','rowless-empty','missing-image','missing-confirm','false-missing-confirm','no-digest','unconfigured','uncertain']) {
+    let changed=false,admissions=0;
+    const referenceInventory=callback=>{
+      const hasFeed=mode==='feed-changed' && changed;
+      const observe=()=>callback({status:'available',complete:true,localIds:[],googleIds:hasFeed?['fixture-id']:[]},
+        {list:()=>({complete:true,feeds:hasFeed?[{id:'private-feed'}]:[]}),
+          read:()=>({id:'private-feed',name:'Private feed',playbackEnabled:false,members:[{source:'google',id:'fixture-id'}]})});
+      return mode==='async-admission' && ++admissions>3 ? Promise.resolve().then(observe) : observe();
+    };
+    const old={id:'fixture-id',googleBaseUrl:'https://lh3.googleusercontent.com/old',rating:4};
+    await withReviewAuthServer(async f=>{
+      const client=f.connect(),other=f.connect(),started=await client.startReview(recoveryRequest);
+      if (mode==='unconfigured') {assert.deepEqual(started,{ok:false,reason:'review-unavailable'});assert.equal(f.calls.picker,0);return;}
+      const preview=await client.previewReview(recoveryRequest,0);assert.equal(preview.ok,true);
+      assert.doesNotMatch(JSON.stringify(preview),/picker-session|googleusercontent|fixture-id|PRIVATE_NOTE|localDigest/);
+      changed=true;
+      if (mode==='skip') {
+        await client.cancelReview(recoveryRequest);assert.deepEqual(f.calls.reviewAssociations,[]);return;
+      }
+      if (mode==='other-client') assert.equal((await other.confirmExisting(recoveryRequest,0)).ok,false);
+      const result=await client.confirmExisting(recoveryRequest,0,['missing-confirm','false-missing-confirm','rowless-missing','rowless-empty'].includes(mode));
+      if (['existing','other-client','missing-confirm','rowless','rowless-missing'].includes(mode)) {
+        assert.deepEqual(result,{ok:true,localStatus:'existing',undoAvailable:true});
+        assert.equal(f.calls.reviewAssociations.length,1);
+        const call=f.calls.reviewAssociations[0];
+        assert.deepEqual({...call,digest:undefined},{id:'fixture-id',sessionId:'picker-session',epoch:0,row:mode.startsWith('rowless')?null:old,digest:undefined});
+        assert.equal(call.digest,['missing-confirm','rowless-missing'].includes(mode)?'absent':require('node:crypto').createHash('sha256').update('fixture-local').digest('hex'));
+      } else {
+        assert.equal(result.ok,false,mode);assert.equal(Boolean(result.uncertain),mode==='uncertain',mode);
+        assert.equal(f.calls.reviewAssociations.length,mode==='uncertain'?1:0,mode);
+      }
+      assert.deepEqual(f.calls.reviewBatchAppends,[]);assert.deepEqual(f.calls.reviewDownloads,[]);
+      assert.equal((await client.confirmExisting(recoveryRequest,0,mode==='false-missing-confirm')).ok,false);
+      await client.cancelReview(recoveryRequest);await new Promise(resolve=>setImmediate(resolve));
+      assert.equal(f.calls.reviewDeletes.length,['existing','other-client','missing-confirm','rowless','rowless-missing','uncertain'].includes(mode)?0:1,mode);
+    },{referenceInventory:mode==='unconfigured'?null:referenceInventory,reviewEmitLocalDigest:mode!=='no-digest',
+      reviewComment:photo=>({key:`google:${photo.url.split('/').pop()}`,comment:mode==='rowless-empty'?'':mode==='owner-changed' && changed?'CHANGED':'PRIVATE_NOTE',precondition:'exact-comment-v1'}),
+      reviewGoogle:()=>({cache:mode.startsWith('rowless')?null:mode==='source-changed'&&changed?{...old,rating:8}:old,
+        media:['missing-image','missing-confirm','rowless-missing','rowless-empty'].includes(mode)?{status:'absent'}:{status:'nonempty',stamp:['1','2','3','4','5']}}),
+      reviewReceipt:result=>({...fixtureReviewReceipt(result.preview),...(mode==='provider-changed'&&changed?{providerDigest:'b'.repeat(64)}:{})}),
+      reviewAssociate:item=>{if(mode==='uncertain')throw new Error('PRIVATE');return {id:item.id};}});
+  }
+});
+
+test('pending source review HTTP requires same origin and a fresh explicit decision', async () => {
+  for (const mode of ['keep','undo','uncertain']) {
+    let pending=true;const revision='a'.repeat(64),url='/api/google-photos/media/fixture-id?w=2560&h=1440';
+    await withReviewAuthServer(async f=>{
+      const headers={Origin:f.origin,'Content-Type':'application/json'},path='/api/admin/google-photos/review-status';
+      assert.equal((await f.request(path,{'Content-Type':'application/json'},'POST',{url})).status,403);
+      assert.equal((await f.request(path,{Origin:'https://other.invalid','Content-Type':'application/json'},'POST',{url})).status,403);
+      assert.deepEqual(f.calls.pendingReads,[]);
+      assert.equal((await f.request(path,headers,'POST',{url:'/api/google-photos/media/../bad'})).status,400);
+      const seen=await f.request(path,headers,'POST',{url});assert.equal(seen.status,200);
+      assert.deepEqual(JSON.parse(seen.body),{pending:true,revision});assert.doesNotMatch(seen.body,/PRIVATE|googleusercontent|session/);
+      const resolve='/api/admin/google-photos/review-resolve';
+      assert.equal((await f.request(resolve,headers,'POST',{url,choice:'delete',revision})).status,400);
+      assert.equal((await f.request(resolve,headers,'POST',{url,choice:'keep',revision:'b'.repeat(64)})).status,409);
+      assert.deepEqual(f.calls.pendingResolutions,[]);
+      const result=await f.request(resolve,headers,'POST',{url,choice:mode==='uncertain'?'undo':mode,revision});
+      if(mode==='uncertain') {
+        assert.equal(result.status,503);assert.equal(JSON.parse(result.body).uncertain,true);assert.doesNotMatch(result.body,/PRIVATE/);
+      } else {assert.equal(result.status,200);assert.deepEqual(JSON.parse(result.body),{ok:true});}
+      assert.deepEqual(f.calls.pendingResolutions,[{id:'fixture-id',epoch:0,revision,choice:mode==='uncertain'?'undo':mode}]);
+      assert.deepEqual(JSON.parse((await f.request(path,headers,'POST',{url})).body),{pending:false});
+      assert.equal((await f.request(resolve,headers,'POST',{url,choice:'undo',revision})).status,409);
+      assert.equal(f.calls.pendingResolutions.length,1);
+    },{realAccessBoundary:true,reviewPending:()=>pending?{pending:true,revision,private:'PRIVATE'}:{pending:false},
+      reviewResolve:id=>{pending=false;if(mode==='uncertain')throw new Error('PRIVATE');return {id};}});
+  }
+});
+
+test('rowless pending review refuses destructive undo after edits and can keep them', async () => {
+  const revision='a'.repeat(64),url='/api/google-photos/media/fixture-id?w=2560&h=1440';let pending=true;
+  await withReviewAuthServer(async f=>{
+    const headers={Origin:f.origin,'Content-Type':'application/json'},status='/api/admin/google-photos/review-status',resolve='/api/admin/google-photos/review-resolve';
+    assert.deepEqual(JSON.parse((await f.request(status,headers,'POST',{url})).body),{pending:true,revision,created:true,undoAvailable:false});
+    assert.equal((await f.request(resolve,headers,'POST',{url,revision,choice:'undo'})).status,409);
+    assert.deepEqual(f.calls.pendingResolutions,[]);
+    const result=await f.request(resolve,headers,'POST',{url,revision,choice:'keep'});
+    assert.deepEqual(JSON.parse(result.body),{ok:true,feedStatus:'not-selected'});
+    assert.deepEqual(f.calls.pendingResolutions,[{id:'fixture-id',epoch:0,revision,choice:'keep'}]);
+  },{realAccessBoundary:true,reviewPending:()=>pending?{pending:true,revision,created:true,undoAvailable:false}:{pending:false},
+    reviewResolve:id=>{pending=false;return {id,needsRefresh:true};}});
+});
+
+test('keeping a reviewed missing image starts only a preserve-existing download', async () => {
+  for(const choice of ['keep','undo']){
+    const revision='a'.repeat(64),url='/api/google-photos/media/fixture-id?w=2560&h=1440';let pending=true;
+    await withReviewAuthServer(async f=>{
+      const headers={Origin:f.origin,'Content-Type':'application/json'},status='/api/admin/google-photos/review-status',resolve='/api/admin/google-photos/review-resolve';
+      assert.deepEqual(JSON.parse((await f.request(status,headers,'POST',{url})).body),{pending:true,revision,missing:true});
+      const result=await f.request(resolve,headers,'POST',{url,revision,choice});
+      assert.equal(result.status,200);
+      assert.deepEqual(JSON.parse(result.body),choice==='keep'?{ok:true,localStatus:'pending',feedStatus:'not-selected'}:{ok:true});
+      assert.equal(f.calls.reviewDownloads.length,choice==='keep'?1:0);
+      if(choice==='keep'){assert.deepEqual(f.calls.reviewDownloads[0].options,{preserveExisting:true});assert.deepEqual([...f.calls.reviewDownloads[0].priority],['fixture-id']);}
+    },{realAccessBoundary:true,reviewPending:()=>pending?{pending:true,revision,missing:true}:{pending:false},
+      reviewGoogle:()=>({cache:{id:'fixture-id'},media:{status:'absent'}}),reviewResolve:id=>{pending=false;return choice==='keep'?{id,needsDownload:true}:{id};}});
+  }
+});
+
+test('private Picker review cleans up only its own same-authorization session', async () => {
+  for (const end of ['cancel','disconnect','delete-failure']) {
+    await withReviewAuthServer(async f=>{
+      const client=f.connect();await client.startReview(recoveryRequest);
+      if (end==='disconnect') client.disconnect();
+      else assert.deepEqual(await client.cancelReview(recoveryRequest),{ok:true});
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.deepEqual(f.calls.reviewDeletes,[{id:'picker-session',epoch:0}]);
+      assert.deepEqual(f.calls.deletedSessions,[]);assert.equal(f.calls.sandboxSyncs,0);
+    },{reviewDelete:async()=>{if(end==='delete-failure')throw new Error('PRIVATE');return true;}});
+  }
+  await withReviewAuthServer(async f=>{
+    const client=f.connect();await client.startReview(recoveryRequest);f.changeCredentials();
+    await client.cancelReview(recoveryRequest);
+    assert.deepEqual(f.calls.reviewDeletes,[]);assert.equal(f.calls.sandboxSyncs,0);
+  });
+  for (const changed of [false,true]) {
+    let release,started;
+    const barrier=new Promise(resolve=>{release=resolve;}),began=new Promise(resolve=>{started=resolve;});
+    await withReviewAuthServer(async f=>{
+      const client=f.connect(),responses=[];
+      const pending=client.invoke('google-photos-review-start',recoveryRequest,result=>responses.push(result));
+      await began;await client.cancelReview(recoveryRequest);await client.cancelReview(recoveryRequest);
+      if (changed) f.changeCredentials();
+      release({id:'picker-session',pickerUri:'https://photos.google.com/picker/session'});
+      await pending;await new Promise(resolve=>setImmediate(resolve));
+      assert.deepEqual(responses,[]);assert.deepEqual(f.calls.reviewDeletes,changed?[]:[{id:'picker-session',epoch:0}]);
+    },{savedPicker:async()=>{started();return barrier;}});
+  }
+});
+
+test('private Picker review rejects stale authorization and sanitizes errors', async () => {
+  for (const mode of ['changed-authorization','provider-error','invalid-result']) {
+    await withReviewAuthServer(async f => {
+      const a=f.connect(), id=recoveryRequest;
+      await a.startReview(id);
+      if (mode==='changed-authorization') f.changeCredentials();
+      const result=await a.previewReview(id,0);
+      assert.equal(result.ok,false);
+      assert.doesNotMatch(JSON.stringify(result),/PRIVATE|fixture-secret|picker-session/);
+      assert.deepEqual(a.events,[]); assert.equal(f.calls.sandboxSyncs,0);
+      await a.cancelReview(id);
+    }, {reviewPreview:async (_session,index) => {
+      if (mode==='provider-error') throw new Error('PRIVATE fixture-secret');
+      return {index,total:1,preview: mode==='invalid-result' ? 'PRIVATE' : Buffer.from('fixture')};
+    }});
+  }
+});
+
+test('private Picker review does not acknowledge a session that finishes after cancellation', () => {
+  let release, started;
+  const barrier=new Promise(resolve=>{release=resolve;});
+  const began=new Promise(resolve=>{started=resolve;});
+  return withReviewAuthServer(async f => {
+    const a=f.connect(), responses=[];
+    const pending=a.invoke('google-photos-review-start',recoveryRequest,result=>responses.push(result));
+    await began; await a.cancelReview(recoveryRequest);
+    release({id:'picker-session',pickerUri:'https://photos.google.com/picker/session'});
+    await pending; assert.deepEqual(responses,[]); assert.equal(f.calls.sandboxSyncs,0);
+  }, {savedPicker:async()=>{started();return barrier;}});
+});
+
+test('private new-only batch returns counts, protects notes and feeds, and does not replay',()=>{
+  const items=[{id:'FRESH'},{id:'NOTE'},{id:'FEED'},{id:'VIDEO'}];
+  const inventory=callback=>callback({status:'available',complete:true,googleIds:['FEED']},{});
+  return withReviewAuthServer(async f=>{
+    const a=f.connect(),b=f.connect();await a.startReview(recoveryRequest);
+    assert.equal((await b.confirmNewBatch(recoveryRequest)).ok,false);
+    const result=await a.confirmNewBatch(recoveryRequest);
+    assert.deepEqual(result,{ok:true,addedCount:1,reviewIndexes:[1,2],nonPhotoCount:1,localStatus:'pending',feedStatus:'not-selected'});
+    assert.doesNotMatch(JSON.stringify(result),/FRESH|NOTE|FEED|VIDEO|PRIVATE|fixture/);
+    assert.equal(f.calls.reviewBatches.length,1);assert.equal(f.calls.reviewBatchAppends.length,1);
+    assert.deepEqual([...f.calls.reviewBatchAppends[0].protectedIds].sort(),['FEED','NOTE','URL_NOTE']);
+    assert.deepEqual(f.calls.reviewDownloads[0].items,[{id:'FRESH'}]);
+    assert.equal(f.calls.reviewDownloads[0].options.preserveExisting,true);
+    assert.equal((await a.confirmNewBatch(recoveryRequest)).ok,false);
+    await a.cancelReview(recoveryRequest);await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(f.calls.reviewDeletes.length,0);assert.deepEqual(b.events,[]);
+  },{referenceInventory:inventory,reviewKeys:()=>new Set(['google:NOTE','url:/api/google-photos/media/URL_NOTE?w=5']),
+    reviewBatch:async (_session,{observeSelected})=>observeSelected(items),
+    reviewBatchAppend:(_items,_session,_epoch,protectedIds)=>{
+      assert.deepEqual([...protectedIds].sort(),['FEED','NOTE','URL_NOTE']);
+      return {rows:[{id:'FRESH'}],reviewIndexes:[1,2],nonPhotos:1};
+    }});
+});
+
+test('reviewed new batch announces a selected Google feed without hiding refresh failure', async () => {
+  for (const fail of [false,true]) {
+    let rows=[],broadcasts=0;
+    const inventory=callback=>callback({status:'available',complete:true,googleIds:[],localIds:[]},
+      {list:()=>({complete:true,feeds:[]}),read:()=>null});
+    await withReviewAuthServer(async f=>{
+      const client=f.connect();await client.startReview(recoveryRequest);
+      const result=await client.confirmNewBatch(recoveryRequest);
+      assert.equal(result.ok,true);assert.equal(result.addedCount,1);assert.equal(result.feedStatus,fail?'unavailable':'announced');
+      assert.equal(broadcasts,1);assert.equal(f.state.photosList[0].url,'/fixtures/new.svg');
+      assert.equal(f.calls.reviewBatchAppends.length,1);assert.equal(f.calls.reviewDownloads.length,1);
+      await client.cancelReview(recoveryRequest);
+    },{referenceInventory:inventory,currentCategory:'Google Photos',externalReader:()=>({'Google Photos':rows}),
+      broadcastImpl:()=>{broadcasts++;if(fail)throw new Error('fixture broadcast failure');},
+      reviewBatchAppend:items=>{rows=[{url:'/fixtures/new.svg',title:'New fixture',rating:7,source:'google_photos'}];return {rows:items,reviewIndexes:[],nonPhotos:0};}});
+  }
+});
+
+test('reviewed new batch applies playback policy without pruning the retained cache', async () => {
+  const now=new Date().toISOString();
+  const rows=Array.from({length:13},(_,index)=>({id:`old-${index}`,url:`/fixtures/old-${index}.svg`,title:`Old ${index}`,source:'google_photos',addedAt:now}));
+  const inventory=callback=>callback({status:'available',complete:true,googleIds:[],localIds:[]},
+    {list:()=>({complete:true,feeds:[]}),read:()=>null});
+  await withReviewAuthServer(async f=>{
+    const client=f.connect();await client.startReview(recoveryRequest);
+    const result=await client.confirmNewBatch(recoveryRequest);
+    assert.equal(result.ok,true);assert.equal(result.feedStatus,'announced');
+    assert.equal(rows.length,14,'retained rows are not pruned');assert.equal(f.state.photosList.length,12,'playback observes the configured cap');
+    assert.equal(f.state.photosList.some(photo=>photo.url==='/fixtures/new.svg'),true);
+    assert.deepEqual(f.calls.googleReads,[{readOnly:true}]);await client.cancelReview(recoveryRequest);
+  },{referenceInventory:inventory,currentCategory:'Google Photos',googleRows:()=>rows,
+    stateOverrides:{poolPolicies:{'Google Photos':{maxPhotos:12,retentionDays:3650}}},
+    reviewBatchAppend:items=>{rows.push({id:'fixture-id',url:'/fixtures/new.svg',title:'New fixture',source:'google_photos',addedAt:now});return {rows:items,reviewIndexes:[],nonPhotos:0};}});
+});
+
+test('reviewed new batch finishes feed update after the saving socket disconnects', async () => {
+  let rows=[],broadcasts=0,release,started;
+  const gate=new Promise(resolve=>{release=resolve;}),began=new Promise(resolve=>{started=resolve;});
+  const inventory=callback=>callback({status:'available',complete:true,googleIds:[],localIds:[]},
+    {list:()=>({complete:true,feeds:[]}),read:()=>null});
+  await withReviewAuthServer(async f=>{
+    const client=f.connect(),responses=[];await client.startReview(recoveryRequest);
+    const running=client.invoke('google-photos-review-confirm-new-batch',recoveryRequest,value=>responses.push(value));
+    await began;client.disconnect();release();await running;
+    assert.deepEqual(responses,[]);assert.equal(broadcasts,1);assert.equal(f.state.photosList[0].url,'/fixtures/new.svg');
+    assert.equal(f.calls.reviewBatchAppends.length,1);assert.equal(f.calls.reviewDownloads.length,1);assert.deepEqual(f.calls.reviewDeletes,[]);
+  },{referenceInventory:inventory,currentCategory:'Google Photos',externalReader:()=>({'Google Photos':rows}),
+    broadcastImpl:()=>{broadcasts++;},reviewBatch:async (_session,options)=>{const result=options.observeSelected([fixtureReviewItem]);started();await gate;return result;},
+    reviewBatchAppend:items=>{rows=[{url:'/fixtures/new.svg',title:'New fixture',rating:7,source:'google_photos'}];return {rows:items,reviewIndexes:[],nonPhotos:0};}});
+});
+
+test('batch overlap review rejects a reordered provider selection',()=>{
+  const item=id=>({id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/private'}});
+  const original=[item('FRESH'),item('OLD')];let next=item('OLD');
+  const inventory=callback=>callback({status:'available',complete:true,googleIds:[]},
+    {list:()=>({complete:true,feeds:[]}),read:()=>null});
+  return withReviewAuthServer(async f=>{
+    const a=f.connect();await a.startReview(recoveryRequest);
+    assert.deepEqual((await a.confirmNewBatch(recoveryRequest)).reviewIndexes,[1]);
+    assert.equal((await a.previewReview(recoveryRequest,1)).ok,true);
+    next=item('DIFFERENT');
+    const changed=await a.previewReview(recoveryRequest,1);
+    assert.equal(changed.ok,false);assert.doesNotMatch(JSON.stringify(changed),/DIFFERENT|OLD|PRIVATE/);
+    assert.equal((await a.previewReview(recoveryRequest,0)).ok,false);
+    assert.equal(f.calls.reviewAssociations.length,0);
+    await a.cancelReview(recoveryRequest);
+  },{referenceInventory:inventory,reviewKeys:()=>new Set(),
+    reviewBatch:async (_session,{observeSelected})=>observeSelected(original),
+    reviewBatchAppend:()=>({rows:[{id:'FRESH'}],reviewIndexes:[1],nonPhotos:0}),
+    reviewPreview:async (_session,index)=>({index,total:2,preview:Buffer.from('image'),item:next}),
+    reviewReceipt:result=>({id:result.item.id,providerDigest:require('node:crypto').createHash('sha256').update(JSON.stringify(result.item)).digest('hex'),
+      previewDigest:require('node:crypto').createHash('sha256').update(result.preview).digest('hex')}),
+    reviewGoogle:()=>({cache:null,media:{status:'nonempty',stamp:['1','2','3','4','5']}})});
+});
+
+test('private new-only batch fails closed on missing owners and uncertain publication',async()=>{
+  for(const mode of ['missing-feed-owner','bad-notes','async-inventory','uncertain']) {
+    const inventory=callback=>mode==='async-inventory'
+      ? Promise.resolve().then(()=>callback({status:'available',complete:true,googleIds:[]},{}))
+      : callback({status:'available',complete:true,googleIds:[]},{});
+    await withReviewAuthServer(async f=>{
+      const a=f.connect(),started=await a.startReview(recoveryRequest);
+      if(mode!=='uncertain'){assert.deepEqual(started,{ok:false,reason:'review-unavailable'});assert.equal(f.calls.picker,0);return;}
+      const result=await a.confirmNewBatch(recoveryRequest);
+      assert.equal(result.ok,false);assert.equal(Boolean(result.uncertain),mode==='uncertain');
+      assert.doesNotMatch(JSON.stringify(result),/PRIVATE|fixture-session/);
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.equal(f.calls.reviewBatchAppends.length,mode==='uncertain'?1:0);
+      assert.equal(f.calls.reviewDownloads.length,0);
+      if(mode==='uncertain') assert.equal((await a.confirmNewBatch(recoveryRequest)).ok,false);
+      await a.cancelReview(recoveryRequest);await new Promise(resolve=>setImmediate(resolve));
+      assert.equal(f.calls.reviewDeletes.length,mode==='uncertain'?0:1);
+    },{referenceInventory:mode==='missing-feed-owner'?null:inventory,
+      reviewKeys:()=>mode==='bad-notes'?null:new Set(),
+      reviewBatchAppend:()=>{throw new Error('PRIVATE uncertain');}});
+  }
+});
+
+test('assembled private Picker review preserves old owners and handles new and uncertain saves', {timeout:12000}, async () => {
+  const sharp=require('sharp'), png=await sharp({create:{width:4,height:4,channels:3,background:'#2196f3'}}).png().toBuffer();
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-review-assembled-'));
+  const cachePath=path.join(dir,'cache.json'), jsonPath=path.join(dir,'comments.json'), mediaDir=path.join(dir,'google_photos_media');
+  fs.writeFileSync(cachePath,'[]');fs.writeFileSync(jsonPath,'{}');fs.mkdirSync(mediaDir);
+  const oldMedia=path.join(mediaDir,'PRIVATE_ITEM.jpg');
+  const oldImage=await sharp({create:{width:4,height:4,channels:3,background:'#d06020'}}).png().toBuffer();
+  fs.writeFileSync(oldMedia,oldImage);
+  const commentStore=require('./services/photoComments.js').createPhotoCommentStore({jsonPath});
+  commentStore.write({url:'/api/google-photos/media/PRIVATE_ITEM'},'PRIVATE_NOTE','');
+  commentStore.write({url:'/api/google-photos/media/NOTE_ONLY'},'PRIVATE_NOTE_ONLY','');
+  const {DatabaseSync}=require('node:sqlite'), {initializeManualFeedStore}=require('./services/manualFeedStore.js');
+  const db=new DatabaseSync(':memory:'), feedStore=initializeManualFeedStore(db);
+  const feed=feedStore.create({requestId:'33333333-3333-4333-8333-333333333333',name:'PRIVATE_FEED',members:[{source:'google',id:'PRIVATE_ITEM'}]},()=>true);
+  const beforeCache=fs.readFileSync(cachePath), beforeComment=fs.readFileSync(jsonPath), beforeMedia=fs.readFileSync(oldMedia);
+  const beforeChanges=db.prepare('SELECT total_changes() AS count').get().count, requests=[];
+  let sessions=0,failAfterRename=false,selection='all';
+  const fixtureFs={...fs,renameSync:(from,to)=>{
+    const result=fs.renameSync(from,to);
+    if (failAfterRename && to===cachePath) {failAfterRename=false;throw new Error('synthetic post-rename failure');}
+    return result;
+  }};
+  const {service}=syntheticGoogleExchange(async (url,options={}) => {
+    requests.push(String(url));
+    if (url==='https://oauth2.googleapis.com/token') return new Response(JSON.stringify({access_token:'fixture-access',expires_in:3600}));
+    if (url==='https://photospicker.googleapis.com/v1/sessions') return new Response(JSON.stringify({id:++sessions===1?'PRIVATE_SESSION':`PRIVATE_SESSION_${sessions}`,pickerUri:'https://photos.google.com/picker/session'}));
+    if (String(url).startsWith('https://photospicker.googleapis.com/v1/mediaItems?')) {
+      assert.equal(options.headers.Authorization,'Bearer fixture-access');
+      const all=[
+        {id:'PRIVATE_ITEM',type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/PRIVATE_IMAGE',mimeType:'image/png'}},
+        {id:'NEW_ITEM',type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/NEW_IMAGE',mimeType:'image/png'}},
+        {id:'UNCERTAIN_ITEM',type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/UNCERTAIN_IMAGE',mimeType:'image/png'}},
+        {id:'BATCH_NEW',type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/BATCH_IMAGE',mimeType:'image/png'}},
+        {id:'NOTE_ONLY',type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/NOTE_IMAGE',mimeType:'image/png'}},
+        {id:'VIDEO_ONLY',type:'VIDEO'}
+      ];
+      return new Response(JSON.stringify({mediaItems:selection==='new'?[all[1]]:selection==='uncertain'?[all[2]]:all}));
+    }
+    if (['PRIVATE_IMAGE','NEW_IMAGE','UNCERTAIN_IMAGE','BATCH_IMAGE'].some(name=>String(url).startsWith(`https://lh3.googleusercontent.com/${name}=`))) {
+      assert.equal(options.headers.Authorization,'Bearer fixture-access');assert.equal(options.redirect,'error');return new Response(png);
+    }
+    if (url==='https://photospicker.googleapis.com/v1/sessions/PRIVATE_SESSION' && options.method==='DELETE') {
+      assert.equal(options.headers.Authorization,'Bearer fixture-access');assert.equal(options.redirect,'error');return new Response(null,{status:204});
+    }
+    assert.fail('unexpected synthetic provider request');
+  }, undefined, sharp, fixtureFs, cachePath, {NODE_ENV:'isolated-review-fixture',LUMINA_MANUAL_FEEDS_DIR:dir});
+  const originalDownload=service.downloadSyncMediaItems;let download;
+  service.downloadSyncMediaItems=(...args)=>{download=originalDownload(...args);return download;};
+  let observed;
+  const withManualReferenceInventory=callback=>feedStore.withReferenceInventory((inventory,reader)=>{observed=callback(inventory,reader);return observed;});
+  const app=require('express')(),server=http.createServer(app),{Server}=require('socket.io');
+  app.use(require('express').json());
+  const {io:connect}=require('../client/node_modules/socket.io-client'),io=new Server(server);
+  loadRoutes(service)({app,io,state:{currentCategory:'Scenic',photosList:[],widgets:{},searchKeywords:{},feedConfigs:{},poolPolicies:{},excludedKeywords:[],manualLocation:{}},collections:{},withManualReferenceInventory,readPhotoCommentForReview:photo=>commentStore.readForReview(photo),readPhotoCommentKeysForReview:()=>commentStore.reviewKeys(),readLocalGoogleIdsForReview:()=>new Set(),readGoogleForReview:id=>service.observeGoogleReviewOwners(id),getWeatherData:()=>null,setWeatherData(){},port:0});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const url=`http://127.0.0.1:${server.address().port}`,a=connect(url,{transports:['websocket']}),b=connect(url,{transports:['websocket']});
+  const connected=socket=>new Promise((resolve,reject)=>{socket.once('connect',resolve);socket.once('connect_error',reject);});
+  const emit=(socket,event,...args)=>new Promise((resolve,reject)=>socket.timeout(2000).emit(event,...args,(err,data)=>err?reject(err):resolve(data)));
+  try {
+    await Promise.all([connected(a),connected(b)]);
+    assert.deepEqual(await emit(a,'google-photos-review-start',recoveryRequest),{ok:true,pickerUrl:'https://photos.google.com/picker/session/autoclose'});
+    assert.equal((await emit(b,'google-photos-review-preview',recoveryRequest,0)).ok,false);
+    const result=await emit(a,'google-photos-review-preview',recoveryRequest,0);
+    assert.equal(result.ok,true);assert.equal(result.index,0);assert.equal(result.total,6);
+    assert.ok(Buffer.isBuffer(result.preview));assert.deepEqual([...result.preview.subarray(0,3)],[0xff,0xd8,0xff]);
+    assert.deepEqual(Object.keys(result).sort(),['index','legacy','ok','preview','total']);
+    assert.ok(Buffer.isBuffer(result.legacy.preview));assert.equal(result.legacy.previewStatus,'available');
+    assert.notDeepEqual(result.legacy.preview,result.preview);
+    assert.deepEqual({...result.legacy,preview:null},{cache:'absent',media:'nonempty',commentPresent:true,feedInventory:'available',memberships:[{name:'PRIVATE_FEED',playbackEnabled:false,position:1}],comparisonReady:true,previewStatus:'available',preview:null});
+    assert.doesNotMatch(JSON.stringify(result),/PRIVATE_SESSION|PRIVATE_ITEM|PRIVATE_IMAGE|PRIVATE_NOTE|fixture-access/);
+    assert.equal(observed.id,'PRIVATE_ITEM');assert.equal(observed.comment,'PRIVATE_NOTE');
+    assert.equal(observed.google.cache,null);assert.equal(observed.google.media.status,'nonempty');assert.equal(observed.google.media.stamp.length,5);
+    assert.deepEqual(observed.memberships,[{feedId:feed.id,name:'PRIVATE_FEED',playbackEnabled:false,ordinal:0}]);
+    assert.equal(db.prepare('SELECT total_changes() AS count').get().count,beforeChanges);
+    assert.deepEqual(fs.readFileSync(cachePath),beforeCache);assert.deepEqual(fs.readFileSync(jsonPath),beforeComment);assert.deepEqual(fs.readFileSync(oldMedia),beforeMedia);
+    assert.equal(requests.length,4);await emit(a,'google-photos-review-cancel',recoveryRequest);
+    await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,5);
+    selection='new';assert.equal((await emit(a,'google-photos-review-start',recoveryRequest)).ok,true);
+    assert.equal((await emit(b,'google-photos-review-confirm-new-batch',recoveryRequest)).ok,false);
+    assert.deepEqual(fs.readFileSync(cachePath),beforeCache);
+    const saved=await emit(a,'google-photos-review-confirm-new-batch',recoveryRequest);
+    assert.deepEqual(saved,{ok:true,addedCount:1,reviewIndexes:[],nonPhotoCount:0,localStatus:'pending',feedStatus:'not-selected'});assert.ok(download);await download;
+    assert.deepEqual(JSON.parse(fs.readFileSync(cachePath,'utf8')).map(row=>row.id),['NEW_ITEM']);
+    assert.deepEqual(fs.readFileSync(path.join(mediaDir,'NEW_ITEM.jpg')),png);
+    assert.deepEqual(fs.readFileSync(jsonPath),beforeComment);assert.deepEqual(fs.readFileSync(oldMedia),beforeMedia);
+    assert.equal(db.prepare('SELECT total_changes() AS count').get().count,beforeChanges);
+    assert.equal((await emit(a,'google-photos-review-confirm-new-batch',recoveryRequest)).ok,false);
+    assert.equal((await emit(a,'google-photos-review-preview',recoveryRequest,0)).ok,false,'a new item is not an overlap in the completed batch');
+    const beforeNewSession=requests.length;
+    await emit(a,'google-photos-review-cancel',recoveryRequest);await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(requests.length,beforeNewSession,'a published session is retained, not deleted');
+    assert.equal((await emit(a,'google-photos-review-start',recoveryRequest)).ok,true);
+    const again=await emit(a,'google-photos-review-preview',recoveryRequest,0);
+    assert.equal(again.ok,true);assert.equal(again.legacy.cache,'present');
+    const beforeExisting=fs.readFileSync(cachePath), oldDownload=download;
+    assert.deepEqual(await emit(a,'google-photos-review-confirm-existing',recoveryRequest,0,false),{ok:true,localStatus:'existing',undoAvailable:true});
+    assert.equal(download,oldDownload,'reviewed association does not download or replace the old image');
+    const associated=service.observeGoogleReviewOwners('NEW_ITEM').cache;
+    assert.ok(associated.__luminaGoogleSourceUndoV1);assert.equal(associated.__luminaGoogleSourceUndoV1.mediaDigest,require('node:crypto').createHash('sha256').update(png).digest('hex'));
+    assert.deepEqual(fs.readFileSync(path.join(mediaDir,'NEW_ITEM.jpg')),png);
+    assert.deepEqual(fs.readFileSync(jsonPath),beforeComment);assert.equal(db.prepare('SELECT total_changes() AS count').get().count,beforeChanges);
+    const selectedUrl=service.buildGooglePhotoProxyUrl('NEW_ITEM');
+    const post=async (route,body)=>{const response=await fetch(url+route,{method:'POST',headers:{'Content-Type':'application/json',Origin:url},body:JSON.stringify(body)});return {status:response.status,body:await response.json()};};
+    const pending=await post('/api/admin/google-photos/review-status',{url:selectedUrl});
+    assert.equal(pending.status,200);assert.equal(pending.body.pending,true);assert.match(pending.body.revision,/^[a-f0-9]{64}$/);
+    assert.doesNotMatch(JSON.stringify(pending),/PRIVATE|googleusercontent|SESSION|NEW_ITEM/);
+    const freshService=syntheticGoogleExchange(()=>assert.fail('pending recovery must not contact the provider'),undefined,sharp,fixtureFs,cachePath,
+      {NODE_ENV:'isolated-review-fixture',LUMINA_MANUAL_FEEDS_DIR:dir}).service;
+    assert.deepEqual(freshService.getPendingSourceReview('NEW_ITEM'),pending.body,'a new service instance derives the same pending decision from disk');
+    assert.deepEqual(await post('/api/admin/google-photos/review-resolve',{url:selectedUrl,choice:'undo',revision:pending.body.revision}),{status:200,body:{ok:true}});
+    assert.deepEqual(await post('/api/admin/google-photos/review-status',{url:selectedUrl}),{status:200,body:{pending:false}});
+    assert.deepEqual(JSON.parse(fs.readFileSync(cachePath,'utf8')),JSON.parse(beforeExisting));assert.deepEqual(fs.readFileSync(path.join(mediaDir,'NEW_ITEM.jpg')),png);
+    const beforeRetainedCancel=requests.length;
+    await emit(a,'google-photos-review-cancel',recoveryRequest);await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(requests.length,beforeRetainedCancel,'a published session is retained, not deleted');
+    selection='uncertain';assert.equal((await emit(a,'google-photos-review-start',recoveryRequest)).ok,true);
+    const priorDownload=download;failAfterRename=true;
+    const uncertain=await emit(a,'google-photos-review-confirm-new-batch',recoveryRequest);
+    assert.equal(uncertain.ok,false);assert.equal(uncertain.uncertain,true);assert.equal(download,priorDownload);
+    assert.deepEqual(JSON.parse(fs.readFileSync(cachePath,'utf8')).map(row=>row.id),['NEW_ITEM','UNCERTAIN_ITEM']);
+    assert.equal(fs.existsSync(path.join(mediaDir,'UNCERTAIN_ITEM.jpg')),false);
+    const rechecked=await emit(a,'google-photos-review-preview',recoveryRequest,0);
+    assert.equal(rechecked.ok,true);assert.equal(rechecked.legacy.cache,'present');assert.equal(rechecked.legacy.comparisonReady,false);assert.equal(rechecked.legacy.recoveryReady,true);
+    assert.equal((await emit(a,'google-photos-review-confirm-new-batch',recoveryRequest)).ok,false);
+    assert.equal((await emit(a,'google-photos-review-confirm-existing',recoveryRequest,0,false)).ok,false,'missing image needs explicit acknowledgment');
+    const missingUrl=service.buildGooglePhotoProxyUrl('UNCERTAIN_ITEM'),missingBefore=service.observeGoogleReviewOwners('UNCERTAIN_ITEM').cache;
+    assert.deepEqual(await emit(a,'google-photos-review-confirm-existing',recoveryRequest,0,true),{ok:true,localStatus:'existing',undoAvailable:true});
+    let missingStatus=await post('/api/admin/google-photos/review-status',{url:missingUrl});
+    assert.equal(missingStatus.body.pending,true);assert.equal(missingStatus.body.missing,true);assert.equal(fs.existsSync(path.join(mediaDir,'UNCERTAIN_ITEM.jpg')),false);
+    assert.deepEqual(await post('/api/admin/google-photos/review-resolve',{url:missingUrl,choice:'undo',revision:missingStatus.body.revision}),{status:200,body:{ok:true}});
+    assert.deepEqual(service.observeGoogleReviewOwners('UNCERTAIN_ITEM').cache,missingBefore);assert.equal(fs.existsSync(path.join(mediaDir,'UNCERTAIN_ITEM.jpg')),false);
+    assert.equal((await emit(a,'google-photos-review-preview',recoveryRequest,0)).legacy.recoveryReady,true);
+    assert.deepEqual(await emit(a,'google-photos-review-confirm-existing',recoveryRequest,0,true),{ok:true,localStatus:'existing',undoAvailable:true});
+    missingStatus=await post('/api/admin/google-photos/review-status',{url:missingUrl});
+    assert.deepEqual(await post('/api/admin/google-photos/review-resolve',{url:missingUrl,choice:'keep',revision:missingStatus.body.revision}),{status:200,body:{ok:true,localStatus:'pending',feedStatus:'not-selected'}});
+    await download;assert.deepEqual(fs.readFileSync(path.join(mediaDir,'UNCERTAIN_ITEM.jpg')),png);
+    const beforeUncertainCancel=requests.length;
+    await emit(a,'google-photos-review-cancel',recoveryRequest);await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(requests.length,beforeUncertainCancel,'an unconfirmed publication retains its session');
+    assert.deepEqual(fs.readFileSync(jsonPath),beforeComment);assert.deepEqual(fs.readFileSync(oldMedia),beforeMedia);
+    assert.equal(db.prepare('SELECT total_changes() AS count').get().count,beforeChanges);
+    selection='all';assert.equal((await emit(a,'google-photos-review-start',recoveryRequest)).ok,true);
+    assert.equal((await emit(b,'google-photos-review-confirm-new-batch',recoveryRequest)).ok,false);
+    const beforeBatch=requests.length;
+    const batch=await emit(a,'google-photos-review-confirm-new-batch',recoveryRequest);
+    assert.deepEqual(batch,{ok:true,addedCount:1,reviewIndexes:[0,1,2,4],nonPhotoCount:1,localStatus:'pending',feedStatus:'not-selected'});
+    assert.doesNotMatch(JSON.stringify(batch),/PRIVATE|BATCH_NEW|NOTE_ONLY|VIDEO_ONLY|fixture-access/);
+    await download;
+    assert.equal(requests.slice(beforeBatch).filter(url=>url.startsWith('https://photospicker.googleapis.com/v1/mediaItems?')).length,1);
+    assert.equal(requests.slice(beforeBatch).filter(url=>url.startsWith('https://lh3.googleusercontent.com/BATCH_IMAGE=')).length,1);
+    assert.deepEqual(JSON.parse(fs.readFileSync(cachePath,'utf8')).map(row=>row.id),['NEW_ITEM','UNCERTAIN_ITEM','BATCH_NEW']);
+    assert.deepEqual(fs.readFileSync(path.join(mediaDir,'BATCH_NEW.jpg')),png);
+    assert.equal(fs.existsSync(path.join(mediaDir,'NOTE_ONLY.jpg')),false);
+    assert.deepEqual(fs.readFileSync(jsonPath),beforeComment);assert.deepEqual(fs.readFileSync(oldMedia),beforeMedia);
+    assert.equal(db.prepare('SELECT total_changes() AS count').get().count,beforeChanges);
+    assert.equal((await emit(a,'google-photos-review-confirm-new-batch',recoveryRequest)).ok,false);
+    // The old file, note and feed membership exist, but this ID has no cache row.
+    const beforeRowless=JSON.parse(fs.readFileSync(cachePath,'utf8'));
+    const rowless=await emit(a,'google-photos-review-preview',recoveryRequest,0);
+    assert.equal(rowless.ok,true);assert.equal(rowless.legacy.cache,'absent');assert.equal(rowless.legacy.comparisonReady,true);
+    assert.equal(rowless.legacy.commentPresent,true);assert.equal(rowless.legacy.memberships.length,1);
+    assert.deepEqual(await emit(a,'google-photos-review-confirm-existing',recoveryRequest,0,false),{ok:true,localStatus:'existing',undoAvailable:true});
+    const rowlessUrl=service.buildGooglePhotoProxyUrl('PRIVATE_ITEM');
+    let rowlessStatus=await post('/api/admin/google-photos/review-status',{url:rowlessUrl});
+    assert.equal(rowlessStatus.body.created,true);assert.equal(rowlessStatus.body.undoAvailable,true);
+    assert.deepEqual(await post('/api/admin/google-photos/review-resolve',{url:rowlessUrl,choice:'undo',revision:rowlessStatus.body.revision}),
+      {status:200,body:{ok:true,feedStatus:'not-selected'}});
+    assert.deepEqual(JSON.parse(fs.readFileSync(cachePath,'utf8')),beforeRowless);
+    assert.deepEqual(fs.readFileSync(oldMedia),beforeMedia);assert.deepEqual(fs.readFileSync(jsonPath),beforeComment);
+    assert.equal(db.prepare('SELECT total_changes() AS count').get().count,beforeChanges);
+    assert.equal((await emit(a,'google-photos-review-preview',recoveryRequest,0)).ok,true);
+    assert.equal((await emit(a,'google-photos-review-confirm-existing',recoveryRequest,0,false)).ok,true);
+    service.updateCachedMediaItemMetadata('PRIVATE_ITEM',{rating:9});
+    rowlessStatus=await post('/api/admin/google-photos/review-status',{url:rowlessUrl});
+    assert.equal(rowlessStatus.body.created,true);assert.equal(rowlessStatus.body.undoAvailable,false);
+    assert.equal((await post('/api/admin/google-photos/review-resolve',{url:rowlessUrl,choice:'undo',revision:rowlessStatus.body.revision})).status,409);
+    assert.deepEqual(await post('/api/admin/google-photos/review-resolve',{url:rowlessUrl,choice:'keep',revision:rowlessStatus.body.revision}),
+      {status:200,body:{ok:true,feedStatus:'not-selected'}});
+    assert.equal(service.observeGoogleReviewOwners('PRIVATE_ITEM').cache.rating,9);
+    assert.deepEqual(fs.readFileSync(oldMedia),beforeMedia);assert.deepEqual(fs.readFileSync(jsonPath),beforeComment);
+    assert.equal(db.prepare('SELECT total_changes() AS count').get().count,beforeChanges);
+    await emit(a,'google-photos-review-cancel',recoveryRequest);
+  } finally {a.disconnect();b.disconnect();await new Promise(resolve=>io.close(resolve));db.close();fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('private review defers local proxy collisions and refuses changed or unavailable local owners', async () => {
+  const inventory=callback=>callback({status:'available',complete:true,googleIds:[],localIds:[]},
+    {list:()=>({complete:true,feeds:[]}),read:()=>null});
+  for (const mode of ['collision','changed','unavailable']) {
+    let changed=false;
+    await withReviewAuthServer(async f=>{
+      const client=f.connect(),started=await client.startReview(recoveryRequest);
+      if(mode==='unavailable') {assert.deepEqual(started,{ok:false,reason:'review-unavailable'});assert.equal(f.calls.picker,0);return;}
+      const batch=await client.confirmNewBatch(recoveryRequest);
+      assert.equal(batch.ok,true);
+      if(mode==='collision') assert.deepEqual(batch.reviewIndexes,[0]);
+      const preview=await client.previewReview(recoveryRequest,0);assert.equal(preview.ok,true);
+      if(mode==='collision') {assert.equal(preview.legacy.localConflict,true);assert.equal(preview.legacy.comparisonReady,false);}
+      changed=true;
+      assert.equal((await client.confirmExisting(recoveryRequest,0,false)).ok,false);
+      assert.deepEqual(f.calls.reviewAssociations,[]);await client.cancelReview(recoveryRequest);
+    },{referenceInventory:inventory,reviewLocalIds:()=>mode==='unavailable'?null:new Set(mode==='collision'||changed?['fixture-id']:[]),
+      reviewBatchAppend:(_items,_session,_epoch,ids)=>{
+        if(mode==='collision') assert.equal(ids.has('fixture-id'),true);
+        return {rows:[],reviewIndexes:[0],nonPhotos:0};
+      },
+      reviewGoogle:()=>({cache:{id:'fixture-id'},media:{status:'nonempty',stamp:['1','2','3','4','5']}})});
+  }
+});
+
+test('private Picker review withholds preview if the selected comment owner is unavailable', () => withReviewAuthServer(async f => {
+  const a=f.connect(), id=recoveryRequest;
+  assert.equal((await a.startReview(id)).ok,true);
+  const result=await a.previewReview(id,0);
+  assert.equal(result.ok,false);assert.doesNotMatch(JSON.stringify(result),/PRIVATE_NOTE|PRIVATE_FAILURE|fixture-id/);
+  assert.deepEqual(a.events,[]);assert.equal(f.calls.sandboxSyncs,0);
+  await a.cancelReview(id);
+}, {reviewComment:()=>{throw new Error('PRIVATE_FAILURE');}}));
+
+test('private Picker review observes selected comments and disabled feed references under admission', async () => {
+  const {DatabaseSync}=require('node:sqlite'), {initializeManualFeedStore}=require('./services/manualFeedStore.js');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-review-owners-')), db=new DatabaseSync(':memory:');
+  const store=initializeManualFeedStore(db), jsonPath=path.join(dir,'comments.json');fs.writeFileSync(jsonPath,'{}');
+  const comments=require('./services/photoComments.js').createPhotoCommentStore({jsonPath});
+  comments.write({url:'/api/google-photos/media/fixture-id'},'PRIVATE_NOTE','');
+  const a=store.create({requestId:'11111111-1111-4111-8111-111111111111',name:'Disabled',members:[{source:'local',id:'other'},{source:'google',id:'fixture-id'}]},()=>true);
+  const b=store.create({requestId:'22222222-2222-4222-8222-222222222222',name:'Enabled',members:[{source:'google',id:'fixture-id'}]},()=>true);
+  store.setPlaybackControl(b.id,true,store.readPlaybackControl(b.id).revision,()=>true);
+  const changes=db.prepare('SELECT total_changes() AS count').get().count, before=fs.readFileSync(jsonPath);
+  let observed;
+  const referenceInventory=callback=>store.withReferenceInventory((inventory,reader)=>{ observed=callback(inventory,reader); return observed; });
+  try {
+    await withReviewAuthServer(async f=>{
+      const client=f.connect(), id=recoveryRequest;await client.startReview(id);
+      const result=await client.previewReview(id,0);assert.equal(result.ok,true);
+      assert.deepEqual(observed,{id:'fixture-id',comment:'PRIVATE_NOTE',google:{cache:null,media:{status:'absent'}},localConflict:false,feedInventory:'available',memberships:[
+        {feedId:a.id,name:'Disabled',playbackEnabled:false,ordinal:1},
+        {feedId:b.id,name:'Enabled',playbackEnabled:true,ordinal:0}
+      ]});
+      assert.deepEqual(result.legacy,{cache:'absent',media:'absent',commentPresent:true,feedInventory:'available',memberships:[
+        {name:'Disabled',playbackEnabled:false,position:2},{name:'Enabled',playbackEnabled:true,position:1}
+      ],comparisonReady:false,recoveryReady:true,previewStatus:'not-present',preview:null});
+      assert.doesNotMatch(JSON.stringify(result),/PRIVATE_NOTE|fixture-id/);
+      assert.deepEqual(fs.readFileSync(jsonPath),before);assert.equal(db.prepare('SELECT total_changes() AS count').get().count,changes);
+      await client.cancelReview(id);
+    },{referenceInventory,reviewComment:photo=>comments.readForReview(photo)});
+  } finally { db.close();fs.rmSync(dir,{recursive:true,force:true}); }
+});
+
+test('private Picker review refuses incomplete or asynchronous feed admission', async () => {
+  for (const referenceInventory of [
+    callback=>callback({status:'available',complete:false,googleIds:[]},{list:()=>({complete:true,feeds:[]}),read:()=>null}),
+    callback=>Promise.resolve().then(()=>callback({status:'available',complete:true,googleIds:[]},{list:()=>({complete:true,feeds:[]}),read:()=>null}))
+  ]) {
+    await withReviewAuthServer(async f=>{
+      const client=f.connect(), id=recoveryRequest,result=await client.startReview(id);
+      assert.deepEqual(result,{ok:false,reason:'review-unavailable'});
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.equal(f.calls.reviewComments.length,0);assert.equal(f.calls.sandboxSyncs,0);assert.equal(f.calls.picker,0);
+      assert.doesNotMatch(JSON.stringify(result),/PRIVATE/);
+    },{referenceInventory});
+  }
+});
+
+test('private Picker review withholds preview when the Google cache or media owner is unavailable', () => withReviewAuthServer(async f=>{
+  const client=f.connect(),id=recoveryRequest;await client.startReview(id);
+  const result=await client.previewReview(id,0);assert.equal(result.ok,false);
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE_CACHE_FAILURE|fixture-id/);assert.equal(f.calls.sandboxSyncs,0);
+  await client.cancelReview(id);
+},{reviewGoogle:()=>{throw new Error('PRIVATE_CACHE_FAILURE');}}));
+
+test('private Picker comparison discards a stale or cancelled local preview', async () => {
+  for (const mode of ['changed','cancelled']) {
+    let release, started, stamp='1';
+    const barrier=new Promise(resolve=>{release=resolve;});
+    const began=new Promise(resolve=>{started=resolve;});
+    await withReviewAuthServer(async f=>{
+      const client=f.connect(),responses=[];await client.startReview(recoveryRequest);
+      const pending=client.invoke('google-photos-review-preview',recoveryRequest,0,result=>responses.push(result));
+      await began;
+      if (mode==='changed') stamp='2'; else await client.cancelReview(recoveryRequest);
+      release();await pending;
+      if (mode==='changed') {assert.equal(responses.length,1);assert.equal(responses[0].ok,false);await client.cancelReview(recoveryRequest);}
+      else assert.deepEqual(responses,[]);
+      assert.equal(f.calls.sandboxSyncs,0);
+    }, {reviewGoogle:()=>({cache:null,media:{status:'nonempty',stamp:[stamp,'2','3','4','5']}}),
+      reviewLocalPreview:async()=>{started();await barrier;return Buffer.from('fixture-local');}});
+  }
+});
+
+test('private Picker comparison refuses a local preview without an input digest', () => withReviewAuthServer(async f=>{
+  const client=f.connect();await client.startReview(recoveryRequest);
+  const result=await client.previewReview(recoveryRequest,0);
+  assert.equal(result.ok,true);assert.equal(result.legacy.previewStatus,'unavailable');assert.equal(result.legacy.preview,null);assert.equal(result.legacy.comparisonReady,false);
+  await client.cancelReview(recoveryRequest);
+},{reviewGoogle:()=>({cache:null,media:{status:'nonempty',stamp:['1','2','3','4','5']}}),reviewEmitLocalDigest:false}));
+
+test('private Picker comparison reports an unreadable old image without exposing it', () => withReviewAuthServer(async f=>{
+  const client=f.connect();await client.startReview(recoveryRequest);
+  const result=await client.previewReview(recoveryRequest,0);
+  assert.equal(result.ok,true);assert.equal(result.legacy.previewStatus,'unavailable');assert.equal(result.legacy.preview,null);assert.equal(result.legacy.comparisonReady,false);
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE_LOCAL_ERROR/);await client.cancelReview(recoveryRequest);
+},{reviewGoogle:()=>({cache:null,media:{status:'nonempty',stamp:['1','2','3','4','5']}}),
+  reviewLocalPreview:async()=>{throw new Error('PRIVATE_LOCAL_ERROR');}}));
+
+test('private Picker review permits a clean item only when feed custody is available', () => withReviewAuthServer(async f=>{
+  const client=f.connect();await client.startReview(recoveryRequest);
+  const result=await client.previewReview(recoveryRequest,0);
+  assert.equal(result.ok,true);assert.equal(result.legacy.comparisonReady,true);
+  assert.equal(result.legacy.commentPresent,false);assert.deepEqual(result.legacy.memberships,[]);
+  assert.equal(result.legacy.previewStatus,'not-present');assert.equal(f.calls.sandboxSyncs,0);
+  await client.cancelReview(recoveryRequest);
+},{reviewComment:photo=>({key:`google:${photo.url.split('/').pop()}`,comment:'',precondition:'exact-comment-v1'}),
+  referenceInventory:callback=>callback({status:'available',complete:true,localIds:[],googleIds:[]},{list:()=>({complete:true,feeds:[]}),read:()=>null})}));
+
+test('private Picker review refuses newly added owners after a clean observation', async () => {
+  const results=[];
+  for (const owner of ['comment','media','feed']) {
+    let changed=false, scheduled=false;
+    const referenceInventory=callback=>{
+      const present=owner==='feed' && changed;
+      return callback({status:'available',complete:true,localIds:[],googleIds:present?['fixture-id']:[]}, {
+        list:()=>({complete:true,feeds:present?[{id:'synthetic-feed'}]:[]}),
+        read:id=>({id,name:'Synthetic',playbackEnabled:false,members:[{source:'google',id:'fixture-id'}]})
+      });
+    };
+    await withReviewAuthServer(async f=>{
+      const client=f.connect();await client.startReview(recoveryRequest);
+      const result=await client.previewReview(recoveryRequest,0);
+      results.push(result.ok);
+      assert.doesNotMatch(JSON.stringify(result),/PRIVATE_NOTE|fixture-id/);
+      assert.equal(f.calls.sandboxSyncs,0);await client.cancelReview(recoveryRequest);
+    },{referenceInventory,
+      reviewComment:photo=>({key:`google:${photo.url.split('/').pop()}`,comment:owner==='comment' && changed?'PRIVATE_NOTE':'',precondition:'exact-comment-v1'}),
+      reviewGoogle:()=>{
+        const media=owner==='media' && changed?{status:'empty',stamp:['1','2','3','4','5']}:{status:'absent'};
+        if (!scheduled) {scheduled=true;queueMicrotask(()=>{changed=true;});}
+        return {cache:null,media};
+      }});
+  }
+  assert.deepEqual(results,[false,false,false]);
+});
+
+test('private Picker review cannot confirm legacy evidence without an old image', async () => {
+  for (const reviewGoogle of [
+    ()=>({cache:{id:'fixture-id'},media:{status:'absent'}}),
+    ()=>({cache:null,media:{status:'empty',stamp:['1','2','3','4','5']}})
+  ]) {
+    await withReviewAuthServer(async f=>{
+      const client=f.connect();await client.startReview(recoveryRequest);
+      const result=await client.previewReview(recoveryRequest,0);
+      assert.equal(result.ok,true);assert.equal(result.legacy.comparisonReady,false);
+      assert.equal(result.legacy.previewStatus,'not-present');assert.equal(f.calls.sandboxSyncs,0);
+      await client.cancelReview(recoveryRequest);
+    },{reviewGoogle,reviewComment:photo=>({key:`google:${photo.url.split('/').pop()}`,comment:'',precondition:'exact-comment-v1'}),
+      referenceInventory:callback=>callback({status:'available',complete:true,localIds:[],googleIds:[]},{list:()=>({complete:true,feeds:[]}),read:()=>null})});
+  }
+});
+
+test('private Picker review rejects a preview that does not match its server receipt', () => withReviewAuthServer(async f=>{
+  const client=f.connect();await client.startReview(recoveryRequest);
+  const result=await client.previewReview(recoveryRequest,0);
+  assert.equal(result.ok,false);assert.doesNotMatch(JSON.stringify(result),/fixture-id|PRIVATE/);assert.equal(f.calls.sandboxSyncs,0);
+  await client.cancelReview(recoveryRequest);
+},{reviewReceipt:result=>({...fixtureReviewReceipt(result.preview),previewDigest:'f'.repeat(64)})}));
+
+
+test('review start refuses an already unavailable configured owner before provider access',async()=>{
+  for(const mode of ['feed','local','notes']){
+    const inventory=callback=>{if(mode==='feed')throw new Error('PRIVATE');return callback({status:'available',complete:true,googleIds:[],localIds:[]});};
+    await withAuthServer(async f=>{
+      assert.deepEqual(await f.connect().startReview(recoveryRequest),{ok:false,reason:'review-unavailable'});
+      assert.equal(f.calls.picker,0,mode);
+    },{referenceInventory:inventory,reviewLocalIds:()=>{if(mode==='local')throw new Error('PRIVATE');return new Set();},
+      reviewKeys:()=>mode==='notes'?null:new Set()});
+  }
 });

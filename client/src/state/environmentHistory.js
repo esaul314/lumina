@@ -353,8 +353,13 @@ export const updateIndoorEnvironment = (current, reply, now) => {
   const sameContext = current && next.device === current.device && next.source === current.source
     && ['latitude','longitude'].every(key => next.sparkline?.[key] === undefined || (current.sparkline?.[key] ?? current.lastHistory?.sparkline?.[key]) === undefined
       || next.sparkline[key] === (current.sparkline?.[key] ?? current.lastHistory?.sparkline?.[key]));
-  const frontier = sameContext ? Math.max(...(current.latestObservedAt === undefined ? [current.observedAt] : [current.latestObservedAt])
-    .map(value => typeof value === 'string' ? Date.parse(value) : NaN).filter(value => Number.isFinite(value) && value <= now), -Infinity) : -Infinity;
+  // ponytail: keep the freshness frontier as one timestamp, not an array pipeline.
+  let frontier = -Infinity;
+  if (sameContext) {
+    const priorObservedAt = current.latestObservedAt === undefined ? current.observedAt : current.latestObservedAt;
+    const priorTime = typeof priorObservedAt === 'string' ? Date.parse(priorObservedAt) : NaN;
+    if (Number.isFinite(priorTime) && priorTime <= now) frontier = priorTime;
+  }
   if (received && Number.isFinite(observed) && observed < frontier) return current;
   const newest = Math.max(frontier, Number.isFinite(observed) && observed <= now ? observed : -Infinity);
   next.latestObservedAt = Number.isFinite(newest) ? new Date(newest).toISOString() : null;

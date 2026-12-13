@@ -115,3 +115,17 @@ test('remote origin configuration fails closed', () => {
   const access = createAccessBoundary({ getPort: () => 5000 });
   assert.equal(access.allows({ method: 'GET', headers: { host: 'remote.example.test' } }), false);
 });
+
+test('loopback origin support and default-port browser limitation are explicit', () => {
+  const access = createAccessBoundary({ getPort: () => 5000 });
+  const post = (host, origin) => access.allows({ method: 'POST', url: '/api/auth/google/login', headers: { host, origin } });
+  assert.equal(post('localhost:5000', 'http://localhost:5000'), true);
+  assert.equal(post('127.0.0.1:5000', 'http://127.0.0.1:5000'), true);
+  assert.equal(post('[::1]:5000', 'http://[::1]:5000'), false);
+  assert.equal(post('127.0.0.2:5000', 'http://127.0.0.2:5000'), false);
+  const port80 = createAccessBoundary({ getPort: () => 80 });
+  assert.equal(port80.allows({ method: 'POST', url: '/api/auth/google/login',
+    headers: { host: 'localhost', origin: 'http://localhost' } }), false);
+  assert.equal(port80.allows({ method: 'POST', url: '/api/auth/google/login',
+    headers: { host: 'localhost:80', origin: 'http://localhost' } }), false);
+});

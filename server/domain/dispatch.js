@@ -8,6 +8,9 @@ const { applyDomainState, buildDomainState, buildSnapshot, syncLegacySnapshot, p
 const { reduceAsyncSequentially } = require('../utils/asyncReduce.js');
 const { createClosedInterpreter } = require('../utils/fn.js');
 
+// ponytail: one command set owns the existing strict photo-edit paths.
+const PHOTO_EDIT_COMMANDS = new Set(['rate-photo', 'set-photo-crop', 'set-photo-prevent-pairing', 'set-photo-loved']);
+
 /** @typedef {import('./types').Command} Command */
 /** @typedef {import('./types').Effect} Effect */
 /** @typedef {import('./types').Event} Event */
@@ -57,15 +60,19 @@ const { createClosedInterpreter } = require('../utils/fn.js');
  * @property {boolean} [persistPhotoEditNoops] Persist identical edit retries with the edit writer.
  * @property {PayloadAdapter<ExternalPhotoMetadataPayload>} [persistExternalPhotoEdit]
  * @property {(entries: Record<string, unknown>) => unknown} persistEnvVars
- * @property {{emit: (event: 'photo-update' | 'state-sync', payload: import('./types').FeedPhoto | LegacyState) => unknown}} io
+ * @property {{emit: (event: 'photo-update' | 'state-sync', payload: import('./types').FeedPhoto | LegacyState | null) => unknown}} io
  * @property {((options?: {readOnly?:boolean, requestedCategories?:unknown}) => RuntimeOverrides)} [getRuntimeContext]
  * @property {(() => unknown)} [launchKioskBrowser]
  * @property {(() => unknown)} [killKioskBrowser]
  * @property {((active: boolean) => unknown)} [setManualOverride]
+ * @property {(() => void)} [onScreensaverIntent] Invalidate older idle observations, including on no-op commands.
+ * @property {(() => {browserRunning?: boolean, manualOverride?: boolean})} [getDisplayContext] Read only the kiosk owner, not unrelated feed context.
+ * @property {((url:string) => void)} [onBrokenPhotoReport] Invalidate outstanding recovery observations even for no-op reports.
+ * @property {((payload:any) => void)} [onRecoveryCommitted] Bind an exact retry to the committed runtime occurrence.
  * @property {PayloadAdapter<ExternalPhotoMetadataPayload>} [persistExternalPhotoMetadata]
  * @property {PayloadAdapter<CategoryEffectPayload>} [refreshActiveFeed]
  * @property {PayloadAdapter<CategoryEffectPayload>} [runCrawler]
- * @property {(payload: {url:string,patch:{rating?:number|null,loved?:boolean},expected:{revision:string,owners:string},capability:string}) => unknown} [commitPhotoCuration]
+ * @property {(payload: {url:string,patch:{rating?:number|null,loved?:boolean,isBroken?:false},expected:{revision:string,owners:string,generation?:string},capability:string}) => unknown} [commitPhotoCuration]
  * @property {PayloadAdapter<{url: string, comment: string, expected: string}>} [savePhotoComment]
  * @property {PayloadAdapter<CategoryEffectPayload>} [startRecrawlJob]
  * @property {PayloadAdapter<CategoryEffectPayload>} [startVisionAnalysisJob]
@@ -92,12 +99,13 @@ const { createClosedInterpreter } = require('../utils/fn.js');
  */
 
 /**
- * Snapshot captured before effects; callbacks and state-sync may subsequently
- * change the live shell. Results stay aligned with reducer effects, not cloned.
+ * Ordinary commands capture a snapshot before effects; callbacks and state-sync may
+ * subsequently change the shell. A display intent returns only its effect result:
+ * it never rebuilds unrelated feed state to manufacture a snapshot.
  * Reducer, snapshot and emitted photos preserve raw active URL values; dispatch
  * does not validate or serialize them before handing them to the emitter.
  *
- * @typedef {{ reducerResult: ReducerResult, snapshot: Snapshot, effectResults: EffectResult[], curation?: {url?:unknown,capability?:unknown,conflict?:unknown,editable?:unknown} }} DispatchResult
+ * @typedef {{ reducerResult: ReducerResult, snapshot: Snapshot, effectResults: EffectResult[], curation?: {url?:unknown,capability?:unknown,conflict?:unknown,editable?:unknown} } | { displayIntent: true, effectResults: EffectResult[] }} DispatchResult
  */
 
 const callIfFunction = (handler, ...args) => (
@@ -138,7 +146,7 @@ const normalizeEnvVarEffectPayload = (effect) => ({
 
 const createManualOverrideEffect = (setManualOverride, value, handler) => async () => {
   callIfFunction(setManualOverride, value);
-  return callIfFunction(handler);
+  return callIfFunction(handler, true);
 };
 
 const createWeatherRefreshEffect = (triggerWeatherUpdate) => async () => {
@@ -192,9 +200,15 @@ const createEventEmitter = (eventHandlers) => {
   const invokeHandler = createTypedHandlerInvoker(eventHandlers);
 
   return (events = []) => {
+    let firstFailure, failed = false;
+    // ponytail: attempt each ordered announcement even if an earlier one fails.
     events.forEach((event) => {
-      invokeHandler(event);
+      try { invokeHandler(event); }
+      catch (error) {
+        if (!failed) { firstFailure = error; failed = true; }
+      }
     });
+    if (failed) throw firstFailure;
   };
 };
 
@@ -244,11 +258,8 @@ function createEffectHandlers({
 
 function createEventHandlers({ state, io, broadcastStateSync }) {
   return {
-    'photo-update': () => {
-      if (state.activePhoto) {
-        io.emit('photo-update', publicPhoto(state.activePhoto));
-      }
-    },
+    // A null hint still invalidates an old visible photo after the last removal.
+    'photo-update': () => { io.emit('photo-update', publicPhoto(state.activePhoto ?? null)); },
     'state-sync': () => {
       broadcastStateSync();
     }
@@ -274,6 +285,10 @@ function createDomainDispatcher({
   commitLocalPhotoEdit,
   commitExternalPhotoEdit,
   commitPhotoCuration,
+  onRecoveryCommitted,
+  onBrokenPhotoReport,
+  onScreensaverIntent,
+  getDisplayContext,
   persistEnvVars,
   io,
   getRuntimeContext = () => ({}),
@@ -293,12 +308,14 @@ function createDomainDispatcher({
   // sequence lets clients order snapshots across HTTP and socket transports.
   const consentEpoch = randomUUID();
   let consentSequence = 0n;
+  let displayIntentSequence = 0;
   const advanceConsentRevision = () => {
     state.fallbackConsentRevision = `${consentEpoch}:${++consentSequence}`;
   };
   advanceConsentRevision();
   // Opaque boot-scoped token; every model intent consumes it, even a no-op.
   state.visionModelRevision = randomUUID();
+  state.slideshowRevision = randomUUID();
   function refreshSnapshot(options) {
     return syncLegacySnapshot(state, collections, getRuntimeContext(options));
   }
@@ -314,7 +331,7 @@ function createDomainDispatcher({
    * @returns {ReducerResult}
    */
   const reduceCommand = (command, env = {}) => reduceDomainCommand(
-    buildDomainState(state, collections, command.type === 'set-photo-curation' ? getRuntimeContext({readOnly:true})
+    buildDomainState(state, collections, (command.type === 'set-photo-curation') ? getRuntimeContext({readOnly:true})
       : command.type === 'select-categories' ? getRuntimeContext({requestedCategories:command.payload?.categories}) : getRuntimeContext()),
     command,
     env
@@ -379,6 +396,7 @@ function createDomainDispatcher({
       return null;
     }
 
+    if (command.type === 'mark-photo-broken') callIfFunction(onBrokenPhotoReport, command.payload?.url);
     if (command.type === 'patch-state') assertFallbackRevokeOnly(command.payload || {});
     if (command.type === 'add-pool' && commitPoolCreation) {
       const { name } = command.payload;
@@ -390,11 +408,34 @@ function createDomainDispatcher({
       advanceConsentRevision();
     }
 
+    if (command.type === 'set-screensaver-active' && typeof command.payload?.active === 'boolean') {
+      // ponytail: display intent owns only kiosk flags, not an unrelated feed projection.
+      const active = command.payload.active;
+      const sequence = ++displayIntentSequence;
+      /** @type {Effect} */
+      const effect = active ? { type: 'launch-kiosk' } : { type: 'kill-kiosk' };
+      if (typeof (active ? launchKioskBrowser : killKioskBrowser) !== 'function') throw new Error('Kiosk control unavailable.');
+      callIfFunction(onScreensaverIntent);
+      if (active) state.screensaverActive = true;
+      const value = await effectHandlers[effect.type]();
+      if (sequence === displayIntentSequence) {
+        if (!active) state.screensaverActive = false;
+        const { browserRunning, manualOverride } = callIfFunction(getDisplayContext) ?? {};
+        const flags = { screensaverActive: state.screensaverActive,
+          ...(typeof browserRunning === 'boolean' ? { browserRunning } : {}),
+          ...(typeof manualOverride === 'boolean' ? { manualOverride } : {}) };
+        Object.assign(state, flags);
+        state.runtime = { ...normalizeRecord(state.runtime), ...flags };
+        io.emit('state-sync', publicSnapshot(state));
+      }
+      return { displayIntent: true, effectResults: [{ effect, value }] };
+    }
+
     /** @type {ReducerResult} */
     const reducerResult = reduceCommand(command, env);
     // A URL alone cannot identify one of several occurrences within an owner. Refuse
     // before applying any projection; an occurrence-aware API can replace this guard.
-    if (persistPhotoEditNoops && ['rate-photo', 'set-photo-crop', 'set-photo-prevent-pairing', 'set-photo-loved'].includes(command.type)) {
+    if (persistPhotoEditNoops && PHOTO_EDIT_COMMANDS.has(command.type)) {
       const url = command.payload?.url;
       const { collections: local, externalCollections: external } = reducerResult.nextState.library;
       const countMatches = rows => Object.values(rows || {}).flat().filter(photo => photo?.url === url).length;
@@ -404,7 +445,7 @@ function createDomainDispatcher({
     }
     // ponytail: single-owner edits use the existing synchronous writer before memory;
     // ambiguous cross-owner edits are refused above until occurrence identity exists.
-    if (persistPhotoEditNoops && commitLocalPhotoEdit && ['rate-photo', 'set-photo-crop', 'set-photo-prevent-pairing', 'set-photo-loved'].includes(command.type)) {
+    if (persistPhotoEditNoops && commitLocalPhotoEdit && PHOTO_EDIT_COMMANDS.has(command.type)) {
       const url = command.payload?.url;
       const { collections: local, externalCollections: external } = reducerResult.nextState.library;
       const contains = rows => Object.values(rows || {}).some(photos => photos.some(photo => photo?.url === url));
@@ -426,7 +467,7 @@ function createDomainDispatcher({
     // ponytail: a single external owner can commit synchronously before publishing
     // the dispatcher snapshot; the writer atomically replaces the cache.
     if (persistPhotoEditNoops && typeof commitExternalPhotoEdit === 'function'
-      && ['rate-photo', 'set-photo-crop', 'set-photo-prevent-pairing', 'set-photo-loved'].includes(command.type)) {
+      && PHOTO_EDIT_COMMANDS.has(command.type)) {
       const { url } = command.payload;
       const { collections: local, externalCollections: external } = reducerResult.nextState.library;
       const contains = rows => Object.values(rows || {}).some(photos => photos.some(photo => photo?.url === url));
@@ -485,7 +526,10 @@ function createDomainDispatcher({
         Object.assign(collections, patched);
         return result;
       })();
-      if (!confirmation.conflict) emitCurationEvents(reducerResult.events);
+      if (!confirmation.conflict) {
+        callIfFunction(onRecoveryCommitted, command.payload);
+        emitCurationEvents(reducerResult.events);
+      }
       return {reducerResult, snapshot, effectResults:[], curation:confirmation};
     }
     // Only changed Vision settings invalidate in-flight fallback; snapshot clones do not.
@@ -498,7 +542,7 @@ function createDomainDispatcher({
     const snapshot = applyReducerResult(reducerResult);
     const interpret = (command.type === 'set-pool-policy' || command.type === 'set-pool-keywords' || command.type === 'merge-pool-feed-config' || env.protectPoolBatch === true) ? interpretPolicyEffects
       : (command.type === 'report-photo-metadata' || command.type === 'mark-photo-broken') ? interpretMetadataEffects
-      : (command.type === 'rate-photo' || command.type === 'set-photo-crop' || command.type === 'set-photo-prevent-pairing' || command.type === 'set-photo-loved') ? interpretPhotoEditEffects
+      : PHOTO_EDIT_COMMANDS.has(command.type) ? interpretPhotoEditEffects
       : (command.type === 'update-excluded-keywords' || command.type === 'patch-state' && (hasDurableDisplayPreference(command.payload) || hasDurableExclusions(command.payload) || hasDurableLayoutPreference(command.payload) || hasDurablePlaybackPreference(command.payload) || hasDurableVision(command.payload))) ? interpretDisplayEffects
         : interpretEffects;
     const effectResults = await interpret(reducerResult.effects);

@@ -116,8 +116,11 @@ lumina/
 - **Playback:** eligible pools rotate evenly; smart preferences apply within the
   selected pool and sequence playback keeps per-pool cursors. A displayed primary
   URL owns its rotation countdown; metadata/crop/secondary-only changes preserve
-  it. The server selects recovery after one broken-photo report; clients must not
-  append a second next-photo command. See selectors/media policy and their tests.
+  it. Transient load failures do not mark photos broken; the client holds the
+  selected frame and the normal timer owns later navigation. A deliberate
+  `PATCH /api/photos` with `isBroken: true` may mark a photo broken and lets the
+  server select recovery. The obsolete broken-photo socket is not supported.
+  See selectors/media policy and their tests.
 - **Client effects:** `App.jsx` owns normalized state-sync application. Dashboard
   effects derive from that canonical state, not duplicate raw snapshot listeners.
   REST/direct/enveloped responses share the existing projection. Keep transient

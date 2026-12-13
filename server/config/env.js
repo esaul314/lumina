@@ -11,7 +11,11 @@ const dotenv = require('dotenv');
 const rootDir = path.join(__dirname, '..', '..');
 const ENV_PATH = path.join(rootDir, '.env');
 
-dotenv.config({ path: ENV_PATH });
+// ponytail: never silently ignore a vault used by an older dotenv release.
+if (process.env.DOTENV_KEY && fs.existsSync(`${ENV_PATH}.vault`)) {
+  throw new Error('Encrypted .env.vault is no longer supported; migrate its values to a private .env before starting Lumina.');
+}
+dotenv.config({ path: ENV_PATH, encoding: 'utf8', override: false, fast: false, debug: false, quiet: true });
 
 /**
  * @param {unknown} value
@@ -61,7 +65,7 @@ function upsertEnvVarInContent(content, name, value) {
   const pattern = new RegExp(`^${escapeRegex(name)}=.*$`, 'm');
 
   if (pattern.test(normalizedContent)) {
-    return normalizedContent.replace(pattern, line);
+    return normalizedContent.replace(pattern, () => line);
   }
 
   const trimmed = normalizedContent.trimEnd();
@@ -80,14 +84,14 @@ function persistEnvVars(entries) {
   if (existing) fs.accessSync(ENV_PATH, fs.constants.W_OK);
   let nextContent = existing ? fs.readFileSync(ENV_PATH, 'utf8') : '';
 
-  Object.entries(entries).forEach(([name, value]) => {
-    const normalized = normalizeEnvValue(value);
-    nextContent = upsertEnvVarInContent(nextContent, name, normalized);
-    process.env[name] = normalized;
+  const normalizedEntries = Object.entries(entries).map(([name, value]) => [name, normalizeEnvValue(value)]);
+  normalizedEntries.forEach(([name, value]) => {
+    nextContent = upsertEnvVarInContent(nextContent, name, value);
   });
 
   // ponytail: reuse the existing private, exclusive same-directory staging writer.
   require('./atomicFile.js').writeAtomicFile(ENV_PATH, `${nextContent.trimEnd()}\n`, fs, { createOnly: !existing });
+  normalizedEntries.forEach(([name, value]) => { process.env[name] = value; });
 }
 
 module.exports = {

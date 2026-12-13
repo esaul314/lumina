@@ -53,16 +53,31 @@ function createFixtureCodec(directory, control = {}) {
   return module.exports;
 }
 
-async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, strictPhotoEdits = false, strictPoolDeletion = false, manualFeeds = false, googlePhotos = [], observeActivePhoto = false, emptyPlayback = false } = {}) {
+async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, strictPhotoEdits = false, strictPoolDeletion = false, manualFeeds = false, googlePhotos = [], reviewFixture = null, observeActivePhoto = false, emptyPlayback = false, slideshowInterval = INTERVAL } = {}) {
   const app = express();
   const recoveryControl = { hold:false, started:false, completed:0, release:null };
   const server = http.createServer(app);
   // Clock jumps must not simulate Socket.IO heartbeat failure.
   const io = new Server(server, { pingInterval: 1000000000, pingTimeout: 1000000000 });
+  let holdBroadcastSync = false, holdTargetedSync = false, connectionCount = 0, pausedPair = null;
+  const broadcast = io.emit.bind(io);
+  io.emit = (event, ...args) => {
+    if (event === 'state-sync' && holdBroadcastSync) return true;
+    if (pausedPair && !pausedPair.resume && (event === 'state-sync' || event === 'photo-update')) {
+      pausedPair.events.push(event);
+      if (pausedPair.events.length === 2) { pausedPair.resume = () => broadcast(event, ...args); return true; }
+    }
+    return broadcast(event, ...args);
+  };
+  io.on('connection', socket => {
+    connectionCount++;
+    const emit = socket.emit.bind(socket);
+    socket.emit = (event, ...args) => event === 'state-sync' && holdTargetedSync ? true : emit(event, ...args);
+  });
   const state = {
     currentCategory: category, activePhoto: emptyPlayback ? null : photos[0], photosList: emptyPlayback ? [] : photos,
     theme: 'Zen Retreat', scaleMode: 'cover', splitPortrait: true, splitCropPercent: 50,
-    widgets: { blueLightFilter: false, ...widgets }, slideshowInterval: INTERVAL, inactivityTimeout: 600000,
+    widgets: { blueLightFilter: false, ...widgets }, slideshowInterval, inactivityTimeout: 600000,
     alignTimeOfDay: false, alignWeather: false, nightPercentage: 50,
     searchKeywords: {}, feedConfigs: {}, poolPolicies: {}, excludedKeywords: [],
     autoLocation: false, manualLocation: {}, screensaverActive, splitSeed: 1
@@ -101,12 +116,18 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     const placeholders = Object.fromEntries(split(state.currentCategory).filter(name=>name.startsWith('manual:') && !Object.hasOwn(projection,name)).map(name=>[name,[]]));
     return {'Google Photos':googlePhotos,...projection,...placeholders};
   };
-  const curationOptions = url => ({jsonPath:commentPath,collections,externalCollections:{external:curationExternal},
+  const recoveryGenerations = new Map();
+  const recoveryGeneration = url => {
+    if (!recoveryGenerations.has(url)) recoveryGenerations.set(url,require('node:crypto').randomBytes(32).toString('hex'));
+    return recoveryGenerations.get(url);
+  };
+  const curationOptions = url => ({jsonPath:commentPath,collections,state,recoveryGeneration:recoveryGeneration(url),externalCollections:{external:curationExternal},
     googleProxy:Boolean(require('./server/services/googlePhotosCache.js').getGooglePhotoMediaItemId(url))});
   const dispatcher = createDomainDispatcher({
     state, collections, io,
     ...(manualFeeds ? {getRuntimeContext:options=>({externalCollections:manualExternal(options)})} : {}),
     commitPhotoCuration: payload => fixtureCodec.commitPhotoCuration(curationOptions(payload.url),payload),
+    onBrokenPhotoReport: url => { if (recoveryGenerations.has(url)) recoveryGenerations.set(url,require('node:crypto').randomBytes(32).toString('hex')); },
     savePhotoComment: ({ url, comment, expected }) => commentStore.write({ url }, comment, expected),
     persistCollections: persistFixtureCollections,
     ...(strictPoolDeletion ? { commitPoolDeletion: (savedCollections, savedState, previousCollections) => persistFixtureCollections(savedCollections, savedState, { throwOnError: true, rejectDuplicateUrls: true, previousCollections }) } : {}),
@@ -118,7 +139,21 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     persistPoolPolicy: (savedCollections, savedState) => persistFixtureCollections(savedCollections, savedState, { throwOnError: true, rejectDuplicateUrls: true }),
     persistEnvVars: entries => persistence.env.push(structuredClone(entries))
   });
-  const dispatch = command => dispatcher.dispatchCommand(command, { rng: () => 0.5 });
+  const timerFailure = { next: false, partialBroadcast: false };
+  const originalEmit = io.emit.bind(io);
+  io.emit = (event, ...args) => {
+    const result = originalEmit(event, ...args);
+    if (event === 'state-sync' && timerFailure.partialBroadcast) {
+      timerFailure.partialBroadcast = false;
+      throw new Error('fixture partial broadcast failure');
+    }
+    return result;
+  };
+  const dispatch = command => {
+    if (command.type === 'advance-photo' && timerFailure.next) { timerFailure.next = false; throw new Error('fixture timer dispatch failure'); }
+    if (command.type === 'advance-photo' && command.payload.direction === 'next') events.push({ event: 'next-photo', payload: command.payload });
+    return dispatcher.dispatchCommand(command, { rng: () => 0.5 });
+  };
   let slowResponse;
   const sensorHistory = environmentControl ? createSensorHistoryStore() : null;
   if (sensorHistory) sensorHistory.record({ environment: {
@@ -228,10 +263,11 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
   const routeModule = { exports: {} }, nativeRequire = createRequire(routesPath);
   compileFunction(fs.readFileSync(routesPath, 'utf8'), ['module', 'require'], { filename: routesPath })(
     routeModule, name => name === './services/googlePhotos.js' ? { getCachedMediaItems: () => googlePhotos,
+      getGoogleAuthorizationEpoch: () => 0,
       createPickerSessionUsingSavedAuthorization: async () => ({id:'fixture-session',pickerUri:'https://photos.google.com/picker/fixture'}),
       getPickerSession: async () => ({mediaItemsSet:true}),
       recoverSelectedGooglePhotosMedia: async () => { recoveryControl.started=true; if (recoveryControl.hold) await new Promise(resolve=>{recoveryControl.release=resolve;}); recoveryControl.completed++; return [{id:'fixture',filename:'fixture-photo.jpg',localStatus:'nonempty'}]; },
-      deletePickerSession: async () => {} }
+      deletePickerSession: async () => {}, ...(reviewFixture?.service ?? {}) }
       : name === './services/weather.js' ? {} : nativeRequire(name)
   );
   const remoteDispatch = manualFeeds ? require('./server/config/activeCategories.js').createActiveCategoryDispatcher({
@@ -244,6 +280,8 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     }
   }) : dispatch;
   routeModule.exports({ app, state, collections, io, port: 0, dispatchCommand: remoteDispatch,
+    ...(reviewFixture ? {withManualReferenceInventory:reviewFixture.inventory,readPhotoCommentForReview:reviewFixture.comment,
+      readPhotoCommentKeysForReview:reviewFixture.keys,readLocalGoogleIdsForReview:reviewFixture.localIds,readGoogleForReview:reviewFixture.google} : {}),
     ...(manualFeeds ? {getExternalCollections:()=>manualExternal(),
       readManualGallery:scope=>manualService.gallerySnapshot(scope),
       isManualCategory:value=>value.startsWith('manual:') && require('./server/services/manualFeedStore.js').isManualFeedId(value.slice(7))} : {}),
@@ -257,7 +295,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
         emit:(event,payload)=>io.emit(event,payload),env:{rng:()=>0.5}
       });
     },
-    readPhotoCuration:url => fixtureCodec.readPhotoCuration({...curationOptions(url),url}).current,
+    readPhotoCuration:(url,recovery = false) => fixtureCodec.readPhotoCuration({...curationOptions(url),url,recovery}).current,
     readPhotoComment: row => commentStore.read(row), readPhotoCommentKeys: () => commentStore.keys(), readPhotoCommentEntries: () => commentStore.entries(), getWeatherData: () => weather, setWeatherData() {},
     getEnvironmentData: () => {
       if (!environmentControl) return { enabled: false };
@@ -279,15 +317,19 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     else respond();
   });
   app.use(express.static(process.env.LUMINA_TEST_DIST || path.join(__dirname, 'client/dist')));
+  // Observe obsolete packets without restoring their mutation handler; negative UI assertions must not become vacuous.
+  io.on('connection', socket => socket.onAny((event, payload) => {
+    if (event === 'mark-photo-broken') events.push({ event, payload });
+  }));
   if (!observeActivePhoto) io.on('connection', socket => {
     socket.on('report-tv-viewport', payload => { reportedViewport = payload; });
     socket.on('trigger-recrawl', payload => events.push({ event: 'trigger-recrawl', payload }));
     if (observeActivePhoto) socket.on('set-active-photo', payload => events.push({ event: 'set-active-photo', payload }));
     socket.on('toggle-allow-openai-fallback', payload => events.push({ event: 'toggle-allow-openai-fallback', payload }));
-    for (const event of ['change-scale-mode', 'toggle-split-portrait', 'toggle-align-time', 'toggle-align-weather', 'change-split-crop', 'change-night-percentage', 'change-theme', 'change-category']) {
+    for (const event of ['change-scale-mode', 'toggle-split-portrait', 'toggle-align-time', 'toggle-align-weather', 'change-split-crop', 'change-night-percentage', 'change-category']) {
       socket.on(event, payload => events.push({ event, payload }));
     }
-    const supported = new Set(['next-photo', 'mark-photo-broken', 'report-photo-metadata']);
+    const supported = new Set(['report-photo-metadata']);
     SOCKET_DURABLE_COMMAND_SPECS.filter(spec => supported.has(spec.event)).forEach(spec => {
       socket.on(spec.event, payload => {
         events.push({ event: spec.event, payload });
@@ -302,19 +344,25 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     dispatcher.refreshSnapshot();
     const socketsPath = path.join(__dirname, 'server/sockets.js'), sockets = {exports:{}}, nativeRequire = createRequire(socketsPath);
     compileFunction(fs.readFileSync(socketsPath, 'utf8'), ['module', 'require', 'console'], {filename:socketsPath})(sockets,
-      name => ['./services/notifier.js', './services/system.js'].includes(name)
+      name => name === './services/system.js'
         ? {} : nativeRequire(name), {log(){},warn(){},error:(...args)=>errors.push(args)});
     sockets.exports({io,state,collections,dispatchCommand:command=>{
       if (command.type === 'set-active-photo') events.push({event:'set-active-photo',payload:{url:command.payload.url}});
       return dispatch(command);
     },broadcastStateSync:dispatcher.broadcastStateSync,getLocalIpAddresses:()=>[],port:0,
-    resolveTvDisplayInfo:async()=>null,notifyMediaFailure:()=>{}});
+    resolveTvDisplayInfo:async()=>null});
   }
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   return {
-    state, collections, weather, events, errors, logs, persistence, dispatch, commentStore, environmentControl, sensorHistory, curationExternal, recoveryControl,
+    state, collections, weather, events, errors, logs, persistence, dispatch, commentStore, environmentControl, sensorHistory, curationExternal, recoveryControl, timerFailure,
     emitJob: (event, payload) => io.emit(event, payload),
     holdInitialSync: value => { holdInitialSync = value; },
+    holdBroadcastSync: value => { holdBroadcastSync = value; },
+    holdTargetedSync: value => { holdTargetedSync = value; },
+    pauseNextAnnouncementPair: () => { assert.equal(pausedPair, null); pausedPair = { events: [], resume: null }; },
+    get pausedAnnouncementPair() { return pausedPair; },
+    resumeSecondAnnouncement: () => { const held = pausedPair; pausedPair = null; assert.ok(held?.resume); held.resume(); },
+    get connectionCount() { return connectionCount; },
     get reportedViewport() { return reportedViewport; },
     saveLegacy: () => writerModule.exports.saveCuratedCollections(collections, state), readPersisted: () => JSON.parse(fs.readFileSync(commentPath, 'utf8')),
     writePersistedFixture: value => fs.writeFileSync(commentPath, JSON.stringify(value)),
@@ -375,9 +423,9 @@ async function withFixture(browser, run, photos = landscapePhotos(), options = {
       }).observe(document, { subtree: true, childList: true, attributes: true });
     }, options.online ?? true);
     await page.goto(`${fixture.url}/${options.preview ? '' : '?mode=tv'}`, { waitUntil: 'domcontentloaded' });
-    await expect.poll(() => page.evaluate(activeBackground)).toContain(photos[0].url);
-    assert.equal(await page.evaluate(() => Array.isArray(window.__state?.photosList)), true,
-      'The TV received its active photo list.');
+    if (!options.initialUnavailable) await expect.poll(() => page.evaluate(activeBackground)).toContain(photos[0].url);
+    await expect.poll(() => page.evaluate(() => Array.isArray(window.__state?.photosList)),
+      { message: 'The TV received its active photo list.' }).toBe(true);
     assert.equal(await page.evaluate(() => Object.hasOwn(window.__state, 'library')), false,
       'The rendered TV uses a compact public snapshot.');
     assert.ok(fixture.state.library, 'The server retains the internal library.');
@@ -422,13 +470,38 @@ async function runOfflineSlideshow(browser) {
     assert.equal(await page.evaluate(() => navigator.onLine), false);
     await fixture.select('broken');
     await exhaustRetries(env);
-    await expect.poll(() => fixture.logs.some(line => line.startsWith('Holding current wallpaper'))).toBe(true);
     await shown('a');
-    assert.equal(probes, 0, 'Offline recovery returns before probing the image host');
+    assert.equal(fixture.state.activePhoto.url, '/fixtures/broken.svg');
+    assert.equal(probes, 0);
     assert.equal(fixture.count('mark-photo-broken'), 0);
     assert.equal(fixture.count('next-photo'), 0);
+    // Positive control: a synthetic old client is observed, but cannot mutate the fixture.
+    const probe = require('./client/node_modules/socket.io-client').io(fixture.url, { transports:['websocket'], reconnection:false });
+    try {
+      await new Promise((resolve, reject) => { probe.once('connect', resolve); probe.once('connect_error', reject); });
+      probe.emit('mark-photo-broken', { url:fixture.state.activePhoto.url });
+      await expect.poll(() => fixture.count('mark-photo-broken')).toBe(1);
+      assert.equal(fixture.state.activePhoto.isBroken, undefined);
+    } finally { probe.disconnect(); }
   }, landscapePhotos(), { online: false });
-  console.log('PASS: offline slideshow holds the current image without probing the host');
+  console.log('PASS: offline failure retains the eligible frame without mutating the selected photo');
+}
+
+async function runMediaLogPrivacy(browser) {
+  const signature = 'SYNTHETIC_PRIVATE_SIGNATURE';
+  const photos = [photo('a'), { ...photo('broken'), url: `/fixtures/broken.svg?signature=${signature}` }];
+  for (const online of [true, false]) {
+    await withFixture(browser, async env => {
+      const { fixture, page, shown } = env;
+      await fixture.dispatch({ type: 'set-active-photo', payload: { url: photos[1].url } });
+      await exhaustRetries(env);
+      await shown('a');
+      const diagnostic = fixture.logs.find(line => line.startsWith('An image is temporarily unavailable'));
+      assert.ok(diagnostic && !diagnostic.includes(signature) && !diagnostic.includes('/fixtures/broken.svg'));
+      assert.equal(fixture.count('mark-photo-broken'), 0);
+    }, photos, { online });
+  }
+  console.log('PASS: slideshow failure diagnostics omit signed photo URLs');
 }
 
 const forecastWeather = daily => ({
@@ -494,6 +567,99 @@ const forecastCases = forecastConfigurations.map(([name, daily, labels]) => {
 });
 
 const cases = [
+  ['partial broadcast failure resynchronizes and rearms browser timer', async ({ fixture, page }) => {
+    fixture.timerFailure.partialBroadcast = true;
+    const original = fixture.state.slideshowRevision;
+    await page.clock.fastForward(INTERVAL);
+    await expect.poll(() => page.evaluate(() => window.__state.slideshowRevision)).not.toBe(original);
+    assert.equal(fixture.state.slideshowRevision, original);
+    assert.equal(fixture.count('next-photo'), 0);
+    await page.clock.fastForward(INTERVAL);
+    await expect.poll(() => page.evaluate(() => window.__state.slideshowRevision)).toBe(original);
+    await page.clock.fastForward(INTERVAL);
+    await expect.poll(() => fixture.count('next-photo')).toBe(1);
+  }, [photo('a')]],
+  ['no-op timer consumes and rearms through real HTTP and socket', async ({ fixture, page }) => {
+    const first = fixture.state.slideshowRevision;
+    await page.clock.fastForward(INTERVAL);
+    await expect.poll(() => fixture.count('next-photo')).toBe(1);
+    await expect.poll(() => page.evaluate(() => window.__state.slideshowRevision)).not.toBe(first);
+    const second = fixture.state.slideshowRevision;
+    assert.equal(await page.evaluate(() => window.__state.slideshowRevision), second);
+    await page.clock.fastForward(INTERVAL);
+    await expect.poll(() => fixture.count('next-photo')).toBe(2);
+    await expect.poll(() => page.evaluate(() => window.__state.slideshowRevision)).not.toBe(second);
+    assert.equal(fixture.state.activePhoto.url, '/fixtures/a.svg');
+  }, [photo('a')]],
+  ['failed timer dispatch publishes revision and recovers next interval', async ({ fixture, page }) => {
+    fixture.timerFailure.next = true;
+    const first = fixture.state.slideshowRevision;
+    await page.clock.fastForward(INTERVAL);
+    await expect.poll(() => page.evaluate(() => window.__state.slideshowRevision)).not.toBe(first);
+    assert.equal(fixture.count('next-photo'), 0);
+    assert.equal(fixture.state.activePhoto.url, '/fixtures/a.svg');
+    await page.clock.fastForward(INTERVAL);
+    await expect.poll(() => fixture.count('next-photo')).toBe(1);
+  }, [photo('a')]],
+  ['reconnection gives the current photo a full interval', async ({ fixture, page, elapsed }) => {
+    await elapsed(INTERVAL - 1000);
+    await page.evaluate(() => window.__socket.disconnect());
+    await elapsed(INTERVAL - 500);
+    await page.evaluate(() => window.__socket.connect());
+    await expect.poll(() => page.evaluate(() => window.__socket.connected)).toBe(true);
+    await elapsed(2 * INTERVAL - 2500);
+    assert.equal(fixture.count('next-photo'), 0, 'old timer must not advance immediately after reconnect');
+    await elapsed(2 * INTERVAL);
+    await expect.poll(() => fixture.count('next-photo')).toBe(1);
+  }],
+  ['disconnected and failed rotations never replay; later rotation stays smart', async ({ fixture, page, elapsed }) => {
+    await page.evaluate(() => window.__socket.disconnect());
+    await elapsed(INTERVAL + 1000);
+    assert.equal(fixture.count('next-photo'), 0);
+    await page.evaluate(() => window.__socket.connect());
+    await expect.poll(() => page.evaluate(() => window.__socket.connected)).toBe(true);
+    await page.clock.fastForward(1000);
+    assert.equal(fixture.count('next-photo'), 0, 'disconnected tick is not replayed');
+    // Reproduce Socket.IO's connected-but-heartbeat-expired buffering branch.
+    await page.evaluate(() => {
+      window.__engine = window.__socket.io.engine;
+      window.__originalPingExpired = window.__engine._hasPingExpired;
+      window.__engine._hasPingExpired = () => true;
+    });
+    let requests = 0;
+    const url = '**/api/photos/next-smart';
+    await page.route(url, route => {
+      requests++;
+      assert.equal(route.request().postDataJSON().expectedRevision, fixture.state.slideshowRevision);
+      assert.ok(route.request().postDataJSON().socketId);
+      return route.abort('failed');
+    });
+    await page.clock.fastForward(INTERVAL);
+    await expect.poll(() => requests).toBe(1);
+    await page.unroute(url);
+    assert.equal(await page.evaluate(() => window.__socket.sendBuffer.length), 0, 'expired heartbeat must not buffer the tick');
+    await page.evaluate(() => { window.__engine._hasPingExpired = window.__originalPingExpired; });
+    await page.clock.fastForward(1000);
+    assert.equal(fixture.count('next-photo'), 0, 'failed request is not replayed');
+    await page.clock.fastForward(INTERVAL);
+    await expect.poll(() => fixture.count('next-photo')).toBe(1);
+    const command = fixture.events.find(entry => entry.event === 'next-photo');
+    assert.equal(command.payload.strategy, 'smart', 'timer must preserve rating-weighted selection');
+  }],
+  ['timer uses the new revision after selecting a photo', async ({ fixture, page, shown, elapsed }) => {
+    const previous = fixture.state.slideshowRevision;
+    await fixture.select('b');
+    await shown('b');
+    assert.notEqual(fixture.state.slideshowRevision, previous);
+    let observed;
+    await page.route('**/api/photos/next-smart', route => {
+      observed = route.request().postDataJSON();
+      return route.abort('failed');
+    });
+    await elapsed(INTERVAL + 1000);
+    await expect.poll(() => observed?.expectedRevision).toEqual(fixture.state.slideshowRevision);
+    assert.ok(observed.socketId);
+  }],
   ['newly displayed primary receives its full interval', async env => {
     const { fixture, elapsed, shown } = env;
     await elapsed(INTERVAL - 100);
@@ -505,6 +671,285 @@ const cases = [
     await expect.poll(() => fixture.count('next-photo')).toBe(1);
     assert.strictEqual(fixture.count('mark-photo-broken'), 0);
   }],
+  ['a photo hint waits for a full snapshot before showing a retained frame', async ({ fixture, page, shown }) => {
+    fixture.holdBroadcastSync(true);
+    await fixture.select('slow');
+    await expect.poll(() => page.evaluate(() => window.__state?.activePhoto?.url)).toBe('/fixtures/slow.svg');
+    await expect(page.locator('.slide.active')).toHaveCSS('visibility', 'hidden');
+    await expect(page.getByRole('status').filter({ hasText: 'Confirming slideshow synchronization' })).toBeVisible();
+    await expect(page.locator('.photo-title')).toHaveCount(0);
+    assert.equal(fixture.slowPending, false, 'the partial photo must not start a preload');
+
+    fixture.holdBroadcastSync(false);
+    fixture.broadcastStateSync();
+    await expect.poll(() => fixture.slowPending).toBe(true);
+    await shown('a');
+    await expect(page.locator('.slide.active')).toHaveCSS('visibility', 'visible');
+    await expect(page.locator('.photo-title')).toHaveText('a');
+    fixture.releaseSlow();
+    await shown('slow');
+    assert.equal(fixture.count('next-photo'), 0);
+    assert.equal(fixture.count('mark-photo-broken'), 0);
+  }, [...landscapePhotos(), photo('slow')], { observeActivePhoto: true }],
+  ['a lost photo hint snapshot reconnects once without showing the banned frame', async ({ fixture, page, shown }) => {
+    const before = fixture.connectionCount;
+    fixture.holdBroadcastSync(true);
+    await fixture.dispatch({ type: 'rate-photo', payload: { url: '/fixtures/a.svg', rating: 1 } });
+    const next = fixture.state.activePhoto?.url;
+    assert.ok(next && next !== '/fixtures/a.svg', 'the actual dispatcher selected a different photo');
+    await expect.poll(() => page.evaluate(() => window.__state?.activePhoto?.url)).toBe(next);
+    await expect(page.locator('.slide.active')).toHaveCSS('visibility', 'hidden');
+    await expect(page.getByRole('status').filter({ hasText: 'Confirming slideshow synchronization' })).toBeVisible();
+    await page.clock.runFor(1100);
+    await expect.poll(() => fixture.connectionCount).toBe(before + 1);
+    await expect.poll(() => page.evaluate(() => window.__state?.activePhoto?.url)).toBe(next);
+    await shown(next.split('/').at(-1).replace('.svg', ''));
+    await expect(page.locator('.slide.active')).toHaveCSS('visibility', 'visible');
+    await page.clock.runFor(5000);
+    assert.equal(fixture.connectionCount, before + 1, 'the successful recovery does not reconnect again');
+    assert.equal(fixture.count('next-photo'), 0);
+    assert.equal(fixture.count('mark-photo-broken'), 0);
+  }, ['a', 'b', 'c'].map(id => photo(id)), { observeActivePhoto: true }],
+  ['a missing photo hint recovery snapshot does not cause a reconnect storm', async ({ fixture, page, shown }) => {
+    const before = fixture.connectionCount;
+    fixture.holdBroadcastSync(true);
+    fixture.holdTargetedSync(true);
+    await fixture.dispatch({ type: 'rate-photo', payload: { url: '/fixtures/a.svg', rating: 1 } });
+    const next = fixture.state.activePhoto?.url;
+    assert.ok(next && next !== '/fixtures/a.svg');
+    await expect(page.locator('.slide.active')).toHaveCSS('visibility', 'hidden');
+    await page.clock.runFor(1100);
+    await expect.poll(() => fixture.connectionCount).toBe(before + 1);
+    await page.clock.runFor(5000);
+    assert.equal(fixture.connectionCount, before + 1, 'a missing recovery snapshot is not retried forever');
+    await expect(page.locator('.slide.active')).toHaveCSS('visibility', 'hidden');
+    fixture.holdTargetedSync(false);
+    fixture.holdBroadcastSync(false);
+    fixture.broadcastStateSync();
+    await shown(next.split('/').at(-1).replace('.svg', ''));
+    await expect(page.locator('.slide.active')).toHaveCSS('visibility', 'visible');
+    assert.equal(fixture.count('next-photo'), 0);
+    assert.equal(fixture.count('mark-photo-broken'), 0);
+  }, ['a', 'b', 'c'].map(id => photo(id)), { observeActivePhoto: true }],
+  ['a pending photo hint recovers after a conflicting consent epoch', async ({ fixture, page, shown }) => {
+    const before = fixture.connectionCount;
+    const originalRevision = fixture.state.fallbackConsentRevision;
+    const conflictingRevision = '00000000-0000-4000-8000-000000000000:1';
+    assert.notEqual(originalRevision, conflictingRevision);
+    fixture.state.allowOpenAiFallback = true;
+    fixture.broadcastStateSync();
+    await page.locator('.desktop-settings-btn').evaluate(button => button.click());
+    const consent = page.getByRole('switch', { name: 'Allow Vision Fallback' });
+    await expect(consent).toBeEnabled();
+    await page.evaluate(revision => {
+      window.__conflictingSnapshots = 0;
+      window.__socket.on('state-sync', snapshot => {
+        if (snapshot.fallbackConsentRevision === revision) window.__conflictingSnapshots++;
+      });
+    }, conflictingRevision);
+    fixture.holdBroadcastSync(true);
+    await fixture.select('b');
+    await expect(page.locator('.slide.active')).toHaveCSS('visibility', 'hidden');
+    fixture.state.fallbackConsentRevision = conflictingRevision;
+    fixture.holdBroadcastSync(false);
+    fixture.broadcastStateSync();
+    await expect.poll(() => page.evaluate(() => window.__conflictingSnapshots)).toBe(1);
+    await expect(consent).toBeDisabled();
+    await expect.poll(() => page.evaluate(() => window.__state?.fallbackConsentRevision)).toBe(originalRevision);
+    await expect(page.locator('.slide.active')).toHaveCSS('visibility', 'hidden');
+    await page.clock.runFor(1100);
+    await expect.poll(() => fixture.connectionCount).toBe(before + 1);
+    await expect.poll(() => page.evaluate(() => window.__state?.fallbackConsentRevision)).toBe(conflictingRevision);
+    await expect(consent).toBeEnabled();
+    await shown('b');
+    await expect(page.locator('.slide.active')).toHaveCSS('visibility', 'visible');
+    await page.clock.runFor(5000);
+    assert.equal(fixture.connectionCount, before + 1);
+    assert.equal(fixture.count('next-photo'), 0);
+    assert.equal(fixture.count('mark-photo-broken'), 0);
+  }, ['a', 'b', 'c'].map(id => photo(id)), { observeActivePhoto: true }],
+  ['an ordinary transition stays visible between ordered announcements', async ({ fixture, page, shown }) => {
+    await page.evaluate(() => {
+      window.__orderedHintProbe = { delivered: false, hidden: false };
+      const check = () => {
+        const active = document.querySelector('.slide.active');
+        if (!active || getComputedStyle(active).visibility === 'hidden'
+          || [...document.querySelectorAll('[role=status]')].some(node => node.textContent.includes('Confirming slideshow synchronization'))) {
+          window.__orderedHintProbe.hidden = true;
+        }
+      };
+      window.__orderedHintObserver = new MutationObserver(check);
+      window.__orderedHintObserver.observe(document.body, { attributes: true, childList: true, characterData: true, subtree: true });
+      window.__socket.once('photo-update', photo => { window.__orderedHintProbe.delivered = photo?.url === '/fixtures/slow.svg'; });
+    });
+    fixture.pauseNextAnnouncementPair();
+    await fixture.select('slow');
+    assert.deepEqual(fixture.pausedAnnouncementPair.events, ['state-sync', 'photo-update']);
+    assert.ok(fixture.pausedAnnouncementPair.resume, 'the second announcement is held');
+    await expect.poll(() => fixture.slowPending).toBe(true);
+    await shown('a');
+    await expect(page.locator('.slide.active')).toHaveCSS('visibility', 'visible');
+    await expect(page.getByRole('status').filter({ hasText: 'Confirming slideshow synchronization' })).toHaveCount(0);
+    assert.equal(await page.evaluate(() => window.__orderedHintProbe.delivered), false, 'the held hint has not arrived');
+    await expect.poll(() => page.evaluate(() => window.__state?.activePhoto?.url)).toBe('/fixtures/slow.svg');
+    await page.evaluate(() => { window.__beforeOrderedHintState = window.__state; });
+    fixture.resumeSecondAnnouncement();
+    await expect.poll(() => page.evaluate(() => window.__orderedHintProbe.delivered
+      && window.__state !== window.__beforeOrderedHintState && window.__state?.activePhoto?.url === '/fixtures/slow.svg')).toBe(true);
+    await page.clock.runFor(50);
+    await expect(page.locator('.slide.active')).toHaveCSS('visibility', 'visible');
+    await expect(page.getByRole('status').filter({ hasText: 'Confirming slideshow synchronization' })).toHaveCount(0);
+    assert.equal(await page.evaluate(() => { window.__orderedHintObserver.disconnect(); return window.__orderedHintProbe.hidden; }), false,
+      'the credited frame was never hidden during the ordered announcements');
+    fixture.releaseSlow();
+    await shown('slow');
+  }, [...landscapePhotos(), photo('slow')]],
+  ['a slow transition keeps the credited previous image visible', async ({ fixture, page, shown }) => {
+    await fixture.select('slow');
+    await expect.poll(() => fixture.slowPending).toBe(true);
+    await shown('a');
+    await expect(page.locator('.slide.active .slide-unavailable')).toHaveCount(0);
+    await expect(page.locator('.slide.active')).not.toContainText('Loading next image');
+    await expect(page.locator('.photo-title')).toHaveText('a');
+    fixture.releaseSlow();
+    await shown('slow');
+    assert.equal(fixture.count('mark-photo-broken'), 0);
+  }, [...landscapePhotos(), photo('slow')]],
+  ['a slow portrait transition holds the previous single image', async ({ fixture, page, shown }) => {
+    await fixture.select('slow');
+    await expect.poll(() => fixture.slowPending).toBe(true);
+    await shown('a');
+    fixture.releaseSlow();
+    await expect(page.locator('.slide.active .slide-half-image')).toHaveCount(2);
+    assert.equal(fixture.count('mark-photo-broken'), 0);
+  }, [photo('a'), photo('slow', 'portrait'), photo('p1', 'portrait')]],
+  ['a slow landscape transition holds the previous split frame', async ({ fixture, page }) => {
+    await expect(page.locator('.slide.active .slide-half-image')).toHaveCount(2);
+    await fixture.select('slow');
+    await expect.poll(() => fixture.slowPending).toBe(true);
+    await expect(page.locator('.slide.active .slide-half-image')).toHaveCount(2);
+    fixture.releaseSlow();
+    await expect(page.locator('.slide.active .single-slide-image')).toHaveCount(1);
+    assert.equal(fixture.count('mark-photo-broken'), 0);
+  }, [photo('p1', 'portrait'), photo('p2', 'portrait'), photo('slow')]],
+  ['removed prior image is not held when a slow selection starts', async ({ fixture, page }) => {
+    fixture.state.photosList = fixture.state.photosList.filter(row => row.url !== '/fixtures/a.svg');
+    fixture.collections.Fixture = fixture.collections.Fixture.filter(row => row.url !== '/fixtures/a.svg');
+    await fixture.select('slow');
+    await expect.poll(() => fixture.slowPending).toBe(true);
+    await expect(page.locator('.slide.active .single-slide-image')).toHaveCount(0);
+    fixture.releaseSlow();
+    await expect.poll(() => page.evaluate(activeBackground)).toContain('/fixtures/slow.svg');
+  }, [...landscapePhotos(), photo('slow')]],
+  ['removed prior image is cleared during a held transition', async ({ fixture, page }) => {
+    await fixture.select('slow');
+    await expect.poll(() => fixture.slowPending).toBe(true);
+    fixture.state.photosList = fixture.state.photosList.filter(row => row.url !== '/fixtures/a.svg');
+    fixture.collections.Fixture = fixture.collections.Fixture.filter(row => row.url !== '/fixtures/a.svg');
+    fixture.broadcastStateSync();
+    await expect(page.locator('.slide.active .single-slide-image')).toHaveCount(0);
+    fixture.releaseSlow();
+    await expect.poll(() => page.evaluate(activeBackground)).toContain('/fixtures/slow.svg');
+  }, [...landscapePhotos(), photo('slow')]],
+  ['empty selection clears the old frame during a pending load', async ({ fixture, page }) => {
+    await fixture.select('slow');
+    await expect.poll(() => fixture.slowPending).toBe(true);
+    fixture.state.activePhoto = null; fixture.state.activeSecondPhoto = null;
+    fixture.state.photosList = []; fixture.collections.Fixture = [];
+    fixture.broadcastStateSync();
+    await expect.poll(() => page.evaluate(() => window.__state.currentFrame.primary)).toBeNull();
+    await expect(page.locator('.slide.active .single-slide-image')).toHaveCount(0);
+    fixture.releaseSlow();
+  }, [...landscapePhotos(), photo('slow')]],
+  ['remote identifies selected photo while TV holds the old frame', async ({ fixture, page, shown }) => {
+    const remote = await page.context().newPage();
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await fixture.select('slow');
+      await expect.poll(() => fixture.slowPending).toBe(true);
+      await shown('a');
+      await expect(remote.locator('.direct-curation-context')).toContainText('Editing selected photo: slow');
+      await expect(remote.getByText('The TV may still show the previous image while this selection loads.', { exact: true })).toBeVisible();
+      fixture.releaseSlow();
+    } finally { await remote.close(); }
+  }, [...landscapePhotos(), photo('slow')]],
+  ['completed transition keeps the old image behind the new one', async ({ fixture, page, shown }) => {
+    await fixture.select('slow');
+    await expect.poll(() => fixture.slowPending).toBe(true);
+    fixture.releaseSlow(); await shown('slow');
+    await expect(page.locator('.slide:not(.active)')).toHaveAttribute('aria-hidden', 'true');
+    assert.equal(await page.locator('.slide.active .single-slide-container').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(0, 0, 0)');
+  }, [...landscapePhotos(), photo('slow')]],
+  ['an ineligible current selection is removed even if still named active', async ({ fixture, page }) => {
+    const snapshot = await page.evaluate(() => structuredClone(window.__state));
+    snapshot.photosList = snapshot.photosList.filter(row => row.url !== '/fixtures/a.svg');
+    fixture.emitJob('state-sync', snapshot);
+    await expect.poll(() => page.evaluate(() => window.__state.currentFrame.primary?.url)).toBe('/fixtures/a.svg');
+    await expect(page.locator('.slide.active .single-slide-image')).toHaveCount(0);
+  }],
+  ['an ineligible pending target is never presented after loading', async ({ fixture, page }) => {
+    await fixture.select('slow');
+    await expect.poll(() => fixture.slowPending).toBe(true);
+    const snapshot = await page.evaluate(() => structuredClone(window.__state));
+    snapshot.photosList = snapshot.photosList.filter(row => row.url !== '/fixtures/slow.svg');
+    fixture.emitJob('state-sync', snapshot);
+    await expect.poll(() => page.evaluate(() => window.__state.photosList.some(row => row.url === '/fixtures/slow.svg'))).toBe(false);
+    fixture.releaseSlow(); await page.clock.fastForward(1000);
+    await expect(page.locator('.slide.active .single-slide-image')).toHaveCount(0);
+    assert.equal(fixture.count('mark-photo-broken'), 0);
+  }, [...landscapePhotos(), photo('slow')]],
+  ['a slow secondary change preserves the established primary timer', async ({ fixture, page, elapsed }) => {
+    await elapsed(INTERVAL - 100);
+    const slow = photo('slow', 'portrait');
+    fixture.state.photosList = [...fixture.state.photosList, slow];
+    fixture.collections.Fixture = [...fixture.collections.Fixture, slow];
+    const changedPair = Array.from({ length: 30 }, (_, index) => fixture.state.splitSeed + index + 1)
+      .map(splitSeed => buildSnapshot(buildDomainState({ ...fixture.state, splitSeed }, fixture.collections)))
+      .find(snapshot => snapshot.activeSecondPhoto?.url === slow.url);
+    assert.ok(changedPair, 'Fixture must select the held portrait as secondary');
+    fixture.state.splitSeed = changedPair.playback.splitSeed; fixture.broadcastStateSync();
+    await expect.poll(() => page.evaluate(() => window.__state.currentFrame.secondary?.url)).toBe('/fixtures/slow.svg');
+    await expect.poll(() => fixture.slowPending).toBe(true);
+    await expect(page.locator('.slide.active .slide-half-image')).toHaveCount(1);
+    await page.clock.fastForward(200);
+    await expect.poll(() => fixture.count('next-photo')).toBe(1);
+    fixture.releaseSlow();
+  }, [photo('p1', 'portrait'), photo('p2', 'portrait')]],
+  ['a slow single-to-split change preserves the established primary timer', async ({ fixture, page, elapsed }) => {
+    await fixture.dispatch({ type: 'patch-state', payload: { splitPortrait: false } });
+    await expect(page.locator('.slide.active .single-slide-image')).toHaveCount(1);
+    await elapsed(INTERVAL - 100);
+    const slow = photo('slow', 'portrait');
+    fixture.state.photosList = [...fixture.state.photosList, slow];
+    fixture.collections.Fixture = [...fixture.collections.Fixture, slow];
+    const changedPair = Array.from({ length: 30 }, (_, index) => fixture.state.splitSeed + index + 1)
+      .map(splitSeed => buildSnapshot(buildDomainState({ ...fixture.state, splitSeed, splitPortrait: true }, fixture.collections)))
+      .find(snapshot => snapshot.activeSecondPhoto?.url === slow.url);
+    assert.ok(changedPair, 'Fixture must select the held portrait as secondary');
+    fixture.state.splitSeed = changedPair.playback.splitSeed;
+    await fixture.dispatch({ type: 'patch-state', payload: { splitPortrait: true } });
+    await expect.poll(() => fixture.slowPending).toBe(true);
+    await expect(page.locator('.slide.active .slide-half-image')).toHaveCount(1);
+    await page.clock.fastForward(200);
+    await expect.poll(() => fixture.count('next-photo')).toBe(1);
+    fixture.releaseSlow();
+  }, [photo('p1', 'portrait'), photo('p2', 'portrait')]],
+  ['legacy string rating one remains playable as a selected primary', async ({ page, shown }) => {
+    await shown('a'); await expect(page.locator('.slide.active .single-slide-image')).toHaveCount(1);
+  }, [{ ...photo('a'), rating: '1' }]],
+  ['legacy string rating one remains playable as a selected secondary', async ({ page }) => {
+    await expect(page.locator('.slide.active .slide-half-image')).toHaveCount(2);
+  }, [photo('p1', 'portrait'), { ...photo('p2', 'portrait'), rating: '1' }]],
+  ['returning to the displayed image cancels the pending transition', async ({ fixture, page, shown }) => {
+    await fixture.select('slow');
+    await expect.poll(() => fixture.slowPending).toBe(true);
+    await fixture.select('a');
+    await shown('a');
+    fixture.releaseSlow();
+    await page.clock.fastForward(1000);
+    await shown('a');
+    assert.equal(fixture.count('mark-photo-broken'), 0);
+  }, [...landscapePhotos(), photo('slow')]],
   ['slow loading does not consume the new primary display time', async ({ fixture, page, shown, elapsed }) => {
     await elapsed(10000);
     await fixture.select('slow');
@@ -549,19 +994,295 @@ const cases = [
     await page.clock.fastForward(INTERVAL * 2);
     assert.strictEqual(fixture.count('next-photo'), 0);
   }],
-  ['a primary failure reports once and the server selects exactly one healthy replacement', async env => {
-    const { fixture, shown, elapsed } = env;
+  ['a loaded image waits for decode before replacing the previous frame', async ({ fixture, page, shown }) => {
+    await page.evaluate(() => {
+      const decode = HTMLImageElement.prototype.decode;
+      HTMLImageElement.prototype.decode = function () {
+        if (!this.src.endsWith('/fixtures/b.svg')) return decode.call(this);
+        return new Promise(resolve => { window.releaseFixtureDecode = () => resolve(decode.call(this)); });
+      };
+    });
+    await fixture.select('b');
+    await expect.poll(() => page.evaluate(() => typeof window.releaseFixtureDecode)).toBe('function');
+    await shown('a');
+    await page.evaluate(() => window.releaseFixtureDecode());
+    await shown('b');
+  }],
+  ['reduced motion disables slideshow fade and image movement', async ({ page }) => {
+    const slide = page.locator('.slide.active'), image = slide.locator('.single-slide-image');
+    await expect(slide).toHaveCSS('animation-name', 'slideFadeIn');
+    await expect(image).toHaveCSS('animation-name', 'kenBurns');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(slide).toHaveCSS('animation-name', 'none');
+    await expect(image).toHaveCSS('animation-name', 'none');
+  }, landscapePhotos(), { widgets: { animations: true } }],
+  ['the incoming slide fades over an opaque outgoing frame', async ({ fixture, page, shown }) => {
+    await page.addStyleTag({ content: '.tv-dashboard-ui { visibility: hidden; }' });
+    // Establish an opaque baseline independently of the fixture's frozen clock.
+    await page.locator('.slide.active').evaluate(slide => { slide.style.animation = 'none'; });
+    const center = await page.evaluate(() => ({ x: Math.floor(innerWidth / 2), y: Math.floor(innerHeight / 2) }));
+    const pixel = async () => [...await require('sharp')(await page.screenshot({
+      clip: { ...center, width: 1, height: 1 }
+    })).removeAlpha().raw().toBuffer()];
+    const before = await pixel();
+    assert.ok(Math.max(...before) > 48, 'fixture starts with a visibly non-black photo');
+    await fixture.select('b');
+    await shown('b');
+    await expect(page.locator('.slide:not(.active)')).toHaveCSS('opacity', '1');
+    await expect(page.locator('.slide.active')).toHaveCSS('animation-name', 'slideFadeIn');
+    const opacity = await page.locator('.slide.active').evaluate(slide => {
+      slide.style.animationDelay = '-750ms';
+      slide.style.animationPlayState = 'paused';
+      return Number(getComputedStyle(slide).opacity);
+    });
+    assert.ok(opacity > 0 && opacity < 1, 'sample is taken inside the fade');
+    const during = await pixel();
+    assert.ok(during.every((channel, i) => Math.abs(channel - before[i]) <= 5),
+      `the equal-color frame must not darken during crossfade: ${before} -> ${during}`);
+  }],
+  ['an unavailable selection keeps the eligible frame without changing curation', async env => {
+    const { fixture, page, shown } = env;
     await fixture.select('broken');
     await exhaustRetries(env);
-    await expect.poll(() => fixture.count('mark-photo-broken')).toBe(1);
-    assert.equal(fixture.events.find(({ event }) => event === 'mark-photo-broken')?.payload?.url, '/fixtures/broken.svg');
-    await expect.poll(() => fixture.state.activePhoto.url).not.toContain('broken');
-    const replacement = fixture.state.activePhoto.url.split('/').at(-1).replace('.svg', '');
-    await shown(replacement);
-    assert.strictEqual(fixture.count('next-photo'), 0);
-    await elapsed(INTERVAL - 1);
-    assert.strictEqual(fixture.count('next-photo'), 0);
+    await shown('a');
+    await expect(page.locator('.slide.active .slide-unavailable')).toHaveCount(0);
+    assert.equal(fixture.state.activePhoto.url, '/fixtures/broken.svg');
+    assert.equal(fixture.count('next-photo'), 0, 'failure does not issue an early advance');
+    assert.equal(fixture.count('mark-photo-broken'), 0);
+    assert.equal(fixture.collections.Fixture.find(row => row.url.includes('broken')).rating, 10);
+    assert.equal(fixture.collections.Fixture.find(row => row.url.includes('broken')).isBroken, undefined);
+    await page.clock.fastForward(INTERVAL + 100);
+    await expect.poll(() => fixture.count('next-photo')).toBe(1);
+    const next = fixture.state.activePhoto.url.split('/').at(-1).replace('.svg', '');
+    assert.notEqual(next, 'broken');
+    await shown(next);
   }],
+  ['restored eligibility cannot strand a removed held frame', async env => {
+    const { fixture, page } = env;
+    await fixture.select('broken');
+    await expect.poll(() => page.evaluate(() => window.retryWaits.at(-1)?.delay)).toBe(1000);
+    const saved = fixture.collections.Fixture.find(row => row.url === '/fixtures/a.svg');
+    fixture.collections.Fixture = fixture.collections.Fixture.filter(row => row.url !== saved.url);
+    fixture.state.photosList = fixture.state.photosList.filter(row => row.url !== saved.url);
+    fixture.broadcastStateSync();
+    await expect(page.locator('.slide.active .single-slide-image')).toHaveCount(0);
+    fixture.collections.Fixture.push(saved);
+    fixture.state.photosList.push({ ...saved });
+    fixture.broadcastStateSync();
+    await expect.poll(() => page.evaluate(() => window.__state.photosList.some(row => row.url === '/fixtures/a.svg'))).toBe(true);
+    await exhaustRetries(env);
+    await expect(page.locator('.slide.active .slide-unavailable')).toHaveCount(1);
+    await page.clock.fastForward(INTERVAL + 100);
+    await expect.poll(() => fixture.count('next-photo')).toBe(1);
+    assert.equal(fixture.count('mark-photo-broken'), 0);
+  }],
+  ['an unavailable first frame receives the normal interval', async env => {
+    const { fixture, page } = env;
+    await exhaustRetries(env);
+    await expect(page.locator('.slide.active .slide-unavailable')).toHaveCount(1);
+    await expect(page.locator('.slide.active .slide-unavailable')).toHaveCSS('background-image', /linear-gradient/);
+    await expect(page.locator('.slideshow-container')).toHaveCSS('background-image', /linear-gradient/);
+    assert.equal(fixture.count('next-photo'), 0);
+    await page.clock.fastForward(INTERVAL - 1000);
+    assert.equal(fixture.count('next-photo'), 0);
+    await page.clock.fastForward(1100);
+    await expect.poll(() => fixture.count('next-photo')).toBe(1);
+    assert.equal(fixture.count('mark-photo-broken'), 0);
+  }, [photo('broken'), photo('a')], {initialUnavailable:true}],
+  ['a single unavailable image retries after a normal timer tick', async env => {
+    const { fixture, page, shown } = env;
+    await exhaustRetries(env);
+    await expect(page.locator('.slide.active .slide-unavailable')).toHaveCount(1);
+    await page.route('**/fixtures/broken.svg', route => route.fulfill({
+      status: 200, contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"></svg>'
+    }));
+    await page.clock.fastForward(INTERVAL + 100);
+    await expect.poll(() => fixture.count('next-photo')).toBe(1);
+    await shown('broken');
+    assert.equal(fixture.count('mark-photo-broken'), 0);
+    assert.equal(fixture.collections.Fixture[0].isBroken, undefined);
+    assert.equal(fixture.collections.Fixture[0].rating, 10);
+  }, [photo('broken')], {initialUnavailable:true}],
+  ['a disconnected unavailable selection cannot advance or mark a photo', async env => {
+    const { fixture, page, shown } = env;
+    await fixture.select('broken');
+    await expect.poll(() => page.evaluate(() => window.retryWaits.at(-1)?.delay)).toBe(1000);
+    await page.evaluate(() => window.__socket.disconnect());
+    await exhaustRetries(env);
+    await shown('a');
+    await expect(page.locator('.slide.active .slide-unavailable')).toHaveCount(0);
+    await page.clock.fastForward(INTERVAL + 100);
+    assert.equal(fixture.count('next-photo'), 0);
+    assert.equal(fixture.count('mark-photo-broken'), 0);
+    assert.equal(fixture.collections.Fixture.find(row => row.url.includes('broken')).isBroken, undefined);
+  }],
+  ['a slow first secondary cannot start the rotation timer before a frame', async env => {
+    const { fixture, page, shown } = env;
+    await exhaustRetries(env);
+    await shown('p1');
+    await expect(page.locator('.slide.active .slide-unavailable')).toHaveCount(1);
+    assert.equal(fixture.count('next-photo'), 0);
+    await page.clock.fastForward(14000);
+    assert.equal(fixture.count('next-photo'), 0, 'first displayed frame gets its interval');
+  }, [photo('p1', 'portrait'), photo('broken', 'portrait')], {initialUnavailable:true, slideshowInterval:15000}],
+  ['an unavailable primary retains its selected split positions', async env => {
+    const { fixture, page } = env;
+    await exhaustRetries(env);
+    await expect(page.locator('.slide.active .slide-half')).toHaveCount(2);
+    await expect(page.locator('.slide.active .slide-half').nth(0).locator('.slide-unavailable')).toHaveCount(1);
+    await expect.poll(() => page.locator('.slide.active .slide-half-image').getAttribute('style')).toContain('/fixtures/p1.svg');
+    assert.equal(fixture.state.activePhoto.url, '/fixtures/broken.svg');
+    assert.equal(fixture.state.activeSecondPhoto.url, '/fixtures/p1.svg');
+    assert.equal(fixture.count('mark-photo-broken'), 0);
+    assert.equal(fixture.count('next-photo'), 0);
+  }, [photo('broken', 'portrait'), photo('p1', 'portrait')], {initialUnavailable:true}],
+  ['all unavailable photos advance only on normal timer intervals', async env => {
+    const { fixture, page } = env;
+    await exhaustRetries(env);
+    await expect(page.locator('.slide.active .slide-unavailable')).toHaveText('Image temporarily unavailable');
+    for (let tick = 1; tick <= 2; tick++) {
+      await page.clock.fastForward(INTERVAL + 100);
+      await expect.poll(() => fixture.count('next-photo')).toBe(tick);
+      await exhaustRetries(env);
+      await expect(page.locator('.slide.active .slide-unavailable')).toHaveText('Image temporarily unavailable');
+      assert.equal(fixture.count('mark-photo-broken'), 0);
+    }
+    assert.ok(fixture.collections.Fixture.every(row => row.rating === 10 && row.isBroken === undefined));
+  }, [
+    { ...photo('broken'), url: '/fixtures/broken.svg?item=one' },
+    { ...photo('broken'), url: '/fixtures/broken.svg?item=two' }
+  ], {initialUnavailable:true}],
+  ['unrelated snapshots do not restart selected-photo recovery', async env => {
+    const { fixture, page, shown } = env;
+    await fixture.select('broken');
+    await expect.poll(() => page.evaluate(() => window.retryWaits.at(-1)?.delay)).toBe(1000);
+    for (const delay of RETRY_DELAYS) {
+      await expect.poll(() => page.evaluate(() => window.retryWaits.at(-1)?.delay)).toBe(delay);
+      fixture.broadcastStateSync();
+      await page.clock.fastForward(delay);
+    }
+    await shown('a');
+    assert.equal(fixture.state.activePhoto.url, '/fixtures/broken.svg');
+    assert.equal(fixture.count('next-photo'), 0);
+    assert.equal(fixture.count('mark-photo-broken'), 0);
+  }, landscapePhotos(), {slideshowInterval:60000}],
+  ['no-op revisions from a second display do not restart a failing preload', async env => {
+    const { fixture, page } = env;
+    const healthy = await page.context().newPage();
+    await healthy.route('**/fixtures/broken.svg', route => route.fulfill({
+      status: 200, contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"></svg>'
+    }));
+    try {
+      await healthy.goto(fixture.url + '/?mode=tv', {waitUntil:'domcontentloaded'});
+      await expect.poll(() => healthy.evaluate(activeBackground)).toContain('/fixtures/broken.svg');
+      await expect.poll(() => healthy.evaluate(() => window.__socket.connected)).toBe(true);
+      const tick = async () => {
+        const previous = fixture.state.slideshowRevision;
+        const status = await healthy.evaluate(async () => (await fetch('/api/photos/next-smart', {
+          method:'POST', headers:{'content-type':'application/json'},
+          body:JSON.stringify({expectedRevision:window.__state.slideshowRevision, socketId:window.__socket.id})
+        })).status);
+        assert.equal(status, 200);
+        await expect.poll(() => page.evaluate(() => window.__state.slideshowRevision)).not.toBe(previous);
+      };
+      const finishAttemptWithRevisions = async () => {
+        for (const delay of RETRY_DELAYS) {
+          await expect.poll(() => page.evaluate(() => window.retryWaits.at(-1)?.delay)).toBe(delay);
+          await tick();
+          await page.clock.fastForward(delay);
+        }
+        await expect(page.locator('.slide.active .slide-unavailable')).toHaveText('Image temporarily unavailable');
+      };
+      await finishAttemptWithRevisions();
+      // A settled unavailable image starts a new attempt on the next tick;
+      // later no-op ticks must not cancel that second attempt either.
+      await page.evaluate(() => { window.retryWaits = []; });
+      await tick();
+      await finishAttemptWithRevisions();
+      assert.equal(fixture.count('mark-photo-broken'), 0);
+      assert.equal(fixture.collections.Fixture[0].rating, 10);
+    } finally { await healthy.close(); }
+  }, [photo('broken')], {initialUnavailable:true}],
+  ['retrying a displayed unavailable frame keeps its rotation interval', async env => {
+    const { fixture, page } = env;
+    await exhaustRetries(env);
+    await expect(page.locator('.slide.active .slide-unavailable')).toHaveText('Image temporarily unavailable');
+    const healthy = await page.context().newPage();
+    await healthy.route('**/fixtures/broken.svg', route => route.fulfill({
+      status:200, contentType:'image/svg+xml',
+      body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"></svg>'
+    }));
+    try {
+      await healthy.goto(fixture.url + '/?mode=tv', {waitUntil:'domcontentloaded'});
+      await expect.poll(() => healthy.evaluate(activeBackground)).toContain('/fixtures/broken.svg');
+      await expect.poll(() => healthy.evaluate(() => window.__socket.connected)).toBe(true);
+      let held = 0;
+      await page.route('**/fixtures/broken.svg', () => { held++; });
+      const status = await healthy.evaluate(async () => (await fetch('/api/photos/next-smart', {
+        method:'POST', headers:{'content-type':'application/json'},
+        body:JSON.stringify({expectedRevision:window.__state.slideshowRevision, socketId:window.__socket.id})
+      })).status);
+      assert.equal(status, 200);
+      await expect.poll(() => held).toBeGreaterThan(0);
+      await healthy.evaluate(() => window.__socket.disconnect());
+      await page.clock.fastForward(15001);
+      await expect.poll(() => fixture.count('next-photo')).toBe(2);
+      assert.equal(fixture.count('mark-photo-broken'), 0);
+    } finally { await healthy.close(); }
+  }, [photo('broken')], {initialUnavailable:true, slideshowInterval:15000}],
+  ['crop and title changes do not strand a pending preload', async env => {
+    const { fixture, page, shown } = env;
+    await fixture.select('broken');
+    await expect.poll(() => page.evaluate(() => window.retryWaits.at(-1)?.delay)).toBe(1000);
+    await fixture.dispatch({ type:'set-photo-crop', payload:{url:'/fixtures/broken.svg',cropPercent:70} });
+    fixture.collections.Fixture.find(row => row.url.includes('broken')).title = 'Changed while loading';
+    fixture.state.photosList.find(row => row.url.includes('broken')).title = 'Changed while loading';
+    fixture.broadcastStateSync();
+    await page.route('**/fixtures/broken.svg', route => route.fulfill({
+      status:200, contentType:'image/svg+xml',
+      body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"></svg>'
+    }));
+    await page.clock.fastForward(1000);
+    await shown('broken');
+    await expect(page.locator('.slide.active')).not.toContainText('Loading image');
+    await expect(page.locator('.photo-title')).toHaveText('Changed while loading');
+    assert.equal(fixture.count('mark-photo-broken'), 0);
+    assert.equal(fixture.state.activePhoto.cropPercent, 70);
+  }],
+  ['a lagging client cannot advance a frame it has not presented', async env => {
+    const { fixture, page } = env;
+    await fixture.select('broken');
+    await expect.poll(() => page.evaluate(() => window.retryWaits.at(-1)?.delay)).toBe(1000);
+    await page.clock.fastForward(5000);
+    const healthy = await page.context().newPage();
+    await healthy.route('**/fixtures/broken.svg', route => route.fulfill({
+      status:200, contentType:'image/svg+xml',
+      body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"></svg>'
+    }));
+    try {
+      await healthy.goto(fixture.url + '/?mode=tv', {waitUntil:'domcontentloaded'});
+      await expect.poll(() => healthy.evaluate(activeBackground)).toContain('/fixtures/broken.svg');
+      await page.clock.fastForward(10500);
+      assert.equal(fixture.state.activePhoto.url, '/fixtures/broken.svg');
+      assert.equal(fixture.count('next-photo'), 0, 'neither client reached its presented-frame interval');
+      assert.equal(fixture.count('mark-photo-broken'), 0);
+    } finally {
+      await healthy.close();
+    }
+  }, landscapePhotos(), {slideshowInterval:15000}],
+  ['late successful preload cannot replace a newer selection', async ({ fixture, page, shown }) => {
+    await fixture.select('slow');
+    await expect.poll(() => fixture.slowPending).toBe(true);
+    await fixture.select('b');
+    await shown('b');
+    fixture.releaseSlow();
+    await page.clock.fastForward(1000);
+    await shown('b');
+    assert.equal(fixture.state.activePhoto.url, '/fixtures/b.svg');
+    assert.equal(fixture.count('mark-photo-broken'), 0);
+  }, [...landscapePhotos(), photo('slow')]],
   ['cancelled preloaders never emit late broken-image reports', async env => {
     const { fixture, page, shown } = env;
     await fixture.select('broken');
@@ -572,16 +1293,6 @@ const cases = [
     assert.strictEqual(fixture.count('mark-photo-broken'), 0);
     assert.strictEqual(fixture.count('next-photo'), 0);
     await shown('b');
-  }],
-  ['unreachable hosts hold the displayed image without marking it broken', async env => {
-    const { fixture, page, shown } = env;
-    await page.route(`${fixture.url}/`, route => route.request().method() === 'HEAD' ? route.abort() : route.continue());
-    await fixture.select('broken');
-    await exhaustRetries(env);
-    await expect.poll(() => fixture.logs.some(line => line.startsWith('Holding current wallpaper'))).toBe(true);
-    await shown('a');
-    assert.strictEqual(fixture.count('mark-photo-broken'), 0);
-    assert.strictEqual(fixture.count('next-photo'), 0);
   }],
   ['secondary and layout changes do not postpone primary rotation', async ({ fixture, page, elapsed }) => {
     await elapsed(INTERVAL - 100);
@@ -600,16 +1311,23 @@ const cases = [
     await expect.poll(() => fixture.count('next-photo')).toBe(1);
   }, portraitPhotos().filter(row => !row.url.includes('broken'))],
   ['a secondary failure preserves the healthy primary', async env => {
-    const { fixture, page, elapsed } = env;
+    const { fixture, page } = env;
+    // Wait from paused fixture time: setup may already be >1s past the transition.
+    const beforeWait = await page.evaluate(() => Date.now());
+    await page.clock.fastForward(1000);
+    assert.strictEqual(await page.evaluate(() => Date.now()) - beforeWait, 1000);
+    assert.strictEqual(fixture.count('next-photo'), 0, 'the primary stays put during setup');
     // Keep only the primary and a broken portrait as pairing candidates.
-    await elapsed(1000);
     const rows = [photo('p1', 'portrait'), photo('broken', 'portrait')];
     fixture.collections.Fixture = rows;
     fixture.state.photosList = rows.map(row => ({ ...row }));
     fixture.broadcastStateSync();
     await exhaustRetries(env);
-    await expect.poll(() => fixture.count('mark-photo-broken')).toBe(1);
-    await expect.poll(() => page.locator('.slide.active .single-slide-image').getAttribute('style')).toContain('/fixtures/p1.svg');
+    await expect(page.locator('.slide.active .slide-unavailable')).toHaveCount(1);
+    assert.equal(fixture.count('mark-photo-broken'), 0);
+    assert.equal(fixture.collections.Fixture.find(row => row.url.includes('broken')).isBroken, undefined);
+    await expect.poll(() => page.locator('.slide.active .slide-half-image').getAttribute('style')).toContain('/fixtures/p1.svg');
+    assert.equal(await page.locator('.slide.active .slide-half').count(), 2, 'split frame retains both selected positions');
     assert.strictEqual(fixture.state.activePhoto.url, '/fixtures/p1.svg');
     assert.strictEqual(fixture.count('next-photo'), 0);
   }, portraitPhotos().filter(row => !row.url.includes('broken'))],
@@ -624,7 +1342,7 @@ const cases = [
 ];
 
 const cursorCases = [
-  ['active kiosk hides the cursor on the page and settings after inactivity', async ({ page }) => {
+  ['active kiosk hides the cursor and mouse movement dismisses the screensaver', async ({ fixture, page }) => {
     await page.locator('.desktop-settings-btn').evaluate(button => button.click());
     await expect(page.locator('.desktop-settings-drawer')).toHaveClass(/open/);
     await page.clock.fastForward(2999);
@@ -634,12 +1352,18 @@ const cursorCases = [
     for (const selector of ['body', '.desktop-settings-btn', '.desktop-settings-drawer']) {
       assert.strictEqual(await page.locator(selector).evaluate(element => getComputedStyle(element).cursor), 'none');
     }
+    // Pass the mount grace period before testing real kiosk dismissal.
+    await page.clock.fastForward(5000);
+    const dismissal = page.waitForResponse(response => response.url() === `${fixture.url}/api/state/screensaver` && response.request().method() === 'POST');
     await page.evaluate(() => window.dispatchEvent(new MouseEvent('mousemove', { clientX: 40, clientY: 40 })));
+    const response = await dismissal;
+    assert.deepStrictEqual(response.request().postDataJSON(), { active: false });
+    assert.ok(response.ok());
+    await expect.poll(() => fixture.state.screensaverActive).toBe(false);
+    await expect.poll(() => page.evaluate(() => window.__state.screensaverActive)).toBe(false);
     await expect(page.locator('body')).not.toHaveClass(/hide-cursor/);
-    await page.clock.fastForward(2999);
+    await page.clock.fastForward(3000);
     await expect(page.locator('body')).not.toHaveClass(/hide-cursor/);
-    await page.clock.fastForward(1);
-    await expect(page.locator('body')).toHaveClass(/hide-cursor/);
   }, { screensaverActive: true }],
   ['activation rearms the kiosk cursor timer and deactivation restores the page', async ({ fixture, page }) => {
     await page.clock.fastForward(4000);
@@ -1153,7 +1877,8 @@ const policyCases = [
     fixture.broadcastStateSync();
     const google = remote.locator('.pool-lifecycle-card').filter({ hasText: 'Google Photos' });
     await google.locator('summary').click();
-    await expect(google.getByText('Its visible feed can change', { exact: false })).toBeVisible();
+    await expect(google.getByText('A retained entry may still be hidden', { exact: false })).toBeVisible();
+    await expect(google.getByText('Older backends or a rollback may not provide this protection', { exact: false })).toBeVisible();
     release();
     await expect(card.getByRole('button', { name: 'Save changes' })).toBeEnabled();
     await expect(target).toHaveValue('160');
@@ -1768,12 +2493,19 @@ async function runPoolDeletionSafety(browser) {
     fixture.state.searchKeywords = { Fixture: ['fixture'], Other: ['other'] };
     fixture.collections.Other = [{ url: '/fixtures/other.svg', title: 'Other' }];
     const remote = await page.context().newPage();
-    remote.on('dialog', dialog => dialog.accept());
+    const confirmations = []; let cancelFirst = true, deleteRequests = 0;
+    remote.on('dialog', dialog => {
+      confirmations.push(dialog.message());
+      if (cancelFirst) { cancelFirst = false; return dialog.dismiss(); }
+      return dialog.accept();
+    });
     let readFails = false, loseReceipt = false;
     await remote.route('**/api/pools', route => readFails
       ? route.fulfill({ status: 503, json: { error: 'fixture read failure' } }) : route.continue());
     await remote.route('**/api/pools/Fixture', async route => {
-      if (route.request().method() !== 'DELETE' || !loseReceipt) return route.continue();
+      if (route.request().method() !== 'DELETE') return route.continue();
+      deleteRequests++;
+      if (!loseReceipt) return route.continue();
       await route.fetch();
       return route.fulfill({ status: 503, json: { error: 'fixture lost receipt' } });
     });
@@ -1786,6 +2518,12 @@ async function runPoolDeletionSafety(browser) {
       disk.feeds.Other = [{ url: '/fixtures/other.svg', title: 'Other' }];
       disk.feeds.Fixture.push({ ...disk.feeds.Fixture[0] });
       fixture.writePersistedFixture(disk);
+      await remove.click();
+      assert.match(confirmations[0],/saved entries and scores/i);
+      assert.match(confirmations[0],/manual feeds.*unavailable.*missing references.*checked/i);
+      assert.match(confirmations[0],/cannot be undone/i);
+      assert.equal(deleteRequests,0,'cancelled confirmation never sends DELETE');
+      assert.deepEqual(fixture.readPersisted(),disk);
       await remove.click();
       await expect(remote.getByText(/Deletion of .Fixture. was not confirmed/)).toBeVisible();
       await expect(remove).toBeDisabled();
@@ -3439,9 +4177,27 @@ async function runGooglePickerSetupUX(browser) {
       await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
       await remote.getByRole('button',{name:'Focus Google Photos Picker',exact:true}).click();
       const picker=remote.locator('.image-feeds-google form[action="/api/auth/google/picker"]');
-      await expect(picker.getByRole('button',{name:'Choose photos in Google Photos'})).toBeVisible();
+      const choose=picker.getByRole('button',{name:'Choose photos in Google Photos'});
+      await expect(choose).toBeVisible();
+      const identityWarning=remote.locator('#google-account-identity-warning');
+      await expect(identityWarning).toContainText('Use the same Google account as before');
+      await expect(identityWarning).toContainText('If IDs overlap');
+      await expect(identityWarning).toContainText('cannot verify which account older Google data belongs to');
+      await expect(identityWarning).toContainText('cached image bytes, private notes or manual-feed references');
+      await expect(identityWarning).toContainText('This warning does not prevent that');
+      await expect(choose).toHaveAccessibleDescription(/cannot verify which account/);
+      fixture.emitJob('google-photos-import-result',{ok:false,message:'PRIVATE fixture detail'});
+      await expect(remote.getByRole('alert').filter({hasText:'A sync was not confirmed'})).toContainText('Some changes may already be saved');
+      await expect(remote.locator('.image-feeds-google')).not.toContainText('PRIVATE fixture detail');
+      await expect(remote.locator('.image-feeds-google')).toContainText('Quick import applies the configured retention policy');
+      fixture.emitJob('google-photos-import-result',{ok:false,reviewRequired:true,message:'PRIVATE fixture detail'});
+      await expect(remote.getByRole('alert').filter({hasText:'existing history and need review'})).toContainText('Check the Gallery');
+      await expect(remote.locator('.image-feeds-google')).not.toContainText('PRIVATE fixture detail');
+      fixture.emitJob('google-photos-import-result',{ok:true});
+      await expect(remote.getByRole('status').filter({hasText:'A sync finished'})).toContainText('downloads may still be in progress');
       const recovery=remote.locator('.image-feeds-google .google-picker-form').filter({has:remote.getByRole('button',{name:'Recover missing images'})});
       await expect(recovery).toContainText('keeps every existing library entry and file');
+      await expect(recovery.getByRole('button',{name:'Recover missing images'})).toHaveAccessibleDescription(/cannot verify which account/);
       await remote.context().route('https://photos.google.com/picker/fixture/autoclose',route=>route.fulfill({status:200,contentType:'text/html',body:'<h1>Fixture recovery Picker</h1>'}));
       const [recoveryPopup]=await Promise.all([remote.waitForEvent('popup'),recovery.getByRole('button',{name:'Recover missing images'}).click()]);
       await expect(recoveryPopup.getByRole('heading',{name:'Fixture recovery Picker'})).toBeVisible();
@@ -3463,18 +4219,24 @@ async function runGooglePickerSetupUX(browser) {
       await expect(popup.getByRole('heading',{name:'Fixture Picker'})).toBeVisible();assert.equal(pickerMethod,'POST');await popup.close();
       await remote.context().unroute('**/api/auth/google/picker');
       const form=remote.locator('.image-feeds-google form:has(#google-picker-client-id)'),id=form.getByLabel('Client ID',{exact:true}),secret=form.getByLabel('Client secret',{exact:true}),submit=form.getByRole('button',{name:'Set up Google Photos Picker'});
-      await expect(id).toBeVisible();await expect(secret).toBeVisible();await submit.click();
+      await expect(id).toBeVisible();await expect(secret).toBeVisible();
+      await expect(submit).toHaveAccessibleDescription(/cannot verify which account/);await submit.click();
       await expect(form.getByRole('alert')).toContainText('Enter both');assert.equal(writes,0);await expect(id).toHaveAttribute('aria-invalid','true');
       await id.fill('fixture-id');await expect(form.getByText('Enter both',{exact:false})).toHaveCount(0);await secret.fill('fixture-secret');
       for(const width of [320,1280]){await remote.setViewportSize({width,height:900});for(const input of [id,secret,submit]){const b=await input.boundingBox();assert(b.width>=44&&b.height>=44);}}
       await remote.setViewportSize({width:320,height:900});await remote.addStyleTag({content:'html{font-size:200% !important}'});
+      await identityWarning.scrollIntoViewIfNeeded();
+      const warningBox=await identityWarning.boundingBox();assert(warningBox.x>=0&&warningBox.x+warningBox.width<=320);
+      assert(await identityWarning.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
       await remote.keyboard.press('Tab');for(const input of [id,secret,submit]){await input.scrollIntoViewIfNeeded();await input.focus();const b=await input.boundingBox();assert(b.x>=0&&b.x+b.width<=320);assert(await input.evaluate(el=>getComputedStyle(el).outlineStyle!=='none'));}
       assert(await form.evaluate(el=>el.scrollWidth<=el.clientWidth+1));await form.screenshot({path:path.join(captureDirectory,'google-setup-text200.png')});
       await submit.click();await expect.poll(()=>writes).toBe(1);await expect(form).toHaveAttribute('aria-busy','true');await expect(id).toBeDisabled();
       await form.evaluate(el=>el.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));assert.equal(writes,1,'pending submission cannot duplicate');
-      await held.fulfill({status:503,json:{error:'Fixture refusal'}});held=null;await expect(form.getByRole('alert')).toContainText('not confirmed');
+      await held.fulfill({status:503,json:{error:'Fixture refusal'}});held=null;await expect(form.getByRole('alert')).toContainText('not confirmed; it may have been saved');
+      await expect(form.getByRole('alert')).toContainText('Do not restart');
       await expect(id).toHaveValue('fixture-id');await expect(secret).toHaveValue('fixture-secret');await expect(id).toBeEnabled();assert.equal(login,0);
-      mode='false';await submit.click();await expect(form.getByRole('alert')).toContainText('not confirmed');assert.equal(writes,2);assert.equal(login,0);
+      mode='false';await submit.click();await expect(form.getByRole('alert')).toContainText('not confirmed. Your entries are kept');assert.equal(writes,2);assert.equal(login,0);
+      await expect(form.getByRole('alert')).toContainText('Do not restart');
       for (const phase of ['headers','body']) {
         await remote.evaluate(phase=>{
           const original=window.fetch;window.__restoreCredentialFetch=()=>{window.fetch=original;};window.__credentialCalls=0;
@@ -3487,6 +4249,7 @@ async function runGooglePickerSetupUX(browser) {
         },phase);
         await submit.click();await expect.poll(()=>remote.evaluate(()=>typeof window.__releaseCredential)).toBe('function');
         await remote.clock.fastForward(15001);await expect(form.getByRole('alert')).toContainText('not confirmed');await expect(id).toBeEnabled();
+        await expect(form.getByRole('alert')).toContainText('Do not restart');
         assert.equal(await remote.evaluate(()=>window.__credentialSignal.aborted),true);assert.equal(await remote.evaluate(()=>window.__credentialCalls),1);
         await remote.evaluate(()=>{window.__releaseCredential();delete window.__releaseCredential;window.__restoreCredentialFetch();});await remote.clock.runFor(32);
         assert.equal(login,0,'late '+phase+' completion must not navigate or retry');
@@ -3496,7 +4259,9 @@ async function runGooglePickerSetupUX(browser) {
       await held.fulfill({status:200,json:{success:true}});held=null;await remote.clock.runFor(32);assert.equal(login,0,'late success must not navigate after leaving Image Feeds');
       await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
       await expect(form.getByRole('status')).toContainText('Credentials saved');
-      await form.getByRole('link',{name:'Continue to Google authorization'}).click();await expect.poll(()=>login).toBe(1);
+      const continueLogin=form.getByRole('link',{name:'Continue to Google authorization'});
+      await expect(continueLogin).toHaveAccessibleDescription(/cannot verify which account/);
+      await continueLogin.click();await expect.poll(()=>login).toBe(1);
       await expect(remote.getByRole('heading',{name:'Fixture authorization boundary'})).toBeVisible();
       await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
       await id.fill('fixture-id');await secret.fill('fixture-secret');mode='success';await submit.click();
@@ -3787,7 +4552,448 @@ async function runFeedSourceSetup(browser) {
   console.log('PASS: scoped source setup direct toggle, recoverable parameter edits and honest runtime receipts without obsolete retry');
 }
 
+// Disposable provider/owner replies for the private review UI; no provider is contacted.
+const pickerReviewFixture = (() => {
+  const crypto=require('node:crypto'), digest=value=>crypto.createHash('sha256').update(value).digest('hex');
+  const items=['NEW_FIXTURE','EXIST_A','EXIST_B','MISSING_FIXTURE','ROWLESS_FIXTURE','LOCAL_COLLISION'].map(id=>({id,type:'PHOTO',mediaFile:{baseUrl:`https://lh3.googleusercontent.com/${id}`,mimeType:'image/jpeg'}}));
+  const calls={batch:0,finished:0,associations:[],downloads:0,uncertain:false,hold:false,started:false,release:null,holdPreview:false,previewStarted:false,releasePreview:null};
+  const preview=async color=>require('sharp')({create:{width:512,height:256,channels:3,background:color}}).jpeg().toBuffer();
+  const service={
+    async withPickerReviewItems(_session,options){if(calls.hold){calls.started=true;await new Promise(resolve=>{calls.release=resolve;});}try{return options.observeSelected(items);}finally{calls.finished++;}},
+    appendReviewedNewMediaItems(_items,_session,_epoch,protectedIds){
+      calls.batch++;assert(protectedIds.has('EXIST_A'));assert(protectedIds.has('EXIST_B'));assert(protectedIds.has('MISSING_FIXTURE'));assert(protectedIds.has('ROWLESS_FIXTURE'));assert(protectedIds.has('LOCAL_COLLISION'));
+      if(calls.uncertain)throw new Error('synthetic uncertain publication');
+      return {rows:[{id:'NEW_FIXTURE'}],reviewIndexes:[1,2,3,4,5],nonPhotos:0};
+    },
+    async downloadSyncMediaItems(){calls.downloads++;},
+    async getPickerReviewPreview(_session,index,options){
+      if(calls.holdPreview){calls.previewStarted=true;await new Promise(resolve=>{calls.releasePreview=resolve;});}
+      const item=items[index],image=await preview('#4488cc');
+      options.observeSelected({id:item.id,providerDigest:digest(JSON.stringify(item)),previewDigest:digest(image)},item,image);
+      return {index,total:items.length,preview:image};
+    },
+    async fetchLocalReviewThumbnail(_id,options){const image=await preview('#cc8844');options.observeInput(digest(image));return image;},
+    associateReviewedExistingMediaItem(item,_session,_epoch,_row,observedDigest){calls.associations.push({id:item.id,observedDigest});return {id:item.id};}
+  };
+  const inventory=callback=>callback({status:'available',complete:true,localIds:[],googleIds:['EXIST_A','EXIST_B','MISSING_FIXTURE','ROWLESS_FIXTURE']},{
+    list:()=>({complete:true,feeds:[{id:'fixture-feed'}]}),
+    read:()=>({id:'fixture-feed',name:'Family fixture',playbackEnabled:false,members:[{source:'google',id:'EXIST_A'},{source:'google',id:'EXIST_B'},{source:'google',id:'MISSING_FIXTURE'},{source:'google',id:'ROWLESS_FIXTURE'}]})});
+  const comment=photo=>{const id=decodeURIComponent(photo.url.split('/').pop());return {key:`google:${id}`,comment:id==='EXIST_A'?'PRIVATE_NOTE':'',precondition:'exact-comment-v1'};};
+  const google=id=>({cache:id==='ROWLESS_FIXTURE'?null:{id,url:`/api/google-photos/media/${id}?w=2560&h=1440`},media:id==='MISSING_FIXTURE'?{status:'absent'}:{status:'nonempty',stamp:['1','2','3','4','5']}});
+  return {service,inventory,comment,google,keys:()=>new Set(['google:EXIST_A']),localIds:()=>new Set(['LOCAL_COLLISION']),calls};
+})();
+
 const galleryCases = [
+  ['stalled local-cache preview releases feed controls for retry', async ({page,fixture}) => {
+    const id='11111111-1111-4111-8111-111111111111', requestId='22222222-2222-4222-8222-222222222222';
+    fixture.manualDb.prepare('INSERT INTO manual_feeds (id,name,name_key,request_id,request_hash,playback_enabled) VALUES (?,?,?,?,?,0)')
+      .run(id,'Timeout fixture','timeout fixture',requestId,'synthetic');
+    fixture.manualDb.prepare('INSERT INTO manual_feed_members (feed_id,ordinal,source,source_id) VALUES (?,0,?,?)')
+      .run(id,'google','cache-one');
+    fixture.manualControl.cache={'cache-one':'nonempty'};
+    const beforeCategory=fixture.state.currentCategory, remote=await page.context().newPage();
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByText('Saved manual feeds',{exact:true}).click();
+      const feed=creator.locator('li').filter({hasText:'Timeout fixture'}).first();
+      await feed.getByRole('button',{name:'Check references for Timeout fixture'}).click();
+      await expect(feed.getByRole('status')).toContainText('1 of 1 references resolved');
+      const check=feed.getByRole('button',{name:'Check local cache for Timeout fixture'});
+      await expect(check).toBeVisible();
+      let stalled;
+      await remote.route('**/api/admin/manual-feeds/*/cache',route=>{stalled=route;});
+      await check.click();await expect.poll(()=>Boolean(stalled)).toBe(true);
+      await remote.clock.fastForward(10001);
+      await expect(feed.getByRole('status')).toContainText('Local cache status unavailable.');
+      await expect(check).toBeEnabled();
+      await stalled.abort().catch(()=>{});await remote.unroute('**/api/admin/manual-feeds/*/cache');
+      await check.click();
+      await expect(feed.getByRole('status')).toContainText('1 of 1 references have nonempty local cache files');
+      assert.equal(fixture.state.currentCategory,beforeCategory,'cache check and retry never select playback');
+    } finally {await remote.close();}
+  }, undefined, {manualFeeds:true,googlePhotos:[{id:'cache-one',url:'/api/google-photos/media/cache-one?w=2560&h=1440',title:'Cache fixture'}]}],
+  ['a row save keeps its failed-announcement warning visible', async ({page,fixture}) => {
+    fixture.collections.Fixture[1].loved=true;
+    fixture.writePersistedFixture({feeds:structuredClone(fixture.collections),settings:{preserved:true}});
+    const remote=await page.context().newPage();
+    let refreshes=0, saves=0;
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByRole('button',{name:'Open b',exact:true}).click();
+      const editor=remote.getByRole('dialog',{name:'Collection image inspector'}).getByRole('region',{name:'Single-image curation',exact:true});
+      await editor.getByText('Edit one observed local row',{exact:true}).click();
+      await editor.getByRole('button',{name:'Load / review individual rows'}).click();
+      const row=editor.getByLabel('Select observed row'),score=editor.getByLabel('Row score');
+      await expect(row).toBeEnabled();await row.selectOption('0');await score.selectOption('7');
+      await remote.route('**/api/admin/permanent-gallery?*',route=>{refreshes++;return route.continue();});
+      await remote.route('**/api/admin/photo-occurrence',async route=>{
+        if(route.request().method()!=='PATCH')return route.continue();
+        saves++;
+        await route.fulfill({status:200,json:{saved:true,failedAnnouncements:['state-sync']}});
+      });
+      await editor.getByRole('button',{name:'Save this row'}).click();
+      await expect.poll(()=>saves).toBe(1);
+      console.log('CONTROL: simulated save returned a failed-announcement warning');
+      await expect(editor.getByRole('alert')).toContainText('Saved, but some updates were not announced.');
+      await remote.waitForTimeout(300);
+      await expect(editor.getByRole('alert')).toBeVisible();
+      assert.equal(refreshes,0,'failed announcement must not hide its warning behind a refresh');
+    } finally {await remote.close();}
+  }],
+  ['unavailable Google review closes the blank popup before provider selection', async ({page,fixture}) => {
+    const remote=await page.context().newPage();
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Focus Google Photos Picker',exact:true}).click();
+      const review=remote.getByRole('region',{name:'Review Google Photos selection'});
+      const [popup]=await Promise.all([remote.waitForEvent('popup'),review.getByRole('button',{name:'Choose photos with review'}).click()]);
+      await expect(review.getByRole('status')).toContainText('Reviewed import is unavailable. Check manual-feed setup or try again. No photos were selected.');
+      await expect.poll(()=>popup.isClosed()).toBe(true);
+      await expect(review.getByRole('button',{name:'Choose photos with review'})).toBeVisible();
+    } finally {await remote.close();}
+  }],
+  ['private Picker review adds new items and explicitly compares overlaps', async ({page,fixture}) => {
+    const remote=await page.context().newPage(),control=pickerReviewFixture.calls;
+    await page.context().route('https://photos.google.com/picker/fixture/autoclose',route=>route.fulfill({status:200,contentType:'text/html',body:'<h1>Fixture Picker</h1>'}));
+    try {
+      await remote.setViewportSize({width:320,height:720});await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Focus Google Photos Picker',exact:true}).click();
+      const review=remote.getByRole('region',{name:'Review Google Photos selection'});
+      await expect(review).toContainText('does not perform the older automatic disk cleanup');
+      const [popup]=await Promise.all([remote.waitForEvent('popup'),review.getByRole('button',{name:'Choose photos with review'}).click()]);
+      await expect(popup.getByRole('heading',{name:'Fixture Picker'})).toBeVisible();await popup.close();
+      await review.getByRole('button',{name:'Finished choosing photos'}).click();
+      await expect(review).toContainText('1 new photo recorded');await expect(review).toContainText('Downloads are pending');
+      control.holdPreview=true;await review.getByRole('button',{name:'Review selection 2'}).click();
+      await expect.poll(()=>control.previewStarted).toBe(true);
+      const oldLimit=remote.evaluate(()=>new Promise(resolve=>{
+        window.__reviewTimeoutProbeArmed=true;
+        window.__socket.timeout(15000).emit('synthetic-no-ack',error=>resolve(Boolean(error)));
+      }));
+      await expect.poll(()=>remote.evaluate(()=>window.__reviewTimeoutProbeArmed===true)).toBe(true);
+      await remote.clock.fastForward(16000);assert.equal(await oldLimit,true,'the old 15-second socket deadline actually elapsed');
+      await expect(review.getByRole('status')).toContainText('Loading comparison');
+      control.holdPreview=false;control.releasePreview();
+      await expect(review.getByAltText('Selected Google photo preview')).toBeVisible();await expect(review.getByAltText('Existing local photo preview')).toBeVisible();
+      assert.equal(await review.locator('.google-review-previews').evaluate(element=>element.scrollWidth <= element.clientWidth+1),true,'previews fit a narrow viewport');
+      await expect(review).toContainText('A private note already exists');await expect(review).toContainText('Family fixture, position 1');
+      assert.doesNotMatch(await review.textContent(),/PRIVATE_NOTE|EXIST_A|googleusercontent/);
+      control.previewStarted=false;control.holdPreview=true;
+      await review.getByRole('button',{name:'Associate with existing photo'}).click();
+      await expect.poll(()=>control.previewStarted).toBe(true);await remote.clock.fastForward(16000);
+      await expect(review.getByRole('status')).toContainText('Saving selection');
+      control.holdPreview=false;control.releasePreview();
+      await expect(review).toContainText('Google Photos · retained cache');assert.equal(control.associations.length,1);
+      assert.equal(control.associations[0].id,'EXIST_A');assert.match(control.associations[0].observedDigest,/^[a-f0-9]{64}$/);
+      await review.getByRole('button',{name:'Skip this selection'}).click();
+      await review.getByRole('button',{name:'Review selection 4'}).click();
+      await expect(review).toContainText('No previous local image is available to compare');
+      const missing=review.getByRole('button',{name:'Associate missing image source'});await expect(missing).toBeDisabled();
+      await review.getByLabel('I understand the old image cannot be compared.').check();await missing.click();
+      await review.getByRole('button',{name:'Review selection 5'}).click();
+      await expect(review).toContainText('No prior Google source record exists');
+      await review.getByRole('button',{name:'Associate with existing photo'}).click();
+      await review.getByRole('button',{name:'Review selection 6'}).click();
+      await expect(review).toContainText('A saved local collection may refer to this Google photo');
+      await expect(review.getByRole('button',{name:'Associate with existing photo'})).toHaveCount(0);
+      await review.getByRole('button',{name:'Skip this selection'}).click();await expect(review).toContainText('no more selections');
+      assert.equal(control.associations.length,3);assert.deepEqual(control.associations[1],{id:'MISSING_FIXTURE',observedDigest:'absent'});
+      assert.equal(control.associations[2].id,'ROWLESS_FIXTURE');
+      assert.equal(control.batch,1);assert.equal(control.downloads,1);await review.getByRole('button',{name:'Close review'}).click();
+      control.uncertain=true;
+      const [second]=await Promise.all([remote.waitForEvent('popup'),review.getByRole('button',{name:'Choose photos with review'}).click()]);
+      await expect(second.getByRole('heading',{name:'Fixture Picker'})).toBeVisible();await second.close();
+      await review.getByRole('button',{name:'Finished choosing photos'}).click();
+      await expect(review.getByRole('alert')).toContainText('may have completed');
+      assert.equal(control.batch,2);assert.equal(control.downloads,1);assert.equal(control.associations.length,3);
+      await review.getByRole('button',{name:'Close review'}).click();
+      await expect(review.getByRole('status')).toContainText('Check Gallery');assert.equal(control.batch,2);
+      control.uncertain=false;control.hold=true;
+      const [third]=await Promise.all([remote.waitForEvent('popup'),review.getByRole('button',{name:'Choose photos with review'}).click()]);
+      await expect(third.getByRole('heading',{name:'Fixture Picker'})).toBeVisible();await third.close();
+      await review.getByRole('button',{name:'Finished choosing photos'}).click();await expect.poll(()=>control.started).toBe(true);
+      await review.getByRole('button',{name:'Close review'}).click();
+      await expect(review.getByRole('status')).toContainText('may have completed');control.release();
+      await expect.poll(()=>control.finished).toBe(3);assert.equal(control.batch,2);assert.equal(control.downloads,1);assert.equal(control.associations.length,3);
+    } finally {control.release?.();control.releasePreview?.();await remote.close();await page.context().unroute('https://photos.google.com/picker/fixture/autoclose');}
+  }, undefined, {reviewFixture:pickerReviewFixture}],
+  ['pending Google source decision requires explicit fresh review and no automatic replay', async ({page,fixture}) => {
+    const remote=await page.context().newPage(), url='/api/google-photos/media/FIXTURE?w=2560&h=1440';
+    const revision='a'.repeat(64), requests=[];let pending=true, missing=false, created=false, undoAvailable=true, reads=0, releaseHeld, startedHeld;
+    const held=new Promise(resolve=>{releaseHeld=resolve;}),began=new Promise(resolve=>{startedHeld=resolve;});
+    await remote.route('**/api/google-photos/**',route=>route.fulfill({status:200,contentType:'image/png',
+      body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZ0AAAAASUVORK5CYII=','base64')}));
+    await remote.route('**/api/admin/google-photos/review-status',route=>{
+      assert.deepEqual(route.request().postDataJSON(),{url});reads++;
+      return route.fulfill({status:200,json:pending?{pending:true,revision,...(missing?{missing:true}:{}),...(created?{created:true,undoAvailable}:{})}:{pending:false}});
+    });
+    await remote.route('**/api/admin/google-photos/review-resolve',async route=>{
+      const body=route.request().postDataJSON();assert.equal(body.url,url);assert.equal(body.revision,revision);requests.push(body.choice);
+      if(requests.length===1)return route.fulfill({status:409,json:{ok:false}});
+      pending=false;
+      if(requests.length===4){startedHeld();await held;return route.fulfill({status:200,json:{ok:true}}).catch(()=>{});}
+      return route.fulfill(requests.length===2?{status:503,json:{ok:false,uncertain:true}}:{status:200,json:missing?{ok:true,localStatus:'pending',feedStatus:'not-selected'}:{ok:true}});
+    });
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library',{exact:true}).selectOption('google-cache');
+      await expect(gallery.locator('p[role="status"]')).toContainText('Page 1 of 2');
+      await expect(gallery.getByRole('button',{name:'Open Pending fixture',exact:true})).toHaveCount(0);
+      await openGalleryFilters(gallery);
+      await gallery.getByLabel('Sort images',{exact:true}).selectOption('review');
+      const pendingPhoto=gallery.getByRole('button',{name:'Open Pending fixture',exact:true});
+      await expect(pendingPhoto).toBeVisible();
+      await expect(pendingPhoto).toHaveAccessibleDescription(/Source decision pending/);
+      await expect(gallery.locator('.permanent-gallery-grid li').first()).toContainText('Pending fixture');
+      await gallery.getByLabel('Library',{exact:true}).selectOption('local:Fixture');
+      await expect(gallery.getByLabel('Sort images',{exact:true})).toHaveValue('stored');
+      await expect(gallery.getByLabel('Sort images',{exact:true}).locator('option[value="review"]')).toHaveCount(0);
+      await expect(gallery.getByRole('button',{name:'Open a',exact:true})).toBeVisible();
+      await gallery.getByLabel('Library',{exact:true}).selectOption('google-cache');
+      await expect(gallery.locator('p[role="status"]')).toContainText('Page 1 of 2');
+      await gallery.getByLabel('Sort images',{exact:true}).selectOption('review');
+      await pendingPhoto.click();
+      const review=gallery.getByRole('region',{name:'Google source decision'});
+      await expect(review).toBeVisible();assert.equal(reads,0);assert.deepEqual(requests,[]);
+      await review.getByRole('button',{name:'Review source decision'}).click();
+      await expect(review.getByRole('button',{name:'Restore previous source'})).toBeVisible();
+      await review.getByRole('button',{name:'Restore previous source'}).click();
+      await expect(review.getByRole('alert')).toContainText('changed');assert.equal(reads,1);
+      await review.getByRole('button',{name:'Check current status'}).click();
+      await review.getByRole('button',{name:'Keep new source'}).click();
+      await expect(review.getByRole('alert')).toContainText('may have completed');
+      assert.equal(reads,2);assert.deepEqual(requests,['undo','keep']);
+      await review.getByRole('button',{name:'Check current status'}).click();
+      await expect(review.getByRole('status')).toContainText('No pending decision');assert.equal(reads,3);
+      pending=true;await review.getByRole('button',{name:'Refresh Gallery'}).click();
+      const refreshed=gallery.getByRole('region',{name:'Google source decision'});
+      await refreshed.getByRole('button',{name:'Review source decision'}).click();
+      await refreshed.getByRole('button',{name:'Restore previous source'}).click();
+      await expect(refreshed.getByRole('status')).toContainText('local image was not changed');
+      assert.deepEqual(requests,['undo','keep','undo']);assert.equal(reads,4);
+      pending=true;await refreshed.getByRole('button',{name:'Refresh Gallery'}).click();
+      const beforeLeave=gallery.getByRole('region',{name:'Google source decision'});
+      await beforeLeave.getByRole('button',{name:'Review source decision'}).click();
+      await beforeLeave.getByRole('button',{name:'Keep new source'}).click();await began;
+      await gallery.getByRole('button',{name:'Back to Gallery',exact:true}).click();
+      await expect(beforeLeave).toHaveCount(0);releaseHeld();
+      await gallery.getByRole('button',{name:'Open Pending fixture',exact:true}).click();
+      const afterLeave=gallery.getByRole('region',{name:'Google source decision'});
+      await expect(afterLeave.getByRole('button',{name:'Review source decision'})).toBeVisible();
+      assert.equal(reads,5);assert.deepEqual(requests,['undo','keep','undo','keep']);
+      await afterLeave.getByRole('button',{name:'Review source decision'}).click();
+      await expect(afterLeave.getByRole('status')).toContainText('No pending decision');
+      assert.equal(reads,6);assert.deepEqual(requests,['undo','keep','undo','keep']);
+      pending=true;missing=true;await afterLeave.getByRole('button',{name:'Refresh Gallery'}).click();
+      const missingReview=gallery.getByRole('region',{name:'Google source decision'});
+      await missingReview.getByRole('button',{name:'Review source decision'}).click();
+      await expect(missingReview).toContainText('old local image is missing');
+      await missingReview.getByRole('button',{name:'Keep new source'}).click();
+      await expect(missingReview.getByRole('status')).toContainText('Download is pending');
+      assert.deepEqual(requests,['undo','keep','undo','keep','keep']);
+      pending=true;missing=false;created=true;undoAvailable=false;await missingReview.getByRole('button',{name:'Refresh Gallery'}).click();
+      const rowlessReview=gallery.getByRole('region',{name:'Google source decision'});
+      await rowlessReview.getByRole('button',{name:'Review source decision'}).click();
+      await expect(rowlessReview).toContainText('new record has later edits');
+      await rowlessReview.getByText('Remove new source record',{exact:true}).click();
+      await expect(rowlessReview).toContainText('manual feed referring to this photo may show it as unavailable');
+      await expect(rowlessReview.getByRole('button',{name:'Confirm removal of source record'})).toBeDisabled();
+      await rowlessReview.getByRole('button',{name:'Keep new source'}).click();
+      await expect(rowlessReview.getByRole('status')).toContainText('Source decision saved');
+      assert.deepEqual(requests,['undo','keep','undo','keep','keep','keep']);
+      pending=true;undoAvailable=true;await rowlessReview.getByRole('button',{name:'Refresh Gallery'}).click();
+      const confirmReview=gallery.getByRole('region',{name:'Google source decision'});
+      await confirmReview.getByRole('button',{name:'Review source decision'}).click();
+      await expect(confirmReview.locator('details button')).toBeHidden();
+      await confirmReview.getByText('Remove new source record',{exact:true}).click();
+      await expect(confirmReview).toContainText('references added since the comparison');
+      assert.deepEqual(requests,['undo','keep','undo','keep','keep','keep']);
+      await confirmReview.getByRole('button',{name:'Confirm removal of source record'}).click();
+      await expect(confirmReview.getByRole('status')).toContainText('Source decision saved');
+      assert.deepEqual(requests,['undo','keep','undo','keep','keep','keep','undo']);
+    } finally { releaseHeld(); await remote.close(); }
+  }, undefined, {googlePhotos:[...Array.from({length:25},(_,index)=>({url:`/api/google-photos/media/OTHER${index}?w=2560&h=1440`,title:`Other fixture ${index}`,source:'google_photos',loved:false})),
+    {url:'/api/google-photos/media/FIXTURE?w=2560&h=1440',title:'Pending fixture',source:'google_photos',loved:true,
+    __luminaGoogleSourceUndoV1:{before:{private:'SYNTHETIC_PRIVATE'}}}]}],
+  ['gallery rejects mismatched scope and filter replies without writes', async ({page,fixture}) => {
+    fixture.collections.QueryCheck = [{...photo('query-check'),title:'Query check',rating:1,isBroken:true}];
+    const before=structuredClone(fixture.collections), writes=[], remote=await page.context().newPage();
+    remote.on('request',request=>{if(new URL(request.url()).pathname.startsWith('/api/') && !['GET','HEAD'].includes(request.method())) writes.push(request.method());});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library',{exact:true}).selectOption('local:QueryCheck');
+      await expect(gallery.getByRole('button',{name:'Open Query check',exact:true})).toBeVisible();
+      let changed='scope';
+      await remote.route('**/api/admin/permanent-gallery?*',async route=>{
+        const response=await route.fetch(), body=await response.json();
+        const values={scope:'local:Other',sort:'title',membership:'true',score:'1',exclusion:'broken',q:'other',privateCommentSearch:true};
+        body[changed]=values[changed];
+        await route.fulfill({response,json:body});
+      });
+      const errors={scope:'library or sort',sort:'library or sort',membership:'Membership filter',
+        score:'Saved-score or exclusion',exclusion:'Saved-score or exclusion',q:'search or page',privateCommentSearch:'Private comment search'};
+      for (changed of Object.keys(errors)) {
+        const reply=remote.waitForResponse(response=>new URL(response.url()).pathname==='/api/admin/permanent-gallery');
+        await gallery.getByRole('button',{name:'Search images',exact:true}).click();
+        await reply;
+        await expect(gallery.getByRole('alert')).toContainText(errors[changed]);
+        // Last-known results may remain visible, but the rejected response is never accepted.
+        await expect(gallery.getByRole('button',{name:'Retry collection',exact:true})).toBeVisible();
+      }
+      await remote.unroute('**/api/admin/permanent-gallery?*');
+      await gallery.getByRole('button',{name:'Retry collection',exact:true}).click();
+      await expect(gallery.getByRole('button',{name:'Open Query check',exact:true})).toBeVisible();
+      assert.deepEqual(fixture.collections,before);assert.deepEqual(writes,[]);assert.equal(fixture.persistence.collections.length,0);
+    } finally {await remote.close();}
+  }],
+  ['gallery shortcut finds broken banned photos in the current library without edits', async ({page,fixture}) => {
+    fixture.collections.JapanReview = [
+      {...photo('review-both'),title:'Review both',rating:1,isBroken:true,loved:true},
+      {...photo('review-broken'),title:'Broken only',rating:7,isBroken:true,loved:true},
+      {...photo('review-banned'),title:'Banned only',rating:1,loved:true},
+      {...photo('review-normal'),title:'Normal',rating:7,loved:true}
+    ];
+    fixture.collections.OtherReview = [{...photo('review-other'),title:'Other library',rating:1,isBroken:true,loved:true}];
+    const before=structuredClone(fixture.collections), writes=[], remote=await page.context().newPage();
+    remote.on('request',request=>{if(new URL(request.url()).pathname.startsWith('/api/') && !['GET','HEAD'].includes(request.method())) writes.push(request.method());});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library',{exact:true}).selectOption('local:JapanReview');
+      await gallery.getByRole('searchbox',{name:'Search images'}).fill('Broken only');
+      await gallery.getByRole('button',{name:'Search images',exact:true}).click();
+      await openGalleryFilters(gallery);
+      await gallery.getByLabel('Saved score',{exact:true}).selectOption('7');
+      await gallery.getByLabel('Minimum saved score',{exact:true}).selectOption('6');
+      await gallery.getByRole('button',{name:'Find broken photos with banned rating',exact:true}).click();
+      await expect(gallery.getByLabel('Library',{exact:true})).toHaveValue('local:JapanReview');
+      await expect(gallery.getByRole('searchbox',{name:'Search images'})).toHaveValue('');
+      await expect(gallery.getByLabel('Saved score',{exact:true})).toHaveValue('1');
+      await expect(gallery.getByLabel('Minimum saved score',{exact:true})).toHaveValue('any');
+      await expect(gallery.getByLabel('Known exclusions',{exact:true})).toHaveValue('broken');
+      await expect(gallery.locator('.permanent-gallery-grid > li')).toHaveCount(1);
+      await remote.route('**/api/admin/permanent-gallery?*',async route=>{
+        const response=await route.fetch(), body=await response.json(); delete body.exclusion;
+        await route.fulfill({response,json:body});
+      });
+      await gallery.getByRole('button',{name:'Find broken photos with banned rating',exact:true}).click();
+      await expect(gallery.getByRole('alert')).toContainText('filter is unavailable');
+      await remote.unroute('**/api/admin/permanent-gallery?*');
+      await gallery.getByRole('button',{name:'Retry collection',exact:true}).click();
+      await expect(gallery.locator('.permanent-gallery-grid > li')).toHaveCount(1);
+      await gallery.getByRole('button',{name:'Open Review both',exact:true}).click();
+      await expect(gallery.getByRole('region',{name:'Playback recovery'}).getByRole('button',{name:'Review recovery'})).toBeVisible();
+      assert.deepEqual(fixture.collections,before);assert.deepEqual(writes,[]);assert.equal(fixture.persistence.collections.length,0);
+    } finally {await remote.close();}
+  }],
+  ['gallery confirmed recovery remains visible when a broken filter removes the image', async ({page,fixture}) => {
+    const first={...photo('recovered-filtered'),loved:true,rating:1,isBroken:true,title:'Recovered filtered'};
+    const second={...photo('remaining-filtered'),loved:true,rating:1,isBroken:true,title:'Remaining filtered'};
+    fixture.collections.ReviewRecovery=[first,second];
+    fixture.writePersistedFixture({...fixture.readPersisted(),feeds:fixture.collections});
+    const remote=await page.context().newPage();
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library',{exact:true}).selectOption('local:ReviewRecovery');
+      await openGalleryFilters(gallery);
+      await gallery.getByRole('button',{name:'Find broken photos with banned rating',exact:true}).click();
+      await gallery.getByRole('button',{name:'Open Recovered filtered',exact:true}).click();
+      const expanded=gallery.getByRole('region',{name:'Expanded collection image'});
+      const recovery=expanded.getByRole('region',{name:'Playback recovery'});
+      await recovery.getByRole('button',{name:'Review recovery'}).click();
+      await recovery.getByLabel('Score when restoring').selectOption('unrated');
+      await recovery.getByRole('button',{name:'Restore selected photo'}).click();
+      await expect(expanded.getByText('Recovery saved; this photo is no longer on this page.',{exact:true})).toBeVisible();
+      assert.equal(fixture.readPersisted().feeds.ReviewRecovery[0].rating,null);
+      assert.equal(fixture.readPersisted().feeds.ReviewRecovery[0].isBroken,false);
+      assert.deepEqual(fixture.readPersisted().feeds.ReviewRecovery[1],second);
+      await expanded.getByRole('button',{name:'Back to Gallery',exact:true}).click();
+      await expect(gallery.getByRole('button',{name:'Open Remaining filtered',exact:true})).toBeVisible();
+      await expect(gallery.getByRole('button',{name:'Open Recovered filtered',exact:true})).toHaveCount(0);
+    } finally { await remote.close(); }
+  }],
+  ['gallery prior recovery cannot confirm a later curation save', async ({page,fixture}) => {
+    fixture.collections.ReviewRecovery=[{...photo('previous-recovery'),loved:true,rating:1,isBroken:true,title:'Previously recovered'}];
+    fixture.writePersistedFixture({...fixture.readPersisted(),feeds:fixture.collections});
+    const remote=await page.context().newPage();
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library',{exact:true}).selectOption('local:ReviewRecovery');
+      await openGalleryFilters(gallery);
+      await gallery.getByRole('button',{name:'Find broken photos with banned rating',exact:true}).click();
+      await gallery.getByRole('button',{name:'Open Previously recovered',exact:true}).click();
+      const expanded=gallery.getByRole('region',{name:'Expanded collection image'});
+      const recovery=expanded.getByRole('region',{name:'Playback recovery'});
+      await recovery.getByRole('button',{name:'Review recovery'}).click();
+      await recovery.getByRole('button',{name:'Restore selected photo'}).click();
+      await expect(expanded.getByText('Recovery saved; this photo is no longer on this page.',{exact:true})).toBeVisible();
+      await expanded.getByRole('button',{name:'Back to Gallery',exact:true}).click();
+      await gallery.getByLabel('Known exclusions',{exact:true}).selectOption('all');
+      await gallery.getByRole('button',{name:'Open Previously recovered',exact:true}).click();
+      const editor=expanded.getByRole('region',{name:'Single-image curation'});
+      await editor.locator('summary').first().click();
+      await expect(editor.getByLabel('Saved score',{exact:true})).toBeEnabled();
+      await editor.getByLabel('Saved score',{exact:true}).selectOption('2');
+      await editor.getByRole('button',{name:'Save curation',exact:true}).click();
+      await expect(expanded.getByText('This image is not on this page.',{exact:false})).toBeVisible();
+      await expect(expanded.getByText('Recovery saved; this photo is no longer on this page.',{exact:true})).toHaveCount(0);
+      assert.equal(fixture.readPersisted().feeds.ReviewRecovery[0].rating,2);
+    } finally {await remote.close();}
+  }],
+  ['gallery retains confirmed recovery when refreshing results fails', async ({page,fixture}) => {
+    fixture.collections.ReviewRecovery=[{...photo('recovery-read-error'),loved:true,rating:1,isBroken:true,title:'Read error recovery'}];
+    fixture.writePersistedFixture({...fixture.readPersisted(),feeds:fixture.collections});
+    const remote=await page.context().newPage();
+    let failRefresh=false;
+    await remote.route('**/api/admin/photo-curation',async route=>{
+      if(route.request().method() !== 'PATCH') return route.continue();
+      const response=await route.fetch(); failRefresh=true; await route.fulfill({response});
+    });
+    await remote.route('**/api/admin/permanent-gallery?*',async route=>{
+      if(!failRefresh) return route.continue();
+      failRefresh=false; await route.fulfill({status:503,contentType:'application/json',body:'{}'});
+    });
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library',{exact:true}).selectOption('local:ReviewRecovery');
+      await openGalleryFilters(gallery);
+      await gallery.getByRole('button',{name:'Find broken photos with banned rating',exact:true}).click();
+      await gallery.getByRole('button',{name:'Open Read error recovery',exact:true}).click();
+      const expanded=gallery.getByRole('region',{name:'Expanded collection image'});
+      const recovery=expanded.getByRole('region',{name:'Playback recovery'});
+      await recovery.getByRole('button',{name:'Review recovery'}).click();
+      await recovery.getByLabel('Score when restoring').selectOption('unrated');
+      await recovery.getByRole('button',{name:'Restore selected photo'}).click();
+      await expect(expanded.getByText('Recovery saved; the image page could not be refreshed.',{exact:true})).toBeVisible();
+      await expanded.getByRole('button',{name:'Retry image page'}).click();
+      await expect(expanded.getByText('Recovery saved; this photo is no longer on this page.',{exact:true})).toBeVisible();
+      assert.equal(fixture.readPersisted().feeds.ReviewRecovery[0].rating,null);
+    } finally {await remote.close();}
+  }],
   ['expanded gallery navigation focuses heading when concurrent removal clamps the next page empty', async ({ page, fixture }) => {
     // Retain the review's49-row/page2/last-image race against the real read-only route.
     fixture.collections.Hidden = Array.from({ length: 49 }, (_, index) => ({
@@ -3820,6 +5026,174 @@ const galleryCases = [
     assert.equal(JSON.stringify(fixture.state), state);
     assert.equal(fixture.persistence.collections.length, writes);
     assert.deepEqual(fixture.events.slice(events), []);
+    await remote.close();
+  }],
+  ['gallery explicit recovery unrates a chosen image after uncertain save', async ({ page, fixture }) => {
+    const saved = { ...photo('recovery'), loved:true, rating:1, isBroken:true, title:'Saved recovery' };
+    fixture.collections.Recovery = [saved];
+    fixture.writePersistedFixture({...fixture.readPersisted(),feeds:fixture.collections});
+    const remote = await page.context().newPage();
+    const attempts = [];
+    let releaseFirst, releaseThird;
+    const firstResponse = new Promise(resolve => { releaseFirst = resolve; });
+    const thirdResponse = new Promise(resolve => { releaseThird = resolve; });
+    await remote.route('**/api/admin/photo-curation', async route => {
+      if (route.request().method() === 'PATCH') {
+        attempts.push(route.request().postDataJSON());
+        if (attempts.length === 1) {
+          await firstResponse;
+          const response = await route.fetch();
+          assert.equal(response.status(),200);
+          return route.fulfill({status:503,contentType:'application/json',body:'{}'});
+        }
+        if (attempts.length === 3) await thirdResponse;
+      }
+      await route.continue();
+    });
+    await remote.goto(fixture.url + '/?mode=remote');
+    await remote.getByRole('button', {name:'Image Feeds', exact:true}).click();
+    await remote.getByRole('button', {name:'Gallery', exact:true}).click();
+    const gallery = remote.locator('.permanent-gallery');
+    await gallery.getByRole('button', {name:'Open Saved recovery', exact:true}).click();
+    const expanded = gallery.getByRole('region', {name:'Expanded collection image'});
+    const recovery = expanded.getByRole('region', {name:'Playback recovery'});
+    await recovery.getByRole('button', {name:'Review recovery'}).click();
+    await expect(recovery).toContainText('Saved score: 1');
+    assert.equal(attempts.length,0,'review is read-only');
+    await recovery.getByLabel('Score when restoring').selectOption('unrated');
+    await recovery.getByRole('button', {name:'Restore selected photo'}).click();
+    await expect(recovery.getByRole('button', {name:'Saving…'})).toBeDisabled();
+    await expanded.getByRole('button', {name:'Back to Gallery', exact:true}).click();
+    await gallery.getByRole('button', {name:'Open Saved recovery', exact:true}).click();
+    await expect(recovery.getByRole('button', {name:'Saving…'})).toBeDisabled();
+    releaseFirst();
+    await expect(recovery.getByRole('alert')).toContainText('may have completed');
+    assert.equal(fixture.readPersisted().feeds.Recovery[0].rating,null);
+    assert.equal(fixture.collections.Recovery[0].rating,null,'the response may be lost after runtime publication');
+    await fixture.dispatchCommand({type:'mark-photo-broken',payload:{url:'unrelated-fixture-photo'}});
+    await expanded.getByRole('button', {name:'Back to Gallery', exact:true}).click();
+    await remote.getByRole('button', {name:'Direct Control', exact:true}).click();
+    await remote.getByRole('button', {name:'Image Feeds', exact:true}).click();
+    await remote.getByRole('button', {name:'Gallery', exact:true}).click();
+    await gallery.getByRole('button', {name:'Open Saved recovery', exact:true}).click();
+    await expect(recovery.getByRole('alert')).toContainText('may have completed');
+    await recovery.getByRole('button', {name:'Retry identical save'}).click();
+    await expect.poll(() => attempts.length).toBe(2);
+    assert.deepEqual(attempts[0],attempts[1]);
+    assert.deepEqual(attempts[0].patch,{isBroken:false,rating:null});
+    assert.equal(fixture.collections.Recovery[0].rating,null);
+    assert.equal(fixture.collections.Recovery[0].isBroken,false);
+    assert.equal(fixture.readPersisted().feeds.Recovery[0].loved,true);
+    await fixture.dispatchCommand({type:'mark-photo-broken',payload:{url:saved.url}});
+    await expanded.getByRole('button', {name:'Back to Gallery', exact:true}).click();
+    await remote.getByRole('button', {name:'Direct Control', exact:true}).click();
+    await remote.getByRole('button', {name:'Image Feeds', exact:true}).click();
+    await remote.getByRole('button', {name:'Gallery', exact:true}).click();
+    await gallery.getByRole('button', {name:'Open Saved recovery', exact:true}).click();
+    await recovery.getByRole('button', {name:'Review latest'}).click();
+    await recovery.getByRole('button', {name:'Restore selected photo'}).click();
+    await expanded.getByRole('button', {name:'Back to Gallery', exact:true}).click();
+    await remote.getByRole('button', {name:'Direct Control', exact:true}).click();
+    await remote.getByRole('button', {name:'Image Feeds', exact:true}).click();
+    await remote.getByRole('button', {name:'Gallery', exact:true}).click();
+    await gallery.getByRole('button', {name:'Open Saved recovery', exact:true}).click();
+    releaseThird();
+    await expect.poll(()=>fixture.collections.Recovery[0].isBroken).toBe(false);
+    await expect(expanded).not.toContainText('Marked broken');
+    await remote.close();
+  }],
+  ['gallery recovery keeps an uncertain-save conflict visible after the broken flag clears', async ({page,fixture}) => {
+    const saved={...photo('conflicted-recovery'),loved:true,rating:1,isBroken:true,title:'Conflicted recovery'};
+    fixture.collections.Recovery=[saved,{...photo('other-recovery'),loved:true,rating:1,isBroken:true,title:'Other recovery'}];
+    fixture.writePersistedFixture({...fixture.readPersisted(),feeds:fixture.collections});
+    const remote=await page.context().newPage();
+    let attempts=0, failReview=false;
+    await remote.route('**/api/admin/photo-curation**',async route=>{
+      if(route.request().method()!=='PATCH') {
+        if(failReview) {
+          const mode=failReview;failReview=false;
+          if(mode==='uneditable') {
+            const response=await route.fetch(), value=await response.json();
+            return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({...value,editable:false,reason:'Fixture owner unavailable.'})});
+          }
+          return route.fulfill({status:503,body:'unavailable'});
+        }
+        return route.continue();
+      }
+      attempts += 1;
+      if(attempts===1) {
+        const response=await route.fetch(); assert.equal(response.status(),200);
+        return route.fulfill({status:503,contentType:'application/json',body:'{}'});
+      }
+      return route.fulfill({status:409,contentType:'application/json',body:'{}'});
+    });
+    await remote.goto(fixture.url+'/?mode=remote');
+    await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+    await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+    const gallery=remote.locator('.permanent-gallery');
+    await gallery.getByRole('button',{name:'Open Conflicted recovery'}).click();
+    let expanded=gallery.getByRole('region',{name:'Expanded collection image'});
+    let recovery=expanded.getByRole('region',{name:'Playback recovery'});
+    await recovery.getByRole('button',{name:'Review recovery'}).click();
+    await recovery.getByLabel('Score when restoring').selectOption('unrated');
+    await recovery.getByRole('button',{name:'Restore selected photo'}).click();
+    await expect(recovery.getByRole('alert')).toContainText('may have completed');
+    assert.equal(fixture.readPersisted().feeds.Recovery[0].rating,null);
+    await expanded.getByRole('button',{name:'Back to Gallery',exact:true}).click();
+    await gallery.getByRole('button',{name:'Open Conflicted recovery'}).click();
+    expanded=gallery.getByRole('region',{name:'Expanded collection image'});
+    recovery=expanded.getByRole('region',{name:'Playback recovery'});
+    await recovery.getByRole('button',{name:'Retry identical save'}).click();
+    await expect(recovery.getByRole('alert')).toContainText('may already have completed');
+    failReview=true;
+    await recovery.getByRole('button',{name:'Review latest'}).click();
+    await expect(recovery.getByRole('alert')).toContainText('latest review is unavailable');
+    await expect(recovery.getByRole('alert')).toContainText('may already have completed');
+    failReview='uneditable';
+    await recovery.getByRole('button',{name:'Review latest'}).click();
+    await expect(recovery.getByText('Fixture owner unavailable.')).toBeVisible();
+    await expect(recovery.getByText(/may already have completed/)).toBeVisible();
+    await expanded.getByRole('button',{name:'Back to Gallery',exact:true}).click();
+    await gallery.getByRole('button',{name:'Open Other recovery'}).click();
+    const other=gallery.getByRole('region',{name:'Expanded collection image'}).getByRole('region',{name:'Playback recovery'});
+    await expect(other.getByRole('button',{name:'Review recovery'})).toBeDisabled();
+    await gallery.getByRole('region',{name:'Expanded collection image'}).getByRole('button',{name:'Back to Gallery',exact:true}).click();
+    await gallery.getByRole('button',{name:'Open Conflicted recovery'}).click();
+    await recovery.getByRole('button',{name:'Review latest'}).click();
+    await expect(recovery).toContainText('Saved score: unrated');
+    assert.equal(fixture.readPersisted().feeds.Recovery[0].rating,null);
+    await remote.close();
+  }],
+  ['gallery explicit recovery lets the user discard an unreachable uncertain retry', async ({page,fixture}) => {
+    const saved={...photo('removed-recovery'),loved:true,rating:1,isBroken:true,title:'Removed recovery'};
+    fixture.collections.Recovery=[saved];
+    fixture.writePersistedFixture({...fixture.readPersisted(),feeds:fixture.collections});
+    const remote=await page.context().newPage();
+    await remote.route('**/api/admin/photo-curation',async route=>{
+      if(route.request().method()==='PATCH') return route.fulfill({status:503,contentType:'application/json',body:'{}'});
+      return route.continue();
+    });
+    await remote.goto(fixture.url+'/?mode=remote');
+    await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+    await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+    const gallery=remote.locator('.permanent-gallery');
+    await gallery.getByRole('button',{name:'Open Removed recovery'}).click();
+    const expanded=gallery.getByRole('region',{name:'Expanded collection image'});
+    const recovery=expanded.getByRole('region',{name:'Playback recovery'});
+    await recovery.getByRole('button',{name:'Review recovery'}).click();
+    await recovery.getByRole('button',{name:'Restore selected photo'}).click();
+    await expect(recovery.getByRole('alert')).toContainText('may have completed');
+    await expanded.getByRole('button',{name:'Back to Gallery',exact:true}).click();
+    fixture.collections.Recovery=[];
+    fixture.writePersistedFixture({...fixture.readPersisted(),feeds:fixture.collections});
+    await remote.getByRole('button',{name:'Direct Control',exact:true}).click();
+    await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+    await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+    const resolve=gallery.getByText('Resolve an unconfirmed photo recovery');
+    await resolve.click();
+    await expect(gallery).toContainText('does not undo anything');
+    await gallery.getByRole('button',{name:'Discard unconfirmed retry details'}).click();
+    await expect(resolve).toHaveCount(0);
     await remote.close();
   }],
   ['permanent gallery pages a large hidden collection on narrow keyboard UI without mutations', async ({ page, fixture }) => {
@@ -4412,6 +5786,7 @@ async function runMultiLocalCreate(browser) {
 
 async function runLocalManualFeed(browser) {
   await withFixture(browser, async ({page,fixture}) => {
+    fixture.state.searchKeywords.Fixture=['fixture'];
     fixture.collections.Other=[fixture.collections.Fixture.splice(1,1)[0]];
     fixture.writePersistedFixture({feeds:fixture.collections});
     const remote=await page.context().newPage();
@@ -4419,13 +5794,27 @@ async function runLocalManualFeed(browser) {
       await remote.setViewportSize({width:320,height:800});
       await remote.goto(fixture.url+'/?mode=remote');
       await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      const googleLifecycle=remote.locator('.pool-lifecycle-card').filter({hasText:'Google Photos'});
+      await googleLifecycle.locator('summary').click();
+      await expect(googleLifecycle).toContainText('A retained entry may still be hidden');
+      await expect(googleLifecycle).toContainText('Older backends or a rollback may not provide this protection');
+      await googleLifecycle.locator('summary').click();
+      const localLifecycle=remote.locator('.pool-lifecycle-card').filter({hasText:'Fixture'});
+      await localLifecycle.locator('summary').click();
+      await expect(localLifecycle).toContainText('keep local rows referenced by manual feeds from automatic cleanup');
+      await expect(localLifecycle).toContainText('unsafe source or reference checks can stop a crawl');
+      await localLifecycle.locator('summary').click();
       await remote.getByRole('button',{name:'Gallery',exact:true}).click();
       const gallery=remote.locator('.permanent-gallery');
       await gallery.getByLabel('Library').selectOption('local:Fixture');
       await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
       await gallery.getByRole('button',{name:'Review selection'}).click();
       const creator=gallery.getByRole('region',{name:'Create manual feed'});
-      await expect(creator).toContainText('A local pool’s retention rules may remove a photo');
+      await expect(creator).toContainText('keep existing local-pool and Google-cache entries from normal age and size cleanup');
+      await expect(creator).toContainText('Missing entries and scores are not recovered');
+      await expect(creator).toContainText('Google cache cleanup does not delete the original Google photo');
+      await expect(creator).toContainText('Neither protection prevents explicit removal or unavailable sources. If references or the local source cannot be checked safely, a crawl may stop; review saved feeds before retrying. After a rollback, refresh this page: an older backend may use earlier cleanup rules even if this page remains open.');
+      await expect(creator).toContainText('After the last reference is removed, a later cleanup may remove them');
       await expect(creator).toContainText('may add a persistent reference');
       await creator.getByLabel('Feed name').fill('Local fixture feed');
       await creator.getByRole('button',{name:'Prepare local photo and preview'}).click();
@@ -4467,6 +5856,18 @@ async function runLocalManualFeed(browser) {
       await creator.getByRole('button',{name:'Review removing selection from Local fixture feed',exact:true}).click();
       await creator.getByRole('button',{name:'Remove from this feed'}).click();
       await expect(creator).toContainText('Removed 1 photo reference');
+      await creator.getByRole('button',{name:'Undo last removal in Local fixture feed'}).click();
+      await expect(creator).toContainText('Feed removal undone in its original order');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(feed.id).n,2);
+      assert.equal(JSON.stringify(fixture.readPersisted()),beforeUndo,'restoring a reference does not alter source data');
+      await creator.getByRole('button',{name:'Review removing selection from Local fixture feed',exact:true}).click();
+      await creator.getByRole('button',{name:'Remove from this feed'}).click();
+      await expect(creator).toContainText('Removed 1 photo reference');
+      fixture.collections.Other[0].rating=oldRating === 7 ? 6 : 7;
+      await creator.getByRole('button',{name:'Undo last removal in Local fixture feed'}).click();
+      await expect(creator).toContainText('Undo not confirmed');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(feed.id).n,1);
+      fixture.collections.Other[0].rating=oldRating;
       await creator.getByRole('button',{name:'Review adding selection to Local fixture feed',exact:true}).click();
       await creator.getByRole('button',{name:'Add reviewed photos'}).click();
       await expect(creator).toContainText('Added 1 photo reference');
@@ -4652,8 +6053,15 @@ async function runLocalManualFeed(browser) {
       await expect.poll(()=>Boolean(heldMove)).toBe(true);
       await gallery.getByRole('button',{name:'Back to photos'}).click();
       await gallery.getByRole('button',{name:'Review selection'}).click();
-      await heldMove.continue(); await remote.unroute('**/api/admin/manual-feeds/*/members/move');
-      await expect(creator).toContainText('Moved the selected reference to position 1');
+      const moveSettled=remote.waitForResponse(response=>response.url().endsWith(`/api/admin/manual-feeds/${feed.id}/members/move`)
+        && response.request().method()==='POST');
+      const moveRefresh=remote.waitForResponse(response=>response.url().endsWith('/api/admin/manual-feeds')
+        && response.request().method()==='GET');
+      await heldMove.continue();await moveSettled;await moveRefresh;
+      await remote.unroute('**/api/admin/manual-feeds/*/members/move');
+      await expect(creator.getByRole('button',{name:'Review ordering selection in Mixed journey',exact:true})).toBeEnabled();
+      await expect(creator).not.toContainText('Moved the selected reference to position 1');
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id).map(row=>row.source),['local','google']);
       await expect(creator.getByRole('button',{name:'Undo last photo move in Mixed journey'})).toHaveCount(0);
       await creator.getByRole('button',{name:'Review ordering selection in Mixed journey',exact:true}).click();
       await creator.getByLabel('Move to position').fill('2');
@@ -4837,6 +6245,291 @@ async function runLocalManualFeed(browser) {
   console.log('PASS: local manual feed create, add, reorder, remove, missing-reference recovery, mixed addition and Gallery');
 }
 
+async function runGoogleMissingReplacement(browser) {
+  for (const lost of [false,true]) {
+    const rows=[
+      {id:'old-google',url:'/api/google-photos/media/old-google?w=2560',title:'Old Google',loved:true},
+      {id:'new-google',url:'/api/google-photos/media/new-google?w=2560',title:'New Google',loved:true}
+    ];
+    await withFixture(browser,async ({page,fixture})=>{
+      const remote=await page.context().newPage();await remote.setViewportSize({width:320,height:800});
+      try {
+        await remote.goto(fixture.url+'/?mode=remote');
+        await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+        await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+        const gallery=remote.locator('.permanent-gallery');
+        await gallery.getByLabel('Library').selectOption('google-cache');
+        await gallery.getByRole('checkbox',{name:'Select Old Google',exact:true}).check();
+        await gallery.getByRole('button',{name:'Review selection'}).click();
+        const creator=gallery.getByRole('region',{name:'Create manual feed'});
+        await creator.getByLabel('Feed name').fill('Google replacement fixture');
+        await creator.getByRole('button',{name:'Preview manual feed'}).click();
+        await creator.getByRole('button',{name:'Save manual feed'}).click();
+        await expect(creator).toContainText('Google replacement fixture saved with playback disabled');
+        const feed=fixture.manualDb.prepare('SELECT id,playback_enabled FROM manual_feeds WHERE name=?').get('Google replacement fixture');
+        rows.splice(0,1);
+        await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+        await gallery.getByLabel('Library').selectOption('permanent');
+        await gallery.getByLabel('Library').selectOption('google-cache');
+        await gallery.getByRole('checkbox',{name:'Select New Google',exact:true}).check();
+        await creator.getByText('Saved manual feeds').click();
+        await creator.getByRole('button',{name:'Review missing references for Google replacement fixture'}).click();
+        await expect(creator).toContainText('does not prove the photos are the same');
+        if (!lost) {
+          let held;
+          await remote.route('**/api/admin/manual-feeds/resolve-google-selection',route=>{held=route;});
+          await creator.getByRole('button',{name:'Review replacement of missing reference 1 in Google replacement fixture'}).click();
+          await expect.poll(()=>Boolean(held)).toBe(true);
+          await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+          await held.continue();await remote.unroute('**/api/admin/manual-feeds/resolve-google-selection');
+          await expect(creator.getByRole('status').filter({hasText:'Selection changed. Review the replacement again.'})).toBeVisible();
+          await expect(creator.getByRole('button',{name:'Replace reviewed reference'})).toHaveCount(0);
+          await gallery.getByRole('checkbox',{name:'Select New Google',exact:true}).check();
+        }
+        await creator.getByRole('button',{name:'Review replacement of missing reference 1 in Google replacement fixture'}).click();
+        await expect(creator).toContainText('Replace missing position 1 with New Google?');
+        if(lost) fixture.manualControl.failCommit=true;
+        await creator.getByRole('button',{name:'Replace reviewed reference'}).click();
+        await expect(creator).toContainText(lost ? 'Replacement not confirmed. It may have succeeded' : 'Replaced the missing reference at position 1');
+        assert.equal(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=?').get(feed.id).source_id,'new-google');
+        assert.equal(fixture.manualDb.prepare('SELECT playback_enabled FROM manual_feeds WHERE id=?').get(feed.id).playback_enabled,0);
+        assert.deepEqual(rows.map(row=>row.id),['new-google']);
+        await expect(creator.getByRole('button',{name:'Replace reviewed reference'})).toHaveCount(0);
+      } finally {await remote.close();}
+    },landscapePhotos(),{manualFeeds:true,googlePhotos:rows});
+  }
+  console.log('PASS: explicit Google missing-reference replacement and uncertain save');
+}
+
+async function runGoogleReplacementSourceGuards(browser) {
+  for (const scenario of ['local-first','google-first','source-unavailable','source-reclassified']) {
+    const {randomUUID}=require('node:crypto'),localId=randomUUID(),sourceId=randomUUID(),targetId=randomUUID();
+    const url='/api/google-photos/media/shared-google?w=2560';
+    const rows=[{id:'shared-google',url,title:'Google fixture',loved:true}];
+    await withFixture(browser,async ({page,fixture})=>{
+      const local=fixture.collections.Fixture[0];local.localReferenceId=localId;
+      local.url=scenario==='source-unavailable'?'/fixtures/local-different.svg':url;local.title='Local fixture';
+      const insert=fixture.manualDb.prepare('INSERT INTO manual_feeds (id,name,name_key,request_id,request_hash,playback_enabled) VALUES (?,?,?,?,?,0)');
+      insert.run(sourceId,'Source fixture','source fixture',randomUUID(),'synthetic-source');
+      insert.run(targetId,'Target fixture','target fixture',randomUUID(),'synthetic-target');
+      const add=fixture.manualDb.prepare('INSERT INTO manual_feed_members (feed_id,ordinal,source,source_id) VALUES (?,?,?,?)');
+      const members=scenario==='google-first' ? [['google','shared-google'],['local',localId]] : [['local',localId],['google','shared-google']];
+      members.forEach(([source,id],index)=>add.run(sourceId,index,source,id));
+      add.run(targetId,0,'google','missing-google');
+      const remote=await page.context().newPage();await remote.setViewportSize({width:320,height:800});
+      try {
+        await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+        await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+        const gallery=remote.locator('.permanent-gallery');await gallery.getByLabel('Library').selectOption('manual:'+sourceId);
+        const selected=['local-first','source-reclassified'].includes(scenario)?'Local fixture':'Google fixture';
+        await gallery.getByRole('checkbox',{name:'Select '+selected,exact:true}).check();
+        await gallery.getByRole('button',{name:'Review selection'}).click();
+        const creator=gallery.getByRole('region',{name:'Create manual feed'});
+        await expect(creator).toContainText('keep existing local-pool and Google-cache entries from normal age and size cleanup');
+        await expect(creator).toContainText('Missing entries and scores are not recovered');
+        await creator.getByText('Saved manual feeds').click();
+        await creator.getByRole('button',{name:'Review missing references for Target fixture'}).click();
+        if(scenario==='source-unavailable') fixture.collections.Fixture.splice(0,1);
+        if(scenario==='source-reclassified') {
+          fixture.collections.Fixture.splice(0,1);
+          fixture.manualDb.prepare('DELETE FROM manual_feed_members WHERE feed_id=? AND source=?').run(sourceId,'local');
+        }
+        await expect(creator.getByRole('button',{name:'Review replacement of missing reference 1 in Target fixture'})).toBeDisabled();
+        await expect(creator).toContainText('Manual-feed selections cannot be used as Google replacements');
+        await expect(creator).toContainText('remove the existing selection, then select it again in the Google cache');
+        await expect(creator.getByRole('button',{name:'Replace reviewed reference'})).toHaveCount(0);
+        assert.equal(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=?').get(targetId).source_id,'missing-google');
+        if (scenario==='local-first') {
+          await gallery.getByLabel('Library').selectOption('google-cache');
+          const cacheSelection=gallery.getByRole('checkbox',{name:'Select Google fixture',exact:true});
+          await expect(cacheSelection).toBeChecked();
+          await expect(cacheSelection).toHaveAccessibleDescription(/Selected from .*Source fixture.*same URL.*uncheck.*select again/i);
+          await cacheSelection.uncheck();
+          await cacheSelection.check();
+          await expect(cacheSelection).not.toHaveAccessibleDescription(/same URL/i);
+          await creator.getByRole('button',{name:'Review replacement of missing reference 1 in Target fixture'}).click();
+          await expect(creator).toContainText('Replace missing position 1 with Google fixture?');
+          await creator.getByRole('button',{name:'Replace reviewed reference'}).click();
+          await expect(creator).toContainText('Replaced the missing reference at position 1');
+          assert.equal(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=?').get(targetId).source_id,'shared-google');
+        }
+      } finally {await remote.close();}
+    },landscapePhotos(),{manualFeeds:true,googlePhotos:rows});
+  }
+  console.log('PASS: mixed-source duplicate URLs and unavailable source fail closed');
+}
+
+async function runMissingGoogleCleanup(browser) {
+  const recoveryRows = [
+    {id:'recovery-a',url:'/api/google-photos/media/recovery-a?w=2560',title:'Recovery A',loved:true},
+    {id:'recovery-b',url:'/api/google-photos/media/recovery-b?w=2560',title:'Recovery B',loved:true}
+  ];
+  await withFixture(browser,async({page,fixture})=>{
+    const remote=await page.context().newPage();await remote.setViewportSize({width:320,height:800});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      const id=await remote.evaluate(async()=>{
+        const payload={requestId:crypto.randomUUID(),name:'Recovery set',members:[{source:'google',id:'recovery-a'},{source:'google',id:'recovery-b'}]};
+        const options=body=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+        const preview=await fetch('/api/admin/manual-feeds/preview',options(payload));
+        if(!preview.ok)throw new Error('Fixture preview failed');
+        const response=await fetch('/api/admin/manual-feeds',options({...payload,expected:(await preview.json()).revision}));
+        if(!response.ok)throw new Error('Could not create recovery feed');return (await response.json()).id;
+      });
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByText('Saved manual feeds').click();
+      const feed=creator.getByRole('listitem').filter({hasText:'Recovery set'});
+      const feedRead=new RegExp('/api/admin/manual-feeds/'+id+'$');
+      await remote.route(feedRead,async route=>{
+        const response=await route.fetch(),body=await response.json();
+        body.members[0].status='ambiguous';body.members[1].status='unavailable';
+        body.visibleCount=null;body.exclusionReasons=null;
+        await route.fulfill({response,json:body});
+      });
+      await feed.getByRole('button',{name:'Review missing references for Recovery set'}).click();
+      await expect(feed.getByRole('status')).toContainText('No missing references');
+      await expect(feed.getByRole('button',{name:'Remove selected missing references'})).toHaveCount(0);
+      await remote.unroute(feedRead);
+      const missingRow=recoveryRows.pop();
+      await feed.getByRole('button',{name:'Review missing references for Recovery set'}).click();
+      await expect(feed).toContainText('Position 2 · Google ID: recovery-b');
+      await expect(feed).toContainText('can be temporary');
+      await feed.getByRole('button',{name:'Cancel missing reference review'}).click();
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(id).n,2);
+      await feed.getByRole('button',{name:'Review missing references for Recovery set'}).click();
+      await expect(feed.getByRole('button',{name:'Remove selected missing references'})).toBeDisabled();
+      await feed.getByRole('checkbox',{name:'Select missing reference 2'}).check();
+      recoveryRows.push(missingRow);
+      await feed.getByRole('button',{name:'Remove selected missing references'}).click();
+      await expect(feed.getByRole('status')).toContainText('References changed or became unavailable');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(id).n,2);
+      recoveryRows.pop();
+      // Navigation during the preflight read must prevent a later removal.
+      await feed.getByRole('button',{name:'Review missing references for Recovery set'}).click();
+      await feed.getByRole('checkbox',{name:'Select missing reference 2'}).check();
+      const removePath=new RegExp('/api/admin/manual-feeds/'+id+'/members/remove$');
+      let heldRead, unexpectedRemoval=0;
+      await remote.route(feedRead,route=>{heldRead=route;});
+      await remote.route(removePath,route=>{unexpectedRemoval++;return route.abort();});
+      await feed.getByRole('button',{name:'Remove selected missing references'}).click();
+      await expect.poll(()=>Boolean(heldRead)).toBe(true);
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await heldRead.continue();
+      await remote.unroute(feedRead);
+      await expect(feed.getByRole('status')).toContainText('Missing-reference review changed; no removal was sent');
+      assert.equal(unexpectedRemoval,0);
+      await remote.unroute(removePath);
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(id).n,2);
+      // Changing and restoring the same selection is still newer user intent.
+      await feed.getByRole('button',{name:'Review missing references for Recovery set'}).click();
+      await feed.getByRole('checkbox',{name:'Select missing reference 2'}).check();
+      heldRead=undefined; unexpectedRemoval=0;
+      await remote.route(feedRead,route=>{heldRead=route;});
+      await remote.route(removePath,route=>{unexpectedRemoval++;return route.abort();});
+      await feed.getByRole('button',{name:'Remove selected missing references'}).click();
+      await expect.poll(()=>Boolean(heldRead)).toBe(true);
+      const galleryCheckbox=gallery.locator('.permanent-gallery-grid input[type=checkbox]').first();
+      await galleryCheckbox.check(); await galleryCheckbox.uncheck();
+      await heldRead.continue();
+      await remote.unroute(feedRead);
+      await expect(feed.getByRole('status')).toContainText('Missing-reference review changed; no removal was sent');
+      assert.equal(unexpectedRemoval,0);
+      await remote.unroute(removePath);
+
+      // A failed in-flight removal must clear only its own stale review.
+      await feed.getByRole('button',{name:'Review missing references for Recovery set'}).click();
+      await feed.getByRole('checkbox',{name:'Select missing reference 2'}).check();
+      let heldSelectionChange;
+      await remote.route(removePath,route=>{heldSelectionChange=route;});
+      await feed.getByRole('button',{name:'Remove selected missing references'}).click();
+      await expect.poll(()=>Boolean(heldSelectionChange)).toBe(true);
+      await galleryCheckbox.check(); await galleryCheckbox.uncheck();
+      await heldSelectionChange.fulfill({status:503,contentType:'application/json',body:JSON.stringify({code:'unconfirmed'})});
+      await remote.unroute(removePath);
+      await expect(feed.getByRole('status')).toContainText('An earlier missing-reference removal was not confirmed and may have succeeded');
+      await expect(feed.getByRole('button',{name:'Remove selected missing references'})).toHaveCount(0);
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(id).n,2);
+
+      // Closing Gallery unmounts its owner; an unfinished preflight must not write.
+      await feed.getByRole('button',{name:'Review missing references for Recovery set'}).click();
+      await feed.getByRole('checkbox',{name:'Select missing reference 2'}).check();
+      heldRead=undefined; unexpectedRemoval=0;
+      await remote.route(feedRead,route=>{heldRead=route;});
+      await remote.route(removePath,route=>{unexpectedRemoval++;return route.abort();});
+      await feed.getByRole('button',{name:'Remove selected missing references'}).click();
+      await expect.poll(()=>Boolean(heldRead)).toBe(true);
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const readSettled=remote.waitForResponse(response=>feedRead.test(response.url()) && response.request().method()==='GET');
+      await heldRead.continue(); await readSettled;
+      await remote.waitForTimeout(350);
+      await remote.unroute(feedRead); await remote.unroute(removePath);
+      assert.equal(unexpectedRemoval,0);
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(id).n,2);
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await creator.getByText('Saved manual feeds').click();
+
+      // The source can recover after the browser check but before the write.
+      await feed.getByRole('button',{name:'Review missing references for Recovery set'}).click();
+      await feed.getByRole('checkbox',{name:'Select missing reference 2'}).check();
+      let cleanupBody;
+      await remote.route(removePath,async route=>{
+        cleanupBody=route.request().postDataJSON();
+        recoveryRows.push(missingRow);
+        await route.continue();
+      });
+      await feed.getByRole('button',{name:'Remove selected missing references'}).click();
+      await expect(feed.getByRole('status')).toContainText('Removal not confirmed');
+      assert.equal(cleanupBody?.missingOnly,true,'Google missing cleanup must request commit-time revalidation');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(id).n,2);
+      await remote.unroute(removePath);
+      recoveryRows.pop();
+      await feed.getByRole('button',{name:'Review missing references for Recovery set'}).click();
+      await feed.getByRole('checkbox',{name:'Select missing reference 2'}).check();
+      const conflict=await remote.evaluate(async id=>{
+        const control=await (await fetch(`/api/admin/manual-feeds/${id}/playback`)).json();
+        return (await fetch(`/api/admin/manual-feeds/${id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({name:'Recovery renamed',expectedRevision:control.revision})})).status;
+      },id);
+      assert.equal(conflict,200);
+      await feed.getByRole('button',{name:'Remove selected missing references'}).click();
+      await expect(feed.getByRole('status')).toContainText('Removal not confirmed');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(id).n,2);
+      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
+      const renamed=creator.getByRole('listitem').filter({hasText:'Recovery renamed'});
+      recoveryRows.pop();
+      await renamed.getByRole('button',{name:'Review missing references for Recovery renamed'}).click();
+      await renamed.getByRole('checkbox',{name:'Select missing reference 2'}).check();
+      let heldMissing;
+      await remote.route(removePath,route=>{heldMissing=route;});
+      await renamed.getByRole('button',{name:'Remove selected missing references'}).click();
+      await expect.poll(()=>Boolean(heldMissing)).toBe(true);
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await heldMissing.fulfill({status:503,contentType:'application/json',body:JSON.stringify({code:'unconfirmed'})});
+      await remote.unroute(removePath);
+      await expect(renamed.getByRole('status')).toContainText('An earlier missing-reference removal was not confirmed and may have succeeded');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(id).n,2);
+      await renamed.getByRole('button',{name:'Review missing references for Recovery renamed'}).click();
+      await renamed.getByRole('checkbox',{name:'Select missing reference 1'}).check();
+      await renamed.getByRole('checkbox',{name:'Select missing reference 2'}).check();
+      await expect(renamed.getByRole('button',{name:'Remove selected missing references'})).toBeDisabled();
+      await renamed.getByRole('checkbox',{name:'Select missing reference 1'}).uncheck();
+      await expect(renamed.getByRole('button',{name:'Remove selected missing references'})).toBeEnabled();
+      // The unselected reference is still missing; only the selected one may be removed.
+      await renamed.getByRole('button',{name:'Remove selected missing references'}).click();
+      await expect(renamed.getByRole('status')).toContainText('Removed 1 missing reference');
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(id).map(row=>row.source_id),['recovery-a']);
+      assert.equal(fixture.state.currentCategory,'Fixture');
+    } finally {await remote.close();}
+  },landscapePhotos(),{manualFeeds:true,googlePhotos:recoveryRows});
+
+}
+
 async function runGalleryManualFeeds(browser) {
   const rows=[
     {id:'pilot-one',url:'/api/google-photos/media/pilot-one?w=2560&h=1440',title:'Pilot Google',loved:true},
@@ -4911,7 +6604,10 @@ async function runGalleryManualFeeds(browser) {
       await gallery.getByRole('button',{name:'Remove selection 1'}).click();
       await expect(creator.getByRole('button',{name:'Save manual feed'})).toBeDisabled();
       await grid.getByRole('checkbox',{name:'Select Pilot Google',exact:true}).check();
-      await expect(creator.getByRole('button',{name:'Save manual feed'})).toBeEnabled();
+      await expect(creator.getByRole('button',{name:'Save manual feed'})).toBeDisabled();
+      await creator.getByRole('button',{name:'Discard preview'}).click();
+      await creator.getByRole('button',{name:'Preview manual feed'}).click();
+      await expect(creator.getByRole('status')).toContainText('1 selected');
       fixture.manualControl.failCommit=true;
       await creator.getByRole('button',{name:'Save manual feed'}).click();
       await expect(creator.getByRole('alert')).toContainText('Save not confirmed');
@@ -4938,9 +6634,11 @@ async function runGalleryManualFeeds(browser) {
         await scopedGrid.getByRole('checkbox',{name:'Select Pilot Google',exact:true}).check();
         await scopedGallery.getByRole('button',{name:'Review selection'}).click();
         const scopedCreator=scopedGallery.getByRole('region',{name:'Create manual feed'});
+        const confirmScopedMember=scope=>scope.getByRole('checkbox',{name:'Use the current saved-feed member or members, even if different from the earlier selection'}).check();
         await scopedCreator.getByLabel('Feed name').fill('From scoped set');
         await scopedCreator.getByRole('button',{name:'Preview manual feed'}).click();
         await expect(scopedCreator.getByRole('status')).toContainText('1 selected');
+        await confirmScopedMember(scopedCreator);
         let heldAfterSave;
         await scoped.route('**/api/admin/manual-feeds',route=>{
           if(route.request().method()==='GET')heldAfterSave=route;else void route.continue();
@@ -4970,12 +6668,15 @@ async function runGalleryManualFeeds(browser) {
         await scopedGrid.getByRole('button',{name:'Open Pilot Google',exact:true}).click();
         const scopedInspector=scopedGallery.getByRole('dialog',{name:'Collection image inspector'});
         await expect(scopedInspector.getByRole('heading')).toContainText('Pilot Google');
-        const galleryReload=scoped.waitForResponse(response=>{
-          const url=new URL(response.url());
-          return url.pathname==='/api/admin/permanent-gallery' && url.searchParams.get('scope')==='manual:'+manualId && response.ok();
-        });
-        await heldCatalog.continue();await scoped.unroute('**/api/admin/manual-feeds');
-        await galleryReload;
+        const galleryReads=[],recordGallery=request=>{if(new URL(request.url()).pathname==='/api/admin/permanent-gallery')galleryReads.push(request.url());};
+        scoped.on('request',recordGallery);
+        const catalogSettled=scoped.waitForResponse(response=>new URL(response.url()).pathname==='/api/admin/manual-feeds'
+          && response.request().method()==='GET');
+        await heldCatalog.continue();const catalogResponse=await catalogSettled;await catalogResponse.finished();
+        await scoped.unroute('**/api/admin/manual-feeds');
+        await scoped.clock.runFor(32);
+        scoped.off('request',recordGallery);
+        assert.equal(galleryReads.length,0,'a delayed catalog refresh must not replace the newer open inspector');
         await expect(scopedGallery.locator('.permanent-gallery-browser')).toHaveAttribute('aria-busy','false');
         await expect(scopedInspector.getByRole('heading')).toContainText('Pilot Google');
         await scopedInspector.getByRole('button',{name:'Back to Gallery'}).click();
@@ -4993,6 +6694,7 @@ async function runGalleryManualFeeds(browser) {
         await scopedCreator.getByRole('button',{name:'Refresh saved feeds'}).click();
         const target=scopedCreator.getByRole('listitem').filter({hasText:'Scoped target'});
         await target.getByRole('button',{name:'Review adding selection to Scoped target'}).click();
+        await confirmScopedMember(target);
         await expect(target).toContainText('1 new · 0 already in this feed');
         await target.getByRole('button',{name:'Add reviewed photos'}).click();
         await expect(target.getByRole('status')).toContainText('Added 1 photo reference');
@@ -5003,19 +6705,30 @@ async function runGalleryManualFeeds(browser) {
         assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal')
           .all(targetId).map(row=>row.source_id),['pilot-two']);
         await target.getByRole('button',{name:'Review adding selection to Scoped target'}).click();
+        await confirmScopedMember(target);
         let heldAddition;
         await scoped.route('**/api/admin/manual-feeds/*/members',route=>{heldAddition=route;});
         await target.getByRole('button',{name:'Add reviewed photos'}).click();
         await expect.poll(()=>Boolean(heldAddition)).toBe(true);
         await scopedGallery.getByRole('button',{name:'Back to photos'}).click();
         await scopedGallery.getByRole('button',{name:'Review selection'}).click();
-        await heldAddition.continue();await scoped.unroute('**/api/admin/manual-feeds/*/members');
-        await expect(target.getByRole('status')).toContainText('Added 1 photo reference');
+        const additionSettled=scoped.waitForResponse(response=>response.url().endsWith(`/api/admin/manual-feeds/${targetId}/members`)
+          && response.request().method()==='POST');
+        const additionRefresh=scoped.waitForResponse(response=>response.url().endsWith('/api/admin/manual-feeds')
+          && response.request().method()==='GET');
+        await heldAddition.continue();await additionSettled;await additionRefresh;
+        await scoped.unroute('**/api/admin/manual-feeds/*/members');
+        await expect(target.getByRole('button',{name:'Review removing selection from Scoped target'})).toBeEnabled();
+        await expect(target).not.toContainText('Added 1 photo reference');
+        assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal')
+          .all(targetId).map(row=>row.source_id),['pilot-two','pilot-one']);
         await expect(target.getByRole('button',{name:'Undo last addition in Scoped target'})).toHaveCount(0);
         await target.getByRole('button',{name:'Review removing selection from Scoped target'}).click();
+        await confirmScopedMember(target);
         await target.getByRole('button',{name:'Remove from this feed'}).click();
         await expect(target.getByRole('status')).toContainText('Removed 1 photo reference');
         await target.getByRole('button',{name:'Review adding selection to Scoped target'}).click();
+        await confirmScopedMember(target);
         await target.getByRole('button',{name:'Add reviewed photos'}).click();
         await expect(target.getByRole('status')).toContainText('Added 1 photo reference');
         fixture.manualControl.failCommit=true;
@@ -5026,6 +6739,7 @@ async function runGalleryManualFeeds(browser) {
           .all(targetId).map(row=>row.source_id),['pilot-two']);
         await expect(target.getByRole('button',{name:'Undo last addition in Scoped target'})).toHaveCount(0);
         await target.getByRole('button',{name:'Review adding selection to Scoped target'}).click();
+        await confirmScopedMember(target);
         await target.getByRole('button',{name:'Add reviewed photos'}).click();
         await expect(target.getByRole('status')).toContainText('Added 1 photo reference');
         const addToggle=fixture.manualDb.prepare('UPDATE manual_feeds SET playback_enabled = 1 - playback_enabled WHERE id = ?');
@@ -5035,6 +6749,7 @@ async function runGalleryManualFeeds(browser) {
         assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal')
           .all(targetId).map(row=>row.source_id),['pilot-two','pilot-one']);
         await target.getByRole('button',{name:'Review removing selection from Scoped target'}).click();
+        await confirmScopedMember(target);
         await target.getByRole('button',{name:'Remove from this feed'}).click();
         await expect(target.getByRole('status')).toContainText('Removed 1 photo reference');
         assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal')
@@ -5250,12 +6965,17 @@ async function runGalleryManualFeeds(browser) {
       await grid.getByRole('checkbox',{name:'Select Pilot Google',exact:true}).check();
       await grid.getByRole('checkbox',{name:'Select Pilot Google 2',exact:true}).check();
       await gallery.getByRole('button',{name:'Review selection'}).click();
+      const beforeReferenceCheck=fixture.manualDb.prepare('SELECT feed_id,ordinal,source,source_id FROM manual_feed_members ORDER BY feed_id,ordinal').all();
+      const beforeReferencePlayback=structuredClone({category:fixture.state.currentCategory,photo:fixture.state.activePhoto});
       await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
       await expect(feed.getByRole('status')).toContainText('3 of 3 references resolved');
+      assert.deepEqual(fixture.manualDb.prepare('SELECT feed_id,ordinal,source,source_id FROM manual_feed_members ORDER BY feed_id,ordinal').all(),beforeReferenceCheck,'reference check leaves membership untouched');
+      assert.deepEqual({category:fixture.state.currentCategory,photo:fixture.state.activePhoto},beforeReferencePlayback,'reference check leaves playback untouched');
       assert.equal(cacheChecks,0,'Gallery and reference review do not inspect cache files');
       await expect(feed.getByRole('status')).toContainText('Missing: 0 · ambiguous: 0 · source unavailable: 0');
       await expect(feed.getByRole('status')).toContainText('3 of 3 currently visible in this feed alone');
       await expect(feed.getByRole('status')).toContainText('does not verify photo files');
+      await expect(feed.getByText('Unresolved reference positions',{exact:true})).toHaveCount(0);
       fixture.manualControl.cache={'pilot-one':'nonempty','pilot-two':'missing','pilot-three':'unavailable'};
       const beforeCacheCategory=fixture.state.currentCategory;
       await feed.getByRole('button',{name:'Check local cache for Renamed set'}).click();
@@ -5284,10 +7004,36 @@ async function runGalleryManualFeeds(browser) {
       const savedRow=rows.pop();
       await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
       await expect(feed.getByRole('status')).toContainText('2 of 3 references resolved. Missing: 1');
+      const issueSummary=feed.getByText('Unresolved reference positions',{exact:true});
+      await issueSummary.focus();await remote.keyboard.press('Enter');
+      let issues=feed.getByRole('list',{name:'Unresolved reference positions'});
+      await expect(issues).toContainText('Position 2 · Google · missing');
+      await expect(issues).not.toContainText('pilot-three');
+      assert.equal(await issues.locator('img,a').count(),0,'reference summary does not expose URLs or fetch images');
+      await expect(feed).toContainText('Positions are one-based saved-feed order from the last check');
+      await expect(feed).toContainText('Ambiguous means multiple source matches');
+      await expect(feed).toContainText('not that the provider is disconnected');
       assert.equal(fixture.state.currentCategory,'Fixture');
+      const reorder=ids=>{
+        fixture.manualDb.prepare('UPDATE manual_feed_members SET ordinal=ordinal+10 WHERE feed_id=?').run(manualId);
+        for(const [index,id] of ids.entries())fixture.manualDb.prepare('UPDATE manual_feed_members SET ordinal=? WHERE feed_id=? AND source_id=?').run(index,manualId,id);
+      };
+      reorder(['pilot-three','pilot-one','pilot-two']);
+      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
+      await expect(feed.getByText('Unresolved reference positions',{exact:true})).toHaveCount(0);
+      await expect(feed.getByRole('status')).toContainText('check references again');
+      await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
+      await feed.getByText('Unresolved reference positions',{exact:true}).click();
+      await expect(feed.getByRole('list',{name:'Unresolved reference positions'})).toContainText('Position 1 · Google · missing');
+      reorder(['pilot-one','pilot-three','pilot-two']);
+      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
+      await expect(feed.getByText('Unresolved reference positions',{exact:true})).toHaveCount(0);
       rows.push(savedRow, {...savedRow});
       await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
       await expect(feed.getByRole('status')).toContainText('2 of 3 references resolved. Missing: 0 · ambiguous: 1');
+      await feed.getByText('Unresolved reference positions',{exact:true}).click();
+      issues=feed.getByRole('list',{name:'Unresolved reference positions'});
+      await expect(issues).toContainText('Position 2 · Google · ambiguous');
       rows.pop(); rows.pop();
       await feed.getByRole('button',{name:'Play only Renamed set'}).click();
       await expect(feed.getByRole('status')).toContainText('references are unavailable');
@@ -5307,12 +7053,21 @@ async function runGalleryManualFeeds(browser) {
       await remote.unroute(savedFeedRead);
       await remote.route(savedFeedRead,async route=>{
         const response=await route.fetch(),body=await response.json();
-        body.members[0]={reference:body.members[0].reference,status:'unavailable'};body.visibleCount=null;body.exclusionReasons=null;
+        body.members[0]={reference:body.members[0].reference,status:'unavailable'};
+        body.members[1]={reference:{source:'local',id:'00000000-0000-4000-8000-000000000001'},status:'ambiguous'};
+        body.visibleCount=null;body.exclusionReasons=null;
         await route.fulfill({response,json:body});
       });
       await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
       await expect(feed.getByRole('status')).toContainText('source unavailable: 1');
+      await feed.getByText('Unresolved reference positions',{exact:true}).click();
+      issues=feed.getByRole('list',{name:'Unresolved reference positions'});
+      await expect(issues).toContainText('Position 1 · Google · source unavailable');
+      await expect(issues).toContainText('Position 2 · Local · ambiguous');
+      await expect(issues).not.toContainText('00000000-0000-4000-8000-000000000001');
+      assert.equal(await feed.evaluate(element=>element.scrollWidth<=element.clientWidth),true,'reference positions fit narrow feed');
       await feed.getByRole('button',{name:'Play only Renamed set'}).click();
+      await expect(feed.getByText('Unresolved reference positions',{exact:true})).toHaveCount(0);
       await expect(feed.getByRole('status')).toContainText('references are unavailable');
       assert.equal(fixture.state.currentCategory,'Fixture'); assert.equal(fixture.count('change-category'),0);
       await remote.unroute(savedFeedRead);
@@ -5330,6 +7085,115 @@ async function runGalleryManualFeeds(browser) {
       await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
       await expect(feed.getByRole('status')).toContainText('Reference status unavailable');
       await remote.unroute(savedFeedRead);
+      await remote.route(savedFeedRead,async route=>{
+        const response=await route.fetch(),body=await response.json();
+        body.members=Array.from({length:200},(_,i)=>({reference:{source:'google',id:`private-synthetic-${i}`},status:'missing'}));
+        body.visibleCount=null;body.exclusionReasons=null;await route.fulfill({response,json:body});
+      });
+      await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
+      await feed.getByText('Unresolved reference positions',{exact:true}).click();
+      issues=feed.getByRole('list',{name:'Unresolved reference positions'});
+      await expect(issues.locator('li')).toHaveCount(200);
+      await expect(issues).toContainText('Position 200 · Google · missing');
+      await expect(issues).not.toContainText('private-synthetic-');
+      await remote.unroute(savedFeedRead);
+      let releaseReferenceRead;
+      await remote.route(savedFeedRead,async route=>{
+        if (releaseReferenceRead) return route.continue();
+        const response=await route.fetch(),body=await response.json();
+        body.members[0]={reference:body.members[0].reference,status:'unavailable'};
+        body.visibleCount=null;body.exclusionReasons=null;
+        releaseReferenceRead=()=>route.fulfill({response,json:body}).catch(()=>{});
+      });
+      await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
+      await expect.poll(()=>Boolean(releaseReferenceRead)).toBe(true);
+      await expect(feed.getByText('Unresolved reference positions',{exact:true})).toHaveCount(0);
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await expect(feed.getByRole('status')).toContainText('Reference check cleared. Check references again.');
+      await expect(feed.getByRole('button',{name:'Check references for Renamed set'})).toBeEnabled();
+      await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('3 of 3 references resolved');
+      await releaseReferenceRead();
+      await expect(feed.getByText('Unresolved reference positions',{exact:true})).toHaveCount(0);
+      await expect(feed.getByRole('status')).toContainText('3 of 3 references resolved');
+      await remote.unroute(savedFeedRead);
+      let releasePreRefresh;
+      await remote.route(savedFeedRead,async route=>{
+        if (releasePreRefresh) return route.continue();
+        const response=await route.fetch(),body=await response.json();
+        body.members[0]={reference:body.members[0].reference,status:'unavailable'};
+        body.visibleCount=null;body.exclusionReasons=null;
+        releasePreRefresh=()=>route.fulfill({response,json:body}).catch(()=>{});
+      });
+      await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
+      await expect.poll(()=>Boolean(releasePreRefresh)).toBe(true);
+      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
+      await expect(feed.getByRole('status')).toContainText('Feed list refresh requested; check references again.');
+      await expect(feed.getByRole('button',{name:'Check references for Renamed set'})).toBeEnabled();
+      await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('3 of 3 references resolved');
+      await releasePreRefresh();
+      await expect(feed.getByRole('status')).toContainText('3 of 3 references resolved');
+      await expect(feed.getByText('Unresolved reference positions',{exact:true})).toHaveCount(0);
+      await remote.unroute(savedFeedRead);
+      rows.pop();reorder(['pilot-three','pilot-one','pilot-two']);
+      let releaseCatalog,releaseDuringRefresh;
+      await remote.route('**/api/admin/manual-feeds',async route=>{
+        const response=await route.fetch();releaseCatalog=()=>route.fulfill({response}).catch(()=>{});
+      });
+      await remote.route(savedFeedRead,async route=>{
+        if(releaseDuringRefresh)return route.continue();
+        const response=await route.fetch();releaseDuringRefresh=()=>route.fulfill({response}).catch(()=>{});
+      });
+      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
+      await expect.poll(()=>Boolean(releaseCatalog)).toBe(true);
+      await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
+      await expect.poll(()=>Boolean(releaseDuringRefresh)).toBe(true);
+      reorder(['pilot-one','pilot-three','pilot-two']);
+      await releaseCatalog();
+      await expect(feed.getByRole('status')).toContainText('Feed list refresh requested; check references again.');
+      await expect(feed.getByRole('button',{name:'Check references for Renamed set'})).toBeEnabled();
+      await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('2 of 3 references resolved. Missing: 1');
+      await feed.getByText('Unresolved reference positions',{exact:true}).click();
+      await expect(feed.getByRole('list',{name:'Unresolved reference positions'})).toContainText('Position 2 · Google · missing');
+      await releaseDuringRefresh();
+      await expect(feed.getByRole('list',{name:'Unresolved reference positions'})).toContainText('Position 2 · Google · missing');
+      await remote.unroute(savedFeedRead);await remote.unroute('**/api/admin/manual-feeds');rows.push(savedRow);
+      // Start a new check in a later browser task after catalog JSON, before a deferred React effect.
+      await remote.evaluate(()=>{
+        const original=window.fetch;window.__catalogProbe={started:false,disabled:null};
+        const handler=event=>{
+          if(event.data!=='lumina-fixture-after-catalog')return;
+          const button=document.querySelector('[aria-label="Check references for Renamed set"]');
+          window.__catalogProbe={started:true,disabled:button?.disabled};button?.click();
+        };
+        window.__catalogProbeHandler=handler;window.addEventListener('message',handler);
+        window.fetch=async(...args)=>{
+          const response=await original(...args),url=new URL(typeof args[0]==='string'?args[0]:args[0].url,location.href);
+          if(url.pathname==='/api/admin/manual-feeds'){
+            window.fetch=original;const json=response.json.bind(response);
+            response.json=async()=>{const data=await json();window.postMessage('lumina-fixture-after-catalog','*');return data;};
+          }
+          return response;
+        };
+      });
+      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
+      await expect.poll(()=>remote.evaluate(()=>window.__catalogProbe.started)).toBe(true);
+      assert.equal(await remote.evaluate(()=>window.__catalogProbe.disabled),false,'new check may start after catalog settlement');
+      await expect(feed.getByRole('status')).toContainText('3 of 3 references resolved');
+      await remote.evaluate(()=>{window.removeEventListener('message',window.__catalogProbeHandler);delete window.__catalogProbeHandler;delete window.__catalogProbe;});
+      let releaseTimedRead;
+      await remote.evaluate(()=>{window.__originalReferenceTimeout=window.setTimeout;window.setTimeout=(fn,ms,...args)=>{
+        if(ms===10000){queueMicrotask(()=>fn(...args));return 0;}return window.__originalReferenceTimeout(fn,ms,...args);
+      };});
+      await remote.route(savedFeedRead,route=>{releaseTimedRead=()=>route.abort().catch(()=>{});});
+      await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('Reference status unavailable. Check the source and try again.');
+      await expect(feed.getByRole('button',{name:'Check references for Renamed set'})).toBeEnabled();
+      await remote.evaluate(()=>{window.setTimeout=window.__originalReferenceTimeout;delete window.__originalReferenceTimeout;});
+      if(releaseTimedRead)await releaseTimedRead();await remote.unroute(savedFeedRead);
       let observedSelection;
       await remote.route('**/api/state/categories',async route=>{
         observedSelection=route.request().postDataJSON().expectedCategories;
@@ -5561,85 +7425,14 @@ async function runGalleryManualFeeds(browser) {
     } finally {await remote.close();}
   },landscapePhotos(),{manualFeeds:true,googlePhotos:rows});
 
-  const recoveryRows = [
-    {id:'recovery-a',url:'/api/google-photos/media/recovery-a?w=2560',title:'Recovery A',loved:true},
-    {id:'recovery-b',url:'/api/google-photos/media/recovery-b?w=2560',title:'Recovery B',loved:true}
-  ];
-  await withFixture(browser,async({page,fixture})=>{
-    const remote=await page.context().newPage();await remote.setViewportSize({width:320,height:800});
-    try {
-      await remote.goto(fixture.url+'/?mode=remote');
-      const id=await remote.evaluate(async()=>{
-        const payload={requestId:crypto.randomUUID(),name:'Recovery set',members:[{source:'google',id:'recovery-a'},{source:'google',id:'recovery-b'}]};
-        const options=body=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-        const preview=await fetch('/api/admin/manual-feeds/preview',options(payload));
-        if(!preview.ok)throw new Error('Fixture preview failed');
-        const response=await fetch('/api/admin/manual-feeds',options({...payload,expected:(await preview.json()).revision}));
-        if(!response.ok)throw new Error('Could not create recovery feed');return (await response.json()).id;
-      });
-      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
-      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
-      const gallery=remote.locator('.permanent-gallery');await gallery.getByRole('button',{name:'Review selection'}).click();
-      const creator=gallery.getByRole('region',{name:'Create manual feed'});
-      await creator.getByText('Saved manual feeds').click();
-      const feed=creator.getByRole('listitem').filter({hasText:'Recovery set'});
-      const feedRead=new RegExp('/api/admin/manual-feeds/'+id+'$');
-      await remote.route(feedRead,async route=>{
-        const response=await route.fetch(),body=await response.json();
-        body.members[0].status='ambiguous';body.members[1].status='unavailable';
-        body.visibleCount=null;body.exclusionReasons=null;
-        await route.fulfill({response,json:body});
-      });
-      await feed.getByRole('button',{name:'Review missing references for Recovery set'}).click();
-      await expect(feed.getByRole('status')).toContainText('No missing references');
-      await expect(feed.getByRole('button',{name:'Remove selected missing references'})).toHaveCount(0);
-      await remote.unroute(feedRead);
-      const missingRow=recoveryRows.pop();
-      await feed.getByRole('button',{name:'Review missing references for Recovery set'}).click();
-      await expect(feed).toContainText('Position 2 · Google ID: recovery-b');
-      await expect(feed).toContainText('can be temporary');
-      await feed.getByRole('button',{name:'Cancel missing reference review'}).click();
-      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(id).n,2);
-      await feed.getByRole('button',{name:'Review missing references for Recovery set'}).click();
-      await expect(feed.getByRole('button',{name:'Remove selected missing references'})).toBeDisabled();
-      await feed.getByRole('checkbox',{name:'Select missing reference 2'}).check();
-      recoveryRows.push(missingRow);
-      await feed.getByRole('button',{name:'Remove selected missing references'}).click();
-      await expect(feed.getByRole('status')).toContainText('References changed or became unavailable');
-      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(id).n,2);
-      recoveryRows.pop();
-      await feed.getByRole('button',{name:'Review missing references for Recovery set'}).click();
-      await feed.getByRole('checkbox',{name:'Select missing reference 2'}).check();
-      const conflict=await remote.evaluate(async id=>{
-        const control=await (await fetch(`/api/admin/manual-feeds/${id}/playback`)).json();
-        return (await fetch(`/api/admin/manual-feeds/${id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({name:'Recovery renamed',expectedRevision:control.revision})})).status;
-      },id);
-      assert.equal(conflict,200);
-      await feed.getByRole('button',{name:'Remove selected missing references'}).click();
-      await expect(feed.getByRole('status')).toContainText('Removal not confirmed');
-      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(id).n,2);
-      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
-      const renamed=creator.getByRole('listitem').filter({hasText:'Recovery renamed'});
-      recoveryRows.pop();
-      await renamed.getByRole('button',{name:'Review missing references for Recovery renamed'}).click();
-      await renamed.getByRole('checkbox',{name:'Select missing reference 1'}).check();
-      await renamed.getByRole('checkbox',{name:'Select missing reference 2'}).check();
-      await expect(renamed.getByRole('button',{name:'Remove selected missing references'})).toBeDisabled();
-      await renamed.getByRole('checkbox',{name:'Select missing reference 1'}).uncheck();
-      await expect(renamed.getByRole('button',{name:'Remove selected missing references'})).toBeEnabled();
-      // The unselected reference is still missing; only the selected one may be removed.
-      await renamed.getByRole('button',{name:'Remove selected missing references'}).click();
-      await expect(renamed.getByRole('status')).toContainText('Removed 1 missing reference');
-      assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(id).map(row=>row.source_id),['recovery-a']);
-      assert.equal(fixture.state.currentCategory,'Fixture');
-    } finally {await remote.close();}
-  },landscapePhotos(),{manualFeeds:true,googlePhotos:recoveryRows});
+  await runMissingGoogleCleanup(browser);
 
   const batchRows = [
     {id:'pilot-one',url:'/api/google-photos/media/pilot-one?w=2560&h=1440',title:'Pilot Google',loved:true},
     {id:'pilot-two',url:'/api/google-photos/media/pilot-two?w=2560&h=1440',title:'Pilot Google 2',loved:true},
-    {id:'pilot-three',url:'/api/google-photos/media/pilot-three?w=2560&h=1440',title:'Pilot Google 3',loved:true}
+    {id:'pilot-three',url:'/api/google-photos/media/pilot-three?w=2560&h=1440',title:'Pilot Google 3',loved:true},
+    ...Array.from({length:23},(_,i)=>({id:`extra-${i}`,url:`/api/google-photos/media/extra-${i}?w=2560&h=1440`,
+      title:`Extra ${String(i).padStart(2,'0')}`,loved:true}))
   ];
   await withFixture(browser,async ({page,fixture})=>{
     const remote=await page.context().newPage();await remote.setViewportSize({width:320,height:800});
@@ -5670,6 +7463,194 @@ async function runGalleryManualFeeds(browser) {
       assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(targetId).map(row=>row.source_id),['pilot-one','pilot-two','pilot-three']);
       await feed.getByRole('button',{name:'Undo last addition in Undo batch fixture'}).click();
       await expect(feed.getByRole('status')).toContainText('Feed addition undone');
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(targetId).map(row=>row.source_id),['pilot-one']);
+      await feed.getByRole('button',{name:'Review adding selection to Undo batch fixture'}).click();
+      await feed.getByRole('button',{name:'Add reviewed photos'}).click();
+      await expect(feed.getByRole('status')).toContainText('Added 2 photo references');
+      let heldRemoval;
+      await remote.route('**/api/admin/manual-feeds/*/members/remove',route=>{heldRemoval=route;});
+      await feed.getByRole('button',{name:'Review removing selection from Undo batch fixture'}).click();
+      await feed.getByRole('button',{name:'Remove from this feed'}).click();
+      await expect.poll(()=>Boolean(heldRemoval)).toBe(true);
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const removalSettled=remote.waitForResponse(response=>response.url().endsWith(`/api/admin/manual-feeds/${targetId}/members/remove`)
+        && response.request().method()==='POST');
+      const removalRefresh=remote.waitForResponse(response=>response.url().endsWith('/api/admin/manual-feeds')
+        && response.request().method()==='GET');
+      await heldRemoval.continue(); await removalSettled; await removalRefresh;
+      await remote.unroute('**/api/admin/manual-feeds/*/members/remove');
+      await expect(feed.getByRole('button',{name:'Review adding selection to Undo batch fixture'})).toBeEnabled();
+      await expect(feed.getByRole('button',{name:'Undo last removal in Undo batch fixture'})).toHaveCount(0);
+      await expect(feed).not.toContainText('Removed 2 photo references');
+      await expect(feed.getByRole('status')).toContainText('An earlier feed change finished');
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(targetId).map(row=>row.source_id),['pilot-one']);
+      await feed.getByRole('button',{name:'Review adding selection to Undo batch fixture'}).click();
+      await feed.getByRole('button',{name:'Add reviewed photos'}).click();
+      await expect(feed.getByRole('status')).toContainText('Added 2 photo references');
+      let uncertainRemoval;
+      await remote.route('**/api/admin/manual-feeds/*/members/remove',route=>{uncertainRemoval=route;});
+      await feed.getByRole('button',{name:'Review removing selection from Undo batch fixture'}).click();
+      await feed.getByRole('button',{name:'Remove from this feed'}).click();
+      await expect.poll(()=>Boolean(uncertainRemoval)).toBe(true);
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      let heldNextPage;
+      await remote.route('**/api/admin/permanent-gallery?*',route=>{
+        if (new URL(route.request().url()).searchParams.get('page')==='2') heldNextPage=route;
+        else void route.continue();
+      });
+      await gallery.getByRole('button',{name:'Open Extra 20',exact:true}).click();
+      const inspector=gallery.getByRole('dialog',{name:'Collection image inspector'});
+      await inspector.getByRole('button',{name:'Next image',exact:true}).click();
+      await expect.poll(()=>Boolean(heldNextPage)).toBe(true);
+      const uncertainRemovalResult=remote.waitForResponse(response=>response.url().endsWith(`/api/admin/manual-feeds/${targetId}/members/remove`)
+        && response.request().method()==='POST');
+      await uncertainRemoval.fetch();
+      await uncertainRemoval.fulfill({status:503,contentType:'application/json',body:'{}'});
+      assert.equal((await uncertainRemovalResult).status(),503);
+      const hiddenFeed=gallery.locator('.gallery-manual-feed li').filter({hasText:'Undo batch fixture'});
+      await expect(hiddenFeed.locator('[role="status"]')).toContainText('An earlier feed change was not confirmed and may have succeeded');
+      await heldNextPage.continue();
+      await expect(inspector.getByRole('heading')).toContainText('Extra 21');
+      await remote.unroute('**/api/admin/permanent-gallery?*');
+      await remote.unroute('**/api/admin/manual-feeds/*/members/remove');
+      await inspector.getByRole('button',{name:'Back to Gallery'}).click();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await expect(feed.getByRole('status')).toContainText('saved-feed list may be out of date');
+      await expect(feed.getByRole('button',{name:'Undo last removal in Undo batch fixture'})).toHaveCount(0);
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(targetId).map(row=>row.source_id),['pilot-one']);
+      await expect(feed).toContainText('3 references');
+      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
+      await expect(feed).toContainText('1 references');
+      await feed.getByRole('button',{name:'Review adding selection to Undo batch fixture'}).click();
+      await feed.getByRole('button',{name:'Add reviewed photos'}).click();
+      await expect(feed.getByRole('status')).toContainText('Added 2 photo references');
+      const sourceBefore=structuredClone(batchRows);
+      await feed.getByRole('button',{name:'Review removing selection from Undo batch fixture'}).click();
+      await feed.getByRole('button',{name:'Remove from this feed'}).click();
+      await expect(feed.getByRole('status')).toContainText('Removed 2 photo references');
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(targetId).map(row=>row.source_id),['pilot-one']);
+      await feed.getByRole('button',{name:'Undo last removal in Undo batch fixture'}).click();
+      await expect(feed.getByRole('status')).toContainText('Feed removal undone in its original order');
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(targetId).map(row=>row.source_id),['pilot-one','pilot-two','pilot-three']);
+      assert.deepEqual(batchRows,sourceBefore);
+      await feed.getByRole('button',{name:'Review removing selection from Undo batch fixture'}).click();
+      await feed.getByRole('button',{name:'Remove from this feed'}).click();
+      await expect(feed.getByRole('status')).toContainText('Removed 2 photo references');
+      let heldRestore;
+      await remote.route('**/api/admin/manual-feeds/*/members/restore',route=>{heldRestore=route;});
+      await feed.getByRole('button',{name:'Undo last removal in Undo batch fixture'}).click();
+      await expect.poll(()=>Boolean(heldRestore)).toBe(true);
+      // Review stays open while the user starts a newer inspector transition.
+      let heldPreviousPage;
+      await remote.route('**/api/admin/permanent-gallery?*',route=>{
+        if (new URL(route.request().url()).searchParams.get('page')==='1') heldPreviousPage=route;
+        else void route.continue();
+      });
+      await gallery.getByRole('button',{name:'Open Extra 21',exact:true}).click();
+      const laterInspector=gallery.getByRole('dialog',{name:'Collection image inspector'});
+      await laterInspector.getByRole('button',{name:'Previous image',exact:true}).click();
+      await expect.poll(()=>Boolean(heldPreviousPage)).toBe(true);
+      const restoreSettled=remote.waitForResponse(response=>response.url().endsWith(`/api/admin/manual-feeds/${targetId}/members/restore`)
+        && response.request().method()==='POST');
+      const restoreRefresh=remote.waitForResponse(response=>response.url().endsWith('/api/admin/manual-feeds')
+        && response.request().method()==='GET');
+      await heldRestore.continue(); await restoreSettled; await restoreRefresh;
+      await expect(hiddenFeed.locator('[role="status"]')).toContainText('Feed removal undone in its original order');
+      await expect(hiddenFeed.locator('[role="status"]')).toContainText('Gallery may be out of date');
+      await heldPreviousPage.continue();
+      await expect(laterInspector.getByRole('heading')).toContainText('Extra 20');
+      await remote.unroute('**/api/admin/permanent-gallery?*');
+      await remote.unroute('**/api/admin/manual-feeds/*/members/restore');
+      await laterInspector.getByRole('button',{name:'Back to Gallery'}).click();
+      await expect.poll(()=>fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(targetId).n).toBe(3);
+      await expect(feed.getByRole('button',{name:'Review removing selection from Undo batch fixture'})).toBeEnabled();
+      await expect(feed.getByRole('button',{name:'Undo last removal in Undo batch fixture'})).toHaveCount(0);
+      await expect(feed.getByRole('status')).toContainText('Gallery may be out of date');
+      await feed.getByRole('button',{name:'Review removing selection from Undo batch fixture'}).click();
+      await feed.getByRole('button',{name:'Remove from this feed'}).click();
+      await expect(feed.getByRole('status')).toContainText('Removed 2 photo references');
+      let previewRestore;
+      await remote.route('**/api/admin/manual-feeds/*/members/restore',route=>{previewRestore=route;});
+      await feed.getByRole('button',{name:'Undo last removal in Undo batch fixture'}).click();
+      await expect.poll(()=>Boolean(previewRestore)).toBe(true);
+      await gallery.getByText('More options',{exact:true}).click();
+      await gallery.getByRole('button',{name:'Preview all matching images'}).click();
+      const matchingPreview=gallery.getByRole('region',{name:'Matching image preview'});
+      await expect(matchingPreview).toContainText('26 observed matches');
+      const previewRestoreSettled=remote.waitForResponse(response=>response.url().endsWith(`/api/admin/manual-feeds/${targetId}/members/restore`)
+        && response.request().method()==='POST');
+      const previewRestoreRefresh=remote.waitForResponse(response=>response.url().endsWith('/api/admin/manual-feeds')
+        && response.request().method()==='GET');
+      await previewRestore.continue();await previewRestoreSettled;await previewRestoreRefresh;
+      await remote.unroute('**/api/admin/manual-feeds/*/members/restore');
+      await expect(feed.getByRole('status')).toContainText('Gallery may be out of date');
+      await expect(matchingPreview).toContainText('26 observed matches');
+      await matchingPreview.getByRole('button',{name:'Cancel preview'}).click();
+      await feed.getByRole('button',{name:'Review removing selection from Undo batch fixture'}).click();
+      await feed.getByRole('button',{name:'Remove from this feed'}).click();
+      await expect(feed.getByRole('status')).toContainText('Removed 2 photo references');
+      let ratingRestore;
+      await remote.route('**/api/admin/manual-feeds/*/members/restore',route=>{ratingRestore=route;});
+      await feed.getByRole('button',{name:'Undo last removal in Undo batch fixture'}).click();
+      await expect.poll(()=>Boolean(ratingRestore)).toBe(true);
+      const quickRate=gallery.getByRole('button',{name:/^Rate Extra 20/});
+      await quickRate.click();await expect(quickRate).toHaveAttribute('aria-expanded','true');await quickRate.focus();
+      const ratingRestoreSettled=remote.waitForResponse(response=>response.url().endsWith(`/api/admin/manual-feeds/${targetId}/members/restore`)
+        && response.request().method()==='POST');
+      const ratingRestoreRefresh=remote.waitForResponse(response=>response.url().endsWith('/api/admin/manual-feeds')
+        && response.request().method()==='GET');
+      await ratingRestore.continue();await ratingRestoreSettled;await ratingRestoreRefresh;
+      await remote.unroute('**/api/admin/manual-feeds/*/members/restore');
+      await expect(feed.getByRole('status')).toContainText('Gallery may be out of date');
+      await expect(quickRate).toHaveAttribute('aria-expanded','true');await expect(quickRate).toBeFocused();
+      await quickRate.click();
+      await feed.getByRole('button',{name:'Review removing selection from Undo batch fixture'}).click();
+      await feed.getByRole('button',{name:'Remove from this feed'}).click();
+      await expect(feed.getByRole('status')).toContainText('Removed 2 photo references');
+      let uncertainRestore;
+      await remote.route('**/api/admin/manual-feeds/*/members/restore',route=>{uncertainRestore=route;});
+      await feed.getByRole('button',{name:'Undo last removal in Undo batch fixture'}).click();
+      await expect.poll(()=>Boolean(uncertainRestore)).toBe(true);
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const uncertainRestoreResult=remote.waitForResponse(response=>response.url().endsWith(`/api/admin/manual-feeds/${targetId}/members/restore`)
+        && response.request().method()==='POST');
+      await uncertainRestore.fetch();
+      await uncertainRestore.fulfill({status:503,contentType:'application/json',body:'{}'});
+      assert.equal((await uncertainRestoreResult).status(),503);
+      await remote.unroute('**/api/admin/manual-feeds/*/members/restore');
+      await expect(feed.getByRole('status')).toContainText('An earlier Undo was not confirmed and may have succeeded');
+      await expect(feed.getByRole('status')).toContainText('saved-feed list may be out of date');
+      await expect(feed.getByRole('button',{name:'Undo last removal in Undo batch fixture'})).toHaveCount(0);
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(targetId).map(row=>row.source_id),['pilot-one','pilot-two','pilot-three']);
+      await expect(feed).toContainText('1 references');
+      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
+      await expect(feed).toContainText('3 references');
+      await feed.getByRole('button',{name:'Review removing selection from Undo batch fixture'}).click();
+      await feed.getByRole('button',{name:'Remove from this feed'}).click();
+      await expect(feed.getByRole('status')).toContainText('Removed 2 photo references');
+      let restoreRequests=0;
+      await remote.route('**/api/admin/manual-feeds/*/members/restore',async route=>{
+        restoreRequests++; await route.fetch(); await route.fulfill({status:503,contentType:'application/json',body:'{}'});
+      });
+      await feed.getByRole('button',{name:'Undo last removal in Undo batch fixture'}).click();
+      await expect(feed.getByRole('status')).toContainText('Undo not confirmed');
+      await expect(feed.getByRole('button',{name:'Undo last removal in Undo batch fixture'})).toHaveCount(0);
+      assert.equal(restoreRequests,1);
+      assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(targetId).map(row=>row.source_id),['pilot-one','pilot-two','pilot-three']);
+      await remote.unroute('**/api/admin/manual-feeds/*/members/restore');
+      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
+      await expect(feed).toContainText('3 references');
+      await feed.getByRole('button',{name:'Review removing selection from Undo batch fixture'}).click();
+      await feed.getByRole('button',{name:'Remove from this feed'}).click();
+      await expect(feed.getByRole('status')).toContainText('Removed 2 photo references');
+      const path=fixture.url+'/api/admin/manual-feeds/'+targetId,headers={Origin:new URL(fixture.url).origin};
+      const revision=(await (await remote.request.get(path+'/playback')).json()).revision;
+      const changed=await remote.request.patch(path,{headers,data:{name:'Changed after removal',expectedRevision:revision}});
+      assert.equal(changed.status(),200);
+      await feed.getByRole('button',{name:'Undo last removal in Undo batch fixture'}).click();
+      await expect(feed.getByRole('status')).toContainText('Undo not confirmed');
       assert.deepEqual(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(targetId).map(row=>row.source_id),['pilot-one']);
     } finally {await remote.close();}
   },landscapePhotos(),{manualFeeds:true,googlePhotos:batchRows});
@@ -6045,11 +8026,12 @@ async function runGalleryThumbnails(browser) {
 
 async function runGalleryImageRetry(browser) {
   await withFixture(browser, async ({page, fixture}) => {
-    fixture.collections.Fixture = [{...photo('recover'), loved:true, title:'Recoverable'}];
+    fixture.collections.Fixture = [{...photo('recover'), loved:true, title:'Recoverable'}, {...photo('other'), loved:true, title:'Other unavailable'}];
     const before=JSON.stringify(fixture.collections), active=fixture.state.activePhoto.url;
     const writes=fixture.persistence.collections.length, events=fixture.events.length;
     const remote=await page.context().newPage();
-    let imageRequests=0, imageMode='fail', galleryMode='normal';
+    let imageRequests=0, otherRequests=0, imageMode='fail', galleryMode='normal', galleryReads=0;
+    remote.on('request', request => { if (new URL(request.url()).pathname === '/api/admin/permanent-gallery') galleryReads++; });
     try {
       await remote.setViewportSize({width:320,height:720});
       await remote.route('**/fixtures/recover.svg',route=>{
@@ -6058,6 +8040,7 @@ async function runGalleryImageRetry(browser) {
           ? route.fulfill({status:503,headers:{'cache-control':'no-store'},body:'unavailable'})
           : route.fulfill({status:200,contentType:'image/svg+xml',headers:{'cache-control':'no-store'},body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#357"/></svg>'});
       });
+      await remote.route('**/fixtures/other.svg',route=>{ otherRequests++; return route.fulfill({status:503,headers:{'cache-control':'no-store'},body:'unavailable'}); });
       await remote.route('**/api/admin/permanent-gallery?*',route=>galleryMode==='fail'
         ? route.fulfill({status:503,json:{error:'fixture unavailable'}}) : route.continue());
       await remote.goto(fixture.url+'/?mode=remote');
@@ -6066,22 +8049,49 @@ async function runGalleryImageRetry(browser) {
       const gallery=remote.locator('.permanent-gallery');
       const card=gallery.getByRole('button',{name:'Open Recoverable',exact:true});
       await expect(card.getByRole('status')).toContainText('Image unavailable');
+      const otherCard=gallery.getByRole('button',{name:'Open Other unavailable',exact:true});
+      await expect(otherCard.getByRole('status')).toContainText('Image unavailable');
+      assert.equal(otherRequests,1);
       assert.equal(imageRequests,1);
       await gallery.getByRole('checkbox',{name:'Select Recoverable',exact:true}).check();
       await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
       assert.equal(imageRequests,1,'unrelated selection does not retry the image');
-      imageMode='ok'; galleryMode='fail';
+      await card.click();
+      const detail=gallery.getByRole('region',{name:'Expanded collection image'});
+      await expect(detail.locator('.gallery-media').getByRole('status')).toContainText('Image unavailable');
+      await expect(detail.getByText('Browser caching or source availability may prevent recovery.')).toBeVisible();
+      assert.equal(imageRequests,2,'opening the inspector tries its own image');
+      const readsBeforeRetry=galleryReads;
+      galleryMode='fail';
+      await detail.getByRole('button',{name:'Retry image',exact:true}).click();
+      await expect(detail.locator('.gallery-media').getByRole('status')).toContainText('Image unavailable');
+      await expect(detail.getByRole('button',{name:'Retry image',exact:true})).toBeVisible();
+      assert.equal(imageRequests,3,'a repeated failure remains retryable');
+      assert.equal(otherRequests,1,'a failed inspector retry leaves unrelated thumbnails alone');
+      imageMode='ok';
+      await detail.getByRole('button',{name:'Retry image',exact:true}).click();
+      const recovered=detail.locator('.gallery-media img');
+      await expect.poll(()=>recovered.evaluate(el=>el.complete && el.naturalWidth>0)).toBe(true);
+      await expect(detail.getByRole('heading')).toBeFocused();
+      assert.equal(galleryReads,readsBeforeRetry,'image retry does not reload the gallery');
+      await expect.poll(async()=>card.locator('img').evaluate(el=>el.complete && el.naturalWidth>0).catch(()=>false)).toBe(true);
+      assert(imageRequests === 4 || imageRequests === 5, 'recovered thumbnail may reuse the inspector response or request its source once');
+      await expect(otherCard.getByRole('status')).toContainText('Image unavailable');
+      assert.equal(otherRequests,1,'inspector recovery does not retry an unrelated thumbnail');
+      const requestsAfterRecovery=imageRequests;
+      await detail.getByRole('button',{name:'Back to Gallery',exact:true}).click();
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
       await openGalleryOptions(gallery);
       await gallery.getByRole('button',{name:'Refresh collection',exact:true}).click();
       await expect(gallery.getByRole('alert')).toContainText('could not be loaded');
-      await expect(card.getByRole('status')).toContainText('Image unavailable');
-      assert.equal(imageRequests,1,'failed collection refresh does not retry stale image');
+      await expect(card.locator('img')).toBeVisible();
+      assert.equal(imageRequests,requestsAfterRecovery,'failed collection refresh does not retry the recovered thumbnail');
       galleryMode='normal';
       await gallery.getByRole('button',{name:'Retry collection',exact:true}).click();
       const image=card.locator('img');
       await expect(image).toBeVisible();
       await expect.poll(()=>image.evaluate(el=>el.complete && el.naturalWidth>0)).toBe(true);
-      assert.equal(imageRequests,2,'successful explicit refresh retries the image once');
+      assert(imageRequests === requestsAfterRecovery || imageRequests === requestsAfterRecovery + 1, 'collection refresh reuses a cached response or requests the thumbnail once');
       await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
       assert.equal(JSON.stringify(fixture.collections),before);
       assert.equal(fixture.state.activePhoto.url,active);
@@ -6089,7 +8099,7 @@ async function runGalleryImageRetry(browser) {
       assert.equal(fixture.events.slice(events).filter(row=>['mark-photo-broken','next-photo','patch-state'].includes(row.event)).length,0);
     } finally { await remote.close(); }
   });
-  console.log('PASS: failed gallery image recovers only after a successful explicit refresh');
+  console.log('PASS: gallery retry restores its thumbnail, preserves context and isolates collection refresh');
 }
 
 async function runGalleryInspector(browser) {
@@ -6472,8 +8482,8 @@ async function runGalleryAddedSort(browser) {
     fixture.collections.Acquired = [
       {...photo('z-tie'),title:'Tie Z',addedAt:'2026-06-01T12:00:00+02:00'},
       {...photo('a-tie'),title:'Tie A',addedAt:'2026-06-01T10:00:00Z'},
-      {...photo('new'),title:'New',addedAt:'2026-12-01T00:00:00Z'},
-      {...photo('old'),title:'Old',addedAt:'2025-01-01T00:00:00Z'},
+      {...photo('new'),title:'New',author:'Zoë Artist',addedAt:'2026-12-01T00:00:00Z'},
+      {...photo('old'),title:'Old',author:'Ada Artist',addedAt:'2025-01-01T00:00:00Z'},
       ...Array.from({length:26},(_,i)=>({...photo('undated-'+String(i).padStart(2,'0')),
         title:'No date '+String(i).padStart(2,'0'),addedAt:'invalid',createTime:'2000-01-01T00:00:00Z'}))
     ];
@@ -6492,12 +8502,49 @@ async function runGalleryAddedSort(browser) {
       await openGalleryFilters(gallery);await sort.focus();await remote.keyboard.press('End');
       await expect(sort).toHaveValue('added-desc');
       await expect.poll(()=>items.first().getByRole('button').first().getAttribute('aria-label')).toBe('Open New');
+      await expect(items.first()).toContainText('Added to Lumina (UTC): 2026-12-01');
       await sort.focus();await remote.keyboard.press('ArrowUp');await expect(sort).toHaveValue('added');
       await expect(gallery.locator('p[role="status"]')).toContainText('30 images · 30 matching · Page 1 of 2');
       await expect.poll(()=>items.first().getByRole('button').first().getAttribute('aria-label')).toBe('Open Old');
+      await expect(items.first()).toContainText('Added to Lumina (UTC): 2025-01-01');
       assert.equal(await items.nth(1).getByRole('button').first().getAttribute('aria-label'),'Open Tie A');
       assert.equal(await items.nth(2).getByRole('button').first().getAttribute('aria-label'),'Open Tie Z');
       await gallery.getByRole('checkbox',{name:'Select Old'}).check();
+      const addedYear=gallery.getByLabel('Added to Lumina year (UTC)');
+      await expect.poll(()=>addedYear.locator('option').evaluateAll(options=>options.map(option=>option.value)))
+        .toEqual(['any','unknown','2026','2025']);
+      await remote.route('**/api/admin/permanent-gallery?*',async route=>{
+        if(new URL(route.request().url()).searchParams.get('addedYear')!=='2026') return route.continue();
+        const response=await route.fetch(),body=await response.json();delete body.addedYears;
+        await route.fulfill({response,json:body});
+      });
+      await addedYear.selectOption('2026');
+      await expect(gallery.getByRole('alert')).toContainText('acquisition-year options are unavailable');
+      await remote.unroute('**/api/admin/permanent-gallery?*');
+      await gallery.getByRole('button',{name:'Retry collection',exact:true}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('30 images · 3 matching · Page 1 of 1');
+      await expect(gallery.getByLabel('Applied gallery query')).toContainText('Added to Lumina year (UTC): 2026');
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      await gallery.locator('.gallery-options > summary').click();
+      await gallery.getByRole('button',{name:'Preview all matching images'}).click();
+      await expect(gallery.getByRole('region',{name:'Matching image preview'})).toContainText('3 observed matches');
+      await gallery.getByRole('button',{name:'Cancel preview'}).click();
+      await gallery.locator('.gallery-options > summary').click();
+      await remote.route('**/api/admin/permanent-gallery?*',async route=>{
+        if(new URL(route.request().url()).searchParams.get('addedYear')!=='unknown') return route.continue();
+        const response=await route.fetch(),body=await response.json();delete body.addedYear;
+        await route.fulfill({response,json:body});
+      });
+      await addedYear.selectOption('unknown');
+      await expect(gallery.getByRole('alert')).toContainText('Lumina acquisition-year filter is unavailable');
+      await remote.unroute('**/api/admin/permanent-gallery?*');
+      await gallery.getByRole('button',{name:'Retry collection',exact:true}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('30 images · 26 matching · Page 1 of 2');
+      await gallery.getByRole('button',{name:'Next page',exact:true}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('Page 2 of 2');
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      await addedYear.selectOption('any');
+      await expect(gallery.locator('p[role="status"]')).toContainText('30 images · 30 matching · Page 1 of 2');
       await gallery.getByRole('button',{name:'Open Old',exact:true}).click();
       const detail=gallery.getByRole('region',{name:'Expanded collection image'});
       await detail.getByText('Image details',{exact:true}).click();
@@ -6509,6 +8556,7 @@ async function runGalleryAddedSort(browser) {
       await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
       await gallery.getByRole('button',{name:'Next page',exact:true}).click();
       await expect(gallery.locator('p[role="status"]')).toContainText('Page 2 of 2');
+      await expect(items.first()).toContainText('Added to Lumina (UTC): Unknown');
       await gallery.getByRole('button',{name:'Open No date 20',exact:true}).click();
       await detail.getByText('Image details',{exact:true}).click();
       await expect(detail).toContainText('Added to Lumina: Unknown');
@@ -6518,6 +8566,28 @@ async function runGalleryAddedSort(browser) {
       await expect(gallery.locator('p[role="status"]')).toContainText('30 images · 2 matching · Page 1 of 1');
       await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
       await search.fill('');await search.press('Enter');
+      await expect.poll(()=>items.first().getByRole('button').first().getAttribute('aria-label')).toBe('Open New');
+      await remote.route('**/api/admin/permanent-gallery?*',async route=>{
+        if(new URL(route.request().url()).searchParams.get('sort')!=='author') return route.continue();
+        await route.fulfill({status:503,body:'unavailable'});
+      });
+      await sort.selectOption('author');
+      await expect(gallery.getByRole('alert')).toContainText('Permanent collection could not be loaded.');
+      await expect(items.first()).toContainText('Added to Lumina (UTC): 2026-12-01');
+      await expect(items.first()).not.toContainText('Author:');
+      await remote.unroute('**/api/admin/permanent-gallery?*');
+      await gallery.getByRole('button',{name:'Retry collection',exact:true}).click();
+      await expect.poll(()=>items.first().getByRole('button').first().getAttribute('aria-label')).toBe('Open Old');
+      await expect(items.first()).toContainText('Author: Ada Artist');
+      await expect(items.first().getByRole('button').first()).toHaveAccessibleDescription(/Author: Ada Artist/);
+      await expect(items.first()).not.toContainText('Added to Lumina (UTC):');
+      await sort.selectOption('author-desc');
+      await expect.poll(()=>items.first().getByRole('button').first().getAttribute('aria-label')).toBe('Open New');
+      await expect(items.first()).toContainText('Author: Zoë Artist');
+      await gallery.getByRole('button',{name:'Next page',exact:true}).click();
+      await expect(gallery.locator('p[role="status"]')).toContainText('Page 2 of 2');
+      await expect(items.first()).toContainText('Author: Attribution unavailable');
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
       await scope.selectOption('google-cache');
       await sort.selectOption('captured');
       await expect.poll(()=>items.first().getByRole('button').first().getAttribute('aria-label')).toBe('Open Capture old');
@@ -6589,6 +8659,19 @@ async function runScopedGallery(browser) {
       await expect(gallery).toContainText('This stored collection is empty');
       await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
       await expect(draft).toHaveValue('UNSAVED_DRAFT');
+      // An empty result belongs to the old scope, not the scope now being loaded.
+      let heldEmptyTransition;
+      await remote.route('**/api/admin/permanent-gallery?*', route => {
+        if (new URL(route.request().url()).searchParams.get('scope') === 'local:Fixture') heldEmptyTransition = route;
+        else return route.continue();
+      });
+      await fixtureEntry.click();
+      await expect.poll(() => Boolean(heldEmptyTransition)).toBe(true);
+      await expect(gallery.getByText('Loading gallery…', { exact: true })).toBeVisible();
+      await expect(gallery.getByText('This stored collection is empty.', { exact: true })).toHaveCount(0);
+      await heldEmptyTransition.continue();
+      await remote.unroute('**/api/admin/permanent-gallery?*');
+      await expect(gallery.getByRole('checkbox', { name: 'Select a' })).toBeChecked();
       await scope.selectOption('permanent');
       await fixtureEntry.click();
       await expect(scope).toHaveValue('local:Fixture');
@@ -6597,6 +8680,20 @@ async function runScopedGallery(browser) {
       await expect(scope).toHaveValue('google-cache');
       await expect(gallery).toContainText('Google cache availability unknown');
       await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      let heldUnknownTransition;
+      await remote.route('**/api/admin/permanent-gallery?*', route => {
+        if (new URL(route.request().url()).searchParams.get('scope') === 'local:Fixture') heldUnknownTransition = route;
+        else return route.continue();
+      });
+      await fixtureEntry.click();
+      await expect.poll(() => Boolean(heldUnknownTransition)).toBe(true);
+      await expect(gallery.getByText('Loading gallery…', { exact: true })).toBeVisible();
+      await expect(gallery.getByText(/Google cache availability unknown/)).toHaveCount(0);
+      await heldUnknownTransition.continue();
+      await remote.unroute('**/api/admin/permanent-gallery?*');
+      await expect(gallery.getByRole('checkbox', { name: 'Select a' })).toBeChecked();
+      await remote.getByRole('button', { name: 'Browse Google Photos gallery', exact: true }).click();
+      await expect(gallery).toContainText('Google cache availability unknown');
       await remote.getByRole('button', { name: 'Focus Curated Scenic Categories', exact: true }).click();
       await expect(gallery).not.toBeVisible();
       await fixtureEntry.click();
@@ -6613,6 +8710,7 @@ async function runScopedGallery(browser) {
       });
       await remote.getByRole('button', { name: 'Browse Empty & More gallery', exact: true }).click();
       await expect.poll(() => Boolean(held)).toBe(true);
+      await expect(gallery.locator('.gallery-results-heading')).toContainText('Previous results');
       await expect(gallery.getByRole('checkbox', { name: 'Select a' })).toBeDisabled();
       await fixtureEntry.click();
       await expect(scope).toHaveValue('local:Fixture');
@@ -6624,6 +8722,22 @@ async function runScopedGallery(browser) {
       await remote.getByRole('button', { name: 'Browse Empty & More gallery', exact: true }).click();
       await expect(scope).toHaveValue('local:Empty & More');
       await expect(gallery).toContainText('Collection unavailable');
+      // A failed new read must not repeat an unrelated previous-scope warning.
+      let heldUnavailableTransition;
+      await remote.route('**/api/admin/permanent-gallery?*', route => {
+        if (new URL(route.request().url()).searchParams.get('scope') === 'local:Fixture') heldUnavailableTransition = route;
+        else return route.continue();
+      });
+      await fixtureEntry.click();
+      await expect.poll(() => Boolean(heldUnavailableTransition)).toBe(true);
+      await expect(gallery.getByText('Loading gallery…', { exact: true })).toBeVisible();
+      await expect(gallery.getByText(/Collection unavailable\. It may have been/)).toHaveCount(0);
+      await heldUnavailableTransition.fulfill({ status: 503, body: 'new read failed' });
+      await remote.unroute('**/api/admin/permanent-gallery?*');
+      await expect(gallery.getByRole('alert')).toContainText('could not be loaded');
+      await expect(gallery.getByText(/Collection unavailable\. It may have been/)).toHaveCount(0);
+      await gallery.getByRole('button', { name: 'Retry collection', exact: true }).click();
+      await expect(gallery.getByRole('checkbox', { name: 'Select a' })).toBeChecked();
       fixture.collections['Empty & More'] = [];
       assert.deepEqual(fixture.collections, before);
       assert.deepEqual(apiWrites, [], 'Browsing never requests an API mutation');
@@ -6678,16 +8792,19 @@ async function runScopedGallery(browser) {
       await query.fill('obsolete');await gallery.getByRole('button',{name:'Search images',exact:true}).click();
       await expect.poll(()=>Boolean(held)).toBe(true);
       await scope.selectOption('local:Empty');await expect(gallery).toContainText('This stored collection is empty');
+      await expect(gallery.locator('.gallery-results-heading')).toContainText('0 images · 0 matching');
       await held.fulfill({status:500,body:'old error'}).catch(()=>{});
       await remote.unroute('**/api/admin/permanent-gallery?*');
       await query.fill('');await gallery.getByRole('button',{name:'Search images',exact:true}).click();
       await expect(gallery.getByRole('alert')).toHaveCount(0);
       await scope.selectOption('local:Invalid');await expect(gallery).toContainText('This stored collection is empty');
       await scope.selectOption('google-cache');await expect(gallery).toContainText('Google cache availability unknown');
+      await expect(gallery.locator('.gallery-results-heading p')).toHaveCount(0);
       await scope.selectOption('local:Google Photos');await expect(gallery.locator('li')).toHaveCount(24);
       delete fixture.collections['Google Photos'];
       await openGalleryOptions(gallery);await gallery.getByRole('button',{name:'Refresh collection',exact:true}).click();
       await expect(gallery).toContainText('Collection unavailable');await expect(scope).toHaveValue('local:Google Photos');
+      await expect(gallery.locator('.gallery-results-heading p')).toHaveCount(0);
       fixture.collections['Google Photos']=JSON.parse(before)['Google Photos'];
       await openGalleryOptions(gallery);await gallery.getByRole('button',{name:'Refresh collection',exact:true}).click();await expect(gallery.locator('li')).toHaveCount(24);
       for(const width of [320,375,1280]){
@@ -6806,6 +8923,7 @@ async function runSelectionGallery(browser) {
       const initialHistory=await remote.evaluate(()=>({state:JSON.stringify(history.state),length:history.length}));
       const check=gallery.getByRole('checkbox',{name:'Select Select 000',exact:true});
       await check.focus();await remote.keyboard.press('Space');await expect(check).toBeChecked();
+      await expect(check).not.toHaveAccessibleDescription(/same URL/i);
       assert.equal(apiReads.length,initialReads,'individual selection is local');
       assert.deepEqual(await remote.evaluate(()=>({state:JSON.stringify(history.state),length:history.length})),initialHistory,'selection never adds a history entry');
       await expect(gallery.getByRole('region',{name:'Expanded collection image'})).toHaveCount(0);
@@ -6820,8 +8938,26 @@ async function runSelectionGallery(browser) {
       await expect(counts).toContainText('24 selected · 0 on this page · 24 elsewhere');
       await openGalleryOptions(gallery);await bulk.click();await expect(counts).toContainText('48 selected');
       await scope.selectOption('local:Other');await expect(gallery.locator('p[role="status"]')).toContainText('2 images');
-      await expect(gallery.getByRole('checkbox',{name:'Select Changed duplicate label',exact:true})).toBeChecked();
+      const duplicate=gallery.getByRole('checkbox',{name:'Select Changed duplicate label',exact:true});
+      await expect(duplicate).toBeChecked();
+      await expect(duplicate).toHaveAccessibleDescription(/Selected from .*Selection.*same URL.*uncheck.*select again/i);
+      await expect(duplicate.locator('xpath=ancestor::li[1]')).toContainText('same URL');
+      await expect(gallery.locator('.gallery-selection')).toContainText('Matching URLs may have been selected in a different library');
+      const size=await remote.evaluate(()=>({viewport:document.documentElement.clientWidth, document:document.documentElement.scrollWidth}));
+      assert.ok(size.document<=size.viewport,'cross-library hint stays inside a 320px viewport');
       await expect(counts).toContainText('48 selected · 1 on this page · 47 elsewhere');
+      const heldScopeReads=[];
+      await remote.route('**/api/admin/permanent-gallery?*',route=>{heldScopeReads.push(route);});
+      await scope.selectOption('local:Fixture');await expect.poll(()=>heldScopeReads.length).toBe(1);
+      await expect(duplicate).toBeDisabled();await expect(duplicate).not.toHaveAccessibleDescription(/same URL/i);
+      await expect(duplicate.locator('xpath=ancestor::li[1]')).not.toContainText('same URL');
+      await heldScopeReads.shift().fulfill({status:503,body:'fixture failed read'});
+      await expect(gallery.locator('div[role="alert"]')).toContainText('could not be loaded');
+      await expect(duplicate).toBeDisabled();await expect(duplicate).not.toHaveAccessibleDescription(/same URL/i);
+      await scope.selectOption('local:Other');await expect.poll(()=>heldScopeReads.length).toBe(1);
+      await heldScopeReads.shift().continue();await expect(duplicate).toBeEnabled();
+      await expect(duplicate).toHaveAccessibleDescription(/Selected from .*Selection.*same URL/i);
+      await remote.unroute('**/api/admin/permanent-gallery?*');
       const search=gallery.getByRole('searchbox',{name:'Search images',exact:true});
       await search.fill('Other observation');await search.press('Enter');
       await expect(counts).toContainText('48 selected · 0 on this page · 48 elsewhere');
@@ -6835,6 +8971,7 @@ async function runSelectionGallery(browser) {
       await gallery.getByRole('button',{name:'Reset search and filters',exact:true}).click();
       await expect(gallery.locator('p[role="status"]')).toContainText('2 images');
       const review=gallery.getByRole('button',{name:'Review selection',exact:true});await review.focus();await remote.keyboard.press('Enter');
+      await expect(gallery.locator('#gallery-selection-review')).toContainText('Back from an image keeps your selection. Closing Gallery or reloading clears it.');
       const selected=gallery.getByRole('list',{name:'Selected observations',exact:true});await expect(selected.locator('li')).toHaveCount(49);
       await expect(selected.locator('li').first()).toContainText('Select 000');await expect(selected).not.toContainText('Changed duplicate label');
       assert.equal(await selected.locator('img').count(),0,'review never mounts originals');
@@ -6854,7 +8991,7 @@ async function runSelectionGallery(browser) {
       await gallery.getByRole('button',{name:'Next page',exact:true}).click();await expect(gallery.locator('p[role="status"]')).toContainText('Page 9 of 10');
       await openGalleryOptions(gallery);await bulk.click();await expect(gallery.locator('.gallery-selection-notice')).toContainText('limit 200. Selection unchanged');
       await expect(counts).toContainText('192 selected');
-      const checks=gallery.getByRole('checkbox');
+      const checks=gallery.locator('.permanent-gallery-grid').getByRole('checkbox');
       for(let i=0;i<8;i++)await checks.nth(i).check();
       await expect(counts).toContainText('200 selected');await checks.nth(8).click();
       await expect(checks.nth(8)).not.toBeChecked();await expect(counts).toContainText('200 selected');
@@ -6868,15 +9005,18 @@ async function runSelectionGallery(browser) {
       await expect(bulk).toBeDisabled();await expect(checks.first()).toBeDisabled();
       await expect(counts).toContainText('Current page unavailable');
       await delayed.shift().fulfill({status:503,body:'fixture failed read'});
-      await expect(gallery.getByRole('alert')).toContainText('could not be loaded');
+      await expect(gallery.locator('div[role="alert"]')).toContainText('could not be loaded');
       await expect(bulk).toBeDisabled();await expect(counts).toContainText('200 selected');
       await gallery.getByRole('button',{name:'Retry collection',exact:true}).click();await expect.poll(()=>delayed.length).toBe(1);
       // Change context before a held old read returns; selection and counts cannot derive from it.
       await scope.selectOption('local:Other');await expect.poll(()=>delayed.length).toBe(2);
+      await expect(checks.first()).toBeDisabled();
+      await expect(checks.first()).not.toHaveAccessibleDescription(/same URL/i);
       const stale=delayed.shift(),current=delayed.shift();
       await current.continue();await expect(gallery.locator('p[role="status"]')).toContainText('2 images');
+      await expect(gallery.getByRole('checkbox',{name:'Select Changed duplicate label',exact:true})).toHaveAccessibleDescription(/Selected from .*Selection.*same URL/i);
       await stale.fulfill({status:200,contentType:'application/json',body:JSON.stringify(lastPagePayload)}).catch(()=>{});
-      await expect(gallery.getByRole('alert')).toHaveCount(0);
+      await expect(gallery.locator('div[role="alert"]')).toHaveCount(0);
       await expect(gallery.locator('p[role="status"]')).toContainText('2 images');
       await expect(counts).toContainText('200 selected · 1 on this page · 199 elsewhere');
       await remote.unroute('**/api/admin/permanent-gallery?*');
@@ -6893,7 +9033,7 @@ async function runSelectionGallery(browser) {
       await toggle.click();await toggle.click();await expect(counts).toContainText('0 selected');
       await expect(gallery.getByRole('list',{name:'Selected observations',exact:true})).toHaveCount(0);
       assert.deepEqual(await remote.evaluate(()=>window.__selectionStorageWrites),[],'selection never writes browser storage');
-      const firstAfterClose=gallery.getByRole('checkbox').first();await firstAfterClose.check();await expect(counts).toContainText('1 selected');
+      const firstAfterClose=gallery.locator('.permanent-gallery-grid').getByRole('checkbox').first();await firstAfterClose.check();await expect(counts).toContainText('1 selected');
       await remote.reload();
       await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
       await toggle.click();await expect(counts).toContainText('0 selected');
@@ -7070,10 +9210,20 @@ async function runGalleryQuickRating(browser) {
       await gallery.getByText('Sort & filters').click();
       await gallery.getByLabel('Saved score',{exact:true}).selectOption('1');
       await expect(grid.getByRole('listitem')).toHaveCount(1);
+      await gallery.getByRole('checkbox',{name:'Select Rating A',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const manual=gallery.getByRole('region',{name:'Create manual feed'});
+      await manual.getByText('Saved manual feeds').click();
       await rateA().click();await expect(score).toBeEnabled();await score.selectOption('9');
       await quick.getByRole('button',{name:'Save',exact:true}).click();
       await expect(grid.getByRole('listitem')).toHaveCount(0);
       await expect(gallery.getByRole('heading',{name:'Gallery results'})).toBeFocused();
+      const galleryReload=remote.waitForResponse(response=>new URL(response.url()).pathname==='/api/admin/permanent-gallery'
+        && response.request().method()==='GET');
+      await manual.getByRole('button',{name:'Refresh saved feeds'}).click();
+      assert.equal((await galleryReload).status(),200);
+      await expect(gallery.locator('.permanent-gallery-browser')).toHaveAttribute('aria-busy','false');
+      await expect(grid.getByRole('listitem')).toHaveCount(0);
       await gallery.getByLabel('Saved score',{exact:true}).selectOption('any');
       await expect(grid.getByRole('listitem')).toHaveCount(2);
       await rateA().click();await expect(score).toBeEnabled();await score.selectOption('6');
@@ -7108,6 +9258,7 @@ async function runGalleryQuickRating(browser) {
       await expect(quickB.getByRole('button',{name:'Save',exact:true})).toBeDisabled();
       await quickB.getByRole('button',{name:'Review in inspector'}).click();
       await expect(editor.getByLabel('Permanent membership',{exact:true})).toHaveValue('false');
+      if (!await editor.locator('details').first().evaluate(el=>el.open)) await editor.locator('summary').first().click();
       await editor.getByRole('button',{name:'Cancel curation edits'}).click();
       await remote.keyboard.press('Escape');
       assert.equal(fixture.readPersisted().feeds.Edits[1].loved,true,'other draft was not silently saved');
@@ -7120,7 +9271,7 @@ async function runGalleryQuickRating(browser) {
       await expect(googleQuick.getByLabel('Score',{exact:true})).toBeDisabled();
       assert.equal(googleRows[0].rating,undefined,'unsupported source was not edited');
     } finally {await remote.close();}
-  },landscapePhotos(),{googlePhotos:googleRows});
+  },landscapePhotos(),{manualFeeds:true,googlePhotos:googleRows});
   console.log('PASS: compact Gallery rating, duplicate ownership, uncertain retry, drafts, source boundary and narrow layout');
 }
 
@@ -7210,6 +9361,8 @@ async function runGalleryBatchRating(browser) {
       await batch.locator('summary').click();
       await batch.getByRole('button',{name:'Load recovery report'}).click();
       await expect(row('p1')).toContainText('Previously reported saved');
+      await expect(row('p2')).toContainText('Not confirmed saved · review required');
+      await expect(row('p3')).toContainText('Not confirmed saved · review required');
       await expect(batch.getByText(/Recovery mode: reviewing 3 images/)).toBeVisible();
       await expect(batch.getByLabel('Batch field')).toBeDisabled();
       await expect(batch.getByLabel('Batch score')).toBeDisabled();
@@ -7223,6 +9376,7 @@ async function runGalleryBatchRating(browser) {
       await delayedReview.continue();
       await expect(batch.getByRole('status')).toContainText('earlier batch results remain');
       await expect(row('p1')).toContainText('Saved');
+      await expect(row('p3')).toContainText('Not confirmed saved · review required');
       await remote.unroute('**/api/admin/photo-curation?*');
       await batch.getByRole('button',{name:'Review remaining items'}).click();
       await expect(batch.getByRole('status')).toContainText('Review the results');
@@ -7253,6 +9407,25 @@ async function runGalleryBatchRating(browser) {
       await expect(batch.getByRole('alert')).toContainText('unavailable or invalid');
       assert.deepEqual(retryWrites,[fixture.collections.Fixture[2].url,fixture.collections.Fixture[2].url],'invalid storage never writes');
       await batch.getByRole('button',{name:'Clear recovery report'}).click();
+      // A v1 false does not say whether a previous attempt was unconfirmed.
+      const unknownRows=fixture.collections.Fixture.slice(0,2).map(({url,title})=>({url,title,saved:false}));
+      await remote.evaluate(rows=>sessionStorage.setItem('lumina.batchRecovery.v1',JSON.stringify({
+        version:1,target:{field:'rating',value:'6'},rows
+      })),unknownRows);
+      await batch.getByRole('button',{name:'Load recovery report'}).click();
+      await batch.getByRole('button',{name:'Review remaining items'}).click();
+      await expect(row('p1')).toContainText('Ready');await expect(row('p2')).toContainText('Ready');
+      let retryAttempts=0;
+      await remote.route('**/api/admin/photo-curation',route=>{
+        if(route.request().method()!=='PATCH')return route.continue();
+        retryAttempts++;return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Unconfirmed"}'});
+      });
+      await apply();await expect(row('p1')).toContainText('Unconfirmed');
+      await expect(row('p2')).toContainText('Not attempted in this apply pass');
+      assert.equal(retryAttempts,1);assert.deepEqual(fixture.readPersisted().feeds.Fixture.map(item=>item.rating),[7,7,7]);
+      await remote.unroute('**/api/admin/photo-curation');
+      await batch.getByRole('button',{name:'Clear recovery report'}).click();
+      await batch.getByRole('button',{name:'Return to current selection'}).click();
       await gallery.getByRole('button',{name:'Back to photos'}).click();
       await gallery.getByLabel('Library').selectOption('local:Fixture');
       for (const name of ['p1','p2','p3']) await gallery.getByRole('checkbox',{name:'Select '+name,exact:true}).check();
@@ -9243,8 +11416,8 @@ async function runDashboardControlsAccessibility(browser) {
     const cases = [
       { name: 'Fit to Screen (Contain)', event: 'change-scale-mode', field: 'scaleMode', on: 'contain', off: 'cover', http: true },
       { name: 'Split Portrait Display', event: 'toggle-split-portrait', field: 'splitPortrait', on: true, off: false, http: true },
-      { name: 'Align with Time of Day', event: 'toggle-align-time', field: 'alignTimeOfDay', on: true, off: false },
-      { name: 'Weather & News Alignment', event: 'toggle-align-weather', field: 'alignWeather', on: true, off: false }
+      { name: 'Align with Time of Day', event: 'toggle-align-time', field: 'alignTimeOfDay', on: true, off: false, http: true },
+      { name: 'Weather & News Alignment', event: 'toggle-align-weather', field: 'alignWeather', on: true, off: false, http: true }
     ];
     await expect(drawer).toHaveAttribute('inert', '');
     for (const item of cases) {
@@ -9262,8 +11435,10 @@ async function runDashboardControlsAccessibility(browser) {
       const priorWrites=fixture.persistence.collections.length;
       await page.keyboard.press('Space');
       if (item.http) {
-        await expect.poll(()=>fixture.persistence.collections.length).toBe(priorWrites+1);
-        assert.equal(fixture.readPersisted()[item.field],item.on);
+        if (!item.field.startsWith('align')) {
+          await expect.poll(()=>fixture.persistence.collections.length).toBe(priorWrites+1);
+          assert.equal(fixture.readPersisted()[item.field],item.on);
+        } else await expect.poll(() => fixture.state[item.field]).toBe(item.on);
         assert.equal(fixture.events.filter(entry=>entry.event===item.event).length,0);
       } else {
         await expect.poll(() => fixture.events.filter(entry => entry.event === item.event).length).toBe(1);
@@ -9274,12 +11449,15 @@ async function runDashboardControlsAccessibility(browser) {
       await expect(control).toHaveAttribute('aria-checked', 'true');
       if (item.field === 'splitPortrait') await expect(drawer.getByText('Split Crop/Zoom Balance')).toBeVisible();
       if (item.field === 'alignTimeOfDay') await expect(drawer.getByText('Night/Evening Photo ratio')).toBeVisible();
-      if (item.http) await expect(control).toHaveAttribute('aria-disabled','false');
+      if (item.http && ['scaleMode', 'splitPortrait'].includes(item.field)) await expect(control).toHaveAttribute('aria-disabled','false');
+      if (item.http && item.field.startsWith('align')) await expect(control).toBeEnabled();
       await control.focus();
       await page.keyboard.press('Enter');
       if (item.http) {
-        await expect.poll(()=>fixture.persistence.collections.length).toBe(priorWrites+2);
-        assert.equal(fixture.readPersisted()[item.field],item.off);
+        if (!item.field.startsWith('align')) {
+          await expect.poll(()=>fixture.persistence.collections.length).toBe(priorWrites+2);
+          assert.equal(fixture.readPersisted()[item.field],item.off);
+        } else await expect.poll(() => fixture.state[item.field]).toBe(item.off);
         assert.equal(fixture.events.filter(entry=>entry.event===item.event).length,0);
       } else {
         await expect.poll(() => fixture.events.filter(entry => entry.event === item.event).length).toBe(2);
@@ -9291,12 +11469,12 @@ async function runDashboardControlsAccessibility(browser) {
       if (item.field === 'splitPortrait') await expect(drawer.getByText('Split Crop/Zoom Balance')).toHaveCount(0);
       if (item.field === 'alignTimeOfDay') await expect(drawer.getByText('Night/Evening Photo ratio')).toHaveCount(0);
     }
-    // Crop uses an explicit HTTP save; the night slider retains its socket intent.
+    // Both sliders use explicit HTTP saves.
     Object.assign(fixture.state, { splitPortrait: true, alignTimeOfDay: true, splitCropPercent: 0, nightPercentage: 0 });
     fixture.broadcastStateSync();
     const sliders = [
       { name: 'Split Crop/Zoom Balance', event: 'change-split-crop', field: 'splitCropPercent', http: true },
-      { name: 'Night/Evening Photo ratio', event: 'change-night-percentage', field: 'nightPercentage' }
+      { name: 'Night/Evening Photo ratio', event: 'change-night-percentage', field: 'nightPercentage', http: true }
     ];
     for (const item of sliders) {
       const control = drawer.getByRole('slider', { name: item.name, exact: true });
@@ -9307,8 +11485,8 @@ async function runDashboardControlsAccessibility(browser) {
       if(item.http) {
         await expect(control).toHaveValue('100');
         assert.equal(fixture.events.filter(entry=>entry.event===item.event).length,prior);
-        await drawer.getByRole('button',{name:'Save crop/zoom balance',exact:true}).click();
-        await expect.poll(()=>fixture.readPersisted()[item.field]).toBe(100);
+        await drawer.getByRole('button',{name:item.field === 'nightPercentage' ? 'Save night photo ratio' : 'Save crop/zoom balance',exact:true}).click();
+        await expect.poll(()=>item.field === 'nightPercentage' ? fixture.state[item.field] : fixture.readPersisted()[item.field]).toBe(100);
         await expect(drawer.getByText('Saving display setting…',{exact:true})).toHaveCount(0);
       } else {
         await expect.poll(() => fixture.events.filter(entry => entry.event === item.event).length).toBe(prior + 1);
@@ -9320,8 +11498,8 @@ async function runDashboardControlsAccessibility(browser) {
       await control.focus(); await page.keyboard.press('Home');
       if(item.http) {
         await expect(control).toHaveValue('0');
-        await drawer.getByRole('button',{name:'Save crop/zoom balance',exact:true}).click();
-        await expect.poll(()=>fixture.readPersisted()[item.field]).toBe(0);
+        await drawer.getByRole('button',{name:item.field === 'nightPercentage' ? 'Save night photo ratio' : 'Save crop/zoom balance',exact:true}).click();
+        await expect.poll(()=>item.field === 'nightPercentage' ? fixture.state[item.field] : fixture.readPersisted()[item.field]).toBe(0);
         await expect(drawer.getByText('Saving display setting…',{exact:true})).toHaveCount(0);
       } else {
         await expect.poll(() => fixture.events.filter(entry => entry.event === item.event).length).toBe(prior + 2);
@@ -9357,6 +11535,102 @@ async function runDashboardControlsAccessibility(browser) {
     for (const item of sliders) { const control = drawer.getByRole('slider', { name: item.name, exact: true, includeHidden: true }); await control.focus(); assert.equal(await control.evaluate(el => document.activeElement === el), false); }
   },landscapePhotos(),{actualStateRoute:true});
   console.log('PASS: Dashboard controls keyboard, HTTP/socket outcomes and narrow layout');
+}
+
+async function runQuickSettingRecovery(browser) {
+  await withFixture(browser, async ({ fixture, page }) => {
+    await page.locator('.desktop-settings-btn').click();
+    const drawer = page.locator('.desktop-settings-drawer');
+    await expect(drawer.getByText('Theme, slideshow speed, atmospheric alignment and night photo ratio reset when Lumina restarts.')).toBeVisible();
+    const requests = [];
+    let release;
+    await page.route('**/api/state', async route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      const patch = route.request().postDataJSON();
+      requests.push(patch);
+      if (requests.length === 1) return route.fulfill({ status: 500, json: { error: 'failed' } });
+      if (requests.length === 2 || requests.length === 3) return route.fulfill({ status: 200, json: { ...fixture.state, ...patch } });
+      await new Promise(resolve => { release = resolve; });
+      return route.fulfill({ status: 200, json: { ...fixture.state, ...patch } });
+    });
+    await drawer.getByRole('button', { name: 'Cosmic Night', exact: true }).click();
+    await expect(drawer.getByText(/theme save not confirmed/)).toBeVisible();
+    await drawer.getByRole('button', { name: '1m', exact: true }).click();
+    await expect.poll(() => requests.length).toBe(2);
+    await expect(drawer.getByText(/theme save not confirmed/)).toBeVisible();
+    await expect(drawer.getByText(/confirmed save differs/)).toBeVisible();
+    await drawer.getByRole('button', { name: 'Retry setting save: theme' }).click();
+    await expect.poll(() => requests.length).toBe(3);
+    await expect(drawer.getByText(/theme save not confirmed/)).toHaveCount(0);
+    assert.deepEqual(requests.slice(0, 3), [{ theme: 'Cosmic Night' }, { slideshowInterval: 60000 }, { theme: 'Cosmic Night' }]);
+    await drawer.getByRole('button', { name: '5m', exact: true }).click();
+    await expect.poll(() => typeof release).toBe('function');
+    await expect(drawer.getByRole('button', { name: '2m', exact: true })).toBeDisabled();
+    fixture.state.theme = 'Art Museum';
+    fixture.state.slideshowInterval = 120000;
+    fixture.broadcastStateSync();
+    await expect(drawer.getByRole('button', { name: 'Art Museum', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    release();
+    await expect(drawer.getByText(/confirmed save differs/)).toBeVisible();
+    await expect(drawer.getByRole('button', { name: 'Art Museum', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(drawer.getByRole('button', { name: '2m', exact: true })).toHaveClass(/active/);
+    assert.deepEqual(requests[3], { slideshowInterval: 300000 });
+    fixture.state.theme = 'Cosmic Night'; fixture.state.slideshowInterval = 300000; fixture.broadcastStateSync();
+    await expect(drawer.getByText(/confirmed save differs/)).toHaveCount(0);
+    await page.waitForTimeout(200);
+    fixture.state.theme = 'Art Museum'; fixture.state.slideshowInterval = 120000; fixture.broadcastStateSync();
+    await expect(drawer.getByRole('button', { name: 'Art Museum', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(drawer.getByText(/confirmed save differs/)).toHaveCount(0);
+    await page.unroute('**/api/state');
+    fixture.state.alignTimeOfDay = false; fixture.state.alignWeather = false; fixture.broadcastStateSync();
+    const alignmentRequests = [];
+    let releaseAlignment;
+    await page.route('**/api/state', async route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      const patch = route.request().postDataJSON(); alignmentRequests.push(patch);
+      if (alignmentRequests.length === 1) return route.fulfill({ status: 500, json: { error: 'failed' } });
+      if (alignmentRequests.length === 3) await new Promise(resolve => { releaseAlignment = resolve; });
+      return route.fulfill({ status: 200, json: { ...fixture.state, ...patch } });
+    });
+    await drawer.getByRole('switch', { name: 'Align with Time of Day' }).click();
+    await expect(drawer.getByText(/time alignment save not confirmed/)).toBeVisible();
+    await drawer.getByRole('button', { name: 'Retry setting save: time alignment' }).click();
+    await expect(drawer.getByText(/time alignment save not confirmed/)).toHaveCount(0);
+    fixture.state.alignTimeOfDay = true; fixture.broadcastStateSync();
+    await expect(drawer.getByRole('switch', { name: 'Align with Time of Day' })).toHaveAttribute('aria-checked', 'true');
+    await drawer.getByRole('switch', { name: 'Weather & News Alignment' }).click();
+    await expect.poll(() => typeof releaseAlignment).toBe('function');
+    await expect(drawer.getByRole('switch', { name: 'Align with Time of Day' })).toBeDisabled();
+    fixture.state.alignWeather = false; fixture.broadcastStateSync();
+    releaseAlignment();
+    await expect(drawer.getByText(/confirmed save differs/)).toBeVisible();
+    await expect(drawer.getByRole('switch', { name: 'Weather & News Alignment' })).toHaveAttribute('aria-checked', 'false');
+    assert.deepEqual(alignmentRequests, [{ alignTimeOfDay: true }, { alignTimeOfDay: true }, { alignWeather: true }]);
+    assert.equal(fixture.events.filter(e => ['toggle-align-time', 'toggle-align-weather'].includes(e.event)).length, 0);
+    fixture.state.alignWeather = true; fixture.broadcastStateSync();
+    await expect(drawer.getByText(/confirmed save differs/)).toHaveCount(0);
+    await page.unroute('**/api/state');
+    let attempts = [];
+    await page.route('**/api/state', async route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      const patch = route.request().postDataJSON(); attempts.push(patch);
+      return route.fulfill(attempts.length === 1 ? { status: 500, json: {error:'failed'} } : { status: 200, json: {...fixture.state, ...patch} });
+    });
+    const night = drawer.getByRole('slider', {name:'Night/Evening Photo ratio'});
+    await night.focus(); await page.keyboard.press('End');
+    await drawer.getByRole('button', {name:'Save night photo ratio'}).click();
+    await expect(drawer.getByText(/night photo ratio save not confirmed/)).toBeVisible();
+    await drawer.getByRole('button', {name:'Retry setting save: night photo ratio'}).click();
+    await expect(drawer.getByText(/night photo ratio save not confirmed/)).toHaveCount(0);
+    assert.deepEqual(attempts, [{nightPercentage:100}, {nightPercentage:100}]);
+    assert.equal(fixture.events.filter(e => e.event === 'change-night-percentage').length, 0);
+    fixture.state.nightPercentage=100; fixture.broadcastStateSync();
+    await expect(drawer.getByText(/confirmed save differs/)).toHaveCount(0);
+    fixture.state.nightPercentage=0; fixture.broadcastStateSync();
+    await expect(night).toHaveValue('0');
+    await expect(drawer.getByText(/confirmed save differs/)).toHaveCount(0);
+  });
+  console.log('PASS: independent retries and honest synchronization warning preserve newer state');
 }
 
 async function runDashboardFeedThemeAccessibility(browser) {
@@ -9413,9 +11687,10 @@ async function runDashboardFeedThemeAccessibility(browser) {
     await expect.poll(() => requests.length).toBe(5);
     await page.waitForTimeout(200);
     assert.equal(fixture.events.filter(e => e.event === 'change-category').length, 0, '500 does not replay via socket');
+    const themeRequest = page.waitForRequest(request => request.method() === 'PATCH' && request.url().endsWith('/api/state') && request.postDataJSON()?.theme === 'Cosmic Night');
     await theme('Cosmic Night').focus(); await page.keyboard.press('Enter');
-    await expect.poll(() => fixture.events.filter(e => e.event === 'change-theme').length).toBe(1);
-    assert.equal(fixture.events.filter(e => e.event === 'change-theme')[0].payload, 'Cosmic Night');
+    await themeRequest;
+    assert.equal(fixture.events.filter(e => e.event === 'change-theme').length, 0);
     fixture.state.theme = 'Cosmic Night'; fixture.broadcastStateSync();
     await expect(theme('Cosmic Night')).toHaveAttribute('aria-pressed', 'true');
     await expect(theme('Zen Retreat')).toHaveAttribute('aria-pressed', 'false');
@@ -9807,15 +12082,28 @@ async function main() {
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if (process.env.LUMINA_SLIDESHOW_CASE) {
+      for (const [name, run, photos, options] of [...cases, ...galleryCases].filter(([name]) => name.includes(process.env.LUMINA_SLIDESHOW_CASE))) { await withFixture(browser, run, photos, options); console.log(`PASS: ${name}`); }
+      return;
+    }
+    if(process.env.LUMINA_TEST_ONLY_SLIDE_CASES==='1'){for(const [name,run,photos,options] of cases){await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);}return;}
     if(process.env.LUMINA_TEST_ONLY_REST_ONLY_CREDENTIALS==='1'){await runRestOnlyCredentialJourney(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_MEDIA_LOG_PRIVACY==='1'){await runMediaLogPrivacy(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_PHOTO_BOOTSTRAP==='1'){await runPhotoBootstrapSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SLIDESHOW_OFFLINE==='1'){await runOfflineSlideshow(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_SECONDARY_FAILURE==='1'){
+      const [, run, photos] = cases.find(([name]) => name === 'a secondary failure preserves the healthy primary');
+      await withFixture(browser, run, photos);
+      console.log('PASS: a secondary failure preserves the healthy primary');
+      return;
+    }
     if(process.env.LUMINA_TEST_ONLY_BROKEN_IMAGE==='1'){
-      const [, run, photos] = cases.find(([name]) => name === 'a primary failure reports once and the server selects exactly one healthy replacement');
+      const [, run, photos] = cases.find(([name]) => name === 'an unavailable selection displays a placeholder without changing curation');
       await withFixture(browser, run, photos); return;
     }
     if(process.env.LUMINA_TEST_ONLY_FEEDS_BLOCKED_STORAGE==='1'){await runImageFeedsBlockedStorage(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_REMOTE_CONSENT==='1'){await runRemoteConsentGuardProbe(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_QUICK_SETTINGS==='1'){await runQuickSettingRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_FEEDS==='1'){await runDashboardFeedThemeAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_FALLBACK==='1'){await runDashboardFallbackAccess(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SPLIT_SYNC==='1'){await runSplitSyncCurrent(browser);return;}
@@ -9854,6 +12142,10 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_SOURCE_COMPACT==='1'){await runCompactSourceEditors(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SOURCE_DUPLICATES==='1'){await runSourceDuplicateSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SOURCE_SETUP==='1'){await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
+    if (process.env.LUMINA_TEST_ONLY_ROTATION === '1') {
+      for (const [name, run, photos] of cases.slice(0, 6)) { await withFixture(browser, run, photos); console.log(`PASS: ${name}`); }
+      return;
+    }
     if(process.env.LUMINA_TEST_ONLY_GALLERY_THUMBNAILS==='1'){await runGalleryThumbnails(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_DUPLICATE_LABELS==='1'){await runGalleryDuplicateLabels(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SOURCE==='1'){await runGallerySourceFilter(browser);return;}
@@ -9862,6 +12154,8 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_MULTI_LOCAL_APPEND==='1'){await runMultiLocalAppend(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MULTI_LOCAL_CREATE==='1'){await runMultiLocalCreate(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_LOCAL_MANUAL_FEED==='1'){await runLocalManualFeed(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GOOGLE_MISSING_REPLACEMENT==='1'){await runGoogleMissingReplacement(browser);await runGoogleReplacementSourceGuards(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_MISSING_GOOGLE_CLEANUP==='1'){await runMissingGoogleCleanup(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_MANUAL_FEEDS==='1'){await runGalleryManualFeeds(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_COMMENT_PRESENCE==='1'){await runGalleryCommentPresence(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SCORE_RANGE==='1'){await runGalleryScoreRange(browser);return;}
@@ -9897,6 +12191,17 @@ async function main() {
     if(process.env.LUMINA_GALLERY_PROTOTYPES==='1'){await runGalleryPrototypes(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_UX==='1'){await runGalleryUx(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_HEADER==='1'){await runHeaderCase(browser);return;}
+    if (process.env.LUMINA_TEST_ONLY_NOOP_TIMER === '1') {
+      for (const [name, run, photos] of cases.slice(0, 2)) {
+        await withFixture(browser, run, photos); console.log(`PASS: ${name}`);
+      } return;
+    }
+    if (process.env.LUMINA_TEST_ONLY_RECONNECT_TIMER === '1') {
+      for (const [name, run, photos] of cases.slice(2, 5)) {
+        await withFixture(browser, run, photos); console.log(`PASS: ${name}`);
+      }
+      return;
+    }
     const otherFocused = ['OVERLAY','UNRATED','FEEDS','GALLERY','BLUE_LIGHT','TRENDS']
       .some(name => process.env[`LUMINA_TEST_ONLY_${name}`] === '1');
     if (!otherFocused) { await runAdminNavigationAccessibility(browser); await runDirectPhotoControlAccessibility(browser); await runMoodChoiceAccessibility(browser); await runDeckPhotoControlAccessibility(browser); await runGeneralRangeAccessibility(browser); }
@@ -9920,8 +12225,8 @@ async function main() {
       console.log(`PASS: ${name}`);
     }
     if (process.env.LUMINA_TEST_ONLY_FEEDS === '1') return;
-    for (const [name, run] of galleryCases) {
-      await withFixture(browser, run);
+    for (const [name, run, photos, options] of galleryCases) {
+      await withFixture(browser, run, photos, options);
       console.log(`PASS: ${name}`);
     }
     if (process.env.LUMINA_TEST_ONLY_GALLERY === '1') return;
@@ -9935,12 +12240,13 @@ async function main() {
       console.log(`PASS: ${name}`);
     }
     if (process.env.LUMINA_TEST_ONLY_TRENDS === '1') return;
-    for (const [name, run, photos] of cases) {
-      await withFixture(browser, run, photos);
+    for (const [name, run, photos, options] of cases) {
+      await withFixture(browser, run, photos, options);
       console.log(`PASS: ${name}`);
     }
     console.log(`${cases.length} slideshow browser regressions passed.`);
     await runOfflineSlideshow(browser);
+    await runMediaLogPrivacy(browser);
     await runPhotoBootstrapSafety(browser);
     for (const [name, run, options] of cursorCases) {
       await withFixture(browser, run, landscapePhotos(), options);
@@ -9991,6 +12297,8 @@ async function main() {
     await runFeedSourceSetup(browser);
     await runImageFeedsBlockedStorage(browser);
     await runGalleryOrientation(browser);
+    await runGoogleMissingReplacement(browser);
+    await runGoogleReplacementSourceGuards(browser);
     await runGalleryAddedSort(browser);
     await runScopedGallery(browser);
     await runCurationGallery(browser);

@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const { writeCollectionsFile, serializeWithOpaqueExtensions } = require('../config/collectionsCodec.js');
 const { photoCommentKey, normalizePhotoComment, comparePhotoComment, readPhotoComments, withPhotoComment } = require('../domain/photoComments.js');
+const { readBoundedRegularFile } = require('../utils/readBoundedRegularFile.js');
 
 /** Local-only metadata in the existing collection file, never live photo rows.
  * Synchronous read/merge/rename avoids interleaving with other in-process writers.
@@ -24,16 +25,36 @@ function createPhotoCommentStore({ jsonPath, fsImpl = fs }) {
     return key;
   };
 
+  const selectComment = (snapshot, key) => ({
+    key, comment: readPhotoComments(snapshot.privatePhotoComments).entries[key] ?? '', precondition: 'exact-comment-v1'
+  });
+
+  // Read only one selected value for review; no independent-writer lock is implied.
+  const readReviewSnapshot = () => {
+    const bytes = readBoundedRegularFile(jsonPath, {fsImpl,maxBytes:8 * 1024 * 1024,allowMissing:true});
+    if (bytes === null) return {};
+    const snapshot = JSON.parse(new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(bytes));
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) throw new Error('Private comment owner unavailable.');
+    return snapshot;
+  };
+
   return {
     // ponytail: load the existing private store once; expose only membership keys internally.
     keys() { return new Set(Object.keys(readPhotoComments(readSnapshot().privatePhotoComments).entries)); },
+    // One strict private observation for new-only batch classification.
+    reviewKeys() { return new Set(Object.keys(readPhotoComments(readReviewSnapshot().privatePhotoComments).entries)); },
     // Internal-only snapshot for private search; never attach these values to a response.
     entries() { return new Map(Object.entries(readPhotoComments(readSnapshot().privatePhotoComments).entries)); },
     /** @param {{url?: unknown} | null | undefined} photo */
     read(photo) {
       const key = requireKey(photo);
-      const comments = readPhotoComments(readSnapshot().privatePhotoComments);
-      return { key, comment: comments.entries[key] ?? '', precondition: 'exact-comment-v1' };
+      return selectComment(readSnapshot(), key);
+    },
+    /** Private, bounded selected-value observation; never expose the raw document.
+     * @param {{url?: unknown} | null | undefined} photo */
+    readForReview(photo) {
+      const key = requireKey(photo);
+      return selectComment(readReviewSnapshot(), key);
     },
     /** @param {{url?: unknown} | null | undefined} photo @param {unknown} value @param {unknown} expected */
     write(photo, value, expected) {

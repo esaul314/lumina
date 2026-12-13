@@ -35,9 +35,10 @@ const resolveSelection = async items => {
   }
   return result.members;
 };
-const prepareLocalSelection = async (item, existingOnly = false, signal) => {
+const prepareLocalSelection = async (item, existingOnly = false, signal, occurrence) => {
   const result = await request(endpoint + '/prepare-local-selection', {method:'POST',
-    headers:{'Content-Type':'application/json'},signal,body:JSON.stringify({scope:item.observedScopeId,url:item.url,...(existingOnly ? {existingOnly:true} : {})})});
+    headers:{'Content-Type':'application/json'},signal,body:JSON.stringify({scope:item.observedScopeId,url:item.url,
+      ...(existingOnly ? {existingOnly:true} : {}),...(occurrence ? {occurrence} : {})})});
   if (result?.capability !== 'local-selection-v1' || result.reference?.source !== 'local'
     || !validId(result.reference.id) || typeof result.sourceExpected !== 'string'
     || !/^[a-f0-9]{64}$/.test(result.sourceExpected)) throw new Error('Local preparation unconfirmed.');
@@ -49,38 +50,40 @@ const validStoredReferences = members => Array.isArray(members) && members.lengt
     && reference.id.trim() === reference.id)
   && new Set(members.map(({reference}) => JSON.stringify([reference.source,reference.id]))).size === members.length;
 
-// ponytail: classify a saved scope from its owner, never from a URL or pool name.
+// ponytail: resolve the displayed source and its guard in the same owner read.
 const resolveScopedSelection = async item => {
-  const id = item.observedScopeId.slice('manual:'.length), path = `${endpoint}/${encodeURIComponent(id)}`;
-  const read = async () => {
-    const feed = await request(path);
-    if (feed?.capability !== 'manual-feeds-v1' || feed.id !== id || !validStoredReferences(feed.members)) {
-      throw new Error('Source feed unavailable.');
-    }
-    return feed;
-  };
-  const source = await read();
-  if (source.members.every(member => member.reference.source === 'google')) {
-    return {members:await resolveSelection([item])};
-  }
-  if (!source.members.every(member => member.reference.source === 'local')) {
-    const result = await request(endpoint + '/resolve-manual-selection', {method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({id,url:item.url})});
-    if (result?.capability !== 'manual-selection-v1' || !result.reference || !['local','google'].includes(result.reference.source)
-      || typeof result.reference.id !== 'string' || !result.reference.id.trim()
-      || (result.reference.source === 'local' ? !validId(result.reference.id) || !/^[a-f0-9]{64}$/.test(result.sourceExpected)
-        : result.sourceExpected !== undefined)) throw new Error('Source feed selection changed.');
-    return {members:[result.reference],...(result.sourceExpected ? {sourceExpected:result.sourceExpected} : {})};
-  }
-  if (typeof item.pool !== 'string' || !item.pool) throw new Error('Source feed unavailable.');
-  const prepared = await prepareLocalSelection({...item,observedScopeId:`local:${item.pool}`},true);
-  const current = await read();
-  if (!current.members.some(member => member.reference.source === 'local' && member.reference.id === prepared.reference.id
-    && member.status === 'resolved' && member.observation?.pool === item.pool)) {
+  const id = item.observedScopeId.slice('manual:'.length);
+  const result = await request(endpoint + '/resolve-manual-selection', {method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({id,url:item.url,includeObservation:true})});
+  const reference=result?.reference, observation=result?.observation;
+  if (result?.capability !== 'manual-selection-v1' || !reference || !['local','google'].includes(reference.source)
+    || typeof reference.id !== 'string' || !reference.id.trim()
+    || (reference.source === 'local' ? !validId(reference.id) || !/^[a-f0-9]{64}$/.test(result.sourceExpected)
+      : result.sourceExpected !== undefined)
+    || !observation || !Number.isSafeInteger(observation.position) || observation.position<0
+    || (reference.source==='local' && (typeof observation.pool!=='string' || !observation.pool))) {
     throw new Error('Source feed selection changed.');
   }
-  return {...prepared,members:[prepared.reference]};
+  return {members:[reference],...(result.sourceExpected ? {sourceExpected:result.sourceExpected} : {}),
+    manualSource:{selectedPool:item.pool || 'unknown',pool:reference.source==='local' ? observation.pool : 'Google Photos',
+      position:observation.position}};
 };
+
+// A Gallery selection is URL-based; a current same-URL member is not proof it
+// is the photo selected earlier. The user must explicitly choose the current one.
+const multipleManualSources = (items,members) => items.flatMap((item,index)=>isManualScope(item.observedScopeId)
+  ? [{title:item.title || 'Untitled photo',selectedPool:item.pool || 'unknown',pool:'Google Photos',currentId:members[index].id}] : []);
+
+function ManualSourceReview({sources, checked, onChange}) {
+  return <div>
+    {sources.map((source,index)=><div key={index}><p>{source.title && source.title+' · '}Earlier selection: {source.selectedPool}.
+      Current saved-feed member: {source.pool}{source.position !== undefined && ', row '+(source.position+1)}.</p>
+      {source.currentId && <details><summary>Current Google reference</summary><code style={{overflowWrap:'anywhere'}}>{source.currentId}</code></details>}</div>)}
+    <p>A different photo may now share a URL, even in the same pool; row positions can change.</p>
+    <label><input type="checkbox" checked={checked} onChange={event=>onChange(event.target.checked)} />
+      Use the current saved-feed member or members, even if different from the earlier selection</label>
+  </div>;
+}
 
 const exclusionLabels = {'missing-url':'missing URL',rating:'rated 1',broken:'marked broken',
   source:'source policy',keyword:'excluded keyword',other:'other policy or duplicate'};
@@ -93,9 +96,10 @@ const validMovePosition = ({position,from,total}) => {
   return Number.isSafeInteger(value) && value >= 1 && value <= total && value !== from;
 };
 
-function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, onObserved, onRenamed, onDeleted, onDuplicate, duplicateLocked, refresh, items, eligible, addEligible, localEligible, batchEligible, active, currentKey }) {
+function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, onObserved, onRenamed, onDeleted, onDuplicate, duplicateLocked, refresh, catalogRequest, catalogRevision, items, eligible, addEligible, localEligible, batchEligible, active, currentKey, selectionEpoch }) {
   const [status, setStatus] = useState('');
   const [showCacheCheck, setShowCacheCheck] = useState(false);
+  const [referenceIssues, setReferenceIssues] = useState(null);
   const [pending, setPending] = useState(false);
   const [renameDraft, setRenameDraft] = useState('');
   const [renameObservation, setRenameObservation] = useState(null);
@@ -106,12 +110,31 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
   const [missingReview, setMissingReview] = useState(null);
   const [replacementReview, setReplacementReview] = useState(null);
   const busy = useRef(false), batchAbort = useRef(null), activeRef = useRef(active), reviewEpoch = useRef(0), path = `${endpoint}/${encodeURIComponent(feed.id)}`;
-  activeRef.current = active;
-  useEffect(() => { if (!active) { reviewEpoch.current++; batchAbort.current?.abort(); setLastUndo(null); setReplacementReview(null); } }, [active]);
-  useEffect(() => () => batchAbort.current?.abort(), []);
+  const referenceAbort = useRef(null), referenceGeneration = useRef(null), seenCatalog = useRef(catalogRevision);
+  const mounted = useRef(true), latestItems = useRef(items);
+  activeRef.current = active; latestItems.current = items;
+  useEffect(() => {
+    if (!active) {
+      reviewEpoch.current++; batchAbort.current?.abort(); referenceAbort.current?.abort();
+      setLastUndo(null); setMembershipReview(null); setMissingReview(null); setReplacementReview(null); setReferenceIssues(null);
+      if (referenceGeneration.current !== null) { referenceGeneration.current = null; setStatus('Reference check cleared. Check references again.'); }
+    }
+  }, [active]);
+  useEffect(() => {
+    if (seenCatalog.current === catalogRevision) return;
+    seenCatalog.current = catalogRevision;
+    if (referenceGeneration.current !== null && referenceGeneration.current < catalogRevision) {
+      referenceAbort.current?.abort(); referenceGeneration.current = null; setReferenceIssues(null);
+      setStatus('Feed list refresh requested; check references again.');
+    }
+  }, [catalogRevision]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; batchAbort.current?.abort(); referenceAbort.current?.abort(); };
+  }, []);
   const readControl = () => readFeedControl(feed.id);
-  const checkReferences = async () => {
-    const data = await request(path);
+  const checkReferences = async signal => {
+    const data = await request(path, {signal});
     if (data?.capability !== 'manual-feeds-v1' || data.id !== feed.id
       || !Array.isArray(data.members) || data.members.some(member => !member || typeof member !== 'object'
         || !['resolved','missing','ambiguous','unavailable'].includes(member.status)
@@ -131,7 +154,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
   };
   const perform = async action => {
     if (busy.current) return;
-    busy.current = true; setPending(true); setStatus('');
+    busy.current = true; referenceGeneration.current = null; setPending(true); setStatus(''); setReferenceIssues(null);
     try { await action(); }
     finally { busy.current = false; setPending(false); }
   };
@@ -205,8 +228,9 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     }
   });
   const reviewMembership = mode => perform(async () => {
-    const key = selectionKey(items), actionEpoch = reviewEpoch.current;
-    const selectionIsCurrent = () => activeRef.current && reviewEpoch.current === actionEpoch && currentKey.current === key;
+    const key = selectionKey(items), actionEpoch = reviewEpoch.current, selectionGeneration=selectionEpoch.current;
+    const selectionIsCurrent = () => activeRef.current && reviewEpoch.current === actionEpoch
+      && currentKey.current === key && selectionEpoch.current===selectionGeneration;
     try {
       const control = await readControl(), current = await request(path);
       if (current?.capability !== 'manual-feeds-v1' || current.id !== feed.id || !validStoredReferences(current.members)) {
@@ -215,7 +239,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       if (mode === 'add' && batchEligible) {
         if (!selectionIsCurrent()) { setStatus('Selection changed. Review it again.'); return; }
         if (current.members.length >= 200) { setStatus('This feed has reached the 200-photo limit.'); return; }
-        setMembershipReview({mode:'add-local-batch',key,revision:control.revision,total:current.members.length,
+        setMembershipReview({mode:'add-local-batch',key,selectionGeneration,revision:control.revision,total:current.members.length,
           items:items.map(({observedScopeId,observedScope,title,url}) => ({observedScopeId,observedScope,title,url})),
           present:current.members.map(({reference}) => referenceKey(reference))});
         return;
@@ -225,6 +249,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       if (!selectionIsCurrent()) { setStatus('Selection changed. Review it again.'); return; }
       const prepared = localEligible ? await prepareLocalSelection(items[0],mode !== 'add') : scoped?.sourceExpected ? scoped : null;
       const selectedMembers = scoped ? scoped.members : prepared ? [prepared.reference] : await resolveSelection(items);
+      const manualSources=scoped?.manualSource ? [scoped.manualSource] : items.length>1 ? multipleManualSources(items,selectedMembers) : [];
       if (!selectionIsCurrent()) {
         setStatus('Selection changed. Review it again; a photo reference may already have been saved.'); return;
       }
@@ -233,14 +258,21 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         const member = selectedMembers[0], from = current.members.findIndex(({reference}) =>
           reference.source === member.source && reference.id === member.id) + 1;
         if (!from) { setStatus('The selected photo is not in this feed.'); return; }
-        setMembershipReview({mode, key, revision:control.revision, member, from, position:String(from), total:current.members.length, sourceExpected:prepared?.sourceExpected});
+        setMembershipReview({mode, key, selectionGeneration, revision:control.revision, member, from, position:String(from), total:current.members.length,
+          sourceExpected:prepared?.sourceExpected,manualSources,sourceConfirmed:false});
         return;
       }
       const members = selectedMembers.filter(member =>
         present.has(JSON.stringify([member.source,member.id])) === (mode === 'remove'));
       const total = current.members.length + (mode === 'add' ? members.length : -members.length);
       if (total > 200) { setStatus('This feed would exceed the 200-photo limit.'); return; }
-      setMembershipReview({mode, key, revision:control.revision, members, other:selectedMembers.length - members.length, total, sourceExpected:prepared?.sourceExpected});
+      const selectedKeys = new Set(members.map(referenceKey));
+      const removedEntries = mode === 'remove' ? current.members.flatMap(({reference},index) =>
+        selectedKeys.has(referenceKey(reference)) ? [{member:{source:reference.source,id:reference.id},position:index + 1}] : []) : [];
+      if (mode === 'remove' && removedEntries.length !== members.length) throw new Error('Feed selection changed.');
+      setMembershipReview({mode, key, selectionGeneration, revision:control.revision, members, removedEntries,
+        other:selectedMembers.length - members.length, total, sourceExpected:prepared?.sourceExpected,
+        manualSources,sourceConfirmed:false});
     } catch { setStatus(localEligible && mode === 'add'
       ? 'Local preparation or review was not confirmed. Its reference may already have been saved; refresh and review before trying again.'
       : localEligible && (mode === 'remove' || mode === 'move')
@@ -258,7 +290,8 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     }));
     const mark = (index, status) => { rows[index] = {...rows[index],status}; setBatchResult([...rows]); };
     setBatchResult([...rows]);
-    const stale = () => controller.signal.aborted || !activeRef.current || currentKey.current !== review.key;
+    const stale = () => controller.signal.aborted || !activeRef.current || currentKey.current !== review.key
+      || selectionEpoch.current !== review.selectionGeneration;
     try {
       if ((await readControl()).revision !== revision) throw new Error('Feed changed.');
       // ponytail: existing one-photo guards avoid a long transaction and never replay an uncertain add.
@@ -291,12 +324,18 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     }
   };
   const changeMembership = () => perform(async () => {
-    if (!membershipReview || !(membershipReview.mode === 'add-local-batch' ? batchEligible : addEligible) || currentKey.current !== membershipReview.key) {
+    if (!membershipReview || !(membershipReview.mode === 'add-local-batch' ? batchEligible : addEligible)
+      || currentKey.current !== membershipReview.key || selectionEpoch.current !== membershipReview.selectionGeneration) {
       setStatus('Selection changed. Review it again.'); return;
     }
     if (membershipReview.mode === 'add-local-batch') { setLastUndo(null); await addLocalBatch(membershipReview); return; }
+    if (membershipReview.manualSources?.length && !membershipReview.sourceConfirmed) {
+      setStatus('Confirm the current saved-feed member before continuing.'); return;
+    }
     const {mode,revision,total} = membershipReview, moving = mode === 'move', adding = mode === 'add';
-    const actionEpoch = reviewEpoch.current;
+    const actionEpoch = reviewEpoch.current, actionKey = membershipReview.key;
+    const currentAction = () => activeRef.current && reviewEpoch.current === actionEpoch && currentKey.current === actionKey
+      && selectionEpoch.current === membershipReview.selectionGeneration;
     setLastUndo(null);
     const position = Number(membershipReview.position);
     if (moving && !validMovePosition(membershipReview)) {
@@ -319,24 +358,37 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
           || count !== membershipReview.members.length || result.total !== total
           || typeof result.revision !== 'string' || !result.revision) throw new Error('Membership change unconfirmed.');
       }
-      setMembershipReview(null);
-      await refresh();
-      if (activeRef.current && reviewEpoch.current === actionEpoch) {
+      if (currentAction()) setMembershipReview(null);
+      const galleryRequested = await refresh({shouldNotify:currentAction});
+      if (currentAction()) {
         if (moving) setLastUndo({kind:'move',member:membershipReview.member,from:membershipReview.from,
           position,total,revision:result.revision,sourceExpected:membershipReview.sourceExpected});
         else if (adding) setLastUndo({kind:'add',members:membershipReview.members,total,
           revision:result.revision,sourceExpected:membershipReview.sourceExpected});
+        else setLastUndo({kind:'remove',entries:membershipReview.removedEntries,total,
+          revision:result.revision,sourceExpected:membershipReview.sourceExpected});
+        const message = moving ? `Moved the selected reference to position ${position}. Original photos are unchanged.`
+          : `${adding ? 'Added' : 'Removed'} ${membershipReview.members.length} photo reference${membershipReview.members.length === 1 ? '' : 's'}${adding ? '' : ' from this feed'}. Original photos are unchanged.`;
+        setStatus(galleryRequested ? message : `${message} Gallery may be out of date; refresh saved feeds when ready.`);
+      } else {
+        setStatus('An earlier feed change finished. Review the saved feed; Gallery may be out of date.');
       }
-      setStatus(moving ? `Moved the selected reference to position ${position}. Original photos are unchanged.`
-        : `${adding ? 'Added' : 'Removed'} ${membershipReview.members.length} photo reference${membershipReview.members.length === 1 ? '' : 's'}${adding ? '' : ' from this feed'}. Original photos are unchanged.`);
     } catch {
-      setMembershipReview(null);
-      setStatus(`${moving ? 'Move' : adding ? 'Add' : 'Remove'} not confirmed. Refresh the feed and review its members before trying again.`);
+      if (currentAction()) {
+        setMembershipReview(null);
+        setStatus(`${moving ? 'Move' : adding ? 'Add' : 'Remove'} not confirmed. Refresh the feed and review its members before trying again.`);
+      } else {
+        setStatus('An earlier feed change was not confirmed and may have succeeded. The saved-feed list may be out of date; refresh and review its members before trying again.');
+      }
     }
   });
   const undoLast = () => perform(async () => {
     if (!lastUndo || !activeRef.current) return;
-    const undo = lastUndo;
+    const undo = lastUndo, actionEpoch = reviewEpoch.current, actionKey = currentKey.current;
+    const currentAction = () => activeRef.current && reviewEpoch.current === actionEpoch && currentKey.current === actionKey;
+    const undoStatus = (message, galleryRequested) => setStatus(currentAction()
+      ? `${message}${galleryRequested ? '' : ' Gallery may be out of date; refresh saved feeds when ready.'}`
+      : 'An earlier Undo finished. Review the saved feed; Gallery may be out of date.');
     // ponytail: consume once; a lost response is uncertain, never replay it.
     setLastUndo(null);
     try {
@@ -345,9 +397,9 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
           body:JSON.stringify({name:undo.name,expectedRevision:undo.revision})});
         if (result?.capability !== 'manual-feed-rename-v1' || result.id !== feed.id || result.name !== undo.name
           || typeof result.revision !== 'string' || !result.revision) throw new Error('Undo unconfirmed.');
-        onRenamed(feed.id, result.name);
-        void refresh();
-        setStatus('Previous feed name restored. Photos and playback setting are unchanged.');
+        if (currentAction()) onRenamed(feed.id, result.name);
+        const galleryRequested = await refresh({shouldNotify:currentAction});
+        undoStatus('Previous feed name restored. Photos and playback setting are unchanged.',galleryRequested);
       } else if (undo.kind === 'add') {
         const result = await request(path + '/members/remove', {method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({members:undo.members,expectedRevision:undo.revision,
@@ -355,8 +407,17 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         if (result?.capability !== 'manual-feed-remove-v1' || result.id !== feed.id
           || result.removed !== undo.members.length || result.total !== undo.total - undo.members.length
           || typeof result.revision !== 'string' || !result.revision) throw new Error('Undo unconfirmed.');
-        await refresh();
-        setStatus('Feed addition undone. Original photos are unchanged; any prepared local reference remains.');
+        const galleryRequested = await refresh({shouldNotify:currentAction});
+        undoStatus('Feed addition undone. Original photos are unchanged; any prepared local reference remains.',galleryRequested);
+      } else if (undo.kind === 'remove') {
+        const result = await request(path + '/members/restore', {method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({entries:undo.entries,expectedRevision:undo.revision,
+            ...(undo.sourceExpected ? {sourceExpected:undo.sourceExpected} : {})})});
+        if (result?.capability !== 'manual-feed-restore-v1' || result.id !== feed.id
+          || result.restored !== undo.entries.length || result.total !== undo.total + undo.entries.length
+          || typeof result.revision !== 'string' || !result.revision) throw new Error('Undo unconfirmed.');
+        const galleryRequested = await refresh({shouldNotify:currentAction});
+        undoStatus('Feed removal undone in its original order. Original photos are unchanged.',galleryRequested);
       } else {
         const result = await request(path + '/members/move', {method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({member:undo.member,position:undo.from,expectedRevision:undo.revision,
@@ -365,17 +426,23 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
           || result.position !== undo.from || result.total !== undo.total || typeof result.revision !== 'string' || !result.revision) {
           throw new Error('Undo unconfirmed.');
         }
-        await refresh();
-        setStatus('Previous photo order restored. Original photos are unchanged.');
+        const galleryRequested = await refresh({shouldNotify:currentAction});
+        undoStatus('Previous photo order restored. Original photos are unchanged.',galleryRequested);
       }
     } catch {
-      setStatus('Undo not confirmed. Refresh the feed and review its name, order and members before trying again.');
+      setStatus(currentAction()
+        ? 'Undo not confirmed. Refresh the feed and review its name, order and members before trying again.'
+        : 'An earlier Undo was not confirmed and may have succeeded. The saved-feed list may be out of date; refresh and review its members before trying again.');
     }
   });
   const reviewMissing = () => perform(async () => {
+    const actionEpoch = reviewEpoch.current, actionKey = currentKey.current, actionItems = items;
+    const currentAction = () => mounted.current && activeRef.current && reviewEpoch.current === actionEpoch
+      && currentKey.current === actionKey && latestItems.current === actionItems;
     setReplacementReview(null);
     try {
       const control = await readControl(), current = await checkReferences();
+      if (!currentAction()) { setStatus('Missing-reference review changed. Review it again.'); return; }
       const missing = current.members.flatMap(({reference,status}, index) =>
         status === 'missing' ? [{reference, position:index + 1}] : []);
       if (!missing.length) { setStatus('No missing references are currently observed.'); return; }
@@ -383,33 +450,48 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     } catch { setStatus('Missing references could not be reviewed. Refresh and try again.'); }
   });
   const removeMissing = () => perform(async () => {
-    setReplacementReview(null);
+    const review = missingReview;
+    if (!review || !activeRef.current) return;
+    const actionEpoch = reviewEpoch.current, actionKey = currentKey.current, actionItems = items;
+    const currentAction = () => mounted.current && activeRef.current && reviewEpoch.current === actionEpoch
+      && currentKey.current === actionKey && latestItems.current === actionItems;
+    const clearOwnReview = () => setMissingReview(current => current === review ? null : current);
+    setReplacementReview(null); setLastUndo(null);
     try {
-      const members = missingReview.missing.filter(({reference}) => missingReview.selected.includes(referenceKey(reference)))
+      const members = review.missing.filter(({reference}) => review.selected.includes(referenceKey(reference)))
         .map(({reference}) => reference);
-      if (!members.length || members.length >= missingReview.count || (members.some(member => member.source === 'local') && members.length !== 1)) return;
+      if (!members.length || members.length >= review.count || (members.some(member => member.source === 'local') && members.length !== 1)) return;
       const current = await checkReferences();
+      if (!currentAction()) { clearOwnReview(); setStatus('Missing-reference review changed; no removal was sent.'); return; }
       const stillMissing = new Set(current.members.filter(({status}) => status === 'missing')
         .map(({reference}) => JSON.stringify(reference)));
       if (members.some(reference => !stillMissing.has(JSON.stringify(reference)))) {
-        setMissingReview(null); setStatus('References changed or became unavailable. Review again.'); return;
+        clearOwnReview(); setStatus('References changed or became unavailable. Review again.'); return;
       }
       const result = await request(path + '/members/remove', {method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({members,expectedRevision:missingReview.revision,...(members[0].source === 'local' ? {missingOnly:true} : {})})});
+        body:JSON.stringify({members,expectedRevision:review.revision,missingOnly:true})});
       if (result?.capability !== 'manual-feed-remove-v1' || result.id !== feed.id || result.removed !== members.length
-        || result.total !== missingReview.count - members.length || typeof result.revision !== 'string' || !result.revision) {
+        || result.total !== review.count - members.length || typeof result.revision !== 'string' || !result.revision) {
         throw new Error('Removal unconfirmed.');
       }
-      setMissingReview(null); void refresh();
-      setStatus(`Removed ${members.length} missing reference${members.length === 1 ? '' : 's'} from this feed. Original photos are unchanged.`);
+      clearOwnReview();
+      const galleryRequested = await refresh({shouldNotify:currentAction});
+      const message = 'Removed ' + members.length + ' missing reference' + (members.length === 1 ? '' : 's')
+        + ' from this feed. Original photos are unchanged.';
+      setStatus(currentAction()
+        ? message + (galleryRequested ? '' : ' Gallery may be out of date; refresh saved feeds when ready.')
+        : 'An earlier missing-reference removal finished. Review the saved feed; Gallery may be out of date.');
     } catch {
-      setMissingReview(null);
-      setStatus('Removal not confirmed. Refresh the feed and review its references before trying again.');
+      clearOwnReview();
+      setStatus(currentAction()
+        ? 'Removal not confirmed. Refresh the feed and review its references before trying again.'
+        : 'An earlier missing-reference removal was not confirmed and may have succeeded. Refresh the saved feed and review its references before trying again.');
     }
   });
   const reviewReplacement = entry => perform(async () => {
     setReplacementReview(null);
-    if (!missingReview || !localEligible || items.length !== 1 || !activeRef.current) return;
+    const local = entry.reference.source === 'local';
+    if (!missingReview || items.length !== 1 || !(local ? localEligible : items[0].observedScopeId === 'google-cache') || !activeRef.current) return;
     const key = selectionKey(items), actionEpoch = reviewEpoch.current;
     try {
       const control = await readControl(), current = await checkReferences();
@@ -420,14 +502,18 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       if (!activeRef.current || actionEpoch !== reviewEpoch.current || currentKey.current !== key) {
         setStatus('Selection changed. Review the replacement again.'); return;
       }
-      const prepared = await prepareLocalSelection(items[0]);
+      const prepared = local ? await prepareLocalSelection(items[0]) : null;
+      const replacement = prepared ? prepared.reference : (await resolveSelection(items))[0];
       if (!activeRef.current || actionEpoch !== reviewEpoch.current || currentKey.current !== key) {
-        setStatus('Selection changed. Review it again; a photo reference may already have been saved.'); return;
+        setStatus(local ? 'Selection changed. Review it again; a photo reference may already have been saved.'
+          : 'Selection changed. Review the replacement again.'); return;
       }
       setReplacementReview({key,revision:control.revision,missing:entry.reference,position:entry.position,
-        total:current.count,replacement:prepared.reference,sourceExpected:prepared.sourceExpected,title:items[0].title});
+        total:current.count,replacement,title:items[0].title,...(local ? {sourceExpected:prepared.sourceExpected}
+          : {observation:{scope:items[0].observedScopeId,url:items[0].url}})});
     } catch {
-      setStatus('Replacement review not confirmed. A photo reference may already have been saved; refresh and review before trying again.');
+      setStatus(local ? 'Replacement review not confirmed. A photo reference may already have been saved; refresh and review before trying again.'
+        : 'Replacement review not confirmed. Refresh and review before trying again.');
     }
   });
   const replaceMissing = () => perform(async () => {
@@ -438,9 +524,10 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     // ponytail: a lost acknowledgement is uncertain; never replay this replacement.
     setReplacementReview(null); setMissingReview(null); setLastUndo(null);
     try {
-      const result = await request(path + '/members/replace-missing-local', {method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({missing:review.missing,replacement:review.replacement,expectedRevision:review.revision,sourceExpected:review.sourceExpected})});
-      if (result?.capability !== 'manual-feed-replace-local-v1' || result.id !== feed.id || result.position !== review.position
+      const result = await request(path + '/members/replace-missing', {method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({missing:review.missing,replacement:review.replacement,expectedRevision:review.revision,
+            ...(review.sourceExpected ? {sourceExpected:review.sourceExpected} : {observation:review.observation})})});
+      if (result?.capability !== 'manual-feed-replace-v1' || result.id !== feed.id || result.position !== review.position
         || result.total !== review.total || typeof result.revision !== 'string' || !result.revision) throw new Error('Replacement unconfirmed.');
       void refresh();
       setStatus(`Replaced the missing reference at position ${result.position}. Original photos are unchanged.`);
@@ -448,26 +535,37 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       setStatus('Replacement not confirmed. It may have succeeded; refresh the feed and review its references before trying again.');
     }
   });
-  const inspect = () => perform(async () => {
+  // ponytail: both read-only checks share the existing bounded observation lifecycle.
+  const observeReference = (read, publish, failure) => perform(async () => {
+    const epoch = reviewEpoch.current, catalogAtStart = catalogRequest.current, controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    referenceAbort.current = controller; referenceGeneration.current = catalogAtStart;
+    const current = () => activeRef.current && reviewEpoch.current === epoch && catalogRequest.current === catalogAtStart;
     try {
-      const result = await checkReferences();
-      const reasons = result.exclusionReasons && Object.entries(result.exclusionReasons)
-        .map(([reason,count]) => `${count} ${exclusionLabels[reason]}`).join(' · ');
-      setShowCacheCheck(true);
-      setStatus(`${result.resolved} of ${result.count} references resolved. Missing: ${result.missing} · ambiguous: ${result.ambiguous} · source unavailable: ${result.unavailable}. ${result.visibleCount === null ? 'Feed visibility unavailable.' : `${result.visibleCount} of ${result.count} currently visible in this feed alone.`}${reasons ? ` Excluded: ${reasons}.` : ''} This does not verify photo files or provider connectivity; time, preferences and other feeds can change playback.`);
-    } catch { setStatus('Reference status unavailable.'); }
+      const result = await read(controller.signal);
+      if (current() && !controller.signal.aborted) publish(result);
+    } catch { if (current()) setStatus(failure); }
+    finally { clearTimeout(timer); if (referenceAbort.current === controller) referenceAbort.current = null; }
   });
-  const inspectCache = () => perform(async () => {
-    try {
-      const result = await request(path + '/cache');
-      const counts = [result?.nonempty,result?.missing,result?.unavailable];
-      if (result?.capability !== 'manual-feed-cache-v1' || result.id !== feed.id
-        || !Number.isSafeInteger(result.total) || result.total < 1 || result.total > 200
-        || counts.some(count => !Number.isSafeInteger(count) || count < 0 || count > 200)
-        || counts.reduce((sum,count)=>sum+count,0) !== result.total) throw new Error('Invalid cache result.');
-      setStatus(`${result.nonempty} of ${result.total} references have nonempty local cache files. Missing or empty: ${result.missing} · check unavailable: ${result.unavailable}. This does not validate image content, provider access or future playback; a missing cache file does not mean the original is deleted.`);
-    } catch { setStatus('Local cache status unavailable.'); }
-  });
+  const inspect = () => observeReference(checkReferences, result => {
+    // ponytail: retain only the information needed for this read-only, point-in-time explanation.
+    setReferenceIssues(result.members.flatMap(({reference,status},index) => status === 'resolved' ? []
+      : [{position:index + 1,source:reference.source,status}]));
+    const reasons = result.exclusionReasons && Object.entries(result.exclusionReasons)
+      .map(([reason,count]) => `${count} ${exclusionLabels[reason]}`).join(' · ');
+    setShowCacheCheck(true);
+    setStatus(`${result.resolved} of ${result.count} references resolved. Missing: ${result.missing} · ambiguous: ${result.ambiguous} · source unavailable: ${result.unavailable}. ${result.visibleCount === null ? 'Feed visibility unavailable.' : `${result.visibleCount} of ${result.count} currently visible in this feed alone.`}${reasons ? ` Excluded: ${reasons}.` : ''} This does not verify photo files or provider connectivity; time, preferences and other feeds can change playback.`);
+  }, 'Reference status unavailable. Check the source and try again.');
+  const inspectCache = () => observeReference(async signal => {
+    const result = await request(path + '/cache', {signal});
+    const counts = [result?.nonempty,result?.missing,result?.unavailable];
+    if (result?.capability !== 'manual-feed-cache-v1' || result.id !== feed.id
+      || !Number.isSafeInteger(result.total) || result.total < 1 || result.total > 200
+      || counts.some(count => !Number.isSafeInteger(count) || count < 0 || count > 200)
+      || counts.reduce((sum,count)=>sum+count,0) !== result.total) throw new Error('Invalid cache result.');
+    return result;
+  }, result => setStatus(`${result.nonempty} of ${result.total} references have nonempty local cache files. Missing or empty: ${result.missing} · check unavailable: ${result.unavailable}. This does not validate image content, provider access or future playback; a missing cache file does not mean the original is deleted.`),
+  'Local cache status unavailable.');
   const play = () => perform(async () => {
     try {
       const result = await checkReferences();
@@ -490,6 +588,13 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       onClick={() => change(!feed.playbackEnabled)}>{feed.playbackEnabled ? 'Disable playback' : 'Enable playback'}</button>
     <button type="button" disabled={pending} aria-label={`Check references for ${feed.name}`} onClick={inspect}>Check references</button>
     {showCacheCheck && <button type="button" disabled={pending} aria-label={`Check local cache for ${feed.name}`} onClick={inspectCache}>Check local cache</button>}
+    {referenceIssues?.length > 0 && <details>
+      <summary>Unresolved reference positions</summary>
+      <p>Positions are one-based saved-feed order from the last check; they and source status may change. Missing means the current source did not contain the reference, not that the original was deleted. Ambiguous means multiple source matches prevent safe identification. Source unavailable means Lumina could not safely inspect it, not that the provider is disconnected. Check references again or inspect the source; use Review missing references below for a missing item.</p>
+      <ul aria-label="Unresolved reference positions">{referenceIssues.map(({position,source,status}) => <li key={position}>
+        Position {position} · {source === 'google' ? 'Google' : 'Local'} · {status === 'unavailable' ? 'source unavailable' : status}
+      </li>)}</ul>
+    </details>}
     {missingReview ? <div>
       <p>These references were not found in their current Lumina source. This can be temporary and does not prove the photos are deleted.</p>
       <ul>{missingReview.missing.map(({reference,position}) => <li key={referenceKey(reference)} style={{overflowWrap:'anywhere'}}>
@@ -500,18 +605,19 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
               : current.selected.filter(key => key !== referenceKey(reference))}));
           }} />
           Position {position} · {reference.source === 'google' ? 'Google ID' : 'Local reference'}: {reference.id}</label>
-        {reference.source === 'local' && validId(reference.id) && <button type="button" disabled={pending || !localEligible}
+        {(reference.source === 'local' ? validId(reference.id) : validMembers([reference],1)) && <button type="button"
+          disabled={pending || items.length !== 1 || !(reference.source === 'local' ? localEligible : items[0]?.observedScopeId === 'google-cache')}
           aria-label={`Review replacement of missing reference ${position} in ${feed.name}`}
-          onClick={() => reviewReplacement({reference,position})}>Review selected local replacement</button>}
+          onClick={() => reviewReplacement({reference,position})}>Review selected {reference.source === 'local' ? 'local' : 'Google'} replacement</button>}
       </li>)}</ul>
-      <p>Choose one local photo in the selection to replace a missing local reference. Preparing it may save a reference even if you leave; it does not prove the photos are the same. If playing, playback may refresh.</p>
+      <p>Choose one local photo or reselect one photo in the Google Photos retained cache to replace a missing reference from the same source. Manual-feed selections cannot be used as Google replacements; remove the existing selection, then select it again in the Google cache. Preparing a local photo may save a reference even if you leave. Replacement does not prove the photos are the same. If playing, playback may refresh.</p>
       {replacementReview && <div>
-        <p>Replace missing position {replacementReview.position} with {replacementReview.title}? Other references and original photos remain unchanged.</p>
+        <p>Replace missing position {replacementReview.position} with {replacementReview.title}? Other references and original photos remain unchanged. There is no Undo for this replacement.</p>
         {currentKey.current !== replacementReview.key && <p role="alert">Selection changed. Review again.</p>}
         <button type="button" disabled={pending || currentKey.current !== replacementReview.key} onClick={replaceMissing}>Replace reviewed reference</button>
         <button type="button" disabled={pending} onClick={() => setReplacementReview(null)}>Cancel replacement</button>
       </div>}
-      <p>{missingReview.selected.length} selected. Keep at least one reference in this feed. Remove local references one at a time. Original photos, ratings and comments stay unchanged.</p>
+      <p>{missingReview.selected.length} selected. Keep at least one reference in this feed. Remove local references one at a time. Original photos, ratings and comments stay unchanged. Removing missing references has no Undo.</p>
       <button type="button" disabled={pending || !missingReview.selected.length || missingReview.selected.length >= missingReview.count
         || (missingReview.selected.length > 1 && missingReview.missing.some(({reference}) => reference.source === 'local' && missingReview.selected.includes(referenceKey(reference))))}
         onClick={removeMissing}>Remove selected missing references</button>
@@ -546,9 +652,13 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         ? <p>{membershipReview.members.length} new · {membershipReview.other} already in this feed. Photo files are not checked. References with the same URL appear once in Gallery and playback.</p>
         : <p>{membershipReview.members.length} in this feed · {membershipReview.other} not in this feed.
           Removes only references from this feed; original photos, ratings and comments stay unchanged.</p>}
-      {currentKey.current !== membershipReview.key && <p role="alert">Selection changed; cancel and review again.</p>}
+      {membershipReview.manualSources?.length > 0 && <ManualSourceReview sources={membershipReview.manualSources} checked={membershipReview.sourceConfirmed}
+        onChange={sourceConfirmed=>setMembershipReview(current=>({...current,sourceConfirmed}))} />}
+      {(currentKey.current !== membershipReview.key || selectionEpoch.current !== membershipReview.selectionGeneration) && <p role="alert">Selection changed; cancel and review again.</p>}
       {membershipReview.mode === 'remove' && membershipReview.total === 0 && <p role="alert">Keep at least one photo in this feed.</p>}
       <button type="button" disabled={pending || !(membershipReview.mode === 'add-local-batch' ? batchEligible : addEligible) || currentKey.current !== membershipReview.key
+        || selectionEpoch.current !== membershipReview.selectionGeneration
+        || (membershipReview.manualSources?.length > 0 && !membershipReview.sourceConfirmed)
         || (membershipReview.mode === 'add-local-batch' ? false : membershipReview.mode === 'move' ? !validMovePosition(membershipReview)
           : !membershipReview.members.length || membershipReview.total === 0)} onClick={changeMembership}>
         {membershipReview.mode === 'move' ? 'Save photo order' : ['add','add-local-batch'].includes(membershipReview.mode) ? 'Add reviewed photos' : 'Remove from this feed'}
@@ -571,8 +681,8 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         aria-label={`Play only ${feed.name}`}>Play only this feed</button>}
     {lastUndo && active && <div>
       <button type="button" disabled={pending} onClick={undoLast}
-        aria-label={`Undo last ${lastUndo.kind === 'rename' ? 'rename' : lastUndo.kind === 'add' ? 'addition' : 'photo move'} in ${feed.name}`}>
-        Undo last {lastUndo.kind === 'rename' ? 'rename' : lastUndo.kind === 'add' ? 'addition' : 'move'}</button>
+        aria-label={`Undo last ${lastUndo.kind === 'rename' ? 'rename' : lastUndo.kind === 'add' ? 'addition' : lastUndo.kind === 'remove' ? 'removal' : 'photo move'} in ${feed.name}`}>
+        Undo last {lastUndo.kind === 'rename' ? 'rename' : lastUndo.kind === 'add' ? 'addition' : lastUndo.kind === 'remove' ? 'removal' : 'move'}</button>
       <small>Available until you leave this review. Feed or source changes can prevent undo; playback may refresh.</small>
     </div>}
     {status && <p role="status">{status}</p>}
@@ -593,13 +703,19 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
 export default function ManualFeedCreator({ items, active = true, selectedCategories = [], onPlayManual, onStopManual, fallbackCategory, onCatalogRefresh }) {
   const [catalog, setCatalog] = useState(null);
   const [catalogError, setCatalogError] = useState(false);
+  const [catalogRevision, setCatalogRevision] = useState(0);
   const catalogRequest = useRef(0);
   const [name, setName] = useState('');
   const [state, setState] = useState({ kind: 'idle' });
   const key = selectionKey(items), currentKey = useRef(key), busy = useRef(false), localPreparation = useRef(null);
-  const activeRef = useRef(active);
+  const activeRef = useRef(active), selectionEpoch = useRef(0);
+  if (currentKey.current !== key || activeRef.current !== active) selectionEpoch.current++;
   currentKey.current = key; activeRef.current = active;
-  useEffect(() => { if (!active) localPreparation.current?.abort(); }, [active]);
+  useEffect(() => {
+    localPreparation.current?.abort();
+    setState(current => ['checking-local-rows','choose-local-row'].includes(current.kind)
+      ? {kind:'error',message:'Selection changed. Review the local rows again.'} : current);
+  }, [key,active]);
   const readCatalog = async signal => {
     const response = await fetch(endpoint, { cache: 'no-store', signal });
     if (response.status === 404) return null; // Pilot not enabled on this server.
@@ -618,14 +734,20 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
     });
     return () => { controller.abort(); localPreparation.current?.abort(); };
   }, []);
-  const refresh = async () => {
-    const request = ++catalogRequest.current;
+  const refresh = async (options = {}) => {
+    const request = ++catalogRequest.current; setCatalogRevision(request);
     try {
       const next = await readCatalog();
-      if (request !== catalogRequest.current) return;
+      if (request !== catalogRequest.current) return false;
       if (!next) throw new Error('Manual feeds unavailable.');
-      setCatalog(next); setCatalogError(false); if (next) onCatalogRefresh?.();
-    } catch { if (request === catalogRequest.current) setCatalogError(true); }
+      setCatalog(next); setCatalogError(false);
+      if (typeof options?.shouldNotify === 'function' && !options.shouldNotify()) return false;
+      return typeof onCatalogRefresh === 'function' && onCatalogRefresh() !== false;
+    } catch { if (request === catalogRequest.current) setCatalogError(true); return false; }
+    finally {
+      // A check begun during this refresh must not outlive its catalogue observation.
+      if (request === catalogRequest.current) setCatalogRevision(++catalogRequest.current);
+    }
   };
   if (!catalog) return catalogError ? <section className="gallery-manual-feed" aria-label="Create manual feed">
     <p role="alert">Manual feeds unavailable. Your selection is unchanged.</p>
@@ -673,25 +795,60 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
     } catch { setState({kind:'error', message:'Cannot duplicate this feed: its photo references must be available and unambiguous.'}); }
     finally { busy.current = false; }
   };
+  const reviewLocalRows = async () => {
+    if (busy.current || !activeRef.current || !localEligible) return;
+    const reviewKey=key, epoch=selectionEpoch.current, item=items[0], controller=new AbortController();
+    const current=()=>!controller.signal.aborted && activeRef.current && currentKey.current===reviewKey && selectionEpoch.current===epoch;
+    localPreparation.current=controller; busy.current=true; setState({kind:'checking-local-rows'});
+    try {
+      const view=await request('/api/admin/photo-occurrence?url='+encodeURIComponent(item.url),{signal:controller.signal});
+      const token=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
+      if (view?.url!==item.url || view.editable!==true || !token(view.rawExpected)
+        || !Number.isSafeInteger(view.count) || view.count<0 || !Array.isArray(view.occurrences)
+        || view.occurrences.length!==Math.min(20,view.count)
+        || !view.occurrences.every(row=>row && typeof row.pool==='string' && row.pool.length<=1024
+          && Number.isSafeInteger(row.index) && row.index>=0 && ['scored','unrated','unknown'].includes(row.scoreState)
+          && ['true','false','unknown'].includes(row.membership)
+          && (row.scoreState==='scored' ? Number.isInteger(row.savedScore) && row.savedScore>=1 && row.savedScore<=10 : row.savedScore===null)
+          && token(row.expected) && token(row.savedExpected))) throw new Error('Local rows unavailable.');
+      if (current()) setState({kind:'choose-local-row',key:reviewKey,epoch,view,selected:''});
+    } catch {
+      if (current()) setState({kind:'error',message:'Local rows could not be reviewed safely. Refresh and try again.'});
+    } finally {
+      if (localPreparation.current===controller) localPreparation.current=null;
+      busy.current=false;
+    }
+  };
   const prepare = async () => {
     const draft = state.kind === 'duplicate' ? state : null;
+    const choice = state.kind === 'choose-local-row' ? state : null;
     if (busy.current || (!draft && !createEligible)) return;
+    if (choice && (!localEligible || !activeRef.current || choice.key!==key || choice.epoch!==selectionEpoch.current
+      || choice.selected==='' || !choice.view.occurrences[Number(choice.selected)]
+      || choice.view.occurrences[Number(choice.selected)].pool!==items[0].observedScopeId.slice(6))) {
+      setState({kind:'error',message:'Selection changed. Review the local rows again.'}); return;
+    }
     const cleanName = name.normalize('NFKC').trim();
     if (!cleanName || cleanName.length > 80 || /[\p{Cc}]/u.test(cleanName) || !globalThis.crypto?.randomUUID) {
       const message = 'Enter a valid name of up to 80 characters in a secure browser.';
-      setState(draft ? {...draft, message} : {kind:'error', message}); return;
+      setState(draft ? {...draft, message} : choice ? {...choice,message} : {kind:'error', message}); return;
     }
     if (draft && catalog.feeds.some(feed => feed.name.normalize('NFKC').trim().toLowerCase() === cleanName.toLowerCase())) {
       setState({...draft, message:'A saved feed already has that name. Choose another.'}); return;
     }
     busy.current = true; setState({kind:'preparing'});
-    const preparedKey = draft ? null : key;
+    const preparedKey = draft ? null : key, preparedEpoch=selectionEpoch.current;
+    const selectionCurrent = () => preparedKey === null || (activeRef.current && currentKey.current === preparedKey
+      && selectionEpoch.current === preparedEpoch);
     try {
       // ponytail: bind an existing local feed selection to the same store revision as its preview.
       const scoped = !draft && items.length === 1 && isManualScope(items[0].observedScopeId)
         ? {control:await readFeedControl(items[0].observedScopeId.slice('manual:'.length)),
           selection:await resolveScopedSelection(items[0])} : null;
-      let members;
+      // SQLite's control revision covers all saved feeds, including multi-scope selections.
+      const firstManual=!draft && items.length>1 ? items.find(item=>isManualScope(item.observedScopeId)) : null;
+      const multipleControl=firstManual ? await readFeedControl(firstManual.observedScopeId.slice('manual:'.length)) : null;
+      let members, chosenSourceExpected;
       if (draft) members = draft.members;
       else if (localCreateEligible) {
         const controller = new AbortController();
@@ -699,11 +856,16 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
         members = [];
         // ponytail: sequential preparation stops before assigning another reference to a stale selection.
         for (const item of items) {
-          if (controller.signal.aborted || !activeRef.current || currentKey.current !== preparedKey) throw new Error('Selection changed.');
-          members.push((await prepareLocalSelection(item, false, controller.signal)).reference);
+          if (controller.signal.aborted || !selectionCurrent()) throw new Error('Selection changed.');
+          const row=choice ? choice.view.occurrences[Number(choice.selected)] : null;
+          const occurrence=row ? {index:row.index,expected:row.expected,savedExpected:row.savedExpected,rawExpected:choice.view.rawExpected} : undefined;
+          const prepared=await prepareLocalSelection(item, false, controller.signal, occurrence);
+          if (choice) chosenSourceExpected=prepared.sourceExpected;
+          members.push(prepared.reference);
         }
-        if (controller.signal.aborted || !activeRef.current || currentKey.current !== preparedKey) throw new Error('Selection changed.');
+        if (controller.signal.aborted || !selectionCurrent()) throw new Error('Selection changed.');
       } else members = scoped ? scoped.selection.members : await resolveSelection(items);
+      const multipleSources=firstManual ? multipleManualSources(items,members) : [];
       const payload = { requestId: globalThis.crypto.randomUUID(), name: cleanName, members };
       const preview = await post('/preview', payload);
       if (draft?.members.some(member => member.source === 'local') && typeof preview?.revision === 'string'
@@ -716,25 +878,30 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
         || preview.reason !== null || typeof preview.revision !== 'string' || !preview.revision || preview.revision.length > 128 || !Array.isArray(preview.members) || preview.members.length !== payload.members.length
         || preview.members.some((row, index) => row.status !== 'resolved' || row.reference?.source !== payload.members[index].source
           || row.reference?.id !== payload.members[index].id)
+        || (choice && !preview.revision.endsWith('.'+chosenSourceExpected))
+        || (multipleControl && preview.revision !== multipleControl.revision)
         || (scoped && preview.revision !== `${scoped.control.revision}${scoped.selection.sourceExpected ? `.${scoped.selection.sourceExpected}` : ''}`)) {
         throw new Error('Selection unavailable.');
       }
-      if (preparedKey !== null && currentKey.current !== preparedKey) throw new Error('Selection changed.');
-      setState({kind:'ready', payload:{...payload, expected:preview.revision}, key:preparedKey, draft});
+      if (!selectionCurrent()) throw new Error('Selection changed.');
+      setState({kind:'ready', payload:{...payload, expected:preview.revision}, key:preparedKey, epoch:preparedEpoch, draft,
+        manualSources:scoped?.selection.manualSource ? [scoped.selection.manualSource] : multipleSources,sourceConfirmed:false});
     } catch (error) {
       const message = error?.code === 'source-changed' ? error.message
-        : preparedKey !== null && currentKey.current !== preparedKey
+        : !selectionCurrent()
         ? `Selection changed. Review it and preview again.${localCreateEligible ? ' Some photo references may already have been saved.' : ''}` : !draft && localCreateEligible ? 'Local preparation or preview was not confirmed. Check the photos before retrying; some photo references may already have been saved.' : 'Preview unavailable. Check the name and photo references, then retry.';
       setState(draft ? {...draft, message} : {kind:'error', message});
     } finally { localPreparation.current = null; busy.current = false; }
   };
   const save = async () => {
     if (busy.current || !['ready','uncertain'].includes(state.kind)) return;
-    if (state.kind === 'ready' && state.key !== null && currentKey.current !== state.key) {
+    if (state.kind === 'ready' && state.key !== null && (!activeRef.current || currentKey.current !== state.key
+      || selectionEpoch.current !== state.epoch)) {
       setState({kind:'error', message:'Selection changed. Review it and preview again.'}); return;
     }
-    const {payload, key:preparedKey, draft} = state;
-    busy.current = true; setState({kind:'saving', payload, key:preparedKey, draft});
+    if (state.kind === 'ready' && state.manualSources?.length && !state.sourceConfirmed) return;
+    const {payload, key:preparedKey, epoch, draft} = state;
+    busy.current = true; setState({kind:'saving', payload, key:preparedKey, epoch, draft});
     try {
       const result = await post('', payload);
       if (result?.capability !== 'manual-feeds-v1' || !validId(result.id) || typeof result.name !== 'string'
@@ -746,7 +913,7 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
       void refresh();
     } catch (error) {
       if (error?.code === 'preview-conflict') {
-        if (state.kind === 'uncertain') setState({kind:'uncertain', payload, key:preparedKey, draft, stale:true});
+        if (state.kind === 'uncertain') setState({kind:'uncertain', payload, key:preparedKey, epoch, draft, stale:true});
         else {
           const message = 'The feed list changed. Preview again before saving.';
           setState(draft ? {...draft, message} : {kind:'error', message});
@@ -757,14 +924,16 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
       } else if (draft && state.kind !== 'uncertain' && ['name-conflict','unresolved-members'].includes(error?.code)) {
         const message = error.code === 'name-conflict' ? 'That name was taken. Choose another.' : 'Photo references changed. Check them and preview again.';
         setState({...draft, message});
-      } else setState({kind:'uncertain', payload, key:preparedKey, draft});
+      } else setState({kind:'uncertain', payload, key:preparedKey, epoch, draft});
     } finally { busy.current = false; }
   };
-  const locked = ['preparing','ready','saving','uncertain'].includes(state.kind);
+  const locked = ['checking-local-rows','preparing','ready','saving','uncertain'].includes(state.kind);
   return <section className="gallery-manual-feed" aria-label="Create manual feed">
     <h4>Create a manual feed</h4>
     <p>Select Google-cache photos or up to 20 local photos. Saving stores references, not photo files; new feeds start with playback disabled.</p>
-    <p>A local pool’s retention rules may remove a photo. A feed reference does not keep it in the source pool.</p>
+    <p>Current Lumina versions keep existing local-pool and Google-cache entries from normal age and size cleanup while any saved manual feed references them, including disabled feeds. Existing local Google cache files are also kept.</p>
+    <p>Protected entries may exceed the size target. After the last reference is removed, a later cleanup may remove them. Missing entries and scores are not recovered, and the Google feed can still hide a retained entry.</p>
+    <p>Permanent photos are protected from normal age and size retention. Neither protection prevents explicit removal or unavailable sources. If references or the local source cannot be checked safely, a crawl may stop; review saved feeds before retrying. After a rollback, refresh this page: an older backend may use earlier cleanup rules even if this page remains open. Google cache cleanup does not delete the original Google photo.</p>
     {localEligible && <p>Adding a local photo may add a persistent reference even if you discard the preview. Removing or reordering a reference does not assign one or delete the photo.</p>}
     {localCreateEligible && !localEligible && <p>Preparing photos may assign persistent references; some references may already have been saved even if you discard or retry. Photos are not deleted.</p>}
     <details><summary>Saved manual feeds</summary>
@@ -775,7 +944,7 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
         {catalog.feeds.map(feed => <ManualFeedControl key={feed.id} feed={feed}
           selected={selectedCategories.includes(`manual:${feed.id}`)} onPlay={onPlayManual} onStop={onStopManual}
           fallbackCategory={selectedCategories.length <= 1 ? fallbackCategory : null} onObserved={onObserved} onRenamed={onRenamed} onDeleted={onDeleted}
-          onDuplicate={duplicate} duplicateLocked={locked || state.kind === 'duplicate'} refresh={refresh} items={items} eligible={googleEligible} addEligible={eligible} localEligible={localEligible} batchEligible={localCreateEligible && !localEligible} active={active} currentKey={currentKey} />)}
+          onDuplicate={duplicate} duplicateLocked={locked || state.kind === 'duplicate'} refresh={refresh} catalogRequest={catalogRequest} catalogRevision={catalogRevision} items={items} eligible={googleEligible} addEligible={eligible} localEligible={localEligible} batchEligible={localCreateEligible && !localEligible} active={active} currentKey={currentKey} selectionEpoch={selectionEpoch} />)}
       </ul>}
     </details>
     {!createEligible && state.kind !== 'duplicate' && <p>Select Google photos from the retained cache or a saved manual feed, or up to 20 photos from local pools.</p>}
@@ -785,12 +954,30 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
       {state.message && <p role="alert">{state.message}</p>}
       <button type="button" onClick={() => setState({kind:'idle'})}>Cancel duplicate</button>
     </>}
-    {!locked && <button type="button" disabled={state.kind !== 'duplicate' && !createEligible} onClick={prepare}>{localCreateEligible && state.kind !== 'duplicate' ? (localEligible ? 'Prepare local photo and preview' : 'Prepare local photos and preview') : 'Preview manual feed'}</button>}
+    {localEligible && !locked && !['duplicate','choose-local-row'].includes(state.kind) &&
+      <button type="button" onClick={reviewLocalRows}>Review matching local rows</button>}
+    {state.kind === 'checking-local-rows' && <p role="status">Checking local rows…</p>}
+    {state.kind === 'choose-local-row' && localEligible && active && state.key===key && state.epoch===selectionEpoch.current && <>
+      <p>Showing {state.view.occurrences.length} of {state.view.count} matching rows across all pools. Only the first 20 are available here; choose one from the selected pool. Row positions can change and are not photo identities.</p>
+      <p>Same-URL comments remain shared. Preparing this choice can save a reference even if you cancel or the feed save is unconfirmed; an unreferenced photo is not protected from cleanup.</p>
+      <label>Local row <select value={state.selected} onChange={event=>setState(current=>({...current,selected:event.target.value}))}>
+        <option value="">Choose a row</option>
+        {state.view.occurrences.map((row,index)=>row.pool===items[0].observedScopeId.slice(6) &&
+          <option key={index} value={String(index)}>{row.pool} · row {row.index+1} · score {row.scoreState==='scored'?row.savedScore:row.scoreState} · membership {row.membership}</option>)}
+      </select></label>
+      {state.message && <p role="alert">{state.message}</p>}
+      <button type="button" disabled={!active || state.key!==key || state.epoch!==selectionEpoch.current || state.selected===''} onClick={prepare}>Prepare chosen row and preview</button>
+      <button type="button" onClick={()=>setState({kind:'idle'})}>Cancel row review</button>
+    </>}
+    {!locked && state.kind !== 'choose-local-row' && <button type="button" disabled={state.kind !== 'duplicate' && !createEligible} onClick={prepare}>{localCreateEligible && state.kind !== 'duplicate' ? (localEligible ? 'Prepare local photo and preview' : 'Prepare local photos and preview') : 'Preview manual feed'}</button>}
     {state.kind === 'preparing' && <p role="status">Checking current selection…</p>}
     {state.kind === 'ready' && <>
       <p role="status">{state.payload.name}: {state.payload.members.length} {state.key === null ? 'references in snapshot' : 'selected'}. Image availability is not verified.</p>
-      {state.key !== null && key !== state.key && <p role="alert">Selection changed; preview again before saving.</p>}
-      <button type="button" disabled={state.key !== null && key !== state.key} onClick={save}>Save manual feed</button>
+      {state.manualSources?.length > 0 && <ManualSourceReview sources={state.manualSources} checked={state.sourceConfirmed}
+        onChange={sourceConfirmed=>setState(current=>({...current,sourceConfirmed}))} />}
+      {state.key !== null && (!active || key !== state.key || selectionEpoch.current !== state.epoch) && <p role="alert">Selection changed; preview again before saving.</p>}
+      <button type="button" disabled={(state.manualSources?.length && !state.sourceConfirmed)
+        || (state.key !== null && (!active || key !== state.key || selectionEpoch.current !== state.epoch))} onClick={save}>Save manual feed</button>
       <button type="button" onClick={() => setState({kind:'idle'})}>Discard preview</button>
     </>}
     {state.kind === 'saving' && <p role="status">Saving…</p>}

@@ -1,6 +1,6 @@
 // @ts-check
 const express = require('express');
-const { decodeCreate, decodeEditableMembers, normalizeManualName, isManualFeedId } = require('./services/manualFeedStore.js');
+const { decodeCreate, decodeEditableMembers, decodeRestoreEntries, normalizeManualName, isManualFeedId } = require('./services/manualFeedStore.js');
 const { validExclusionReasons } = require('./services/manualFeedService.js');
 const { isRecord, isManualReference } = require('./domain/manualFeedIdentity.js');
 
@@ -90,15 +90,22 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
   });
   router.post('/prepare-local-selection', (req, res) => {
     if (!available('prepareLocalSelection', res)) return;
-    const {scope,url,existingOnly} = isRecord(req.body) ? req.body : {};
+    const {scope,url,existingOnly,occurrence} = isRecord(req.body) ? req.body : {};
     if (typeof scope !== 'string' || !scope.startsWith('local:') || !scope.slice(6) || scope.length > 1030
       || typeof url !== 'string' || !url.trim() || url.length > 8192
       || (existingOnly !== undefined && existingOnly !== true)
-      || Object.keys(req.body).some(key => !['scope','url','existingOnly'].includes(key))) {
+      || (existingOnly === true && occurrence !== undefined)
+      || (occurrence !== undefined && (!isRecord(occurrence)
+        || Object.keys(occurrence).some(key => !['index','expected','savedExpected','rawExpected'].includes(key))
+        || !Number.isSafeInteger(occurrence.index) || occurrence.index < 0
+        || ![occurrence.expected,occurrence.savedExpected,occurrence.rawExpected]
+          .every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value))))
+      || Object.keys(req.body).some(key => !['scope','url','existingOnly','occurrence'].includes(key))) {
       return res.status(400).json({code:'invalid',error:'Invalid local selection.'});
     }
     try {
-      const result = requireSynchronous(service.prepareLocalSelection({scope,url,...(existingOnly ? {existingOnly:true} : {})}));
+      const result = requireSynchronous(service.prepareLocalSelection({scope,url,...(existingOnly ? {existingOnly:true} : {}),
+        ...(occurrence !== undefined ? {occurrence} : {})}));
       const reference = result?.reference;
       if (!isManualReference(reference) || reference.source !== 'local' || !isManualFeedId(reference.id)
         || typeof result.sourceExpected !== 'string' || !/^[a-f0-9]{64}$/.test(result.sourceExpected)) throw new Error('Invalid local reference.');
@@ -118,18 +125,26 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
   });
   router.post('/resolve-manual-selection', (req, res) => {
     if (!available('resolveManualSelection', res)) return;
-    const {id,url} = isRecord(req.body) ? req.body : {};
+    const {id,url,includeObservation} = isRecord(req.body) ? req.body : {};
     if (!isManualFeedId(id) || typeof url !== 'string' || !url.trim() || url.trim() !== url
-      || url.length > 8192 || Object.keys(req.body).some(key => !['id','url'].includes(key))) {
+      || url.length > 8192 || (includeObservation !== undefined && includeObservation !== true)
+      || Object.keys(req.body).some(key => !['id','url','includeObservation'].includes(key))) {
       return res.status(400).json({code:'invalid',error:'Invalid manual selection.'});
     }
     try {
-      const result = requireSynchronous(service.resolveManualSelection({id,url})), reference = result?.reference;
+      const result = requireSynchronous(service.resolveManualSelection({id,url,...(includeObservation ? {includeObservation:true} : {})})), reference = result?.reference;
+      const observation=result?.observation;
       if (!isManualReference(reference) || (reference.source === 'local'
         ? !isManualFeedId(reference.id) || typeof result.sourceExpected !== 'string' || !/^[a-f0-9]{64}$/.test(result.sourceExpected)
-        : result.sourceExpected !== undefined)) throw new Error('Invalid manual selection result.');
+        : result.sourceExpected !== undefined)
+        || (includeObservation && (!isRecord(observation) || !Number.isSafeInteger(observation.position) || observation.position < 0
+          || (reference.source === 'local' && (typeof observation.pool !== 'string' || !observation.pool || observation.pool.length > 1024))))) {
+        throw new Error('Invalid manual selection result.');
+      }
       return res.json({capability:'manual-selection-v1',reference:{source:reference.source,id:reference.id},
-        ...(reference.source === 'local' ? {sourceExpected:result.sourceExpected} : {})});
+        ...(reference.source === 'local' ? {sourceExpected:result.sourceExpected} : {}),
+        ...(includeObservation ? {observation:reference.source === 'local'
+          ? {pool:observation.pool,position:observation.position} : {position:observation.position}} : {})});
     } catch (error) { return fail(res,error); }
   });
   router.post('/preview', (req, res) => {
@@ -226,12 +241,30 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
       return {capability:'manual-feed-append-v1', id:result.id, added:result.added, total:result.total, revision:result.revision};
     });
   });
+  router.post('/:id/members/restore', async (req, res) => {
+    if (!available('restoreMembers', res)) return;
+    const entries = isRecord(req.body) ? decodeRestoreEntries(req.body.entries) : null;
+    const local = entries?.[0]?.member.source === 'local';
+    if (!isManualFeedId(req.params.id) || !entries || !validRevision(req.body.expectedRevision)
+      || (local ? typeof req.body.sourceExpected !== 'string' || !/^[a-f0-9]{64}$/.test(req.body.sourceExpected) : req.body.sourceExpected !== undefined)
+      || Object.keys(req.body).some(key => !['entries','expectedRevision','sourceExpected'].includes(key))) {
+      return res.status(400).json({code:'invalid',error:'Invalid manual feed restoration.'});
+    }
+    return mutateAndRefresh(res, req.params.id, () => {
+      const result = requireSynchronous(service.restoreMembers(req.params.id,entries,req.body.expectedRevision,req.body.sourceExpected));
+      if (!isRecord(result) || result.id !== req.params.id || result.restored !== entries.length
+        || !validCount(result.total) || result.total < result.restored || !validRevision(result.revision)) {
+        throw new Error('Invalid manual feed restoration result.');
+      }
+      return {capability:'manual-feed-restore-v1',id:result.id,restored:result.restored,total:result.total,revision:result.revision};
+    });
+  });
   router.post('/:id/members/remove', async (req, res) => {
     if (!available('removeMembers', res)) return;
     const members = isRecord(req.body) ? decodeEditableMembers(req.body.members) : null;
     const local = members?.[0]?.source === 'local', missingOnly = req.body?.missingOnly === true;
     if (!isManualFeedId(req.params.id) || !members || !validRevision(req.body.expectedRevision)
-      || (req.body.missingOnly !== undefined && (!missingOnly || !local))
+      || (req.body.missingOnly !== undefined && !missingOnly)
       || (local && !missingOnly ? typeof req.body.sourceExpected !== 'string' || !/^[a-f0-9]{64}$/.test(req.body.sourceExpected) : req.body.sourceExpected !== undefined)
       || Object.keys(req.body).some(key => !['members', 'expectedRevision', 'sourceExpected', 'missingOnly'].includes(key))) {
       return res.status(400).json({code:'invalid', error:'Invalid manual feed removals.'});
@@ -245,24 +278,28 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
       return {capability:'manual-feed-remove-v1', id:result.id, removed:result.removed, total:result.total, revision:result.revision};
     });
   });
-  router.post('/:id/members/replace-missing-local', async (req, res) => {
-    if (!available('replaceMissingLocal', res)) return;
+  router.post('/:id/members/replace-missing', async (req, res) => {
+    if (!available('replaceMissing', res)) return;
     const oldMember = isRecord(req.body) ? decodeEditableMembers([req.body.missing]) : null;
     const newMember = isRecord(req.body) ? decodeEditableMembers([req.body.replacement]) : null;
+    const local = oldMember?.[0]?.source === 'local';
     if (!isManualFeedId(req.params.id) || !oldMember || !newMember
-      || oldMember[0].source !== 'local' || newMember[0].source !== 'local'
+      || oldMember[0].source !== newMember[0].source
       || oldMember[0].id === newMember[0].id || !validRevision(req.body.expectedRevision)
-      || typeof req.body.sourceExpected !== 'string' || !/^[a-f0-9]{64}$/.test(req.body.sourceExpected)
-      || Object.keys(req.body).some(key => !['missing','replacement','expectedRevision','sourceExpected'].includes(key))) {
+      || (local ? typeof req.body.sourceExpected !== 'string' || !/^[a-f0-9]{64}$/.test(req.body.sourceExpected)
+        || req.body.observation !== undefined : req.body.sourceExpected !== undefined || !isRecord(req.body.observation)
+          || req.body.observation.scope !== 'google-cache'
+          || Object.keys(req.body.observation).some(key => !['scope','url'].includes(key)))
+      || Object.keys(req.body).some(key => !['missing','replacement','expectedRevision','sourceExpected','observation'].includes(key))) {
       return res.status(400).json({code:'invalid',error:'Invalid manual feed replacement.'});
     }
     return mutateAndRefresh(res, req.params.id, () => {
-      const result = requireSynchronous(service.replaceMissingLocal(req.params.id,oldMember[0],newMember[0],
-        req.body.expectedRevision,req.body.sourceExpected));
+      const result = requireSynchronous(service.replaceMissing(req.params.id,oldMember[0],newMember[0],
+        req.body.expectedRevision,req.body.sourceExpected,req.body.observation));
       if (!isRecord(result) || result.id !== req.params.id || !validCount(result.total)
         || !Number.isSafeInteger(result.position) || result.position < 1 || result.position > result.total
         || !validRevision(result.revision)) throw new Error('Invalid manual feed replacement result.');
-      return {capability:'manual-feed-replace-local-v1',id:result.id,position:result.position,total:result.total,revision:result.revision};
+      return {capability:'manual-feed-replace-v1',id:result.id,position:result.position,total:result.total,revision:result.revision};
     });
   });
   router.post('/:id/members/move', async (req, res) => {

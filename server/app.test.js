@@ -29,7 +29,7 @@ function loadIsolated(filename, dependencies, globals = {}, onImport = () => {},
 }
 // App is executed with closed fixture imports, fake timers and the actual vision
 // job module. No private config load, history DB, provider or service is touched.
-function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport = false, port, collectionWriter, weatherService = {}, sentimentService = {}, environmentRefreshFactory, initialState, snapshotLoader, environmentSettings, environmentRead, historyStore, curationCodec = {}, consoleSink = quiet, visionRestriction, realApp = false, realEnvironment = false, initialEcowitt, extraEnv = {}, googleIdentityReader, googleCacheInspector, googleAdapter, routeAdapter, activeCategoriesLoader, activeCategoryWriter, activeCategoryRead, manualDispatch, realPlayback = false, realDispatcher = false, recrawlModule, crawlFn, visionAnalyze, writerOwner = () => {}, envOnConfigImport = {}, dotenvFile } = {}) {
+function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport = false, port, collectionWriter, weatherService = {}, sentimentService = {}, environmentRefreshFactory, initialState, snapshotLoader, environmentSettings, environmentRead, historyStore, curationCodec = {}, consoleSink = quiet, visionRestriction, realApp = false, realEnvironment = false, initialEcowitt, extraEnv = {}, googleIdentityReader, googleCacheInspector, googleAdapter, routeAdapter, activeCategoriesLoader, activeCategoryWriter, activeCategoryRead, manualDispatch, realPlayback = false, realDispatcher = false, recrawlModule, crawlFn, visionAnalyze, writerOwner = () => {}, envOnConfigImport = {}, dotenvFile, kioskRuntime, kioskFactory, idleFactory, manualStoreAdapter } = {}) {
   const captured = {}, timers = [], intervals = [], effects = [], calls = [], imports = [], history = [];
   const hit = name => { calls.push(name); failAt[name]?.(); };
   const state = initialState ?? {};
@@ -81,9 +81,10 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
       createVisionAnalysisJobService: capture('manual', fakeJob)
     },
     './services/photoComments.js': { createPhotoCommentStore: capture('comments', { read: () => ({ key: 'url:fixture', comment: '' }), write: (_photo, comment, expected) => { assert.equal(typeof expected,'string'); captured.commentExpected=expected; return { key: 'url:fixture', comment }; } }) },
-    './services/notifier.js': { sendEmailAlert: () => hit('email') }, './config/state.js': { screensaverState: state, buildFeedConfigsFromKeywords: () => ({}) },
+    './config/state.js': { screensaverState: state, buildFeedConfigsFromKeywords: () => ({}) },
     './config/collections.js': { defaultCuratedCollections: collections, saveCuratedCollections: collectionWriter ?? ((...args) => effects.push(['persist', ...args])) },
-    './config/collectionsCodec.js': { ...curationCodec, loadCollectionsSnapshot: snapshotLoader ?? (() => ({ collections, persistedState: { visionConfig: { apiUrl: 'https://vision.example.test' } } })) },
+    './config/collectionsCodec.js': { hasDuplicateCollectionUrls:require('./config/collectionsCodec.js').hasDuplicateCollectionUrls,
+      ...curationCodec, loadCollectionsSnapshot: snapshotLoader ?? (() => ({ collections, persistedState: { visionConfig: { apiUrl: 'https://vision.example.test' } } })) },
     './config/activeCategories.js': activeCategoryWriter
       ? { ...require('./config/activeCategories.js'), loadActiveCategories: activeCategoriesLoader ?? (() => ['A']), saveActiveCategories: activeCategoryWriter }
       : { loadActiveCategories: activeCategoriesLoader ?? (() => ['A']), normalizeActiveCategories: require('./config/activeCategories.js').normalizeActiveCategories, createActiveCategoryDispatcher: ({ dispatchCommand }) => dispatchCommand },
@@ -93,9 +94,11 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
       return dispatcher;
     } },
     './domain/poolRetention.js': { applyPoolPolicy: () => values => values },
+    './domain/crawlRebase.js': require('./domain/crawlRebase.js'),
     './domain/selectors.js': realPlayback ? require('./domain/selectors.js') : { selectSmartPhotoFromFeed: options => require('./domain/selectors.js').selectSmartPhotoFromFeed({ ...options, rng: () => 0.3 }), getPhotoByUrl: require('./domain/selectors.js').getPhotoByUrl, buildBalancedFeed: ({ collections: values }) => values.A },
-    'node:util': require('node:util'),
+    'node:util': require('node:util'), 'node:crypto': require('node:crypto'),
     './domain/manualFeedIdentity.js': require('./domain/manualFeedIdentity.js'),
+    './domain/googlePhotoProxy.js': require('./domain/googlePhotoProxy.js'),
     './domain/occurrenceCuration.js': require('./domain/occurrenceCuration.js'),
     './domain/snapshot.js': { syncLegacySnapshot: (...args) => effects.push(['snapshot', ...args]), publicSnapshot: require('./domain/snapshot.js').publicSnapshot },
     './runtime/writerOwnership.js': { acquireWriterOwnership: writerOwner },
@@ -107,8 +110,8 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
       return environmentRefreshFactory ? environmentRefreshFactory(options)
         : { updateFeedsDaily: async () => {}, updateServerWeather: noop, updateNewsSentiment: noop };
     } },
-    './runtime/idleDaemon.js': { createIdleDaemonRuntime: () => ({ notifyActivity: noop, start: () => hit('idle.start'), stop: () => hit('idle.stop') }) },
-    './runtime/kioskControl.js': { createKioskControlRuntime: () => ({ getRuntimeContext: () => ({}), killKioskBrowser: () => hit('kiosk.stop') }) },
+    './runtime/idleDaemon.js': { createIdleDaemonRuntime: options => idleFactory?.(options) ?? ({ notifyActivity: noop, start: () => hit('idle.start'), stop: () => hit('idle.stop') }) },
+    './runtime/kioskControl.js': { createKioskControlRuntime: options => kioskFactory?.(options) ?? kioskRuntime ?? ({ getRuntimeContext: () => ({}), killKioskBrowser: () => hit('kiosk.stop') }) },
     './services/system.js': {}, './services/weather.js': weatherService, './services/googlePhotos.js': googleAdapter ?? { isGooglePhotoProxyUrl:value=>Boolean(require('./services/googlePhotosCache.js').getGooglePhotoMediaItemId(value)), getCachedMediaItems: options => { captured.googleReadOptions=options; failAt.googleCacheRead?.(); return []; }, getCachedMediaItemsForIdentity: googleIdentityReader, inspectLocalMedia: googleCacheInspector },
     './services/sentiment.js': sentimentService, './services/ecowitt.js': { createEcowittRuntime: capture('ecowitt', {}) }, './services/sensorHistory.js': { ...require('./services/sensorHistory.js'), createSensorHistoryStore: options => { hit('history.open'); history.push(options); return historyStore ?? { close: () => hit('history.close'), record: () => hit('history.record') }; } },
     './config/localSettings.js': { saveLocalConfigPatch: options => effects.push(['config.save', options.patch]) },
@@ -124,7 +127,7 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
     './routes.js': routeAdapter ?? (realEnvironment && realApp
       ? options => { captured.routes = options; return require('./routes.js')(options); }
       : capture('routes')), './sockets.js': capture('sockets'),
-    './services/manualFeedStore.js': require('./services/manualFeedStore.js'),
+    './services/manualFeedStore.js': manualStoreAdapter ?? require('./services/manualFeedStore.js'),
     './services/manualFeedService.js': require('./services/manualFeedService.js'),
     './manualFeedRoutes.js': require('./manualFeedRoutes.js')
   };
@@ -344,12 +347,14 @@ test('typed consumers retain concrete legacy callable exports rather than an any
     "app.startServer('unexpected');"
   ].join('\n');
   const options = { allowJs: true, checkJs: false, strict: true, noEmit: true, skipLibCheck: true,
-    target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.CommonJS, moduleResolution: ts.ModuleResolutionKind.Node10 };
+    target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.Node16, moduleResolution: ts.ModuleResolutionKind.Node16 };
   const host = ts.createCompilerHost(options), read = host.readFile.bind(host), exists = host.fileExists.bind(host);
   host.readFile = name => path.resolve(name) === filename ? source : read(name);
   host.fileExists = name => path.resolve(name) === filename || exists(name);
   const program = ts.createProgram([filename], options, host);
-  const diagnostics = ts.getPreEmitDiagnostics(program).filter(error => error.file && path.resolve(error.file.fileName) === filename);
+  const allDiagnostics = ts.getPreEmitDiagnostics(program);
+  assert.deepEqual(allDiagnostics.filter(error => !error.file).map(error => ts.flattenDiagnosticMessageText(error.messageText, ' ')), []);
+  const diagnostics = allDiagnostics.filter(error => error.file && path.resolve(error.file.fileName) === filename);
   assert.deepEqual(diagnostics.map(error => ts.flattenDiagnosticMessageText(error.messageText, ' ')), []);
 });
 
@@ -506,7 +511,7 @@ test('a real occupied loopback port refuses a second writer before starting back
     assert.equal(app.server.listening, false);
     assert.equal(h.calls.filter(name => name === 'listen').length, 1);
     assert.deepEqual([h.timers, h.intervals, h.history], [[], [], []]);
-    for (const name of ['history.open','idle.start','pool.start','sensor.start','email']) assert(!h.calls.includes(name));
+    for (const name of ['history.open','idle.start','pool.start','sensor.start']) assert(!h.calls.includes(name));
     const origin = `http://127.0.0.1:${occupied.address().port}`;
     assert.equal(await (await fetch(origin)).text(), 'incumbent');
   } finally {
@@ -666,7 +671,7 @@ test('strict policy and rating failures retry; unchanged widget patch retains le
       : name === './services/weather.js' ? {} : nativeRequire(name)
   );
   const routes = new Map();
-  const fakeApp = Object.fromEntries(['get', 'post', 'patch', 'delete'].map(method => [method, (url, handler) => routes.set(method + url, handler)]));
+  const fakeApp = Object.fromEntries(['get', 'head', 'post', 'patch', 'delete'].map(method => [method, (url, handler) => routes.set(method + url, handler)]));
   routeModule.exports({ ...h.captured.routes, app: fakeApp, state: h.state, collections: app.curatedCollections,
     dispatchCommand: dispatcher.dispatchCommand, broadcastStateSync: dispatcher.broadcastStateSync });
   const invoke = async (url, body, params = {}) => {
@@ -708,7 +713,7 @@ test('actual socket registration contains ignored listener promises; old boundar
     const { createRequire } = require('node:module');
     const filename = path.resolve('server/sockets.js'), nativeRequire = createRequire(filename);
     const commands = nativeRequire('./domain/commands.js');
-    const policySpec = commands.SOCKET_COMMAND_LISTENER_SPECS.find(spec => spec.event === 'next-photo');
+    const policySpec = commands.SOCKET_COMMAND_LISTENER_SPECS.find(spec => spec.event === 'report-photo-metadata');
     assert.ok(policySpec);
     const failure = new Error('Fixture socket failure'), logs = [], emitted = [], listeners = new Map();
     const mode = process.argv[1], negative = process.argv[2] === 'old';
@@ -721,7 +726,7 @@ test('actual socket registration contains ignored listener promises; old boundar
     const moduleFixture = { exports: {} };
     compileFunction(source, ['module', 'require', 'console'], { filename })(moduleFixture, name =>
       name === './domain/commands.js' ? { ...commands, SOCKET_COMMAND_LISTENER_SPECS: [spec] }
-      : ['./services/notifier.js', './services/googlePhotos.js', './services/system.js'].includes(name)
+      : ['./services/googlePhotos.js', './services/system.js'].includes(name)
         ? {} : nativeRequire(name),
       { log() {}, error: (...args) => logs.push(args) });
     moduleFixture.exports({
@@ -730,10 +735,10 @@ test('actual socket registration contains ignored listener promises; old boundar
       dispatchCommand: () => mode === 'null' ? Promise.reject(null) : mode === 'dispatch' ? Promise.reject(failure) : Promise.resolve({})
     });
     // Deliberately ignore the promise, just like Socket.IO/EventEmitter.
-    listeners.get('next-photo')({ name: 'A', policy: { maxPhotos: 500 } });
+    listeners.get('report-photo-metadata')({ url: 'fixture-photo', orientation: 'landscape', width: 640, height: 480 });
     setTimeout(() => {
       assert.equal(logs.length, 1);
-      assert.match(logs[0][0], /next-photo/);
+      assert.match(logs[0][0], /report-photo-metadata/);
       assert.equal(logs[0][1], mode === 'null' ? 'null' : failure.message);
       assert.equal(emitted.some(([event]) => event === 'state-sync'), true, 'initial sync only');
       assert.equal(emitted.length, 2, 'no success emitted after failure');
@@ -863,7 +868,7 @@ test('actual weather composition retains periodic cache, cold HTTP fails/retries
 
 // Badge contract: actual app adapters, REST/socket registration and codec, with
 // only task-owned paths. No daemon, private configuration or provider is opened.
-async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = false, oldDefault = false, oldWeight = false, disableConsentGuard = false, disabledMetadataGuard = false, sharedDir, socketConsole = quiet } = {}) {
+async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = false, oldDefault = false, oldWeight = false, disableConsentGuard = false, disabledMetadataGuard = false, sharedDir, socketConsole = quiet, googleIdentityReader = () => [] } = {}) {
   const os = require('node:os'), http = require('node:http');
   const { createRequire } = require('node:module');
   const dir = sharedDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-badge-'));
@@ -908,13 +913,13 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
   );
   const defaultState = () => {
     const defaults = loadIsolated(path.join(__dirname, 'config/state.js'), {
-      './configLoader.js': { location: {} }, '../utils/keywordSpecs.js': require('./utils/keywordSpecs.js')
+      './configLoader.js': { location: {} }, '../utils/keywordSpecs.js': require('./utils/keywordSpecs.js'), 'node:crypto': require('node:crypto')
     }).screensaverState;
     if (oldDefault) defaults.widgets.qrcode = true;
     return defaults;
   };
   const reconstruct = () => {
-    const h = appFixture('test', { initialState: defaultState(), collectionWriter: writerModule.exports.saveCuratedCollections,
+    const h = appFixture('test', { googleIdentityReader, initialState: defaultState(), collectionWriter: writerModule.exports.saveCuratedCollections,
       snapshotLoader: options => codec.loadCollectionsSnapshot({ ...options, jsonPath }),
       curationCodec:{readPhotoCuration:options=>codec.readPhotoCuration({...options,jsonPath}),
         commitOccurrenceCuration:(options,payload)=>codec.commitOccurrenceCuration({...options,jsonPath},payload),
@@ -946,7 +951,7 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
   routes.exports({ ...h.captured.routes, app, dispatchCommand: dispatcher.dispatchCommand, broadcastStateSync: dispatcher.broadcastStateSync });
   const socketsFile = path.join(__dirname, 'sockets.js'), sockets = { exports: {} };
   compileFunction(fs.readFileSync(socketsFile, 'utf8'), ['module', 'require', 'console'], { filename: socketsFile })(sockets,
-    name => ['./services/googlePhotos.js', './services/notifier.js', './services/system.js'].includes(name) ? {} : createRequire(socketsFile)(name), socketConsole);
+    name => ['./services/googlePhotos.js', './services/system.js'].includes(name) ? {} : createRequire(socketsFile)(name), socketConsole);
   let connection;
   const listeners = new Map(), socketEvents = [];
   sockets.exports({ ...h.captured.sockets, io: { on: (_event, callback) => { connection = callback; }, emit() {} },
@@ -1020,6 +1025,36 @@ test('fallback consent allows revocation and rejects remote enable', () => withB
   assert.equal(f.h.state.allowOpenAiFallback, false);
 }));
 
+test('retired Vision socket update is ignored while guarded REST model remains usable', () => withBadgeFixture(async f => {
+  assert.equal(f.listeners.has('update-vision-config'), false);
+  assert.equal(f.listeners.has('toggle-allow-openai-fallback'), true, 'consent revocation remains available');
+  const http = require('node:http'), { Server } = require('socket.io');
+  const { io: connect } = require('../client/node_modules/socket.io-client');
+  const socketFile = path.join(__dirname, 'sockets.js'), sockets = { exports: {} };
+  compileFunction(fs.readFileSync(socketFile, 'utf8'), ['module', 'require', 'console'], { filename: socketFile })(
+    sockets, name => name === './services/system.js' ? {} : require('node:module').createRequire(socketFile)(name), quiet);
+  const server = http.createServer(), io = new Server(server);
+  const dispatcher = require('./domain/dispatch.js').createDomainDispatcher(f.h.captured.domain);
+  sockets.exports({ ...f.h.captured.sockets, io, dispatchCommand: dispatcher.dispatchCommand,
+    broadcastStateSync: dispatcher.broadcastStateSync });
+  io.on('connection', socket => socket.on('fixture-barrier', ack => setImmediate(ack)));
+  let client;
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    client = connect(`http://127.0.0.1:${server.address().port}`, { transports: ['websocket'], reconnection: false });
+    await new Promise((resolve, reject) => { client.once('state-sync', resolve); client.once('connect_error', reject); });
+    const before = structuredClone(f.h.state.visionConfig);
+    client.emit('update-vision-config', { extra: 'synthetic-drift' });
+    await new Promise(resolve => client.emit('fixture-barrier', resolve));
+    assert.deepEqual(f.h.state.visionConfig, before);
+    assert.equal((await f.model('model', 'fixture-model')).status, 200);
+    assert.equal(f.h.state.visionConfig.model, 'fixture-model');
+  } finally {
+    client?.disconnect();
+    await new Promise(resolve => io.close(resolve));
+  }
+}));
+
 test('guarded Vision model writes reject delayed mutations and consume no-op revisions', () => withBadgeFixture(async f => {
   const model = f.model;
   for (const field of ['model', 'fallbackModel']) {
@@ -1038,7 +1073,7 @@ test('guarded Vision model writes reject delayed mutations and consume no-op rev
     assert.equal((await model(field, 'older', beforeNoop)).status, 409);
   }
   const revision = f.h.state.visionModelRevision;
-  await f.listeners.get('update-vision-config')({ model: 'legacy' });
+  assert.equal(f.listeners.has('update-vision-config'), false);
   assert.equal(f.h.state.visionModelRevision, revision);
   assert.equal((await model('apiKey', 'SYNTHETIC', f.h.state.visionModelRevision)).status, 400);
   assert.equal((await model('model', 'stale', '')).status, 400);
@@ -1057,7 +1092,6 @@ test('unguarded delayed and old-tab model writes preserve guarded models and oth
     assert.equal((await f.model(field, `saved-${field}`)).status, 200);
     const revision = f.h.state.visionModelRevision;
     assert.equal((await f.patch({ theme: 'legacy-theme', visionConfig: { ...delayed, extra: 'retained' } })).status, 200);
-    await f.listeners.get('update-vision-config')(delayed);
     for (const key of ['model', 'fallbackModel']) {
       assert.equal(f.h.state.visionConfig[key], `saved-${key}`);
       assert.equal(f.disk().visionConfig[key], `saved-${key}`);
@@ -1067,7 +1101,6 @@ test('unguarded delayed and old-tab model writes preserve guarded models and oth
     assert.equal(f.h.state.visionConfig.extra, 'retained');
     const oldTab = { ...delayed, apiUrl: '', apiKey: '', fallbackUrl: '', fallbackApiKey: '' };
     assert.equal((await f.patch({ theme: 'refused', visionConfig: oldTab })).status, 500);
-    await f.listeners.get('update-vision-config')(oldTab);
     assert.equal(f.h.state.theme, 'legacy-theme');
     for (const key of ['model', 'fallbackModel']) {
       assert.equal(f.h.state.visionConfig[key], `saved-${key}`);
@@ -1578,6 +1611,34 @@ for (const [field, beforeValue, desired] of [
   }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, [field]: beforeValue } }));
 }
 
+test('quick settings REST confirms theme, speed and night ratio without claiming persistence', () => withBadgeFixture(async f => {
+  for (const patch of [{ theme: 'Cosmic Night' }, { slideshowInterval: 60000 }, { nightPercentage: 0 }, { nightPercentage: 100 }]) {
+    const response = await f.patch(patch);
+    assert.equal(response.status, 200);
+    for (const [field, value] of Object.entries(patch)) {
+      assert.equal(response.body[field], value);
+      assert.equal(f.h.state[field], value);
+    }
+  }
+  assert.equal(f.listeners.has('change-theme'), false);
+  assert.equal(f.listeners.has('change-interval'), false);
+  assert.equal(f.listeners.has('change-night-percentage'), false);
+  assert.equal(f.disk().theme, undefined);
+  assert.equal(f.disk().slideshowInterval, undefined);
+  assert.equal(f.disk().nightPercentage, undefined);
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] } } }));
+
+test('quick settings REST rejects invalid night ratios without applying mixed patches', () => withBadgeFixture(async f => {
+  for (const value of [-1, 100.1, null, '50', true, [], {}]) {
+    const before = f.h.state.nightPercentage;
+    const theme = f.h.state.theme;
+    const response = await f.patch({ nightPercentage: value, theme: 'Cosmic Night' });
+    assert.equal(response.status, 400, `expected rejection for ${JSON.stringify(value)}`);
+    assert.equal(f.h.state.nightPercentage, before);
+    assert.equal(f.h.state.theme, theme);
+  }
+}, { raw: { feeds: { A: [{ url: 'old-fixture' }] } } }));
+
 test('layout guard: mixed patch reports a disk failure and an identical retry persists', () => withBadgeFixture(async f => {
   const before = fs.readFileSync(f.jsonPath);
   const input = { scaleMode: 'contain', splitPortrait: true, theme: 'dark' };
@@ -2080,18 +2141,6 @@ test('badge disabled-writer control fails the durable roundtrip oracle', () =>
 test('badge legacy codec control fails the same roundtrip oracle', () =>
   assert.rejects(withBadgeFixture(badgeRoundtrip, { oldCodec: true }), assert.AssertionError));
 
-test('badge actual socket toggle sets explicit visibility, not inversion, and survives reconstruction', () => withBadgeFixture(async f => {
-  for (const visible of [true, true, false, false]) {
-    const before = f.writes();
-    f.listeners.get('toggle-widget')({ widgetName: 'qrcode', visible });
-    // Registration deliberately returns no promise; wait for its dispatched effect.
-    await new Promise(setImmediate);
-    assert.equal(f.writes(), before + 1);
-    assert.equal(f.disk().widgets.qrcode, visible);
-    assert.equal(f.reconstruct().state.widgets.qrcode, visible);
-  }
-}));
-
 test('badge disk failure returns500, identical retry persists after memory already applied, unrelated no-op stays best effort', () => withBadgeFixture(async f => {
   f.fail(true);
   const oldBytes = fs.readFileSync(f.jsonPath);
@@ -2257,23 +2306,6 @@ test('blue filter REST ignores non-booleans without broadening legacy widgets', 
   for (const value of [null, 0, 1, 'false', {}, []]) {
     assert.equal((await f.patch({ widgets: { blueLightFilter: value } })).status, 200);
     assert.equal(f.h.state.widgets.blueLightFilter, true);
-  }
-}));
-test('blue filter actual socket identical retry contains failure and persists explicit values', () => withBadgeFixture(async f => {
-  f.fail(true);
-  const oldBytes = fs.readFileSync(f.jsonPath);
-  f.listeners.get('toggle-widget')({ widgetName: 'blueLightFilter', visible: true });
-  await new Promise(setImmediate);
-  assert.equal(f.h.state.widgets.blueLightFilter, true);
-  assert.deepEqual(fs.readFileSync(f.jsonPath), oldBytes);
-  f.fail(false);
-  for (const visible of [true, true, false, false]) {
-    const before = f.writes();
-    f.listeners.get('toggle-widget')({ widgetName: 'blueLightFilter', visible });
-    await new Promise(setImmediate);
-    assert.equal(f.writes(), before + 1);
-    assert.equal(f.disk().widgets.blueLightFilter, visible);
-    assert.equal(f.reconstruct().state.widgets.blueLightFilter, visible);
   }
 }));
 test('blue filter REST disk failure then identical retry really persists', () => withBadgeFixture(async f => {
@@ -2592,17 +2624,24 @@ test('slideshow metadata socket saves normal file and does not corrupt it on wri
 }, {raw:{feeds:{A:[{url:'fixture-image'}]}}}));
 
 
-test('broken slideshow socket keeps duplicate memberships and advances to the healthy photo', () => withBadgeFixture(async f => {
+const reportBroken = async (fixture, url) => {
+  const response = await fetch(`${fixture.baseUrl}/api/photos`, {
+    method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({url,isBroken:true})
+  });
+  assert.equal(response.status,200);
+};
+
+test('explicit REST broken report keeps duplicate memberships and advances to the healthy photo', () => withBadgeFixture(async f => {
   const rows = f.h.captured.domain.collections.A;
   f.h.state.currentCategory = 'A'; f.h.state.photosList = rows; f.h.state.activePhoto = rows[0];
   const before = fs.readFileSync(f.jsonPath);
-  f.listeners.get('mark-photo-broken')({url:'broken-fixture'}); await new Promise(setImmediate);
+  await reportBroken(f,'broken-fixture');
   assert.deepEqual(fs.readFileSync(f.jsonPath),before);
   assert.equal(f.h.captured.domain.collections.A[0].isBroken,true);
   assert.equal(f.h.state.activePhoto.url,'healthy-fixture');
   assert.ok(f.h.effects.some(([type,event])=>type==='emit'&&event==='photo-update'));
   const writes = f.writes();
-  f.listeners.get('mark-photo-broken')({url:'broken-fixture'}); await new Promise(setImmediate);
+  await reportBroken(f,'broken-fixture');
   assert.equal(f.h.state.activePhoto.url,'healthy-fixture');
   assert.equal(f.writes(),writes,'identical report is not a retry');
   assert.deepEqual(fs.readFileSync(f.jsonPath),before);
@@ -2611,22 +2650,44 @@ test('broken slideshow socket keeps duplicate memberships and advances to the he
 test('old broken-photo adapter fails the duplicate preservation oracle', () =>
   assert.rejects(withBadgeFixture(async f => {
     const before = fs.readFileSync(f.jsonPath);
-    f.listeners.get('mark-photo-broken')({url:'broken-fixture'}); await new Promise(setImmediate);
+    await reportBroken(f,'broken-fixture');
     assert.deepEqual(fs.readFileSync(f.jsonPath),before);
   }, {disabledMetadataGuard:true, raw:{feeds:{A:[{url:'broken-fixture',rating:8}],B:[{url:'broken-fixture'}]}}}), assert.AssertionError));
 
 for (const fail of [false,true]) {
-  test(`broken slideshow socket ${fail ? 'continues after failed save' : 'persists normally'}`, () => withBadgeFixture(async f => {
+  test(`explicit REST broken report ${fail ? 'continues after failed save' : 'persists normally'}`, () => withBadgeFixture(async f => {
     const rows=f.h.captured.domain.collections.A;
     f.h.state.currentCategory='A';f.h.state.photosList=rows;f.h.state.activePhoto=rows[0];
     const before=fs.readFileSync(f.jsonPath);f.fail(fail);
-    f.listeners.get('mark-photo-broken')({url:'broken-fixture'});await new Promise(setImmediate);
+    await reportBroken(f,'broken-fixture');
     assert.equal(f.h.state.activePhoto.url,'healthy-fixture');
     assert.ok(f.h.effects.some(([type,event])=>type==='emit'&&event==='photo-update'));
     if(fail) assert.deepEqual(fs.readFileSync(f.jsonPath),before);
-    else { assert.equal(f.disk().feeds.A[0].isBroken,true);assert.equal(f.disk().feeds.A[0].rating,1); }
+    else { assert.equal(f.disk().feeds.A[0].isBroken,true);assert.equal(f.disk().feeds.A[0].rating,8, 'explicit flag must preserve the user rating'); }
   }, {raw:{feeds:{A:[{url:'broken-fixture',rating:8},{url:'healthy-fixture',rating:8}]}}}));
 }
+
+
+for (const rating of [1, null, 9]) {
+  test(`explicit REST broken report retains saved rating ${rating}`, () => withBadgeFixture(async f => {
+    await reportBroken(f,'fixture-photo');
+    const saved = f.disk().feeds.A[0];
+    assert.equal(saved.isBroken, true);
+    assert.equal(saved.rating, rating);
+  }, {raw:{feeds:{A:[{url:'fixture-photo',rating}]}}}));
+}
+
+
+test('combined REST rating and broken report preserves the explicitly supplied score', () => withBadgeFixture(async f => {
+  const response = await fetch(`${f.baseUrl}/api/photos`, {
+    method:'PATCH', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({url:'fixture-photo',rating:7,isBroken:true})
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).photo, {url:'fixture-photo',rating:7,isBroken:true});
+  assert.equal(f.disk().feeds.A[0].rating, 7);
+  assert.equal(f.disk().feeds.A[0].isBroken, true);
+}, {raw:{feeds:{A:[{url:'fixture-photo',rating:9}]}}}));
 
 
 test('public Vision projection excludes URL secrets and unknown fields on HTTP and socket', () => withBadgeFixture(async f => {
@@ -2664,7 +2725,7 @@ test('Socket.IO revoke and denied re-enable invalidate pending fallback transfer
   const { createRequire } = require('node:module');
   const socketFile = path.join(__dirname,'sockets.js'), sockets = {exports:{}};
   compileFunction(fs.readFileSync(socketFile,'utf8'), ['module','require','console'], {filename:socketFile})(sockets, name =>
-    ['./services/notifier.js','./services/system.js'].includes(name) ? {} : createRequire(socketFile)(name), quiet);
+    ['./services/system.js'].includes(name) ? {} : createRequire(socketFile)(name), quiet);
   let stage = '', release, entered, fallbackPosts = 0;
   const provider = http.createServer(async (req,res) => {
     if ((stage === 'discovery' && req.url === '/primary/models') || (stage === 'primary' && req.url === '/primary/chat/completions')) {
@@ -2731,22 +2792,20 @@ test('Socket.IO revoke and denied re-enable invalidate pending fallback transfer
   }
 }, {raw:{feeds:{A:[{url:'fixture'}]}}}));
 
-test('Vision local-only boundary rejects clear, redirect, replacement and stale writes on every transport', () => withBadgeFixture(async f => {
+test('Vision local-only boundary rejects unsafe HTTP writes and has no legacy socket', () => withBadgeFixture(async f => {
   const original = {apiUrl:'https://primary.invalid/v1',model:'fixture-vl',apiKey:' SYNTHETIC_PRIMARY ',fallbackUrl:'https://fallback.invalid/v1',fallbackModel:'fixture-fallback',fallbackApiKey:' SYNTHETIC_FALLBACK ',extra:'local metadata'};
   f.h.state.visionConfig = {...original};
   const seeded=f.disk(); seeded.visionConfig={...original}; fs.writeFileSync(f.jsonPath,JSON.stringify(seeded));
   const before=fs.readFileSync(f.jsonPath);
-  for (const channel of ['http', 'socket']) {
-    for (const [url,key] of [['apiUrl','apiKey'],['fallbackUrl','fallbackApiKey']]) {
-      // Clear/change/replace, unchanged stale saves, ABA attempts, combined and mixed writes.
-      for (const patch of [{[key]:''}, {[url]:'https://attacker.invalid/v1'}, {[key]:'SYNTHETIC_REPLACEMENT'},
-        {[url]:original[url]}, {[key]:original[key]}, {[url]:'https://attacker.invalid/v1',[key]:''},
-        {[url]:original[url],model:'malicious-mixed'}]) {
-        if (channel === 'http') assert.equal((await f.patch({visionConfig:patch})).status,500);
-        if (channel === 'socket') { f.listeners.get('update-vision-config')(patch); await new Promise(setImmediate); }
-        assert.deepEqual(f.h.state.visionConfig,original);
-        assert.deepEqual(fs.readFileSync(f.jsonPath),before);
-      }
+  assert.equal(f.listeners.has('update-vision-config'), false);
+  for (const [url,key] of [['apiUrl','apiKey'],['fallbackUrl','fallbackApiKey']]) {
+    // Clear/change/replace, unchanged stale saves, ABA attempts, combined and mixed writes.
+    for (const patch of [{[key]:''}, {[url]:'https://attacker.invalid/v1'}, {[key]:'SYNTHETIC_REPLACEMENT'},
+      {[url]:original[url]}, {[key]:original[key]}, {[url]:'https://attacker.invalid/v1',[key]:''},
+      {[url]:original[url],model:'malicious-mixed'}]) {
+      assert.equal((await f.patch({visionConfig:patch})).status,500);
+      assert.deepEqual(f.h.state.visionConfig,original);
+      assert.deepEqual(fs.readFileSync(f.jsonPath),before);
     }
   }
   // Empty destinations and keys are protected too; an unrelated field cannot
@@ -2827,7 +2886,7 @@ test('unauthenticated fallback enables fail closed across HTTP and socket transp
   const { createRequire } = require('node:module');
   const socketFile = path.join(__dirname, 'sockets.js'), sockets = { exports: {} };
   compileFunction(fs.readFileSync(socketFile, 'utf8'), ['module', 'require', 'console'], { filename: socketFile })(sockets, name =>
-    ['./services/notifier.js', './services/system.js'].includes(name) ? {} : createRequire(socketFile)(name), quiet);
+    ['./services/system.js'].includes(name) ? {} : createRequire(socketFile)(name), quiet);
   let hold = false, entered, release, fallbackBodies = [];
   const provider = http.createServer(async (req, res) => {
     if (req.url === '/primary/models') { res.setHeader('content-type', 'application/json'); return res.end('{"data":[{"id":"fixture-vl"}]}'); }
@@ -2913,7 +2972,7 @@ test('preview route refuses premium aliases and accepts eligible stored photos',
     name => name === './services/googlePhotos.js' ? { getCachedMediaItems: () => [] }
       : name === './services/weather.js' ? {} : nativeRequire(name));
   const routes = new Map();
-  const fakeApp = Object.fromEntries(['get', 'post', 'patch', 'delete'].map(method => [method, (url, handler) => routes.set(method + url, handler)]));
+  const fakeApp = Object.fromEntries(['get', 'head', 'post', 'patch', 'delete'].map(method => [method, (url, handler) => routes.set(method + url, handler)]));
   routeModule.exports({ ...h.captured.routes, app: fakeApp, state: h.state, collections: app.curatedCollections,
     dispatchCommand: dispatcher.dispatchCommand, broadcastStateSync: dispatcher.broadcastStateSync });
   const invoke = async body => {
@@ -2961,7 +3020,7 @@ test('private gallery JSON errors never echo or log parser diagnostics', async t
 test('assembled app routes a recovery result only to its initiating socket', { timeout: 12000 }, async t => {
   const { io: connect } = require('../client/node_modules/socket.io-client');
   const routePath=path.join(__dirname,'routes.js'), nativeRequire=createRequire(routePath), routeModule={exports:{}};
-  const google={createPickerSessionUsingSavedAuthorization:async()=>({id:'fixture-session',pickerUri:'https://photos.google.com/picker/fixture'}),
+  const google={getGoogleAuthorizationEpoch:()=>0,createPickerSessionUsingSavedAuthorization:async()=>({id:'fixture-session',pickerUri:'https://photos.google.com/picker/fixture'}),
     getPickerSession:async()=>({mediaItemsSet:true}),recoverSelectedGooglePhotosMedia:async()=>[{id:'fixture',filename:'fixture.jpg',localStatus:'nonempty'}],
     deletePickerSession:async()=>{},getCachedMediaItems:()=>[]};
   compileFunction(fs.readFileSync(routePath,'utf8'),['module','require'],{filename:routePath})(routeModule,
@@ -3307,6 +3366,41 @@ test('startup restores a saved manual ID without substituting a local pool when 
 });
 
 
+test('manual feed preview explains duplicate URLs without changing playback', async t => {
+  const os = require('node:os'), { randomUUID } = require('node:crypto'), { DatabaseSync } = require('node:sqlite');
+  const manualStore = require('./services/manualFeedStore.js');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-preview-duplicate-'));
+  const db = new DatabaseSync(':memory:'), store = manualStore.initializeManualFeedStore(db);
+  store.close = () => db.close();
+  const members = [{source:'local',id:'local-first'},{source:'local',id:'local-second'}];
+  const feed = store.create({requestId:randomUUID(),name:'Duplicate fixture',members}, () => true);
+  const collections = {A:[
+    {url:'https://fixture.invalid/shared',localReferenceId:'local-first',rating:8},
+    {url:'https://fixture.invalid/shared',localReferenceId:'local-second',rating:8}
+  ]};
+  const h = appFixture('test', {realApp:true,realTransport:true,realPlayback:true,port:0,
+    extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
+    snapshotLoader:() => ({collections,persistedState:{}}),googleIdentityReader:() => [],
+    manualStoreAdapter:{...manualStore,openPrivateManualFeedStore:() => store}});
+  const app = h.exports.createApplication();
+  t.after(async () => { await app.stopServer(); fs.rmSync(directory,{recursive:true,force:true}); });
+  await new Promise(resolve => app.server.listen(0,resolve));
+  const url = 'http://127.0.0.1:' + app.server.address().port + '/api/admin/manual-feeds/' + feed.id;
+  const before = structuredClone({category:app.screensaverState.currentCategory,photos:app.screensaverState.photosList,
+    active:app.screensaverState.activePhoto,members:store.read(feed.id).members});
+  const preview = async () => { const response = await fetch(url); assert.equal(response.status,200); return response.json(); };
+  let result = await preview();
+  assert.equal(result.visibleCount,1); assert.deepEqual(result.exclusionReasons,{other:1});
+  app.curatedCollections.A[0].rating = 1;
+  result = await preview();
+  assert.equal(result.visibleCount,1); assert.deepEqual(result.exclusionReasons,{rating:1});
+  app.curatedCollections.A[0].rating = 8; app.curatedCollections.A[1].rating = 1;
+  result = await preview();
+  assert.equal(result.visibleCount,1); assert.deepEqual(result.exclusionReasons,{rating:1});
+  assert.deepEqual({category:app.screensaverState.currentCategory,photos:app.screensaverState.photosList,
+    active:app.screensaverState.activePhoto,members:store.read(feed.id).members},before);
+});
+
 test('real app dispatcher plays an enabled manual feed and clears it when disabled during source loss', async t => {
   const os=require('node:os'),{randomUUID}=require('node:crypto');
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-manual-real-dispatch-'));
@@ -3418,6 +3512,11 @@ test('manual reference order drives real next/previous playback without changing
   assert.equal(response.status,200);const moved=await response.json();assert.equal(moved.from,3);
   const ordered=[rows[2].url,rows[0].url,rows[1].url];
   assert.deepEqual(app.screensaverState.photosList.map(photo=>photo.url),ordered);
+  response=await write('POST','/'+id+'/members/remove',{members:[{source:'google',id:'first'}],expectedRevision:moved.revision});
+  assert.equal(response.status,200);const removed=await response.json();
+  assert.deepEqual(app.screensaverState.photosList.map(photo=>photo.url),[rows[2].url,rows[1].url]);
+  response=await write('POST','/'+id+'/members/restore',{entries:[{member:{source:'google',id:'first'},position:2}],expectedRevision:removed.revision});
+  assert.equal(response.status,200);assert.deepEqual(app.screensaverState.photosList.map(photo=>photo.url),ordered);
   const start=app.screensaverState.activePhoto.url,index=ordered.indexOf(start);assert.notEqual(index,-1);
   for(let step=1;step<=3;step++) {
     await h.captured.actualDispatcher.dispatchCommand({type:'advance-photo',payload:{direction:'next',strategy:'sequence'}});
@@ -3738,6 +3837,154 @@ test('environment history exports only through the current route', async () => {
   } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
 
+test('app local retention rechecks a feed created during a held crawl and protects it on retry',async t=>{
+  const os=require('node:os'),{randomUUID}=require('node:crypto');
+  const {openPrivateManualFeedStore}=require('./services/manualFeedStore.js');
+  const {crawlAllCollections}=require('./services/crawler.js'),{executeRecrawlPass}=require('./jobs/recrawl.js');
+  const codec=require('./config/collectionsCodec.js');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-retention-crawl-app-'));
+  const id=randomUUID(),collections={A:[{url:'https://example.test/old.jpg',category:'A',localReferenceId:id,rating:8,loved:false,addedAt:'2026-11-01T00:00:00.000Z'}]};
+  const sourcePath=path.join(directory,'collections-fixture.json');fs.writeFileSync(sourcePath,JSON.stringify({feeds:collections}));
+  const policy={A:{retentionDays:1,maxPhotos:12}},config={A:{reddit:{enabled:true,subreddits:['fixture']}}};
+  let finish,started,held=true,saved,persisted=0,sequence=0,failAfterWrite=false;
+  const pending=new Promise(resolve=>{finish=resolve;}),fetching=new Promise(resolve=>{started=resolve;});
+  const response=()=>({ok:true,status:200,json:async()=>({data:{children:[{data:{title:'Fixture',url:`https://example.test/new-${++sequence}.jpg`}}]}})});
+  const h=appFixture('test',{extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
+    snapshotLoader:()=>({collections,persistedState:{widgets:{},feedConfigs:config,searchKeywords:{},poolPolicies:policy,excludedKeywords:[]}}),
+    curationCodec:{isValidLocalReferenceTree:codec.isValidLocalReferenceTree,isSafeCrawlSnapshot:codec.isSafeCrawlSnapshot,occurrenceRuntimeFeeds:codec.occurrenceRuntimeFeeds,
+      readPhotoCuration:()=>{const raw=fs.readFileSync(sourcePath);return {raw,snapshot:JSON.parse(raw)};}},
+    collectionWriter:rows=>{persisted++;saved=structuredClone(rows);fs.writeFileSync(sourcePath,JSON.stringify({feeds:rows}));
+      if(failAfterWrite)throw new Error('fixture lost acknowledgement');},
+    crawlFn:(rows,configs,keywords,excluded,policies,_clock,options)=>crawlAllCollections(rows,configs,keywords,excluded,policies,
+      ()=>new Date('2026-12-04T00:00:00Z'),{...options,requestTimeoutMs:5000,fetchImpl:()=>held?(started(),pending):Promise.resolve(response())})});
+  const app=h.exports.createApplication();let store;
+  t.after(async()=>{store?.close();await app.stopServer();fs.rmSync(directory,{recursive:true,force:true});});
+  const opts={...h.captured.recrawl,categories:['A'],buildActiveFeed:(_cats,rows)=>rows.A,triggerImageAnalysisBackground:async()=>{}};
+  const before=structuredClone(collections),run=executeRecrawlPass(opts),rejected=assert.rejects(run,/crawl was not saved/);
+  await fetching;store=openPrivateManualFeedStore(directory);
+  store.create({requestId:randomUUID(),name:'Fixture feed',members:[{source:'local',id}]},()=>true);
+  finish(response());await rejected;
+  assert.deepEqual(collections,before,'guard refuses before changing the in-memory source');assert.equal(persisted,0);
+  held=false;
+  const original=fs.readFileSync(sourcePath,'utf8'),newer=JSON.parse(original);newer.feeds.A[0].rating=9;
+  fs.writeFileSync(sourcePath,JSON.stringify(newer));const changed=fs.readFileSync(sourcePath,'utf8');
+  await assert.rejects(executeRecrawlPass(opts),/crawl was not saved/);
+  assert.equal(fs.readFileSync(sourcePath,'utf8'),changed,'a newer disk edit is not overwritten');assert.equal(persisted,0);
+  const ambiguous=original.replace('"localReferenceId":','"localReferenceId":"hidden","localReferenceId":');
+  assert.notEqual(ambiguous,original);fs.writeFileSync(sourcePath,ambiguous);
+  await assert.rejects(executeRecrawlPass(opts),/crawl was not saved/);
+  assert.equal(fs.readFileSync(sourcePath,'utf8'),ambiguous,'ambiguous raw identity is not normalized away');assert.equal(persisted,0);
+  const ambiguousRating=original.replace('"rating":8','"rating":7,"rating":8');
+  assert.notEqual(ambiguousRating,original);fs.writeFileSync(sourcePath,ambiguousRating);
+  await assert.rejects(executeRecrawlPass(opts),/crawl was not saved/);
+  assert.equal(fs.readFileSync(sourcePath,'utf8'),ambiguousRating,'ambiguous row fields are not normalized away');assert.equal(persisted,0);
+  const invalidDate=JSON.parse(original);invalidDate.feeds.A[0].addedAt='not-a-date';
+  fs.writeFileSync(sourcePath,JSON.stringify(invalidDate));delete collections.A[0].addedAt;
+  const invalidBytes=fs.readFileSync(sourcePath,'utf8');
+  await assert.rejects(executeRecrawlPass(opts),/crawl was not saved/);
+  assert.equal(fs.readFileSync(sourcePath,'utf8'),invalidBytes,'a normalized-away disk date remains unchanged');assert.equal(persisted,0);
+  collections.A[0].addedAt='2026-11-01T00:00:00.000Z';fs.writeFileSync(sourcePath,original);
+  const duplicateOutput={A:[...collections.A,{url:collections.A[0].url}]};
+  assert.throws(()=>h.captured.recrawl.withCrawlPublication(collections,duplicateOutput,()=>assert.fail('no duplicate publication')),/crawl was not saved/);
+  assert.equal(persisted,0);assert.equal(fs.readFileSync(sourcePath,'utf8'),original);
+  const categorySource=JSON.parse(original);categorySource.feeds.A[0].category='Legacy';
+  fs.writeFileSync(sourcePath,JSON.stringify(categorySource));collections.A[0].category='Legacy';
+  const categoryBefore=structuredClone(collections),categoryBytes=fs.readFileSync(sourcePath,'utf8');
+  let untouchedCheck=0;
+  h.captured.recrawl.withCrawlPublication(collections,{A:collections.A},()=>{untouchedCheck++;});
+  assert.equal(untouchedCheck,1,'the unchanged row is safe before category tagging');
+  await assert.rejects(executeRecrawlPass(opts),/crawl was not saved/);
+  const {createEnvironmentRefreshRuntime}=require('./runtime/environmentRefresh.js');
+  const daily=createEnvironmentRefreshRuntime({...h.captured.daily,isActive:()=>true,fsImpl:{existsSync:()=>false},now:()=>123456,log:quiet,
+    activeFeedRuntime:{refreshActiveFeed:()=>assert.fail('no refresh')},broadcastStateSync:()=>assert.fail('no broadcast'),
+    triggerImageAnalysisBackground:async()=>assert.fail('no analysis')});
+  await assert.rejects(daily.updateFeedsDaily(),/crawl was not saved/);
+  assert.deepEqual(collections,categoryBefore,'both merge paths refuse to retag the referenced row before mutation');
+  assert.equal(fs.readFileSync(sourcePath,'utf8'),categoryBytes);assert.equal(persisted,0);
+  collections.A[0].category='A';fs.writeFileSync(sourcePath,original);
+  const retry=await executeRecrawlPass(opts);
+  assert.equal(retry.updatedAny,true);assert.equal(persisted,1);
+  assert.equal(saved.A.find(row=>row.localReferenceId===id).rating,8);
+  assert.equal(saved.A.find(row=>row.localReferenceId===id).loved,false);
+  failAfterWrite=true;await assert.rejects(executeRecrawlPass(opts),/saving could not be confirmed/);
+  assert.equal(persisted,2,'an uncertain save is not automatically replayed');
+  assert.equal(JSON.parse(fs.readFileSync(sourcePath,'utf8')).feeds.A.find(row=>row.localReferenceId===id).rating,8);
+  assert.deepEqual(store.list().feeds.map(feed=>feed.memberCount),[1]);
+});
+
+test('app local retention refuses corrupt or busy feed owners before a crawl or publication',async t=>{
+  const os=require('node:os'),{DatabaseSync}=require('node:sqlite');
+  const {openPrivateManualFeedStore}=require('./services/manualFeedStore.js');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-retention-owner-'));
+  let crawls=0;const h=appFixture('test',{extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
+    crawlFn:()=>{crawls++;return Promise.resolve({updatedAny:false,updatedCollections:{}});}});
+  const app=h.exports.createApplication();t.after(async()=>{await app.stopServer();fs.rmSync(directory,{recursive:true,force:true});});
+  const file=path.join(directory,'manual-feeds.sqlite3'),broken=Buffer.from('not a SQLite database');
+  fs.writeFileSync(file,broken,{mode:0o600});
+  const crawl=()=>h.captured.recrawl.crawlCollections({A:[]},{},{},[],{});
+  assert.throws(crawl,/references could not be checked/);
+  assert.throws(()=>h.captured.recrawl.withCrawlPublication({A:[]},{A:[]},()=>assert.fail('no publication')),/references could not be checked/);
+  assert.deepEqual(fs.readFileSync(file),broken);assert.equal(crawls,0);
+  fs.unlinkSync(file);const owner=openPrivateManualFeedStore(directory);owner.close();
+  const other=new DatabaseSync(file);other.exec('BEGIN IMMEDIATE');
+  try { assert.throws(crawl,/references could not be checked/);assert.equal(crawls,0); }
+  finally {other.exec('ROLLBACK');other.close();}
+});
+
+test('duplicate crawl publication is refused without falsely requiring saved references',async t=>{
+  const os=require('node:os'),directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-retention-duplicate-'));
+  const h=appFixture('test',{extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}});
+  const app=h.exports.createApplication();t.after(async()=>{await app.stopServer();fs.rmSync(directory,{recursive:true,force:true});});
+  let writes=0;const publish=()=>{writes++;},dbPath=path.join(directory,'manual-feeds.sqlite3');
+  const current={A:[{url:'same'}]},duplicate={A:[{url:'same'},{url:'same'}]};
+  const currentBefore=structuredClone(current),duplicateBefore=structuredClone(duplicate);
+  assert.equal(fs.existsSync(dbPath),false);
+  assert.throws(()=>h.captured.recrawl.withCrawlPublication(current,duplicate,publish),/collection conflict, duplicate, or saved-feed reference/);
+  assert.deepEqual(current,currentBefore);assert.deepEqual(duplicate,duplicateBefore);assert.equal(fs.existsSync(dbPath),false);
+  assert.throws(()=>h.captured.recrawl.withCrawlPublication(duplicate,current,publish),/collection conflict, duplicate, or saved-feed reference/);
+  assert.deepEqual(current,currentBefore);assert.deepEqual(duplicate,duplicateBefore);assert.equal(fs.existsSync(dbPath),false);
+  assert.equal(writes,0);
+});
+
+test('app local retention reports an uncertain publication without replay',async t=>{
+  const os=require('node:os'),directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-retention-uncertain-'));
+  const manualStoreAdapter={...require('./services/manualFeedStore.js'),openPrivateManualFeedStore:()=>({
+    withReferenceInventory:callback=>{callback({status:'available',complete:true,localIds:[],googleIds:[]});throw new Error('fixture lost commit acknowledgement');},
+    close(){}
+  })};
+  const h=appFixture('test',{manualStoreAdapter,extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}});
+  const app=h.exports.createApplication();t.after(async()=>{await app.stopServer();fs.rmSync(directory,{recursive:true,force:true});});
+  let writes=0;assert.throws(()=>h.captured.recrawl.withCrawlPublication({A:[]},{A:[]},()=>{writes++;}),/saving could not be confirmed/);
+  assert.equal(writes,1,'an uncertain publication is never replayed');
+});
+
+test('application observes manual reference inventory without creating an absent store', async t => {
+  const os=require('node:os'),{randomUUID}=require('node:crypto');
+  const {openPrivateManualFeedStore}=require('./services/manualFeedStore.js');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-retention-app-'));
+  const h=appFixture('test',{extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}});
+  const app=h.exports.createApplication(), file=path.join(directory,'manual-feeds.sqlite3');
+  t.after(async()=>{await app.stopServer();fs.rmSync(directory,{recursive:true,force:true});});
+  const inventory=h.captured.routes.withManualReferenceInventory;
+  assert.deepEqual(inventory(value=>value),{status:'available',complete:true,localIds:[],googleIds:[]});
+  let escapedReader;
+  assert.deepEqual(inventory((_value,reader)=>{escapedReader=reader;return reader.list();}),{feeds:[],complete:true});
+  assert.throws(()=>escapedReader.list(),/admission ended/);
+  assert.throws(()=>inventory(()=>Promise.reject(new Error('private'))),/synchronous/);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(fs.existsSync(file),false,'read-only absence does not initialize SQLite');
+  const store=openPrivateManualFeedStore(directory);
+  const created=store.create({requestId:randomUUID(),name:'Fixture',members:[{source:'google',id:'SAVED'}]},()=>true);
+  store.close();
+  assert.deepEqual(inventory(value=>value),{status:'available',complete:true,localIds:[],googleIds:['SAVED']});
+  const observed=inventory((_value,reader)=>({list:reader.list(),feed:reader.read(created.id)}));
+  assert.equal(observed.list.complete,true);assert.equal(observed.list.feeds.length,1);
+  assert.deepEqual(observed.feed.members,[{source:'google',id:'SAVED'}]);assert.equal(observed.feed.playbackEnabled,false);
+  fs.unlinkSync(file);fs.writeFileSync(file,'',{mode:0o600});
+  assert.throws(()=>inventory(value=>value),/Unsupported/);
+  assert.equal(fs.statSync(file).size,0,'unowned empty database is not initialized');
+});
+
 test('application wires local preparation to the actual store inventory and current owners', async t => {
   const os=require('node:os'), {randomUUID}=require('node:crypto');
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-local-app-'));
@@ -3750,7 +3997,7 @@ test('application wires local preparation to the actual store inventory and curr
     curationCodec:{prepareLocalReference:(options,selection)=>{
       prepared++;existingOnlyObserved=options.existingOnly;
       assert.equal(options.externalSourcesComplete,true);
-      assert.deepEqual(options.externalCollections,{'Google Photos':[]});
+      assert.deepEqual(options.externalCollections,options.existingOnly ? {} : {'Google Photos':[]});
       assert.deepEqual(selection,{url:'photo-0',pool:'A'});
       return options.withLocalReferenceInventory(inventory=>{
         assert.equal(inventory.complete,true);
@@ -3779,6 +4026,189 @@ test('application wires local preparation to the actual store inventory and curr
   assert.equal(create.status,201);assert.equal((await create.json()).playbackEnabled,false);
 });
 
+test('local preparation refuses a retained Google source alias through actual app and codec owners', async t => {
+  const os = require('node:os');
+  const codec = require('./config/collectionsCodec.js');
+  const { normalizeCachedMediaItem } = require('./services/googlePhotosCache.js');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(),'lumina-local-google-alias-'));
+  const jsonPath = path.join(directory,'collections.json');
+  const url = 'https://lh3.googleusercontent.com/synthetic-photo=w500?fixture=1';
+  const base = 'https://lh3.googleusercontent.com/synthetic-photo?fixture=1';
+  const dotUrls=['/api/google-photos/other/../media/synthetic-google#legacy',
+    '/api/google-photos/media/../media/synthetic-google?size=1',
+    String.fromCharCode(92)+'api/google-photos/media/synthetic-google',
+    '/API/GOOGLE-PHOTOS/MEDIA/synthetic-google/'];
+  const collections = { A:[{url,rating:7},...dotUrls.map(url=>({url,rating:4}))] };
+  const original = JSON.stringify({feeds:collections,privatePhotoComments:{version:1,entries:{}}});
+  fs.writeFileSync(jsonPath,original);
+  let googleBase = base, googleId = 'synthetic-google', unavailable = false, ordinaryUnavailable = false;
+  const reads = [];
+  const previous = process.env.NODE_ENV; delete process.env.NODE_ENV;
+  let app;
+  t.after(async()=>{try { if(app) await app.stopServer(); } finally {
+    fs.rmSync(directory,{recursive:true,force:true});
+    if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;
+  }});
+  const h=appFixture('test',{realTransport:true,realApp:true,port:0,realPlayback:true,
+    extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
+    failAt:{googleCacheRead:()=>{if(ordinaryUnavailable) throw new Error('synthetic malformed cache');}},
+    snapshotLoader:()=>({collections,persistedState:{}}),
+    googleIdentityReader: options => {
+      reads.push(options);
+      if (unavailable) throw new Error('synthetic unavailable cache');
+      const google = normalizeCachedMediaItem({id:googleId,googleBaseUrl:googleBase});
+      return [{...google,...(options?.includeSourceAliases ? {identitySourceUrls:[googleBase]} : {})}];
+    },
+    curationCodec:{
+      prepareLocalReference:(options,selection)=>codec.prepareLocalReference({...options,jsonPath},selection),
+      readPhotoCuration:options=>codec.readPhotoCuration({...options,jsonPath}),
+      occurrenceRuntimeFeeds:codec.occurrenceRuntimeFeeds
+    }});
+  app=h.exports.createApplication();
+  await new Promise(resolve=>app.server.listen(0,resolve));
+  const origin='http://127.0.0.1:'+app.server.address().port;
+  const result=await fetch(origin+'/api/admin/manual-feeds/prepare-local-selection',{
+    method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},
+    body:JSON.stringify({scope:'local:A',url})
+  });
+  assert.equal(result.status,409,'the existing Google source alias makes local ownership ambiguous');
+  for (const dotUrl of dotUrls) {
+    const dot=await fetch(origin+'/api/admin/manual-feeds/prepare-local-selection',{
+      method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({scope:'local:A',url:dotUrl})
+    });
+    assert.equal(dot.status,409,'browser-normalized relative proxy path cannot receive a local ID');
+  }
+  assert.ok(reads.some(options=>options?.includeSourceAliases === true && options?.preserveMembership === true));
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),original);
+  assert.equal(collections.A[0].localReferenceId,undefined);
+  const lookup=await fetch(origin+'/api/admin/manual-feeds/prepare-local-selection',{
+    method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},
+    body:JSON.stringify({scope:'local:A',url,existingOnly:true})
+  });
+  assert.equal(lookup.status,409,'existing-only lookup never assigns an absent identity');
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),original);
+  const {DatabaseSync} = require('node:sqlite');
+  const db = new DatabaseSync(path.join(directory,'manual-feeds.sqlite3'),{readOnly:true});
+  try {
+    assert.equal(db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n,0);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM manual_feed_members').get().n,0);
+  } finally { db.close(); }
+  unavailable=true;
+  const missing=await fetch(origin+'/api/admin/manual-feeds/prepare-local-selection',{
+    method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({scope:'local:A',url})
+  });
+  assert.equal(missing.status,503);
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),original);
+  unavailable=false; googleBase='https://lh3.googleusercontent.com/synthetic-photo?fixture=2';
+  const differentQuery=await fetch(origin+'/api/admin/manual-feeds/prepare-local-selection',{
+    method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({scope:'local:A',url})
+  });
+  assert.equal(differentQuery.status,200,'different retained query identity remains a separate observation');
+  const prepared=await differentQuery.json(), reference=prepared.reference;
+  assert.match(reference.id,/^[0-9a-f-]{36}$/);
+  assert.equal(JSON.parse(fs.readFileSync(jsonPath,'utf8')).feeds.A[0].rating,7);
+  const payload={requestId:require('node:crypto').randomUUID(),name:'Synthetic local feed',members:[reference]};
+  const post=(suffix,body)=>fetch(origin+'/api/admin/manual-feeds'+suffix,{
+    method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)
+  });
+  const preview=await post('/preview',payload);
+  assert.equal(preview.status,200);
+  const observed=await preview.json();
+  assert.equal(observed.canCreate,true);
+  googleBase=base;
+  const savedBefore=fs.readFileSync(jsonPath,'utf8');
+  const create=await post('',{...payload,expected:observed.revision});
+  assert.equal(create.status,409,'a later Google source alias must invalidate the local feed preview');
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),savedBefore);
+
+  // Different query identity remains usable; existing membership removal stays possible.
+  googleBase='https://lh3.googleusercontent.com/synthetic-photo?fixture=2';
+  const mixed={requestId:require('node:crypto').randomUUID(),name:'Mixed fixture',
+    members:[reference,{source:'google',id:'synthetic-google'}]};
+  const ready=await (await post('/preview',mixed)).json();
+  assert.equal(ready.canCreate,true);
+  const createdResponse=await post('',{...mixed,expected:ready.revision});
+  assert.equal(createdResponse.status,201);
+  const created=await createdResponse.json(), control=await (await fetch(origin+'/api/admin/manual-feeds/'+created.id+'/playback')).json();
+  googleBase=base;
+  const freshBody={scope:'local:A',url,existingOnly:true};
+  const fresh=await post('/prepare-local-selection',freshBody);
+  assert.equal(fresh.status,200,'existing local selection stays available for removal after an alias appears');
+  const freshExisting=await fresh.json();
+  assert.deepEqual(freshExisting.reference,reference);
+  unavailable=true; ordinaryUnavailable=true;
+  const offline=await post('/prepare-local-selection',freshBody);
+  assert.equal(offline.status,200,'existing-only selection does not require a Google owner');
+  const moved=await post('/'+created.id+'/members/move',{
+    member:reference,position:2,sourceExpected:freshExisting.sourceExpected,expectedRevision:control.revision
+  });
+  assert.equal(moved.status,200,'fresh existing-only lookup can move the saved local member');
+  const moveResult=await moved.json();
+  const removed=await post('/'+created.id+'/members/remove',{
+    members:[reference],sourceExpected:freshExisting.sourceExpected,expectedRevision:moveResult.revision
+  });
+  assert.equal(removed.status,200,'deliberate removal stays available');
+  const removal=await removed.json();
+  unavailable=false; ordinaryUnavailable=false;
+  const append=await post('/'+created.id+'/members',{
+    members:[reference],sourceExpected:prepared.sourceExpected,expectedRevision:removal.revision
+  });
+  assert.equal(append.status,409,'known new alias cannot be added silently');
+  const restoreBody={entries:[{member:reference,position:1}],sourceExpected:prepared.sourceExpected,expectedRevision:removal.revision};
+  const restore=await post('/'+created.id+'/members/restore',restoreBody);
+  assert.equal(restore.status,409,'known new alias cannot be restored silently');
+  googleBase='https://lh3.googleusercontent.com/synthetic-photo?fixture=2';
+  const allowedRestore=await post('/'+created.id+'/members/restore',restoreBody);
+  assert.equal(allowedRestore.status,200,'reviewed restore still works when source ownership is clear');
+
+  const membersOnDisk=()=>{
+    const handle=new DatabaseSync(path.join(directory,'manual-feeds.sqlite3'),{readOnly:true});
+    try { return handle.prepare('SELECT source,source_id FROM manual_feed_members WHERE feed_id = ? ORDER BY ordinal').all(created.id); }
+    finally { handle.close(); }
+  };
+  const membersBefore=membersOnDisk();
+  const currentControl=await (await fetch(origin+'/api/admin/manual-feeds/'+created.id+'/playback')).json();
+  const changedUrl='https://lh3.googleusercontent.com/synthetic-changed?fixture=3';
+  const changed=JSON.parse(savedBefore); changed.feeds.A[0].url=changedUrl;
+  fs.writeFileSync(jsonPath,JSON.stringify(changed));
+  googleId='replacement-google'; googleBase=changedUrl;
+  const selectedUrl=normalizeCachedMediaItem({id:googleId,googleBaseUrl:googleBase}).url;
+  const staleReplacement=await post('/'+created.id+'/members/replace-missing',{
+    missing:{source:'google',id:'synthetic-google'},replacement:{source:'google',id:googleId},
+    expectedRevision:currentControl.revision,observation:{scope:'google-cache',url:selectedUrl}
+  });
+  assert.equal(staleReplacement.status,409,'a disk/runtime local mismatch refuses Google replacement');
+  assert.deepEqual(membersOnDisk(),membersBefore);
+  fs.writeFileSync(jsonPath,savedBefore);
+  googleId='synthetic-google'; googleBase='https://lh3.googleusercontent.com/synthetic-photo?fixture=2';
+
+  const proxyUrl='/api/google-photos/media/legacy-local#preview';
+  const legacy=JSON.parse(savedBefore);legacy.feeds.A[0].url=proxyUrl;
+  fs.writeFileSync(jsonPath,JSON.stringify(legacy));collections.A[0].url=proxyUrl;
+  googleId='legacy-local'; googleBase='https://lh3.googleusercontent.com/other-observation?fixture=4';
+  const legacyLookup=await post('/prepare-local-selection',{scope:'local:A',url:proxyUrl,existingOnly:true});
+  assert.equal(legacyLookup.status,200,'a pre-existing local proxy-shaped URL remains selectable without assigning identity');
+  const legacySelection=await legacyLookup.json();
+  assert.deepEqual(legacySelection.reference,reference);
+  const legacyControl=await (await fetch(origin+'/api/admin/manual-feeds/'+created.id+'/playback')).json();
+  const proxyPreview=await (await post('/preview',{requestId:require('node:crypto').randomUUID(),
+    name:'Proxy local fixture',members:[reference]})).json();
+  assert.equal(proxyPreview.canCreate,false,'proxy-shaped local identity cannot be added to a new feed');
+  const proxyGoogle=await post('/'+created.id+'/members',{
+    members:[{source:'google',id:'legacy-local'}],expectedRevision:legacyControl.revision
+  });
+  assert.equal(proxyGoogle.status,409,'same decoded Google ID conflicts despite different proxy render queries');
+  const legacyRemoval=await post('/'+created.id+'/members/remove',{
+    members:[reference],sourceExpected:legacySelection.sourceExpected,expectedRevision:legacyControl.revision
+  });
+  assert.equal(legacyRemoval.status,200,'a pre-existing proxy-shaped local reference can still be removed');
+  const afterLegacyRemoval=await legacyRemoval.json();
+  const proxyLocal=await post('/'+created.id+'/members',{
+    members:[reference],sourceExpected:legacySelection.sourceExpected,expectedRevision:afterLegacyRemoval.revision
+  });
+  assert.equal(proxyLocal.status,409,'a proxy-shaped local reference cannot be newly re-added');
+});
+
 test('local addition rejects changed saved data through real app owner wiring', async t => {
   const os=require('node:os'), {randomUUID}=require('node:crypto');
   const {projectPhotoCuration}=require('./domain/photoCuration.js');
@@ -3790,7 +4220,7 @@ test('local addition rejects changed saved data through real app owner wiring', 
   const h=appFixture('test',{realTransport:true,realApp:true,port:0,realPlayback:true,
     failAt:{googleCacheRead:()=>{if(googleCacheUnavailable)throw new Error('Google cache unavailable');}},
     extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
-    snapshotLoader:()=>({collections,persistedState:{}}),googleIdentityReader:()=>googleItems,
+    snapshotLoader:()=>({collections,persistedState:{}}),googleIdentityReader:()=>{if(googleCacheUnavailable)throw new Error('Google cache unavailable');return googleItems;},
     curationCodec:{
       prepareLocalReference:(options,selection)=>options.withLocalReferenceInventory(()=>{
         const idIndex=Number(selection.url.slice('photo-'.length));
@@ -3867,8 +4297,19 @@ test('local addition rejects changed saved data through real app owner wiring', 
   const staleRemove=await remove(await control());assert.equal(staleRemove.status,409);assert.equal((await staleRemove.json()).code,'preview-conflict');
   saved=structuredClone(collections);
   const removed=await remove(await control());assert.equal(removed.status,200);
-  assert.equal((await removed.json()).total,1);
+  const removalResult=await removed.json();assert.equal(removalResult.total,1);
   assert.equal(collections.A[1].localReferenceId,ids[1],'removing a member must not edit the original');
+  const restoreBody={entries:[{member:second.reference,position:1}],sourceExpected:second.sourceExpected,expectedRevision:removalResult.revision};
+  saved.A[1].url='independently-changed-before-restore';
+  const staleRestore=await post('/api/admin/manual-feeds/'+created.id+'/members/restore',restoreBody);
+  assert.equal(staleRestore.status,409);assert.equal((await staleRestore.json()).code,'preview-conflict');
+  saved=structuredClone(collections);const sourceBeforeRestore=structuredClone(collections);
+  const restored=await post('/api/admin/manual-feeds/'+created.id+'/members/restore',restoreBody);
+  assert.equal(restored.status,200);assert.equal((await restored.json()).total,2);
+  const restoredFeed=await (await fetch(root+'/api/admin/manual-feeds/'+created.id)).json();
+  assert.deepEqual(restoredFeed.members.map(({reference})=>reference),[second.reference,first.reference]);
+  assert.deepEqual(collections,sourceBeforeRestore,'restoration leaves source rows untouched');
+  const removedAgain=await remove(await control());assert.equal(removedAgain.status,200);
   const readded=await append(await control());assert.equal(readded.status,200);
   const [absent]=collections.A.splice(1,1);googleCacheUnavailable=true;
   const removeMissing=revision=>post('/api/admin/manual-feeds/'+created.id+'/members/remove',
@@ -3882,12 +4323,634 @@ test('local addition rejects changed saved data through real app owner wiring', 
   const replacementRevision=(await (await fetch(root+'/api/admin/manual-feeds/'+copyFeed.id+'/playback')).json()).revision;
   const replacement={missing:second.reference,replacement:third.reference,sourceExpected:third.sourceExpected,expectedRevision:replacementRevision};
   saved.A[0].url='independently-changed-before-replacement';
-  const staleReplace=await post('/api/admin/manual-feeds/'+copyFeed.id+'/members/replace-missing-local',replacement);
+  const staleReplace=await post('/api/admin/manual-feeds/'+copyFeed.id+'/members/replace-missing',replacement);
   assert.equal(staleReplace.status,409);assert.equal((await staleReplace.json()).code,'preview-conflict');
   saved=structuredClone(collections);
-  const replaced=await post('/api/admin/manual-feeds/'+copyFeed.id+'/members/replace-missing-local',replacement);
+  const replaced=await post('/api/admin/manual-feeds/'+copyFeed.id+'/members/replace-missing',replacement);
   assert.equal(replaced.status,200);assert.equal((await replaced.json()).position,1);
   const result=await (await fetch(root+'/api/admin/manual-feeds/'+copyFeed.id)).json();
   assert.deepEqual(result.members.map(({reference})=>reference),[third.reference,first.reference]);
   assert.equal(result.playbackEnabled,false);assert.equal(absent.localReferenceId,ids[1]);
+  const nextUrl='/api/google-photos/media/new-google-owner?w=200';
+  googleItems.splice(0,1,{id:'new-google-owner',url:nextUrl});
+  const googleRevision=(await (await fetch(root+'/api/admin/manual-feeds/'+mixedFeed.id+'/playback')).json()).revision;
+  const googleReplacement={missing:{source:'google',id:'mixed-owner'},replacement:{source:'google',id:'new-google-owner'},
+    expectedRevision:googleRevision,observation:{scope:'google-cache',url:nextUrl}};
+  googleCacheUnavailable=true;
+  const unavailable=await post('/api/admin/manual-feeds/'+mixedFeed.id+'/members/replace-missing',googleReplacement);
+  assert.equal(unavailable.status,409,'an unavailable cache must not be mistaken for missing');
+  googleCacheUnavailable=false;
+  const googleReplaced=await post('/api/admin/manual-feeds/'+mixedFeed.id+'/members/replace-missing',googleReplacement);
+  assert.equal(googleReplaced.status,200);assert.equal((await googleReplaced.json()).position,1);
+  const mixedAfter=await (await fetch(root+'/api/admin/manual-feeds/'+mixedFeed.id)).json();
+  assert.deepEqual(mixedAfter.members.map(({reference})=>reference),[{source:'google',id:'new-google-owner'},first.reference]);
+  assert.equal(mixedAfter.playbackEnabled,false);
+});
+
+
+const recoveryRaw = {feeds:{A:[{url:'fixture-photo',rating:1,isBroken:true,title:'Original'}]}};
+const readRecovery = async (f,url='fixture-photo') => {
+  const response = await fetch(`${f.baseUrl}/api/admin/photo-curation?url=${encodeURIComponent(url)}&recovery=true`);
+  return {response, value:await response.json()};
+};
+const saveRecovery = (f, expected, patch = {isBroken:false}, url = 'fixture-photo') => fetch(`${f.baseUrl}/api/admin/photo-curation`, {
+  method:'PATCH',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({url,capability:'curated-fields-v1',expected,patch})
+});
+
+// Use the real snapshot codec and application composition with a complete,
+// non-private configuration: public state alone omits fields the writer owns.
+test('recovery works with a representative full persisted configuration', () => {
+  const codec = require('./config/collectionsCodec.js');
+  const feeds = {A:[{url:'fixture-photo',rating:1,isBroken:true,title:'Original'}]};
+  const state = {
+    widgets:{weatherLocation:false,qrcode:true,blueLightFilter:false},
+    searchKeywords:{A:['landscape']},
+    feedConfigs:{A:{wallhaven:{enabled:true,keywords:['landscape']}}},
+    poolPolicies:{A:{enabled:true}}, autoLocation:false,
+    manualLocation:{city:'Fixture',lat:12,lon:34},
+    visionConfig:{apiUrl:'https://vision.example.test',model:'fixture-model'},
+    scaleMode:'cover',unratedPlaybackWeight:7,splitPortrait:false,
+    splitCropPercent:50,excludedKeywords:['fixture-exclusion']
+  };
+  const raw = {...codec.buildPersistedSnapshot(feeds,state,123),privatePhotoComments:{fixture:'private-fixture'}};
+  return withBadgeFixture(async f => {
+    const observed = await readRecovery(f);
+    assert.equal(observed.value.editable,true,observed.value.reason);
+    assert.equal((await saveRecovery(f,observed.value.expected,{isBroken:false,rating:null})).status,200);
+    let saved=f.disk();
+    assert.equal(saved.feeds.A[0].rating,null);
+    assert.equal(saved.feeds.A[0].isBroken,false);
+    assert.deepEqual(saved.visionConfig,raw.visionConfig);
+    assert.deepEqual(saved.feedConfigs,raw.feedConfigs);
+    assert.deepEqual(saved.privatePhotoComments,raw.privatePhotoComments);
+    const subsequent=await f.patch({widgets:{qrcode:false}});
+    assert.equal(subsequent.status,200);
+    saved=f.disk();
+    assert.equal(saved.feeds.A[0].rating,null);
+    assert.deepEqual(saved.visionConfig,raw.visionConfig);
+    assert.deepEqual(saved.privatePhotoComments,raw.privatePhotoComments);
+  }, {raw});
+});
+
+for (const [choice, patch, rating] of [
+  ['keep', {isBroken:false}, 1], ['unrate', {isBroken:false,rating:null}, null],
+  ['rescore', {isBroken:false,rating:8}, 8]
+]) test(`explicit recovery can ${choice} a saved rating without touching other metadata`, () => withBadgeFixture(async f => {
+  const {response,value}=await readRecovery(f);
+  assert.equal(response.status,200); assert.equal(value.editable,true);
+  const saved=await saveRecovery(f,value.expected,patch);
+  assert.equal(saved.status,200); assert.equal(f.disk().feeds.A[0].rating,rating);
+  assert.equal(f.disk().feeds.A[0].isBroken,false);
+  assert.equal(f.disk().feeds.A[0].title,'Original');
+  assert.equal(f.h.captured.domain.collections.A[0].rating,rating);
+  const {buildBalancedFeed}=require('./domain/selectors.js');
+  const playable=buildBalancedFeed({selectedCategories:['A'],collections:f.h.captured.domain.collections,rng:()=>0});
+  assert.equal(playable.some(photo=>photo.url==='fixture-photo'),rating!==1,
+    'keeping a ban remains excluded; explicit unrate/rescore admits the photo to playback');
+  const legacy=await fetch(`${f.baseUrl}/api/photos`,{method:'PATCH',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({url:'fixture-photo',isBroken:false})});
+  assert.equal(legacy.ok,false,'legacy no-precondition path must not restore');
+}, {raw:recoveryRaw}));
+
+test('recovery refuses divergent current disk edits, a stale score, or a removed row', () => withBadgeFixture(async f => {
+  const first=await readRecovery(f); assert.equal(first.value.editable,true);
+  const changed=f.disk(); changed.feeds.A[0].title='New title'; fs.writeFileSync(f.jsonPath,JSON.stringify(changed));
+  const saved=await saveRecovery(f,first.value.expected); assert.equal(saved.status,409);
+  assert.equal(f.disk().feeds.A[0].title,'New title'); assert.equal(f.disk().feeds.A[0].isBroken,true);
+  changed.feeds.A[0].rating=9; fs.writeFileSync(f.jsonPath,JSON.stringify(changed));
+  const stale=await saveRecovery(f,first.value.expected,{isBroken:false,rating:null});
+  assert.equal(stale.status,409); assert.equal(f.disk().feeds.A[0].rating,9);
+  changed.feeds.A=[]; fs.writeFileSync(f.jsonPath,JSON.stringify(changed));
+  const absent=await saveRecovery(f,first.value.expected); assert.equal(absent.status,409);
+  assert.deepEqual(f.disk().feeds.A,[]);
+}, {raw:recoveryRaw}));
+
+test('recovery refuses mixed, missing, or ambiguous owner observations', async () => {
+  let providerRows=[];
+  await withBadgeFixture(async f => {
+    const initial=await readRecovery(f); assert.equal(initial.value.editable,true);
+    providerRows=[{url:'/api/google-photos/proxy/external',id:'external',identitySourceUrls:['fixture-photo']}];
+    const mixed=await saveRecovery(f,initial.value.expected);
+    assert.equal(mixed.status,409); assert.equal(f.disk().feeds.A[0].isBroken,true);
+    providerRows=null;
+    const unavailable=await saveRecovery(f,initial.value.expected);
+    assert.equal(unavailable.ok,false); assert.equal(f.disk().feeds.A[0].isBroken,true);
+  }, {raw:recoveryRaw,googleIdentityReader:()=>{if(providerRows===null)throw new Error('unavailable');return providerRows;}});
+  await withBadgeFixture(async f => {
+    const read=await readRecovery(f); assert.equal(read.value.editable,false);
+    const before=fs.readFileSync(f.jsonPath);
+    const response=await saveRecovery(f,read.value.expected);
+    assert.equal(response.status,409); assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+  }, {raw:{feeds:{A:[{url:'fixture-photo',rating:1,isBroken:true},{url:'fixture-photo',rating:7,isBroken:true}]}}});
+});
+
+test('recovery failure retains state and identical retry confirms durable save', () => withBadgeFixture(async f => {
+  const observed=await readRecovery(f), before=fs.readFileSync(f.jsonPath);
+  f.fail(true);
+  const failed=await saveRecovery(f,observed.value.expected,{isBroken:false,rating:null});
+  assert.equal(failed.ok,false); assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+  assert.equal(f.h.captured.domain.collections.A[0].rating,1);
+  f.fail(false);
+  const retry=await saveRecovery(f,observed.value.expected,{isBroken:false,rating:null});
+  assert.equal(retry.status,200); assert.equal(f.disk().feeds.A[0].rating,null);
+}, {raw:recoveryRaw}));
+
+test('a newer broken report invalidates an older recovery observation', () => withBadgeFixture(async f => {
+  const observed=await readRecovery(f);
+  assert.equal(observed.value.editable,true);
+  const response=await fetch(`${f.baseUrl}/api/photos`,{method:'PATCH',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({url:'fixture-photo',isBroken:true})});
+  assert.equal(response.status,200);
+  const stale=await saveRecovery(f,observed.value.expected,{isBroken:false,rating:null});
+  assert.equal(stale.status,409);
+  assert.equal(f.disk().feeds.A[0].isBroken,true);
+  assert.equal(f.disk().feeds.A[0].rating,1);
+}, {raw:recoveryRaw}));
+
+test('an identical recovery retry cannot erase a later broken report', () => withBadgeFixture(async f => {
+  const observed=await readRecovery(f), patch={isBroken:false,rating:null};
+  const saved=await saveRecovery(f,observed.value.expected,patch);
+  assert.equal(saved.status,200); assert.equal(f.disk().feeds.A[0].isBroken,false);
+  const broken=await fetch(`${f.baseUrl}/api/photos`,{method:'PATCH',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({url:'fixture-photo',isBroken:true})});
+  assert.equal(broken.status,200); assert.equal(f.disk().feeds.A[0].isBroken,true);
+  const retry=await saveRecovery(f,observed.value.expected,patch);
+  assert.equal(retry.status,409); assert.equal(f.disk().feeds.A[0].isBroken,true);
+  assert.equal(f.disk().feeds.A[0].rating,null);
+}, {raw:recoveryRaw}));
+
+test('a later ordinary settings save retains the safely restored photo and untouched metadata', () => withBadgeFixture(async f => {
+  const read=await readRecovery(f);
+  const saved=await saveRecovery(f,read.value.expected,{isBroken:false,rating:8});
+  assert.equal(saved.status,200);
+  const settings=await f.patch({theme:'Zen Retreat'});
+  assert.equal(settings.status,200);
+  assert.equal(f.disk().feeds.A[0].title,'Original');
+  assert.equal(f.disk().feeds.A[0].isBroken,false);
+  assert.equal(f.disk().feeds.A[0].rating,8);
+}, {raw:recoveryRaw}));
+
+test('recovery refuses lossy numbers, duplicate keys and fields lost by normalization', () => withBadgeFixture(async f => {
+  const observed=await readRecovery(f); assert.equal(observed.value.editable,true);
+  const original=fs.readFileSync(f.jsonPath,'utf8');
+  const changes=[
+    original.replace('{"feeds"', '{"large":9007199254740993,"feeds"'),
+    original.replace('{"feeds"', '{"feeds":{"Hidden":[]},"feeds"'),
+    original.replace('"title":"Original"', '"title":"Original","addedAt":"not-a-timestamp"')
+  ];
+  for (const raw of changes) {
+    assert.notEqual(raw,original);
+    fs.writeFileSync(f.jsonPath,raw);
+    const response=await saveRecovery(f,observed.value.expected,{isBroken:false,rating:null});
+    assert.equal(response.status,409); assert.equal(fs.readFileSync(f.jsonPath,'utf8'),raw);
+  }
+}, {raw:recoveryRaw}));
+
+test('a snapshot replacement requires a fresh recovery observation without changing the photo', () => withBadgeFixture(async f => {
+  const observed=await readRecovery(f);
+  const unrelated=await fetch(`${f.baseUrl}/api/photos`,{method:'PATCH',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({url:'unrelated-fixture-photo',isBroken:true})});
+  assert.equal(unrelated.status,200);
+  const stale=await saveRecovery(f,observed.value.expected,{isBroken:false,rating:null});
+  assert.equal(stale.status,409); assert.equal(f.disk().feeds.A[0].rating,1);
+  const refreshed=await readRecovery(f);
+  const saved=await saveRecovery(f,refreshed.value.expected,{isBroken:false,rating:null});
+  assert.equal(saved.status,200); assert.equal(f.disk().feeds.A[0].rating,null);
+}, {raw:{feeds:{A:[...recoveryRaw.feeds.A,{url:'unrelated-fixture-photo',rating:7,isBroken:true}]}}}));
+
+test('recovery refuses a retained provider base when the local URL has a render suffix', () => withBadgeFixture(async f => {
+  const url='https://lh3.googleusercontent.com/fixture-photo=w200';
+  const observed=await readRecovery(f,url); assert.equal(observed.value.editable,false);
+  const original=fs.readFileSync(f.jsonPath);
+  const response=await saveRecovery(f,observed.value.expected,{isBroken:false},url);
+  assert.equal(response.status,409); assert.deepEqual(fs.readFileSync(f.jsonPath),original);
+}, {raw:{feeds:{A:[{url:'https://lh3.googleusercontent.com/fixture-photo=w200',rating:1,isBroken:true}]}},
+  googleIdentityReader:()=>[{url:'/api/google-photos/proxy/id',identitySourceUrls:['https://LH3.GOOGLEUSERCONTENT.COM:443/fixture-photo=w400']}]}));
+
+test('recovery refuses a provider alias with repeated render suffixes', () => withBadgeFixture(async f => {
+  const url='https://lh3.googleusercontent.com/fixture-photo=w200=w2560-h1440';
+  const observed=await readRecovery(f,url); assert.equal(observed.value.editable,false);
+  const before=fs.readFileSync(f.jsonPath);
+  assert.equal((await saveRecovery(f,observed.value.expected,{isBroken:false,rating:null},url)).status,409);
+  assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+}, {raw:{feeds:{A:[{url:'https://lh3.googleusercontent.com/fixture-photo=w200=w2560-h1440',rating:1,isBroken:true}]}},
+  googleIdentityReader:()=>[{url:'/api/google-photos/proxy/id',identitySourceUrls:['https://lh3.googleusercontent.com/fixture-photo=w200']}]}));
+
+test('recovery does not conflate distinct provider query identities', () => withBadgeFixture(async f => {
+  const url='https://fixture.invalid/photo?id=second';
+  const observed=await readRecovery(f,url); assert.equal(observed.value.editable,true);
+}, {raw:{feeds:{A:[{url:'https://fixture.invalid/photo?id=second',rating:1,isBroken:true}]}},
+  googleIdentityReader:()=>[{url:'/api/google-photos/proxy/id',identitySourceUrls:['https://fixture.invalid/photo?id=first']}]}));
+
+test('recovery refuses saved fields that a later broad writer would lose', () => withBadgeFixture(async f => {
+  const observed=await readRecovery(f);
+  const changed=f.disk(); changed.feeds.A[0].source='curated';
+  f.h.captured.domain.collections.A[0].source='';
+  fs.writeFileSync(f.jsonPath,JSON.stringify(changed));
+  let response=await saveRecovery(f,observed.value.expected);
+  assert.equal(response.status,409); assert.equal(f.disk().feeds.A[0].source,'curated');
+  delete changed.feeds.A[0].source; delete f.h.captured.domain.collections.A[0].source;
+  changed.widgets={extra:'keep-me'}; fs.writeFileSync(f.jsonPath,JSON.stringify(changed));
+  response=await saveRecovery(f,observed.value.expected);
+  assert.equal(response.status,409); assert.equal(f.disk().widgets.extra,'keep-me');
+}, {raw:recoveryRaw}));
+
+test('recovery observation refuses an occurrence replaced at the same URL and index', () => withBadgeFixture(async f => {
+  const observed=await readRecovery(f);
+  const changed=f.disk(); changed.feeds.A[0].localReferenceId='replacement';
+  f.h.captured.domain.collections.A[0].localReferenceId='replacement';
+  fs.writeFileSync(f.jsonPath,JSON.stringify(changed));
+  const response=await saveRecovery(f,observed.value.expected,{isBroken:false,rating:null});
+  assert.equal(response.status,409);
+  assert.equal(f.disk().feeds.A[0].localReferenceId,'replacement');
+  assert.equal(f.disk().feeds.A[0].isBroken,true);
+}, {raw:{feeds:{A:[{url:'fixture-photo',rating:1,isBroken:true,localReferenceId:'original'}]}}}));
+
+test('recovery refuses an anonymous replacement with identical visible fields', () => withBadgeFixture(async f => {
+  const observed = await readRecovery(f);
+  const before = fs.readFileSync(f.jsonPath);
+  f.h.captured.domain.collections.A[0] = {...f.h.captured.domain.collections.A[0]};
+  const response = await saveRecovery(f, observed.value.expected, {isBroken:false,rating:null});
+  assert.equal(response.status,409);
+  assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+}, {raw:recoveryRaw}));
+
+test('recovery does not falsely confirm an anonymous replacement already in the requested state', () => withBadgeFixture(async f => {
+  const observed = await readRecovery(f);
+  const replacement = {...f.h.captured.domain.collections.A[0], isBroken:false, rating:null};
+  f.h.captured.domain.collections.A[0] = replacement;
+  const saved = f.disk(); saved.feeds.A[0] = {...saved.feeds.A[0],isBroken:false,rating:null};
+  fs.writeFileSync(f.jsonPath,JSON.stringify(saved));
+  const before = fs.readFileSync(f.jsonPath);
+  const response = await saveRecovery(f,observed.value.expected,{isBroken:false,rating:null});
+  assert.equal(response.status,409);
+  assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+}, {raw:recoveryRaw}));
+
+test('an exact committed recovery retry is accepted but cannot change its score', () => withBadgeFixture(async f => {
+  const observed = await readRecovery(f), patch = {isBroken:false,rating:null};
+  assert.equal((await saveRecovery(f,observed.value.expected,patch)).status,200);
+  assert.equal((await saveRecovery(f,observed.value.expected,patch)).status,200);
+  const before = fs.readFileSync(f.jsonPath);
+  assert.equal((await saveRecovery(f,observed.value.expected,{isBroken:false,rating:8})).status,409);
+  assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+}, {raw:recoveryRaw}));
+
+
+test('an in-place mutation cannot inherit a prior recovery observation', () => withBadgeFixture(async f => {
+  const observed = await readRecovery(f);
+  Object.assign(f.h.captured.domain.collections.A[0], {isBroken:false,rating:null});
+  const saved = f.disk(); Object.assign(saved.feeds.A[0], {isBroken:false,rating:null});
+  fs.writeFileSync(f.jsonPath,JSON.stringify(saved));
+  assert.equal((await saveRecovery(f,observed.value.expected,{isBroken:false,rating:null})).status,409);
+}, {raw:recoveryRaw}));
+
+test('a replacement after a recovery cannot inherit its exact-retry receipt', () => withBadgeFixture(async f => {
+  const observed = await readRecovery(f), patch = {isBroken:false,rating:null};
+  assert.equal((await saveRecovery(f,observed.value.expected,patch)).status,200);
+  f.h.captured.domain.collections.A[0] = {...f.h.captured.domain.collections.A[0]};
+  assert.equal((await saveRecovery(f,observed.value.expected,patch)).status,409);
+}, {raw:recoveryRaw}));
+
+test('screensaver HTTP accepts an already-inactive explicit off without accepting invalid input', async t => {
+  const initialState = { currentCategory: 'A', photosList: [], widgets: {}, poolPolicies: {},
+    searchKeywords: { A: [] }, feedConfigs: {}, excludedKeywords: [], screensaverActive: false };
+  const h = appFixture('test', { realEnvironment: true, realApp: true, realTransport: true,
+    realDispatcher: true, port: 0, initialState });
+  const app = h.exports.createApplication(); t.after(() => app.stopServer());
+  await new Promise(resolve => app.server.listen(0, resolve));
+  const url = `http://127.0.0.1:${app.server.address().port}/api/state/screensaver`;
+  const post = active => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: new URL(url).origin },
+    body: JSON.stringify({ active }) });
+  const off = await post(false);
+  assert.equal(off.status, 200); assert.equal((await off.json()).screensaverActive, false);
+  assert.equal((await post('false')).status, 400);
+});
+
+test('screensaver HTTP retries an owned kiosk kill that previously threw', async t => {
+  const { createKioskControlRuntime } = require('./runtime/kioskControl.js');
+  const state = { currentCategory: 'A', photosList: [], widgets: {}, poolPolicies: {},
+    searchKeywords: { A: [] }, feedConfigs: {}, excludedKeywords: [], screensaverActive: true };
+  let kills = 0;
+  const kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0, isServerListening: () => true,
+    setCpuGovernor: async () => {}, launchChromiumKiosk: (_p, _m, onExit) => ({ kill() {
+      if (++kills === 1) throw new Error('fixture kill failed');
+      onExit(); return true;
+    } }) });
+  kiosk.launchKioskBrowser(true); await new Promise(setImmediate);
+  const h = appFixture('test', { realEnvironment: true, realApp: true, realTransport: true,
+    realDispatcher: true, port: 0, initialState: state, kioskRuntime: kiosk });
+  const app = h.exports.createApplication(); t.after(() => app.stopServer());
+  await new Promise(resolve => app.server.listen(0, resolve));
+  const url = `http://127.0.0.1:${app.server.address().port}/api/state/screensaver`;
+  const off = () => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: new URL(url).origin },
+    body: JSON.stringify({ active: false }) });
+  assert.equal((await off()).status, 500); assert.equal(kills, 1);
+  assert.equal((await off()).status, 200); assert.equal(kills, 2);
+});
+
+test('application stop awaits real kiosk-owner close and refuses restart of disposed lifetime', async () => {
+  const { createKioskControlRuntime } = require('./runtime/kioskControl.js');
+  const state = { screensaverActive: true }; let close, kills = 0;
+  const kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0,
+    isServerListening: () => true, setCpuGovernor: async () => {}, stopTimeoutMs: 1000,
+    launchChromiumKiosk: (_p, _m, onExit) => { close = onExit; return { kill() { kills++; return true; } }; } });
+  kiosk.launchKioskBrowser(true); await flush();
+  const h = appFixture('production', { initialState: state, kioskRuntime: kiosk });
+  const app = h.exports.createApplication(); app.startServer();
+  let finished = false; const stopping = app.stopServer().then(() => { finished = true; });
+  await flush();
+  assert.equal(kills, 1); assert.equal(finished, false);
+  assert.equal(state.screensaverActive, true); assert.equal(kiosk.isBrowserRunning(), true);
+  close(); await stopping;
+  assert.equal(state.screensaverActive, false); assert.equal(kiosk.isBrowserRunning(), false);
+  assert.throws(() => app.startServer(), /stopped.*fresh lifetime/);
+});
+
+test('timed-out application stop remains retryable and retains its kiosk handle', async () => {
+  const { createKioskControlRuntime } = require('./runtime/kioskControl.js');
+  const state = { screensaverActive: true }; let close, kills = 0, launches = 0;
+  const kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0,
+    isServerListening: () => true, setCpuGovernor: async () => {}, stopTimeoutMs: 20,
+    launchChromiumKiosk: (_p, _m, onExit) => { launches++; close = onExit; return { kill() { kills++; return true; } }; } });
+  kiosk.launchKioskBrowser(true); await flush();
+  const h = appFixture('production', { initialState: state, kioskRuntime: kiosk });
+  const app = h.exports.createApplication(); app.startServer();
+  await assert.rejects(app.stopServer(), error => error instanceof AggregateError && /close timed out/.test(error.errors[0].message));
+  assert.equal(kiosk.isBrowserRunning(), true); assert.equal(state.screensaverActive, true);
+  const retry = app.stopServer(); await flush();
+  assert.equal(kills, 2); assert.equal(launches, 1);
+  close(); await retry;
+  assert.equal(kiosk.isBrowserRunning(), false); assert.equal(state.screensaverActive, false);
+});
+
+
+test('real HTTP and owner close the synthetic kiosk even when external cache reads fail', async t => {
+  const { createKioskControlRuntime } = require('./runtime/kioskControl.js');
+  const state = { currentCategory: 'A', photosList: [], widgets: {}, poolPolicies: {},
+    searchKeywords: { A: [] }, feedConfigs: {}, excludedKeywords: [], screensaverActive: true };
+  let cacheFailed = false, cacheReads = 0, close, signal;
+  const signalled = new Promise(resolve => { signal = resolve; });
+  const h = appFixture('test', { realEnvironment: true, realApp: true, realTransport: true, realDispatcher: true,
+    port: 0, initialState: state, failAt: { googleCacheRead: () => { cacheReads++; if (cacheFailed) throw new Error('fixture cache failed'); } },
+    kioskFactory: options => createKioskControlRuntime({ ...options, log: quiet, setCpuGovernor: async () => {},
+      launchChromiumKiosk: (_port, _mode, onExit) => { close = onExit; return { kill() { signal(); return true; } }; } }) });
+  const app = h.exports.createApplication(); t.after(() => app.stopServer());
+  await new Promise(resolve => app.server.listen(0, resolve));
+  h.captured.domain.launchKioskBrowser(true); await flush();
+  const feed = [{ url: 'fixture', retained: { value: 1 } }]; state.photosList = feed;
+  cacheReads = 0; cacheFailed = true;
+  const root = `http://127.0.0.1:${app.server.address().port}`;
+  const off = fetch(root + '/api/state/screensaver', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: root }, body: JSON.stringify({ active: false }) });
+  await signalled; assert.equal(state.screensaverActive, true);
+  close(); const response = await off;
+  assert.equal(response.status, 200); const body = await response.json();
+  assert.equal(body.screensaverActive, false); assert.equal(body.state.runtime.screensaverActive, false);
+  assert.equal(body.state.runtime.browserRunning, false); assert.equal(cacheReads, 0);
+  assert.equal(state.photosList, feed, 'display path preserves the feed owner');
+});
+
+
+test('actual idle publication survives cache-context failure and normal behavior recovers', async t => {
+  const { createKioskControlRuntime } = require('./runtime/kioskControl.js');
+  const { createIdleDaemonRuntime } = require('./runtime/idleDaemon.js');
+  const state = { currentCategory: 'A', photosList: [], widgets: {}, poolPolicies: {},
+    searchKeywords: { A: [] }, feedConfigs: {}, excludedKeywords: [], screensaverActive: false, inactivityTimeout: 1000 };
+  let cacheFailed = false, cacheReads = 0, idleMs = 2000, idle, launches = 0;
+  const h = appFixture('test', { realDispatcher: true, initialState: state,
+    failAt: { googleCacheRead: () => { cacheReads++; if (cacheFailed) throw new Error('fixture cache unavailable'); } },
+    kioskFactory: options => createKioskControlRuntime({ ...options, log: quiet, setCpuGovernor: async () => {},
+      launchChromiumKiosk: (_port, _mode, close) => { launches++; return { kill() { close(); return true; } }; } }),
+    idleFactory: options => { idle = createIdleDaemonRuntime({ ...options, log: quiet, getIdleTime: async () => idleMs,
+      isAudioPlaying: async () => false, isSessionInhibited: async () => false }); return idle; } });
+  const app = h.exports.createApplication(); app.server.listen(0); t.after(() => app.stopServer());
+  const feed = [{ url: 'fixture', retained: { value: 1 } }]; state.photosList = feed;
+  cacheFailed = true;
+  assert.throws(() => h.captured.actualDispatcher.broadcastStateSync(), /fixture cache unavailable/, 'negative control: the full context really fails');
+  const readsBefore = cacheReads;
+  await idle.tick(); await idle.tick(); await idle.tick(); await flush();
+  const emitted = () => h.effects.filter(([name, event]) => name === 'emit' && event === 'state-sync').map(([, , value]) => value);
+  assert.equal(launches, 1); assert.equal(state.screensaverActive, true);
+  assert.equal(cacheReads, readsBefore, 'idle publication uses no unrelated cache context');
+  assert.equal(emitted().at(-1).screensaverActive, true);
+  assert.equal(emitted().at(-1).runtime.browserRunning, true);
+  assert.equal(state.photosList, feed, 'idle publication preserves the feed owner');
+  cacheFailed = false; h.captured.actualDispatcher.broadcastStateSync();
+  idleMs = 0; await idle.tick(); await flush();
+  assert.equal(state.screensaverActive, false); assert.equal(emitted().at(-1).screensaverActive, false);
+  await idle.tick(); // Observe continued recent activity after the owner's suppression.
+  idleMs = 2000; await idle.tick(); await idle.tick(); await idle.tick(); await flush();
+  assert.equal(launches, 2); assert.equal(emitted().at(-1).screensaverActive, true);
+});
+
+test('local preparation keeps a published reference coherent when inventory COMMIT is unconfirmed', async t => {
+  const os=require('node:os'),{DatabaseSync}=require('node:sqlite');
+  const codec=require('./config/collectionsCodec.js'),manualStore=require('./services/manualFeedStore.js');
+  for (const mode of ['before','after']) await t.test(mode,async t=>{
+    const previous=process.env.NODE_ENV;delete process.env.NODE_ENV;
+    const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-local-inventory-'));
+    const jsonPath=path.join(directory,'collections.json'),url='https://fixture.invalid/synthetic-local';
+    const collections={A:[{url,rating:6}]};
+    const source=JSON.stringify({feeds:collections,extension:{keep:'synthetic'},privatePhotoComments:{version:1,entries:{}}});
+    fs.writeFileSync(jsonPath,source);
+    const db=new DatabaseSync(':memory:');let failure=null,failed=0;
+    const adapter={
+      exec(sql){if(sql==='COMMIT' && failure){const kind=failure;failure=null;failed++;if(kind==='after')db.exec(sql);throw new Error('synthetic inventory acknowledgement failure');}return db.exec(sql);},
+      prepare(...args){return db.prepare(...args);}
+    };
+    const store=manualStore.initializeManualFeedStore(adapter);store.close=()=>db.close();
+    const manualStoreAdapter={...manualStore,openPrivateManualFeedStore:()=>store};
+    const h=appFixture('test',{realTransport:true,realApp:true,port:0,realPlayback:true,manualStoreAdapter,
+      extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
+      snapshotLoader:()=>({collections,persistedState:{}}),googleIdentityReader:()=>[],
+      curationCodec:{
+        prepareLocalReference:(options,selection)=>codec.prepareLocalReference({...options,jsonPath},selection),
+        readPhotoCuration:options=>codec.readPhotoCuration({...options,jsonPath}),
+        occurrenceRuntimeFeeds:codec.occurrenceRuntimeFeeds
+      }});
+    const app=h.exports.createApplication();
+    t.after(async()=>{try{await app.stopServer();}finally{fs.rmSync(directory,{recursive:true,force:true});
+      if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;}});
+    await new Promise(resolve=>app.server.listen(0,resolve));
+    const origin='http://127.0.0.1:'+app.server.address().port;
+    const prepare=()=>fetch(origin+'/api/admin/manual-feeds/prepare-local-selection',{
+      method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({scope:'local:A',url})
+    });
+    failure=mode;
+    const first=await prepare();assert.equal(first.status,503);assert.equal(failed,1);
+    const saved=fs.readFileSync(jsonPath,'utf8'),row=JSON.parse(saved).feeds.A[0];
+    assert.match(row.localReferenceId,/^[0-9a-f-]{36}$/);
+    assert.equal(saved.replace(',"localReferenceId": "'+row.localReferenceId+'"',''),source);
+    assert.equal(collections.A[0].localReferenceId,row.localReferenceId,'published disk reference must also reach runtime');
+    assert.equal(db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n,0);
+
+    const changed=JSON.parse(saved);changed.feeds.A[0].rating=9;
+    const newer=JSON.stringify(changed);fs.writeFileSync(jsonPath,newer);
+    assert.equal((await prepare()).status,409,'a newer disk-only edit is not overwritten');
+    assert.equal(fs.readFileSync(jsonPath,'utf8'),newer);
+    collections.A[0].rating=9;
+    const retry=await prepare();assert.equal(retry.status,200);
+    const confirmed=await retry.json();assert.equal(confirmed.reference.id,row.localReferenceId);
+    assert.equal(fs.readFileSync(jsonPath,'utf8'),newer,'retry reuses the reference and preserves newer data');
+    assert.equal(db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n,0);
+  });
+});
+
+test('explicit duplicate local choice binds owner, row and raw bytes through real app HTTP and SQLite', async t => {
+  const os=require('node:os'),{DatabaseSync}=require('node:sqlite'),{randomUUID}=require('node:crypto');
+  const codec=require('./config/collectionsCodec.js'),manualStore=require('./services/manualFeedStore.js');
+  const previous=process.env.NODE_ENV;delete process.env.NODE_ENV;
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-duplicate-choice-'));
+  const jsonPath=path.join(directory,'collections.json'),url='https://fixture.invalid/shared';
+  const source='{"extension":{"opaque":9007199254740993,"nested":{"v":1,"v":2}},"feeds":{"A":[{"url":"'+url+'","rating":4},{"url":"'+url+'","rating":2}],"B":[{"url":"'+url+'","rating":8}]},"privatePhotoComments":{"version":1,"entries":{"url:'+url+'":"private synthetic comment"}}}';
+  fs.writeFileSync(jsonPath,source);
+  const collections=JSON.parse(source).feeds,db=new DatabaseSync(':memory:');
+  const store=manualStore.initializeManualFeedStore(db);store.close=()=>db.close();
+  let alias=false;
+  const h=appFixture('test',{realTransport:true,realApp:true,realEnvironment:true,port:0,realPlayback:true,
+    manualStoreAdapter:{...manualStore,openPrivateManualFeedStore:()=>store},
+    extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
+    snapshotLoader:()=>({collections,persistedState:{}}),
+    googleIdentityReader:()=>alias?[{id:'external-fixture',url:'https://fixture.invalid/other',identitySourceUrls:[url]}]:[],
+    curationCodec:{
+      prepareLocalReference:(options,selection)=>codec.prepareLocalReference({...options,jsonPath},selection),
+      readPhotoCuration:options=>codec.readPhotoCuration({...options,jsonPath}),
+      occurrenceRuntimeFeeds:codec.occurrenceRuntimeFeeds
+    }});
+  const app=h.exports.createApplication();
+  t.after(async()=>{try{await app.stopServer();}finally{fs.rmSync(directory,{recursive:true,force:true});
+    if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;}});
+  await new Promise(resolve=>app.server.listen(0,resolve));
+  const origin='http://127.0.0.1:'+app.server.address().port,headers={Origin:origin,'Content-Type':'application/json'};
+  const post=(suffix,body)=>fetch(origin+'/api/admin/manual-feeds'+suffix,{method:'POST',headers,body:JSON.stringify(body)});
+  const observe=async()=>{
+    const response=await fetch(origin+'/api/admin/photo-occurrence?url='+encodeURIComponent(url));
+    assert.equal(response.status,200);assert.match(response.headers.get('cache-control'),/no-store/);
+    return response.json();
+  };
+  const token=(view,pool,index)=>{
+    const row=view.occurrences.find(item=>item.pool===pool && item.index===index);assert.ok(row);
+    return {index:row.index,expected:row.expected,savedExpected:row.savedExpected,rawExpected:view.rawExpected};
+  };
+  const view=await observe();assert.equal(view.editable,true);assert.equal(view.count,3);
+  assert(!JSON.stringify(view).includes('private synthetic comment'),'private comment is not in the observation');
+  const choice=token(view,'A',1),body={scope:'local:A',url,occurrence:choice};
+  assert.equal((await post('/prepare-local-selection',{scope:'local:A',url})).status,409,'old clients still refuse ambiguous URLs');
+  assert.equal((await post('/prepare-local-selection',{...body,scope:'local:B'})).status,409);
+  assert.equal((await post('/prepare-local-selection',{...body,occurrence:{...choice,expected:'0'.repeat(64)}})).status,409);
+  fs.writeFileSync(jsonPath,source+' ');
+  assert.equal((await post('/prepare-local-selection',body)).status,409,'raw-only edit invalidates the selection');
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),source+' ');
+  fs.writeFileSync(jsonPath,source);
+  alias=true;
+  assert.equal((await post('/prepare-local-selection',body)).status,409,'a later observed external alias refuses assignment');
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),source);
+  alias=false;
+  const result=await post('/prepare-local-selection',body);assert.equal(result.status,200);
+  const prepared=await result.json(), id=prepared.reference.id, saved=fs.readFileSync(jsonPath,'utf8');
+  assert.match(id,/^[0-9a-f-]{36}$/);
+  assert.equal(saved.replace(',"localReferenceId": "'+id+'"',''),source,'all other bytes survive');
+  assert.equal(collections.A[1].localReferenceId,id);assert.equal(collections.A[0].localReferenceId,undefined);
+  assert.equal(collections.B[0].localReferenceId,undefined);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n,0,'preparing creates no feed');
+  const fresh=await observe(), reused=await post('/prepare-local-selection',{...body,occurrence:token(fresh,'A',1)});
+  assert.equal(reused.status,200);assert.deepEqual((await reused.json()).reference,prepared.reference);
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),saved,'reuse does not rewrite');
+  const payload={requestId:randomUUID(),name:'Synthetic duplicate choice',members:[prepared.reference]};
+  const preview=await post('/preview',payload);assert.equal(preview.status,200);
+  const observed=await preview.json();assert.equal(observed.canCreate,true);
+  assert.equal(observed.revision.split('.').at(-1),prepared.sourceExpected,'preview preserves the chosen source observation');
+  assert(!JSON.stringify(observed).includes('private synthetic comment'));
+  const created=await post('',{...payload,expected:observed.revision});assert.equal(created.status,201);
+  const feed=await created.json();
+  const selected=await post('/resolve-manual-selection',{id:feed.id,url});
+  assert.equal(selected.status,200);const selectedBody=await selected.json();
+  assert.deepEqual(selectedBody.reference,prepared.reference);assert.match(selectedBody.sourceExpected,/^[a-f0-9]{64}$/);
+  const displayed=await post('/resolve-manual-selection',{id:feed.id,url,includeObservation:true});
+  assert.equal(displayed.status,200);const displayedBody=await displayed.json();
+  assert.equal(displayedBody.sourceExpected,selectedBody.sourceExpected);
+  assert.deepEqual(displayedBody.observation,{pool:'A',position:1});
+  const additional=Array.from({length:21},()=>({url,rating:4}));
+  const later=JSON.parse(saved);later.feeds.A.unshift(...additional);fs.writeFileSync(jsonPath,JSON.stringify(later));
+  collections.A.unshift(...additional);
+  const laterChoice=await post('/resolve-manual-selection',{id:feed.id,url,includeObservation:true});
+  assert.equal(laterChoice.status,200,'a saved ID stays manageable after moving past the bounded review list');
+  const laterBody=await laterChoice.json();assert.deepEqual(laterBody.reference,prepared.reference);
+  assert.deepEqual(laterBody.observation,{pool:'A',position:22});assert.notEqual(laterBody.sourceExpected,displayedBody.sourceExpected);
+  const another={requestId:randomUUID(),name:'Stale source observation',members:[prepared.reference]};
+  const laterPreview=await (await post('/preview',another)).json();
+  const staleRevision=laterPreview.revision.slice(0,laterPreview.revision.lastIndexOf('.')+1)+displayedBody.sourceExpected;
+  assert.equal((await post('',{...another,expected:staleRevision})).status,409,'old source stamp cannot create a feed after the row moved');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n,1);
+});
+
+test('explicit duplicate choice remains reviewable after unconfirmed inventory COMMIT', async t => {
+  const os=require('node:os'),{DatabaseSync}=require('node:sqlite');
+  const codec=require('./config/collectionsCodec.js'),manualStore=require('./services/manualFeedStore.js');
+  for (const mode of ['before','after']) await t.test(mode,async t=>{
+    const previous=process.env.NODE_ENV;delete process.env.NODE_ENV;
+    const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-choice-commit-'));
+    const jsonPath=path.join(directory,'collections.json'),url='https://fixture.invalid/duplicate';
+    const collections={A:[{url,rating:6},{url,rating:3}],B:[{url,rating:8}]};
+    const source=JSON.stringify({feeds:collections,extension:{keep:'synthetic'},privatePhotoComments:{version:1,entries:{}}});
+    fs.writeFileSync(jsonPath,source);
+    const db=new DatabaseSync(':memory:');let failure=null;
+    const adapter={
+      exec(sql){if(sql==='COMMIT' && failure){const kind=failure;failure=null;if(kind==='after')db.exec(sql);throw new Error('synthetic inventory failure');}return db.exec(sql);},
+      prepare(...args){return db.prepare(...args);}
+    };
+    const store=manualStore.initializeManualFeedStore(adapter);store.close=()=>db.close();
+    const h=appFixture('test',{realTransport:true,realApp:true,realEnvironment:true,port:0,realPlayback:true,
+      manualStoreAdapter:{...manualStore,openPrivateManualFeedStore:()=>store},
+      extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
+      snapshotLoader:()=>({collections,persistedState:{}}),googleIdentityReader:()=>[],
+      curationCodec:{
+        prepareLocalReference:(options,selection)=>codec.prepareLocalReference({...options,jsonPath},selection),
+        readPhotoCuration:options=>codec.readPhotoCuration({...options,jsonPath}),
+        occurrenceRuntimeFeeds:codec.occurrenceRuntimeFeeds
+      }});
+    const app=h.exports.createApplication();
+    t.after(async()=>{try{await app.stopServer();}finally{fs.rmSync(directory,{recursive:true,force:true});
+      if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;}});
+    await new Promise(resolve=>app.server.listen(0,resolve));
+    const origin='http://127.0.0.1:'+app.server.address().port,headers={Origin:origin,'Content-Type':'application/json'};
+    const observe=async()=>{
+      const v=await (await fetch(origin+'/api/admin/photo-occurrence?url='+encodeURIComponent(url))).json();
+      const row=v.occurrences.find(item=>item.pool==='A' && item.index===1);
+      return {index:row.index,expected:row.expected,savedExpected:row.savedExpected,rawExpected:v.rawExpected};
+    };
+    const prepare=occurrence=>fetch(origin+'/api/admin/manual-feeds/prepare-local-selection',{
+      method:'POST',headers,body:JSON.stringify({scope:'local:A',url,occurrence})
+    });
+    const reviewed=await observe();failure=mode;
+    assert.equal((await prepare(reviewed)).status,503);
+    const saved=fs.readFileSync(jsonPath,'utf8'),id=JSON.parse(saved).feeds.A[1].localReferenceId;
+    assert.match(id,/^[0-9a-f-]{36}$/);assert.equal(collections.A[1].localReferenceId,id);
+    assert.equal(saved.replace(',"localReferenceId": "'+id+'"',''),source);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n,0);
+    assert.equal((await prepare(reviewed)).status,409,'the original raw/row observations are stale');
+    const fresh=await observe(),confirmed=await prepare(fresh);assert.equal(confirmed.status,200);
+    assert.equal((await confirmed.json()).reference.id,id,'a deliberate fresh review reuses the existing ID');
+    assert.equal(fs.readFileSync(jsonPath,'utf8'),saved);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n,0);
+  });
+});
+
+
+test('Picker review local owner returns proxy IDs only while saved and runtime collections match',t=>{
+  const directory=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'lumina-review-local-owner-'));
+  const jsonPath=path.join(directory,'collections.json'),codec=require('./config/collectionsCodec.js');
+  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  const h=appFixture('test',{curationCodec:{readPhotoCuration:options=>codec.readPhotoCuration({...options,jsonPath}),
+    occurrenceRuntimeFeeds:codec.occurrenceRuntimeFeeds}});
+  h.exports.createApplication();
+  const collections=h.captured.routes.collections;
+  collections.A=[{url:'/api/google-photos/media/LOCAL%5fID?w=64'},{url:'https://other.invalid/api/google-photos/media/ABSOLUTE?w=64'},{url:'https://example.invalid/elsewhere'}];
+  fs.writeFileSync(jsonPath,JSON.stringify({feeds:collections}));const before=fs.readFileSync(jsonPath);
+  assert.deepEqual([...h.captured.routes.readLocalGoogleIdsForReview()],['LOCAL_ID','ABSOLUTE']);
+  assert.deepEqual(fs.readFileSync(jsonPath),before,'observation does not write the local owner');
+  fs.writeFileSync(jsonPath,JSON.stringify({feeds:{A:[{url:'/different'}]}}));const changed=fs.readFileSync(jsonPath);
+  assert.throws(()=>h.captured.routes.readLocalGoogleIdsForReview(),/Local review owner unavailable/);
+  assert.deepEqual(fs.readFileSync(jsonPath),changed);
 });

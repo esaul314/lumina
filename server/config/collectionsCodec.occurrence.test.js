@@ -304,7 +304,7 @@ test('initial stage and link failures do not publish partial data or leave owned
   }
 });
 
-test('uncertain initial cleanup keeps committed data and a fresh load can recover', t => {
+test('initial cleanup retry succeeds and a fresh load can recover', t => {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-initial-cleanup-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const jsonPath=path.join(dir,'collections.json'), options={jsonPath,defaultCollections:{A:[{url:'seed'}]},
@@ -314,7 +314,8 @@ test('uncertain initial cleanup keeps committed data and a fresh load can recove
     if (++calls === 1) throw new Error('cleanup unconfirmed');
     return fs.rmSync(...args);
   }};
-  assert.throws(()=>require('./collectionsCodec.js').createInitialCollectionsSnapshot(jsonPath,snapshot,fsImpl),/cleanup unconfirmed/);
+  require('./collectionsCodec.js').createInitialCollectionsSnapshot(jsonPath,snapshot,fsImpl);
+  assert.equal(calls,2);
   assert.equal(loadCollectionsSnapshot(options).collections.A[0].url,'seed');
   assert.equal(loadCollectionsSnapshot(options).needsInitialFile,undefined);
   assert.deepEqual(fs.readdirSync(dir),['collections.json']);
@@ -703,6 +704,21 @@ test('local reference assignment refuses stale, incomplete, mixed, malformed or 
   }
 });
 
+test('crawl identity-tree observation refuses ambiguous raw keys and duplicate local IDs',()=>{
+  const {isValidLocalReferenceTree}=require('./collectionsCodec.js');
+  const valid=Buffer.from('{"feeds":{"A":[{"url":"same","localReferenceId":"one"}],"B":[{"url":"other"}]}}');
+  assert.equal(isValidLocalReferenceTree(valid,JSON.parse(valid).feeds),true);
+  for(const source of [
+    '{"feeds":{"A":[{"url":"same"}]},"feeds":{"A":[{"url":"same"}]}}',
+    '{"feeds":{"A":[{"url":"same"}],"A":[{"url":"same"}]}}',
+    '{"feeds":{"A":[{"url":"other","url":"same"}]}}',
+    '{"feeds":{"A":[{"url":"same","localReferenceId":"hidden","localReferenceId":"visible"}]}}',
+    '{"feeds":{"A":[{"url":"a","localReferenceId":"same"}],"B":[{"url":"b","localReferenceId":"same"}]}}'
+  ]) assert.equal(isValidLocalReferenceTree(Buffer.from(source),JSON.parse(source).feeds),false);
+  assert.equal(isValidLocalReferenceTree(Buffer.from([0xff]),{}),false);
+  assert.equal(isValidLocalReferenceTree('not a buffer',{}),false);
+});
+
 test('local reference assignment refuses ambiguous JSON ownership keys and invalid UTF-8',t=>{
   const {assignLocalReference}=require('./collectionsCodec.js'), f=localReferenceFixture(t);
   const {observeOccurrence,observeSavedDocument}=require('../domain/occurrenceCuration.js');
@@ -791,6 +807,258 @@ test('local reference assignment refuses a disguised Google proxy and duplicate 
   });
 });
 
+test('observed duplicate local reference survives quiescent JSON and SQLite restore', t => {
+  const { DatabaseSync } = require('node:sqlite');
+  const { spawnSync } = require('node:child_process');
+  const { assignLocalReference } = require('./collectionsCodec.js');
+  const { initializeManualFeedStore } = require('../services/manualFeedStore.js');
+  const { observeSavedDocument } = require('../domain/occurrenceCuration.js');
+  const { resolveManualMembers } = require('../domain/manualFeedIdentity.js');
+  const f = localReferenceFixture(t), dir = path.dirname(f.jsonPath);
+  const source = f.source.replace('"privatePhotoComments":{"version":1,"entries":{}}',
+    '"privatePhotoComments":{"version":1,"entries":{"url:same":"synthetic private comment"}}');
+  assert.notEqual(source, f.source);
+  fs.writeFileSync(f.jsonPath,source);
+  const request = {...f.request,savedExpected:observeSavedDocument(Buffer.from(source))};
+  const dbPath = path.join(dir,'feeds.db'), db = new DatabaseSync(dbPath);
+  db.exec('PRAGMA journal_mode=DELETE');
+  const store = initializeManualFeedStore(db);
+  const contender = new DatabaseSync(dbPath);
+  let first, second;
+  try {
+    contender.exec('PRAGMA busy_timeout=0');
+    const options = {...f.options,externalCollections:{'Google Photos':[{id:'other-google',url:'other-url'}]}};
+    const mixed = store.withLocalReferenceInventory(inventory => assignLocalReference({
+      ...options,referenceInventory:inventory,externalCollections:{'Google Photos':[{id:'other-google',url:'same'}]}
+    },request));
+    assert.equal(mixed,null,'mixed external ownership cannot be assigned');
+    const stale = structuredClone(f.feeds); stale.B[0].rating=9;
+    const changed = store.withLocalReferenceInventory(inventory => assignLocalReference({
+      ...options,referenceInventory:inventory,collections:stale
+    },request));
+    assert.equal(changed,null,'a newer duplicate row invalidates the whole observation');
+    assert.equal(fs.readFileSync(f.jsonPath,'utf8'),source);
+    const assigned = store.withLocalReferenceInventory(inventory => {
+      assert.throws(() => contender.exec('BEGIN IMMEDIATE'), /locked|busy/i);
+      return assignLocalReference({...options,referenceInventory:inventory},request);
+    });
+    assert.equal(assigned.status,'assigned');
+    const assignedRaw = fs.readFileSync(f.jsonPath,'utf8');
+    assert.equal(assignedRaw.replace(',"localReferenceId": "'+f.id+'"',''),source);
+    const ref = {source:'local',id:f.id};
+    const resolves = () => resolveManualMembers([ref],{local:{status:'available',collections:assigned.collections}})[0]?.status === 'resolved';
+    db.exec("CREATE TRIGGER reject_feed BEFORE INSERT ON manual_feeds BEGIN SELECT RAISE(ABORT, 'synthetic feed failure'); END");
+    assert.throws(() => store.create({requestId:'1d850243-3496-41ed-872b-33845b0980e2',name:'first',members:[ref]},resolves), /synthetic feed failure/);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n,0);
+    assert.equal(fs.readFileSync(f.jsonPath,'utf8'),assignedRaw,'a later feed failure does not roll back the assigned source reference');
+    db.exec('DROP TRIGGER reject_feed');
+    first=store.create({requestId:'1d850243-3496-41ed-872b-33845b0980e2',name:'first',members:[ref]},resolves);
+    second=store.create({requestId:'1a850243-3496-41ed-872b-33845b0980e2',name:'second',members:[ref]},resolves);
+  } finally { try { contender.close(); } finally { db.close(); } }
+  const restoredJson=path.join(dir,'restored.json'),restoredDb=path.join(dir,'restored.db');
+  fs.copyFileSync(f.jsonPath,restoredJson); fs.copyFileSync(dbPath,restoredDb);
+  const script = [
+    "const assert=require('node:assert/strict'),fs=require('node:fs');",
+    "const {DatabaseSync}=require('node:sqlite');",
+    "const {initializeManualFeedStore}=require('./server/services/manualFeedStore.js');",
+    "const {resolveManualMembers}=require('./server/domain/manualFeedIdentity.js');",
+    "const {createPhotoCommentStore}=require('./server/services/photoComments.js');",
+    "const [jsonPath,dbPath,first,second,id]=process.argv.slice(1), raw=fs.readFileSync(jsonPath,'utf8'), doc=JSON.parse(raw);",
+    "const db=new DatabaseSync(dbPath), store=initializeManualFeedStore(db);",
+    "for(const feedId of [first,second]) {const members=store.read(feedId).members; assert.deepEqual(members,[{source:'local',id}]); const row=resolveManualMembers(members,{local:{status:'available',collections:doc.feeds}})[0]; assert.equal(row.status,'resolved'); assert.deepEqual(row.observation,{pool:'A',position:0});}",
+    "const missing=structuredClone(doc.feeds); delete missing.A[0].localReferenceId; assert.equal(resolveManualMembers([{source:'local',id}],{local:{status:'available',collections:missing}})[0].status,'missing');",
+    "assert.equal(doc.feeds.A[0].rating,4); assert.equal(doc.feeds.B[0].rating,8); assert.equal(doc.feeds.B[0].localReferenceId,undefined);",
+    "assert.equal(createPhotoCommentStore({jsonPath}).read({url:'same'}).comment,'synthetic private comment');",
+    "assert.ok(raw.includes('\\\"nested\\\":{\\\"k\\\":1,\\\"k\\\":2}')); db.close();"
+  ].join('\n');
+  const child=spawnSync(process.execPath,['-e',script,restoredJson,restoredDb,first.id,second.id,f.id],
+    {cwd:path.resolve(__dirname,'../..'),encoding:'utf8',timeout:15000});
+  assert.equal(child.status,0,child.stderr);
+});
+
+
+test('duplicate occurrence custody survives lost acknowledgement and a fenced quiescent snapshot', async t => {
+  const {spawn,spawnSync}=require('node:child_process'),{once}=require('node:events');
+  const readline=require('node:readline');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-occurrence-custody-'));
+  const jsonPath=path.join(dir,'collections.json'), dbPath=path.join(dir,'feeds.db');
+  const cachePath=path.join(dir,'google-cache.json'), lockPath=path.join(dir,'writer.lock');
+  const restoreDir=path.join(dir,'restored');
+  const source='{"extension":{"big":9007199254740993,"nested":{"k":1,"k":2}},"feeds":{"A":[{"url":"same","rating":4}],"B":[{"url":"same","rating":8}]},"privatePhotoComments":{"version":1,"entries":{"url:same":"synthetic private comment"}}}';
+  const cache='[{"id":"synthetic-google","googleBaseUrl":"https://fixture.invalid/other"}]';
+  fs.writeFileSync(jsonPath,source);fs.writeFileSync(cachePath,cache);fs.mkdirSync(restoreDir);
+  let owner,ownerDone,lines;
+  const bounded=(promise,ms,message)=>{
+    let timer;
+    return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(message)),ms);})])
+      .finally(()=>clearTimeout(timer));
+  };
+  t.after(async()=>{
+    lines?.close();
+    if (owner?.pid && owner.exitCode===null && owner.signalCode===null) {
+      try { process.kill(-owner.pid,'SIGKILL'); } catch (error) { if(error.code!=='ESRCH')throw error; }
+      try { await bounded(ownerDone,3000,'Synthetic owner termination not confirmed; fixture retained.'); }
+      catch (error) { owner.stdin.destroy();owner.stdout.destroy();owner.stderr.destroy();owner.unref();throw error; }
+    }
+    fs.rmSync(dir,{recursive:true,force:true});
+  });
+  const ownerScript=[
+    'delete process.env.NODE_ENV;',
+    "const fs=require('node:fs'),assert=require('node:assert/strict'),{DatabaseSync}=require('node:sqlite');",
+    "const {acquireWriterOwnership}=require('./server/runtime/writerOwnership.js');",
+    "const {initializeManualFeedStore}=require('./server/services/manualFeedStore.js');",
+    "const {assignLocalReference}=require('./server/config/collectionsCodec.js');",
+    "const {observeOccurrence,observeSavedDocument}=require('./server/domain/occurrenceCuration.js');",
+    "const {resolveManualMembers}=require('./server/domain/manualFeedIdentity.js');",
+    'const [jsonPath,dbPath,lockPath]=process.argv.slice(1);acquireWriterOwnership(lockPath);',
+    "const db=new DatabaseSync(dbPath);db.exec('PRAGMA journal_mode=DELETE');const store=initializeManualFeedStore(db);",
+    'const raw=fs.readFileSync(jsonPath),collections=JSON.parse(raw).feeds;',
+    "const target={url:'same',pool:'A',index:0},id='75f2a975-826c-4cb2-8813-f30c94ff7031';",
+    'const request={...target,id,expected:observeOccurrence(collections,target),savedExpected:observeSavedDocument(raw)};',
+    "let lost=true;const injected={...fs,renameSync(from,to){fs.renameSync(from,to);if(lost){lost=false;throw new Error('synthetic lost acknowledgement');}}};",
+    'const assigned=store.withLocalReferenceInventory(referenceInventory=>{',
+    " const options={jsonPath,collections,externalCollections:{'Google Photos':[]},externalSourcesComplete:true,googleProxy:false,referenceInventory};",
+    ' assert.throws(()=>assignLocalReference({...options,fsImpl:injected},request),/not confirmed/);',
+    ' return assignLocalReference(options,request);',
+    "});assert.equal(assigned.status,'confirmed');",
+    "const ref={source:'local',id},ready=()=>resolveManualMembers([ref],{local:{status:'available',collections:assigned.collections}})[0].status==='resolved';",
+    "const first=store.create({requestId:'1d850243-3496-41ed-872b-33845b0980e2',name:'first',members:[ref]},ready);",
+    "const second=store.create({requestId:'1a850243-3496-41ed-872b-33845b0980e2',name:'second',members:[ref]},ready);",
+    "process.stdout.write(JSON.stringify({phase:'ready',ids:[first.id,second.id]})+'\\n');",
+    "process.stdin.once('data',()=>{db.close();process.exit(0);});process.stdin.resume();"
+  ].join('\n');
+  owner=spawn(process.execPath,['-e',ownerScript,jsonPath,dbPath,lockPath],
+    {cwd:path.resolve(__dirname,'../..'),stdio:['pipe','pipe','pipe'],detached:true,timeout:20000,killSignal:'SIGKILL'});
+  let stderr='';owner.stderr.on('data',chunk=>{stderr+=chunk.toString();});owner.stdin.on('error',()=>{});
+  ownerDone=new Promise(resolve=>{
+    owner.once('close',(code,signal)=>resolve({code,signal}));
+    owner.once('error',error=>{if(!owner.pid)resolve({error});});
+  });
+  lines=readline.createInterface({input:owner.stdout});
+  const readyLine=await bounded(Promise.race([
+    once(lines,'line').then(([line])=>line),
+    ownerDone.then(result=>{throw new Error('Synthetic owner exited before ready: '+JSON.stringify(result)+' '+stderr);})
+  ]),15000,'Synthetic owner readiness timed out');
+  const receipt=JSON.parse(readyLine);assert.equal(receipt.phase,'ready');assert.equal(receipt.ids.length,2);assert.notEqual(receipt.ids[0],receipt.ids[1]);
+  const copyScript="const fs=require('node:fs'),p=require('node:path'),{acquireWriterOwnership}=require('./server/runtime/writerOwnership.js');const [a,b,c,d,lock]=process.argv.slice(1);try{acquireWriterOwnership(lock);}catch{process.exit(7);}for(const [src,name] of [[a,'collections.json'],[b,'feeds.db'],[c,'google-cache.json']])fs.copyFileSync(src,p.join(d,name));";
+  const copy=()=>spawnSync(process.execPath,['-e',copyScript,jsonPath,dbPath,cachePath,restoreDir,lockPath],
+    {cwd:path.resolve(__dirname,'../..'),encoding:'utf8',timeout:15000,killSignal:'SIGKILL'});
+  const held=copy();
+  assert.equal(held.status,7,'a cooperating snapshot cannot enter while the owner holds the lock');
+  assert.deepEqual(fs.readdirSync(restoreDir),[],'a refused snapshot copies no source or database');
+  owner.stdin.end('stop');
+  const stopped=await bounded(ownerDone,5000,'Synthetic owner shutdown timed out');
+  assert.equal(stopped.code,0,stderr);assert.equal(stopped.signal,null);owner=null;lines.close();
+  const copied=copy();
+  assert.equal(copied.status,0,copied.stderr);
+  const restoredJson=path.join(restoreDir,'collections.json'),restoredDb=path.join(restoreDir,'feeds.db');
+  const restoredCache=path.join(restoreDir,'google-cache.json'),id='75f2a975-826c-4cb2-8813-f30c94ff7031';
+  const restoredRaw=fs.readFileSync(restoredJson,'utf8');
+  assert.equal(restoredRaw.replace(',"localReferenceId": "'+id+'"',''),source,'snapshot preserves all unrelated source bytes');
+  assert.equal(fs.readFileSync(restoredCache,'utf8'),cache);
+  const verifyScript=[
+    "const fs=require('node:fs'),assert=require('node:assert/strict'),{DatabaseSync}=require('node:sqlite');",
+    "const {initializeManualFeedStore}=require('./server/services/manualFeedStore.js');",
+    "const {resolveManualMembers}=require('./server/domain/manualFeedIdentity.js');",
+    "const {createPhotoCommentStore}=require('./server/services/photoComments.js');",
+    "const {acquireWriterOwnership}=require('./server/runtime/writerOwnership.js');",
+    'const [jsonPath,dbPath,id,first,second,lock]=process.argv.slice(1);',
+    "acquireWriterOwnership(lock);const doc=JSON.parse(fs.readFileSync(jsonPath,'utf8'));const db=new DatabaseSync(dbPath),store=initializeManualFeedStore(db);",
+    "for(const feedId of [first,second]){const refs=store.read(feedId).members;assert.deepEqual(refs,[{source:'local',id}]);const row=resolveManualMembers(refs,{local:{status:'available',collections:doc.feeds}})[0];assert.equal(row.status,'resolved');assert.deepEqual(row.observation,{pool:'A',position:0});}",
+    "const missing=structuredClone(doc.feeds);delete missing.A[0].localReferenceId;assert.equal(resolveManualMembers([{source:'local',id}],{local:{status:'available',collections:missing}})[0].status,'missing');",
+    'assert.equal(doc.feeds.A[0].rating,4);assert.equal(doc.feeds.B[0].rating,8);assert.equal(doc.feeds.B[0].localReferenceId,undefined);',
+    "assert.equal(createPhotoCommentStore({jsonPath}).read({url:'same'}).comment,'synthetic private comment');db.close();"
+  ].join('\n');
+  const verified=spawnSync(process.execPath,['-e',verifyScript,restoredJson,restoredDb,id,...receipt.ids,path.join(restoreDir,'writer.lock')],
+    {cwd:path.resolve(__dirname,'../..'),encoding:'utf8',timeout:15000,killSignal:'SIGKILL'});
+  assert.equal(verified.status,0,verified.stderr);
+});
+
+
+test('explicit duplicate choice binds current row and raw document before assignment or reuse', t => {
+  const {prepareLocalReference}=require('./collectionsCodec.js');
+  const {readOccurrenceView}=require('../runtime/occurrencePublication.js');
+  const f=localReferenceFixture(t);
+  const inventory=ids=>callback=>callback({status:'available',complete:true,ids});
+  const review=collections=>{
+    const view=readOccurrenceView({...f.options,collections,url:'same'});
+    const row=view.occurrences.find(item=>item.pool==='A' && item.index===0);
+    assert.equal(view.editable,true);assert.ok(row);
+    return {index:row.index,expected:row.expected,savedExpected:row.savedExpected,rawExpected:view.rawExpected};
+  };
+  const choice=review(f.feeds),base={...f.options,withLocalReferenceInventory:inventory([])};
+  for (const bad of [
+    {...choice,rawExpected:'0'.repeat(64)},
+    {...choice,savedExpected:'0'.repeat(64)},
+    {...choice,expected:'0'.repeat(64)},
+    {...choice,index:1},
+    {...choice,rawExpected:undefined}
+  ]) assert.equal(prepareLocalReference(base,{url:'same',pool:'A',occurrence:bad}),null);
+  assert.equal(prepareLocalReference(base,{url:'same',pool:'B',occurrence:choice}),null,'a row observation cannot move to another pool');
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),f.source);
+
+  fs.writeFileSync(f.jsonPath,f.source+' ');
+  assert.equal(prepareLocalReference(base,{url:'same',pool:'A',occurrence:choice}),null,'raw-only edits invalidate the review');
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),f.source+' ');
+  fs.writeFileSync(f.jsonPath,f.source);
+  const fresh=review(f.feeds);
+  const made=prepareLocalReference(base,{url:'same',pool:'A',occurrence:fresh});
+  assert.equal(made.status,'assigned');assert.match(made.reference.id,/^[0-9a-f-]{36}$/);
+  const saved=fs.readFileSync(f.jsonPath,'utf8');
+  assert.equal(saved.replace(',"localReferenceId": "'+made.reference.id+'"',''),f.source);
+  assert.equal(made.collections.A[0].rating,4);assert.equal(made.collections.B[0].rating,8);
+  assert.equal(made.collections.B[0].localReferenceId,undefined);
+  const repeated=review(made.collections);
+  const reused=prepareLocalReference({...base,collections:made.collections,withLocalReferenceInventory:inventory([made.reference.id])},
+    {url:'same',pool:'A',occurrence:repeated});
+  assert.equal(reused.status,'confirmed');assert.deepEqual(reused.reference,made.reference);
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),saved,'reuse never rewrites the source');
+});
+
+
+test('explicit local choice refuses reorder, invalid identity paths and assigning in existing-only mode', t => {
+  const {prepareLocalReference}=require('./collectionsCodec.js');
+  const {readOccurrenceView}=require('../runtime/occurrencePublication.js');
+  const f=localReferenceFixture(t),inventory=callback=>callback({status:'available',complete:true,ids:[]});
+  const initial={A:[{url:'same',rating:4},{url:'same',rating:8}],B:[{url:'other'}]};
+  const source=JSON.stringify({feeds:initial,privatePhotoComments:{version:1,entries:{}}});
+  fs.writeFileSync(f.jsonPath,source);
+  const options={...f.options,collections:initial,withLocalReferenceInventory:inventory};
+  const review=collections=>{
+    const v=readOccurrenceView({...options,collections,url:'same'}),row=v.occurrences[0];
+    assert.equal(v.editable,true);
+    return {index:row.index,expected:row.expected,savedExpected:row.savedExpected,rawExpected:v.rawExpected};
+  };
+  const old=review(initial),reordered={...initial,A:[...initial.A].reverse()};
+  const changed=JSON.stringify({feeds:reordered,privatePhotoComments:{version:1,entries:{}}});
+  fs.writeFileSync(f.jsonPath,changed);
+  assert.equal(prepareLocalReference({...options,collections:reordered},{url:'same',pool:'A',occurrence:old}),null);
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),changed);
+  const fresh=review(reordered);
+  assert.equal(prepareLocalReference({...options,collections:reordered,existingOnly:true},{url:'same',pool:'A',occurrence:fresh}),null);
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),changed,'existing-only never assigns an ID');
+
+  const ambiguous=source.replace('"url":"same","rating":4','"url":"hidden","url":"same","rating":4');
+  assert.deepEqual(JSON.parse(ambiguous),JSON.parse(source),'parser-only comparison misses duplicate identity-path keys');
+  fs.writeFileSync(f.jsonPath,ambiguous);
+  const invalid=review(initial);
+  assert.equal(prepareLocalReference(options,{url:'same',pool:'A',occurrence:invalid}),null);
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),ambiguous,'invalid raw identity tree never rewrites');
+});
+
+test('explicit local choice cannot turn a displayed row observation into an undisplayed row', t => {
+  const {prepareLocalReference}=require('./collectionsCodec.js');
+  const {readOccurrenceView}=require('../runtime/occurrencePublication.js');
+  const f=localReferenceFixture(t),many={A:Array.from({length:22},(_,index)=>({url:'same',rating:index%10+1}))};
+  const source=JSON.stringify({feeds:many});fs.writeFileSync(f.jsonPath,source);
+  const options={...f.options,collections:many,withLocalReferenceInventory:callback=>callback({status:'available',complete:true,ids:[]})};
+  const view=readOccurrenceView({...options,url:'same'}),last=view.occurrences[19];
+  assert.equal(view.count,22);assert.equal(view.occurrences.length,20);
+  const forged={index:20,expected:last.expected,savedExpected:last.savedExpected,rawExpected:view.rawExpected};
+  assert.equal(prepareLocalReference(options,{url:'same',pool:'A',occurrence:forged}),null);
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),source);
+});
+
 test('explicit local preparation assigns once, reuses the ID, and refuses ambiguity', t => {
   const {prepareLocalReference}=require('./collectionsCodec.js'), f=localReferenceFixture(t);
   const unique={...f.feeds,B:[{url:'other',rating:8}]};
@@ -840,4 +1108,72 @@ test('existing-only local lookup never assigns an ID to an unprepared photo', t 
   const found=prepareLocalReference({...options,collections:prepared.collections},{url:'same',pool:'A'});
   assert.deepEqual(found.reference,prepared.reference);
   assert.equal(fs.readFileSync(f.jsonPath,'utf8'),saved,'existing identity lookup is read-only');
+});
+
+test('recovery confirms a successful rename immediately when its acknowledgement fails', t => {
+  const previous=process.env.NODE_ENV; delete process.env.NODE_ENV;
+  t.after(()=>{if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-recovery-rename-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json');
+  const feeds={A:[{url:'sample',rating:1,isBroken:true,title:'Untouched'}]};
+  fs.writeFileSync(jsonPath,JSON.stringify({feeds}));
+  const {readPhotoCuration,commitPhotoCuration}=require('./collectionsCodec.js');
+  const options={jsonPath,collections:structuredClone(feeds),recovery:true,recoveryGeneration:'a'.repeat(64)};
+  const observed=readPhotoCuration({...options,url:'sample'}).current;
+  assert.equal(observed.editable,true);
+  const failAfterRename={...fs,renameSync(...args){fs.renameSync(...args);throw new Error('lost acknowledgement');}};
+  const result=commitPhotoCuration({...options,fsImpl:failAfterRename},
+    {url:'sample',capability:'curated-fields-v1',expected:observed.expected,patch:{isBroken:false,rating:null}});
+  assert.equal(result.editable,true);
+  const saved=JSON.parse(fs.readFileSync(jsonPath,'utf8'));
+  assert.deepEqual(saved.feeds.A[0],{url:'sample',rating:null,isBroken:false,title:'Untouched'});
+  assert.equal(options.collections.A[0].isBroken,true,'dispatcher remains the runtime publication owner');
+});
+
+
+test('ordinary load, save and reload preserve ambiguous recorded timestamps', t => {
+  const previousEnv=process.env.NODE_ENV; delete process.env.NODE_ENV;
+  t.after(()=>{if(previousEnv===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previousEnv;});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-timestamp-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json');
+  const rows=[{url:'ambiguous',addedAt:'2020-12-31T23:30:00',rating:7},
+    {url:'invalid-day',addedAt:'2021-02-30T00:00:00Z',rating:4},
+    {url:'extended',addedAt:'+010000-01-01T00:00:00.000Z',rating:1},
+    {url:'valid',addedAt:'2020-12-31T23:30:00-05:00',rating:5}];
+  fs.writeFileSync(jsonPath,JSON.stringify({feeds:{A:rows}}));
+  const options={jsonPath,defaultCollections:{},defaultState:{},buildFeedConfigsFromKeywords:()=>({})};
+  const loaded=loadCollectionsSnapshot(options);
+  saveCollectionsSnapshot({jsonPath,collections:loaded.collections,state:loaded.persistedState});
+  const stored=JSON.parse(fs.readFileSync(jsonPath)), reloaded=loadCollectionsSnapshot(options);
+  for(let i=0;i<3;i++){
+    assert.equal(stored.feeds.A[i].addedAt,rows[i].addedAt);
+    assert.equal(reloaded.collections.A[i].addedAt,rows[i].addedAt);
+    assert.equal(reloaded.collections.A[i].rating,rows[i].rating);
+  }
+  assert.equal(stored.feeds.A[3].addedAt,'2021-01-01T04:30:00.000Z');
+});
+
+test('crawl snapshot safety rejects lossy managed data and preserves opaque extensions on the real writer', t => {
+  const previous=process.env.NODE_ENV; delete process.env.NODE_ENV;
+  t.after(()=>{if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-crawl-snapshot-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json'),codec=require('./collectionsCodec.js');
+  const opaque='"vendor":{"huge":9007199254740993,"dup":1,"dup":2}';
+  const raw=`{${opaque},"feeds":{"A":[{"url":"one","category":"A","rating":8,"addedAt":"2026-11-01T00:00:00.000Z"}]}}`;
+  const safe=source=>{const bytes=Buffer.from(source),saved=JSON.parse(source);return codec.isSafeCrawlSnapshot(bytes,saved,saved.feeds,{},x=>x);};
+  assert.equal(safe(raw),true,'unowned opaque bytes need not be representable by the managed writer');
+  for(const unsafe of [
+    raw.replace('"rating":8','"rating":7,"rating":8'),
+    raw.replace('"addedAt":"2026-11-01T00:00:00.000Z"','"addedAt":"not-a-date"'),
+    raw.replace('"rating":8','"rating":8.0'),
+    raw.replace('"feeds":','"feeds":{},"feeds":')
+  ]) assert.equal(safe(unsafe),false,'managed data that the broad writer would lose is refused');
+  fs.writeFileSync(jsonPath,raw);const snapshot=JSON.parse(raw);
+  codec.saveCollectionsSnapshot({jsonPath,collections:snapshot.feeds,state:{}});
+  const written=fs.readFileSync(jsonPath,'utf8');
+  assert(written.includes(opaque),'the actual broad writer retains exact opaque extension bytes');
+  assert.equal(JSON.parse(written).feeds.A[0].rating,8);
 });

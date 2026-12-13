@@ -193,7 +193,7 @@ function launchChromiumKiosk(port, mode = 'tv', onUnexpectedExit) {
   if (process.env.NODE_ENV === 'test') {
     console.log('System Service: [Test Mode] Bypassing real Chromium kiosk spawn.');
     return {
-      kill: () => {}
+      kill: () => { onUnexpectedExit?.(); return true; }
     };
   }
   const waylandFlags = buildChromiumFlags({ platform: 'wayland' });
@@ -218,6 +218,7 @@ function launchChromiumKiosk(port, mode = 'tv', onUnexpectedExit) {
   ];
 
   let currentProcess = null;
+  let dismissalRequested = false;
 
   function runCommandWithFallback(cmds, index) {
     if (index >= cmds.length) {
@@ -229,6 +230,7 @@ function launchChromiumKiosk(port, mode = 'tv', onUnexpectedExit) {
     const { executable, args, name, env } = cmds[index];
     const startTime = Date.now();
     let exited = false;
+    let processError = null;
 
     const p = spawn(executable, args, {
       env: { ...process.env, ...env },
@@ -237,6 +239,12 @@ function launchChromiumKiosk(port, mode = 'tv', onUnexpectedExit) {
     const handleExit = (err, code, signal) => {
       if (exited) return;
       exited = true;
+
+      // A late startup error after dismissal must not launch a new kiosk.
+      if (dismissalRequested) {
+        if (onUnexpectedExit) onUnexpectedExit();
+        return;
+      }
 
       const duration = Date.now() - startTime;
       if (err || code !== 0) {
@@ -262,8 +270,10 @@ function launchChromiumKiosk(port, mode = 'tv', onUnexpectedExit) {
         if (onUnexpectedExit) onUnexpectedExit();
       }
     };
-    p.once('error', error => handleExit(error, null, null));
-    p.once('close', (code, signal) => handleExit(null, code, signal));
+    // A signal failure can emit error synchronously while the child is alive.
+    // Only close proves it has exited; startup fallbacks also wait for close.
+    p.on('error', error => { processError = error; });
+    p.once('close', (code, signal) => handleExit(processError, code, signal));
 
     currentProcess = p;
   }
@@ -273,9 +283,8 @@ function launchChromiumKiosk(port, mode = 'tv', onUnexpectedExit) {
   // Return a proxy object that implements the kill method of child_process
   return {
     kill: (signal) => {
-      if (currentProcess) {
-        currentProcess.kill(signal);
-      }
+      dismissalRequested = true;
+      return currentProcess ? currentProcess.kill(signal) : false;
     }
   };
 }

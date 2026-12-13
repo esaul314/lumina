@@ -1,6 +1,6 @@
 // @ts-check
 const { isDeepStrictEqual } = require('node:util');
-const { planOccurrenceCuration, createOccurrenceObserver } = require('../domain/occurrenceCuration.js');
+const { planOccurrenceCuration, createOccurrenceObserver, observeSavedDocument } = require('../domain/occurrenceCuration.js');
 const { filterVisiblePhotos, selectSmartPhoto } = require('../domain/selectors.js');
 const { buildDomainState, buildSnapshot, applyDomainState, publicPhoto, publicSnapshot } = require('../domain/snapshot.js');
 const { readPhotoCuration, occurrenceRuntimeFeeds } = require('../config/collectionsCodec.js');
@@ -9,7 +9,7 @@ const { readPhotoCuration, occurrenceRuntimeFeeds } = require('../config/collect
  * @param {Parameters<typeof readPhotoCuration>[0]} options
  * @param {typeof readPhotoCuration} [read] */
 function readOccurrenceView(options, read = readPhotoCuration) {
-  const {snapshot, current} = read(options);
+  const {snapshot, raw, current} = read(options);
   const runtime = occurrenceRuntimeFeeds(options.collections, options.normalizeFeeds);
   const persisted = occurrenceRuntimeFeeds(snapshot.feeds, options.normalizeFeeds);
   const editable = current.editable && runtime !== null && persisted !== null && isDeepStrictEqual(runtime, persisted);
@@ -20,6 +20,7 @@ function readOccurrenceView(options, read = readPhotoCuration) {
   const observe = editable ? createOccurrenceObserver(options.collections) : null;
   const observeSaved = editable ? createOccurrenceObserver(snapshot.feeds) : null;
   return {url:options.url, editable, reason:editable ? '' : (current.reason || 'Saved and runtime feeds differ; occurrence editing is unavailable.'),
+    rawExpected:editable ? observeSavedDocument(raw) : null,
     count:rows.length, occurrences:rows.slice(0,20).map((target,index) => ({...target,
       scoreState:current.occurrences[index].scoreState, savedScore:current.occurrences[index].savedScore,
       membership:current.occurrences[index].membership,
@@ -96,9 +97,11 @@ function publishOccurrenceCuration({state, collections, context, request, commit
   // so unrelated raw saved rows remain untouched in the compatibility owner.
   const snapshot = applyDomainState(state, {}, plan.next);
   collections[request.pool] = /** @type {import('../domain/types').Photo[]} */ (plan.feeds[request.pool]);
+  // Full state precedes the photo hint so a retained frame is evaluated
+  // against the updated public playback list before a client sees selection.
   const announcements = [
-    ...(plan.removedActive && state.activePhoto ? [['photo-update', () => publicPhoto(state.activePhoto)]] : []),
-    ['state-sync', () => publicSnapshot(state)]
+    ['state-sync', () => publicSnapshot(state)],
+    ...(plan.removedActive ? [['photo-update', () => publicPhoto(state.activePhoto ?? null)]] : [])
   ];
   const failedAnnouncements = [];
   for (const [event, payload] of announcements) {

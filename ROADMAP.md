@@ -1,9 +1,15 @@
 # Lumina Product Roadmap
 
-## Public source checkpoint — 1.1.123
+## Public source checkpoint — 1.1.183
 
-The public source manifest reports version 1.1.123. The earlier release notes
-below are historical; they may not reflect later changes already in the source.
+The public source manifest reports version 1.1.183. See the README for current
+setup, security and manual-feed guidance. Earlier checkpoints below describe
+historical source versions and may not reflect all later changes.
+
+## Historical public source checkpoint — 1.1.123
+
+At that checkpoint the public source manifest reported version 1.1.123. Earlier
+release notes below are historical.
 
 ## Historical public release and direction — 1.1.112
 
@@ -4201,10 +4207,11 @@ failure already observed may have more than one cause and needs fresh diagnosis.
   or persistence format change. Independent R1 rejected broad strict persistence;
   narrowed policy persistence and socket containment passed R2. Required959
   assertions,228 native cases,25 browser cases, lint and isolated build passed.
-  [Acceptance evidence](./.agents/instruction-archives/pool-lifecycle-20261126/implementation_plan.md)
-  retains both reviews and exact candidates; existing strict debt and headless-only
-  UI evidence remain explicit. Source acceptance did not itself authorize rollout;
-  the subsequent1.1.1 release is recorded above. No automatic next milestone.
+  Acceptance evidence is held in local project records rather than this public
+  repository; it retains both reviews and exact candidates. Existing strict debt
+  and headless-only UI evidence remain explicit. Source acceptance did not
+  itself authorize rollout; the subsequent1.1.1 release is recorded above.
+  No automatic next milestone.
 - **Harden the Google OAuth callback boundary.** The current authorization URL
   has no OAuth `state` value and the callback rebuilds its redirect URI from the
   request `Host` header. Add a one-time state check and use a configured,

@@ -362,7 +362,7 @@ for (const consumer of ['periodic', 'route']) {
       compileFunction(readFileSync(filename, 'utf8'), ['module', 'require'], { filename })(
         moduleFixture, name => ['./services/weather.js', './services/googlePhotos.js'].includes(name) ? {} : nativeRequire(name));
       let weatherHandler;
-      const app = Object.fromEntries(['get', 'post', 'patch', 'delete'].map(method => [method, (url, handler) => {
+      const app = Object.fromEntries(['get', 'head', 'post', 'patch', 'delete'].map(method => [method, (url, handler) => {
         if (method === 'get' && url === '/api/weather') weatherHandler = handler;
       }]));
       moduleFixture.exports({ app, state, collections: {}, getWeatherData: () => null, setWeatherData: () => effects.push('cache'),

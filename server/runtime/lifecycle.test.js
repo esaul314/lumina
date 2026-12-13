@@ -133,9 +133,9 @@ for (const failure of ['throw', 'reject']) {
         if (profile === 'performance') return Promise.resolve();
         if (failure === 'throw') throw new Error('policy unavailable');
         return Promise.reject(new Error('policy unavailable'));
-      }, launchChromiumKiosk: () => ({ kill: signal => { assert.equal(signal, 'SIGTERM'); kills++; } }) });
+      }, launchChromiumKiosk: (_p, _m, onExit) => ({ kill: signal => { assert.equal(signal, 'SIGTERM'); kills++; onExit(); return true; } }) });
     runtime.launchKioskBrowser(); await flush();
-    assert.equal(runtime.killKioskBrowser(true), true); await flush();
+    assert.equal(await runtime.killKioskBrowser(true), true); await flush();
     assert.equal(kills, 1); assert.equal(warnings.length, 1);
     assert.equal(runtime.killKioskBrowser(), false);
   });
@@ -145,12 +145,12 @@ test('failed kiosk kill retains its handle for retry, and old exits cannot clear
   let kills = 0; const exits = [];
   const runtime = createKioskControlRuntime({ state: {}, getPort: () => 0, isServerListening: () => true, log: quiet,
     setCpuGovernor: async () => {}, launchChromiumKiosk: (_port, _mode, onExit) => {
-      exits.push(onExit); return { kill() { if (++kills === 1) throw new Error('kill failed'); } };
+      exits.push(onExit); return { kill() { if (++kills === 1) throw new Error('kill failed'); onExit(); return true; } };
     } });
   runtime.launchKioskBrowser(); await flush();
-  assert.throws(() => runtime.killKioskBrowser(), /kill failed/);
+  await assert.rejects(runtime.killKioskBrowser(), /kill failed/);
   assert.equal(runtime.launchKioskBrowser(), false, 'do not overwrite a still-owned handle');
-  assert.equal(runtime.killKioskBrowser(), true);
+  assert.equal(await runtime.killKioskBrowser(), true);
   runtime.launchKioskBrowser(); await flush();
   exits[0](); assert.equal(runtime.isBrowserRunning(), true);
   runtime.killKioskBrowser(); assert.equal(runtime.isBrowserRunning(), false);
@@ -161,7 +161,7 @@ test('a non-Error CPU rejection is contained without losing owned teardown', asy
   const runtime = createKioskControlRuntime({ state: {}, getPort: () => 0, isServerListening: () => true,
     log: { ...quiet, warn: (...args) => warnings.push(args) },
     setCpuGovernor: profile => profile === 'performance' ? Promise.resolve() : Promise.reject(null),
-    launchChromiumKiosk: () => ({ kill() { kills++; } }) });
+    launchChromiumKiosk: (_p, _m, onExit) => ({ kill() { kills++; onExit(); return true; } }) });
   runtime.launchKioskBrowser(); await flush(); runtime.killKioskBrowser(); await flush();
   assert.equal(kills, 1); assert.equal(warnings[0][1], 'null');
 });
@@ -288,4 +288,554 @@ test('graphical launcher propagates a shared dotenv fence across separate wrappe
   first.stdin.end(); const [firstCode] = await once(first, 'exit'); assert.equal(firstCode, 0); first = null;
   third = start(runtimeB); assert.match((await once(third.stdio[3], 'data'))[0].toString(), /ready/);
   third.stdin.end(); const [thirdCode] = await once(third, 'exit'); assert.equal(thirdCode, 0); third = null;
+});
+
+for (const newerManualState of [false, true]) {
+  test(`new manual ${newerManualState ? 'activation' : 'dismissal'} defeats an older idle observation`, async () => {
+    const blocked = deferred(), emitted = [];
+    const state = { inactivityTimeout: 1000, screensaverActive: !newerManualState };
+    let idle;
+    const kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0,
+      isServerListening: () => true, notifyActivity: () => idle?.notifyActivity(),
+      setCpuGovernor: async () => {}, launchChromiumKiosk: (_p, _m, onExit) => ({ kill() { onExit(); return true; } }) });
+    if (!newerManualState) { kiosk.launchKioskBrowser(true); await flush(); }
+    idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: kiosk.getRuntimeContext,
+      getIdleTime: () => blocked.promise, isAudioPlaying: async () => false,
+      isSessionInhibited: async () => false, launchKioskBrowser: kiosk.launchKioskBrowser,
+      killKioskBrowser: kiosk.killKioskBrowser, broadcastStateSync: () => emitted.push(state.screensaverActive) });
+    const pending = idle.tick();
+    // Mirrors the dispatcher: update the manual override and run the owned effect.
+    kiosk.setManualOverride(newerManualState);
+    state.screensaverActive = newerManualState;
+    (newerManualState ? kiosk.launchKioskBrowser : kiosk.killKioskBrowser)();
+    blocked.resolve(0);
+    assert.equal(await pending, null, 'stale idle observation must be discarded');
+    assert.equal(state.screensaverActive, newerManualState);
+    assert.equal(kiosk.isManualOverride(), newerManualState);
+    assert.equal(kiosk.isBrowserRunning(), newerManualState);
+    assert.deepEqual(emitted, []);
+    kiosk.killKioskBrowser(true);
+  });
+}
+
+test('an off/on cycle invalidates overlapping idle observations even when runtime flags match again', async () => {
+  const blocked = deferred(), emitted = [];
+  const state = { inactivityTimeout: 1000, screensaverActive: true };
+  let idle, reads = 0;
+  const kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0,
+    isServerListening: () => true, notifyActivity: () => idle?.notifyActivity(),
+    setCpuGovernor: async () => {}, launchChromiumKiosk: (_p, _m, onExit) => ({ kill() { onExit(); return true; } }) });
+  kiosk.launchKioskBrowser(true); await flush();
+  idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: kiosk.getRuntimeContext,
+    getIdleTime: () => ++reads <= 2 ? blocked.promise : Promise.resolve(0),
+    isAudioPlaying: async () => false, isSessionInhibited: async () => false,
+    launchKioskBrowser: kiosk.launchKioskBrowser, killKioskBrowser: kiosk.killKioskBrowser,
+    broadcastStateSync: () => emitted.push(state.screensaverActive) });
+  const first = idle.tick(), second = idle.tick();
+  state.screensaverActive = false; kiosk.killKioskBrowser(true);
+  state.screensaverActive = true; kiosk.launchKioskBrowser(true);
+  blocked.resolve(0);
+  assert.deepEqual(await Promise.all([first, second]), [null, null]);
+  assert.equal(state.screensaverActive, true);
+  assert.equal(kiosk.isManualOverride(), true);
+  assert.deepEqual(emitted, []);
+  const fresh = await idle.tick();
+  assert.equal(fresh.nextState.screensaverActive, true);
+  assert.equal(fresh.activitySuppressed, false);
+  kiosk.killKioskBrowser(true);
+});
+
+for (const stage of ['audio', 'inhibition']) {
+  test(`manual activation invalidates a poll delayed at ${stage}`, async () => {
+    const entered = deferred(), blocked = deferred(), emitted = [];
+    const state = { inactivityTimeout: 1000, screensaverActive: false };
+    let context = { browserRunning: false, manualOverride: false, launchBlocked: false };
+    const pause = () => { entered.resolve(); return blocked.promise; };
+    const idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: () => context,
+      getIdleTime: async () => 2000, isAudioPlaying: stage === 'audio' ? pause : async () => false,
+      isSessionInhibited: stage === 'inhibition' ? pause : async () => false,
+      launchKioskBrowser: () => assert.fail('stale poll launched kiosk'),
+      killKioskBrowser: () => assert.fail('stale poll killed kiosk'),
+      broadcastStateSync: () => emitted.push(state.screensaverActive) });
+    const pending = idle.tick(); await entered.promise;
+    context = { ...context, browserRunning: true, manualOverride: true };
+    state.screensaverActive = true; blocked.resolve(false);
+    assert.equal(await pending, null);
+    assert.equal(state.screensaverActive, true);
+    assert.deepEqual(emitted, []);
+  });
+}
+
+test('actual screensaver dispatcher off wins over an in-flight idle observation', async () => {
+  const { createDomainDispatcher } = require('../domain/dispatch.js');
+  const blocked = deferred(), emitted = [];
+  const state = { currentCategory: 'A', photosList: [], widgets: {}, poolPolicies: {},
+    searchKeywords: { A: [] }, feedConfigs: {}, excludedKeywords: [],
+    screensaverActive: true, inactivityTimeout: 1000 };
+  let idle;
+  const kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0,
+    isServerListening: () => true, notifyActivity: () => idle?.notifyActivity(),
+    setCpuGovernor: async () => {}, launchChromiumKiosk: (_p, _m, onExit) => ({ kill() { onExit(); return true; } }) });
+  kiosk.launchKioskBrowser(true); await flush();
+  idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: kiosk.getRuntimeContext,
+    getIdleTime: () => blocked.promise, isAudioPlaying: async () => false,
+    isSessionInhibited: async () => false, launchKioskBrowser: kiosk.launchKioskBrowser,
+    killKioskBrowser: kiosk.killKioskBrowser, broadcastStateSync: () => emitted.push('idle') });
+  const dispatcher = createDomainDispatcher({ state, collections: { A: [] },
+    io: { emit: () => emitted.push('command') }, getRuntimeContext: kiosk.getRuntimeContext,
+    setManualOverride: kiosk.setManualOverride, launchKioskBrowser: kiosk.launchKioskBrowser,
+    killKioskBrowser: kiosk.killKioskBrowser, persistCollections() {}, persistEnvVars() {} });
+  const pending = idle.tick();
+  const result = await dispatcher.dispatchCommand({ type: 'set-screensaver-active', payload: { active: false } });
+  assert.ok(result, 'manual command was accepted');
+  const eventsAfterCommand = [...emitted];
+  blocked.resolve(0);
+  assert.equal(await pending, null);
+  assert.equal(state.screensaverActive, false);
+  assert.equal(kiosk.isManualOverride(), false);
+  assert.equal(kiosk.isBrowserRunning(), false);
+  assert.deepEqual(emitted, eventsAfterCommand, 'no stale idle broadcast after the command');
+});
+
+test('manual off cannot be overtaken between dispatcher state apply and kiosk effect', async () => {
+  const { createDomainDispatcher } = require('../domain/dispatch.js');
+  const blocked = deferred(), entered = deferred();
+  const state = { currentCategory: 'A', photosList: [], widgets: {}, poolPolicies: {},
+    searchKeywords: { A: [] }, feedConfigs: {}, excludedKeywords: [],
+    screensaverActive: true, inactivityTimeout: 1000 };
+  let idle;
+  const kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0,
+    isServerListening: () => true, notifyActivity: () => idle?.notifyActivity(),
+    setCpuGovernor: async () => {}, launchChromiumKiosk: (_p, _m, onExit) => ({ kill() { onExit(); return true; } }) });
+  kiosk.launchKioskBrowser(true); await flush();
+  idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: kiosk.getRuntimeContext,
+    getIdleTime: async () => 0, isAudioPlaying: () => { entered.resolve(); return blocked.promise; },
+    isSessionInhibited: async () => false, launchKioskBrowser: kiosk.launchKioskBrowser,
+    killKioskBrowser: kiosk.killKioskBrowser });
+  const dispatcher = createDomainDispatcher({ state, collections: { A: [] }, io: { emit() {} },
+    getRuntimeContext: kiosk.getRuntimeContext, setManualOverride: kiosk.setManualOverride,
+    launchKioskBrowser: kiosk.launchKioskBrowser, killKioskBrowser: kiosk.killKioskBrowser,
+    persistCollections() {}, persistEnvVars() {} });
+  const pending = idle.tick(); await entered.promise;
+  blocked.resolve(false);
+  const command = dispatcher.dispatchCommand({ type: 'set-screensaver-active', payload: { active: false } });
+  await Promise.all([pending, command]);
+  assert.equal(kiosk.isManualOverride(), false);
+  assert.equal(kiosk.isBrowserRunning(), false);
+  assert.equal(state.screensaverActive, false, 'newer off remains authoritative after both effects');
+});
+
+test('normal idle polling still launches, dismisses on activity, and can launch again', async () => {
+  const state = { inactivityTimeout: 1000, screensaverActive: false };
+  let idle, idleMs = 2000, launches = 0, kills = 0;
+  const kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0,
+    isServerListening: () => true, notifyActivity: () => idle?.notifyActivity(),
+    setCpuGovernor: async () => {}, launchChromiumKiosk: (_p, _m, onExit) => { launches++; return { kill() { kills++; onExit(); return true; } }; } });
+  idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: kiosk.getRuntimeContext,
+    getIdleTime: async () => idleMs, isAudioPlaying: async () => false,
+    isSessionInhibited: async () => false, launchKioskBrowser: kiosk.launchKioskBrowser,
+    killKioskBrowser: kiosk.killKioskBrowser });
+  assert.equal((await idle.tick()).action, null);
+  assert.equal((await idle.tick()).action, null);
+  assert.equal((await idle.tick()).action, 'launch'); await flush();
+  assert.equal(launches, 1); assert.equal(state.screensaverActive, true);
+  idleMs = 0;
+  assert.equal((await idle.tick()).action, 'kill');
+  assert.equal(kills, 1); assert.equal(state.screensaverActive, false);
+  await idle.tick(); idleMs = 2000;
+  await idle.tick(); await idle.tick();
+  assert.equal((await idle.tick()).action, 'launch'); await flush();
+  assert.equal(launches, 2); assert.equal(state.screensaverActive, true);
+  kiosk.killKioskBrowser(true);
+});
+
+const displayDispatcher = (state, kiosk, idle) => require('../domain/dispatch.js').createDomainDispatcher({
+  state, collections: { A: [] }, io: { emit() {} }, getRuntimeContext: kiosk.getRuntimeContext,
+  onScreensaverIntent: idle.notifyActivity, setManualOverride: kiosk.setManualOverride, launchKioskBrowser: kiosk.launchKioskBrowser,
+  killKioskBrowser: kiosk.killKioskBrowser, persistCollections() {}, persistEnvVars() {}
+});
+const displayFixture = () => ({ currentCategory: 'A', photosList: [], widgets: {}, poolPolicies: {},
+  searchKeywords: { A: [] }, feedConfigs: {}, excludedKeywords: [], screensaverActive: false, inactivityTimeout: 1000 });
+
+test('an explicit off while already inactive cancels a pending idle launch', async () => {
+  const blocked = deferred(), state = displayFixture(); let idle, reads = 0, launches = 0;
+  const kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0,
+    isServerListening: () => true, notifyActivity: () => idle?.notifyActivity(),
+    setCpuGovernor: async () => {}, launchChromiumKiosk: () => { launches++; return { kill() {} }; } });
+  idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: kiosk.getRuntimeContext,
+    getIdleTime: () => ++reads <= 2 ? Promise.resolve(2000) : blocked.promise,
+    isAudioPlaying: async () => false, isSessionInhibited: async () => false,
+    launchKioskBrowser: kiosk.launchKioskBrowser, killKioskBrowser: kiosk.killKioskBrowser });
+  await idle.tick(); await idle.tick(); const pending = idle.tick();
+  await displayDispatcher(state, kiosk, idle).dispatchCommand({ type: 'set-screensaver-active', payload: { active: false } });
+  blocked.resolve(2000); await pending; await flush();
+  assert.equal(launches, 0); assert.equal(state.screensaverActive, false);
+  kiosk.killKioskBrowser(true);
+});
+
+test('newer on then off commands invalidate a pending poll before their effects run', async () => {
+  const blocked = deferred(), entered = deferred(), state = displayFixture(); let idle, probes = 0;
+  const kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0,
+    isServerListening: () => true, notifyActivity: () => idle?.notifyActivity(),
+    setCpuGovernor: async () => {}, launchChromiumKiosk: (_p, _m, onExit) => ({ kill() { onExit(); return true; } }) });
+  idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: kiosk.getRuntimeContext,
+    getIdleTime: async () => 2000, isAudioPlaying: async () => false,
+    isSessionInhibited: () => ++probes < 3 ? Promise.resolve(false) : (entered.resolve(), blocked.promise),
+    launchKioskBrowser: kiosk.launchKioskBrowser, killKioskBrowser: kiosk.killKioskBrowser });
+  await idle.tick(); await idle.tick(); const pending = idle.tick(); await entered.promise;
+  const dispatcher = displayDispatcher(state, kiosk, idle); blocked.resolve(false);
+  const on = dispatcher.dispatchCommand({ type: 'set-screensaver-active', payload: { active: true } });
+  const off = dispatcher.dispatchCommand({ type: 'set-screensaver-active', payload: { active: false } });
+  await Promise.all([pending, on, off]); await flush();
+  assert.equal(state.screensaverActive, false); assert.equal(kiosk.isBrowserRunning(), false);
+  kiosk.killKioskBrowser(true);
+});
+
+test('older overlapping idle polls cannot override a completed newer activity observation', async () => {
+  const blocked = [deferred(), deferred(), deferred()], state = displayFixture(); let reads = 0, launches = 0;
+  const idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: () => ({}),
+    getIdleTime: () => reads < 3 ? blocked[reads++].promise : Promise.resolve(0),
+    isAudioPlaying: async () => false, isSessionInhibited: async () => false,
+    launchKioskBrowser: () => { launches++; }, killKioskBrowser() {} });
+  const pending = [idle.tick(), idle.tick(), idle.tick()];
+  await idle.tick(); blocked.forEach(item => item.resolve(2000));
+  await Promise.all(pending);
+  assert.equal(launches, 0); assert.equal(state.screensaverActive, false);
+  assert.equal(idle.getIdleCounter(), 0);
+});
+
+test('a newer idle activity read supersedes an older poll awaiting audio', async () => {
+  const oldAudio = deferred(), entered = deferred();
+  const state = displayFixture(); let reads = 0, audio = 0, launches = 0;
+  const idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: () => ({}),
+    getIdleTime: async () => ++reads === 4 ? 0 : 2000,
+    isAudioPlaying: () => ++audio <= 2 ? Promise.resolve(false) : (entered.resolve(), oldAudio.promise),
+    isSessionInhibited: async () => false, launchKioskBrowser: () => { launches++; } });
+  await idle.tick(); await idle.tick();
+  const old = idle.tick(); await entered.promise;
+  await idle.tick(); oldAudio.resolve(false); await old;
+  assert.equal(launches, 0); assert.equal(state.screensaverActive, false);
+});
+
+test('observed activity releases dismissal suppression without needing an audio probe', async () => {
+  const state = displayFixture(); let reads = 0, launches = 0;
+  const idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: () => ({}),
+    getIdleTime: async () => ++reads === 1 ? 0 : 2000,
+    isAudioPlaying: () => reads === 1 ? Promise.reject(new Error('must not probe')) : Promise.resolve(false),
+    isSessionInhibited: async () => false, launchKioskBrowser: () => { launches++; } });
+  idle.notifyActivity(); await idle.tick(); await idle.tick(); await idle.tick(); await idle.tick();
+  assert.equal(launches, 1); assert.equal(state.screensaverActive, true);
+});
+
+test('a newer failed idle read does not discard an earlier successful idle observation', async () => {
+  const blocked = deferred(), entered = deferred(), state = displayFixture(); let reads = 0;
+  const idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: () => ({}),
+    getIdleTime: () => ++reads === 1 ? Promise.resolve(2000) : Promise.reject(new Error('idle unavailable')),
+    isAudioPlaying: () => (entered.resolve(), blocked.promise), isSessionInhibited: async () => false });
+  const old = idle.tick(); await entered.promise; await idle.tick(); blocked.resolve(false); await old;
+  assert.equal(idle.getIdleCounter(), 1); assert.equal(state.screensaverActive, false);
+});
+
+test('an explicit manual activation can recover an automatic kiosk crash cooldown', async () => {
+  const state = { ...displayFixture(), screensaverActive: true }, exits = []; let idle;
+  const kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0,
+    isServerListening: () => true, notifyActivity: () => idle?.notifyActivity(),
+    setCpuGovernor: async () => {}, launchChromiumKiosk: (_port, _mode, onExit) => {
+      exits.push(onExit); return { kill() { onExit(); return true; } };
+    } });
+  idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: kiosk.getRuntimeContext,
+    getIdleTime: async () => 0, isAudioPlaying: async () => false, isSessionInhibited: async () => false,
+    launchKioskBrowser: kiosk.launchKioskBrowser, killKioskBrowser: kiosk.killKioskBrowser });
+  for (let index = 0; index < 3; index++) {
+    kiosk.launchKioskBrowser(); await flush(); exits[index]();
+  }
+  assert.equal(kiosk.getRuntimeContext().launchBlocked, true);
+  await displayDispatcher(state, kiosk, idle).dispatchCommand({ type: 'set-screensaver-active', payload: { active: true } });
+  await flush();
+  assert.equal(kiosk.getRuntimeContext().launchBlocked, false);
+  assert.equal(kiosk.isManualOverride(), true);
+  assert.equal(kiosk.isBrowserRunning(), true); assert.equal(exits.length, 4);
+  kiosk.killKioskBrowser(true);
+});
+
+test('an activity read promptly dismisses an automatic kiosk even if an older audio probe stalls', async () => {
+  const blocked = deferred(), state = displayFixture(); let reads = 0, running = false, launches = 0, kills = 0;
+  const idle = createIdleDaemonRuntime({ state, log: quiet,
+    getRuntimeContext: () => ({ browserRunning: running, manualOverride: false }),
+    getIdleTime: async () => ++reads === 4 ? 0 : 2000,
+    isAudioPlaying: () => reads === 4 ? blocked.promise : Promise.resolve(false),
+    isSessionInhibited: async () => false,
+    launchKioskBrowser: () => { launches++; running = true; },
+    killKioskBrowser: () => { kills++; running = false; } });
+  await idle.tick(); await idle.tick(); await idle.tick(); assert.equal(launches, 1);
+  const activity = idle.tick(); await flush(); await idle.tick();
+  blocked.resolve(false); await activity;
+  assert.equal(kills, 1); assert.equal(state.screensaverActive, false);
+});
+
+test('an activity reading resets the idle counter before a failing audio probe', async () => {
+  const state = displayFixture(); let reads = 0, launches = 0;
+  const idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: () => ({}),
+    getIdleTime: async () => ++reads === 3 ? 0 : 2000,
+    isAudioPlaying: () => reads === 3 ? Promise.reject(new Error('audio unavailable')) : Promise.resolve(false),
+    isSessionInhibited: async () => false, launchKioskBrowser: () => { launches++; } });
+  await idle.tick(); await idle.tick(); await idle.tick(); await idle.tick();
+  assert.equal(launches, 0); assert.equal(idle.getIdleCounter(), 1);
+});
+
+test('an explicit off retry reattempts a failed owned-kiosk kill', async () => {
+  const state = { ...displayFixture(), screensaverActive: true }; let idle, kills = 0;
+  const kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0,
+    isServerListening: () => true, notifyActivity: () => idle?.notifyActivity(),
+    setCpuGovernor: async () => {}, launchChromiumKiosk: (_p, _m, onExit) => ({ kill() {
+      if (++kills === 1) throw new Error('fixture kill failed');
+      onExit(); return true;
+    } }) });
+  kiosk.launchKioskBrowser(true); await flush();
+  idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: kiosk.getRuntimeContext,
+    getIdleTime: async () => 0, isAudioPlaying: async () => false, isSessionInhibited: async () => false,
+    launchKioskBrowser: kiosk.launchKioskBrowser, killKioskBrowser: kiosk.killKioskBrowser });
+  const dispatcher = displayDispatcher(state, kiosk, idle);
+  const off = () => dispatcher.dispatchCommand({ type: 'set-screensaver-active', payload: { active: false } });
+  await assert.rejects(off(), /fixture kill failed/);
+  await off(); assert.equal(kills, 2);
+});
+
+test('overlapping slow successful probes still allow normal automatic activation', async () => {
+  const state = displayFixture(), blocked = Array.from({ length: 6 }, () => deferred()); let audio = 0, launches = 0;
+  const idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: () => ({}),
+    getIdleTime: async () => 2000, isAudioPlaying: () => blocked[audio++].promise,
+    isSessionInhibited: async () => false, launchKioskBrowser: () => { launches++; } });
+  const polls = [];
+  for (let index = 0; index < blocked.length; index++) { polls.push(idle.tick()); await flush(); }
+  blocked.forEach(item => item.resolve(false)); await Promise.all(polls);
+  assert.ok(launches > 0, 'completed slow polls must not starve automatic activation');
+});
+
+test('newer manual on can recover after a failed kill and later old-child exit', async () => {
+  const state = { ...displayFixture(), screensaverActive: true }, exits = []; let idle, kills = 0;
+  const kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0,
+    isServerListening: () => true, notifyActivity: () => idle?.notifyActivity(), setCpuGovernor: async () => {},
+    launchChromiumKiosk: (_port, _mode, onExit) => { exits.push(onExit); return { kill() {
+      if (++kills === 1) throw new Error('fixture kill failed');
+      onExit(); return true;
+    } }; } });
+  kiosk.launchKioskBrowser(true); await flush();
+  idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: kiosk.getRuntimeContext,
+    getIdleTime: async () => 0, isAudioPlaying: async () => false, isSessionInhibited: async () => false,
+    launchKioskBrowser: kiosk.launchKioskBrowser, killKioskBrowser: kiosk.killKioskBrowser });
+  const dispatcher = displayDispatcher(state, kiosk, idle);
+  await assert.rejects(dispatcher.dispatchCommand({ type: 'set-screensaver-active', payload: { active: false } }), /fixture kill failed/);
+  exits[0]();
+  await dispatcher.dispatchCommand({ type: 'set-screensaver-active', payload: { active: true } }); await flush();
+  assert.equal(exits.length, 2, 'a dead retained child must not suppress the later on request');
+  assert.equal(kiosk.isBrowserRunning(), true);
+  kiosk.killKioskBrowser(true);
+});
+
+test('automatic dismissal retries an owned kiosk kill after a synchronous failure', async () => {
+  const state = { ...displayFixture(), screensaverActive: true }; let idle, kills = 0;
+  const kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0,
+    isServerListening: () => true, notifyActivity: () => idle?.notifyActivity(), setCpuGovernor: async () => {},
+    launchChromiumKiosk: (_p, _m, onExit) => ({ kill() { if (++kills === 1) throw new Error('fixture kill failed'); onExit(); return true; } }) });
+  kiosk.launchKioskBrowser(); await flush();
+  idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: kiosk.getRuntimeContext,
+    getIdleTime: async () => 0, isAudioPlaying: async () => false, isSessionInhibited: async () => false,
+    launchKioskBrowser: kiosk.launchKioskBrowser, killKioskBrowser: kiosk.killKioskBrowser });
+  assert.equal(await idle.tick(), null);
+  assert.equal(kiosk.isBrowserRunning(), true); assert.equal(state.screensaverActive, true);
+  assert.equal((await idle.tick()).action, 'kill');
+  assert.equal(kills, 2); assert.equal(kiosk.isBrowserRunning(), false); assert.equal(state.screensaverActive, false);
+});
+
+test('a false termination result retains owned browser state for a later retry', async () => {
+  let attempts = 0;
+  const kiosk = createKioskControlRuntime({ state: {}, log: quiet, getPort: () => 0, isServerListening: () => true,
+    setCpuGovernor: async () => {}, launchChromiumKiosk: (_p, _m, onExit) => ({ kill: () => { if (++attempts === 1) return false; onExit(); return true; } }) });
+  kiosk.launchKioskBrowser(); await flush();
+  await assert.rejects(kiosk.killKioskBrowser(), /termination was not confirmed/);
+  assert.equal(kiosk.isBrowserRunning(), true);
+  assert.equal(await kiosk.killKioskBrowser(), true); assert.equal(kiosk.isBrowserRunning(), false);
+});
+
+test('newer manual on survives a failed off followed by the old child exit', async () => {
+  const state = { ...displayFixture(), screensaverActive: true }, exits = []; let idle;
+  const kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0,
+    isServerListening: () => true, notifyActivity: () => idle?.notifyActivity(), setCpuGovernor: async () => {},
+    launchChromiumKiosk: (_port, _mode, onExit) => { exits.push(onExit); return { kill() { return false; } }; } });
+  kiosk.launchKioskBrowser(true); await flush();
+  idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: kiosk.getRuntimeContext,
+    getIdleTime: async () => 0, isAudioPlaying: async () => false, isSessionInhibited: async () => false,
+    launchKioskBrowser: kiosk.launchKioskBrowser, killKioskBrowser: kiosk.killKioskBrowser });
+  const dispatcher = displayDispatcher(state, kiosk, idle);
+  await assert.rejects(dispatcher.dispatchCommand({ type: 'set-screensaver-active', payload: { active: false } }), /termination was not confirmed/);
+  await dispatcher.dispatchCommand({ type: 'set-screensaver-active', payload: { active: true } });
+  exits[0](); await flush();
+  assert.equal(kiosk.isManualOverride(), true, 'newer manual intent remains authoritative');
+  assert.equal(state.screensaverActive, true);
+  assert.equal(exits.length, 2, 'a replacement is launched after the old child exits');
+});
+
+test('a child exit after failed manual off broadcasts the inactive state', async () => {
+  const state = { ...displayFixture(), screensaverActive: true }, exits = [], broadcasts = []; let idle;
+  const kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0,
+    isServerListening: () => true, notifyActivity: () => idle?.notifyActivity(), setCpuGovernor: async () => {},
+    emitStateSync: () => broadcasts.push(state.screensaverActive),
+    launchChromiumKiosk: (_port, _mode, onExit) => { exits.push(onExit); return { kill() { return false; } }; } });
+  kiosk.launchKioskBrowser(true); await flush();
+  idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: kiosk.getRuntimeContext,
+    getIdleTime: async () => 0, isAudioPlaying: async () => false, isSessionInhibited: async () => false,
+    launchKioskBrowser: kiosk.launchKioskBrowser, killKioskBrowser: kiosk.killKioskBrowser });
+  const dispatcher = displayDispatcher(state, kiosk, idle);
+  await assert.rejects(dispatcher.dispatchCommand({ type: 'set-screensaver-active', payload: { active: false } }), /termination was not confirmed/);
+  exits[0]();
+  assert.equal(kiosk.isBrowserRunning(), false);
+  assert.deepEqual(broadcasts, [true, false]);
+});
+
+test('failed manual off reports the still-owned kiosk as active without waiting for exit', async () => {
+  const state = { ...displayFixture(), screensaverActive: true }, broadcasts = []; let idle;
+  const kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0,
+    isServerListening: () => true, notifyActivity: () => idle?.notifyActivity(), setCpuGovernor: async () => {},
+    emitStateSync: () => broadcasts.push(state.screensaverActive),
+    launchChromiumKiosk: () => ({ kill() { return false; } }) });
+  kiosk.launchKioskBrowser(true); await flush();
+  idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: kiosk.getRuntimeContext,
+    getIdleTime: async () => 0, isAudioPlaying: async () => false, isSessionInhibited: async () => false,
+    launchKioskBrowser: kiosk.launchKioskBrowser, killKioskBrowser: kiosk.killKioskBrowser });
+  await assert.rejects(displayDispatcher(state, kiosk, idle).dispatchCommand({
+    type: 'set-screensaver-active', payload: { active: false }
+  }), /termination was not confirmed/);
+  assert.equal(kiosk.isBrowserRunning(), true);
+  assert.equal(state.screensaverActive, true);
+  assert.deepEqual(broadcasts, [true]);
+});
+
+test('manual on while automatically active survives the next activity poll', async () => {
+  const state = { ...displayFixture(), screensaverActive: true }; let idle;
+  const kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0,
+    isServerListening: () => true, notifyActivity: () => idle?.notifyActivity(), setCpuGovernor: async () => {},
+    launchChromiumKiosk: (_p, _m, onExit) => ({ kill() { onExit(); return true; } }) });
+  kiosk.launchKioskBrowser(); await flush();
+  assert.equal(kiosk.isManualOverride(), false);
+  idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: kiosk.getRuntimeContext,
+    getIdleTime: async () => 0, isAudioPlaying: async () => false, isSessionInhibited: async () => false,
+    launchKioskBrowser: kiosk.launchKioskBrowser, killKioskBrowser: kiosk.killKioskBrowser });
+  await displayDispatcher(state, kiosk, idle).dispatchCommand({ type: 'set-screensaver-active', payload: { active: true } });
+  await idle.tick();
+  assert.equal(kiosk.isManualOverride(), true);
+  assert.equal(kiosk.isBrowserRunning(), true);
+  assert.equal(state.screensaverActive, true);
+  kiosk.killKioskBrowser(true);
+});
+
+test('snapshot publication failure cannot prevent kiosk stop or escape its close callback', async () => {
+  const state = { screensaverActive: true }, warnings = [], order = [];
+  let exit, signals = 0;
+  const kiosk = createKioskControlRuntime({ state, getPort: () => 0, isServerListening: () => true,
+    log: { ...quiet, warn: (...args) => warnings.push(args) }, setCpuGovernor: async () => {},
+    emitStateSync: () => { order.push('publish'); throw new Error('fixture snapshot failed'); },
+    launchChromiumKiosk: (_p, _m, onExit) => { exit = onExit; return { kill: () => { order.push('signal'); signals++; return true; } }; } });
+  kiosk.launchKioskBrowser(true); await flush();
+  state.screensaverActive = false; // dispatcher applied an off request before its effect
+  let stopping;
+  assert.doesNotThrow(() => { stopping = kiosk.killKioskBrowser(true); });
+  assert.equal(signals, 1, 'failed publication must not suppress the signal');
+  assert.deepEqual(order, ['signal', 'publish'], 'signal is issued before any publication');
+  assert.equal(state.screensaverActive, true, 'still-owned child is reported active');
+  assert.doesNotThrow(() => exit(), 'child close must not throw out of its event callback');
+  assert.equal(await stopping, true);
+  assert.equal(state.screensaverActive, false);
+  assert.ok(warnings.length >= 2);
+});
+
+test('cancelled pending performance request restores CPU policy after it settles', async () => {
+  const governor = deferred(), calls = []; let launches = 0;
+  const kiosk = createKioskControlRuntime({ state: {}, getPort: () => 0, isServerListening: () => true, log: quiet,
+    setCpuGovernor: profile => { calls.push(profile); return profile === 'performance' ? governor.promise : Promise.resolve(); },
+    launchChromiumKiosk: () => { launches++; return { kill() {} }; } });
+  kiosk.launchKioskBrowser(true);
+  kiosk.killKioskBrowser(true);
+  governor.resolve(); await flush();
+  assert.equal(launches, 0);
+  assert.equal(calls.at(-1), 'schedutil', 'restore must follow the delayed performance change');
+});
+
+test('a delayed cancelled governor request cannot restore over a newer launch', async () => {
+  const first = deferred(), second = deferred(), calls = []; let launches = 0, exit;
+  const kiosk = createKioskControlRuntime({ state: {}, getPort: () => 0, isServerListening: () => true, log: quiet,
+    setCpuGovernor: profile => { calls.push(profile); return profile === 'performance' ? (calls.filter(x => x === 'performance').length === 1 ? first.promise : second.promise) : Promise.resolve(); },
+    launchChromiumKiosk: (_p, _m, onExit) => { launches++; exit = onExit; return { kill: () => { onExit(); return true; } }; } });
+  kiosk.launchKioskBrowser(true); await flush();
+  await kiosk.killKioskBrowser(true); kiosk.launchKioskBrowser(true);
+  first.resolve(); await flush();
+  assert.deepEqual(calls, ['performance', 'performance'],
+    'the superseded restore must not override the newer performance request');
+  second.resolve(); await flush(); assert.equal(launches, 2);
+  await kiosk.killKioskBrowser(true); assert.ok(exit);
+});
+
+
+test('a slow restore cannot finish after a newer performance request', async () => {
+  const restore = deferred(), calls = [], applied = []; let exit;
+  const kiosk = createKioskControlRuntime({ state: {}, getPort: () => 0, isServerListening: () => true, log: quiet,
+    setCpuGovernor: async profile => { calls.push(profile); if (profile === 'schedutil') await restore.promise; applied.push(profile); },
+    launchChromiumKiosk: (_p, _m, onExit) => { exit = onExit; return { kill() { onExit(); return true; } }; } });
+  kiosk.launchKioskBrowser(true); await flush();
+  const stop = kiosk.killKioskBrowser(true); await stop;
+  kiosk.launchKioskBrowser(true); await flush();
+  assert.deepEqual(calls, ['performance', 'schedutil'], 'performance must wait for the prior restore');
+  restore.resolve(); await flush();
+  assert.equal(applied.at(-1), 'performance');
+  assert.equal(kiosk.isBrowserRunning(), true);
+  assert.ok(exit); await kiosk.killKioskBrowser(true);
+});
+
+for (const failure of ['throw', 'reject']) {
+  test(`exceptional performance ${failure} is contained and does not block later off`, async () => {
+    const warnings = []; let launches = 0, onExit;
+    const kiosk = createKioskControlRuntime({ state: {}, getPort: () => 0, isServerListening: () => true,
+      log: { ...quiet, warn: (...args) => warnings.push(args) },
+      setCpuGovernor: profile => { if (profile !== 'performance') return true;
+        if (failure === 'throw') throw new Error('fixture performance failed');
+        return Promise.reject(new Error('fixture performance failed')); },
+      launchChromiumKiosk: (_p, _m, exit) => { launches++; onExit = exit; return { kill() { onExit(); return true; } }; } });
+    assert.doesNotThrow(() => kiosk.launchKioskBrowser(true)); await flush();
+    assert.equal(launches, 1, 'unavailable CPU policy must not crash or prevent the kiosk');
+    assert.equal(warnings.length, 1);
+    assert.equal(await kiosk.killKioskBrowser(true), true);
+  });
+}
+
+test('unexpected child exit restores the CPU policy without defeating a newer launch', async () => {
+  const restore = deferred(), calls = [], exits = [];
+  const kiosk = createKioskControlRuntime({ state: {}, getPort: () => 0, isServerListening: () => true, log: quiet,
+    setCpuGovernor: profile => { calls.push(profile); return profile === 'schedutil' ? restore.promise : Promise.resolve(); },
+    launchChromiumKiosk: (_p, _m, exit) => { exits.push(exit); return { kill() { exit(); return true; } }; } });
+  kiosk.launchKioskBrowser(true); await flush(); exits[0](); await flush();
+  assert.deepEqual(calls, ['performance', 'schedutil']);
+  kiosk.launchKioskBrowser(true); await flush();
+  assert.equal(calls.length, 2, 'new performance waits for the in-progress restore');
+  restore.resolve(); await flush();
+  assert.deepEqual(calls, ['performance', 'schedutil', 'performance']);
+  assert.equal(exits.length, 2); assert.equal(kiosk.isBrowserRunning(), true);
+  await kiosk.killKioskBrowser(true);
+});
+
+test('a stalled CPU operation retains only the latest pending policy across kiosk cycles', async () => {
+  const held = deferred(), calls = [];
+  const kiosk = createKioskControlRuntime({ state: {}, getPort: () => 0, isServerListening: () => true, log: quiet,
+    setCpuGovernor: profile => { calls.push(profile); return calls.length === 1 ? held.promise : Promise.resolve(); },
+    launchChromiumKiosk: (_p, _m, onExit) => ({ kill: () => { onExit(); return true; } }) });
+  try {
+    kiosk.launchKioskBrowser(true); await flush();
+    for (let i = 0; i < 10; i++) {
+      await kiosk.killKioskBrowser(true);
+      kiosk.launchKioskBrowser(true); await flush();
+    }
+    await kiosk.killKioskBrowser(true);
+    assert.deepEqual(calls, ['performance']);
+    held.resolve(); await flush();
+    assert.deepEqual(calls, ['performance', 'schedutil'], 'superseded pending policies must not be replayed');
+  } finally { held.resolve(); }
 });

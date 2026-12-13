@@ -150,23 +150,19 @@ const createAsyncJobTransportSpec = ({
   };
 };
 /**
- * Capture supported navigation inputs once. Socket decoding stays smart; REST
- * stays sequential. The public fields remain mutable,
- * but editing them does not rebind the decoders' captured direction. This is a
- * caller contract, not validation: raw invalid directions still decode to null.
- * @param {{direction: 'next' | 'prev', socketEvent: string, routePath: string, notFoundMessage: string}} spec
+ * Capture navigation route inputs once. Ordinary REST navigation stays
+ * sequential. Editing public fields does not rebind the decoder's captured
+ * direction. Raw invalid directions still decode to null.
+ * @param {{direction: 'next' | 'prev', routePath: string, notFoundMessage: string}} spec
  */
 const createAdvancePhotoTransportSpec = ({
   direction,
-  socketEvent,
   routePath,
   notFoundMessage
 }) => ({
   direction,
-  socketEvent,
   routePath,
   notFoundMessage,
-  decodeSocket: () => decodeAdvancePhotoCommand(direction),
   decodeRest: () => decodeAdvancePhotoCommand(direction, 'sequence')
 });
 
@@ -290,6 +286,9 @@ function decodeStatePatchCommand(payload) {
   }
 
   const patch = pickStatePatchFields(payload);
+  if (Object.prototype.hasOwnProperty.call(payload, "nightPercentage")) {
+    if (typeof payload.nightPercentage !== "number" || !Number.isFinite(payload.nightPercentage) || payload.nightPercentage < 0 || payload.nightPercentage > 100) return null;
+  }
   if (Object.prototype.hasOwnProperty.call(payload, 'unratedPlaybackWeight')) {
     if (!isUnratedPlaybackWeight(payload.unratedPlaybackWeight)) return null;
     patch.unratedPlaybackWeight = payload.unratedPlaybackWeight;
@@ -354,28 +353,6 @@ const buildBooleanFieldPatch = curry((field, value) => ({
   [field]: Boolean(value)
 }));
 
-const buildFiniteNumberFieldPatch = curry((field, value) => (
-  Number.isFinite(value)
-    ? { [field]: value }
-    : null
-));
-
-const buildPercentFieldPatch = curry((field, value) => {
-  const normalized = validatePercent(value);
-  return normalized === null ? null : { [field]: normalized };
-});
-
-const buildTrimmedStringFieldPatch = curry((field, value) => {
-  const normalized = trimString(value);
-  return normalized ? { [field]: normalized } : null;
-});
-
-const buildObjectFieldPatch = curry((field, value) => (
-  isPlainObject(value)
-    ? { [field]: value }
-    : null
-));
-
 const createEnvSecretCommandDecoder = curry((envKey, runtimeFlag, payload) => {
   const rawValue = payload?.token ?? payload?.value;
   if (typeof rawValue !== 'string') {
@@ -391,28 +368,6 @@ const createEnvSecretCommandDecoder = curry((envKey, runtimeFlag, payload) => {
     }
   };
 });
-
-/**
- * Project a native optional-property lookup into a widget patch, or null for a
- * falsy trimmed name. The computed key uses native coercion and the visible
- * value is retained verbatim; either lookup or key conversion may throw.
- * Assertions describe property access, not validation of the input.
- * @param {unknown} payload
- * @returns {{widgets: Partial<Record<PropertyKey, unknown>>} | null}
- */
-function buildWidgetPatch(payload) {
-  const widgetName = trimString(/** @type {{widgetName?: unknown} | null | undefined} */ (payload)?.widgetName);
-  if (!widgetName) {
-    return null;
-  }
-
-  return {
-    widgets: {
-      // TypeScript cannot express ToPropertyKey on an unknown trim result.
-      [/** @type {any} */ (widgetName)]: /** @type {{visible?: unknown} | null | undefined} */ (payload)?.visible
-    }
-  };
-}
 
 /**
  * Project a boolean first read into a command containing the unvalidated second
@@ -432,15 +387,9 @@ function decodeScreensaverActiveCommand(payload) {
 }
 
 
+// ponytail: model and widget controls use REST; retain socket consent revocation.
 const SOCKET_STATE_PATCH_SPECS = [
-  createSocketStatePatchSpec('toggle-widget', buildWidgetPatch),
-  createSocketStatePatchSpec('toggle-align-time', buildBooleanFieldPatch('alignTimeOfDay')),
-  createSocketStatePatchSpec('toggle-align-weather', buildBooleanFieldPatch('alignWeather')),
-  createSocketStatePatchSpec('toggle-allow-openai-fallback', buildBooleanFieldPatch('allowOpenAiFallback')),
-  createSocketStatePatchSpec('update-vision-config', buildObjectFieldPatch('visionConfig')),
-  createSocketStatePatchSpec('change-night-percentage', buildPercentFieldPatch('nightPercentage')),
-  createSocketStatePatchSpec('change-interval', buildFiniteNumberFieldPatch('slideshowInterval')),
-  createSocketStatePatchSpec('change-theme', buildTrimmedStringFieldPatch('theme'))
+  createSocketStatePatchSpec('toggle-allow-openai-fallback', buildBooleanFieldPatch('allowOpenAiFallback'))
 ];
 
 /** @type {CommandDecoder} */
@@ -539,13 +488,7 @@ const createPatchRouteSpec = ({
   error: routeError,
   responsePatch: ({ command }) => responsePatch(command)
 });
-const createPatchSocketSpec = ({
-  socketEvent,
-  decodeSocket,
-  logMessage
-}) => createSocketCommandSpec(socketEvent, decodeSocket, {
-  ...(logMessage ? { logMessage } : {})
-});
+const createPatchSocketSpec = ({ socketEvent, decodeSocket }) => createSocketCommandSpec(socketEvent, decodeSocket);
 const createPatchTransportSpec = ({
   route = null,
   createRoutes = null,
@@ -578,21 +521,14 @@ const PHOTO_TRANSPORT_SPECS = [
       })
     }
   }),
+  // A deliberate REST edit may mark a photo broken; transient client failures must not.
   createPatchTransportSpec({
     route: {
       routeKey: 'broken',
       routeActive: ({ body }) => body?.isBroken === true,
       decodeRoute: ({ url }) => decodeBrokenPhotoCommand({ url }),
       routeError: 'Invalid parameter: "url" must be a non-empty string.',
-      responsePatch: () => ({
-        isBroken: true,
-        rating: 1
-      })
-    },
-    socket: {
-      socketEvent: 'mark-photo-broken',
-      decodeSocket: decodeBrokenPhotoCommand,
-      logMessage: () => '[SOCKET EVENT] mark-photo-broken received'
+      responsePatch: () => ({ isBroken: true })
     }
   }),
   createPatchTransportSpec({
@@ -732,22 +668,18 @@ const decodeVisionAnalysisCommand = VISION_ANALYSIS_JOB_TRANSPORT_SPEC.decode;
 const ADVANCE_PHOTO_TRANSPORT_SPECS = [
   createAdvancePhotoTransportSpec({
     direction: 'next',
-    socketEvent: 'next-photo',
     routePath: '/api/photos/next',
     notFoundMessage: 'Could not transition to next photo.'
   }),
   createAdvancePhotoTransportSpec({
     direction: 'prev',
-    socketEvent: 'prev-photo',
     routePath: '/api/photos/prev',
     notFoundMessage: 'Could not transition to previous photo.'
   })
 ];
 
-const SOCKET_DURABLE_COMMAND_SPECS = [
-  ...PHOTO_SOCKET_COMMAND_SPECS,
-  ...ADVANCE_PHOTO_TRANSPORT_SPECS.map(({ socketEvent, decodeSocket }) => createSocketCommandSpec(socketEvent, decodeSocket))
-];
+// ponytail: previous-photo navigation already uses the REST route.
+const SOCKET_DURABLE_COMMAND_SPECS = PHOTO_SOCKET_COMMAND_SPECS;
 
 const REST_ADMIN_SECRET_ROUTE_SPECS = ENV_SECRET_TRANSPORT_SPECS.map(({
   restPath,
@@ -783,14 +715,16 @@ const REST_ASYNC_JOB_ROUTE_SPECS = ASYNC_JOB_TRANSPORT_SPECS.map(({
  * Named fields remain mutable; the index restriction adds no runtime freezing.
  * @type {Array<{path: string, decode: () => Command | null, readonly [key: string]: unknown}>}
  */
-const REST_ADVANCE_PHOTO_ROUTE_SPECS = ADVANCE_PHOTO_TRANSPORT_SPECS.map(({
+const REST_ADVANCE_PHOTO_ROUTE_SPECS = [...ADVANCE_PHOTO_TRANSPORT_SPECS.map(({
   routePath,
   decodeRest,
   notFoundMessage
 }) => createRestCommandRouteSpec(routePath, decodeRest, {
   notFoundMessage,
   notFoundStatus: 500
-}));
+})), createRestCommandRouteSpec('/api/photos/next-smart', () => decodeAdvancePhotoCommand('next'), {
+  notFoundMessage: ADVANCE_PHOTO_TRANSPORT_SPECS[0].notFoundMessage, notFoundStatus: 500
+})];
 
 const createSocketListenerSpec = curry((family, spec) => ({
   family,
@@ -855,10 +789,5 @@ module.exports = {
   SOCKET_STATE_PATCH_SPECS,
   STATE_PATCH_FIELDS,
   createStatePatchCommandDecoder,
-  buildBooleanFieldPatch,
-  buildFiniteNumberFieldPatch,
-  buildObjectFieldPatch,
-  buildPercentFieldPatch,
-  buildTrimmedStringFieldPatch,
-  buildWidgetPatch
+  buildBooleanFieldPatch
 };

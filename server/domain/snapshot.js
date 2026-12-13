@@ -1,6 +1,8 @@
 // @ts-check
 
 const { normalizeUnratedPlaybackWeight } = require('../utils/photoPolicy.js');
+const { normalizeReliablePhotoAddedAt } = require('./photoTimestamps.js');
+const { GOOGLE_SOURCE_UNDO } = require('./googleSourceReview.js');
 
 /**
  * @typedef {import('./types').CollectionsState} CollectionsState
@@ -232,6 +234,10 @@ function applyDomainState(legacyState, collections, domainState) {
     ...rest
   } = snapshot;
 
+  // Selection revisions change only when playback identity changes, not metadata refreshes.
+  if (legacyState.activePhoto?.url !== activePhoto?.url || legacyState.currentCategory !== rest.currentCategory) {
+    legacyState.slideshowRevision = require('node:crypto').randomUUID();
+  }
   Object.assign(legacyState, rest);
   legacyState.config = config;
   legacyState.runtime = runtime;
@@ -283,7 +289,8 @@ function publicPhoto(photo) {
       || !keys.some(key => Object.hasOwn(record, key))) return record;
     return Object.fromEntries(Object.entries(record).filter(([key]) => !keys.includes(key)));
   };
-  const visible = omit(photo, ['googleBaseUrl', 'googlePickerSessionId', 'googleBaseUrlFetchedAt', ...(google ? ['baseUrl'] : [])]);
+  const visible = omit(photo, ['googleBaseUrl', 'googlePickerSessionId', 'googleBaseUrlFetchedAt', GOOGLE_SOURCE_UNDO, ...(google ? ['baseUrl'] : []),
+    ...(Object.hasOwn(photo, 'addedAt') && !normalizeReliablePhotoAddedAt(photo.addedAt) ? ['addedAt'] : [])]);
   const mediaFile = google ? omit(photo.mediaFile, ['baseUrl']) : photo.mediaFile;
   return mediaFile === photo.mediaFile ? visible : {...visible, mediaFile};
 }

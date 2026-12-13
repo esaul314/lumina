@@ -970,7 +970,7 @@ function buildFeedConfigsFromKeywords(keywordsMap) {
  * keeping up to 12 of the original curated items, preserving loved photos,
  * and pruning only older standard dynamic entries.
  */
-function capCollectionLimit(list, initialLength, limit = 2000) {
+function capCollectionLimit(list, initialLength, limit = 2000, protect = () => false) {
   const originalCuratedCount = Math.min(12, Math.max(0, initialLength), list.length);
   const originals = list.slice(0, originalCuratedCount);
   const dynamicPhotos = list.slice(originalCuratedCount);
@@ -983,7 +983,7 @@ function capCollectionLimit(list, initialLength, limit = 2000) {
     lovedDynamic,
     standardDynamic
   } = dynamicPhotos.reduce((partitioned, photo) => {
-    if (photo?.loved === true) {
+    if (photo?.loved === true || protect(photo)) {
       partitioned.lovedDynamic.push(photo);
       return partitioned;
     }
@@ -1010,7 +1010,7 @@ async function crawlAllCollections(
   excludedKeywords = null,
   poolPolicies = null,
   now = () => new Date(),
-  { fetchImpl = fetch, requestTimeoutMs = 15_000 } = {}
+  { fetchImpl = fetch, requestTimeoutMs = 15_000, protectedLocalIds = [] } = {}
 ) {
   if (typeof poolPolicies === 'function') {
     now = poolPolicies;
@@ -1018,11 +1018,13 @@ async function crawlAllCollections(
   }
   console.log('Initiating dynamic multi-source feed updates for all categories...');
   const currentTime = now();
+  const protectedIds = new Set(protectedLocalIds);
+  const protectReferenced = photo => typeof photo?.localReferenceId === 'string' && protectedIds.has(photo.localReferenceId);
   let updatedAny = false;
   const updatedCollections = Object.fromEntries(
     Object.entries(currentCollections).map(([category, photos]) => {
       const policy = normalizePoolPolicy(poolPolicies?.[category]);
-      const retained = pruneExpiredPhotos(currentTime, policy)(photos);
+      const retained = pruneExpiredPhotos(currentTime, policy, protectReferenced)(photos);
       updatedAny ||= retained.length !== photos.length;
       return [category, retained];
     })
@@ -1194,7 +1196,8 @@ async function crawlAllCollections(
       categoryList = capCollectionLimit(
         categoryList.concat(stampAcceptedPhotos(uniqueNewItems)),
         initialLength,
-        normalizePoolPolicy(poolPolicies?.[category]).maxPhotos
+        normalizePoolPolicy(poolPolicies?.[category]).maxPhotos,
+        protectReferenced
       );
       if (categoryList.length > initialLength) {
         console.log(`${scraper.key.toUpperCase()}: Added ${categoryList.length - initialLength} new photos to "${category}" (Total: ${categoryList.length})`);
@@ -1228,7 +1231,7 @@ async function crawlAllCollections(
           }
         }
 
-        aiList = capCollectionLimit(aiList, initialAiLength, normalizePoolPolicy(poolPolicies?.[category]).maxPhotos);
+        aiList = capCollectionLimit(aiList, initialAiLength, normalizePoolPolicy(poolPolicies?.[category]).maxPhotos, protectReferenced);
 
         updatedCollections[category] = aiList;
         if (aiList.length > initialAiLength) {

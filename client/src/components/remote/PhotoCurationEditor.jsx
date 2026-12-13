@@ -53,8 +53,9 @@ function OccurrenceEditor({url, entries, setEntries, onSaved, disabled}) {
       const result=await setPhotoOccurrence({url,pool:selected.pool,index:selected.index,expected:selected.expected,savedExpected:selected.savedExpected,patch});
       if (result?.saved !== true || !Array.isArray(result.failedAnnouncements)) throw new Error('Save was not confirmed.');
       update(old=>old.request !== request ? old : {...old,busy:false,request:undefined,dirty:false,selected:'',rating:'unchanged',loved:'unchanged',observed:undefined,
-        error:result.failedAnnouncements.length ? 'Saved, but some updates were not announced. Refresh other clients.' : ''});
-      onSaved(url);
+        error:result.failedAnnouncements.length ? 'Saved, but some updates were not announced. Refresh this Gallery and other clients.' : ''});
+      // ponytail: keep the warning visible instead of unmounting it during refresh.
+      if (!result.failedAnnouncements.length) onSaved(url);
     } catch(error) {
       update(old=>old.request !== request ? old : {...old,busy:false,request:undefined,uncertain:true,
         error:error.status === 409 ? 'The selected observation is stale or ambiguous. Reload and review.' : 'Save not confirmed. Reload and review; it may already have been applied.'});

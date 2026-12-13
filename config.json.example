@@ -1,6 +1,5 @@
 {
   "port": 5000,
-  "alertEmail": "admin@localhost",
   "location": {
     "lat": 0,
     "lon": 0,

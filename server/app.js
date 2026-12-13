@@ -28,7 +28,7 @@ function createApplication() {
   // Modular config and service imports
   const { screensaverState, buildFeedConfigsFromKeywords } = require('./config/state.js');
   const { defaultCuratedCollections, saveCuratedCollections } = require('./config/collections.js');
-  const { loadCollectionsSnapshot, createInitialCollectionsSnapshot, readPhotoCuration, commitPhotoCuration, commitOccurrenceCuration, prepareLocalReference, occurrenceRuntimeFeeds } = require('./config/collectionsCodec.js');
+  const { loadCollectionsSnapshot, createInitialCollectionsSnapshot, readPhotoCuration, isValidLocalReferenceTree, isSafeCrawlSnapshot, hasDuplicateCollectionUrls, commitPhotoCuration, commitOccurrenceCuration, prepareLocalReference, occurrenceRuntimeFeeds } = require('./config/collectionsCodec.js');
   const { publishOccurrenceCuration, readOccurrenceView } = require('./runtime/occurrencePublication.js');
   const {
     createActiveCategoryDispatcher,
@@ -37,8 +37,14 @@ function createApplication() {
     saveActiveCategories
   } = require('./config/activeCategories.js');
   const { createPhotoCommentStore } = require('./services/photoComments.js');
+  const { sameGoogleSource, getRootRelativeGoogleProxyId, getPossibleGoogleProxyId } = require('./domain/googlePhotoProxy.js');
+  // ponytail: the same strict alias observation protects recovery and local preparation.
+  const googleOwnersForUrl = (url, rows) => rows.flatMap(row => [
+    row, ...((row.identitySourceUrls || []).some(alias => sameGoogleSource(url,alias)) ? [{url}] : [])
+  ]);
   const { createDomainDispatcher } = require('./domain/dispatch.js');
   const { applyPoolPolicy } = require('./domain/poolRetention.js');
+  const { preservesReferencedCrawlRows } = require('./domain/crawlRebase.js');
   const {
     buildBalancedFeed,
     photoVisibilityExclusion,
@@ -306,6 +312,7 @@ function createApplication() {
   let onManualPlaybackChange = async _id => {};
   let readManualProjection = () => ({ collections: {} });
   let readManualGallery = () => ({ scopes: [], photos: [] });
+  let withManualReferenceInventory;
   let isManualCategory = _value => false;
   if (process.env.LUMINA_MANUAL_FEEDS_DIR) {
     const fs = require('fs');
@@ -324,15 +331,11 @@ function createApplication() {
         confirmLocalReference: (reference, observation) => {
           const row = curatedCollections[observation?.pool]?.[observation?.position];
           if (!row || row.localReferenceId !== reference.id || typeof row.url !== 'string') return false;
-          const view = readOccurrenceView({...curationContext(row.url),url:row.url},readPhotoCuration);
-          return view.editable && view.occurrences.some(item => item.pool === observation.pool && item.index === observation.position);
-        }, confirmLocalCollection: () => {
-          const options = {jsonPath,collections:curatedCollections,normalizeFeeds:normalizeLocalFeeds};
-          const {snapshot} = readPhotoCuration({...options,url:'__local_collection_check__'});
-          const runtime = occurrenceRuntimeFeeds(options.collections,options.normalizeFeeds);
-          const saved = occurrenceRuntimeFeeds(snapshot.feeds,options.normalizeFeeds);
-          return Boolean(runtime && saved && require('node:util').isDeepStrictEqual(runtime,saved));
-        }, confirmLocalMissing: reference => {
+          const view = readOccurrenceView({...curationContext(row.url,{localReferenceOnly:true}),url:row.url},readPhotoCuration);
+          // The exact runtime ID and position above are covered by editable's
+          // full saved/runtime comparison; its public row list is bounded to 20.
+          return view.editable;
+        }, confirmLocalCollection: () => localCollectionMatchesDisk(), confirmLocalMissing: reference => {
           const options = {jsonPath,collections:curatedCollections,normalizeFeeds:normalizeLocalFeeds};
           const {snapshot} = readPhotoCuration({...options,url:'__local_missing_reference_check__'});
           const runtime = occurrenceRuntimeFeeds(options.collections,options.normalizeFeeds);
@@ -354,16 +357,18 @@ function createApplication() {
           const category = `manual:${id}`;
           const visible = combineFeedsBalanced([category], curatedCollections,
             { ...getExternalCollections({readOnly:true, requestedCategories:[category]}), [category]:rows });
-          const urls = new Set(visible.map(photo => photo.url));
-          const reasons = rows.filter(photo => !urls.has(photo.url)).reduce((counts, photo) => {
-            const reason = photoVisibilityExclusion(photo, screensaverState.excludedKeywords) ?? 'other';
-            return { ...counts, [reason]:(counts[reason] ?? 0) + 1 };
+          const remainingUrls = new Set(visible.map(photo => photo.url));
+          const reasons = rows.reduce((counts, photo) => {
+            // ponytail: consume each visible URL once, matching playback deduplication.
+            const reason = photoVisibilityExclusion(photo, screensaverState.excludedKeywords)
+              ?? (remainingUrls.delete(photo.url) ? null : 'other');
+            return reason ? { ...counts, [reason]:(counts[reason] ?? 0) + 1 } : counts;
           }, {});
           return { count:visible.length, reasons };
-        }, observeOwners: ({ skipGoogle = false, preserveMembership = false } = {}) => {
+        }, observeOwners: ({ skipGoogle = false, preserveMembership = false, includeSourceAliases = false } = {}) => {
           let google = { status: 'unavailable' };
           if (!skipGoogle) {
-            try { google = { status: 'available', items: googlePhotos.getCachedMediaItemsForIdentity({ preserveMembership }) }; }
+            try { google = { status: 'available', items: googlePhotos.getCachedMediaItemsForIdentity({ preserveMembership, includeSourceAliases }) }; }
             catch { /* unavailable is explicit to the resolver */ }
           }
           return { local: { status: 'available', collections: curatedCollections }, google };
@@ -372,17 +377,25 @@ function createApplication() {
           if (!selection || typeof selection.scope !== 'string' || !selection.scope.startsWith('local:')
             || !selection.scope.slice(6) || typeof selection.url !== 'string'
             || (selection.existingOnly !== undefined && selection.existingOnly !== true)
-            || Object.keys(selection).some(key => !['scope','url','existingOnly'].includes(key))) {
+            || (selection.existingOnly === true && selection.occurrence !== undefined)
+            || Object.keys(selection).some(key => !['scope','url','existingOnly','occurrence'].includes(key))) {
             throw Object.assign(new Error('Invalid local selection.'), {code:'invalid'});
           }
-          // This strict owner read refuses an unavailable or malformed retained cache.
-          const google = googlePhotos.getCachedMediaItemsForIdentity({preserveMembership:true});
-          const result = prepareLocalReference({...curationContext(selection.url),
-            externalCollections:{'Google Photos':google}, externalSourcesComplete:true,
-            existingOnly:selection.existingOnly === true, withLocalReferenceInventory:store.withLocalReferenceInventory},
-          {url:selection.url,pool:selection.scope.slice(6)});
+          const existingOnly = selection.existingOnly === true;
+          // A non-assigning lookup remains usable for removing or moving an existing reference.
+          const google = existingOnly ? [] : googlePhotos.getCachedMediaItemsForIdentity({preserveMembership:true,includeSourceAliases:true});
+          const context = curationContext(selection.url,{localReferenceOnly:existingOnly});
+          const withLocalReferenceInventory = callback => store.withLocalReferenceInventory(inventory => {
+            const prepared = callback(inventory);
+            if (prepared) curatedCollections[selection.scope.slice(6)] = prepared.collections[selection.scope.slice(6)];
+            return prepared;
+          });
+          const result = prepareLocalReference({...context,
+            googleProxy:!existingOnly && (context.googleProxy || Boolean(getRootRelativeGoogleProxyId(selection.url))),
+            externalCollections:existingOnly ? {} : {'Google Photos':googleOwnersForUrl(selection.url,google)}, externalSourcesComplete:true,
+            existingOnly, withLocalReferenceInventory},
+          {url:selection.url,pool:selection.scope.slice(6),...(selection.occurrence !== undefined ? {occurrence:selection.occurrence} : {})});
           if (!result) throw Object.assign(new Error('Local selection requires review.'),{code:'unresolved-members'});
-          curatedCollections[selection.scope.slice(6)] = result.collections[selection.scope.slice(6)];
           const {resolveManualMembers}=require('./domain/manualFeedIdentity.js');
           const {createLocalOccurrenceSetObserver}=require('./domain/occurrenceCuration.js');
           const observed=resolveManualMembers([result.reference],{local:{status:'available',collections:curatedCollections}});
@@ -396,6 +409,29 @@ function createApplication() {
         store.close();
         throw error;
       }
+    };
+    // Observe without creating a store. The absent case is synchronous and
+    // relies on the existing single-process writer owner, not a SQLite lock.
+    withManualReferenceInventory = callback => {
+      if (manualFeedStore) return manualFeedStore.withReferenceInventory(callback);
+      const existing = openPrivateManualFeedStore(manualDirectory, {existingOnly:true});
+      if (!existing) {
+        let admitted = true;
+        const reader = {
+          list: () => { if (!admitted) throw new Error('Reference admission ended.'); return {feeds:[],complete:true}; },
+          read: () => { if (!admitted) throw new Error('Reference admission ended.'); return null; }
+        };
+        try {
+          const result = callback({status:'available',complete:true,localIds:[],googleIds:[]}, reader);
+          if (result && typeof result.then === 'function') {
+            Promise.resolve(result).catch(() => {});
+            throw new Error('The inventory callback must be synchronous.');
+          }
+          return result;
+        } finally { admitted = false; }
+      }
+      try { return existing.withReferenceInventory(callback); }
+      finally { existing.close(); }
     };
     readManualProjection = selectedIds => {
       try {
@@ -416,7 +452,7 @@ function createApplication() {
         return { scopes: [], photos: [] };
       }
     };
-    const service = Object.fromEntries(['list', 'read', 'preview', 'create', 'prepareLocalSelection', 'resolveGoogleSelection', 'resolveManualSelection', 'readPlaybackControl', 'setPlaybackControl', 'rename', 'append', 'removeMembers', 'replaceMissingLocal', 'moveMember', 'deleteFeed']
+    const service = Object.fromEntries(['list', 'read', 'preview', 'create', 'prepareLocalSelection', 'resolveGoogleSelection', 'resolveManualSelection', 'readPlaybackControl', 'setPlaybackControl', 'rename', 'append', 'restoreMembers', 'removeMembers', 'replaceMissing', 'moveMember', 'deleteFeed']
       .map(method => [method, (...args) => getManualFeedOwner()[method](...args)]));
     // ponytail: an observation must not initialize a previously unopened store.
     service.inspectCache = id => {
@@ -427,6 +463,42 @@ function createApplication() {
       service, accessMiddleware: access.middleware, onPlaybackChange: id => onManualPlaybackChange(id)
     }));
   }
+
+  // Snapshot references before network I/O; recheck under admission at publication.
+  const crawlCollections = withManualReferenceInventory
+    ? (rows, configs, keywords, excluded, policies) => {
+        let ids;
+        try { ids = withManualReferenceInventory(inventory => inventory.localIds); }
+        catch { throw createJobFailure('manualFeedInventoryUnavailable'); }
+        return crawlAllCollections(rows, configs, keywords, excluded, policies, undefined, {protectedLocalIds:ids});
+      } : crawlAllCollections;
+  const withCrawlPublication = (current, updated, publish) => {
+    if (!withManualReferenceInventory) return publish();
+    let started = false, publishFailed = false, publishError, accepted;
+    try {
+      accepted = withManualReferenceInventory(inventory => {
+        if (hasDuplicateCollectionUrls(current) || hasDuplicateCollectionUrls({...current,...updated})) return false;
+        if (inventory.localIds.length) {
+          try {
+            const saved = readPhotoCuration({jsonPath,url:'__manual_retention_observation__',collections:current});
+            const runtime = occurrenceRuntimeFeeds(current,normalizeLocalFeeds);
+            const disk = occurrenceRuntimeFeeds(saved.snapshot.feeds,normalizeLocalFeeds);
+            if (!isValidLocalReferenceTree(saved.raw,saved.snapshot.feeds)
+              || !isSafeCrawlSnapshot(saved.raw,saved.snapshot,current,screensaverState,normalizeLocalFeeds)
+              || !runtime || !disk || !require('node:util').isDeepStrictEqual(runtime,disk)) return false;
+          } catch { return false; }
+        }
+        if (!preservesReferencedCrawlRows(current, updated, inventory.localIds)) return false;
+        started = true;
+        try { publish(); } catch (error) { publishFailed = true; publishError = error; throw error; }
+        return true;
+      });
+    } catch {
+      if (publishFailed) throw publishError;
+      throw createJobFailure(started ? 'collectionsUnconfirmed' : 'manualFeedInventoryUnavailable');
+    }
+    if (accepted !== true) throw createJobFailure('manualFeedRetentionConflict');
+  };
 
   const initialCategory = Object.keys(curatedCollections)[0] ?? 'Scenic Nature';
   const activeCategoriesPath = path.join(rootDir, 'active_categories.json');
@@ -584,7 +656,8 @@ function createApplication() {
     classifyWeatherCode,
     analyzeSentiment: analyzeNewsRss,
     isActive: () => lifecycle !== 'stopped',
-    crawlCollections: crawlAllCollections,
+    crawlCollections,
+    withCrawlPublication,
     persistCollections: persistJobCollections,
     broadcastStateSync: emitStateSync,
     triggerImageAnalysisBackground
@@ -598,9 +671,18 @@ function createApplication() {
 
   let notifyIdleActivity = () => {};
 
+  // Kiosk publication must not read or rebuild unrelated feed/cache state.
+  function emitKioskStateSync() {
+    const { browserRunning, manualOverride } = kioskControlRuntime.getRuntimeContext();
+    const flags = { screensaverActive: screensaverState.screensaverActive, browserRunning, manualOverride };
+    Object.assign(screensaverState, flags);
+    screensaverState.runtime = { ...screensaverState.runtime, ...flags };
+    io.emit('state-sync', publicSnapshot(screensaverState));
+  }
+
   const kioskControlRuntime = createKioskControlRuntime({
     state: screensaverState,
-    emitStateSync,
+    emitStateSync: emitKioskStateSync,
     getPort: () => PORT,
     isServerListening: () => server.listening,
     notifyActivity: () => notifyIdleActivity(),
@@ -625,7 +707,7 @@ function createApplication() {
     isSessionInhibited,
     launchKioskBrowser: kioskControlRuntime.launchKioskBrowser,
     killKioskBrowser: kioskControlRuntime.killKioskBrowser,
-    broadcastStateSync: emitStateSync
+    broadcastStateSync: emitKioskStateSync
   });
 
   notifyIdleActivity = idleDaemonRuntime.notifyActivity;
@@ -647,7 +729,8 @@ function createApplication() {
     await executeRecrawlPass({
       state: screensaverState,
       collections: curatedCollections,
-      crawlCollections: crawlAllCollections,
+      crawlCollections,
+      withCrawlPublication,
       persistCollections: persistJobCollections,
       buildActiveFeed: combineFeedsBalanced,
       getActiveCategories,
@@ -678,9 +761,47 @@ function createApplication() {
   /** @param {string} url */
   const normalizeLocalFeeds = feeds => Object.fromEntries(Object.entries(feeds).map(([category, rows]) =>
     [category, tagPhotosWithKeywords(rows, category === 'Cosmic Space')]));
-  const curationContext = url => ({jsonPath, collections:curatedCollections, normalizeFeeds:normalizeLocalFeeds,
-    externalCollections:{'Google Photos':googlePhotos.getCachedMediaItems({readOnly:true, includeUnavailable:true})},
-    googleProxy:googlePhotos.isGooglePhotoProxyUrl(url)});
+  // ponytail: reuse the existing local-owner comparison for private Picker review.
+  const localCollectionMatchesDisk = () => {
+    const options = {jsonPath,collections:curatedCollections,normalizeFeeds:normalizeLocalFeeds};
+    const {snapshot} = readPhotoCuration({...options,url:'__local_collection_check__'});
+    const runtime = occurrenceRuntimeFeeds(options.collections,options.normalizeFeeds);
+    const saved = occurrenceRuntimeFeeds(snapshot.feeds,options.normalizeFeeds);
+    return Boolean(runtime && saved && require('node:util').isDeepStrictEqual(runtime,saved));
+  };
+  // A token observes the actual runtime occurrence, not just its editable
+  // fields. Snapshot replacement is conservatively a conflict: the user can
+  // refresh, but an anonymous replacement cannot inherit an old decision.
+  const recoveryGenerations = new Map();
+  const recoveryOccurrence = url => {
+    const rows = Object.values(curatedCollections).flatMap(photos => photos.filter(photo => photo?.url === url));
+    return rows.length === 1 ? rows[0] : null;
+  };
+  const recoveryGeneration = url => {
+    const row = recoveryOccurrence(url), snapshot = JSON.stringify(row);
+    let observation = recoveryGenerations.get(url);
+    if (!observation || observation.row !== row || observation.snapshot !== snapshot) {
+      if (!observation && recoveryGenerations.size >= 64) recoveryGenerations.delete(recoveryGenerations.keys().next().value);
+      observation = {token:require('node:crypto').randomBytes(32).toString('hex'), row, snapshot};
+      recoveryGenerations.set(url, observation);
+    }
+    return observation.token;
+  };
+  const rememberRecoveryCommit = payload => {
+    if (payload.patch.isBroken !== false) return;
+    const observation = recoveryGenerations.get(payload.url);
+    if (observation?.token !== payload.expected.generation) return;
+    const row = recoveryOccurrence(payload.url);
+    observation.row = row;
+    observation.snapshot = JSON.stringify(row);
+    observation.committed = {revision:payload.expected.revision, signature:JSON.stringify({expected:payload.expected, patch:payload.patch})};
+  };
+  const curationContext = (url, {recovery = false, localReferenceOnly = false} = {}) => ({jsonPath, collections:curatedCollections, state:screensaverState, normalizeFeeds:normalizeLocalFeeds,
+    recovery, recoveryGeneration:recovery ? recoveryGeneration(url) : undefined,
+    // Recovery cannot treat an unreadable or deduplicated provider cache as proof of sole ownership.
+    externalCollections:localReferenceOnly ? {} : {'Google Photos':recovery ? googleOwnersForUrl(url,googlePhotos.getCachedMediaItemsForIdentity({includeSourceAliases:true}))
+      : googlePhotos.getCachedMediaItems({readOnly:true, includeUnavailable:true})},
+    googleProxy:!localReferenceOnly && googlePhotos.isGooglePhotoProxyUrl(url)});
   const { dispatchCommand, broadcastStateSync, refreshSnapshot } = createDomainDispatcher({
     state: screensaverState,
     collections: curatedCollections,
@@ -703,10 +824,24 @@ function createApplication() {
     launchKioskBrowser: kioskControlRuntime.launchKioskBrowser,
     killKioskBrowser: kioskControlRuntime.killKioskBrowser,
     setManualOverride: kioskControlRuntime.setManualOverride,
+    onScreensaverIntent: idleDaemonRuntime.notifyActivity,
+    getDisplayContext: kioskControlRuntime.getRuntimeContext,
     persistExternalPhotoMetadata,
     refreshActiveFeed: ({ categories } = {}) => activeFeedRuntime.refreshActiveFeedIfIncluded(categories),
     runCrawler,
-    commitPhotoCuration: payload => commitPhotoCuration(curationContext(payload.url), payload),
+    commitPhotoCuration: payload => {
+      const recovery = payload.patch.isBroken === false;
+      const context = curationContext(payload.url, {recovery});
+      const observation = recoveryGenerations.get(payload.url);
+      const signature = JSON.stringify({expected:payload.expected, patch:payload.patch});
+      // A consumed observation may only confirm its own exact retry. A fresh
+      // observation with a different revision can still make a new edit.
+      if (recovery && observation?.committed && payload.expected.revision === observation.committed.revision
+        && signature !== observation.committed.signature) return {url:payload.url, capability:'curated-fields-v1', conflict:true};
+      return commitPhotoCuration(context, payload);
+    },
+    onRecoveryCommitted: rememberRecoveryCommit,
+    onBrokenPhotoReport: url => { recoveryGenerations.delete(url); },
     savePhotoComment: ({ url, comment, expected }) => {
       const photo = getPhotoByUrl(curatedCollections, url, { 'Google Photos': googlePhotos.getCachedMediaItems({ readOnly: true, includeUnavailable: true }) });
       if (!photo) throw new Error('Photo identity no longer available.');
@@ -752,7 +887,8 @@ function createApplication() {
     state: screensaverState,
     collections: curatedCollections,
     io,
-    crawlCollections: crawlAllCollections,
+    crawlCollections,
+    withCrawlPublication,
     persistCollections: persistJobCollections,
     buildActiveFeed: combineFeedsBalanced,
     getActiveCategories,
@@ -775,8 +911,15 @@ function createApplication() {
     app,
     state: screensaverState,
     collections: curatedCollections,
-    ...(process.env.LUMINA_MANUAL_FEEDS_DIR ? { getExternalCollections, isManualCategory, readManualGallery } : {}),
+    ...(process.env.LUMINA_MANUAL_FEEDS_DIR ? { getExternalCollections, isManualCategory, readManualGallery, withManualReferenceInventory } : {}),
     readPhotoComment: (photo) => photoComments.read(photo),
+    readPhotoCommentForReview: (photo) => photoComments.readForReview(photo),
+    readPhotoCommentKeysForReview: () => photoComments.reviewKeys(),
+    readLocalGoogleIdsForReview: () => {
+      if (!localCollectionMatchesDisk()) throw new Error('Local review owner unavailable.');
+      return new Set(Object.values(curatedCollections).flatMap(rows => rows.map(row => getPossibleGoogleProxyId(row?.url))).filter(Boolean));
+    },
+    readGoogleForReview: id => googlePhotos.observeGoogleReviewOwners(id),
     readPhotoCommentKeys: () => photoComments.keys(),
     readPhotoCommentEntries: () => photoComments.entries(),
     readOccurrenceCuration: url => readOccurrenceView({...curationContext(url),url},readPhotoCuration),
@@ -789,7 +932,7 @@ function createApplication() {
         commit:payload => commitOccurrenceCuration({...curationContext(payload.url),savedExpected},payload),
         emit:(event,payload) => io.emit(event,payload)});
     },
-    readPhotoCuration: (/** @type {string} */ url) => readPhotoCuration({...curationContext(url), url}).current,
+    readPhotoCuration: (/** @type {string} */ url, recovery = false) => readPhotoCuration({...curationContext(url, {recovery}), url}).current,
     getWeatherData,
     setWeatherData,
     getEnvironmentData: async () => {
@@ -869,7 +1012,6 @@ function createApplication() {
       () => io.close(),
       closeHttp
     ];
-    screensaverState.screensaverActive = false;
     // Start every teardown even when another rejects. No failed cleanup latch:
     // a later stop retries remaining handles, and concurrent calls join this one.
     stopping = Promise.allSettled(release.map(close => Promise.resolve().then(close)))

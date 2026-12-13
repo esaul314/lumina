@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {projectIndoorSparkline} from './src/state/environmentHistory.js';
+import {projectIndoorSparkline, updateIndoorEnvironment} from './src/state/environmentHistory.js';
 test('observations preserve explicit, missing and long gaps', () => {
  const observedAt='2026-01-02T00:00:00.000Z', device='env-v1-'+'a'.repeat(64), source='sensor';
  const samples=[[0,20,40,false],[1,30,null,false],[2,null,60,false],[3,40,70,true],[5,50,80,false]].map(([h,temperatureC,humidityPercent,gapBefore])=>({observedAt:new Date(Date.parse('2026-01-01T00:00:00.000Z')+h*3600000).toISOString(),temperatureC,humidityPercent,gapBefore}));
@@ -96,4 +96,19 @@ test('rejects incompatible locations and out-of-order or duplicate samples', () 
   assert.equal(projectIndoorSparkline({ ...environment, sparkline: { ...environment.sparkline, samples } },
    { location: { lat: 1, lon: 2 } }, now).status, 'unavailable');
  }
+});
+
+test('indoor observation frontier rejects old replies only for a valid same-context timestamp', () => {
+ const now = Date.parse('2026-01-02T00:00:00.000Z');
+ const base = {enabled:true, stale:false, device:'env-v1-'+'a'.repeat(64), source:'sensor',
+  observedAt:'2026-01-01T23:59:00.000Z', sparkline:{status:'unavailable',samples:[]}};
+ const older = {...base, observedAt:'2026-01-01T23:58:00.000Z'};
+ const current = {...base};
+ assert.equal(updateIndoorEnvironment(current, older, now), current);
+ for (const latestObservedAt of [null, 'invalid', '2026-01-02T00:01:00.000Z']) {
+  const reset = {...base, latestObservedAt};
+  assert.notEqual(updateIndoorEnvironment(reset, older, now), reset);
+ }
+ const differentDevice = {...older, device:'env-v1-'+'b'.repeat(64)};
+ assert.notEqual(updateIndoorEnvironment(current, differentDevice, now), current);
 });

@@ -13,7 +13,7 @@ const sources = () => ({
   local: { status: 'available', collections: { Scenic: [{ localReferenceId: 'l1', url: 'secret-url', comment: 'PRIVATE-COMMENT' }] } },
   google: { status: 'available', items: [{ id: 'g1', url: 'private-google-url' }, { id:'g2', url:'private-google-url-2' }] }
 });
-const fixture = async (t, { missing = false, loseCommit = false, onPlaybackChange, inspectCachedMedia, previewVisibility } = {}) => {
+const fixture = async (t, { missing = false, loseCommit = false, onPlaybackChange, inspectCachedMedia, previewVisibility, prepareLocalSelection } = {}) => {
   const db = new DatabaseSync(':memory:'); let fault = false, selected = false, owners = sources();
   const adapter = { prepare: db.prepare.bind(db), exec(sql) {
     const result = db.exec(sql);
@@ -22,6 +22,7 @@ const fixture = async (t, { missing = false, loseCommit = false, onPlaybackChang
   } };
   const store = initializeManualFeedStore(adapter);
   const service = createManualFeedService({ store, observeOwners: () => owners, canDeleteFeed: () => !selected, inspectCachedMedia, previewVisibility, confirmLocalReference:()=>true, confirmLocalMissing:()=>true, confirmLocalCollection:()=>true });
+  if (prepareLocalSelection) service.prepareLocalSelection = prepareLocalSelection;
   const app = express(), server = http.createServer(app);
   const access = createAccessBoundary({ getPort: () => server.address().port });
   app.use(access.middleware); app.use(express.json());
@@ -64,6 +65,29 @@ test('missing service fails closed and foreign or absent Origin cannot mutate', 
   assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 0);
 });
 
+
+test('explicit local row review crosses the HTTP boundary intact and malformed observations are refused', async t => {
+  const calls=[], id=require('node:crypto').randomUUID();
+  const f=await fixture(t,{prepareLocalSelection:selection=>{
+    calls.push(selection);
+    return {reference:{source:'local',id},sourceExpected:'f'.repeat(64)};
+  }});
+  const occurrence={index:2,expected:'a'.repeat(64),savedExpected:'b'.repeat(64),rawExpected:'c'.repeat(64)};
+  const body={scope:'local:Pool',url:'fixture-url',occurrence};
+  const response=await f.request('POST','/prepare-local-selection',body);
+  assert.equal(response.status,200); assert.deepEqual(calls,[body]);
+  assert.equal(response.body.reference.id,id);
+  for (const bad of [
+    {...occurrence,index:-1},{...occurrence,index:1.5},{...occurrence,expected:'bad'},
+    {...occurrence,savedExpected:undefined},{...occurrence,rawExpected:'A'.repeat(64)},
+    {...occurrence,extra:true},null,[],{...occurrence,pool:'other'}
+  ]) assert.equal((await f.request('POST','/prepare-local-selection',{...body,occurrence:bad})).status,400);
+  assert.equal((await f.request('POST','/prepare-local-selection',{...body,existingOnly:true})).status,400);
+  assert.equal(calls.length,1,'invalid requests never reach the owner');
+  assert.equal((await f.request('POST','/prepare-local-selection',{scope:'local:Pool',url:'fixture-url'})).status,200);
+  assert.deepEqual(calls[1],{scope:'local:Pool',url:'fixture-url'},'old clients remain accepted');
+});
+
 test('create requires its reviewed preview and cannot replay after deletion', async t => {
   const f = await fixture(t), data = input();
   assert.equal((await f.request('POST', '', data, f.origin, true)).status, 400);
@@ -103,12 +127,103 @@ test('manual scope resolves current source identity without assigning IDs and re
   assert.equal(made.status,201);
   const local=await f.request('POST','/resolve-manual-selection',{id:made.body.id,url:'secret-url'});
   assert.equal(local.status,200);assert.equal(local.body.reference.id,localId);assert.match(local.body.sourceExpected,/^[a-f0-9]{64}$/);
+  assert.equal(local.body.observation,undefined,'old response shape remains unchanged');
+  const observedLocal=await f.request('POST','/resolve-manual-selection',{id:made.body.id,url:'secret-url',includeObservation:true});
+  assert.equal(observedLocal.status,200);assert.equal(observedLocal.body.sourceExpected,local.body.sourceExpected);
+  assert.deepEqual(observedLocal.body.observation,{pool:'Scenic',position:0});
   const google=await f.request('POST','/resolve-manual-selection',{id:made.body.id,url:googleUrl});
   assert.deepEqual(google.body,{capability:'manual-selection-v1',reference:{source:'google',id:'g1'}});
+  const observedGoogle=await f.request('POST','/resolve-manual-selection',{id:made.body.id,url:googleUrl,includeObservation:true});
+  assert.equal(observedGoogle.status,200);assert.deepEqual(observedGoogle.body.observation,{position:0});
+  assert.equal((await f.request('POST','/resolve-manual-selection',{id:made.body.id,url:googleUrl,includeObservation:false})).status,400);
   owners.local.collections.Scenic[0].url=googleUrl;
   const ambiguous=await f.request('POST','/resolve-manual-selection',{id:made.body.id,url:googleUrl});
   assert.equal(ambiguous.status,409);assert.equal(ambiguous.body.code,'unresolved-members');
   assert.equal((await f.request('POST','/resolve-manual-selection',{id:made.body.id,url:googleUrl},null)).status,403);
+});
+
+
+
+
+test('one unique local member remains selectable when another saved member is missing', async t => {
+  const {randomUUID}=require('node:crypto'), f=await fixture(t),owners=sources();
+  const present=randomUUID(),missing=randomUUID(),other=randomUUID();
+  owners.local.collections.Scenic[0].localReferenceId=present;f.update(owners);
+  const made=f.seed({requestId:randomUUID(),name:'Synthetic local saved feed',
+    members:[{source:'local',id:present},{source:'local',id:missing}]});
+  const picked=await f.request('POST','/resolve-manual-selection',{
+    id:made.id,url:'secret-url',includeObservation:true
+  });
+  assert.equal(picked.status,200);
+  assert.equal(picked.body.reference.id,present);assert.deepEqual(picked.body.observation,{pool:'Scenic',position:0});
+  assert.match(picked.body.sourceExpected,/^[a-f0-9]{64}$/);
+  owners.local.collections['manual:'+made.id]=[];f.update(owners);
+  assert.equal((await f.request('POST','/resolve-manual-selection',{
+    id:made.id,url:'secret-url',includeObservation:true
+  })).status,409,'a colliding local category must fail closed for local references too');
+  delete owners.local.collections['manual:'+made.id];
+  owners.local.collections.Other=[{localReferenceId:other,url:'secret-url'}];f.update(owners);
+  const ambiguous=await f.request('POST','/resolve-manual-selection',{
+    id:made.id,url:'secret-url',includeObservation:true
+  });
+  assert.equal(ambiguous.status,409,'a missing member plus duplicate source rows cannot be disambiguated');
+});
+
+test('one Google member remains selectable when another saved member is unavailable', async t => {
+  const f=await fixture(t),owners=sources();
+  owners.google.items=[
+    {id:'g1',url:'/api/google-photos/media/g1'},
+    {id:'g2',url:'/api/google-photos/media/g2'}
+  ];f.update(owners);
+  const made=await f.request('POST','',input()),id=made.body.id;
+  owners.google.items=[owners.google.items[0]];f.update(owners);
+  const picked=await f.request('POST','/resolve-manual-selection',{
+    id,url:'/api/google-photos/media/g1',includeObservation:true
+  });
+  assert.equal(picked.status,200);
+  assert.deepEqual(picked.body,{capability:'manual-selection-v1',reference:{source:'google',id:'g1'},observation:{position:0}});
+  assert.equal((await f.request('GET','/'+id)).body.members.some(member=>member.status==='missing'),true);
+  owners.local.collections['manual:'+id]=[];f.update(owners);
+  assert.equal((await f.request('POST','/resolve-manual-selection',{
+    id,url:'/api/google-photos/media/g1',includeObservation:true
+  })).status,409,'a colliding local category must fail closed');
+  delete owners.local.collections['manual:'+id];
+  owners.google.items.push({id:'unsaved',url:null});f.update(owners);
+  assert.equal((await f.request('POST','/resolve-manual-selection',{
+    id,url:'/api/google-photos/media/g1',includeObservation:true
+  })).status,200,'an unrelated unsaved malformed URL does not block a valid selected member');
+  owners.google.items.pop();
+  owners.google.items.push({id:'g2',url:'/api/google-photos/media/g1'});f.update(owners);
+  assert.equal((await f.request('POST','/resolve-manual-selection',{
+    id,url:'/api/google-photos/media/g1',includeObservation:true
+  })).status,409,'another saved member with a mismatched proxy ID is not silently ignored');
+  owners.google.items[1].url='/api/google-photos/media/g2';
+  owners.google.items.push({...owners.google.items[1]});f.update(owners);
+  assert.equal((await f.request('POST','/resolve-manual-selection',{
+    id,url:'/api/google-photos/media/g1',includeObservation:true
+  })).status,409,'an ambiguous duplicate saved ID is not silently ignored');
+});
+
+test('multi-item manual selection can bind its preview to the prior global feed revision', async t => {
+  const f=await fixture(t),owners=sources();
+  owners.google.items=[
+    {id:'g1',url:'/api/google-photos/media/g1'},
+    {id:'g2',url:'/api/google-photos/media/g2'}
+  ];f.update(owners);
+  const made=await f.request('POST','',input()),id=made.body.id;
+  const control=await f.request('GET','/'+id+'/playback');
+  const selection=await f.request('POST','/resolve-google-selection',{observations:owners.google.items.map(item=>
+    ({scope:'manual:'+id,url:item.url}))});
+  assert.equal(selection.status,200);
+  const removed=await f.request('POST','/'+id+'/members/remove',{
+    members:[{source:'google',id:'g1'}],expectedRevision:control.body.revision
+  });
+  assert.equal(removed.status,200);
+  const payload={requestId:require('node:crypto').randomUUID(),name:'Snapshot after change',members:selection.body.members};
+  const preview=await f.request('POST','/preview',payload);assert.equal(preview.status,200);
+  assert.notEqual(preview.body.revision,control.body.revision,'a saved-feed membership change advances the global revision');
+  const stale=await f.request('POST','',{...payload,expected:control.body.revision},f.origin,true);
+  assert.equal(stale.status,409);assert.equal(stale.body.code,'preview-conflict');
 });
 
 test('mixed preview and create preserve source-qualified order and remain disabled', async t => {
@@ -621,6 +736,52 @@ test('local addition binds source and store observations through the real HTTP r
   assert.equal(owners.local.collections.Scenic[1].localReferenceId,id);
 });
 
+test('ordinary Google removal cannot know an earlier missing review after the source returns', async t => {
+  const f = await fixture(t), owners = sources();
+  owners.google.items = owners.google.items.filter(row => row.id !== 'g2');
+  f.update(owners);
+  const made = f.seed(input()), path = '/' + made.id;
+  const reviewed = await f.request('GET', path);
+  assert.equal(reviewed.body.members.find(row => row.reference.id === 'g2').status, 'missing');
+  const revision = (await f.request('GET', path + '/playback')).body.revision;
+  f.update(sources());
+  const result = await f.request('POST', path + '/members/remove', {
+    members:[{source:'google',id:'g2'}], expectedRevision:revision
+  });
+  assert.equal(result.status, 200, 'ordinary removal intentionally does not mean missing-only');
+  assert.deepEqual((await f.request('GET', path)).body.members.map(row => row.reference.id), ['g1']);
+});
+
+test('missing-only Google cleanup revalidates actual source at SQLite removal', async t => {
+  const f = await fixture(t), owners = sources();
+  owners.google.items = owners.google.items.filter(row => row.id !== 'g2');
+  f.update(owners);
+  const made = f.seed(input()), path = '/' + made.id;
+  const revision = (await f.request('GET', path + '/playback')).body.revision;
+  const body = { members:[{source:'google',id:'g2'}], expectedRevision:revision, missingOnly:true };
+  assert.equal((await f.request('GET', path)).body.members[0].status, 'missing');
+  const returned = sources();
+  f.update(returned);
+  let result = await f.request('POST', path + '/members/remove', body);
+  assert.equal(result.status, 409, 'a returned photo is no longer missing');
+  assert.equal(result.body.code, 'preview-conflict');
+  assert.deepEqual((await f.request('GET', path)).body.members.map(row => row.reference.id), ['g2','g1']);
+  const duplicated = sources();
+  duplicated.google.items.push({id:'g2',url:'another-synthetic-url'});
+  f.update(duplicated);
+  result = await f.request('POST', path + '/members/remove', body);
+  assert.equal(result.status, 409, 'ambiguous owner is not missing');
+  f.update({ ...owners, google:{status:'unavailable'} });
+  result = await f.request('POST', path + '/members/remove', body);
+  assert.equal(result.status, 409, 'unavailable owner is not missing');
+  f.update(owners);
+  result = await f.request('POST', path + '/members/remove', body);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.removed, 1);
+  assert.deepEqual((await f.request('GET', path)).body.members.map(row => row.reference.id), ['g1']);
+  assert.equal((await f.request('POST', path + '/members/remove', body)).status, 409, 'old revision is stale');
+});
+
 test('missing local recovery through HTTP refuses resolved and stale members', async t => {
   const {randomUUID}=require('node:crypto'),f=await fixture(t),owners=sources(),id=randomUUID();
   owners.local.collections.Scenic.push({localReferenceId:id,url:'local-second'});f.update(owners);
@@ -633,7 +794,7 @@ test('missing local recovery through HTTP refuses resolved and stale members', a
   const removed=await f.request('POST',path,{members:member,expectedRevision:revision,missingOnly:true});
   assert.equal(removed.status,200);assert.equal(removed.body.total,1);
   assert.equal((await f.request('GET',`/${made.id}`)).body.members.length,1);
-  assert.equal((await f.request('POST',path,{members:[{source:'google',id:'g1'}],expectedRevision:revision,missingOnly:true})).status,400);
+  assert.equal((await f.request('POST',path,{members:[{source:'google',id:'g1'}],expectedRevision:revision,missingOnly:false})).status,400);
 });
 
 
@@ -647,13 +808,13 @@ test('replace one missing local member through guarded HTTP and refuse stale ret
   const control=await f.request('GET',`/${made.id}/playback`);
   const token=createLocalOccurrenceSetObserver(owners.local.collections)(resolveManualMembers([replacement],owners));
   const body={missing,replacement,expectedRevision:control.body.revision,sourceExpected:token};
-  assert.equal((await f.request('POST',`/${made.id}/members/replace-missing-local`,body,null)).status,403);
-  assert.equal((await f.request('POST',`/${made.id}/members/replace-missing-local`,{...body,unexpected:true})).status,400);
-  const response=await f.request('POST',`/${made.id}/members/replace-missing-local`,body);
+  assert.equal((await f.request('POST',`/${made.id}/members/replace-missing`,body,null)).status,403);
+  assert.equal((await f.request('POST',`/${made.id}/members/replace-missing`,{...body,unexpected:true})).status,400);
+  const response=await f.request('POST',`/${made.id}/members/replace-missing`,body);
   assert.equal(response.status,200);assert.equal(response.body.position,1);assert.equal(response.body.total,1);
-  assert.equal(response.body.capability,'manual-feed-replace-local-v1');assert.equal(response.cache,'no-store');
+  assert.equal(response.body.capability,'manual-feed-replace-v1');assert.equal(response.cache,'no-store');
   assert.deepEqual(f.db.prepare('SELECT source,source_id FROM manual_feed_members WHERE feed_id=?').all(made.id).map(row=>({...row})),[{source:'local',source_id:replacement.id}]);
-  assert.equal((await f.request('POST',`/${made.id}/members/replace-missing-local`,body)).status,409);
+  assert.equal((await f.request('POST',`/${made.id}/members/replace-missing`,body)).status,409);
 });
 
 test('lost replacement acknowledgement is unconfirmed and does not auto-replay', async t => {
@@ -666,7 +827,7 @@ test('lost replacement acknowledgement is unconfirmed and does not auto-replay',
   const revision=(await f.request('GET',`/${made.id}/playback`)).body.revision;
   const sourceExpected=createLocalOccurrenceSetObserver(owners.local.collections)(resolveManualMembers([replacement],owners));
   f.fault();
-  const response=await f.request('POST',`/${made.id}/members/replace-missing-local`,{missing,replacement,expectedRevision:revision,sourceExpected});
+  const response=await f.request('POST',`/${made.id}/members/replace-missing`,{missing,replacement,expectedRevision:revision,sourceExpected});
   assert.equal(response.status,503);assert.equal(response.body.code,'unconfirmed');
   assert.equal(f.db.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=?').get(made.id).source_id,replacement.id);
 });
@@ -683,7 +844,125 @@ test('replacement whose playback refresh fails reports an unconfirmed committed 
   const made=f.seed({requestId:randomUUID(),name:'Fixture',members:[missing]});
   const expectedRevision=(await f.request('GET',`/${made.id}/playback`)).body.revision;
   const sourceExpected=createLocalOccurrenceSetObserver(owners.local.collections)(resolveManualMembers([replacement],owners));
-  const response=await f.request('POST',`/${made.id}/members/replace-missing-local`,{missing,replacement,expectedRevision,sourceExpected});
+  const response=await f.request('POST',`/${made.id}/members/replace-missing`,{missing,replacement,expectedRevision,sourceExpected});
   assert.equal(response.status,503);assert.equal(response.body.code,'unconfirmed');assert.equal(refreshes,1);
   assert.equal(f.db.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=?').get(made.id).source_id,replacement.id);
+});
+
+test('Google missing-reference replacement is guarded and preserves order over HTTP', async t => {
+  const {randomUUID}=require('node:crypto'),f=await fixture(t);
+  const missing={source:'google',id:'old-google'},replacement={source:'google',id:'new-google'},other={source:'google',id:'other-google'};
+  const row={id:replacement.id,url:'/api/google-photos/media/new-google?w=2560'};
+  const owners={local:{status:'available',collections:{}},google:{status:'available',items:[row,{id:other.id,url:'/api/google-photos/media/other-google?w=2560'}]}};
+  f.update(owners);
+  const made=f.seed({requestId:randomUUID(),name:'Google replace',members:[other,missing]});
+  const revision=(await f.request('GET',`/${made.id}/playback`)).body.revision;
+  const body={missing,replacement,expectedRevision:revision,observation:{scope:'google-cache',url:row.url}};
+  const path=`/${made.id}/members/replace-missing`;
+  assert.equal((await f.request('POST',path,body,null)).status,403);
+  assert.equal((await f.request('POST',path,{...body,sourceExpected:'0'.repeat(64)})).status,400);
+  assert.equal((await f.request('POST',path,{...body,observation:{...body.observation,extra:true}})).status,400);
+  assert.equal((await f.request('POST',path,{...body,replacement:{source:'local',id:randomUUID()}})).status,400);
+  const changed=structuredClone(owners);changed.google.items.push({id:missing.id,url:'/api/google-photos/media/old-google?w=2560'});f.update(changed);
+  assert.equal((await f.request('POST',path,body)).status,409);f.update(owners);
+  const result=await f.request('POST',path,body);
+  assert.equal(result.status,200);assert.equal(result.body.capability,'manual-feed-replace-v1');assert.equal(result.body.position,2);assert.equal(result.body.total,2);
+  assert.equal(result.cache,'no-store');
+  assert.deepEqual(f.db.prepare('SELECT source,source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(made.id).map(row=>({...row})),[
+    {source:'google',source_id:other.id},{source:'google',source_id:replacement.id}]);
+  assert.equal((await f.request('POST',path,body)).status,409);
+});
+
+test('lost Google replacement acknowledgement remains unconfirmed without automatic replay', async t => {
+  const {randomUUID}=require('node:crypto'),f=await fixture(t,{loseCommit:true});
+  const missing={source:'google',id:'old-google'},replacement={source:'google',id:'new-google'};
+  const url='/api/google-photos/media/new-google?w=2560';
+  f.update({local:{status:'available',collections:{}},google:{status:'available',items:[{id:replacement.id,url}]}});
+  const made=f.seed({requestId:randomUUID(),name:'Google uncertain',members:[missing]});
+  const revision=(await f.request('GET',`/${made.id}/playback`)).body.revision;
+  f.fault();
+  const response=await f.request('POST',`/${made.id}/members/replace-missing`,{missing,replacement,expectedRevision:revision,observation:{scope:'google-cache',url}});
+  assert.equal(response.status,503);assert.equal(response.body.code,'unconfirmed');
+  assert.equal(f.db.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=?').get(made.id).source_id,replacement.id);
+});
+
+test('HTTP replacement refuses a source feed that becomes ambiguous or unavailable', async t => {
+  const {randomUUID}=require('node:crypto'),f=await fixture(t),localId=randomUUID();
+  const url='/api/google-photos/media/shared-google?w=200',old={source:'google',id:'missing-google'},chosen={source:'google',id:'shared-google'},local={source:'local',id:localId};
+  const owners={local:{status:'available',collections:{A:[{localReferenceId:localId,url}]}},google:{status:'available',items:[{id:chosen.id,url}]}};f.update(owners);
+  const sources=[f.seed({requestId:randomUUID(),name:'Local first',members:[local,chosen]}),
+    f.seed({requestId:randomUUID(),name:'Google first',members:[chosen,local]})];
+  const target=f.seed({requestId:randomUUID(),name:'Target',members:[old]});
+  const revision=(await f.request('GET',`/${target.id}/playback`)).body.revision;
+  const path=`/${target.id}/members/replace-missing`,body=source=>({missing:old,replacement:chosen,expectedRevision:revision,observation:{scope:'manual:'+source.id,url}});
+  for(const source of sources) assert.equal((await f.request('POST',path,body(source))).status,400);
+  const distinct=structuredClone(owners);distinct.local.collections.A[0].url='other-local';f.update(distinct);
+  assert.equal((await f.request('POST','/resolve-manual-selection',{id:sources[0].id,url})).status,200);
+  const unavailable=structuredClone(distinct);unavailable.local.collections.A=[];f.update(unavailable);
+  assert.equal((await f.request('POST',path,body(sources[0]))).status,400);
+  assert.equal(f.db.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=?').get(target.id).source_id,old.id);
+  f.update(distinct);assert.equal((await f.request('POST',path,body(sources[0]))).status,400);
+  const accepted=await f.request('POST',path,{...body(sources[0]),observation:{scope:'google-cache',url}});assert.equal(accepted.status,200);
+  assert.equal(f.db.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=?').get(target.id).source_id,chosen.id);
+});
+
+test('Google replacement refreshes an enabled feed and reports failed refresh as unconfirmed', async t => {
+  const {randomUUID}=require('node:crypto');
+  for (const fail of [false,true]) {
+    let refreshes=0;
+    const f=await fixture(t,{onPlaybackChange:()=>{refreshes++;if(fail)throw new Error('fixture refresh');}});
+    const missing={source:'google',id:'old-google'},replacement={source:'google',id:'new-google'},url='/api/google-photos/media/new-google?w=2560';
+    f.update({local:{status:'available',collections:{}},google:{status:'available',items:[{id:replacement.id,url}]}});
+    const made=f.seed({requestId:randomUUID(),name:'Enabled Google',members:[missing]});
+    f.db.prepare('UPDATE manual_feeds SET playback_enabled=1 WHERE id=?').run(made.id);
+    const revision=(await f.request('GET',`/${made.id}/playback`)).body.revision;
+    const result=await f.request('POST',`/${made.id}/members/replace-missing`,{missing,replacement,expectedRevision:revision,observation:{scope:'google-cache',url}});
+    assert.equal(result.status,fail?503:200);if(fail)assert.equal(result.body.code,'unconfirmed');
+    assert.equal(refreshes,1);assert.equal(f.db.prepare('SELECT playback_enabled FROM manual_feeds WHERE id=?').get(made.id).playback_enabled,1);
+    assert.equal(f.db.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=?').get(made.id).source_id,replacement.id);
+  }
+});
+
+test('HTTP restore of removed references preserves order and rejects stale, invalid or foreign requests', async t => {
+  let refreshes=0;const f=await fixture(t,{onPlaybackChange:()=>{refreshes++;}}),owners=sources();
+  owners.google.items=['g1','g2','g3'].map(id=>({id,url:`/api/google-photos/media/${id}?w=100`,comment:'PRIVATE'}));f.update(owners);
+  const members=owners.google.items.map(({id})=>({source:'google',id}));
+  const made=f.seed({...input(),members}),id=made.id,control=await f.request('GET',`/${id}/playback`);
+  const removed=await f.request('POST',`/${id}/members/remove`,{members:[members[0],members[2]],expectedRevision:control.body.revision});
+  assert.equal(removed.status,200);const entries=[{member:members[0],position:1},{member:members[2],position:3}];
+  const body={entries,expectedRevision:removed.body.revision},suffix=`/${id}/members/restore`;
+  assert.equal((await f.request('POST',suffix,body,null)).status,403);
+  assert.equal((await f.request('POST',suffix,{...body,extra:true})).status,400);
+  assert.equal((await f.request('POST',suffix,{...body,entries:[entries[0],entries[0]]})).status,400);
+  const restored=await f.request('POST',suffix,body);
+  assert.equal(restored.status,200);assert.equal(restored.cache,'no-store');assert.equal(restored.body.capability,'manual-feed-restore-v1');
+  assert.equal(restored.body.restored,2);assert.equal(restored.body.total,3);assert(!restored.raw.includes('PRIVATE'));
+  const read=await f.request('GET',`/${id}`);assert.deepEqual(read.body.members.map(item=>item.reference),members);
+  assert.equal((await f.request('POST',suffix,body)).body.code,'playback-conflict');assert.equal(refreshes,2);
+});
+
+test('HTTP restore reports a lost acknowledgement without replaying a committed undo', async t => {
+  let refreshes=0;const f=await fixture(t,{loseCommit:true,onPlaybackChange:()=>{refreshes++;}}),owners=sources();
+  owners.google.items=['g1','g2'].map(id=>({id,url:`/api/google-photos/media/${id}?w=100`}));f.update(owners);
+  const members=owners.google.items.map(({id})=>({source:'google',id}));
+  const made=f.seed({...input(),members}),id=made.id,control=await f.request('GET',`/${id}/playback`);
+  const removed=await f.request('POST',`/${id}/members/remove`,{members:[members[0]],expectedRevision:control.body.revision});
+  const body={entries:[{member:members[0],position:1}],expectedRevision:removed.body.revision},suffix=`/${id}/members/restore`;
+  f.fault();const uncertain=await f.request('POST',suffix,body);
+  assert.equal(uncertain.status,503);assert.equal(uncertain.body.code,'unconfirmed');assert(!uncertain.raw.includes('PRIVATE'));
+  assert.deepEqual((await f.request('GET',`/${id}`)).body.members.map(item=>item.reference),members);
+  assert.equal((await f.request('POST',suffix,body)).body.code,'playback-conflict');assert.equal(refreshes,2);
+});
+
+test('HTTP restore reports committed membership as unconfirmed if playback refresh fails', async t => {
+  let calls=0,fail=false;const f=await fixture(t,{onPlaybackChange:()=>{calls++;if(fail)throw new Error('PRIVATE-REFRESH');}}),owners=sources();
+  owners.google.items=['g1','g2'].map(id=>({id,url:`/api/google-photos/media/${id}?w=100`}));f.update(owners);
+  const members=owners.google.items.map(({id})=>({source:'google',id}));
+  const made=f.seed({...input(),members}),id=made.id,control=await f.request('GET',`/${id}/playback`);
+  const removed=await f.request('POST',`/${id}/members/remove`,{members:[members[0]],expectedRevision:control.body.revision});
+  const body={entries:[{member:members[0],position:1}],expectedRevision:removed.body.revision},suffix=`/${id}/members/restore`;
+  fail=true;const uncertain=await f.request('POST',suffix,body);
+  assert.equal(uncertain.status,503);assert.equal(uncertain.body.code,'unconfirmed');assert(!uncertain.raw.includes('PRIVATE'));
+  assert.deepEqual((await f.request('GET',`/${id}`)).body.members.map(item=>item.reference),members);
+  assert.equal((await f.request('POST',suffix,body)).body.code,'playback-conflict');assert.equal(calls,2);
 });

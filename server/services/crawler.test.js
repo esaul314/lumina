@@ -716,6 +716,48 @@ test('lifecycle boundaries preserve age-only legacy exemption and source-specifi
   assert.equal(capCollectionLimit(regular.concat(loved), 12, 16).length, 29, 'Loved rows do not subtract from ordinary allowance');
 });
 
+test('pool policy protects referenced rows without changing loved or scores', () => {
+  const {applyPoolPolicy,capPoolPhotos}=require('../domain/poolRetention.js');
+  const pinned={id:'PINNED',addedAt:'2000-01-01T00:00:00Z',loved:false,rating:8};
+  const loved={id:'LOVED',addedAt:'2000-01-01T00:00:00Z',loved:true,rating:5};
+  const ordinary=Array.from({length:12},(_,id)=>({id:String(id),addedAt:'2026-12-01T00:00:00Z'}));
+  const input=[pinned,loved,...ordinary], before=structuredClone(input), protect=row=>row?.id==='PINNED';
+  const result=applyPoolPolicy('2026-12-02T00:00:00Z',{retentionDays:2,maxPhotos:12},protect)(input);
+  assert.equal(result.length,12);assert.equal(result[0],pinned);assert.equal(result[1],loved);
+  assert.deepEqual(input,before);assert.equal(result[0].loved,false);assert.equal(result[0].rating,8);
+  assert.deepEqual(capPoolPhotos([pinned,loved],1,protect),[pinned,loved], 'protected rows may exceed a size target');
+  assert.equal(applyPoolPolicy('2026-12-02T00:00:00Z',{retentionDays:2,maxPhotos:12})(input).includes(pinned),false,
+    'without a reference the normal age policy remains in force');
+});
+
+test('referenced local rows survive crawl expiry and count target without becoming permanent',async()=>{
+  const {capCollectionLimit}=require('./crawler.js');
+  const referenced={url:'https://example.test/old',localReferenceId:'fixture-reference',addedAt:'2000-01-01T00:00:00Z',rating:8,loved:false};
+  const input={A:[referenced]},now=()=>new Date('2026-12-04T00:00:00Z');
+  const guarded=await crawlAllCollections(input,{A:{}},null,[],{A:{retentionDays:1,maxPhotos:12}},now,
+    {protectedLocalIds:['fixture-reference'],fetchImpl:()=>assert.fail('no provider')});
+  assert.deepEqual(guarded.updatedCollections.A,[referenced]);assert.equal(guarded.updatedAny,false);
+  const unguarded=await crawlAllCollections(input,{A:{}},null,[],{A:{retentionDays:1,maxPhotos:12}},now,
+    {fetchImpl:()=>assert.fail('no provider')});
+  assert.deepEqual(unguarded.updatedCollections.A,[]);assert.equal(unguarded.updatedAny,true);
+  const originals=Array.from({length:12},(_,i)=>({url:'original-'+i}));
+  const items=[...originals,referenced,{url:'middle'},{url:'newest'}];
+  const capped=capCollectionLimit(items,items.length,13,row=>row?.localReferenceId==='fixture-reference');
+  assert(capped.includes(referenced));assert.equal(capped.length,14,'referenced rows may exceed the target');
+  assert.equal(referenced.loved,false);assert.equal(referenced.rating,8);
+});
+
+test('crawl publication guard rejects a lost or ambiguous referenced local occurrence',()=>{
+  const {preservesReferencedCrawlRows}=require('../domain/crawlRebase.js');
+  const row={url:'a',localReferenceId:'reference',rating:8}, current={A:[row],B:[{url:'other'}]};
+  assert.equal(preservesReferencedCrawlRows(current,{A:[{...row}]},['reference']),true);
+  assert.equal(preservesReferencedCrawlRows(current,{A:[]},['reference']),false);
+  assert.equal(preservesReferencedCrawlRows(current,{A:[{...row,rating:3}]},['reference']),false);
+  assert.equal(preservesReferencedCrawlRows(current,{A:[]},[]),true);
+  assert.equal(preservesReferencedCrawlRows({...current,B:[{...row,url:'duplicate'}]},{A:[row]},['reference']),false);
+  assert.equal(preservesReferencedCrawlRows(current,{A:[row,row]},['reference']),false);
+});
+
 test('lowered crawl target does not publish a shrink without growth; age expiry still runs', async () => {
   const rows = Array.from({ length: 24 }, (_, i) => ({ url: 'https://example.test/' + i, addedAt: '2026-11-25T00:00:00Z' }));
   const input = { A: rows.concat({ url: 'old', addedAt: '2000-01-01' }) };
@@ -752,6 +794,65 @@ test('crawler preserves retained row metadata but cannot carry a row reference t
   assert.equal(rediscovered.updatedCollections.A[0].rating, null, 'the old rating is not inferred after removal');
   assert.equal(saved.localReferenceId, 'synthetic-reference');
 });
+
+test('concurrent manual reference during deferred local crawl remains after source expiry', async t => {
+  const { DatabaseSync } = require('node:sqlite'), { randomUUID } = require('node:crypto');
+  const { initializeManualFeedStore } = require('./manualFeedStore.js');
+  const { createManualFeedService } = require('./manualFeedService.js');
+  const { executeRecrawlPass } = require('../jobs/recrawl.js');
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const store = initializeManualFeedStore(db), reference = { source: 'local', id: randomUUID() };
+  const collections = { A: [{ url: 'https://example.test/old.jpg', localReferenceId: reference.id,
+    rating: 8, addedAt: '2026-11-01T00:00:00Z' }] };
+  const service = createManualFeedService({ store, observeOwners: () => ({
+    local: { status: 'available', collections }, google: { status: 'available', items: [] }
+  }), confirmLocalCollection: () => true });
+  const state = { feedConfigs: { A: { reddit: { enabled: true, subreddits: ['fixture'] } } },
+    searchKeywords: {}, excludedKeywords: [], poolPolicies: { A: { retentionDays: 1, maxPhotos: 12 } } };
+  let finish, started, saved;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const fetching = new Promise(resolve => { started = resolve; });
+  const run = executeRecrawlPass({ state, collections, categories: ['A'], getActiveCategories: () => ['A'],
+    crawlCollections: (rows, configs, keywords, excluded, policies) => crawlAllCollections(rows, configs, keywords, excluded, policies,
+      () => new Date('2026-12-04T00:00:00Z'), { requestTimeoutMs: 5000, fetchImpl: () => { started(); return pending; } }),
+    persistCollections: rows => { saved = structuredClone(rows); }, buildActiveFeed: (_categories, rows) => rows.A,
+    broadcastStateSync() {}, triggerImageAnalysisBackground: async () => {} });
+  await fetching;
+  const input = { requestId: randomUUID(), name: 'Fixture feed', members: [reference] };
+  const preview = service.preview(input);
+  assert.equal(preview.canCreate, true, 'source is still present and resolved while provider waits');
+  const created = service.create({ ...input, expected: preview.revision });
+  assert.equal(service.read(created.id).members[0].status, 'resolved');
+  finish(reddit('new-during-crawl'));
+  await run;
+  assert.deepEqual(store.read(created.id).members, [reference], 'the new membership remains saved');
+  assert.equal(service.read(created.id).members[0].status, 'missing');
+  assert.equal(saved.A.some(row => row.localReferenceId === reference.id), false, 'the fixture source row and score were pruned');
+});
+
+for (const seam of ['direct recrawl', 'recrawl job', 'daily refresh']) {
+  test(`${seam} refuses a guarded publication before changing memory or disk`,async()=>{
+    const {executeRecrawlPass,createRecrawlJobService}=require('../jobs/recrawl.js');
+    const {createEnvironmentRefreshRuntime}=require('../runtime/environmentRefresh.js');
+    const collections={A:[{url:'https://example.test/old',rating:8}]},before=structuredClone(collections);
+    const state={feedConfigs:{},searchKeywords:{},excludedKeywords:[],poolPolicies:{}};let persisted=0,guarded=0;
+    const options={state,collections,categories:['A'],getActiveCategories:()=>['A'],
+      crawlCollections:async rows=>({updatedAny:true,updatedCollections:{A:[...rows.A,{url:'https://example.test/new'}]}}),
+      withCrawlPublication:()=>{guarded++;throw new Error('fixture guard refused');},
+      persistCollections:()=>{persisted++;},buildActiveFeed:(_categories,rows)=>rows.A,
+      broadcastStateSync(){},triggerImageAnalysisBackground:async()=>{},activeFeedRuntime:{refreshActiveFeed(){}},
+      fsImpl:{existsSync:()=>false},now:()=>2000000000000,log:{log(){},warn(){},error(){}}};
+    if(seam==='recrawl job'){
+      const service=createRecrawlJobService({...options,io:{emit(){}}});await service.submit({categories:['A']});
+      await service.waitForIdle();assert.equal(service.getLatestJob().status,'failed');
+    }else{
+      const run=seam==='direct recrawl'?executeRecrawlPass(options):createEnvironmentRefreshRuntime(options).updateFeedsDaily();
+      await assert.rejects(run,/fixture guard refused/);
+    }
+    assert.equal(guarded,1);assert.equal(persisted,0);assert.deepEqual(collections,before);
+  });
+}
 
 for (const seam of ['direct recrawl', 'recrawl job', 'daily refresh']) {
   for (const edit of ['replace', 'in-place']) {
@@ -1029,4 +1130,25 @@ test('recrawl completion preserves selection made by the real dispatcher', async
   assert.equal(state.currentCategory, 'B');
   assert.equal(state.activePhoto.url, 'fixture-b');
   assert.deepEqual(state.photosList.map(photo => photo.url), ['fixture-b']);
+});
+
+
+test('age retention never prunes ambiguous recorded dates after timezone changes', () => {
+  const {normalizePersistedSnapshot}=require('../config/collectionsCodec.js');
+  const {pruneExpiredPhotos,capPoolPhotos}=require('../domain/poolRetention.js');
+  const previous=process.env.TZ;
+  try {
+    process.env.TZ='America/Toronto';
+    const raw={feeds:{A:[{url:'ambiguous',addedAt:'2026-12-08T23:00:00'},
+      {url:'impossible',addedAt:'2021-02-30T00:00:00Z'},
+      {url:'old',addedAt:'2026-12-08T23:00:00Z'},
+      {url:'date-only',addedAt:'2026-12-08'},
+      {url:'new',addedAt:'2026-12-09T04:00:00Z'},
+      {url:'loved',addedAt:'2000-01-01T00:00:00Z',loved:true}]}};
+    const {collections}=normalizePersistedSnapshot(raw,{defaultCollections:{},defaultState:{},buildFeedConfigsFromKeywords:()=>({})});
+    process.env.TZ='UTC';
+    const retained=pruneExpiredPhotos('2027-01-08T01:00:00Z',{retentionDays:30})(collections.A);
+    assert.deepEqual(retained.map(row=>row.url),['ambiguous','impossible','new','loved']);
+    assert.deepEqual(capPoolPhotos(retained,1).map(row=>row.url),['loved']);
+  } finally {if(previous===undefined)delete process.env.TZ;else process.env.TZ=previous;}
 });

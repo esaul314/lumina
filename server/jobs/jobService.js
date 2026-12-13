@@ -12,6 +12,8 @@ const failureMessages = Object.freeze({
   visionNotConfigured: 'Vision API is not configured.',
   visionUnavailable: 'Aborting background analysis after 3 consecutive API failures. The Vision API server is likely offline or misconfigured.',
   recrawlConflict: 'Collections changed during the crawl. Review and retry.',
+  manualFeedInventoryUnavailable: 'Manual-feed references could not be checked; the crawl was not saved. Check manual feeds and retry.',
+  manualFeedRetentionConflict: 'The crawl was not saved: a collection conflict, duplicate, or saved-feed reference needs review. Review collections and manual feeds, then retry.',
   duplicateCollections: 'Duplicate photo URLs prevented saving. Changes may be in memory and were not saved.',
   collectionsUnconfirmed: 'Collection changes may be in memory; saving could not be confirmed.'
 });

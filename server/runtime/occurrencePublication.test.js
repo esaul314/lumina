@@ -38,7 +38,7 @@ for (const display of ['first','second']) {
     assert.equal(f.state.activePhoto.url,display === 'first' ? 'same' : 'next');
     assert.equal(f.state.activePhoto.rating,display === 'first' ? 5 : 7);
     assert.equal(f.state.splitSeed,display === 'first' ? 4 : 5);
-    assert.deepEqual(f.events.map(([name])=>name),display === 'first' ? ['state-sync'] : ['photo-update','state-sync']);
+    assert.deepEqual(f.events.map(([name])=>name),display === 'first' ? ['state-sync'] : ['state-sync','photo-update']);
     assert.equal(snapshot.activePhoto.url,f.state.activePhoto.url);
   });
 }
@@ -88,7 +88,8 @@ test('removing the last visible active occurrence clears playback', t => {
   f.state.photosList = [f.state.activePhoto];
   publishOccurrenceCuration(f.options);
   assert.equal(f.state.activePhoto,null); assert.equal(f.state.playback.activePhotoUrl,null);
-  assert.equal(f.state.splitSeed,5); assert.deepEqual(f.events.map(([name])=>name),['state-sync']);
+  assert.equal(f.state.splitSeed,5); assert.deepEqual(f.events.map(([name])=>name),['state-sync','photo-update']);
+  assert.equal(f.events[1][1], null, 'an empty selection still invalidates a stale displayed photo');
 });
 
 test('mixed external ownership blocks the real writer before publication', t => {
@@ -114,16 +115,46 @@ test('active removal rotates from its pool when another local pool is eligible',
   assert.equal(f.state.photosList.some(row=>row.url==='same'),false);
 });
 
-test('announcement failure reports committed outcome and still attempts remaining events', t => {
+test('photo announcement failure reports the committed outcome after the full snapshot', t => {
   const f = fixture(t,{display:'second'}), attempts = [];
   f.options.emit = event => { attempts.push(event); if (event === 'photo-update') throw new Error('announcement failed'); };
   const result = publishOccurrenceCuration(f.options);
   assert.deepEqual(result.failedAnnouncements,['photo-update']);
-  assert.deepEqual(attempts,['photo-update','state-sync']);
+  assert.deepEqual(attempts,['state-sync','photo-update']);
   assert.equal(result.snapshot.activePhoto.url,'next');
   assert.equal(f.collections.A[1].rating,1);
   assert.equal(JSON.parse(fs.readFileSync(f.jsonPath,'utf8')).feeds.A[1].rating,1);
   assert.equal(publishOccurrenceCuration(f.options),null, 'lost response still requires reconciliation');
+});
+
+
+test('a failed full announcement still attempts the later photo hint without undoing the commit', t => {
+  const f = fixture(t,{display:'second'}), attempts = [];
+  f.options.emit = event => { attempts.push(event); if (event === 'state-sync') throw new Error('snapshot unavailable'); };
+  const result = publishOccurrenceCuration(f.options);
+  assert.deepEqual(attempts,['state-sync','photo-update']);
+  assert.deepEqual(result.failedAnnouncements,['state-sync']);
+  assert.equal(result.snapshot.activePhoto.url,'next');
+  assert.equal(JSON.parse(fs.readFileSync(f.jsonPath,'utf8')).feeds.A[1].rating,1);
+});
+
+
+test('occurrence review binds a distinct private raw-document observation to the same saved read', t => {
+  const {observeSavedDocument}=require('../domain/occurrenceCuration.js');
+  const f=fixture(t),raw=fs.readFileSync(f.jsonPath);
+  const first=readOccurrenceView({jsonPath:f.jsonPath,url:'same',collections:f.collections});
+  assert.equal(first.editable,true);
+  assert.match(first.rawExpected,/^[a-f0-9]{64}$/);
+  assert.equal(first.rawExpected,observeSavedDocument(raw));
+  assert.notEqual(first.rawExpected,first.occurrences[0].savedExpected);
+  assert(!JSON.stringify(first).includes('fixture'),'the keyed token does not expose private data');
+  fs.writeFileSync(f.jsonPath,JSON.stringify(JSON.parse(raw.toString('utf8')),null,2));
+  const second=readOccurrenceView({jsonPath:f.jsonPath,url:'same',collections:f.collections});
+  assert.equal(second.editable,true);
+  assert.equal(second.occurrences[0].savedExpected,first.occurrences[0].savedExpected,'parsed occurrence is unchanged');
+  assert.notEqual(second.rawExpected,first.rawExpected,'raw-only changes require a fresh review');
+  f.collections.A[0].rating=2;
+  assert.equal(readOccurrenceView({jsonPath:f.jsonPath,url:'same',collections:f.collections}).rawExpected,null);
 });
 
 test('uncertain disk/runtime divergence stays read-only and does not rewrite', t => {

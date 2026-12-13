@@ -1,5 +1,5 @@
 // @ts-check
-const { getGooglePhotoMediaItemId } = require('../services/googlePhotosCache.js');
+const { getGooglePhotoMediaItemId } = require('./googlePhotoProxy.js');
 
 const MAX_COMMENT_LENGTH = 2000;
 /** @param {unknown} value @returns {value is Record<string, unknown>} */

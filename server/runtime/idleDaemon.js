@@ -105,8 +105,11 @@ function createIdleDaemonRuntime({
   let activitySuppressed = false;
   let intervalId = null;
   let generation = 0;
+  let activityGeneration = 0;
+  let nextTick = 0, latestActivityTick = 0, latestCommittedTick = 0;
 
   const notifyActivity = () => {
+    activityGeneration += 1;
     idleCounter = 0;
     activitySuppressed = true;
     return true;
@@ -124,17 +127,34 @@ function createIdleDaemonRuntime({
 
   const tick = async () => {
     const tickGeneration = generation;
+    const tickActivity = activityGeneration;
+    const tickId = ++nextTick;
     try {
       const { browserRunning = false, manualOverride = false, launchBlocked = false } = getRuntimeContext() ?? {};
+      const screensaverActive = state.screensaverActive;
+      // ponytail: discard a slow observation instead of replaying it over newer display intent.
+      const isCurrent = () => {
+        if (tickGeneration !== generation || tickActivity !== activityGeneration || tickId < Math.max(latestActivityTick, latestCommittedTick)
+          || screensaverActive !== state.screensaverActive) return false;
+        const current = getRuntimeContext() ?? {};
+        return browserRunning === (current.browserRunning ?? false)
+          && manualOverride === (current.manualOverride ?? false)
+          && launchBlocked === (current.launchBlocked ?? false);
+      };
       const idleMs = await getIdleTime();
-      if (tickGeneration !== generation) return null;
-      if (manualOverride || idleMs < state.inactivityTimeout) {
-        activitySuppressed = false;
+      if (!isCurrent()) return null;
+      // Recent activity determines automatic dismissal without audio/inhibition probes.
+      const recentlyActive = idleMs < state.inactivityTimeout;
+      if (recentlyActive) {
+        latestActivityTick = tickId;
+        idleCounter = 0;
       }
-      const audioPlaying = await isAudioPlaying();
-      if (tickGeneration !== generation) return null;
-      const sessionInhibited = browserRunning ? false : await isSessionInhibited();
-      if (tickGeneration !== generation) return null;
+      if (manualOverride || recentlyActive) activitySuppressed = false;
+      const needsGuards = !recentlyActive || manualOverride;
+      const audioPlaying = needsGuards ? await isAudioPlaying() : false;
+      if (!isCurrent()) return null;
+      const sessionInhibited = browserRunning || !needsGuards ? false : await isSessionInhibited();
+      if (!isCurrent()) return null;
       const inputs = buildDaemonInputs({
         idleMs,
         inactivityTimeout: state.inactivityTimeout,
@@ -148,8 +168,16 @@ function createIdleDaemonRuntime({
         inputs
       );
 
+      latestCommittedTick = tickId;
       idleCounter = nextState.idleCounter;
-      actionHandlers[action]?.();
+      const actionResult = actionHandlers[action]?.();
+      const actionActivity = activityGeneration;
+      if (action === 'kill') {
+        // Do not publish an off state until the owned process has closed.
+        await actionResult;
+        if (tickGeneration !== generation || actionActivity !== activityGeneration
+          || tickId < latestCommittedTick || (getRuntimeContext()?.manualOverride ?? false) !== manualOverride) return null;
+      }
       syncScreensaverActivity(nextState.screensaverActive);
 
       return {

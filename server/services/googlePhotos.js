@@ -4,13 +4,19 @@ const sharp = require('sharp');
 // ponytail: limit libvips threads per image; keep no persistent or sharp cache.
 sharp.concurrency(1);
 sharp.cache(false);
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { readEnvVar, persistEnvVars } = require('../config/env.js');
 const { applyPoolPolicy } = require('../domain/poolRetention.js');
+const { isManualReference } = require('../domain/manualFeedIdentity.js');
+const { getPossibleGoogleProxyId } = require('../domain/googlePhotoProxy.js');
+const { GOOGLE_SOURCE_UNDO, REMOVE_REVIEWED_SOURCE_ROW, hasGoogleSourceUndo, sameGoogleSourceObservation, validStoredGoogleSource, associateReviewedGoogleSource, undoReviewedGoogleSource, keepReviewedGoogleSource } = require('../domain/googleSourceReview.js');
+const { readBoundedRegularFile } = require('../utils/readBoundedRegularFile.js');
 const {
   buildCachedMediaItem,
   buildGooglePhotoMetadataPatch,
   buildGooglePhotoProxyUrl,
+  extractLegacyBaseUrl,
   dedupeMediaItemsById,
   getGooglePhotoMediaItemId,
   getPickerItemMimeType,
@@ -44,6 +50,27 @@ let credentials = {
   clientSecret: readEnvVar('GOOGLE_CLIENT_SECRET')
 };
 let tokens = { accessToken: '', refreshToken: readEnvVar('GOOGLE_REFRESH_TOKEN'), expiry: 0 };
+let credentialSaveUncertain = false;
+let pendingGoogleGrant = null;
+let googleProviderRequests = 0;
+let googleAuthorizationEpoch = 0;
+let pendingRefresh = null;
+let exchangeInFlight = false;
+// Do not run a stale orphan inventory while an asynchronous publication owns a stage.
+let activeExclusiveMediaWrites = 0;
+
+// A media request may outlive the authorization under which it started.
+function assertMediaOwner(epoch) {
+  if (epoch !== googleAuthorizationEpoch || credentialSaveUncertain || pendingGoogleGrant || exchangeInFlight) {
+    throw new Error('Google authorization changed or requires recovery; discard stale media.');
+  }
+}
+
+function assertPickerOwner(epoch = googleAuthorizationEpoch) {
+  if (epoch !== googleAuthorizationEpoch || credentialSaveUncertain || pendingGoogleGrant || exchangeInFlight) {
+    throw new Error('Google authorization changed or requires recovery; retry with a fresh Picker selection.');
+  }
+}
 
 /**
  * Persist a normalized refresh token without changing service token state.
@@ -153,8 +180,9 @@ function readCachedMediaItemsRaw() {
 }
 
 /** Serialize before staging, then atomically replace the cache in its directory.
- * A failed stage or rename leaves the previous cache intact. This does not
- * coordinate concurrent writers or guarantee persistence across power loss.
+ * Failure before rename leaves the previous cache intact; an error around
+ * publication can be unconfirmed. This does not coordinate concurrent writers
+ * or guarantee persistence across power loss.
  * @param {unknown} items Value to serialize.
  * @returns {void}
  */
@@ -456,38 +484,84 @@ function findCachedMediaItem(mediaItemId) {
   return getCachedMediaItems().find((item) => item.id === mediaItemId) || null;
 }
 
+/** A refresh compares raw manual-owner fields, not render defaults.
+ * One synchronous read yields both views; independent writers are not fenced. */
+function observeCachedRefreshItem(mediaItemId) {
+  if (!process.env.LUMINA_MANUAL_FEEDS_DIR) {
+    const row = findCachedMediaItem(mediaItemId);
+    return {row, raw:row};
+  }
+  if (!fs.existsSync(CACHE_PATH)) return {row:null, raw:null};
+  // ponytail: normalize and inspect the same raw read, never two separate snapshots.
+  const items = JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8'));
+  const rows = projectCachedIdentityRows(items);
+  if (typeof mediaItemId !== 'string' || !mediaItemId || mediaItemId !== mediaItemId.trim()
+    || ambiguousManualIds(rows).has(mediaItemId) || ambiguousManualIds(items).has(mediaItemId)) {
+    throw new Error('Photo cache occurrence unavailable or ambiguous');
+  }
+  const index = rows.findIndex(item => item.id === mediaItemId);
+  return index < 0 ? {row:null, raw:null} : {row:rows[index], raw:items[index]};
+}
+
+const cachedSourceFields = ['googlePickerSessionId', 'googleBaseUrl', 'googleBaseUrlFetchedAt', 'url'];
+const cachedSourceSnapshot = value => value ? Object.fromEntries(cachedSourceFields.map(field => [field, value[field]])) : null;
+const sameCachedSource = (before, after) => cachedSourceFields.every(field => Object.is(before[field], after[field]));
+const uncertainPickerIdentity = message => Object.assign(new Error(message), {code:'GOOGLE_PICKER_IDENTITY_UNCERTAIN'});
+// ponytail: resolve the existing receipt instead of queuing or replaying a source write.
+const assertSourceReviewResolved = row => {
+  if (hasGoogleSourceUndo(row)) throw uncertainPickerIdentity('Reviewed source requires resolution.');
+};
+
 /**
  * Refresh one cached row from its Google Photos Picker session.
  *
- * An explicit session id takes precedence over the cached row's session id.
- * When neither is available, the promise resolves to the current cached row
- * (or `null`) without making a Picker request. Otherwise the service lists the
- * session, requires an exact media-id match, rebuilds the row while retaining
- * existing metadata, and upserts it through the cache persistence shell. A
- * failed Picker request or a session that no longer contains the item rejects
- * the promise.
+ * Use the current cached session, then re-observe after the Picker request.
+ * A removed row is not recreated, and a newer provider observation wins over
+ * an older response without inspecting that response's matches. Otherwise,
+ * malformed Picker identities or duplicate matches reject before applying
+ * provider fields; IDs remain case-sensitive opaque strings.
+ * Current curation and untouched raw fields remain owned by
+ * the cache; this does not serialize independent processes.
  *
  * @param {string} mediaItemId Stable Google Photos media-item id.
- * @param {string} [sessionIdOverride] Optional Picker session to query first.
- * @returns {Promise<LiveGooglePhoto | null>} The refreshed/current row, or null when no row exists without a session.
+ * @returns {Promise<{row: LiveGooglePhoto | null, superseded: boolean, source: Record<string, unknown> | null}>} Current row and source observation.
  */
-async function refreshCachedMediaItem(mediaItemId, sessionIdOverride) {
-  const existing = findCachedMediaItem(mediaItemId);
-  const sessionId = sessionIdOverride || existing?.googlePickerSessionId;
-
-  if (!sessionId) {
-    return existing;
-  }
+async function refreshCachedMediaItem(mediaItemId) {
+  const ownerEpoch = googleAuthorizationEpoch;
+  assertPickerOwner(ownerEpoch);
+  const before = observeCachedRefreshItem(mediaItemId), existing = before.row;
+  assertSourceReviewResolved(existing);
+  const sessionId = existing?.googlePickerSessionId;
+  if (!sessionId) return {row:existing, superseded:false, source:cachedSourceSnapshot(before.raw)};
 
   const { mediaItems } = await listPickerMediaItems(sessionId);
-  const match = (mediaItems || []).find((item) => item.id === mediaItemId);
-
+  assertPickerOwner(ownerEpoch);
+  const after = observeCachedRefreshItem(mediaItemId), current = after.row;
+  if (!current) return {row:null, superseded:true, source:null};
+  if (!sameCachedSource(before.raw, after.raw)) return {row:current, superseded:true, source:cachedSourceSnapshot(after.raw)};
+  const rows = mediaItems || [];
+  if (rows.some(item => !item || typeof item !== 'object' || Array.isArray(item)
+    || typeof item.id !== 'string' || !item.id || item.id !== item.id.trim())) {
+    throw uncertainPickerIdentity('Invalid Picker media item');
+  }
+  const matches = rows.filter(item => item.id === mediaItemId);
+  if (matches.length > 1) throw uncertainPickerIdentity('Duplicate selected media identity');
+  const match = matches[0];
   if (!match) {
     throw new Error(`Google Photos Service: Media item ${mediaItemId} is no longer present in picker session ${sessionId}.`);
   }
 
-  const refreshed = buildCachedMediaItem(match, sessionId, existing || {});
-  return updateCachedMediaItem(refreshed);
+  const refreshed = buildCachedMediaItem(match, sessionId, current);
+  const patch = { id: mediaItemId, googleBaseUrl: refreshed.googleBaseUrl,
+    googlePickerSessionId: refreshed.googlePickerSessionId, googleBaseUrlFetchedAt: refreshed.googleBaseUrlFetchedAt };
+  // Keep newer dimensions and metadata observations instead of replacing them.
+  for (const field of ['createTime', 'mimeType', 'width', 'height']) {
+    if (Object.is(before.raw[field], after.raw[field]) && Object.hasOwn(refreshed, field)) patch[field] = refreshed[field];
+  }
+  const result = { ...current, ...patch };
+  updateCachedMediaItem(process.env.LUMINA_MANUAL_FEEDS_DIR ? patch : result);
+  // The caller compares the source that produced this row, not a later read.
+  return {row:result, superseded:false, source:cachedSourceSnapshot({...after.raw, ...patch})};
 }
 
 /**
@@ -521,9 +595,10 @@ function isBaseUrlStale(item) {
  * credential replacement. Empty strings are accepted without validation.
  * Native trim-method dispatch is preserved, not a supported non-string API.
  *
- * Persistence observes the replaced credentials. Success logs after persistence
- * and returns true; a caught failure logs its message and returns false without
- * rollback. Null/undefined thrown values or logging failures can still propagate
+ * Persistence observes the prior credentials. Success replaces credentials and
+ * logs after persistence; a caught failure returns false without
+ * rollback of any already-published file. Uncertain publication is rethrown
+ * with a safe message; null/undefined thrown values or logging failures can still propagate
  * from the error handler. Repeated saves still persist and log every time.
  * Token state is unchanged. Credential replacement, persistence, and logging
  * remain in the service shell; this is not a pure projection.
@@ -535,15 +610,20 @@ function isBaseUrlStale(item) {
  * @throws {Error} Custom trim or logging failures propagate synchronously.
  */
 function saveGoogleCredentials(clientId, clientSecret) {
-  credentials = { clientId: clientId.trim(), clientSecret: clientSecret.trim() };
+  if (googleProviderRequests || pendingGoogleGrant) throw new Error('Google authorization is in progress or awaiting recovery.');
+  const nextCredentials = { clientId: clientId.trim(), clientSecret: clientSecret.trim() };
   try {
     persistEnvVars({
-      GOOGLE_CLIENT_ID: credentials.clientId,
-      GOOGLE_CLIENT_SECRET: credentials.clientSecret
+      GOOGLE_CLIENT_ID: nextCredentials.clientId,
+      GOOGLE_CLIENT_SECRET: nextCredentials.clientSecret
     });
+    credentials = nextCredentials;
+    googleAuthorizationEpoch++;
+    credentialSaveUncertain = false;
     console.log('Google Photos Service: Credentials saved successfully to .env.');
     return true;
   } catch (err) {
+    if (err?.code === 'PUBLICATION_UNCERTAIN') { googleAuthorizationEpoch++; credentialSaveUncertain = true; throw err; }
     console.error('Google Photos Service: Failed to save credentials:', err.message);
     return false;
   }
@@ -573,6 +653,16 @@ function saveGoogleCredentials(clientId, clientSecret) {
  * @throws {TypeError} Native encoding rejects unsupported coercion inputs.
  */
 function getGoogleAuthUrl(redirectUri, state) {
+  if (pendingGoogleGrant || googleProviderRequests) {
+    const error = new Error('Google authorization is in progress or awaiting recovery. Wait for the request to finish, or inspect the server and retry saving the retained authorization before signing in.');
+    error.code = 'GOOGLE_AUTH_BUSY';
+    throw error;
+  }
+  if (credentialSaveUncertain) {
+    const error = new Error('Google credentials may have been saved but are not active. Inspect the server before retrying the save.');
+    error.code = 'GOOGLE_CREDENTIALS_UNCERTAIN';
+    throw error;
+  }
   if (!credentials.clientId) {
     console.log('Google Photos Service: Client ID not configured. Generating developmental sandbox auth URL.');
     return `/api/auth/google/sandbox-callback?redirect_uri=${encodeURIComponent(redirectUri)}`;
@@ -601,7 +691,7 @@ function getGoogleAuthUrl(redirectUri, state) {
  *
  * @typedef {object} GooglePhotoTokenState
  * @property {string | undefined} accessToken Conventional OAuth access token.
- * @property {string} refreshToken Returned token or the stored fallback.
+ * @property {string} refreshToken Returned refresh token for this authorization.
  * @property {number} expiry Epoch milliseconds, using native numeric coercion.
  */
 
@@ -613,25 +703,34 @@ function getGoogleAuthUrl(redirectUri, state) {
  * This branch logs outside the catch and performs no request or persistence.
  *
  * Otherwise POST URL-encoded inputs and credentials with the authorization-code
- * grant, awaiting JSON before replacement. Inputs and OAuth fields are not
- * validated; URLSearchParams and expiry arithmetic retain native coercion.
- * A falsy response refresh_token retains the stored token. Persistence trims
- * that token and skips empty/MOCK_ values without normalizing the in-memory value.
+ * grant, awaiting JSON before replacement. Refuse incomplete or unusable
+ * token responses before replacement or persistence: the old unverified refresh
+ * token cannot safely be paired with a new access token. The refresh token must
+ * be printable, nonempty, non-MOCK_ and round-trip through the settings owner;
+ * the access token must be usable as a Bearer header and expiry a positive
+ * integer. A supplied token_type must be Bearer. This validates shape, not
+ * account identity or whether Google will accept the tokens.
  *
  * Return the service-owned token object itself, not a copy. Clock or payload
  * failures before replacement retain the previous state, including for mocks.
  * Persistence runs after replacement: its failure rejects without rollback.
  * Network, HTTP (including error-body reads), JSON, clock, and persistence
- * failures in the OAuth branch are logged and rethrown; mock failures are not.
+ * failures in the OAuth branch are logged with fixed messages. Ordinary
+ * failures reject with a fixed error; the service's own incomplete-grant and
+ * uncertain-persistence errors retain safe recovery codes. Mock failures are not logged here.
  * Requests, clock reads, mutation, persistence, and logging stay in this effect
  * shell; this is not a pure projection or a guarantee of valid credentials.
  *
  * @param {string} code Temporary authorization code; ignored in mock mode.
  * @param {string} redirectUri Callback URI; ignored in mock mode.
  * @returns {Promise<GooglePhotoTokenState>} The current mutable token object.
- * @throws {Error} Rejects on exchange, clock, or persistence failure.
+ * @throws {Error} Uses fixed messages for exchange failures; incomplete grants and
+ * uncertain persistence retain distinct recovery codes and safe guidance.
  */
 async function exchangeGoogleCode(code, redirectUri) {
+  if (credentialSaveUncertain) throw new Error('Google credentials may have been saved but are not active. Inspect the server before retrying the save.');
+  if (pendingGoogleGrant || googleProviderRequests) throw new Error('Google authorization is in progress or awaiting recovery.');
+  googleAuthorizationEpoch++;
   if (!credentials.clientId || !credentials.clientSecret) {
     console.log('Google Photos Service: Exchanging developmental sandbox token.');
     tokens = {
@@ -642,6 +741,10 @@ async function exchangeGoogleCode(code, redirectUri) {
     return tokens;
   }
 
+  googleProviderRequests++;
+  exchangeInFlight = true;
+  let uncertainSaveError = null;
+  let incompleteGrantError = null;
   try {
     const tokenUrl = 'https://oauth2.googleapis.com/token';
     const body = {
@@ -659,28 +762,65 @@ async function exchangeGoogleCode(code, redirectUri) {
     });
 
     if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`Google Token API responded with status ${res.status}: ${errText}`);
+      await res.text();
+      throw new Error('Google token exchange was rejected.');
     }
 
     const data = await res.json();
-    tokens = {
-      accessToken: data.access_token,
-      refreshToken: data.refresh_token || tokens.refreshToken, // Google sometimes omits refresh_token on refresh
-      expiry: Date.now() + (data.expires_in * 1000)
-    };
-    persistGoogleRefreshToken(tokens.refreshToken);
+    if (!data || typeof data !== 'object') throw new Error('Google token response was invalid.');
+    const accessToken = data.access_token;
+    const refreshToken = data.refresh_token;
+    const tokenType = data.token_type;
+    const validAccess = typeof accessToken === 'string' && /^[A-Za-z0-9._~+/-]+=*$/.test(accessToken)
+      && !accessToken.startsWith('MOCK_');
+    // The environment owner trims edges and dotenv does not round-trip quoted escapes.
+    const validRefresh = typeof refreshToken === 'string' && /^[\x20-\x7e]+$/.test(refreshToken)
+      && refreshToken === refreshToken.trim() && !refreshToken.startsWith('MOCK_') && !/["\\]/.test(refreshToken);
+    const validType = tokenType === undefined || (typeof tokenType === 'string' && tokenType.toLowerCase() === 'bearer');
+    if (!validAccess || !validRefresh || !validType || !Number.isSafeInteger(data.expires_in) || data.expires_in <= 0) {
+      incompleteGrantError = new Error('Google did not return a usable complete authorization.');
+      incompleteGrantError.code = 'GOOGLE_GRANT_INCOMPLETE';
+      throw incompleteGrantError;
+    }
+    const expiry = Date.now() + (data.expires_in * 1000);
+    if (!Number.isSafeInteger(expiry)) throw new Error('Google token expiry was invalid.');
+    tokens = { accessToken, refreshToken, expiry };
+    pendingGoogleGrant = tokens.refreshToken;
+    try {
+      persistGoogleRefreshToken(pendingGoogleGrant);
+      pendingGoogleGrant = null;
+    } catch {
+      uncertainSaveError = new Error('Google authorization was received, but saving it was not confirmed. Do not restart; inspect the server before retrying the retained authorization.');
+      uncertainSaveError.code = 'GOOGLE_TOKEN_SAVE_UNCONFIRMED';
+      throw uncertainSaveError;
+    }
 
     return tokens;
   } catch (err) {
-    console.error('Google Photos Service: Token exchange failed:', err.message);
-    throw err;
+    console.error('Google Photos Service: Token exchange failed.');
+    if ((uncertainSaveError && err === uncertainSaveError) || (incompleteGrantError && err === incompleteGrantError)) throw err;
+    throw new Error('Google authorization could not be completed.');
+  } finally {
+    googleProviderRequests--;
+    exchangeInFlight = false;
   }
+}
+
+// Retry only the token retained by this process; never accept a token from a client.
+function retryGoogleRefreshTokenSave() {
+  if (credentialSaveUncertain || googleProviderRequests || !pendingGoogleGrant || String(pendingGoogleGrant).startsWith('MOCK_')) {
+    throw new Error('No retained Google authorization is available to save.');
+  }
+  persistGoogleRefreshToken(pendingGoogleGrant);
+  pendingGoogleGrant = null;
 }
 
 /**
  * Refresh the service's access token using its stored refresh token.
  *
+ * Concurrent refresh callers share one in-flight result, including failures;
+ * settlement clears the shared promise so later calls can retry. Credential
+ * saves and exchanges remain excluded while a real refresh request is active.
  * Missing refresh tokens reject before any request or clock read. MOCK_ tokens
  * bypass OAuth and use two clock reads: one for the synthetic access token,
  * then one for its one-hour expiry. These branches are outside the logged catch.
@@ -701,6 +841,19 @@ async function exchangeGoogleCode(code, redirectUri) {
  * @throws {Error} Rejects on missing refresh token or refresh/clock failure.
  */
 async function refreshAccessToken() {
+  if (pendingRefresh) return pendingRefresh;
+  const request = performAccessTokenRefresh();
+  pendingRefresh = request;
+  try {
+    return await request;
+  } finally {
+    if (pendingRefresh === request) pendingRefresh = null;
+  }
+}
+
+async function performAccessTokenRefresh() {
+  if (googleProviderRequests) throw new Error('Google authorization is in progress or awaiting recovery.');
+  if (credentialSaveUncertain || pendingGoogleGrant) throw new Error('Google authorization requires recovery before refresh.');
   if (!tokens.refreshToken) {
     throw new Error('Google Photos Service: No refresh token available. User must re-authenticate.');
   }
@@ -711,6 +864,7 @@ async function refreshAccessToken() {
     return tokens.accessToken;
   }
 
+  googleProviderRequests++;
   try {
     const tokenUrl = 'https://oauth2.googleapis.com/token';
     const body = {
@@ -738,6 +892,8 @@ async function refreshAccessToken() {
   } catch (err) {
     console.error('Google Photos Service: Access token refresh failed:', err.message);
     throw err;
+  } finally {
+    googleProviderRequests--;
   }
 }
 
@@ -761,6 +917,7 @@ async function refreshAccessToken() {
  * @throws {Error} Rejects on missing authentication or refresh/clock failure.
  */
 async function getValidToken() {
+  if (credentialSaveUncertain || pendingGoogleGrant || exchangeInFlight) throw new Error('Google authorization requires recovery before use.');
   if (!tokens.accessToken) {
     if (tokens.refreshToken) {
       return refreshAccessToken();
@@ -785,9 +942,32 @@ async function getValidToken() {
  * @property {(sessionId: string) => Promise<{mediaItems?: GooglePhotoSyncInput[]}>} [listMediaItems] Awaited Picker reader.
  * @property {() => GooglePhotoSyncRow[]} [readCache] Synchronous cache reader.
  * @property {(items: GooglePhotoSyncRow[]) => void} [writeCache] Synchronous retained-union writer.
- * @property {(items: GooglePhotoSyncRow[]) => void} [cleanMediaFiles] Synchronous retained-union cleanup.
+ * @property {(items: Array<{id:string}>) => void} [cleanMediaFiles] Synchronous local-file cleanup.
+ * @property {(callback: (inventory: {status:string,complete:boolean,googleIds:string[]}) => GooglePhotoSyncRow[]) => GooglePhotoSyncRow[]} [withReferenceInventory] Synchronous feed-owner admission.
+ * @property {() => Set<string>} [readReviewProtectedIds] Optional current local/comment owner projection; supplied by reviewed-capable routes.
  * @property {(items: GooglePhotoSyncRow[]) => Promise<void>} [downloadMediaItems] Background retained-union downloader.
  */
+
+// Expected overlap is returned through SQLite admission without disguising failures.
+const PICKER_REVIEW_REQUIRED = Symbol('picker review required');
+const pickerReviewRequired = () => Object.assign(new Error('Existing selection requires review.'),{code:'GOOGLE_REVIEW_REQUIRED'});
+
+// ponytail: use one synchronous feed-owner admission for both Picker paths.
+const withPickerReferenceInventory = (withInventory, publish) => {
+  if (typeof withInventory !== 'function') throw new Error('Manual feed reference inventory unavailable.');
+  let admitted = true, invoked = false, published, result;
+  try {
+    result = withInventory(inventory => {
+      if (!admitted || invoked) throw new Error('Manual feed reference admission ended.');
+      invoked = true; published = publish(inventory); return published;
+    });
+  } finally { admitted = false; }
+  if (result && typeof result.then === 'function') {
+    Promise.resolve(result).catch(() => {}); throw new Error('Manual feed reference operation not confirmed.');
+  }
+  if (!invoked || result !== published) throw new Error('Manual feed reference operation not confirmed.');
+  return result;
+};
 
 /**
  * Append/upsert selected Picker images, then apply policy to the union.
@@ -802,20 +982,27 @@ async function getValidToken() {
  *
  * With manual feeds configured, the default cache owners preserve ambiguous,
  * invalid and unselected unavailable rows outside retention. Selecting an
- * ambiguous ID fails before writing; a unique unavailable ID can be refreshed.
- * Preserved rows suppress orphan cleanup. Injected cache owners
- * retain their own contracts. This is not cross-process serialization.
+ * ambiguous cache ID or repeated incoming image ID fails before writing; a unique
+ * unavailable ID can be refreshed.
+ * Preserved rows suppress orphan cleanup. Referenced IDs protect existing rows
+ * from age/size retention and local files from orphan cleanup, including when
+ * a reference's cache row is missing. When a review-owner projection is supplied,
+ * selected IDs with existing history are deferred before publication, and its
+ * protected IDs also survive retention/cleanup. The manual-feed owner must provide
+ * its current synchronous inventory after the Picker await; no uncooperative writer
+ * is fenced. Injected cache owners retain their own contracts.
  *
- * Return built incoming rows in order, including duplicate ids and rows removed
- * by policy, NOT the retained union. In legacy mode, write the deduplicated union after policy,
+ * Return built incoming rows in order, including rows removed by policy; legacy
+ * mode can also return duplicate IDs. This is NOT the retained union. In legacy
+ * mode, write the deduplicated union after policy,
  * then log counts, clean files, and start downloading that same retained array.
  * Cache/cleanup adapters are synchronous; their return values are not awaited.
  * Download must return a promise: completion is not awaited, and rejection is
  * logged separately without rejecting an already successful sync.
  *
- * Synchronous adapter/start failures and listing rejection log and rethrow,
- * without rollback of prior writes or cleanup. Nullish thrown values can replace
- * the failure while reading err.message, including in the background handler.
+ * Synchronous adapter/start failures and listing rejection use a fixed log and
+ * rethrow without rollback of prior writes or cleanup. The separate background
+ * handler can still replace nullish rejections while reading err.message.
  * Repeated syncs still run effects. Keep networking, cache access, cleanup,
  * downloads, and logging in this data-first effect shell; union and policy
  * projections remain separate from orchestration.
@@ -832,9 +1019,13 @@ async function syncGoogleAlbum(sessionId, {
   readCache = getCachedMediaItems,
   writeCache = writeCachedMediaItems,
   cleanMediaFiles = cleanOrphanedMediaFiles,
-  downloadMediaItems = downloadSyncMediaItems
+  downloadMediaItems = downloadSyncMediaItems,
+  withReferenceInventory,
+  readReviewProtectedIds
 } = {}) {
   try {
+    const ownerEpoch = googleAuthorizationEpoch;
+    assertPickerOwner(ownerEpoch);
     if (!tokens.accessToken && listMediaItems === listPickerMediaItems) {
       throw new Error('Google Photos Service: No active token session.');
     }
@@ -846,6 +1037,7 @@ async function syncGoogleAlbum(sessionId, {
 
     console.log(`Google Photos Service: Syncing selected items from session ${sessionId}...`);
     const { mediaItems } = await listMediaItems(sessionId);
+    assertPickerOwner(ownerEpoch);
 
     const manualSync = Boolean(process.env.LUMINA_MANUAL_FEEDS_DIR)
       && readCache === getCachedMediaItems && writeCache === writeCachedMediaItems;
@@ -857,45 +1049,78 @@ async function syncGoogleAlbum(sessionId, {
       throw new Error('Invalid Picker media ID');
     }
     const selectedIds = new Set(selected.map(item => item.id));
-    const rawItems = manualSync
-      ? (fs.existsSync(CACHE_PATH) ? JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8')) : [])
-      : null;
-    const partition = manualSync ? partitionManualSync(rawItems, selectedIds) : null;
-    const cachedItems = partition ? partition.active : readCache();
-    const existingById = new Map(cachedItems.map((item) => [item.id, item]));
-
-    const syncedItems = [];
-    if (mediaItems && Array.isArray(mediaItems)) {
-      for (const item of mediaItems) {
-        const mimeType = getPickerItemMimeType(item);
-        if (mimeType && !mimeType.startsWith('image')) continue;
-
-        const existing = existingById.get(item.id) || {};
-        const nextItem = buildCachedMediaItem(item, sessionId, existing, now);
-        syncedItems.push(nextItem);
+    if (manualSync && selectedIds.size !== selected.length) throw new Error('Duplicate selected media identity');
+    const publish = inventory => {
+      if (manualSync && (!inventory || inventory.status !== 'available' || inventory.complete !== true
+        || !Array.isArray(inventory.googleIds) || inventory.googleIds.length > 40000
+        || inventory.googleIds.some(id => !isManualReference({source:'google',id})))) {
+        throw new Error('Manual feed reference inventory unavailable.');
       }
-    }
+      const referencedIds = new Set(manualSync ? inventory.googleIds : []);
+      const rawItems = manualSync
+        ? (fs.existsSync(CACHE_PATH) ? JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8')) : [])
+        : null;
+      let protectedIds = referencedIds;
+      if (readReviewProtectedIds !== undefined) {
+        if (!manualSync || typeof readReviewProtectedIds !== 'function') throw new Error('Review owner unavailable.');
+        const additional = readReviewProtectedIds();
+        if (!(additional instanceof Set) || [...additional].some(id => typeof id !== 'string')) throw new Error('Review owner unavailable.');
+        protectedIds = new Set([...referencedIds,...additional]);
+        if (!pickerSelectionIsNew([...selectedIds],rawItems,protectedIds)) return PICKER_REVIEW_REQUIRED;
+        // ponytail: retain alias owners rather than building a second identity index.
+        const aliases = projectCachedIdentityRows(rawItems,{includeSourceAliases:true}).flatMap(row => {
+          const ids = row.identitySourceUrls.map(getPossibleGoogleProxyId).filter(id => id && id !== row.id);
+          return ids.length ? [row.id,...ids] : [];
+        });
+        protectedIds = new Set([...protectedIds,...aliases]);
+      }
+      const partition = manualSync ? partitionManualSync(rawItems, selectedIds) : null;
+      const cachedItems = partition ? partition.active : readCache();
+      const existingById = new Map(cachedItems.map((item) => [item.id, item]));
 
-    const mergedItems = mergeSyncedMediaItems(syncedItems, cachedItems);
-    const retained = applyPoolPolicy(now, poolPolicy)(mergedItems);
-    const cachedItemsToKeep = partition ? [...retained, ...partition.preserved] : retained;
-    writeCache(cachedItemsToKeep);
-    console.log(
-      `Google Photos Service: Picker sync session ${sessionId}: `
-      + `incoming=${syncedItems.length}, existing=${cachedItems.length}, `
-      + `merged=${mergedItems.length}, retained=${cachedItemsToKeep.length}, `
-      + `policyDropped=${mergedItems.length - retained.length}.`
-    );
+      const syncedItems = [];
+      if (mediaItems && Array.isArray(mediaItems)) {
+        for (const item of mediaItems) {
+          const mimeType = getPickerItemMimeType(item);
+          if (mimeType && !mimeType.startsWith('image')) continue;
 
-    // Clean orphaned files and kick off background download of new files
-    if (!partition || partition.preserved.length === 0) cleanMediaFiles(cachedItemsToKeep);
-    downloadMediaItems(partition ? retained : cachedItemsToKeep, new Set(syncedItems.map((item) => item.id))).catch((err) => {
-      console.error('Google Photos Service: Error in background downloader:', err.message);
-    });
+          const existing = existingById.get(item.id) || {};
+          assertSourceReviewResolved(existing);
+          const nextItem = buildCachedMediaItem(item, sessionId, existing, now);
+          syncedItems.push(nextItem);
+        }
+      }
 
-    return syncedItems;
+      const mergedItems = mergeSyncedMediaItems(syncedItems, cachedItems);
+      // ponytail: unresolved source reversal is protected by the existing retention predicate.
+      const retained = applyPoolPolicy(now, poolPolicy,
+        photo => hasGoogleSourceUndo(photo) || (typeof photo?.id === 'string' && protectedIds.has(photo.id)))(mergedItems);
+      const cachedItemsToKeep = partition ? [...retained, ...partition.preserved] : retained;
+      writeCache(cachedItemsToKeep);
+      console.log(
+        `Google Photos Service: Picker sync session ${sessionId}: `
+        + `incoming=${syncedItems.length}, existing=${cachedItems.length}, `
+        + `merged=${mergedItems.length}, retained=${cachedItemsToKeep.length}, `
+        + `policyDropped=${mergedItems.length - retained.length}.`
+      );
+
+      // Missing rows can still have local files worth preserving; do not invent a row.
+      if (!partition || partition.preserved.length === 0) {
+        const filesToKeep = protectedIds.size
+          ? [...cachedItemsToKeep, ...[...protectedIds].map(id => ({id}))] : cachedItemsToKeep;
+        cleanMediaFiles(filesToKeep);
+      }
+      downloadMediaItems(partition ? retained : cachedItemsToKeep, new Set(syncedItems.map((item) => item.id))).catch((err) => {
+        console.error('Google Photos Service: Error in background downloader:', err.message);
+      });
+      return syncedItems;
+    };
+
+    const result = manualSync ? withPickerReferenceInventory(withReferenceInventory,publish) : publish(null);
+    if (result === PICKER_REVIEW_REQUIRED) throw pickerReviewRequired();
+    return result;
   } catch (err) {
-    console.error('Google Photos Service: Picker session sync failed:', err.message);
+    console.error('Google Photos Service: Picker session sync failed.');
     throw err;
   }
 }
@@ -910,19 +1135,24 @@ async function syncGoogleAlbum(sessionId, {
  * it is not a cross-process transaction. Only selected rows are downloaded.
  * Results report local-file presence after the downloader, not image validity.
  * @param {string} sessionId
- * @param {{listMediaItems?: (id: string) => Promise<{mediaItems?: unknown[]}>, downloadMediaItems?: (rows: GooglePhotoSyncRow[], ids: Set<string>, options: {preserveExisting: boolean}) => Promise<void>}} [options]
+ * @param {{listMediaItems?: (id: string) => Promise<{mediaItems?: unknown[]}>, downloadMediaItems?: (rows: GooglePhotoSyncRow[], ids: Set<string>, options: {preserveExisting: boolean}) => Promise<void>, withReferenceInventory?: Function, readReviewProtectedIds?: () => Set<string>}} [options]
  * @returns {Promise<Array<{id: string; filename: string; localStatus: 'nonempty'|'missing'|'unavailable'}>>}
  */
 async function recoverSelectedGooglePhotosMedia(sessionId, {
   listMediaItems = listPickerMediaItems,
-  downloadMediaItems = downloadSyncMediaItems
+  downloadMediaItems = downloadSyncMediaItems,
+  withReferenceInventory,
+  readReviewProtectedIds
 } = {}) {
+  const ownerEpoch = googleAuthorizationEpoch;
+  assertPickerOwner(ownerEpoch);
   if (typeof sessionId !== 'string' || !sessionId) throw new Error('Picker session required');
   if (!tokens.accessToken && listMediaItems === listPickerMediaItems) {
     throw new Error('Google Photos Service: No active token session.');
   }
 
   const listed = await listMediaItems(sessionId);
+  assertPickerOwner(ownerEpoch);
   if (!Array.isArray(listed?.mediaItems)) throw new Error('Picker media list unavailable');
   const selected = listed.mediaItems.filter(item => {
     const mime = getPickerItemMimeType(item);
@@ -934,33 +1164,46 @@ async function recoverSelectedGooglePhotosMedia(sessionId, {
   if (new Set(ids).size !== ids.length) throw new Error('Duplicate selected media identity');
   if (selected.length === 0) return [];
 
-  const originalText = fs.existsSync(CACHE_PATH) ? fs.readFileSync(CACHE_PATH, 'utf8') : '[]';
-  const rawRows = JSON.parse(originalText);
-  if (!Array.isArray(rawRows)) throw new Error('Invalid photo cache');
-  const recovered = selected.map(item => {
-    const matches = rawRows.flatMap((row, index) => row?.id === item.id
-      || (typeof row?.id === 'string' && row.id.trim() === item.id) ? [index] : []);
-    if (matches.length > 1) throw new Error('Photo cache occurrence unavailable or ambiguous');
-    const index = matches[0];
-    if (index !== undefined && rawRows[index].id !== item.id) throw new Error('Photo cache occurrence unavailable or ambiguous');
-    const existing = index === undefined ? {} : rawRows[index];
-    const fresh = buildCachedMediaItem(item, sessionId, existing);
-    const row = index === undefined ? fresh : {
-      ...existing,
-      googleBaseUrl: fresh.googleBaseUrl,
-      googlePickerSessionId: fresh.googlePickerSessionId,
-      googleBaseUrlFetchedAt: fresh.googleBaseUrlFetchedAt
-    };
-    return { index, row };
-  });
-  const updatesByIndex = new Map(recovered.filter(entry => entry.index !== undefined).map(({ index, row }) => [index, row]));
-  const updatedRows = rawRows.map((row, index) => updatesByIndex.get(index) ?? row);
-  const appendedRows = recovered.filter(entry => entry.index === undefined).map(entry => entry.row);
-  const nextRows = [...updatedRows, ...appendedRows];
-
-  const currentText = fs.existsSync(CACHE_PATH) ? fs.readFileSync(CACHE_PATH, 'utf8') : '[]';
-  if (currentText !== originalText) throw new Error('Photo cache changed during recovery; retry with a fresh selection');
-  writeCachedMediaItems(nextRows);
+  const publish = inventory => {
+    const originalText = fs.existsSync(CACHE_PATH) ? fs.readFileSync(CACHE_PATH, 'utf8') : '[]';
+    const rawRows = JSON.parse(originalText);
+    if (!Array.isArray(rawRows)) throw new Error('Invalid photo cache');
+    if (readReviewProtectedIds !== undefined) {
+      if (!inventory || inventory.status !== 'available' || inventory.complete !== true || !Array.isArray(inventory.googleIds)
+        || inventory.googleIds.some(id => typeof id !== 'string') || typeof readReviewProtectedIds !== 'function') {
+        throw new Error('Review owner unavailable.');
+      }
+      const additional = readReviewProtectedIds();
+      if (!(additional instanceof Set) || [...additional].some(id => typeof id !== 'string')) throw new Error('Review owner unavailable.');
+      if (!pickerSelectionIsNew(ids,rawRows,new Set([...inventory.googleIds,...additional]))) return PICKER_REVIEW_REQUIRED;
+    }
+    const recovered = selected.map(item => {
+      const matches = rawRows.flatMap((row, index) => row?.id === item.id
+        || (typeof row?.id === 'string' && row.id.trim() === item.id) ? [index] : []);
+      if (matches.length > 1) throw new Error('Photo cache occurrence unavailable or ambiguous');
+      const index = matches[0];
+      if (index !== undefined && rawRows[index].id !== item.id) throw new Error('Photo cache occurrence unavailable or ambiguous');
+      const existing = index === undefined ? {} : rawRows[index];
+      assertSourceReviewResolved(existing);
+      const fresh = buildCachedMediaItem(item, sessionId, existing);
+      const row = index === undefined ? fresh : {
+        ...existing,
+        googleBaseUrl: fresh.googleBaseUrl,
+        googlePickerSessionId: fresh.googlePickerSessionId,
+        googleBaseUrlFetchedAt: fresh.googleBaseUrlFetchedAt
+      };
+      return { index, row };
+    });
+    const updatesByIndex = new Map(recovered.filter(entry => entry.index !== undefined).map(({ index, row }) => [index, row]));
+    const updatedRows = rawRows.map((row, index) => updatesByIndex.get(index) ?? row);
+    const appendedRows = recovered.filter(entry => entry.index === undefined).map(entry => entry.row);
+    const currentText = fs.existsSync(CACHE_PATH) ? fs.readFileSync(CACHE_PATH, 'utf8') : '[]';
+    if (currentText !== originalText) throw new Error('Photo cache changed during recovery; retry with a fresh selection');
+    writeCachedMediaItems([...updatedRows, ...appendedRows]);
+    return recovered;
+  };
+  const recovered = readReviewProtectedIds === undefined ? publish(null) : withPickerReferenceInventory(withReferenceInventory,publish);
+  if (recovered === PICKER_REVIEW_REQUIRED) throw pickerReviewRequired();
   await downloadMediaItems(recovered.map(entry => entry.row), new Set(ids), { preserveExisting: true });
   return selected.map(item => ({
     id: item.id,
@@ -981,8 +1224,7 @@ async function recoverSelectedGooglePhotosMedia(sessionId, {
  * Guard, native startsWith, synthetic clock, and token-resolution failures
  * reject outside the request catch; token resolution keeps its own effects.
  * Request, unsuccessful-status body reads, and JSON failures enter the catch,
- * which logs err.message and rethrows the original value. Nullish thrown
- * values instead fail while reading err.message, replacing that rejection.
+ * which logs a fixed message and rethrows the original value.
  * Authentication, clock, network, token refresh, and logging stay in this
  * effectful service shell; this is not a pure projection or validity guarantee.
  *
@@ -990,6 +1232,8 @@ async function recoverSelectedGooglePhotosMedia(sessionId, {
  * @throws {unknown} Rejects on missing access token or branch-specific failures.
  */
 async function createPickerSession() {
+  const ownerEpoch = googleAuthorizationEpoch;
+  assertPickerOwner(ownerEpoch);
   if (!tokens.accessToken) {
     throw new Error('Google Photos Service: No active token session.');
   }
@@ -1003,6 +1247,7 @@ async function createPickerSession() {
   }
 
   const token = await getValidToken();
+  assertPickerOwner(ownerEpoch);
   try {
     const res = await fetch('https://photospicker.googleapis.com/v1/sessions', {
       method: 'POST',
@@ -1013,14 +1258,18 @@ async function createPickerSession() {
       body: JSON.stringify({})
     });
 
+    assertPickerOwner(ownerEpoch);
     if (!res.ok) {
       const errText = await res.text();
+      assertPickerOwner(ownerEpoch);
       throw new Error(`Google Picker Session API failed (${res.status}): ${errText}`);
     }
 
-    return await res.json();
+    const session = await res.json();
+    assertPickerOwner(ownerEpoch);
+    return session;
   } catch (err) {
-    console.error('Google Photos Service: Failed to create picker session:', err.message);
+    console.error('Google Photos Service: Failed to create picker session.');
     throw err;
   }
 }
@@ -1031,7 +1280,12 @@ async function createPickerSession() {
  * @returns {Promise<unknown>} Picker session returned by the provider.
  */
 async function createPickerSessionUsingSavedAuthorization() {
+  const ownerEpoch = googleAuthorizationEpoch;
+  // A normal refresh owns the provider temporarily; join it before checking ownership.
+  if (pendingRefresh) await pendingRefresh;
+  assertPickerOwner(ownerEpoch);
   if (!tokens.accessToken) await getValidToken();
+  assertPickerOwner(ownerEpoch);
   return createPickerSession();
 }
 
@@ -1101,11 +1355,10 @@ async function getPickerSession(sessionId) {
  * nextPageToken is truthy, with native coercion and no cycle or page bound.
  *
  * Input dispatch and token-resolution failures reject outside the catch.
- * Encoding, request, HTTP-body, and JSON failures log then rethrow, discarding
- * the accumulated result rather than resolving partial pages. HTTP failures
- * await text() and include it in the status error. Nullish JSON fails property
- * access; nullish thrown values instead fail while reading err.message,
- * replacing that rejection without a listing error log. Authentication,
+ * Encoding, request, HTTP and JSON failures discard the accumulated result.
+ * They log and throw a fixed diagnostic with only a validated HTTP status when
+ * available: no provider body or exception details are exposed. An unread error
+ * body is requested to cancel without waiting when possible. No partial result is returned. Authentication,
  * network, token mutation, and logging remain in this effectful service shell.
  *
  * @param {string} sessionId Picker id; MOCK_ bypasses authentication.
@@ -1129,7 +1382,7 @@ async function listPickerMediaItems(sessionId) {
 
   const token = await getValidToken();
   const mediaItems = [];
-  let pageToken = '';
+  let pageToken = '', failureStatus = null;
   
   try {
     do {
@@ -1146,8 +1399,10 @@ async function listPickerMediaItems(sessionId) {
       });
 
       if (!res.ok) {
-        const errText = await res.text();
-        throw new Error(`Google Picker MediaItems failed (${res.status}): ${errText}`);
+        const status = res.status;
+        failureStatus = Number.isInteger(status) && status >= 100 && status <= 599 ? status : null;
+        try { Promise.resolve(res.body?.cancel?.()).catch(() => {}); } catch { /* The error body is never needed. */ }
+        throw new Error('Google Picker media listing failed.');
       }
 
       const data = await res.json();
@@ -1158,9 +1413,10 @@ async function listPickerMediaItems(sessionId) {
     } while (pageToken);
 
     return { mediaItems };
-  } catch (err) {
-    console.error('Google Photos Service: Failed to list picker media items:', err.message);
-    throw err;
+  } catch {
+    const message = failureStatus === null ? 'Google Picker media listing failed.' : `Google Picker media listing failed (HTTP ${failureStatus}).`;
+    console.error('Google Photos Service: Failed to list picker media items:', message);
+    throw new Error(message);
   }
 }
 
@@ -1181,24 +1437,50 @@ async function listPickerMediaItems(sessionId) {
  * error log. Network, authentication, and logging stay in this effectful shell;
  * repeated real calls issue new requests, not a cached or idempotent guarantee.
  *
+ * Private review cleanup supplies an owner epoch and abort signal: it validates
+ * the ID, rechecks that epoch after token acquisition, encodes the path and
+ * refuses redirects. The legacy caller retains its original behavior.
  * @param {string} sessionId Picker id; MOCK_ bypasses authentication.
+ * @param {{ownerEpoch?:number, signal?:AbortSignal}} [options]
  * @returns {Promise<boolean>} Synthetic acknowledgement, Fetch ok flag, or handled failure.
  * @throws {unknown} Rejects on input dispatch, authentication, or error-handler failure.
  */
-async function deletePickerSession(sessionId) {
+async function deletePickerSession(sessionId, options) {
+  const ownerEpoch = options?.ownerEpoch, signal = options?.signal;
+  const review = ownerEpoch !== undefined;
+  if (review) {
+    if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 1024 || !sessionId.isWellFormed()
+      || sessionId !== sessionId.trim() || sessionId === '.' || sessionId === '..'
+      || [...sessionId].some(char => char === '/' || char === '\\' || char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {
+      throw new Error('Google review cleanup unavailable.');
+    }
+    signal?.throwIfAborted(); assertPickerOwner(ownerEpoch);
+  }
   if (sessionId.startsWith('MOCK_')) return true;
 
   const token = await getValidToken();
+  if (review) { signal?.throwIfAborted(); assertPickerOwner(ownerEpoch); }
   try {
-    const res = await fetch(`https://photospicker.googleapis.com/v1/sessions/${sessionId}`, {
+    const id = review ? encodeURIComponent(sessionId) : sessionId;
+    const res = await fetch(`https://photospicker.googleapis.com/v1/sessions/${id}`, {
       method: 'DELETE',
-      headers: { 'Authorization': `Bearer ${token}` }
+      headers: { 'Authorization': `Bearer ${token}` },
+      ...(review ? {redirect:'error',signal} : {})
     });
-    return res.ok;
+    if (review) { signal?.throwIfAborted(); assertPickerOwner(ownerEpoch); }
+    return review ? res.ok === true : res.ok;
   } catch (err) {
-    console.error(`Google Photos Service: Failed to delete session ${sessionId}:`, err.message);
+    if (!review) console.error(`Google Photos Service: Failed to delete session ${sessionId}:`, err.message);
     return false;
   }
+}
+
+/** Best-effort cleanup for a session owned by one private review; no retry queue.
+ * @param {string} sessionId @param {number} ownerEpoch @returns {Promise<boolean>} */
+async function deletePickerReviewSession(sessionId, ownerEpoch) {
+  if (!Number.isSafeInteger(ownerEpoch) || ownerEpoch < 0) return false;
+  try { return await withReviewDeadline(undefined, signal => deletePickerSession(sessionId,{ownerEpoch,signal})); }
+  catch { return false; }
 }
 
 /**
@@ -1266,30 +1548,41 @@ async function refreshMediaItemUrl(mediaItemId, renderOptions = {}) {
  * not rolled back. Invalid ids and unsafe targets reject before cache or
  * network effects; unsafe-path failures never fall through to remote retrieval.
  * Descriptor access rejects links/nonregular/multiply-linked files and rechecks
- * after network awaits. Configured ancestry must remain trusted against local
+ * after network awaits. With manual feeds enabled, an initially observed cache
+ * row must still exist uniquely before remote fallback; remote content is
+ * discarded if its source changes while that request is in flight. Removal or
+ * an unavailable/ambiguous owner also refuses the old result.
+ * An initially absent row may still be fetched on demand, but a newly appeared
+ * owner or file refuses the old result and an absent file is published no-replace.
+ * This is not an ABA guard, durable identity, or coordination of independent writers.
+ * Configured ancestry must remain trusted against local
  * directory replacement; this is not a concurrent local-attacker sandbox.
  * Byte publication stages and renames a complete file; failed staging/publication
  * preserves prior target bytes (or absence/emptiness), not metadata/token effects.
  *
  * Otherwise await authentication before preparing deduplicated content-URL candidates.
  * A truthy Picker session triggers refresh only when its base URL is absent
- * or stale (inclusive 55-minute TTL). Append the rendered refreshed base first,
- * then the original cached base, even after refresh persists a replacement row.
+ * or stale (inclusive 55-minute TTL). The refreshed base is tried first. The
+ * original cached base can follow an ordinary own refresh, but is suppressed
+ * when that refresh observes a newer source in either mode.
  * Retain only truthy, exact-unique URLs in first-occurrence order; differing
  * strings are not canonicalized. Render options are forwarded unchanged.
  *
  * Picker refresh, persistence, and refreshed-URL projection failures warn and
- * fall through to the original cached base. The freshness check is outside
- * that catch; its clock failures reject without this warning. Warning-handler
- * failures also reject. Prior cache/token effects are not rolled back.
+ * can fall through to the original cached base only while the observed source
+ * remains unchanged. An ambiguous or malformed Picker identity rejects instead
+ * of falling back.
+ * The freshness check is outside that catch; its clock
+ * failures reject without this warning. Warning-handler failures also reject.
+ * Prior cache/token effects are not rolled back.
  * Cached-base projection is outside the catch and may reject after a handled
  * refresh failure. Only an empty candidate list awaits on-demand media URL
  * resolution, which can authenticate again; its rejection prevents retrieval.
  * No content request starts until preparation completes.
  *
- * Retrieve candidates sequentially with the initially resolved token (or empty
- * headers for synthetic MOCK_ ids). Only HTTP non-ok responses advance to the
- * next candidate; their bodies are not read. Thrown fetch, arrayBuffer,
+ * Retrieve candidates sequentially with the current token for each attempt (or
+ * empty headers for synthetic MOCK_ ids). Only HTTP non-ok responses advance
+ * to the next candidate; their bodies are not read. Thrown fetch, arrayBuffer,
  * Buffer conversion, write, and header-access failures reject immediately,
  * without another candidate or final refresh. Successful responses decode via
  * Buffer.from and reject empty bytes. Real-item bytes are cached only for the
@@ -1300,16 +1593,19 @@ async function refreshMediaItemUrl(mediaItemId, renderOptions = {}) {
  * validation: response header, original cached MIME, then image/jpeg.
  *
  * After all HTTP failures, a truthy cached Picker session permits one final
- * refresh and one retry only for an exact URL not already tried. The retry
- * reuses the initially resolved token and original MIME hint, even if refresh
- * replaces service tokens or persists new metadata. Both attempts reject empty
- * content before any file write.
+ * refresh only while original fallback remains allowed, and one retry if the
+ * rendered URL or current token differs from the
+ * previously attempted pair. The retry uses the current token and original MIME
+ * hint. Attempts reject empty content before any file write. Authenticated
+ * responses are discarded before publication or return if the captured
+ * authorization epoch becomes stale.
  * Synthetic ids skip content authentication and byte writes, not necessarily
  * Picker authentication or metadata persistence.
  *
  * Final refresh/projection/request/decoding/write/header failures are caught
  * as the last error; a retry HTTP failure supplies a distinct status error.
- * A duplicate URL retains the last candidate HTTP error. Exhaustion rejects
+ * A duplicate URL with the same token retains the last candidate HTTP error.
+ * Exhaustion rejects
  * with a truthy last error verbatim; falsy caught values instead select the
  * media-specific fallback error. There is no retry after this final attempt,
  * no rollback of prior effects, and no additional logging in this catch.
@@ -1325,8 +1621,14 @@ async function fetchMediaItemBytes(mediaItemIdInput, renderOptions = {}) {
   const mediaItemId = requireLocalMediaId(mediaItemIdInput);
   const localFilePath = getLocalMediaFilePath(mediaItemId);
   assertLocalMediaPath(localFilePath);
-  const cachedItem = findCachedMediaItem(mediaItemId);
-  if (fs.existsSync(localFilePath)) {
+  const initialCache = process.env.LUMINA_MANUAL_FEEDS_DIR
+    ? observeCachedRefreshItem(mediaItemId) : {row:findCachedMediaItem(mediaItemId), raw:null};
+  const cachedItem = initialCache.row;
+  const observesSource = Boolean(process.env.LUMINA_MANUAL_FEEDS_DIR);
+  const initialFile = observesSource ? observeDownloadFile(mediaItemId) : null;
+  if (initialFile?.status === 'unavailable') throw new Error('Google Photos media unavailable while loading.');
+  const localFileExists = fs.existsSync(localFilePath);
+  if (localFileExists) {
     try {
       const buffer = withLocalMediaFile(localFilePath, fs.constants.O_RDONLY, fd => fs.readFileSync(fd));
       if (buffer.length > 0) {
@@ -1342,12 +1644,41 @@ async function fetchMediaItemBytes(mediaItemIdInput, renderOptions = {}) {
     }
   }
 
+  // Existing local bytes remain viewable; never replace them while undo is pending.
+  assertSourceReviewResolved(cachedItem);
   const contentTypeHint = cachedItem?.mimeType || 'image/jpeg';
+  const initiallyObserved = Boolean(observesSource && cachedItem);
+  // ponytail: re-observe the existing owner or its absence, not a request ledger.
+  const observeSource = () => {
+    if (!observesSource) return null;
+    try {
+      const observed = observeCachedRefreshItem(mediaItemId);
+      if (initiallyObserved && observed.row && observed.raw) return observed.raw;
+      if (!initiallyObserved && !observed.row && !observed.raw) return null;
+    } catch { /* unavailable or ambiguous */ }
+    throw new Error('Google Photos source changed or unavailable while loading.');
+  };
+  const assertSourceUnchanged = before => {
+    const after = observeSource();
+    if (initiallyObserved && (!before || !sameCachedSource(before, after) || hasGoogleSourceUndo(after))) {
+      throw new Error('Google Photos source changed or unavailable while loading.');
+    }
+  };
   const requiresAuth = !mediaItemId.startsWith('MOCK_');
-  const token = requiresAuth ? await getValidToken() : null;
+  const mediaOwner = googleAuthorizationEpoch, sourceBeforeAuth = initiallyObserved ? initialCache.raw : null;
+  let expectedSource = sourceBeforeAuth;
+  let token = requiresAuth ? await getValidToken() : null;
+  if (requiresAuth) { assertMediaOwner(mediaOwner); assertSourceUnchanged(sourceBeforeAuth); }
 
   const candidates = [];
   const seenCandidates = new Set();
+  const attemptedTokens = new Map();
+  const currentMediaToken = async () => {
+    if (pendingRefresh) await pendingRefresh;
+    const current = await getValidToken();
+    assertMediaOwner(mediaOwner);
+    return current;
+  };
   const appendCandidate = (url) => {
     if (url && !seenCandidates.has(url)) {
       seenCandidates.add(url);
@@ -1355,48 +1686,92 @@ async function fetchMediaItemBytes(mediaItemIdInput, renderOptions = {}) {
     }
   };
 
+  let allowOriginal = true;
   if (cachedItem?.googlePickerSessionId && (!cachedItem.googleBaseUrl || isBaseUrlStale(cachedItem))) {
+    assertSourceUnchanged(expectedSource);
+    const beforeRefresh = expectedSource;
+    let refreshSource = beforeRefresh;
     try {
-      const refreshedItem = await refreshCachedMediaItem(mediaItemId, cachedItem.googlePickerSessionId);
+      const {row:refreshedItem, superseded, source} = await refreshCachedMediaItem(mediaItemId);
+      refreshSource = initiallyObserved ? source ?? beforeRefresh : null;
+      assertSourceUnchanged(refreshSource);
+      if (superseded) allowOriginal = false;
       if (refreshedItem?.googleBaseUrl) {
         appendCandidate(buildGooglePhotoContentUrl(refreshedItem.googleBaseUrl, renderOptions));
       }
     } catch (err) {
+      assertSourceUnchanged(refreshSource);
+      if (mediaErrorCode(err) === 'GOOGLE_PICKER_IDENTITY_UNCERTAIN') throw err;
       console.warn(`Google Photos Service: Failed to refresh cached picker item ${mediaItemId}:`, err.message);
     }
+    expectedSource = refreshSource;
   }
 
-  if (cachedItem?.googleBaseUrl) {
+  assertSourceUnchanged(expectedSource);
+  if (cachedItem?.googleBaseUrl && allowOriginal) {
     appendCandidate(buildGooglePhotoContentUrl(cachedItem.googleBaseUrl, renderOptions));
+    assertSourceUnchanged(expectedSource);
   }
 
   if (candidates.length === 0) {
-    appendCandidate(await refreshMediaItemUrl(mediaItemId, renderOptions));
+    if (!allowOriginal) throw new Error('Google Photos source changed or unavailable while loading.');
+    const observedSource = expectedSource;
+    const resolvedUrl = await refreshMediaItemUrl(mediaItemId, renderOptions);
+    assertSourceUnchanged(observedSource);
+    appendCandidate(resolvedUrl);
   }
 
+  if (requiresAuth) assertMediaOwner(mediaOwner);
   let lastError = null;
   // ponytail: infer cache eligibility from the rendered URL, without rereading options.
   const canonical = url => url.endsWith(`=w${DEFAULT_RENDER_WIDTH}-h${DEFAULT_RENDER_HEIGHT}`);
+  const finishMedia = async (url, media, source) => {
+    if (observesSource && !sameDownloadFile(initialFile,observeDownloadFile(mediaItemId))) {
+      throw new Error('Google Photos media changed while loading.');
+    }
+    if (requiresAuth && canonical(url)) {
+      if (observesSource && initialFile.status === 'absent') {
+        const written = await writeNewLocalMediaFile(localFilePath,media.buffer,() => {
+          assertMediaOwner(mediaOwner); assertSourceUnchanged(source);
+        });
+        if (!written) throw new Error('Google Photos media appeared while loading.');
+        assertMediaOwner(mediaOwner); assertSourceUnchanged(source);
+      } else {
+        // ponytail: no await separates the final observation and existing atomic rename.
+        assertSourceUnchanged(source);
+        if (observesSource && !sameDownloadFile(initialFile,observeDownloadFile(mediaItemId))) {
+          throw new Error('Google Photos media changed while loading.');
+        }
+        writeLocalMediaFile(localFilePath,media.buffer);
+      }
+    }
+    return { buffer: media.buffer, contentType: media.response.headers.get('content-type') || contentTypeHint };
+  };
 
   for (const candidateUrl of candidates) {
+    const observedSource = expectedSource;
+    assertSourceUnchanged(observedSource);
+    if (requiresAuth) { token = await currentMediaToken(); assertSourceUnchanged(observedSource); }
+    attemptedTokens.set(candidateUrl, token);
     const media = await fetchMediaContent(candidateUrl, requiresAuth ? { Authorization: `Bearer ${token}` } : {});
-    if (media.ok) {
-      if (requiresAuth && canonical(candidateUrl)) writeLocalMediaFile(localFilePath, media.buffer);
-      return { buffer: media.buffer, contentType: media.response.headers.get('content-type') || contentTypeHint };
-    }
+    if (requiresAuth) assertMediaOwner(mediaOwner);
+    assertSourceUnchanged(observedSource);
+    if (media.ok) return finishMedia(candidateUrl,media,observedSource);
     lastError = new Error(`Google Photos media fetch failed (${media.status})`);
   }
 
-  if (cachedItem?.googlePickerSessionId) {
+  if (cachedItem?.googlePickerSessionId && allowOriginal) {
     try {
-      const refreshedItem = await refreshCachedMediaItem(mediaItemId, cachedItem.googlePickerSessionId);
+      const {row:refreshedItem, source} = await refreshCachedMediaItem(mediaItemId);
+      const observedSource = initiallyObserved ? source : null;
+      assertSourceUnchanged(observedSource);
       const refreshedUrl = buildGooglePhotoContentUrl(refreshedItem?.googleBaseUrl, renderOptions);
-      if (refreshedUrl && !seenCandidates.has(refreshedUrl)) {
+      if (requiresAuth) { token = await currentMediaToken(); assertSourceUnchanged(observedSource); }
+      if (refreshedUrl && (!seenCandidates.has(refreshedUrl) || attemptedTokens.get(refreshedUrl) !== token)) {
         const media = await fetchMediaContent(refreshedUrl, requiresAuth ? { Authorization: `Bearer ${token}` } : {});
-        if (media.ok) {
-          if (requiresAuth && canonical(refreshedUrl)) writeLocalMediaFile(localFilePath, media.buffer);
-          return { buffer: media.buffer, contentType: media.response.headers.get('content-type') || contentTypeHint };
-        }
+        if (requiresAuth) assertMediaOwner(mediaOwner);
+        assertSourceUnchanged(observedSource);
+        if (media.ok) return finishMedia(refreshedUrl,media,observedSource);
         lastError = new Error(`Google Photos media fetch failed after picker refresh (${media.status})`);
       }
     } catch (err) {
@@ -1404,6 +1779,7 @@ async function fetchMediaItemBytes(mediaItemIdInput, renderOptions = {}) {
     }
   }
 
+  if (requiresAuth) assertMediaOwner(mediaOwner);
   throw lastError || new Error(`Google Photos Service: Failed to fetch media bytes for item ${mediaItemId}.`);
 }
 
@@ -1534,25 +1910,294 @@ const inspectLocalMedia = mediaItemId => {
   }
 };
 
-/** Build a Gallery-sized JPEG only from a validated local cache file.
+/** Observe one local file for a same-process download admission. The stamp is
+ * a change detector, not a cross-process lock or a guarantee of valid bytes. */
+const observeDownloadFile = mediaItemId => {
+  try {
+    const filePath = getLocalMediaFilePath(mediaItemId);
+    return withLocalMediaFile(filePath, fs.constants.O_RDONLY, fd => {
+      const stat = fs.fstatSync(fd, { bigint: true });
+      return { status: stat.size === 0n ? 'empty' : 'nonempty',
+        stamp: [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String) };
+    });
+  } catch (error) {
+    if (mediaErrorCode(error) !== 'ENOENT') return { status: 'unavailable' };
+    try { assertLocalMediaDirectory(); return { status: 'absent' }; }
+    catch { return { status: 'unavailable' }; }
+  }
+};
+
+const sameDownloadFile = (before, after) => before.status === after.status && (
+  before.status === 'absent' || (Array.isArray(before.stamp) && Array.isArray(after.stamp)
+    && before.stamp.length === after.stamp.length && before.stamp.every((value, index) => value === after.stamp[index]))
+);
+
+/** Read a fresh unique raw source; unrelated malformed rows are not rewritten. */
+const readDownloadSource = id => {
+  let rows;
+  try { rows = JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8')); }
+  catch { throw new Error('Photo cache unavailable.'); }
+  if (!Array.isArray(rows)) throw new Error('Photo cache unavailable.');
+  const matches = rows.filter(row => typeof row?.id === 'string' && row.id.trim() === id);
+  return matches.length === 1 && matches[0].id === id ? matches[0] : null;
+};
+
+// ponytail: one bounded thumbnail transform for local and private review bytes.
+const toSmallJpeg = input => sharp(input, {limitInputPixels:40000000}).rotate()
+  .resize({width:512,height:512,fit:'inside',withoutEnlargement:true}).jpeg({quality:80}).toBuffer();
+
+/** Observe one legacy cache row and media file for an unfinished private review.
+ * No provider access or writes. Stamps detect ordinary changes, not independent
+ * writers or byte-identical ABA; neither a row nor a file proves ownership.
+ * @param {string} mediaItemId
+ */
+function observeGoogleReviewOwners(mediaItemId) {
+  const id = requireLocalMediaId(mediaItemId);
+  const raw = readBoundedRegularFile(CACHE_PATH, {fsImpl:fs,maxBytes:8 * 1024 * 1024,allowMissing:true});
+  const rows = raw === null ? [] : JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(raw));
+  if (!Array.isArray(rows) || rows.length > 40000) throw new Error('Google review owner unavailable.');
+  const projected = projectCachedIdentityRows(rows,{includeSourceAliases:true});
+  if (ambiguousManualIds(rows).has(id) || ambiguousManualIds(projected).has(id)
+    || projected.some(row => row.id !== id && row.identitySourceUrls.some(url => getPossibleGoogleProxyId(url) === id))) {
+    throw new Error('Google review owner unavailable.');
+  }
+  const index = projected.findIndex(item => item.id === id);
+  // ponytail: review and downloader use the same safe file observation.
+  const media = observeDownloadFile(id);
+  if (media.status === 'unavailable') throw new Error('Google review owner unavailable.');
+  return {cache:index < 0 ? null : rows[index],media};
+}
+
+// ponytail: Gallery and private comparison share the same bounded local-file read.
+const readLocalImageBytes = mediaItemId => withLocalMediaFile(getLocalMediaFilePath(mediaItemId), fs.constants.O_RDONLY, fd => {
+  const size = fs.fstatSync(fd).size;
+  if (size <= 0 || size > 20 * 1024 * 1024) throw new Error('Cached image unavailable.');
+  return fs.readFileSync(fd);
+});
+const isJpeg = input => input.length >= 3 && input[0] === 0xff && input[1] === 0xd8 && input[2] === 0xff;
+// Only common raster headers reach Sharp; in particular, do not parse SVG/XML here.
+const isReviewImage = input => isJpeg(input) || (input.length >= 8 && input.toString('hex',0,8) === '89504e470d0a1a0a')
+  || (input.length >= 6 && ['GIF87a','GIF89a'].includes(input.toString('latin1',0,6)))
+  || (input.length >= 12 && input.toString('latin1',0,4) === 'RIFF' && input.toString('latin1',8,12) === 'WEBP');
+
+// ponytail: preview and new-item publication validate the same provider shape.
+const reviewPickerImage = item => {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Google review unavailable.');
+  const id = requireLocalMediaId(item.id);
+  if (item.type !== 'PHOTO') throw new Error('Google review unavailable.');
+  const file = item.mediaFile === undefined ? item : item.mediaFile;
+  if (!file || typeof file !== 'object' || Array.isArray(file)) throw new Error('Google review unavailable.');
+  const hints = [item.mimeType,file.mimeType].filter(value => value !== undefined);
+  if (hints.some(value => typeof value !== 'string' || value.length > 256)
+    || new Set(hints.map(value => value.trim().toLowerCase()).filter(Boolean)).size > 1
+    || hints.some(value => value.trim() && !/^image\//i.test(value.trim()))) throw new Error('Google review unavailable.');
+  return {id,file};
+};
+
+// Known cache aliases and local/comment/feed IDs are conflicts, not identity proof.
+function reviewOccupiedIds(rows, protectedIds) {
+  const projected = projectCachedIdentityRows(rows,{includeSourceAliases:true});
+  const aliases = projected.flatMap(row => row.identitySourceUrls.map(getPossibleGoogleProxyId)).filter(Boolean);
+  return new Set([...projected.map(row => row.id),...aliases,...ambiguousManualIds(rows),...ambiguousManualIds(projected),...protectedIds]);
+}
+function pickerSelectionIsNew(ids, rows, protectedIds) {
+  const occupied = reviewOccupiedIds(rows,protectedIds);
+  for (const id of ids) {
+    if (occupied.has(id)) return false;
+    const media = observeDownloadFile(id);
+    if (media.status === 'unavailable') throw new Error('Review owner unavailable.');
+    if (media.status !== 'absent') return false;
+  }
+  return true;
+}
+
+/** Append selected items with no observed legacy owner in one cache publication.
+ * `protectedIds` is the caller's complete, synchronous comment/feed inventory.
+ * Existing rows/files and protected IDs are left for individual review. No
+ * cleanup or download occurs here. Independent writers are not fenced.
+ * @param {any[]} items @param {string} sessionId @param {number} ownerEpoch
+ * @param {Set<string>} protectedIds
+ */
+function appendReviewedNewMediaItems(items, sessionId, ownerEpoch, protectedIds) {
+  if (!Number.isSafeInteger(ownerEpoch) || ownerEpoch < 0 || !Array.isArray(items) || items.length > 2000
+    || !(protectedIds instanceof Set) || [...protectedIds].some(id => typeof id !== 'string')) {
+    throw new Error('Review publication unavailable.');
+  }
+  assertPickerOwner(ownerEpoch);
+  if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 1024 || !sessionId.isWellFormed()) {
+    throw new Error('Review publication unavailable.');
+  }
+  const selected = items.map(item => {
+    if (item?.type === 'VIDEO') return {id:requireLocalMediaId(item.id),item,video:true};
+    return {...reviewPickerImage(item),item,video:false};
+  });
+  const ids = selected.map(({id}) => id);
+  if (ids.some(id => id.length > 1024) || new Set(ids).size !== ids.length) throw new Error('Review publication unavailable.');
+  const read = () => readBoundedRegularFile(CACHE_PATH,{fsImpl:fs,maxBytes:8 * 1024 * 1024,allowMissing:true});
+  const original = read();
+  const rows = original === null ? [] : JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(original));
+  if (!Array.isArray(rows) || rows.length > 40000) throw new Error('Review publication unavailable.');
+  const occupied = reviewOccupiedIds(rows,protectedIds);
+  const reviewIndexes = [];
+  // ponytail: one cache observation and one rename cover the entire selection.
+  const additions = selected.filter(({id,video},index) => {
+    if (video) return false;
+    if (occupied.has(id)) { reviewIndexes.push(index); return false; }
+    const media = observeDownloadFile(id);
+    if (media.status === 'unavailable') throw new Error('Review publication unavailable.');
+    if (media.status !== 'absent') { reviewIndexes.push(index); return false; }
+    return true;
+  }).map(({item}) => buildCachedMediaItem(item,sessionId));
+  if (rows.length + additions.length > 40000 || additions.some(row => !isTrustedGoogleMediaUrl(row.googleBaseUrl))
+    || Buffer.byteLength(JSON.stringify([...rows,...additions],null,2),'utf8') > 8 * 1024 * 1024) {
+    throw new Error('Review publication unavailable.');
+  }
+  if (additions.length) {
+    const current = read();
+    if (original === null ? current !== null : current === null || !original.equals(current)) {
+      throw new Error('Review cache changed.');
+    }
+    assertPickerOwner(ownerEpoch);
+    writeCachedMediaItems([...rows,...additions]);
+  }
+  return {rows:additions,reviewIndexes,nonPhotos:selected.filter(({video}) => video).length};
+}
+
+// Reject malformed historical access fields before creating or consuming a receipt.
+// This is not authenticity: the configured cache owner remains trusted.
+const restorableGoogleSource = row => {
+  if (!validStoredGoogleSource(row)) return false;
+  const optional = (key,valid) => !Object.hasOwn(row,key) || row[key] === null || valid(row[key]);
+  const session = value => typeof value === 'string' && value === value.trim()
+    && ![...value].some(char => char === '/' || char === '\\' || char.codePointAt(0) < 32 || char.codePointAt(0) === 127);
+  return optional('googleBaseUrl',value => value === '' || (typeof value === 'string'
+      && value === value.trim() && isTrustedGoogleMediaUrl(value)))
+    && optional('googlePickerSessionId',session);
+};
+
+// ponytail: compare bytes at the existing file owner, not a new recovery ledger.
+const observeReviewImage = id => {
+  const before = observeDownloadFile(id);
+  if (before.status === 'absent') return {observation:before,digest:'absent'};
+  if (before.status !== 'nonempty') throw new Error('Review publication unavailable.');
+  const bytes = readLocalImageBytes(id), after = observeDownloadFile(id);
+  if (!sameDownloadFile(before,after)) throw new Error('Review image changed.');
+  return {observation:after,digest:createHash('sha256').update(bytes).digest('hex')};
+};
+
+/** Synchronous admission for a reviewed row or an explicitly observed absence.
+ * The caller owns comment/feed/media revalidation and must keep its admission
+ * synchronous. The final byte check is not a fence against independent writers.
+ * @param {string} id @param {number} ownerEpoch @param {unknown} expectedRow
+ * @param {(row:Record<string,any>|null, mediaDigest:string) => Record<string,any>|symbol|null} transform
+ */
+function mutateReviewedExistingRow(id, ownerEpoch, expectedRow, transform) {
+  requireLocalMediaId(id);
+  if (!Number.isSafeInteger(ownerEpoch) || ownerEpoch < 0 || typeof transform !== 'function') throw new Error('Review publication unavailable.');
+  assertPickerOwner(ownerEpoch);
+  const read = () => readBoundedRegularFile(CACHE_PATH,{fsImpl:fs,maxBytes:8 * 1024 * 1024,allowMissing:true});
+  const original = read();
+  const rows = original === null ? [] : JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(original));
+  if (!Array.isArray(rows) || rows.length > 40000) throw new Error('Review publication unavailable.');
+  const projected = projectCachedIdentityRows(rows,{includeSourceAliases:true});
+  if (ambiguousManualIds(rows).has(id) || ambiguousManualIds(projected).has(id)
+    || projected.some(row => row.id !== id && row.identitySourceUrls.some(url => getPossibleGoogleProxyId(url) === id))) {
+    throw new Error('Review publication unavailable.');
+  }
+  const index = projected.findIndex(row => row.id === id), row = index < 0 ? null : rows[index];
+  if (expectedRow === null ? index >= 0 : index < 0 || row?.id !== id || !isDeepStrictEqual(row,expectedRow)
+    || !sameGoogleSourceObservation(row,projected[index])) throw new Error('Review changed.');
+  const image = observeReviewImage(id), replacement = transform(row,image.digest);
+  if (replacement === REMOVE_REVIEWED_SOURCE_ROW && index < 0) throw new Error('Review publication unavailable.');
+  if (replacement !== REMOVE_REVIEWED_SOURCE_ROW && (!replacement || replacement.id !== id)) throw new Error('Review publication unavailable.');
+  const next = index < 0 ? [...rows,replacement] : replacement === REMOVE_REVIEWED_SOURCE_ROW
+    ? rows.filter((_value,position) => position !== index) : rows.map((value,position) => position === index ? replacement : value);
+  if (next.length > 40000 || Buffer.byteLength(JSON.stringify(next,null,2),'utf8') > 8 * 1024 * 1024) throw new Error('Review publication unavailable.');
+  const current = read();
+  if (original === null ? current !== null : current === null || !original.equals(current)) throw new Error('Review cache changed.');
+  const finalImage = observeReviewImage(id);
+  if (image.digest !== finalImage.digest || !sameDownloadFile(image.observation,finalImage.observation)) throw new Error('Review image changed.');
+  assertPickerOwner(ownerEpoch);
+  writeCachedMediaItems(next);
+  return {id};
+}
+
+/** Store one explicitly reviewed access source without changing the old image.
+ * No network or download occurs here; `expectedRow` is server-owned and null
+ * only when that owner observed no existing cache row.
+ * @param {any} item @param {string} sessionId @param {number} ownerEpoch @param {unknown} expectedRow
+ * @param {string} expectedMediaDigest Digest of the local bytes used for comparison. */
+function associateReviewedExistingMediaItem(item, sessionId, ownerEpoch, expectedRow, expectedMediaDigest) {
+  const {id,file} = reviewPickerImage(item), incomingBase = file.baseUrl;
+  if (!process.env.LUMINA_MANUAL_FEEDS_DIR || typeof sessionId !== 'string' || !sessionId || sessionId.length > 1024 || !sessionId.isWellFormed()
+    || typeof incomingBase !== 'string' || incomingBase !== incomingBase.trim() || !isTrustedGoogleMediaUrl(incomingBase)
+    || (expectedMediaDigest !== 'absent' && (typeof expectedMediaDigest !== 'string' || !/^[a-f0-9]{64}$/.test(expectedMediaDigest)))) {
+    throw new Error('Review publication unavailable.');
+  }
+  return mutateReviewedExistingRow(id,ownerEpoch,expectedRow,(row,mediaDigest) => {
+    if (mediaDigest !== expectedMediaDigest || (row !== null && !restorableGoogleSource(row))) throw new Error('Review image changed.');
+    const fresh = buildCachedMediaItem(item,sessionId,row ?? {});
+    if (fresh.googleBaseUrl !== incomingBase || !restorableGoogleSource(fresh)) throw new Error('Review publication unavailable.');
+    return associateReviewedGoogleSource(row ?? fresh,{googleBaseUrl:fresh.googleBaseUrl,
+      googlePickerSessionId:fresh.googlePickerSessionId,googleBaseUrlFetchedAt:fresh.googleBaseUrlFetchedAt},mediaDigest,row === null);
+  });
+}
+
+/** Resolve only while the compared image and reviewed source remain unchanged.
+ * The caller must supply a fresh server-owned row and explicit user intent.
+ * @param {string} id @param {number} ownerEpoch @param {unknown} expectedRow @param {boolean} keep */
+function resolveReviewedExistingMediaItem(id, ownerEpoch, expectedRow, keep) {
+  return mutateReviewedExistingRow(id,ownerEpoch,expectedRow,(row,mediaDigest) => {
+    if (row[GOOGLE_SOURCE_UNDO]?.mediaDigest !== mediaDigest) return null;
+    const resolved = keep ? keepReviewedGoogleSource(row) : undoReviewedGoogleSource(row);
+    return resolved === REMOVE_REVIEWED_SOURCE_ROW || restorableGoogleSource(resolved) ? resolved : null;
+  });
+}
+const undoReviewedExistingMediaItem = (id,ownerEpoch,expectedRow) => resolveReviewedExistingMediaItem(id,ownerEpoch,expectedRow,false);
+const keepReviewedExistingMediaItem = (id,ownerEpoch,expectedRow) => resolveReviewedExistingMediaItem(id,ownerEpoch,expectedRow,true);
+
+/** Read a pending decision entirely from its existing cache row and local bytes.
+ * The revision is a freshness precondition, not authorization or an ABA fence.
+ * @param {string} id */
+function observePendingSourceReview(id) {
+  const {cache:row} = observeGoogleReviewOwners(id);
+  if (!hasGoogleSourceUndo(row)) return {pending:false};
+  const kept = keepReviewedGoogleSource(row), restored = undoReviewedGoogleSource(row);
+  if (!restorableGoogleSource(row) || !restorableGoogleSource(kept)) throw new Error('Review unavailable.');
+  const image = observeReviewImage(id);
+  if (row[GOOGLE_SOURCE_UNDO].mediaDigest !== image.digest) throw new Error('Review image changed.');
+  const revision = createHash('sha256').update(JSON.stringify(row)).update('\0').update(image.digest).digest('hex');
+  const created = row[GOOGLE_SOURCE_UNDO].before === null;
+  return {pending:true,revision,row,missing:image.digest === 'absent',created,undoAvailable:restored !== null};
+}
+/** @param {string} id */
+function getPendingSourceReview(id) {
+  const observed = observePendingSourceReview(id);
+  return observed.pending ? {pending:true,revision:observed.revision,...(observed.missing ? {missing:true} : {}),
+    ...(observed.created ? {created:true,undoAvailable:observed.undoAvailable} : {})} : {pending:false};
+}
+/** @param {string} id @param {number} ownerEpoch @param {string} revision @param {'keep'|'undo'} choice */
+function resolvePendingSourceReview(id,ownerEpoch,revision,choice) {
+  if (typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision) || !['keep','undo'].includes(choice)) {
+    throw new Error('Review unavailable.');
+  }
+  const observed = observePendingSourceReview(id);
+  if (!observed.pending || observed.revision !== revision) throw new Error('Review changed.');
+  const result = resolveReviewedExistingMediaItem(id,ownerEpoch,observed.row,choice === 'keep');
+  return {...result,...(observed.created ? {needsRefresh:true} : {}),
+    ...(choice === 'keep' && observed.missing ? {needsDownload:true} : {})};
+}
+
+/** Build a Gallery-sized JPEG only from a validated local JPEG.
  * A miss or invalid image rejects without contacting Google or modifying bytes.
  * @param {unknown} mediaItemId
  * @returns {Promise<Buffer>}
  */
 async function fetchLocalThumbnail(mediaItemId) {
-  const filePath = getLocalMediaFilePath(mediaItemId);
-  const input = withLocalMediaFile(filePath, fs.constants.O_RDONLY, fd => {
-    const size = fs.fstatSync(fd).size;
-    if (size <= 0 || size > 20 * 1024 * 1024) throw new Error('Cached image unavailable.');
-    return fs.readFileSync(fd);
-  });
-  // ponytail: keep animated and alpha-bearing non-JPEG formats unchanged.
-  if (input.length < 3 || input[0] !== 0xff || input[1] !== 0xd8 || input[2] !== 0xff) {
-    throw new Error('Cached JPEG unavailable.');
-  }
-  return sharp(input, {limitInputPixels: 40000000}).rotate()
-    .resize({width:512,height:512,fit:'inside',withoutEnlargement:true})
-    .jpeg({quality:80}).toBuffer();
+  const input = readLocalImageBytes(mediaItemId);
+  // Gallery keeps animated and alpha-bearing non-JPEG formats unchanged.
+  if (!isJpeg(input)) throw new Error('Cached JPEG unavailable.');
+  return toSmallJpeg(input);
 }
 
 /**
@@ -1563,7 +2208,7 @@ async function fetchLocalThumbnail(mediaItemId) {
  * Configured ancestry/local staging remains trusted; no fsync/power-loss guarantee.
  * @param {string} filePath @param {Buffer} buffer
  */
-const writeLocalMediaFile = (filePath, buffer, { onlyIfAbsent = false } = {}) => {
+const writeLocalMediaFile = (filePath, buffer) => {
   assertLocalMediaPath(filePath);
   const stagedPath = path.join(MEDIA_DIR, `.lumina-media-${randomUUID()}.tmp`);
   let fd;
@@ -1580,13 +2225,8 @@ const writeLocalMediaFile = (filePath, buffer, { onlyIfAbsent = false } = {}) =>
     fs.closeSync(completedFd);
     assertLocalMediaPath(stagedPath);
     assertLocalMediaPath(filePath);
-    if (onlyIfAbsent) {
-      try { fs.linkSync(stagedPath, filePath); }
-      catch (error) { if (mediaErrorCode(error) === 'EEXIST') return false; throw error; }
-    } else {
-      fs.renameSync(stagedPath, filePath);
-      ownsStage = false;
-    }
+    fs.renameSync(stagedPath, filePath);
+    ownsStage = false;
     return true;
   } catch (error) {
     if (mediaErrorCode(error) === 'ELOOP') throw unsafeLocalMediaPath();
@@ -1597,6 +2237,49 @@ const writeLocalMediaFile = (filePath, buffer, { onlyIfAbsent = false } = {}) =>
     } finally {
       if (ownsStage) fs.rmSync(stagedPath, { force: true });
     }
+  }
+};
+
+/** Publish an absent file through a complete single-link stage and a
+ * native-required no-replace move. Uncertain stages remain for later fresh
+ * cleanup; a target is never removed on an error. This does not fence writers
+ * that ignore the configured advisory lock or guarantee power-loss durability. */
+const writeNewLocalMediaFile = async (filePath, buffer, assertCurrent) => {
+  activeExclusiveMediaWrites++;
+  let fd;
+  try {
+    assertLocalMediaPath(filePath);
+    const safe = require('@openclaw/fs-safe');
+    safe.configureFsSafeNative({ mode: 'require' });
+    const mediaRoot = await safe.root(MEDIA_DIR, { hardlinks: 'reject', symlinks: 'reject' });
+    const stagePath = path.join(MEDIA_DIR, '.lumina-media-' + randomUUID() + '.tmp');
+    assertLocalMediaPath(stagePath);
+    fd = fs.openSync(stagePath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
+      | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK, 0o600);
+    if (!isSingleMediaFile(fs.fstatSync(fd))) throw unsafeLocalMediaPath();
+    fs.writeFileSync(fd, buffer);
+    const expected = fs.fstatSync(fd, { bigint: true });
+    if (!expected.isFile() || expected.nlink !== 1n || expected.size !== BigInt(buffer.length)) {
+      throw new Error('Untrusted staged media.');
+    }
+    const assertStage = () => {
+      assertLocalMediaPath(stagePath);
+      const held = fs.fstatSync(fd, { bigint: true });
+      const named = fs.lstatSync(stagePath, { bigint: true });
+      const matches = stat => stat.isFile() && stat.nlink === 1n &&
+        ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].every(key => stat[key] === expected[key]);
+      if (!matches(held) || !matches(named)) throw new Error('Untrusted staged media.');
+    };
+    await mediaRoot.move(path.basename(stagePath), path.basename(filePath), {
+      assertBeforeMutation: () => { assertStage(); assertLocalMediaPath(filePath); assertCurrent(); }
+    });
+    return true;
+  } catch (error) {
+    if (mediaErrorCode(error) === 'already-exists') return false;
+    throw new Error('Exclusive local media publication unavailable.');
+  } finally {
+    try { if (fd !== undefined) fs.closeSync(fd); }
+    finally { activeExclusiveMediaWrites--; }
   }
 };
 
@@ -1613,6 +2296,8 @@ const writeLocalMediaFile = (filePath, buffer, { onlyIfAbsent = false } = {}) =>
  * @returns {void}
  */
 const cleanOrphanedMediaFiles = (newItems) => {
+  // ponytail: skip the stale inventory, rather than queue or replay it.
+  if (activeExclusiveMediaWrites > 0) return;
   if (!fs.existsSync(MEDIA_DIR) || process.env.NODE_ENV === 'test') {
     return;
   }
@@ -1630,7 +2315,32 @@ const cleanOrphanedMediaFiles = (newItems) => {
   }
 };
 
+/** A local comparison preview is request-scoped and never downloads media.
+ * It is a small still JPEG, not proof of identity or a view of all animation frames.
+ * Cancellation suppresses the result; an already-started image decode may finish.
+ * @param {string} mediaItemId
+ * @param {{signal?: AbortSignal, observeInput?: (digest:string) => unknown}} [options]
+ * @returns {Promise<Buffer>}
+ */
+async function fetchLocalReviewThumbnail(mediaItemId, {signal,observeInput} = {}) {
+  try {
+    if (observeInput !== undefined && typeof observeInput !== 'function') throw new Error('Local comparison unavailable.');
+    return await withReviewDeadline(signal, async active => {
+      const input = readLocalImageBytes(mediaItemId);
+      if (!isReviewImage(input)) throw new Error('Local comparison unavailable.');
+      const digest = createHash('sha256').update(input).digest('hex'), preview = await toSmallJpeg(input);
+      active.throwIfAborted();
+      const observed = observeInput?.(digest);
+      if (observed && typeof observed.then === 'function') {
+        Promise.resolve(observed).catch(() => {}); throw new Error('Local comparison unavailable.');
+      }
+      return preview;
+    });
+  } catch { throw new Error('Local comparison unavailable.'); }
+}
+
 const MEDIA_CONTENT_TIMEOUT_MS = 15_000;
+const PICKER_REVIEW_LIST_TIMEOUT_MS = 60_000;
 
 // Content only: existing token/Picker control-plane calls retain their contracts.
 // Race bounds abort-ignoring transports; late reads have no file/cache effects.
@@ -1681,6 +2391,211 @@ async function fetchMediaContent(url, headers = {}) {
   }
 }
 
+// ponytail: one request-scoped deadline for private listing and preview; no retry store.
+async function withReviewDeadline(signal, action, timeoutMs = MEDIA_CONTENT_TIMEOUT_MS) {
+  const controller = new AbortController(), relay = () => controller.abort();
+  let onAbort;
+  const cancelled = new Promise((_, reject) => {
+    onAbort = () => reject(new Error('Google review unavailable.'));
+    controller.signal.addEventListener('abort', onAbort, {once:true});
+  });
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener('abort', relay, {once:true});
+  const timer = setTimeout(relay, timeoutMs);
+  try {
+    const work = Promise.resolve().then(() => {
+      controller.signal.throwIfAborted();
+      return action(controller.signal);
+    });
+    return await Promise.race([work, cancelled]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', relay);
+    controller.signal.removeEventListener('abort', onAbort);
+    controller.abort();
+  }
+}
+
+/** Read bounded response bytes without trusting Content-Length. */
+async function readReviewBody(response, limit, signal) {
+  if (!response.ok || !response.body?.getReader) {
+    try { Promise.resolve(response.body?.cancel()).catch(() => {}); } catch { /* best effort */ }
+    throw new Error('Google review unavailable.');
+  }
+  const reader = response.body.getReader(), chunks = [];
+  let size = 0, reads = 0, complete = false;
+  const cancel = () => { try { Promise.resolve(reader.cancel()).catch(() => {}); } catch { /* best effort */ } };
+  signal.addEventListener('abort', cancel, {once:true});
+  try {
+    for (;;) {
+      const {done,value} = await reader.read();
+      signal.throwIfAborted();
+      if (done) { complete = true; break; }
+      if (++reads > 4096 || !(value instanceof Uint8Array) || value.byteLength > limit - size) {
+        throw new Error('Google review unavailable.');
+      }
+      size += value.byteLength;
+      chunks.push(Buffer.from(value));
+    }
+    return Buffer.concat(chunks, size);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    if (!complete) cancel();
+    try { reader.releaseLock(); } catch { /* a pending read retains its lock */ }
+  }
+}
+
+/** List a private Picker selection without unbounded pages or response bodies.
+ * The caller owns the session and must not expose provider rows or base URLs.
+ * @param {string} sessionId
+ * @param {{signal?: AbortSignal}} [options]
+ * @returns {Promise<{mediaItems: Array<Record<string, unknown>>}>}
+ */
+async function listPickerReviewMediaItems(sessionId, {signal} = {}) {
+  const epoch = googleAuthorizationEpoch;
+  assertPickerOwner(epoch);
+  if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 1024 || !sessionId.isWellFormed()) {
+    throw new Error('Google review unavailable.');
+  }
+  try {
+    return await withReviewDeadline(signal, async active => {
+      const token = await getValidToken();
+      active.throwIfAborted(); assertPickerOwner(epoch);
+      if (typeof token !== 'string' || !token) throw new Error('Google review unavailable.');
+      const mediaItems = [], seen = new Set();
+      let pageToken = '', total = 0;
+      for (let page = 0; page < 64; page++) {
+        let url = `https://photospicker.googleapis.com/v1/mediaItems?sessionId=${encodeURIComponent(sessionId)}&pageSize=100`;
+        if (pageToken) url += `&pageToken=${encodeURIComponent(pageToken)}`;
+        const response = await fetch(url, {headers:{Authorization:`Bearer ${token}`,Accept:'application/json'},redirect:'error',signal:active});
+        active.throwIfAborted(); assertPickerOwner(epoch);
+        const bytes = await readReviewBody(response, Math.min(1024 * 1024, 8 * 1024 * 1024 - total), active);
+        active.throwIfAborted(); assertPickerOwner(epoch);
+        total += bytes.length;
+        const data = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+        if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Google review unavailable.');
+        // Google may omit the repeated field on an empty page; the token still governs continuation.
+        const rows = data.mediaItems === undefined ? [] : data.mediaItems;
+        if (!Array.isArray(rows) || rows.some(item => !item || typeof item !== 'object' || Array.isArray(item))
+          || mediaItems.length + rows.length > 2000) throw new Error('Google review unavailable.');
+        mediaItems.push(...rows);
+        const next = data.nextPageToken;
+        if (next === undefined || next === '') return {mediaItems};
+        if (typeof next !== 'string' || next.length > 2048 || !next.isWellFormed() || seen.has(next)) {
+          throw new Error('Google review unavailable.');
+        }
+        seen.add(next); pageToken = next;
+      }
+      throw new Error('Google review unavailable.');
+    }, PICKER_REVIEW_LIST_TIMEOUT_MS);
+  } catch { throw new Error('Google review unavailable.'); }
+}
+
+/** Fetch a small comparison JPEG from a server-owned Picker observation.
+ * This is not a media-cache lookup or publication, and the caller must bind the
+ * observation to the initiating review and current authorization. A cancelled,
+ * stale, oversized or unsupported preview is unavailable rather than retried.
+ * Aborting prevents delivery; an already-running bounded image decode may finish.
+ * @param {string} baseUrl Private Picker base URL, never sent to a client.
+ * @param {{signal?: AbortSignal}} [options]
+ * @returns {Promise<Buffer>}
+ */
+async function fetchPickerPreview(baseUrl, {signal} = {}) {
+  const epoch = googleAuthorizationEpoch;
+  assertPickerOwner(epoch);
+  if (typeof baseUrl !== 'string' || !baseUrl || baseUrl.length > 8192) throw new Error('Google preview unavailable.');
+  const url = buildGooglePhotoContentUrl(baseUrl, {width:512,height:512});
+  if (!isTrustedGoogleMediaUrl(url)) throw new Error('Google preview unavailable.');
+  try {
+    return await withReviewDeadline(signal, async active => {
+      const token = await getValidToken();
+      active.throwIfAborted(); assertPickerOwner(epoch);
+      if (typeof token !== 'string' || !token) throw new Error('Google preview unavailable.');
+      const response = await fetch(url, {headers:{Authorization:`Bearer ${token}`},redirect:'error',signal:active});
+      active.throwIfAborted(); assertPickerOwner(epoch);
+      const input = await readReviewBody(response, 2 * 1024 * 1024, active);
+      active.throwIfAborted(); assertPickerOwner(epoch);
+      const jpeg = input.length >= 3 && input[0] === 0xff && input[1] === 0xd8 && input[2] === 0xff;
+      const png = input.length >= 8 && input.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
+      const webp = input.length >= 12 && input.toString('ascii',0,4) === 'RIFF' && input.toString('ascii',8,12) === 'WEBP';
+      const gif = input.length >= 6 && ['GIF87a','GIF89a'].includes(input.toString('ascii',0,6));
+      if (!(jpeg || png || webp || gif)) throw new Error('Google preview unavailable.');
+      const preview = await toSmallJpeg(input);
+      active.throwIfAborted(); assertPickerOwner(epoch);
+      return preview;
+    });
+  } catch { throw new Error('Google preview unavailable.'); }
+}
+
+// Shared boundary: malformed or duplicate selection IDs are never partially used.
+const validatePickerReviewItems = items => {
+  const ids = items.map(item => item.id);
+  if (ids.some(id => typeof id !== 'string' || !id || id.length > 1024 || id !== id.trim() || !id.isWellFormed())
+    || new Set(ids).size !== ids.length) throw new Error('Google review unavailable.');
+};
+
+/** One bounded provider listing, consumed only by a trusted synchronous callback.
+ * Provider rows and IDs remain server-side; callback effects belong to its owner.
+ * @param {string} sessionId
+ * @param {{signal?: AbortSignal, observeSelected: (items: Array<Record<string,unknown>>) => unknown}} options
+ */
+async function withPickerReviewItems(sessionId, {signal,observeSelected}) {
+  const epoch = googleAuthorizationEpoch;
+  assertPickerOwner(epoch);
+  if (typeof observeSelected !== 'function') throw new Error('Google review unavailable.');
+  try {
+    const {mediaItems} = await listPickerReviewMediaItems(sessionId,{signal});
+    signal?.throwIfAborted(); assertPickerOwner(epoch);
+    validatePickerReviewItems(mediaItems);
+    const result = observeSelected(mediaItems);
+    if (result && typeof result.then === 'function') {
+      Promise.resolve(result).catch(() => {});
+      throw new Error('Google review unavailable.');
+    }
+    signal?.throwIfAborted(); assertPickerOwner(epoch);
+    return result;
+  } catch { throw new Error('Google review unavailable.'); }
+}
+
+/** Prepare a private preview for one index in a Picker selection.
+ * This service shell does not write the cache, but its trusted synchronous callback
+ * may perform effects; the caller owns its admission and must never expose the item.
+ * The caller owns the session and must not allow a client to supply its ID.
+ * Returned bytes are only a visual aid, not proof of identity or authority to write.
+ * @param {string} sessionId
+ * @param {number} index Zero-based provider order.
+ * @param {{signal?: AbortSignal, observeSelected?: (selection:{id:string,providerDigest:string,previewDigest:string}, item:Record<string,unknown>, preview:Buffer) => unknown}} [options]
+ * @returns {Promise<{index:number,total:number,preview:Buffer}>}
+ */
+async function getPickerReviewPreview(sessionId, index, {signal,observeSelected} = {}) {
+  const epoch = googleAuthorizationEpoch;
+  assertPickerOwner(epoch);
+  if (!Number.isInteger(index) || index < 0 || index >= 2000
+    || (observeSelected !== undefined && typeof observeSelected !== 'function')) throw new Error('Google review unavailable.');
+  try {
+    const {mediaItems} = await listPickerReviewMediaItems(sessionId, {signal});
+    signal?.throwIfAborted(); assertPickerOwner(epoch);
+    validatePickerReviewItems(mediaItems);
+    if (index >= mediaItems.length) throw new Error('Google review unavailable.');
+    const item = mediaItems[index], {id:selectedId,file} = reviewPickerImage(item);
+    const preview = await fetchPickerPreview(file.baseUrl, {signal});
+    signal?.throwIfAborted(); assertPickerOwner(epoch);
+    // Retain only digests of the server-selected provider item and displayed bytes.
+    // These bind a later recheck; they do not prove account or historical ownership.
+    const receipt = {id:selectedId,
+      providerDigest:createHash('sha256').update(JSON.stringify(item)).digest('hex'),
+      previewDigest:createHash('sha256').update(preview).digest('hex')};
+    // The selected item stays inside trusted server callbacks, never in the response.
+    const observed = observeSelected?.(receipt,item,preview);
+    if (observed && typeof observed.then === 'function') {
+      Promise.resolve(observed).catch(() => {});
+      throw new Error('Google review unavailable.');
+    }
+    signal?.throwIfAborted(); assertPickerOwner(epoch);
+    return {index,total:mediaItems.length,preview};
+  } catch { throw new Error('Google review unavailable.'); }
+}
+
 /**
  * Pre-download selected media into the local image cache, prioritizing fresh selections.
  *
@@ -1694,6 +2609,10 @@ async function fetchMediaContent(url, headers = {}) {
  * URL construction stays pure; sequential network requests, synchronous file
  * access, and logging remain in this service shell. No Picker refresh is attempted.
  * Authenticated requests use the existing token only for trusted Google media hosts.
+ * A batch captures its authorization epoch; stale responses and later rows are
+ * discarded after an account or credential change, without cancelling transport.
+ * In manual-feed mode, a fresh source and local-file observation must still
+ * match at publication; this relies on cooperating writers and is not cross-process CAS.
  *
  * @param {ReadonlyArray<{id?: unknown, googleBaseUrl?: string} | null | undefined>} items Untrusted selected media; valid later items still run.
  * @param {Set<unknown>} [priorityIds] Freshly selected IDs to attempt before older retained rows.
@@ -1706,23 +2625,45 @@ const downloadSyncMediaItems = async (items, priorityIds = new Set(), { preserve
   }
   console.log(`Google Photos Service: Starting background download of ${items.length} media items...`);
   // ponytail: prioritize fresh Picker URLs before they expire without a job queue.
+  const mediaOwner = googleAuthorizationEpoch;
+  const manual = Boolean(process.env.LUMINA_MANUAL_FEEDS_DIR);
   const queue = priorityIds.size ? [...items.filter(item => priorityIds.has(item?.id)), ...items.filter(item => !priorityIds.has(item?.id))] : items;
   for (const item of queue) {
     try {
+      if (hasGoogleSourceUndo(item)) continue;
       const id = item?.id;
       const filePath = getLocalMediaFilePath(id);
       assertLocalMediaPath(filePath);
-      if (fs.existsSync(filePath) && (preserveExisting || withLocalMediaFile(filePath, fs.constants.O_RDONLY, fd => fs.fstatSync(fd).size > 0))) continue;
-      const url = buildGooglePhotoContentUrl(item?.googleBaseUrl);
+      const file = manual ? observeDownloadFile(id) : null;
+      if (manual) {
+        if (file.status === 'unavailable' || file.status === 'nonempty' || (preserveExisting && file.status !== 'absent')) continue;
+      } else if (fs.existsSync(filePath) && (preserveExisting || withLocalMediaFile(filePath, fs.constants.O_RDONLY, fd => fs.fstatSync(fd).size > 0))) continue;
+      const source = manual ? readDownloadSource(id) : null;
+      if (manual && (!source || hasGoogleSourceUndo(source) || !sameCachedSource(source, item))) continue;
+      const stillOwned = () => {
+        const current = readDownloadSource(id);
+        return current && !hasGoogleSourceUndo(current) && sameCachedSource(source, current) && sameDownloadFile(file, observeDownloadFile(id));
+      };
+      const url = buildGooglePhotoContentUrl(manual ? source.googleBaseUrl : item?.googleBaseUrl);
       if (!url) continue;
       const requiresAuth = !id.startsWith('MOCK_');
       if (requiresAuth && !isTrustedGoogleMediaUrl(url)) continue;
+      if (requiresAuth) assertMediaOwner(mediaOwner);
       const token = requiresAuth ? await getValidToken() : null;
+      if (requiresAuth) assertMediaOwner(mediaOwner);
+      if (manual && !stillOwned()) continue;
       const media = await fetchMediaContent(url, requiresAuth ? { Authorization: `Bearer ${token}` } : {});
-      if (!media.ok) continue;
-      if (writeLocalMediaFile(filePath, media.buffer, { onlyIfAbsent: preserveExisting })) {
-        console.log(`Google Photos Service: Successfully pre-downloaded item: ${id}`);
-      }
+      if (requiresAuth) assertMediaOwner(mediaOwner);
+      if (!media.ok || (manual && !stillOwned())) continue;
+      const assertCurrent = () => {
+        if (requiresAuth) assertMediaOwner(mediaOwner);
+        if (manual && !stillOwned()) throw new Error('Google media source or local file changed.');
+      };
+      const exclusive = preserveExisting || (manual && file.status === 'absent');
+      const written = exclusive
+        ? await writeNewLocalMediaFile(filePath, media.buffer, assertCurrent)
+        : writeLocalMediaFile(filePath, media.buffer);
+      if (written) console.log(`Google Photos Service: Successfully pre-downloaded item: ${id}`);
     } catch (err) {
       // Do not interpolate a rejected unknown id or let it terminate the batch.
       console.warn('Google Photos Service: Failed to pre-download media item:', err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
@@ -1772,25 +2713,38 @@ function getCachedMediaItems({ readOnly = false, includeUnavailable = false, pre
   return normalizedItems;
 }
 
-/** Strict, non-deduplicating identity observation for explicit manual-feed
- * selection. Unlike the legacy gallery getter, missing or unreadable cache,
- * non-array input and unnormalizable rows are errors, never an empty owner.
- * Retains duplicate IDs so the consumer can refuse ambiguity. The optional
- * Gallery projection preserves recorded membership without changing playback
- * defaults. No repair writes or provider requests occur; an observed row is not
- * proof of cached bytes.
- * @param {{preserveMembership?: boolean}} [options]
+/** Project one already-read, non-deduplicating identity snapshot.
+ * @param {unknown} raw
+ * @param {{preserveMembership?: boolean, includeSourceAliases?: boolean}} [options]
  */
-function getCachedMediaItemsForIdentity({ preserveMembership = false } = {}) {
-  const raw = JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8'));
+function projectCachedIdentityRows(raw, { preserveMembership = false, includeSourceAliases = false } = {}) {
   if (!Array.isArray(raw)) throw new Error('Google photo cache unavailable.');
   const rows = raw.map(item => {
     const normalized = normalizeCachedMediaItem(item);
-    return normalized && preserveMembership ? { ...normalized, loved: item?.loved } : normalized;
+    if (!normalized) return normalized;
+    // Preserve the strict reader's existing malformed legacy-URL behavior.
+    extractLegacyBaseUrl(item?.url);
+    if (includeSourceAliases && item?.mediaFile != null
+      && (typeof item.mediaFile !== 'object' || Array.isArray(item.mediaFile))) throw new Error('Google photo cache unavailable.');
+    const sources = [item?.url, item?.googleBaseUrl, item?.baseUrl, item?.mediaFile?.baseUrl]
+      .filter(value => value !== undefined && value !== null && value !== '');
+    if (includeSourceAliases && sources.some(value => typeof value !== 'string')) throw new Error('Google photo cache unavailable.');
+    return { ...normalized, ...(preserveMembership ? {loved:item?.loved} : {}),
+      ...(includeSourceAliases ? {identitySourceUrls:[...new Set(sources)]} : {}) };
   });
   if (rows.some(item => !item || typeof item.id !== 'string' || !item.id
     || typeof item.url !== 'string' || !item.url)) throw new Error('Google photo cache unavailable.');
   return rows;
+}
+
+/** Strict, non-deduplicating identity observation for explicit manual-feed
+ * selection. Missing/unreadable cache, non-array input and unnormalizable rows
+ * are errors; no repair write or provider request occurs. Duplicate IDs remain
+ * for the caller to reject; an observed row is not proof of cached bytes.
+ * @param {{preserveMembership?: boolean, includeSourceAliases?: boolean}} [options]
+ */
+function getCachedMediaItemsForIdentity(options = {}) {
+  return projectCachedIdentityRows(JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8')), options);
 }
 
 /**
@@ -1815,7 +2769,9 @@ module.exports = {
   buildGooglePhotoMetadataPatch,
   saveGoogleCredentials,
   getGoogleAuthUrl,
+  getGoogleAuthorizationEpoch: () => googleAuthorizationEpoch,
   exchangeGoogleCode,
+  retryGoogleRefreshTokenSave,
   syncGoogleAlbum,
   recoverSelectedGooglePhotosMedia,
   createPickerSession,
@@ -1823,9 +2779,20 @@ module.exports = {
   getPickerSession,
   listPickerMediaItems,
   deletePickerSession,
+  deletePickerReviewSession,
   refreshMediaItemUrl,
   fetchMediaItemBytes,
   fetchLocalThumbnail,
+  fetchLocalReviewThumbnail,
+  getPickerReviewPreview,
+  withPickerReviewItems,
+  observeGoogleReviewOwners,
+  appendReviewedNewMediaItems,
+  associateReviewedExistingMediaItem,
+  undoReviewedExistingMediaItem,
+  keepReviewedExistingMediaItem,
+  getPendingSourceReview,
+  resolvePendingSourceReview,
   getCachedMediaItems,
   getCachedMediaItemsForIdentity,
   getGooglePhotoMediaItemId,

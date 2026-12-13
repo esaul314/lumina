@@ -4,6 +4,7 @@ import { decodeRecoveryReport, encodeRecoveryReport, recoveryKey } from '../../s
 import { curationBusy, curationSavedValue, findCurationEntry, readCurationResult } from '../../state/permanentGallery.js';
 
 const LIMIT = 20;
+const alreadyAccountedFor = status => ['saved','matching','reported'].includes(status);
 const selectionKey = items => JSON.stringify(items.map(({url}) => url));
 // The existing curation session owns drafts; a batch must never consume them.
 const hasPendingWork = (entries, url) => {
@@ -47,13 +48,13 @@ export default function BatchRating({items: selection, session, active, onUpdate
       || view.target.field !== field || view.target.value !== value)) return;
     busy.current = true; stop.current = false;
     const key = selectionKey(items), target = remaining ? view.target : undefined;
-    const rows = remaining ? view.rows.map(row => ['saved','matching','reported'].includes(row.status) ? {...row} : {...row,status:'waiting'})
+    const rows = remaining ? view.rows.map(row => alreadyAccountedFor(row.status) ? {...row} : {...row,status:'needs-review'})
       : items.map(({url,title}) => ({url,title,status:'waiting'}));
     update({phase:'reviewing',key,target,rows:[...rows]});
     try {
       for (const [index,row] of rows.entries()) {
         if (stop.current || changed(key) || !mounted.current) break;
-        if (row.status !== 'waiting') continue;
+        if (!['waiting','needs-review'].includes(row.status)) continue;
         if (hasPendingWork(entriesRef.current,row.url)) rows[index] = {...row,status:'protected'};
         else {
           try {
@@ -113,7 +114,7 @@ export default function BatchRating({items: selection, session, active, onUpdate
   const loadReport = () => {
     try {
       const report=decodeRecoveryReport(sessionStorage.getItem(recoveryKey));
-      const rows=report.rows.map(({url,title,saved})=>({url,title,status:saved ? 'reported' : 'waiting'}));
+      const rows=report.rows.map(({url,title,saved})=>({url,title,status:saved ? 'reported' : 'needs-review'}));
       setRecovered(rows.map(({url,title})=>({url,title})));
       setField(report.target.field);
       if (report.target.field === 'rating') setScore(report.target.value); else setMembership(report.target.value);
@@ -129,7 +130,7 @@ export default function BatchRating({items: selection, session, active, onUpdate
   const ready = view?.phase === 'ready' && !changed(view.key)
     && (!view.target || view.target.field === field && view.target.value === value);
   const canReviewRemaining = ['done','stopped'].includes(view?.phase) && view.target && !changed(view.key) && view.target.field === field && view.target.value === value
-    && view.rows.some(row => !['saved','matching','reported'].includes(row.status));
+    && view.rows.some(row => !alreadyAccountedFor(row.status));
   return <details className="gallery-batch-rating" onToggle={event => { if (!event.currentTarget.open) stop.current = true; }}>
     <summary onClick={event => { if (event.currentTarget.parentElement.open) stop.current = true; }}>Curate selected local images</summary>
     <p>Review up to {LIMIT} selected images before applying one change. Each save updates every matching local copy; Google and mixed owners stay read-only. Score 1 bans playback. Removing permanent membership does not delete photos or ratings.</p>
@@ -155,8 +156,8 @@ export default function BatchRating({items: selection, session, active, onUpdate
         : view.phase === 'stopped' ? view.target ? 'Review stopped; earlier batch results remain. No changes were made by this review.' : 'Review stopped; no changes were made.' : view.phase === 'done' ? 'Batch stopped or finished. Review each result below.'
           : changed(view.key) ? 'Selection changed. Review again before applying.' : 'Review the results below before applying.'}</p>
       <ol>{view.rows.map(row=><li key={row.url}>{row.title} · {row.status === 'ready'
-        ? view.phase === 'done' ? 'Not attempted' : `Ready · ${row.observed.count} local copies · current ${currentValue(row.observed,field)}`
-        : ({waiting:'Not attempted',protected:'Skipped · curation draft or save in progress',unsupported:'Skipped · not safely editable or over 20 copies',unavailable:'Review unavailable',saved:'Saved',reported:'Previously reported saved · Saved outcome not rechecked',matching:'Matched when reviewed · not retried',conflict:'Conflict · not saved',unconfirmed:'Unconfirmed · review before retrying'}[row.status] ?? row.status)}</li>)}</ol>
+        ? view.phase === 'done' ? 'Not attempted in this apply pass' : `Ready · ${row.observed.count} local copies · current ${currentValue(row.observed,field)}`
+        : ({waiting:'Not attempted','needs-review':'Not confirmed saved · review required',protected:'Skipped · curation draft or save in progress',unsupported:'Skipped · not safely editable or over 20 copies',unavailable:'Review unavailable',saved:'Saved',reported:'Previously reported saved · Saved outcome not rechecked',matching:'Matched when reviewed · not retried',conflict:'Conflict · not saved',unconfirmed:'Unconfirmed · review before retrying'}[row.status] ?? row.status)}</li>)}</ol>
       {['done','stopped'].includes(view.phase) && view.target && <button type="button" onClick={saveReport}>Save recovery report</button>}
       {canReviewRemaining && <button type="button" onClick={()=>review(true)}>Review remaining items</button>}
       {running ? <button type="button" onClick={()=>{stop.current=true;}}>Stop after current request</button>

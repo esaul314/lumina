@@ -29,6 +29,15 @@ test('comment identity is pool-independent and Google render-option independent'
   [null, {}, { url: 1 }, { url: '' }].forEach(row => assert.equal(photoCommentKey(row), null));
 });
 
+test('Google proxy identity decoder has one domain owner shared by the cache', () => {
+  const codec = require('../domain/googlePhotoProxy.js');
+  const cache = require('./googlePhotosCache.js');
+  assert.strictEqual(cache.getGooglePhotoMediaItemId, codec.getGooglePhotoMediaItemId);
+  assert.equal(codec.getGooglePhotoMediaItemId(' /api/google-photos/media/a%2Fb?w=20 '), 'a/b');
+  assert.equal(codec.getGooglePhotoMediaItemId('https://example.invalid/api/google-photos/media/id'), '');
+  assert.throws(() => codec.getGooglePhotoMediaItemId('/api/google-photos/media/%xx'), URIError);
+});
+
 test('plain text normalization and immutable comment update/clear', () => {
   [undefined, null, 1, {}, [], 'x'.repeat(2001)].forEach(value => assert.equal(normalizePhotoComment(value), null));
   assert.equal(normalizePhotoComment('  <b>Human</b>\n note  '), '<b>Human</b>\n note');
@@ -63,6 +72,15 @@ test('durable create/read/edit/clear survives reconstruction without changing ph
   assert.equal(store.read(photo).comment, '');
   assert.deepEqual(JSON.parse(fs.readFileSync(jsonPath)).privatePhotoComments.entries, {});
   assert.ok(!fs.existsSync(jsonPath + '.tmp'));
+}));
+
+test('private review keys use the bounded strict comment owner',()=>fixture(({jsonPath,store})=>{
+  assert.deepEqual([...store.reviewKeys()],[]);
+  write(store,{url:'/api/google-photos/media/SYNTHETIC'},'Private note');
+  assert.deepEqual([...store.reviewKeys()],['google:SYNTHETIC']);
+  const before=fs.readFileSync(jsonPath);assert.doesNotMatch(JSON.stringify([...store.reviewKeys()]),/Private note/);
+  const corrupted=JSON.parse(before);corrupted.privatePhotoComments.version=2;fs.writeFileSync(jsonPath,JSON.stringify(corrupted));
+  assert.throws(()=>store.reviewKeys(),/Private photo comments/);
 }));
 
 test('duplicate refusal and subsequent unique saves retain private dictionary', () => fixture(({ jsonPath, store }) => {
@@ -234,3 +252,56 @@ test('comment writes do not replace invalid UTF-8 in known sections',t=>{
   assert.throws(()=>store.write({url},'fixture note',''));
   assert.deepEqual(fs.readFileSync(jsonPath),raw);
 });
+
+test('private review observes only the selected comment without changing the owner', () => fixture(({jsonPath,store}) => {
+  const selected={url:'/api/google-photos/media/selected'}, other={url:'/api/google-photos/media/other'};
+  write(store,selected,'Selected note');write(store,other,'Other note');
+  const before=fs.readFileSync(jsonPath), result=store.readForReview(selected);
+  assert.deepEqual(result,{key:'google:selected',comment:'Selected note',precondition:'exact-comment-v1'});
+  assert.equal(store.readForReview({url:'/api/google-photos/media/missing'}).comment,'');
+  assert.doesNotMatch(JSON.stringify(result),/Other note/);assert.deepEqual(fs.readFileSync(jsonPath),before);
+  write(store,other,'Changed elsewhere');
+  const after=fs.readFileSync(jsonPath);assert.deepEqual(store.readForReview(selected),result);
+  assert.deepEqual(fs.readFileSync(jsonPath),after,'review does not write even after unrelated changes');
+  write(store,selected,'Changed selected note');assert.notEqual(store.readForReview(selected).comment,result.comment);
+}));
+
+test('private review rejects malformed, invalid-UTF8, oversized and unsafe comment owners', () => fixture(({jsonPath,store}) => {
+  for (const bytes of [Buffer.from('{'),Buffer.from('{"x":"\xff"}','binary'),Buffer.from('{"privatePhotoComments":{"version":2,"entries":{}}}')]) {
+    fs.writeFileSync(jsonPath,bytes);assert.throws(()=>store.readForReview(photo));assert.deepEqual(fs.readFileSync(jsonPath),bytes);
+  }
+  fs.truncateSync(jsonPath,8*1024*1024+1);assert.throws(()=>store.readForReview(photo),/unavailable/);
+  const target=jsonPath+'.target';fs.writeFileSync(target,'{}');fs.unlinkSync(jsonPath);fs.symlinkSync(target,jsonPath);
+  assert.throws(()=>store.readForReview(photo),/unavailable/);assert.equal(fs.readFileSync(target,'utf8'),'{}');
+  fs.unlinkSync(jsonPath);fs.linkSync(target,jsonPath);assert.throws(()=>store.readForReview(photo),/unavailable/);
+}));
+
+test('private review rejects a path replaced during its descriptor read', () => fixture(({jsonPath}) => {
+  const replacement=jsonPath+'.new';fs.writeFileSync(replacement,JSON.stringify({privatePhotoComments:{version:1,entries:{['url:'+photo.url]:'Replacement'}}}));
+  let replaced=false;
+  const fsImpl={...fs,readSync(...args){const count=fs.readSync(...args);if(!replaced){replaced=true;fs.renameSync(replacement,jsonPath);}return count;}};
+  assert.throws(()=>createPhotoCommentStore({jsonPath,fsImpl}).readForReview(photo),/unavailable/);
+  assert.equal(JSON.parse(fs.readFileSync(jsonPath,'utf8')).privatePhotoComments.entries['url:'+photo.url],'Replacement');
+}));
+
+
+test('private review refuses platforms without no-follow support', () => fixture(({jsonPath}) => {
+  const fsImpl={...fs,constants:{...fs.constants,O_NOFOLLOW:undefined}};
+  assert.throws(()=>createPhotoCommentStore({jsonPath,fsImpl}).readForReview(photo),/unavailable/);
+}));
+
+test('private review treats a missing comment file as empty without creating it', () => fixture(({jsonPath,store}) => {
+  fs.unlinkSync(jsonPath);
+  assert.deepEqual(store.readForReview(photo),{key:photoCommentKey(photo),comment:'',precondition:'exact-comment-v1'});
+  assert.equal(fs.existsSync(jsonPath),false);
+}));
+
+test('bounded review reader permits only an initially missing file under a real parent', () => fixture(({jsonPath}) => {
+  const {readBoundedRegularFile}=require('../utils/readBoundedRegularFile.js'),dir=path.dirname(jsonPath);
+  fs.unlinkSync(jsonPath);
+  assert.equal(readBoundedRegularFile(jsonPath,{maxBytes:100,allowMissing:true}),null);
+  assert.throws(()=>readBoundedRegularFile(jsonPath,{maxBytes:100}),{code:'ENOENT'});
+  assert.throws(()=>readBoundedRegularFile(path.join(dir,'missing-parent','file'),{maxBytes:100,allowMissing:true}),{code:'ENOENT'});
+  const link=path.join(dir,'linked-parent');fs.symlinkSync(dir,link,'dir');
+  assert.throws(()=>readBoundedRegularFile(path.join(link,'file'),{maxBytes:100,allowMissing:true}),/unavailable/);
+}));

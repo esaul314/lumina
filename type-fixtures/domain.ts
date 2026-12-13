@@ -1,7 +1,7 @@
 // Compile-only examples of the currently documented boundary contracts.
 // Expected errors are assertions: an unused directive is itself a diagnostic.
 import type { ActivePhotoPreview, Command, Effect, ReducerEnvironment, ReducerResult, DomainState, FeedPhoto, Photo } from '../server/domain/types';
-import { buildBooleanFieldPatch, buildWidgetPatch, decodeCategorySelectionFromHttp, decodeScreensaverActiveCommand, decodeStatePatchCommand } from '../server/domain/commands';
+import { buildBooleanFieldPatch, decodeCategorySelectionFromHttp, decodeScreensaverActiveCommand, decodeStatePatchCommand } from '../server/domain/commands';
 import { reduceDomainCommand } from '../server/domain/reducer';
 import { buildDomainState, buildSnapshot } from '../server/domain/snapshot';
 import { createDomainDispatcher, createTypedHandlerInvoker } from '../server/domain/dispatch';
@@ -191,13 +191,6 @@ const environment: ReducerEnvironment = { now: new Date(0), rng: () => 0.5 };
 const decoded: Command | null = decodeStatePatchCommand({ theme: 17 });
 declare const untrustedPatch: unknown;
 const decodedUnknown: Command | null = decodeStatePatchCommand(untrustedPatch);
-const widgetPatch = buildWidgetPatch(untrustedPatch);
-const rawWidgetVisibility: unknown = widgetPatch?.widgets.clock;
-const rawSymbolVisibility: unknown = widgetPatch?.widgets[Symbol('widget')];
-// @ts-expect-error a widget value is not normalized to boolean
-const normalizedWidgetVisibility: boolean | undefined = widgetPatch?.widgets.clock;
-// @ts-expect-error invalid or missing names may produce no patch
-const requiredWidgetPatch: { widgets: object } = widgetPatch;
 const screensaverCommand = decodeScreensaverActiveCommand(untrustedPatch);
 const rawScreensaverActive: unknown = screensaverCommand?.payload.active;
 const rawScreensaverInput: Command = { type: 'set-screensaver-active', payload: { active: { legacy: true } } };
@@ -224,7 +217,12 @@ const normalizedSnapshotUrl: string | null = buildSnapshot(rawActiveState).playb
 const normalizedLegacyUrl: string | null = buildDomainState({ ...legacyState, activePhoto: { url: {} } }, {}).playback.activePhotoUrl;
 const rawEmittedPhoto: Parameters<DispatcherDependencies['io']['emit']>[1] = { url: { legacy: true } };
 type CompletedDispatch = NonNullable<Awaited<ReturnType<typeof dispatcher.dispatchCommand>>>;
-declare const completedDispatch: CompletedDispatch;
+type ReducedDispatch = Extract<CompletedDispatch, { reducerResult: ReducerResult }>;
+type DisplayDispatch = Extract<CompletedDispatch, { displayIntent: true }>;
+declare const completedDispatch: ReducedDispatch;
+declare const displayDispatch: DisplayDispatch;
+// @ts-expect-error a display intent does not fabricate a feed snapshot
+const displaySnapshot = displayDispatch.snapshot;
 const dispatchedResult: ReducerResult = completedDispatch.reducerResult;
 const dispatchedSnapshotUrl: unknown = completedDispatch.snapshot.playback.activePhotoUrl;
 // @ts-expect-error dispatch preserves the raw result rather than narrowing its URL
@@ -277,12 +275,11 @@ const alwaysCommand: Command = decoded;
 type IsAny<T> = 0 extends (1 & T) ? true : false;
 type AssertFalse<T extends false> = T;
 type CurriedPatchIsNotAny = AssertFalse<IsAny<ReturnType<typeof buildBooleanFieldPatch>>>;
-type WidgetPatchIsNotAny = AssertFalse<IsAny<ReturnType<typeof buildWidgetPatch>>>;
 type HandlerResultIsNotAny = AssertFalse<IsAny<ReturnType<ReturnType<typeof createTypedHandlerInvoker>>>>;
 type ActiveResultUrlIsNotAny = AssertFalse<IsAny<ReturnType<typeof reduceDomainCommand>['nextState']['playback']['activePhotoUrl']>>;
-type DispatchSnapshotUrlIsNotAny = AssertFalse<IsAny<CompletedDispatch['snapshot']['playback']['activePhotoUrl']>>;
+type DispatchSnapshotUrlIsNotAny = AssertFalse<IsAny<ReducedDispatch['snapshot']['playback']['activePhotoUrl']>>;
 
-void [effect, result, visible, unique, pending, decodedUnknown, wrongPayload, wrongCommand,
+void [effect, result, visible, unique, pending, decodedUnknown, wrongPayload, wrongCommand, displaySnapshot,
   screensaverCommand, rawScreensaverActive, rawScreensaverInput, normalizedScreensaverActive,
   missingEffectPayload, wrongEnvironment, alwaysPhoto, alwaysCommand, directBooleanPatch,
   partialBooleanPatch, symbolBooleanPatch, coercedBooleanPatch, guaranteedBoolean, stringBoolean, incompleteBoolean,

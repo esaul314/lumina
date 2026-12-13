@@ -194,7 +194,7 @@ function runDomainTests({ logSuite, assertTest }) {
       ['theme', 9], ['inactivityTimeout', 'later'], ['slideshowInterval', 'later'],
       ['scaleMode', 'stretch'], ['splitPortrait', 'false'], ['splitCropPercent', 'bad'],
       ['alignTimeOfDay', 'false'], ['alignWeather', 'false'],
-      ['nightPercentage', 'bad'], ['allowOpenAiFallback', 'false']
+      ['nightPercentage', 75], ['allowOpenAiFallback', 'false']
     ].forEach(([field, value]) => {
       const input = Object.freeze({ [field]: value });
       const command = decodeStatePatchCommand(input);
@@ -237,20 +237,6 @@ function runDomainTests({ logSuite, assertTest }) {
     assert.strictEqual(value.nested, nested);
   });
 
-  assertTest('direct change-theme retains its separate truthy fallback and string coercion', () => {
-    const theme = Object.freeze({ toString: () => 'legacy theme' });
-    const state = createState({ config: { theme } });
-    const env = { now: new Date(0), rng: () => 0 };
-    const fallback = reduceDomainCommand(state, { type: 'change-theme' }, env);
-    const explicit = reduceDomainCommand(state, { type: 'change-theme', payload: { theme: 'new theme' } }, env);
-    assert.strictEqual(fallback.nextState.config.theme, 'legacy theme');
-    assert.strictEqual(explicit.nextState.config.theme, 'new theme');
-    assert.strictEqual(state.config.theme, theme);
-    const failure = new Error('theme coercion');
-    const throwing = createState({ config: { theme: { toString: () => { throw failure; } } } });
-    assert.throws(() => reduceDomainCommand(throwing, { type: 'change-theme' }, env), (error) => error === failure);
-  });
-
   assertTest('timing compatibility preserves raw values through patches and legacy snapshots', () => {
     const state = createState();
     const env = { now: new Date(0), rng: () => 0 };
@@ -277,18 +263,6 @@ function runDomainTests({ logSuite, assertTest }) {
       assert.strictEqual(buildDomainState(legacy, state.library.collections).config[field], undefined);
     });
     assert.strictEqual(state.config.inactivityTimeout, 600000);
-    assert.strictEqual(state.config.slideshowInterval, 120000);
-  });
-
-  assertTest('direct change-interval retains numeric coercion and omitted-payload NaN', () => {
-    const state = createState();
-    const env = { now: new Date(0), rng: () => 0 };
-    const value = Object.freeze({ valueOf: () => 45000 });
-    assert.strictEqual(reduceDomainCommand(state, { type: 'change-interval', payload: { intervalMs: value } }, env).nextState.config.slideshowInterval, 45000);
-    assert.ok(Number.isNaN(reduceDomainCommand(state, { type: 'change-interval' }, env).nextState.config.slideshowInterval));
-    const failure = new Error('interval coercion');
-    const throwing = { valueOf: () => { throw failure; } };
-    assert.throws(() => reduceDomainCommand(state, { type: 'change-interval', payload: { intervalMs: throwing } }, env), (error) => error === failure);
     assert.strictEqual(state.config.slideshowInterval, 120000);
   });
 
@@ -472,7 +446,6 @@ function runDomainTests({ logSuite, assertTest }) {
     const env = { now: new Date(0), rng: () => 0 };
     const shared = Object.freeze({ [Symbol.toPrimitive]: () => { throw new Error('unexpected coercion'); } });
     const rows = Object.freeze([Object.freeze({ url: 'snow', isSnowy: true }), Object.freeze({ url: 'sun', isSunny: true })]);
-    const decodeToggle = findSocketStatePatchDecode('toggle-align-weather');
     [shared, null, 0, false, '', 'false'].forEach((alignWeather) => {
       const input = Object.freeze({ alignWeather });
       const command = decodeStatePatchCommand(input);
@@ -490,13 +463,11 @@ function runDomainTests({ logSuite, assertTest }) {
       const selected = filterPhotosForWeather(rows, alignWeather, 'Snowy', 'Sunny', () => 0);
       if (alignWeather) assert.deepStrictEqual(selected, [rows[0]]);
       else assert.strictEqual(selected, rows);
-      assert.deepStrictEqual(decodeToggle(alignWeather), { type: 'patch-state', payload: { alignWeather: Boolean(alignWeather) } });
       assert.strictEqual(input.alignWeather, alignWeather);
     });
     const omitted = decodeStatePatchCommand({ alignWeather: undefined });
     assert.deepStrictEqual(omitted.payload, {});
     assert.strictEqual(reduceDomainCommand(state, omitted, env).nextState, state);
-    assert.deepStrictEqual(decodeToggle(undefined), { type: 'patch-state', payload: { alignWeather: false } });
     assert.strictEqual(filterPhotosForWeather(rows, undefined, 'Snowy', 'Sunny', () => assert.fail('disabled weather must not draw')), rows);
     assert.strictEqual(state.config.alignWeather, false);
   });
@@ -506,7 +477,6 @@ function runDomainTests({ logSuite, assertTest }) {
     const env = { now: new Date(0), rng: () => 0 };
     const shared = Object.freeze({ [Symbol.toPrimitive]: () => { throw new Error('unexpected coercion'); } });
     const rows = Object.freeze([Object.freeze({ url: 'day', rating: 0 }), Object.freeze({ url: 'night', rating: 0, isNight: true })]);
-    const decodeToggle = findSocketStatePatchDecode('toggle-align-time');
     [shared, null, 0, false, '', 'false'].forEach((alignTimeOfDay) => {
       const input = Object.freeze({ alignTimeOfDay });
       const command = decodeStatePatchCommand(input);
@@ -525,13 +495,11 @@ function runDomainTests({ logSuite, assertTest }) {
       if (alignTimeOfDay) assert.deepStrictEqual(selected, [rows[1]]);
       else assert.strictEqual(selected, rows);
       assert.strictEqual(selectors.selectSmartPhotoFromFeed({ photos: rows, alignTimeOfDay, isNight: true, nightPercentage: 100, ...env }), rows[alignTimeOfDay ? 1 : 0]);
-      assert.deepStrictEqual(decodeToggle(alignTimeOfDay), { type: 'patch-state', payload: { alignTimeOfDay: Boolean(alignTimeOfDay) } });
       assert.strictEqual(input.alignTimeOfDay, alignTimeOfDay);
     });
     const omitted = decodeStatePatchCommand({ alignTimeOfDay: undefined });
     assert.deepStrictEqual(omitted.payload, {});
     assert.strictEqual(reduceDomainCommand(state, omitted, env).nextState, state);
-    assert.deepStrictEqual(decodeToggle(undefined), { type: 'patch-state', payload: { alignTimeOfDay: false } });
     const noDraw = () => assert.fail('disabled or daytime preference must not draw');
     assert.strictEqual(filterPhotosForNight(rows, undefined, true, 100, noDraw), rows);
     assert.strictEqual(filterPhotosForNight(rows, shared, false, 100, noDraw), rows);
@@ -547,7 +515,8 @@ function runDomainTests({ logSuite, assertTest }) {
     const cases = [[shared, true], [null, true], [false, false], [0, false], ['', false], ['75', true], ['bad', false], [NaN, false]];
     cases.forEach(([nightPercentage, selectsNight]) => {
       const input = Object.freeze({ nightPercentage });
-      const command = decodeStatePatchCommand(input);
+      // Legacy state can still contain raw values; only decoded writes are validated.
+      const command = { type: 'patch-state', payload: input };
       const result = reduceDomainCommand(state, command, env);
       const snapshot = buildSnapshot(result.nextState);
       assert.strictEqual(command.payload.nightPercentage, nightPercentage);
@@ -564,15 +533,17 @@ function runDomainTests({ logSuite, assertTest }) {
       else assert.strictEqual(selected, rows);
       assert.strictEqual(input.nightPercentage, nightPercentage);
     });
-    const omitted = decodeStatePatchCommand({ nightPercentage: undefined });
+    [shared, null, false, '', '75', 'bad', NaN, undefined, -1, 101].forEach(nightPercentage => {
+      assert.strictEqual(decodeStatePatchCommand({ nightPercentage }), null);
+    });
+    [0, 75, 100].forEach(nightPercentage => {
+      assert.strictEqual(decodeStatePatchCommand({ nightPercentage }).payload.nightPercentage, nightPercentage);
+    });
+    const omitted = decodeStatePatchCommand({});
     assert.deepStrictEqual(omitted.payload, {});
     assert.strictEqual(reduceDomainCommand(state, omitted, env).nextState, state);
     assert.deepStrictEqual(filterPhotosForNight(rows, true, true, undefined, () => 0.49), [rows[1]]);
     assert.strictEqual(filterPhotosForNight(rows, true, true, null, () => 0.5), rows);
-    const decodePercent = findSocketStatePatchDecode('change-night-percentage');
-    assert.deepStrictEqual(decodePercent('75.9'), { type: 'patch-state', payload: { nightPercentage: 75 } });
-    assert.strictEqual(decodePercent(null), null);
-    assert.strictEqual(decodePercent('bad'), null);
     assert.strictEqual(selectors.selectSmartPhotoFromFeed({ photos: rows, alignTimeOfDay: true, isNight: true, nightPercentage: '100', ...env }), rows[1]);
     assert.strictEqual(selectors.selectSmartPhotoFromFeed({ photos: rows, alignTimeOfDay: true, isNight: true, nightPercentage: 0, ...env }), rows[0]);
     const failure = new Error('numeric coercion');
@@ -746,117 +717,6 @@ function runDomainTests({ logSuite, assertTest }) {
     assert.throws(() => trim('x'), (error) => error.name === 'TypeError');
   });
 
-  assertTest('widget patch preserves ordinary decoding and truthy-name short circuit', () => {
-    const decode = findSocketStatePatchDecode('toggle-widget');
-    assert.deepStrictEqual(decode({ widgetName: ' clock ', visible: 0 }), {
-      type: 'patch-state', payload: { widgets: { clock: 0 } }
-    });
-    const visible = () => assert.fail('visible must not be read for empty names');
-    ['', '  ', null, false, 1, new String('clock')].forEach((widgetName) => {
-      assert.strictEqual(decode({ widgetName, get visible() { return visible(); } }), null);
-    });
-  });
-
-  assertTest('widget patch accepts native property access and retains raw visibility aliases', () => {
-    const build = commands.buildWidgetPatch;
-    [null, undefined, false, 0, 'clock', Symbol('input')].forEach((input) => {
-      assert.strictEqual(build(input), null);
-    });
-    const value = Object.freeze({ raw: 'visible' });
-    const prototype = { widgetName: ' clock ', visible: value };
-    const inherited = Object.create(prototype);
-    const callable = Object.assign(() => {}, { widgetName: ' clock ', visible: value });
-    [inherited, callable].forEach((input) => {
-      const first = build(input);
-      const second = build(input);
-      assert.strictEqual(first.widgets.clock, value);
-      assert.notStrictEqual(first, second);
-      assert.notStrictEqual(first.widgets, second.widgets);
-      assert.strictEqual(input.widgetName, ' clock ');
-    });
-    const missing = build({ widgetName: 'clock' });
-    assert.ok(Object.hasOwn(missing.widgets, 'clock'));
-    assert.strictEqual(missing.widgets.clock, undefined);
-  });
-
-  assertTest('widget patch preserves proxy lookup order and exact accessor failures', () => {
-    const build = commands.buildWidgetPatch;
-    const failure = new Error('lookup failed');
-    const reads = [];
-    const input = new Proxy({ widgetName: ' clock ', visible: false }, {
-      get(target, key, receiver) {
-        reads.push(key);
-        return Reflect.get(target, key, receiver);
-      }
-    });
-    assert.deepStrictEqual(build(input), { widgets: { clock: false } });
-    assert.deepStrictEqual(reads, ['widgetName', 'visible']);
-    ['widgetName', 'visible'].forEach((key) => {
-      const throwing = new Proxy({ widgetName: 'clock' }, {
-        get(target, property, receiver) {
-          if (property === key) throw failure;
-          return Reflect.get(target, property, receiver);
-        }
-      });
-      assert.throws(() => build(throwing), (error) => error === failure);
-    });
-  });
-
-  assertTest('widget patch preserves native computed-key coercion, ordering and errors', () => {
-    const calls = [];
-    const failure = new Error('key conversion failed');
-    const sandbox = { module: { exports: {} }, require, calls, result: null };
-    const source = fs.readFileSync(require.resolve('./commands.js'), 'utf8');
-    runInNewContext(`${source}\nglobalThis.buildWidgetPatchForTest = buildWidgetPatch;\nglobalThis.decodeWidgetForTest = SOCKET_STATE_PATCH_SPECS.find((spec) => spec.event === 'toggle-widget').decode;`, sandbox);
-    const build = sandbox.buildWidgetPatchForTest;
-    runInNewContext(`
-      Object.defineProperty(String.prototype, 'trim', {
-        configurable: true,
-        get() {
-          calls.push('trim lookup');
-          return function () { 'use strict'; calls.push(['trim call', this]); return result; };
-        }
-      });
-    `, sandbox);
-    const symbol = Symbol('widget');
-    const key = { [Symbol.toPrimitive](hint) { calls.push(['key conversion', hint, this]); return symbol; } };
-    const visible = Object.freeze({ raw: true });
-    const input = { get widgetName() { calls.push('name'); return ' raw '; }, get visible() { calls.push('visible'); return visible; } };
-    sandbox.result = key;
-    const patch = build(input);
-    assert.strictEqual(patch.widgets[symbol], visible);
-    assert.deepStrictEqual(Reflect.ownKeys(patch.widgets), [symbol]);
-    assert.strictEqual(calls[0], 'name');
-    assert.strictEqual(calls[1], 'trim lookup');
-    assert.deepStrictEqual(Array.from(calls[2]), ['trim call', ' raw ']);
-    assert.deepStrictEqual(calls[3], ['key conversion', 'string', key]);
-    assert.strictEqual(calls[4], 'visible');
-    calls.length = 0;
-    const command = sandbox.decodeWidgetForTest(input);
-    assert.strictEqual(command.type, 'patch-state');
-    assert.strictEqual(command.payload.widgets[symbol], visible);
-    assert.deepStrictEqual(Reflect.ownKeys(command.payload.widgets), [symbol]);
-    calls.length = 0;
-    sandbox.result = '__proto__';
-    const special = build(input).widgets;
-    assert.strictEqual(Object.hasOwn(special, '__proto__'), true);
-    assert.strictEqual(special.__proto__, visible);
-    calls.length = 0;
-    sandbox.result = 0;
-    assert.strictEqual(build(input), null);
-    assert.deepStrictEqual(calls.slice(0, 2), ['name', 'trim lookup']);
-    assert.strictEqual(calls.length, 3);
-    calls.length = 0;
-    sandbox.result = { [Symbol.toPrimitive]() { calls.push('throwing key'); throw failure; } };
-    assert.throws(() => build(input), (error) => error === failure);
-    assert.strictEqual(calls.at(-1), 'throwing key');
-    assert.ok(!calls.includes('visible'));
-    calls.length = 0;
-    sandbox.result = { [Symbol.toPrimitive]() { return {}; } };
-    assert.throws(() => build(input), (error) => error.name === 'TypeError');
-    assert.ok(!calls.includes('visible'));
-  });
-
   assertTest('required string decoding preserves primitive values and rejects non-strings without coercion', () => {
     const nonString = Object.defineProperty({}, 'trim', { get: () => assert.fail('non-strings must not be inspected') });
     const accepted = [' raw url ', '\u200b', 'x'];
@@ -1011,7 +871,6 @@ function runDomainTests({ logSuite, assertTest }) {
   assertTest('optional direct command payloads retain compatibility rather than guarantee normalized state', () => {
     [
       ['set-scale-mode', 'scaleMode', 'cover'],
-      ['change-interval', 'slideshowInterval', NaN],
       ['set-split-crop', 'splitCropPercent', NaN],
       ['set-split-portrait', 'splitPortrait', false]
     ].forEach(([type, field, expected]) => {
@@ -1031,7 +890,7 @@ function runDomainTests({ logSuite, assertTest }) {
     const payloads = types.match(/@typedef \{\{([^]*?)\}\} CommandPayloads/)[1];
     const declared = [...payloads.matchAll(/^ \* {3}'([^']+)':/gm)].map(([, name]) => name);
     const handled = [...reducer.matchAll(/^ {2}(?: {4})?'([^']+)':/gm)].map(([, name]) => name);
-    assert.strictEqual(declared.length, 27);
+    assert.strictEqual(declared.length, 25);
     assert.deepStrictEqual(declared.sort(), handled.sort());
     assert.match(types, /payload\?: CommandPayloads\[K\]/);
     assert.match(types, /keywords: unknown\[\]/);
@@ -1282,7 +1141,7 @@ function runDomainTests({ logSuite, assertTest }) {
   assertTest('photo commands describe exact external metadata patches after curated persistence', () => {
     const cases = [
       ['rate-photo', { rating: 7 }, { rating: 7 }],
-      ['mark-photo-broken', {}, { rating: 1, isBroken: true }],
+      ['mark-photo-broken', {}, { isBroken: true }],
       ['set-photo-crop', { cropPercent: 0 }, { cropPercent: 0 }],
       ['set-photo-prevent-pairing', { preventPairing: true }, { preventPairing: true }],
       ['set-photo-loved', { loved: true }, { loved: true }],
@@ -2317,7 +2176,7 @@ function runDomainTests({ logSuite, assertTest }) {
     });
 
     assert.strictEqual(result.nextState.playback.activePhotoUrl, 'port-2');
-    assert.deepStrictEqual(result.events.map((event) => event.type), ['photo-update', 'state-sync']);
+    assert.deepStrictEqual(result.events.map((event) => event.type), ['state-sync', 'photo-update']);
   });
 
   assertTest('state cloning owns its shallow containers while retaining nested metadata aliases', () => {
@@ -2506,7 +2365,7 @@ function runDomainTests({ logSuite, assertTest }) {
     const { withPersist, emitStateSync, emitPhotoUpdate, stateSyncEventsFor } = sandbox.describe;
     const event = Object.freeze({ type: 'photo-update' }), effect = Object.freeze({ type: 'run-crawler', payload: { categories: ['A'] } });
     [[withPersist, effect, ['persist', 'run-crawler']], [emitStateSync, event, ['photo-update', 'state-sync']],
-      [emitPhotoUpdate, event, ['photo-update', 'photo-update', 'state-sync']]].forEach(([describe, entry, types]) => {
+      [emitPhotoUpdate, event, ['photo-update', 'state-sync', 'photo-update']]].forEach(([describe, entry, types]) => {
       const input = Object.freeze([entry]), first = describe(input), second = describe(input);
       assert.notStrictEqual(first, input);
       assert.notStrictEqual(first, second);
@@ -2519,7 +2378,7 @@ function runDomainTests({ logSuite, assertTest }) {
       assert.strictEqual(describe(Array(1))[describe === withPersist ? 1 : 0], undefined);
     });
     [false, 0, '', null, undefined, NaN].forEach(value => assert.deepStrictEqual(Array.from(stateSyncEventsFor(value), event => event.type), ['state-sync']));
-    [true, [], {}, 'changed'].forEach(value => assert.deepStrictEqual(Array.from(stateSyncEventsFor(value), event => event.type), ['photo-update', 'state-sync']));
+    [true, [], {}, 'changed'].forEach(value => assert.deepStrictEqual(Array.from(stateSyncEventsFor(value), event => event.type), ['state-sync', 'photo-update']));
     const first = stateSyncEventsFor(true), second = stateSyncEventsFor(true);
     assert.notStrictEqual(first, second);
     first.forEach((event, index) => assert.notStrictEqual(event, second[index]));
@@ -2540,7 +2399,7 @@ function runDomainTests({ logSuite, assertTest }) {
     });
     assert.deepStrictEqual(calls, ['iterate', 'iterate', 'iterate']);
     const flag = { [Symbol.toPrimitive]: () => assert.fail('truthiness coercion') };
-    assert.deepStrictEqual(Array.from(stateSyncEventsFor(flag), event => event.type), ['photo-update', 'state-sync']);
+    assert.deepStrictEqual(Array.from(stateSyncEventsFor(flag), event => event.type), ['state-sync', 'photo-update']);
     sandbox.emitStateSync = () => { throw failure; };
     assert.throws(() => stateSyncEventsFor(false), error => error === failure);
     sandbox.emitPhotoUpdate = () => { throw failure; };
@@ -2551,29 +2410,27 @@ function runDomainTests({ logSuite, assertTest }) {
     const sandbox = { module: { exports: {} }, require };
     runInNewContext(`${fs.readFileSync(require.resolve('./commands.js'), 'utf8')}\nglobalThis.navigationSpec = createAdvancePhotoTransportSpec;`, sandbox);
     const reads = [], rawMessage = { legacy: true };
-    const input = Object.fromEntries(Object.entries({ direction: 'prev', socketEvent: 'previous', routePath: '/previous', notFoundMessage: rawMessage })
+    const input = Object.fromEntries(Object.entries({ direction: 'prev', routePath: '/previous', notFoundMessage: rawMessage })
       .map(([key, value]) => [key, { get: () => { reads.push(key); return value; }, enumerable: true }]));
     const spec = sandbox.navigationSpec(Object.defineProperties({}, input));
-    assert.deepStrictEqual(reads, ['direction', 'socketEvent', 'routePath', 'notFoundMessage']);
+    assert.deepStrictEqual(reads, ['direction', 'routePath', 'notFoundMessage']);
     assert.strictEqual(spec.notFoundMessage, rawMessage);
     spec.direction = 'next';
-    assert.strictEqual(spec.decodeSocket().payload.direction, 'prev');
-    assert.strictEqual(spec.decodeSocket().payload.strategy, 'smart');
     assert.strictEqual(spec.decodeRest().payload.direction, 'prev');
     assert.strictEqual(spec.decodeRest().payload.strategy, 'sequence');
     const first = spec.decodeRest(), second = spec.decodeRest();
     assert.notStrictEqual(first, second); assert.notStrictEqual(first.payload, second.payload);
-    assert.strictEqual(reads.length, 4); // decoding uses captured values, not later input reads
+    assert.strictEqual(reads.length, 3); // decoding uses captured values, not later input reads
   });
 
   assertTest('navigation specifications preserve raw invalid directions and native accessor failures', () => {
     const sandbox = { module: { exports: {} }, require };
     runInNewContext(`${fs.readFileSync(require.resolve('./commands.js'), 'utf8')}\nglobalThis.navigationSpec = createAdvancePhotoTransportSpec;`, sandbox);
     const rawDirection = { toString: () => assert.fail('direction was coerced') };
-    const spec = sandbox.navigationSpec(Object.create({ direction: rawDirection, socketEvent: 'raw' }));
+    const spec = sandbox.navigationSpec(Object.create({ direction: rawDirection, routePath: '/raw' }));
     assert.strictEqual(spec.direction, rawDirection);
-    assert.strictEqual(spec.decodeSocket(), null); assert.strictEqual(spec.decodeRest(), null);
-    assert.strictEqual(spec.socketEvent, 'raw');
+    assert.strictEqual(spec.decodeRest(), null);
+    assert.strictEqual(spec.routePath, '/raw');
     const failure = new Error('navigation getter');
     assert.throws(() => sandbox.navigationSpec({ get direction() { throw failure; } }), error => error === failure);
     assert.throws(() => sandbox.navigationSpec(null), error => error.name === 'TypeError');
@@ -2939,12 +2796,11 @@ const photoMutationLabelsFixture = photoMutationCommandsFixture.map(command => {
 });
 /** @type {string[]} */ const photoMutationConsumerFixture = photoMutationLabelsFixture;
 /** @type {0 extends (1 & typeof photoMutationLabelsFixture[number]) ? true : false} */ const photoMutationLabelIsAny = false;
-const navigationInputFixture = { direction: /** @type {'next' | 'prev'} */ ('next'), socketEvent: 'next', routePath: '/next', notFoundMessage: 'missing' };
+const navigationInputFixture = { direction: /** @type {'next' | 'prev'} */ ('next'), routePath: '/next', notFoundMessage: 'missing' };
 const navigationFixture = createAdvancePhotoTransportSpec(navigationInputFixture);
 /** @type {0 extends (1 & typeof navigationFixture.direction) ? true : false} */ const navigationDirectionIsAny = false;
 /** @type {'next' | 'prev'} */ const navigationDirectionFixture = navigationFixture.direction;
 navigationFixture.direction = 'prev'; // no immutability promise
-/** @type {Command | null} */ const navigationSocketCommandFixture = navigationFixture.decodeSocket();
 const navigationRouteFixture = REST_ADVANCE_PHOTO_ROUTE_SPECS[0];
 /** @type {string} */ const navigationPathFixture = navigationRouteFixture.path;
 /** @type {0 extends (1 & typeof navigationRouteFixture.path) ? true : false} */ const navigationPathIsAny = false;
@@ -3072,7 +2928,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
       { make: (state, effects) => createResult(state, undefined, effects), eventTypes: [] },
       { make: unchangedResult, eventTypes: [] },
       { make: stateSyncResult, eventTypes: ['state-sync'] },
-      { make: photoUpdateResult, eventTypes: ['photo-update', 'state-sync'] },
+      { make: photoUpdateResult, eventTypes: ['state-sync', 'photo-update'] },
       { make: effectOnlyResult, eventTypes: [] }
     ];
     cases.forEach(({ make, eventTypes }) => {
@@ -3255,7 +3111,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     assert.notStrictEqual(result.nextState, state);
     assert.strictEqual(state.playback.activePhotoUrl, null);
     assert.strictEqual(state.library.photosList.length, 0);
-    assert.deepStrictEqual(result.events.map(({ type }) => type), ['photo-update', 'state-sync']);
+    assert.deepStrictEqual(result.events.map(({ type }) => type), ['state-sync', 'photo-update']);
   });
 
   assertTest('raw active URL state composes reduction, snapshot application and legacy rebuilding by identity', () => {
@@ -3324,7 +3180,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
       assert.deepStrictEqual(first, second);
       assert.notStrictEqual(first.nextState, state);
       assert.strictEqual(first.nextState.playback.activePhotoUrl, expected);
-      assert.deepStrictEqual(first.events.map(({ type }) => type), ['photo-update', 'state-sync']);
+      assert.deepStrictEqual(first.events.map(({ type }) => type), ['state-sync', 'photo-update']);
       assert.deepStrictEqual(first.effects, []);
       assert.strictEqual(now.getTime(), new Date(`2026-10-25T${time}:00`).getTime());
     });
@@ -3410,7 +3266,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
       payload: { name: 'Scenic Nature', keywords: ['mountain'] }
     });
 
-    assert.deepStrictEqual(feedResult.events.map((event) => event.type), ['photo-update', 'state-sync']);
+    assert.deepStrictEqual(feedResult.events.map((event) => event.type), ['state-sync', 'photo-update']);
     assert.deepStrictEqual(poolResult.events.map((event) => event.type), ['state-sync']);
     assert.deepStrictEqual(poolResult.effects.map((effect) => effect.type), ['persist']);
   });
@@ -3506,36 +3362,28 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     assert.deepStrictEqual(emitted, ['state-sync']);
   });
 
-  assertTest('shared socket state-patch specs compose the patch-state command boundary declaratively', () => {
-    const decodeWidgetCommand = findSocketStatePatchDecode('toggle-widget');
-    const decodeThemeCommand = findSocketStatePatchDecode('change-theme');
-    const decodeIntervalCommand = findSocketStatePatchDecode('change-interval');
-    const decodeAlignWeatherCommand = findSocketStatePatchDecode('toggle-align-weather');
+  assertTest('event emission attempts later announcements and preserves the first failure', () => {
+    const seen = [], first = new Error('state failure'), second = new Error('photo failure');
+    const emitEvents = createEventEmitter({
+      'state-sync': () => { seen.push('state-sync'); throw first; },
+      'photo-update': () => { seen.push('photo-update'); throw second; }
+    });
+    assert.throws(() => emitEvents([{ type: 'state-sync' }, { type: 'photo-update' }]),
+      error => error === first);
+    assert.deepStrictEqual(seen, ['state-sync', 'photo-update']);
 
-    assert.deepStrictEqual(decodeWidgetCommand({ widgetName: 'clock', visible: 0 }), {
-      type: 'patch-state',
-      payload: {
-        widgets: { clock: 0 }
-      }
+    let caught = false;
+    const throwUndefined = createEventEmitter({
+      'state-sync': () => { throw undefined; },
+      'photo-update': () => { caught = true; }
     });
-    assert.deepStrictEqual(decodeThemeCommand(' Cosmic Night '), {
-      type: 'patch-state',
-      payload: {
-        theme: 'Cosmic Night'
-      }
-    });
-    assert.deepStrictEqual(decodeIntervalCommand(45000), {
-      type: 'patch-state',
-      payload: {
-        slideshowInterval: 45000
-      }
-    });
-    assert.deepStrictEqual(decodeAlignWeatherCommand(true), {
-      type: 'patch-state',
-      payload: {
-        alignWeather: true
-      }
-    });
+    try { throwUndefined([{ type: 'state-sync' }, { type: 'photo-update' }]); }
+    catch (error) { assert.strictEqual(error, undefined); assert.strictEqual(caught, true); return; }
+    assert.fail('the original undefined failure must still propagate');
+  });
+
+  assertTest('obsolete widget socket is absent and REST state patch retains location decoding', () => {
+    assert.strictEqual(findSocketStatePatchDecode('toggle-widget'), null);
     assert.deepStrictEqual(decodeStatePatchCommand({ manualLocation: {
       lat: '45.50',
       lon: '-73.57',
@@ -3556,36 +3404,11 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     });
   });
 
-  assertTest('current night-percentage socket rejects invalid percentages', () => {
-    const decodeNightPercentageCommand = findSocketStatePatchDecode('change-night-percentage');
-
-    assert.deepStrictEqual(decodeNightPercentageCommand(25), {
-      type: 'patch-state',
-      payload: {
-        nightPercentage: 25
-      }
-    });
-    assert.strictEqual(decodeNightPercentageCommand(250), null);
-  });
-
   assertTest('shared durable socket command specs centralize current event decoding', () => {
+    assert.strictEqual(findSocketStatePatchDecode('change-night-percentage'), null);
     assert.strictEqual(findSocketCommandSpec('change-category'), null);
-    const nextPhotoSpec = findSocketCommandSpec('next-photo');
-    const brokenPhotoSpec = findSocketCommandSpec('mark-photo-broken');
-
-    assert.deepStrictEqual(nextPhotoSpec?.decode(), {
-      type: 'advance-photo',
-      payload: {
-        direction: 'next',
-        strategy: 'smart'
-      }
-    });
-    assert.deepStrictEqual(brokenPhotoSpec?.decode({ url: 'broken-photo' }), {
-      type: 'mark-photo-broken',
-      payload: {
-        url: 'broken-photo'
-      }
-    });
+    assert.strictEqual(findSocketCommandSpec('next-photo'), null);
+    assert.strictEqual(findSocketCommandSpec('mark-photo-broken'), null);
   });
 
   assertTest('REST secret specs retain the current command contract', () => {
@@ -3608,8 +3431,9 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     ].map(({ event }) => event);
 
     assert.deepStrictEqual(listenerEvents, expectedEvents);
-    assert.strictEqual(findSocketListenerSpec('change-theme')?.family, 'state-patch');
-    assert.strictEqual(findSocketListenerSpec('next-photo')?.family, 'durable-command');
+    assert.strictEqual(findSocketListenerSpec('change-theme'), null);
+    assert.strictEqual(findSocketListenerSpec('change-interval'), null);
+    assert.strictEqual(findSocketListenerSpec('next-photo'), null);
     assert.strictEqual(findSocketListenerSpec('trigger-recrawl'), null);
     assert.strictEqual(findSocketListenerSpec('trigger-vision-analysis'), null);
     assert.strictEqual(findSocketListenerSpec('save-useapi-token'), null);
@@ -3915,7 +3739,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     assert.strictEqual(frame.primary?.url, 'port-2');
     assert.strictEqual(frame.secondary, null);
     assert.strictEqual(frame.primary?.preventPairing, true);
-    assert.deepStrictEqual(result.events.map((event) => event.type), ['photo-update', 'state-sync']);
+    assert.deepStrictEqual(result.events.map((event) => event.type), ['state-sync', 'photo-update']);
     assert.deepStrictEqual(result.effects.map((effect) => effect.type), ['persist']);
   });
 
@@ -3928,7 +3752,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
 
     assert.strictEqual(result.nextState.playback.activePhotoUrl, 'port-2');
     assert.strictEqual(result.nextState.library.photosList.some((photo) => photo.url === 'port-1'), false);
-    assert.deepStrictEqual(result.events.map((event) => event.type), ['photo-update', 'state-sync']);
+    assert.deepStrictEqual(result.events.map((event) => event.type), ['state-sync', 'photo-update']);
     assert.deepStrictEqual(result.effects.map((effect) => effect.type), ['persist']);
   });
 
@@ -3943,7 +3767,9 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     assert.strictEqual(state.library.photosList.some((photo) => photo.url === 'port-1'), true);
     assert.strictEqual(result.nextState.playback.activePhotoUrl, 'port-2');
     assert.strictEqual(result.nextState.library.photosList.some((photo) => photo.url === 'port-1'), false);
-    assert.deepStrictEqual(result.events.map((event) => event.type), ['photo-update', 'state-sync']);
+    assert.strictEqual(result.nextState.library.collections['Liminal Spaces'][0].rating, 10, 'automatic failure preserves curation');
+    assert.strictEqual(result.nextState.library.collections['Liminal Spaces'][0].isBroken, true);
+    assert.deepStrictEqual(result.events.map((event) => event.type), ['state-sync', 'photo-update']);
     assert.deepStrictEqual(result.effects.map((effect) => effect.type), ['persist']);
   });
 
@@ -4038,7 +3864,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     assert.strictEqual(result.nextState.playback.activePhotoUrl, 'preview-1');
     assert.strictEqual(result.nextState.library.photosList[0].url, 'preview-1');
     assert.strictEqual(result.nextState.library.photosList[0].title, 'Preview Photo');
-    assert.deepStrictEqual(result.events.map((event) => event.type), ['photo-update', 'state-sync']);
+    assert.deepStrictEqual(result.events.map((event) => event.type), ['state-sync', 'photo-update']);
     assert.deepStrictEqual(result.effects, []);
   });
 
@@ -4090,7 +3916,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
   assertTest('state and feed mutations share a clone-and-continue boundary', () => {
     const state = createState();
     const unchangedStateMutation = reduceDomainCommand(state, {
-      type: 'change-theme',
+      type: 'patch-state',
       payload: { theme: state.config.theme }
     });
     const unchangedFeedMutation = reduceDomainCommand(state, {
@@ -4105,7 +3931,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     });
 
     const changedStateMutation = reduceDomainCommand(state, {
-      type: 'change-theme',
+      type: 'patch-state',
       payload: { theme: 'Cosmic Night' }
     });
     const changedFeedMutation = reduceDomainCommand(state, {
@@ -4144,7 +3970,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
 
     assert.deepStrictEqual(selected.nextState.playback.selectedCategories, ['Liminal Spaces']);
     assert.strictEqual(selected.nextState.playback.activePhotoUrl, 'port-2');
-    assert.deepStrictEqual(selected.events.map((event) => event.type), ['photo-update', 'state-sync']);
+    assert.deepStrictEqual(selected.events.map((event) => event.type), ['state-sync', 'photo-update']);
 
     const cleared = reduceDomainCommand(createState({
       config: {
@@ -4216,7 +4042,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     });
     assert.strictEqual(result.nextState.playback.activePhotoUrl, 'land-1');
     assert.deepStrictEqual(result.effects.map((effect) => effect.type), ['persist', 'refresh-weather']);
-    assert.deepStrictEqual(result.events.map((event) => event.type), ['photo-update', 'state-sync']);
+    assert.deepStrictEqual(result.events.map((event) => event.type), ['state-sync', 'photo-update']);
   });
 
   assertTest('reducer patch specs compose immutable state writers without mutating the source snapshot', () => {
@@ -4286,8 +4112,8 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
 
     assert.strictEqual(feedResult.nextState.playback.activePhotoUrl, 'land-1');
     assert.strictEqual(patchResult.nextState.playback.activePhotoUrl, 'land-1');
-    assert.deepStrictEqual(feedResult.events.map((event) => event.type), ['photo-update', 'state-sync']);
-    assert.deepStrictEqual(patchResult.events.map((event) => event.type), ['photo-update', 'state-sync']);
+    assert.deepStrictEqual(feedResult.events.map((event) => event.type), ['state-sync', 'photo-update']);
+    assert.deepStrictEqual(patchResult.events.map((event) => event.type), ['state-sync', 'photo-update']);
   });
 
   assertTest('reducer patch-state no-op stays silent when the patch does not change any durable fields', () => {
@@ -5225,7 +5051,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     assert.ok(calls.indexOf('clone') > calls.indexOf('direction'));
     assert.ok(calls.lastIndexOf('clone') < calls.indexOf('prepare'));
     assert.strictEqual(result.nextState, updated);
-    assert.deepStrictEqual(Array.from(result.events, (event) => event.type), ['photo-update', 'state-sync']);
+    assert.deepStrictEqual(Array.from(result.events, (event) => event.type), ['state-sync', 'photo-update']);
     assert.strictEqual(result.effects.length, 0);
   });
 
@@ -5272,7 +5098,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     assert.strictEqual(result.nextState.playback.activePhotoUrl, state.playback.activePhotoUrl);
     assert.strictEqual(result.nextState.playback.splitSeed, state.playback.splitSeed);
     assert.strictEqual(result.nextState.playback.lastDirection, 'prev');
-    assert.deepStrictEqual(Array.from(result.events, (event) => event.type), ['photo-update', 'state-sync']);
+    assert.deepStrictEqual(Array.from(result.events, (event) => event.type), ['state-sync', 'photo-update']);
     const failure = new Error('playback failed');
     assert.throws(() => sandbox.applyPlayback(state, selected, { prepareState: () => { throw failure; } }), (error) => error === failure);
     assert.throws(() => sandbox.applyPlayback(state, selected, { prepareState: () => null }), (error) => error.name === 'TypeError');
@@ -5307,7 +5133,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     assert.deepStrictEqual(Array.from(result.effects, (effect) => effect.type), ['persist', 'refresh-weather']);
     assert.deepStrictEqual(Array.from(result.events, (event) => event.type), ['photo-update']);
     const defaultResult = sandbox.finalize(state, {});
-    assert.deepStrictEqual(Array.from(defaultResult.events, (event) => event.type), ['photo-update', 'state-sync']);
+    assert.deepStrictEqual(Array.from(defaultResult.events, (event) => event.type), ['state-sync', 'photo-update']);
   });
 
   assertTest('feed finalization preserves raw active URLs and shares one context across factories', () => {
@@ -5343,7 +5169,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     [false, true].forEach(photoChanged => {
       sandbox.replaceRecompute(() => ({ state, photoChanged }));
       assert.deepStrictEqual(Array.from(sandbox.finalize(state, {}).events, event => event.type),
-        photoChanged ? ['photo-update', 'state-sync'] : ['state-sync']);
+        photoChanged ? ['state-sync', 'photo-update'] : ['state-sync']);
       [null, false, 0, ''].forEach(value => {
         const result = sandbox.finalize(state, { eventsFor: value, effects: value });
         assert.strictEqual(result.nextState, state);
@@ -6006,7 +5832,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     assert.deepStrictEqual(result.nextState.config.excludedKeywords, ['hallway']);
     assert.strictEqual(result.nextState.config.autoLocation, true);
     assert.strictEqual(result.nextState.playback.activePhotoUrl, 'port-2');
-    assert.deepStrictEqual(result.events.map((event) => event.type), ['photo-update', 'state-sync']);
+    assert.deepStrictEqual(result.events.map((event) => event.type), ['state-sync', 'photo-update']);
     assert.deepStrictEqual(result.effects.map((effect) => effect.type), ['persist', 'refresh-weather']);
   });
 
@@ -6098,14 +5924,6 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
       type: 'set-scale-mode',
       payload: { mode: 'contain' }
     });
-    const themeResult = reduceDomainCommand(state, {
-      type: 'change-theme',
-      payload: { theme: 'Cosmic Night' }
-    });
-    const intervalResult = reduceDomainCommand(state, {
-      type: 'change-interval',
-      payload: { intervalMs: 45000 }
-    });
     const screensaverResult = reduceDomainCommand(state, {
       type: 'set-screensaver-active',
       payload: { active: true }
@@ -6121,10 +5939,6 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     assert.deepStrictEqual(splitCropResult.effects.map((effect) => effect.type), ['persist']);
     assert.strictEqual(scaleModeResult.nextState.config.scaleMode, 'contain');
     assert.deepStrictEqual(scaleModeResult.effects.map((effect) => effect.type), ['persist']);
-    assert.strictEqual(themeResult.nextState.config.theme, 'Cosmic Night');
-    assert.deepStrictEqual(themeResult.effects, []);
-    assert.strictEqual(intervalResult.nextState.config.slideshowInterval, 45000);
-    assert.deepStrictEqual(intervalResult.effects, []);
     assert.strictEqual(screensaverResult.nextState.runtime.screensaverActive, true);
     assert.deepStrictEqual(screensaverResult.effects.map((effect) => effect.type), ['launch-kiosk']);
     assert.deepStrictEqual(screensaverOffResult.nextState.runtime, {
@@ -6151,20 +5965,12 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
       type: 'set-scale-mode',
       payload: { mode: state.config.scaleMode }
     });
-    const sameTheme = reduceDomainCommand(state, {
-      type: 'change-theme',
-      payload: { theme: state.config.theme }
-    });
-    const sameInterval = reduceDomainCommand(state, {
-      type: 'change-interval',
-      payload: { intervalMs: state.config.slideshowInterval }
-    });
     const sameScreensaverState = reduceDomainCommand(state, {
       type: 'set-screensaver-active',
       payload: { active: false }
     });
 
-    [sameSplitPortrait, sameSplitCrop, sameScaleMode, sameTheme, sameInterval, sameScreensaverState].forEach((result) => {
+    [sameSplitPortrait, sameSplitCrop, sameScaleMode, sameScreensaverState].forEach((result) => {
       assert.strictEqual(result.nextState, state);
       assert.deepStrictEqual(result.events, []);
       assert.deepStrictEqual(result.effects, []);
@@ -6750,8 +6556,8 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
   assertTest('shared REST advance-photo route specs keep both directions on the sequence command path', () => {
     const nextSpec = findRestAdvanceRouteSpec('/api/photos/next');
     const prevSpec = findRestAdvanceRouteSpec('/api/photos/prev');
-    const nextSocketSpec = findSocketCommandSpec('next-photo');
-    const prevSocketSpec = findSocketCommandSpec('prev-photo');
+    const smartSpec = findRestAdvanceRouteSpec('/api/photos/next-smart');
+    assert.strictEqual(findSocketCommandSpec('prev-photo'), null);
 
     assert.deepStrictEqual(nextSpec?.decode(), {
       type: 'advance-photo',
@@ -6760,8 +6566,8 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
         strategy: 'sequence'
       }
     });
-    assert.strictEqual(nextSocketSpec?.decode()?.payload.direction, nextSpec?.decode()?.payload.direction);
-    assert.strictEqual(nextSocketSpec?.decode()?.payload.strategy, 'smart');
+    assert.deepStrictEqual(smartSpec?.decode(), { type: 'advance-photo', payload: { direction: 'next', strategy: 'smart' } });
+    assert.strictEqual(smartSpec?.notFoundMessage, nextSpec?.notFoundMessage);
     assert.deepStrictEqual(prevSpec?.decode(), {
       type: 'advance-photo',
       payload: {
@@ -6769,8 +6575,6 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
         strategy: 'sequence'
       }
     });
-    assert.strictEqual(prevSocketSpec?.decode()?.payload.direction, prevSpec?.decode()?.payload.direction);
-    assert.strictEqual(prevSocketSpec?.decode()?.payload.strategy, 'smart');
     assert.strictEqual(prevSpec?.notFoundMessage, 'Could not transition to previous photo.');
   });
 
@@ -6817,8 +6621,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
         body: { isBroken: true }
       })
     }), {
-      isBroken: true,
-      rating: 1
+      isBroken: true
     });
     assert.deepStrictEqual(pairingSpec?.responsePatch({
       command: pairingSpec.decode({
@@ -6848,7 +6651,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     });
   });
 
-  assertTest('photo REST edits retain decoders while TV recovery sockets remain', () => {
+  assertTest('photo REST edits retain decoders while metadata socket remains', () => {
     const rating = findPhotoPatchRouteSpec('rating');
     const crop = findPhotoPatchRouteSpec('crop');
     const pairing = findPhotoPatchRouteSpec('prevent-pairing');
@@ -6862,7 +6665,8 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
       assert.strictEqual(findSocketCommandSpec(event), null);
     }
     assert.deepStrictEqual(findPhotoPatchRouteSpec('broken')?.decode({ url: 'photo-4' }),
-      findSocketCommandSpec('mark-photo-broken')?.decode({ url: 'photo-4' }));
+      { type: 'mark-photo-broken', payload: { url: 'photo-4' } });
+    assert.strictEqual(findSocketCommandSpec('mark-photo-broken'), null);
     assert.deepStrictEqual(findSocketCommandSpec('report-photo-metadata')?.decode({
       url: 'photo-5', orientation: 'portrait', width: 1080
     }), { type: 'report-photo-metadata', payload: { url: 'photo-5', orientation: 'portrait', width: 1080 } });

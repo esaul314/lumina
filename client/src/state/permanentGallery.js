@@ -14,7 +14,7 @@ export const galleryThumbnailUrl = url => {
     ? url.replace('&w=2560&', '&w=512&') : url;
 };
 
-/** @param {number} page @param {{scope?: string, q?: string, sort?: string, creationYear?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, privateCommentSearch?: boolean, privateCrawlSearch?: boolean}} context */
+/** @param {number} page @param {{scope?: string, q?: string, sort?: string, creationYear?: string, addedYear?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, privateCommentSearch?: boolean, privateCrawlSearch?: boolean}} context */
 export const permanentGalleryRequest = (page, context = {}) => {
   const {privateCommentSearch, privateCrawlSearch, ...query} = context;
   return privateCommentSearch === true || privateCrawlSearch === true
@@ -38,6 +38,7 @@ const isGalleryPhoto = photo => isRecord(photo) && typeof photo.url === 'string'
   && (photo.addedAt === undefined || typeof photo.addedAt === 'string')
   && (photo.capturedAt === undefined || typeof photo.capturedAt === 'string')
   && (photo.orientation === undefined || photo.orientation === 'portrait' || photo.orientation === 'landscape')
+  && (photo.sourceReviewPending === undefined || typeof photo.sourceReviewPending === 'boolean')
   && (photo.savedScore === undefined || photo.savedScore === null || (typeof photo.savedScore === 'number'
     && Number.isInteger(photo.savedScore) && photo.savedScore >= 1 && photo.savedScore <= 10))
   && (photo.scoreState === undefined || typeof photo.scoreState === 'string' && ['scored', 'unrated', 'unknown'].includes(photo.scoreState))
@@ -60,6 +61,36 @@ export const readPermanentGallery = data => {
     || !data.photos.every(isGalleryPhoto)) {
     throw new Error('Invalid permanent collection response.');
   }
+  return data;
+};
+
+
+// A response is an observation of one query, not proof about a different scope.
+/** @param {Record<string, unknown>} data @param {Record<string, unknown>} request */
+export const readGalleryQuery = (data, request) => {
+  const checks = [
+    [['scope', 'sort'], 'Gallery library or sort does not match the request.'],
+    [['score', 'exclusion'], 'Saved-score or exclusion filter is unavailable on this server.'],
+    [['scoreMin', 'scoreMax'], 'Saved-score range is unavailable on this server.'],
+    [['membership'], 'Membership filter is unavailable on this server.'],
+    [['creationYear'], 'Google creation-year filter is unavailable on this server.'],
+    [['addedYear'], 'Lumina acquisition-year filter is unavailable on this server.'],
+    [['orientation'], 'Recorded orientation filter is unavailable on this server.'],
+    [['source'], 'Source-field filter is unavailable on this server.'],
+    [['commentPresence'], 'Comment-presence filter is unavailable on this server.']
+  ];
+  const mismatch = checks.find(([keys]) => keys.some(key => data[key] !== request[key]));
+  if (mismatch) throw new Error(mismatch[1]);
+  if (!Array.isArray(data.addedYears) || !data.addedYears.every(year => typeof year === 'string' && /^[0-9]{4}$/.test(year))
+    || new Set(data.addedYears).size !== data.addedYears.length) throw new Error('Lumina acquisition-year options are unavailable on this server.');
+  const q = typeof request.q === 'string' ? request.q.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim() : '';
+  if (data.q !== q || data.page !== Math.min(Number(request.page), Number(data.pages))) {
+    throw new Error('Gallery search or page does not match the request.');
+  }
+  if ((data.privateCommentSearch !== undefined && typeof data.privateCommentSearch !== 'boolean')
+    || (data.privateCommentSearch === true) !== (request.privateCommentSearch === true)) throw new Error('Private comment search is unavailable on this server.');
+  if ((data.privateCrawlSearch !== undefined && typeof data.privateCrawlSearch !== 'boolean')
+    || (data.privateCrawlSearch === true) !== (request.privateCrawlSearch === true)) throw new Error('Private crawl-query search is unavailable on this server.');
   return data;
 };
 
@@ -111,7 +142,7 @@ export const updateGallerySelection = (selection, action) => {
 // One bounded admin-session owner spans gallery and Direct Control, never browser storage.
 /** @typedef {{rating?:number|null,loved?:boolean}} CurationDraft */
 /** @typedef {{pool:string,position?:number,savedScore:number|null,scoreState:string,membership:string}} CurationOccurrence */
-/** @typedef {{url:string,capability:string,editable:boolean,legacyEditable?:boolean,reason:string,count:number,expected:{revision:string,owners:string},occurrences:CurationOccurrence[]}} CurationObservation */
+/** @typedef {{url:string,capability:string,editable:boolean,legacyEditable?:boolean,reason:string,count:number,expected:{revision:string,owners:string,generation?:string},occurrences:CurationOccurrence[]}} CurationObservation */
 /** @typedef {{url:string,draft:CurationDraft,status:string,error:string,expanded:boolean,saved?:CurationObservation,latest?:CurationObservation,request?:unknown,saveRequest?:unknown,refreshPending?:boolean,settlement?:number,confirmation?:CurationObservation,uncertain?:boolean,occurrence?:{dirty?:boolean,busy?:boolean,uncertain?:boolean}}} CurationEntry */
 /** @typedef {{url:string,type:string,request?:unknown,result?:CurationObservation,field?:'rating'|'loved',value?:string,error?:string,keep?:boolean,expanded?:boolean}} CurationAction */
 export const CURATION_DRAFT_LIMIT = 16;
@@ -142,6 +173,7 @@ export const readCurationResult = (value, url) => {
     || (value.legacyEditable === true && (value.editable !== false || value.count !== 0))
     || typeof value.reason !== 'string' || value.reason.length > 300 || typeof value.count !== 'number' || !Number.isSafeInteger(value.count) || value.count < 0
     || !isRecord(value.expected) || !validToken(value.expected.revision) || !validToken(value.expected.owners)
+    || (value.expected.generation !== undefined && !validToken(value.expected.generation))
     || !Array.isArray(value.occurrences) || value.occurrences.length !== Math.min(20, value.count)
     || !value.occurrences.every(row => isRecord(row) && typeof row.pool === 'string'
       && (row.position === undefined || typeof row.position === 'number' && Number.isSafeInteger(row.position) && row.position > 0)
@@ -152,7 +184,7 @@ export const readCurationResult = (value, url) => {
   }
   const confirmed=/** @type {CurationObservation} */(value);
   return {url,capability:confirmed.capability,editable:confirmed.editable,legacyEditable:confirmed.legacyEditable===true,reason:confirmed.reason,count:confirmed.count,
-    expected:{revision:confirmed.expected.revision,owners:confirmed.expected.owners},occurrences:confirmed.occurrences.map(({pool,position,savedScore,scoreState,membership})=>({pool,position,savedScore,scoreState,membership}))};
+    expected:{revision:confirmed.expected.revision,owners:confirmed.expected.owners,...(confirmed.expected.generation ? {generation:confirmed.expected.generation} : {})},occurrences:confirmed.occurrences.map(({pool,position,savedScore,scoreState,membership})=>({pool,position,savedScore,scoreState,membership}))};
 };
 /** @param {CurationObservation|undefined} observation @param {'rating'|'loved'} field */
 export const curationSavedValue = (observation, field) => {

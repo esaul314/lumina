@@ -60,6 +60,17 @@ const decodeEditableMembers = value => decodeGoogleMembers(value)
     && value[0].source === 'local' && isManualFeedId(value[0].id)
     ? [{source:'local',id:value[0].id}] : null);
 
+/** Reviewed, source-qualified references and strictly increasing original positions.
+ * @param {unknown} value */
+const decodeRestoreEntries = value => {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 200
+    || value.some(entry => !isRecord(entry) || Object.keys(entry).some(key => !['member','position'].includes(key))
+      || !Number.isSafeInteger(entry.position) || entry.position < 1 || entry.position > 200)) return null;
+  const members = decodeEditableMembers(value.map(entry => entry.member));
+  if (!members || value.some((entry,index) => index > 0 && entry.position <= value[index - 1].position)) return null;
+  return members.map((member,index) => ({member,position:value[index].position}));
+};
+
 /** Open only an empty dedicated database or a database with this store's marker.
  * Unknown schema and unsupported versions fail closed; no migration is implied.
  * @param {import('node:sqlite').DatabaseSync} db */
@@ -191,10 +202,12 @@ const initializeManualFeedStore = db => {
       return value;
     });
   };
-  /** Complete local IDs, including unresolved members, under SQLite writer
-   * admission. A corrupt/orphaned inventory refuses the callback. JSON effects
-   * by this trusted synchronous caller are not part of the SQLite transaction. */
-  const withLocalReferenceInventory = callback => {
+  /** Complete source-qualified IDs, including unresolved and disabled members,
+   * under SQLite writer admission. A corrupt/orphaned inventory refuses the
+   * callback. Its optional second argument exposes existing read/list only for
+   * synchronous observations under that admission, not a separate store.
+   * External effects are not part of the SQLite transaction. */
+  const withReferenceInventory = callback => {
     if (typeof callback !== 'function') throw new Error('A synchronous inventory callback is required.');
     let started = false;
     try {
@@ -203,7 +216,7 @@ const initializeManualFeedStore = db => {
           typeof(m.source) AS sourceType, typeof(m.source_id) AS idType,
           CAST(m.source AS BLOB) AS sourceBytes, CAST(m.source_id AS BLOB) AS idBytes
           FROM manual_feed_members m LEFT JOIN manual_feeds f ON f.id = m.feed_id LIMIT 40001`;
-        const ids = new Set(), decoder = new TextDecoder('utf-8',{fatal:true});
+        const localIds = new Set(), googleIds = new Set(), decoder = new TextDecoder('utf-8',{fatal:true});
         let count = 0;
         for (const row of db.prepare(query).iterate()) {
           if (++count > 40000 || row.orphan !== 0 || !isManualFeedId(row.feedId)
@@ -218,10 +231,16 @@ const initializeManualFeedStore = db => {
               throw new Error('Invalid reference encoding.');
             }
           } catch { throw new Error('Manual feed reference inventory is unavailable or incomplete.'); }
-          if (row.source === 'local') ids.add(row.id);
+          (row.source === 'local' ? localIds : googleIds).add(row.id);
         }
         started = true;
-        const result = callback({status:'available',complete:true,ids:[...ids].sort()});
+        let admitted = true, result;
+        const reader = {
+          list: () => { if (!admitted) throw new Error('Reference admission ended.'); return list(); },
+          read: id => { if (!admitted) throw new Error('Reference admission ended.'); return read(id); }
+        };
+        try { result = callback({status:'available',complete:true,localIds:[...localIds].sort(),googleIds:[...googleIds].sort()}, reader); }
+        finally { admitted = false; }
         // ponytail: the transaction cannot wait for a callback that escapes its lock.
         if (result && typeof result.then === 'function') {
           Promise.resolve(result).catch(() => {});
@@ -233,6 +252,11 @@ const initializeManualFeedStore = db => {
       if (started) throw Object.assign(new Error('Reference operation not confirmed.'),{code:'unconfirmed'});
       throw error;
     }
+  };
+  // Existing local assignment needs only local IDs, not Google identifiers.
+  const withLocalReferenceInventory = callback => {
+    if (typeof callback !== 'function') throw new Error('A synchronous inventory callback is required.');
+    return withReferenceInventory(({status,complete,localIds}) => callback({status,complete,ids:localIds}));
   };
   const controlRow = id => {
     if (!isManualFeedId(id)) throw new Error('Invalid manual feed ID.');
@@ -319,6 +343,36 @@ const initializeManualFeedStore = db => {
     members.forEach((member, index) => insert.run(id, index, member.source, member.id));
   };
 
+  /** Restore reviewed references in one revision-guarded transaction. The
+   * same synchronous source validation as an addition runs before mutation. */
+  const restoreMembers = (id, input, expected, validate) => {
+    const entries = decodeRestoreEntries(input);
+    if (!entries || typeof expected !== 'string' || !expected || expected.length > 128 || typeof validate !== 'function') {
+      throw Object.assign(new Error('Invalid manual feed restoration.'), {code:'invalid'});
+    }
+    return withImmediate(() => {
+      const current = controlRow(id);
+      if (!current) throw Object.assign(new Error('Manual feed not found.'), {code:'not-found'});
+      if (current.revision !== expected) throw Object.assign(new Error('Manual feed changed.'), {code:'playback-conflict'});
+      const saved = read(id), members = entries.map(entry => entry.member);
+      if (saved.members.length + members.length > 200) throw Object.assign(new Error('Manual feed limit exceeded.'), {code:'member-limit'});
+      const existing = new Set(saved.members.map(member => JSON.stringify([member.source,member.id])));
+      if (members.some(member => existing.has(JSON.stringify([member.source,member.id])))) {
+        throw Object.assign(new Error('Manual feed already contains a member.'), {code:'member-conflict'});
+      }
+      const ordered = [...saved.members];
+      for (const {member,position} of entries) {
+        if (position > ordered.length + 1) throw Object.assign(new Error('Position outside feed.'), {code:'position-range'});
+        ordered.splice(position - 1, 0, member);
+      }
+      const accepted = validate(members, saved);
+      if (accepted && typeof accepted.then === 'function') Promise.resolve(accepted).catch(() => {});
+      if (accepted !== true) throw new Error('Manual feed validation failed.');
+      replaceMembers(id, ordered);
+      return {id, restored:members.length, total:ordered.length, revision:controlRevision()};
+    });
+  };
+
   /** Remove exact references, preserving the order of all remaining members.
    * Empty feeds are not representable by the current storage contract. */
   const removeMembers = (id, input, expected, validate) => {
@@ -335,21 +389,22 @@ const initializeManualFeedStore = db => {
       if (members.some(member => !existing.has(member.id))) throw Object.assign(new Error('Manual feed member changed.'), {code:'member-conflict'});
       const remaining = saved.members.filter(member => member.source !== source || !selected.has(member.id));
       if (!remaining.length) throw Object.assign(new Error('Manual feed cannot be empty.'), {code:'empty-feed'});
-      if (source === 'local') {
+      // Missing-only cleanup also validates Google against its current owner.
+      if (source === 'local' || typeof validate === 'function') {
         const accepted = typeof validate === 'function' && validate(members);
         if (accepted && typeof accepted.then === 'function') Promise.resolve(accepted).catch(() => {});
-        if (accepted !== true) throw Object.assign(new Error('Local selection changed.'), {code:'preview-conflict'});
+        if (accepted !== true) throw Object.assign(new Error('Source selection changed.'), {code:'preview-conflict'});
       }
       replaceMembers(id, remaining);
       return {id, removed:members.length, total:remaining.length, revision:controlRevision()};
     });
   };
 
-  /** Replace one missing local reference in place under the feed revision.
+  /** Replace one missing same-source reference in place under the feed revision.
    * The caller confirms both source observations within the same writer admission. */
-  const replaceMissingLocal = (id, missing, replacement, expected, validate) => {
+  const replaceMissing = (id, missing, replacement, expected, validate) => {
     const oldMember = decodeEditableMembers([missing]), newMember = decodeEditableMembers([replacement]);
-    if (!oldMember || !newMember || oldMember[0].source !== 'local' || newMember[0].source !== 'local'
+    if (!oldMember || !newMember || oldMember[0].source !== newMember[0].source
       || oldMember[0].id === newMember[0].id || typeof expected !== 'string' || !expected || expected.length > 128
       || typeof validate !== 'function') {
       throw Object.assign(new Error('Invalid manual feed replacement.'), {code:'invalid'});
@@ -359,13 +414,13 @@ const initializeManualFeedStore = db => {
       if (!current) throw Object.assign(new Error('Manual feed not found.'), {code:'not-found'});
       if (current.revision !== expected) throw Object.assign(new Error('Manual feed changed.'), {code:'playback-conflict'});
       const saved = read(id);
-      const position = saved.members.findIndex(member => member.source === 'local' && member.id === oldMember[0].id);
-      if (position < 0 || saved.members.some(member => member.source === 'local' && member.id === newMember[0].id)) {
+      const position = saved.members.findIndex(member => member.source === oldMember[0].source && member.id === oldMember[0].id);
+      if (position < 0 || saved.members.some(member => member.source === newMember[0].source && member.id === newMember[0].id)) {
         throw Object.assign(new Error('Manual feed member changed.'), {code:'member-conflict'});
       }
       const accepted = validate(oldMember[0], newMember[0]);
       if (accepted && typeof accepted.then === 'function') Promise.resolve(accepted).catch(() => {});
-      if (accepted !== true) throw Object.assign(new Error('Local selection changed.'), {code:'preview-conflict'});
+      if (accepted !== true) throw Object.assign(new Error('Source selection changed.'), {code:'preview-conflict'});
       const result = db.prepare('UPDATE manual_feed_members SET source_id = ? WHERE feed_id = ? AND ordinal = ?')
         .run(newMember[0].id, id, position);
       if (result.changes !== 1) throw new Error('Manual feed replacement unconfirmed.');
@@ -444,16 +499,17 @@ const initializeManualFeedStore = db => {
     }
   };
 
-  return { create, read, list, readEnabled, withCreatePreview, withLocalReferenceInventory, readPlaybackControl, setPlaybackControl, rename, append, removeMembers, replaceMissingLocal, moveMember, deleteFeed };
+  return { create, read, list, readEnabled, withCreatePreview, withReferenceInventory, withLocalReferenceInventory, readPlaybackControl, setPlaybackControl, rename, append, restoreMembers, removeMembers, replaceMissing, moveMember, deleteFeed };
 };
 
 /** Open the fixed store name in a pre-existing private directory.
  * Configured ancestry and same-UID processes are trusted; Node SQLite opens by
  * pathname, so this is not an openat sandbox against same-user replacement.
- * Never chmod or delete an existing database after a refusal.
- * @param {string} directory */
-const openPrivateManualFeedStore = directory => {
-  if (typeof directory !== 'string' || !path.isAbsolute(directory)) throw new Error('Unsafe manual feed directory.');
+ * Never chmod or delete an existing database after a refusal. Existing-only
+ * observation does not create or initialize an absent/unowned store.
+ * @param {string} directory @param {{existingOnly?:boolean}} [options] */
+const openPrivateManualFeedStore = (directory, {existingOnly = false} = {}) => {
+  if (typeof existingOnly !== 'boolean' || typeof directory !== 'string' || !path.isAbsolute(directory)) throw new Error('Unsafe manual feed directory.');
   const root = fs.lstatSync(directory), uid = process.getuid?.();
   if (!root.isDirectory() || root.isSymbolicLink() || typeof uid !== 'number'
     || root.uid !== uid || (root.mode & 0o777) !== 0o700) throw new Error('Unsafe manual feed directory.');
@@ -464,8 +520,10 @@ const openPrivateManualFeedStore = directory => {
   const checkOptional = name => {
     try {
       if (!safeFile(fs.lstatSync(name))) throw new Error('Unsafe manual feed file.');
+      return true;
     } catch (error) {
       if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ENOENT') throw error;
+      return false;
     }
   };
   const sidecars = ['-wal', '-shm', '-journal'].map(suffix => file + suffix);
@@ -473,13 +531,22 @@ const openPrivateManualFeedStore = directory => {
   let descriptor;
   let database;
   try {
-    descriptor = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_CREAT
-      | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK, 0o600);
+    try {
+      descriptor = fs.openSync(file, fs.constants.O_RDWR | (existingOnly ? 0 : fs.constants.O_CREAT)
+        | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK, 0o600);
+    } catch (error) {
+      if (existingOnly && error?.code === 'ENOENT' && !sidecars.some(checkOptional)) return null;
+      throw error;
+    }
     const opened = fs.fstatSync(descriptor), visible = fs.lstatSync(file);
     if (!safeFile(opened) || !safeFile(visible) || opened.dev !== visible.dev || opened.ino !== visible.ino) {
       throw new Error('Unsafe manual feed file.');
     }
     database = new DatabaseSync(file);
+    if (existingOnly && (database.prepare('PRAGMA user_version').get().user_version !== 1
+      || database.prepare('PRAGMA application_id').get().application_id !== 0x4c4d4644)) {
+      throw new Error('Unsupported manual feed database version.');
+    }
     const store = initializeManualFeedStore(database);
     const current = fs.lstatSync(file);
     if (!safeFile(current) || opened.dev !== current.dev || opened.ino !== current.ino) throw new Error('Unsafe manual feed file.');
@@ -498,4 +565,4 @@ const openPrivateManualFeedStore = directory => {
   }
 };
 
-module.exports = { decodeCreate, decodeGoogleMembers, decodeEditableMembers, normalizeManualName, isManualFeedId, initializeManualFeedStore, openPrivateManualFeedStore };
+module.exports = { decodeCreate, decodeGoogleMembers, decodeEditableMembers, decodeRestoreEntries, normalizeManualName, isManualFeedId, initializeManualFeedStore, openPrivateManualFeedStore };

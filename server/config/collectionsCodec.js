@@ -490,11 +490,11 @@ function stateWithFeedTimestamp(state = {}, lastFeedUpdated) {
 
 /** Narrow strict edit seam in the existing owner. No broad serializer, dedupe or provider write.
  * Synchronous current-file merge/rename finishes before dispatch applies memory.
- * @typedef {{jsonPath:string, url?:string, collections:Record<string,unknown>, externalCollections?:Record<string,unknown>, googleProxy?:boolean, fsImpl?:typeof fs, savedExpected?:string, normalizeFeeds?:(feeds:CollectionSnapshot)=>CollectionSnapshot}} CurationFileOptions
+ * @typedef {{jsonPath:string, url?:string, collections:Record<string,unknown>, state?:PersistedStateInput, externalCollections?:Record<string,unknown>, googleProxy?:boolean, recovery?:boolean, recoveryGeneration?:string, fsImpl?:typeof fs, savedExpected?:string, normalizeFeeds?:(feeds:CollectionSnapshot)=>CollectionSnapshot}} CurationFileOptions
  */
 /** @param {CurationFileOptions & {url:string}} options
  */
-function readPhotoCuration({jsonPath, url, collections, externalCollections = {}, googleProxy = false, fsImpl = fs}) {
+function readPhotoCuration({jsonPath, url, collections, state, externalCollections = {}, googleProxy = false, recovery = false, recoveryGeneration = '', normalizeFeeds, fsImpl = fs}) {
   const { projectPhotoCuration } = require('../domain/photoCuration.js');
   let snapshot, raw;
   try { raw = fsImpl.readFileSync(jsonPath); snapshot = JSON.parse(raw.toString('utf8')); }
@@ -502,23 +502,109 @@ function readPhotoCuration({jsonPath, url, collections, externalCollections = {}
   if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)
     || !snapshot.feeds || typeof snapshot.feeds !== 'object' || Array.isArray(snapshot.feeds)
     || !Object.values(snapshot.feeds).every(Array.isArray)) throw new Error('Saved collections unavailable.');
-  return {snapshot, raw, current:projectPhotoCuration({url, collections, persisted:snapshot.feeds, externalCollections, googleProxy})};
+  const observed = projectPhotoCuration({url, collections, persisted:snapshot.feeds, externalCollections, googleProxy, recovery, recoveryGeneration});
+  // Recovery must not reserialize ambiguous or lossy JSON, or normalize away
+  // an existing saved field that a later ordinary full-snapshot save could erase.
+  const recoverySafe = !recovery || safeRecoveryDocument(raw) && preservesRecoveryFields(snapshot.feeds, normalizeFeeds);
+  const broadSafe = !recovery || preservesBroadSnapshot(snapshot, collections, state);
+  const current = !recoverySafe
+    ? {...observed,editable:false,reason:'Saved collections contain ambiguous or non-preservable data; recovery is unavailable.'}
+    : recovery && (!broadSafe || !matchingRecoveryFeeds(collections, snapshot.feeds, normalizeFeeds))
+      ? {...observed,editable:false,reason:'Runtime and saved collections differ. Resolve the existing writer before recovery.'}
+      : observed;
+  return {snapshot, raw, current, recoverySafe};
 }
+// Broad saves reserialize managed fields, while opaque extensions retain their raw bytes.
+const safeJsonDocument = (raw, managedOnly = false) => {
+  try {
+    const text = new TextDecoder('utf-8', {fatal:true}).decode(raw), errors = [];
+    const root = parseTree(text, errors, {disallowComments:true,allowTrailingComma:false});
+    const valid = (node, atRoot = false) => {
+      if (node.type === 'number') return text.slice(node.offset,node.offset + node.length) === JSON.stringify(node.value);
+      if (node.type === 'array') return (node.children || []).every(child => valid(child));
+      if (node.type !== 'object') return true;
+      const keys = new Set();
+      return (node.children || []).every(property => {
+        const [key,value] = property.children || [];
+        if (!key || !value || typeof key.value !== 'string') return false;
+        if (atRoot && managedOnly && !isOwnedSnapshotKey(key.value)) return true;
+        if (keys.has(key.value)) return false;
+        keys.add(key.value); return valid(value);
+      });
+    };
+    return errors.length === 0 && root?.type === 'object' && valid(root,true);
+  } catch { return false; }
+};
+const safeRecoveryDocument = raw => safeJsonDocument(raw);
+const preservesRecoveryFields = (feeds, normalizeFeeds) => {
+  const normalized = occurrenceRuntimeFeeds(feeds, normalizeFeeds);
+  if (!normalized) return false;
+  const equal = require('node:util').isDeepStrictEqual;
+  return Object.entries(feeds).every(([pool, rows]) => rows.every((row,index) =>
+    Object.keys(row).every(key => equal(row[key],normalized[pool]?.[index]?.[key]))));
+};
+// Check the actual broad-writer projection, not only a normalized comparison.
+const preservesBroadSnapshot = (saved, collections, state) => {
+  try {
+    const projected = JSON.parse(JSON.stringify(buildPersistedSnapshot(
+      collections, stateWithFeedTimestamp(state, saved.lastFeedUpdated ?? 0), saved.lastUpdated ?? 0)));
+    const equal = require('node:util').isDeepStrictEqual;
+    const retains = (source, target) => {
+      if (Array.isArray(source)) return Array.isArray(target) && source.length === target.length
+        && source.every((value,index) => retains(value,target[index]));
+      if (source && typeof source === 'object') return target && typeof target === 'object' && !Array.isArray(target)
+        && Object.keys(source).every(key => Object.hasOwn(target,key) && retains(source[key],target[key]));
+      return equal(source,target);
+    };
+    return [...managedSnapshotKeys].filter(key => !['lastUpdated','lastFeedUpdated'].includes(key))
+      .every(key => !Object.hasOwn(saved,key) || Object.hasOwn(projected,key) && retains(saved[key],projected[key]));
+  } catch { return false; }
+};
+// ponytail: reuse the recovery writer's loss checks; do not inspect opaque extension payloads.
+const isSafeCrawlSnapshot = (raw, saved, collections, state, normalizeFeeds) =>
+  safeJsonDocument(raw, true) && preservesRecoveryFields(saved.feeds, normalizeFeeds)
+  && preservesBroadSnapshot(saved, collections, state);
+const hasDuplicateCollectionUrls = collections => dedupeCollections(collections).duplicatesRemoved;
+
+const matchingRecoveryFeeds = (runtime, saved, normalizeFeeds) => {
+  const normalizedRuntime = occurrenceRuntimeFeeds(runtime, normalizeFeeds);
+  const normalizedSaved = occurrenceRuntimeFeeds(saved, normalizeFeeds);
+  return normalizedRuntime !== null && normalizedSaved !== null
+    && require('node:util').isDeepStrictEqual(normalizedRuntime, normalizedSaved);
+};
 /** @param {CurationFileOptions} options @param {import('../domain/photoCuration.js').CurationPayload} payload */
 function commitPhotoCuration(options, payload) {
   if (process.env.NODE_ENV === 'test') throw new Error('Curation persistence is disabled in test mode.');
   const { curationPatchRequest, decidePhotoCuration, patchCuratedRows, projectPhotoCuration, confirmCommittedPhotoCuration } = require('../domain/photoCuration.js');
   if (!curationPatchRequest(payload)) throw new Error('Invalid curation precondition or fields.');
-  const {snapshot, raw, current} = readPhotoCuration({...options, url:payload.url});
-  const recovered = !current.editable && confirmCommittedPhotoCuration({...options,url:payload.url,persisted:snapshot.feeds},payload);
+  const context = {...options, recovery:payload.patch.isBroken === false};
+  const {snapshot, raw, current, recoverySafe} = readPhotoCuration({...context, url:payload.url});
+  if (context.recovery && payload.expected.generation !== current.expected.generation) return {...current,conflict:true};
+  const patchedRuntime = patchCuratedRows(options.collections,payload.url,payload.patch);
+  const canReconcile = !context.recovery || matchingRecoveryFeeds(patchedRuntime,snapshot.feeds,options.normalizeFeeds)
+    && preservesBroadSnapshot(snapshot,patchedRuntime,options.state);
+  const recovered = recoverySafe && !current.editable && canReconcile && confirmCommittedPhotoCuration({...context,url:payload.url,persisted:snapshot.feeds},payload);
   if (recovered) return recovered; // Disk already committed; reconcile the planned memory without rewriting it.
   const decision = decidePhotoCuration(current, snapshot.feeds, payload);
   if (decision === 'conflict') return {...current, conflict:true};
   if (decision === 'confirmed') return current;
   const feeds = patchCuratedRows(snapshot.feeds, payload.url, payload.patch);
   try { writeCollectionsFile(options.jsonPath, serializeWithOpaqueExtensions(raw, snapshot, {...snapshot, feeds}) + '\n', options.fsImpl ?? fs); }
-  catch { throw new Error('Curation save not confirmed. Retry the identical edit before discarding its original observation.'); }
-  return projectPhotoCuration({url:payload.url, collections:patchCuratedRows(options.collections, payload.url, payload.patch), persisted:feeds});
+  catch {
+    // If rename succeeded but its acknowledgement failed, confirm the exact
+    // result immediately before another command can serialize stale runtime.
+    if (context.recovery) {
+      try {
+        const after = readPhotoCuration({...context,url:payload.url});
+        const exact = after.recoverySafe && matchingRecoveryFeeds(patchedRuntime,after.snapshot.feeds,options.normalizeFeeds)
+          && preservesBroadSnapshot(after.snapshot,patchedRuntime,options.state)
+          && confirmCommittedPhotoCuration({...context,url:payload.url,persisted:after.snapshot.feeds},payload);
+        if (exact) return exact;
+      } catch { /* Unconfirmed means keep the original request; never guess. */ }
+    }
+    throw new Error('Curation save not confirmed. Retry the identical edit before discarding its original observation.');
+  }
+  return projectPhotoCuration({...context,url:payload.url, collections:patchCuratedRows(options.collections, payload.url, payload.patch), persisted:feeds});
 }
 
 /** Normalize only when every saved row retains its position. Missing default
@@ -611,12 +697,23 @@ function localAssignmentTree(text, tree, feeds, target) {
         if (!require('../domain/manualFeedIdentity.js').isManualReference({source:'local',id}) || seen.has(id)) return null;
         seen.add(id);
       }
-      if (pool.name===target.pool && index===target.index && row.url===target.url) {
+      if (target && pool.name===target.pool && index===target.index && row.url===target.url) {
         targetNode=nodes[index]; targetIdProperty=ids[0] ?? null;
       }
     }
   }
-  return targetNode ? {targetNode,targetIdProperty} : null;
+  return target ? (targetNode ? {targetNode,targetIdProperty} : null) : {targetNode:null,targetIdProperty:null};
+}
+
+/** Check raw identity-bearing collection paths before an automatic crawl save.
+ * No source or feed is changed; invalid UTF-8 and duplicate identities refuse. */
+function isValidLocalReferenceTree(raw, feeds) {
+  if (!Buffer.isBuffer(raw)) return false;
+  try {
+    const text=new TextDecoder('utf-8',{fatal:true}).decode(raw), errors=[];
+    const tree=parseTree(text,errors,{disallowComments:true,allowTrailingComma:false});
+    return errors.length===0 && Boolean(localAssignmentTree(text,tree,feeds,null));
+  } catch { return false; }
 }
 
 /** Synthetic-first reference owner. The caller must hold managed writer custody
@@ -723,29 +820,44 @@ function assignLocalReference(options, request) {
 }
 
 
-/** Prepare one explicitly selected, unique local occurrence for a manual feed.
- * The caller owns the process writer lock and supplies the complete external
- * owner observation plus the SQLite inventory callback. No feed is created.
- * @param {any} options @param {{url:string,pool:string}} selection */
+/** Prepare one local occurrence for a manual feed. Duplicates require an
+ * explicit current row and raw-document observation. The caller owns the
+ * process writer lock and supplies the complete external owner observation
+ * plus the SQLite inventory callback. No feed is created.
+ * @param {any} options @param {{url:string,pool:string,occurrence?:{index:number,expected:string,savedExpected:string,rawExpected:string}}} selection */
 function prepareLocalReference(options, selection) {
   const { isDeepStrictEqual } = require('node:util');
   const { randomUUID } = require('node:crypto');
   const { isManualFeedId, resolveManualMembers } = require('../domain/manualFeedIdentity.js');
   const { observeOccurrence, observeSavedDocument } = require('../domain/occurrenceCuration.js');
+  const occurrence=selection?.occurrence;
   if (!selection || typeof selection.url !== 'string' || !selection.url.trim()
     || selection.url.length > 8192 || typeof selection.pool !== 'string' || !selection.pool
-    || selection.pool.length > 1024 || Object.keys(selection).some(key => !['url','pool'].includes(key))
+    || selection.pool.length > 1024 || Object.keys(selection).some(key => !['url','pool','occurrence'].includes(key))
+    || (options?.existingOnly === true && occurrence !== undefined)
+    || (occurrence !== undefined && (!occurrence || typeof occurrence !== 'object' || Array.isArray(occurrence)
+      || Object.keys(occurrence).some(key => !['index','expected','savedExpected','rawExpected'].includes(key))
+      || !Number.isSafeInteger(occurrence.index) || occurrence.index < 0
+      || ![occurrence.expected,occurrence.savedExpected,occurrence.rawExpected]
+        .every(value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value))))
     || options?.externalSourcesComplete !== true || typeof options.withLocalReferenceInventory !== 'function') return null;
   return options.withLocalReferenceInventory(referenceInventory => {
     const {snapshot, raw, current} = readPhotoCuration({...options, url:selection.url});
     if (!current.editable || !Buffer.isBuffer(raw)) return null;
     const matches = Object.entries(snapshot.feeds).flatMap(([pool,rows]) =>
       rows.flatMap((row,index) => row?.url === selection.url ? [{pool,index}] : []));
-    if (matches.length !== 1 || matches[0].pool !== selection.pool) return null;
-    const {pool,index} = matches[0], row = snapshot.feeds[pool][index];
+    const selected = occurrence === undefined
+      ? (matches.length === 1 && matches[0].pool === selection.pool ? matches[0] : null)
+      : matches.find(row => row.pool === selection.pool && row.index === occurrence.index);
+    if (!selected) return null;
+    const {pool,index} = selected, row = snapshot.feeds[pool][index], target = {url:selection.url,pool,index};
     const saved = occurrenceRuntimeFeeds(snapshot.feeds, options.normalizeFeeds);
     const runtime = occurrenceRuntimeFeeds(options.collections, options.normalizeFeeds);
     if (!saved || !runtime || !isDeepStrictEqual(saved,runtime)) return null;
+    if (occurrence !== undefined && (!isValidLocalReferenceTree(raw,snapshot.feeds)
+      || observeOccurrence(options.collections,target) !== occurrence.expected
+      || observeOccurrence(snapshot.feeds,target) !== occurrence.savedExpected
+      || observeSavedDocument(raw) !== occurrence.rawExpected)) return null;
     // ponytail: an existing, unique ID can be reused after an interrupted flow.
     if (row.localReferenceId !== undefined) {
       const id = row.localReferenceId;
@@ -756,7 +868,6 @@ function prepareLocalReference(options, selection) {
     }
     // ponytail: removal observes existing identity; it must never assign one.
     if (options.existingOnly === true) return null;
-    const target = {url:selection.url,pool,index};
     const request = {...target,id:randomUUID(),expected:observeOccurrence(options.collections,target),
       savedExpected:observeSavedDocument(raw)};
     let result;
@@ -771,6 +882,9 @@ function prepareLocalReference(options, selection) {
 
 module.exports = {
   readPhotoCuration,
+  isValidLocalReferenceTree,
+  isSafeCrawlSnapshot,
+  hasDuplicateCollectionUrls,
   commitPhotoCuration,
   commitOccurrenceCuration,
   occurrenceRuntimeFeeds,

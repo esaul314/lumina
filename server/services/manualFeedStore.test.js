@@ -254,6 +254,27 @@ test('private owner creates mode-0600 database and reopens the same membership',
   } finally { second.close(); }
 });
 
+test('existing-only private observation does not create or initialize a store', t => {
+  const { openPrivateManualFeedStore } = require('./manualFeedStore.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-manual-existing-'));
+  const file = path.join(dir, 'manual-feeds.sqlite3');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  assert.equal(openPrivateManualFeedStore(dir, {existingOnly:true}), null);
+  assert.deepEqual(fs.readdirSync(dir), []);
+  fs.writeFileSync(file + '-wal', 'sidecar', {mode:0o600});
+  assert.throws(() => openPrivateManualFeedStore(dir, {existingOnly:true}), /ENOENT|unavailable/i);
+  assert.equal(fs.existsSync(file), false, 'an orphan sidecar is not proof of an empty store');
+  fs.unlinkSync(file + '-wal');
+  fs.writeFileSync(file, '', {mode:0o600});
+  assert.throws(() => openPrivateManualFeedStore(dir, {existingOnly:true}), /Unsupported/);
+  assert.equal(fs.statSync(file).size, 0, 'an unowned empty database is not initialized');
+  fs.unlinkSync(file);
+  const first = openPrivateManualFeedStore(dir), made = first.create(sample(), allowFixtureSources);
+  first.close();
+  const observed = openPrivateManualFeedStore(dir, {existingOnly:true});
+  try { assert.deepEqual(observed.read(made.id).members, sample().members); } finally { observed.close(); }
+});
+
 test('private owner refuses unsafe directories without changing their permissions', t => {
   const { openPrivateManualFeedStore } = require('./manualFeedStore.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-manual-dir-'));
@@ -696,6 +717,17 @@ test('feed deletion refuses an async selection check without an unhandled reject
   assert.deepEqual(store.read(made.id), before);
 });
 
+test('reserved source inventory separates shared local and Google references',t=>{
+  const {db,store}=fixture(t), input=sample();
+  store.create(input,allowFixtureSources);
+  store.create({...input,requestId:'1d850243-3496-41ed-872b-33845b0980e2',name:'Another set',
+    members:[{source:'local',id:'local-1'},{source:'google',id:'local-1'}]},allowFixtureSources);
+  const before=db.prepare('SELECT total_changes() AS count').get().count;
+  store.withReferenceInventory(inventory=>assert.deepEqual(inventory,
+    {status:'available',complete:true,localIds:['local-1'],googleIds:['google-1','local-1']}));
+  assert.equal(db.prepare('SELECT total_changes() AS count').get().count,before);
+});
+
 test('reserved local-reference inventory includes shared and missing members, not Google IDs',t=>{
   const {db,store}=fixture(t), input=sample();
   store.create(input,allowFixtureSources);
@@ -962,10 +994,10 @@ test('missing local replacement preserves ordinal, other references and disabled
   const made=store.create({requestId:randomUUID(),name:'Full',members:[...others.slice(0,80),old,...others.slice(80)]},allowFixtureSources);
   const before=store.read(made.id), revision=store.readPlaybackControl(made.id).revision;
   let checked=false;
-  const result=store.replaceMissingLocal(made.id,old,replacement,revision,(a,b)=>{checked=true;assert.deepEqual([a,b],[old,replacement]);return true;});
+  const result=store.replaceMissing(made.id,old,replacement,revision,(a,b)=>{checked=true;assert.deepEqual([a,b],[old,replacement]);return true;});
   assert.equal(checked,true);assert.equal(result.position,81);assert.equal(result.total,200);
   assert.deepEqual(store.read(made.id),{...before,members:before.members.map(member=>member.id===old.id ? replacement : member)});
-  assert.throws(()=>store.replaceMissingLocal(made.id,replacement,old,revision,()=>true),{code:'playback-conflict'});
+  assert.throws(()=>store.replaceMissing(made.id,replacement,old,revision,()=>true),{code:'playback-conflict'});
 });
 
 test('missing local replacement refuses collisions and validator failure without a partial write', t => {
@@ -973,12 +1005,12 @@ test('missing local replacement refuses collisions and validator failure without
   const old={source:'local',id:randomUUID()}, existing={source:'local',id:randomUUID()}, replacement={source:'local',id:randomUUID()};
   const made=store.create({requestId:randomUUID(),name:'Small',members:[old,existing]},allowFixtureSources);
   const before=store.read(made.id), revision=store.readPlaybackControl(made.id).revision;
-  assert.throws(()=>store.replaceMissingLocal(made.id,old,existing,revision,()=>true),{code:'member-conflict'});
-  assert.throws(()=>store.replaceMissingLocal(made.id,old,replacement,revision,()=>false),{code:'preview-conflict'});
-  assert.throws(()=>store.replaceMissingLocal(made.id,old,old,revision,()=>true),{code:'invalid'});
+  assert.throws(()=>store.replaceMissing(made.id,old,existing,revision,()=>true),{code:'member-conflict'});
+  assert.throws(()=>store.replaceMissing(made.id,old,replacement,revision,()=>false),{code:'preview-conflict'});
+  assert.throws(()=>store.replaceMissing(made.id,old,old,revision,()=>true),{code:'invalid'});
   assert.deepEqual(store.read(made.id),before);
   db.exec("CREATE TRIGGER reject_replace BEFORE UPDATE ON manual_feed_members BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;");
-  assert.throws(()=>store.replaceMissingLocal(made.id,old,replacement,revision,()=>true),/fixture failure/);
+  assert.throws(()=>store.replaceMissing(made.id,old,replacement,revision,()=>true),/fixture failure/);
   assert.deepEqual(store.read(made.id),before);
 });
 
@@ -987,7 +1019,114 @@ test('missing local replacement rejects asynchronous validation and contains rej
   const old={source:'local',id:randomUUID()},replacement={source:'local',id:randomUUID()};
   const made=store.create({requestId:randomUUID(),name:'Async',members:[old]},allowFixtureSources);
   const revision=store.readPlaybackControl(made.id).revision;
-  assert.throws(()=>store.replaceMissingLocal(made.id,old,replacement,revision,()=>Promise.reject(new Error('private'))),{code:'preview-conflict'});
+  assert.throws(()=>store.replaceMissing(made.id,old,replacement,revision,()=>Promise.reject(new Error('private'))),{code:'preview-conflict'});
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(store.read(made.id).members,[old]);
+});
+
+
+test('missing Google replacement keeps position and refuses cross-source or duplicate changes', t => {
+  const {randomUUID}=require('node:crypto'),{store}=fixture(t);
+  const old={source:'google',id:'missing-google'},replacement={source:'google',id:'chosen-google'};
+  const other=Array.from({length:199},(_,i)=>({source:'google',id:'g-'+i}));
+  const made=store.create({requestId:randomUUID(),name:'Google full',members:[...other.slice(0,80),old,...other.slice(80)]},allowFixtureSources);
+  const before=store.read(made.id),revision=store.readPlaybackControl(made.id).revision;
+  assert.throws(()=>store.replaceMissing(made.id,old,other[0],revision,()=>true),{code:'member-conflict'});
+  assert.throws(()=>store.replaceMissing(made.id,old,{source:'local',id:randomUUID()},revision,()=>true),{code:'invalid'});
+  assert.throws(()=>store.replaceMissing(made.id,old,replacement,revision,()=>false),{code:'preview-conflict'});
+  assert.deepEqual(store.read(made.id),before);
+  const result=store.replaceMissing(made.id,old,replacement,revision,(a,b)=>{
+    assert.deepEqual([a,b],[old,replacement]);return true;
+  });
+  assert.equal(result.position,81);assert.equal(result.total,200);
+  assert.deepEqual(store.read(made.id),{...before,members:before.members.map(member=>member.id===old.id ? replacement : member)});
+  assert.throws(()=>store.replaceMissing(made.id,replacement,old,revision,()=>true),{code:'playback-conflict'});
+});
+
+test('restore removed references returns exact original order and preserves other feed fields', t => {
+  const {store}=fixture(t), input={...sample(),members:[
+    {source:'google',id:'g1'},{source:'local',id:'g1'},
+    {source:'google',id:'g2'},{source:'google',id:'g3'}]};
+  const made=store.create(input,allowFixtureSources), initial=store.readPlaybackControl(made.id);
+  const enabled=store.setPlaybackControl(made.id,true,initial.revision,allowFixtureSources);
+  const before=store.read(made.id), removed=store.removeMembers(made.id,[input.members[0],input.members[3]],enabled.revision);
+  const entries=[{member:input.members[0],position:1},{member:input.members[3],position:4}], copy=structuredClone(entries);
+  let validation;
+  const result=store.restoreMembers(made.id,entries,removed.revision,(members,saved)=>{validation={members,saved};return true;});
+  assert.deepEqual({id:result.id,restored:result.restored,total:result.total},{id:made.id,restored:2,total:4});
+  assert.deepEqual(store.read(made.id),before);
+  assert.deepEqual(validation.members,[input.members[0],input.members[3]]);
+  assert.deepEqual(validation.saved.members,[input.members[1],input.members[2]]);
+  assert.deepEqual(entries,copy); assert.notEqual(result.revision,removed.revision);
+  assert.throws(()=>store.restoreMembers(made.id,entries,removed.revision,allowFixtureSources),{code:'playback-conflict'});
+});
+
+test('restore removed references rejects malformed order, duplicates, stale revisions and refused sources', t => {
+  const {store}=fixture(t), input={...sample(),members:[{source:'google',id:'g1'},{source:'google',id:'g2'},{source:'google',id:'g3'}]};
+  const made=store.create(input,allowFixtureSources),old=store.readPlaybackControl(made.id).revision;
+  const removed=store.removeMembers(made.id,[input.members[0],input.members[2]],old), before=store.read(made.id);
+  const entries=[{member:input.members[0],position:1},{member:input.members[2],position:3}];
+  assert.throws(()=>store.restoreMembers(made.id,entries,old,allowFixtureSources),{code:'playback-conflict'});
+  for(const invalid of [[],[{member:input.members[0],position:0}],[{member:input.members[0],position:4}],
+    [{member:input.members[0],position:1},{member:input.members[2],position:1}],
+    [{member:input.members[0],position:3},{member:input.members[2],position:1}],
+    [{member:input.members[0],position:1},{member:input.members[0],position:2}],
+    [{member:input.members[0],position:1,extra:true}]]) {
+    assert.throws(()=>store.restoreMembers(made.id,invalid,removed.revision,allowFixtureSources));
+    assert.deepEqual(store.read(made.id),before);
+  }
+  assert.throws(()=>store.restoreMembers(made.id,entries,removed.revision,()=>false));
+  assert.deepEqual(store.read(made.id),before);
+});
+
+test('restore removed references rolls back every member if reinsertion fails', t => {
+  const {db,store}=fixture(t),input={...sample(),members:[{source:'google',id:'g1'},{source:'google',id:'g2'},{source:'google',id:'g3'}]};
+  const made=store.create(input,allowFixtureSources),rev=store.readPlaybackControl(made.id).revision;
+  const removed=store.removeMembers(made.id,[input.members[0]],rev),before=store.read(made.id);
+  db.exec("CREATE TRIGGER reject_restore BEFORE INSERT ON manual_feed_members WHEN NEW.ordinal=1 BEGIN SELECT RAISE(ABORT, 'injected restore failure'); END;");
+  assert.throws(()=>store.restoreMembers(made.id,[{member:input.members[0],position:1}],removed.revision,allowFixtureSources),/injected restore failure/);
+  assert.deepEqual(store.read(made.id),before);
+  assert.notEqual(store.readPlaybackControl(made.id).revision,removed.revision,'failed writes conservatively invalidate the receipt');
+});
+
+test('restore respects capacity and refuses a reference already in the feed', t => {
+  const {store}=fixture(t),members=Array.from({length:200},(_,i)=>({source:'google',id:'capacity-'+i}));
+  const made=store.create({...sample(),members},allowFixtureSources),rev=store.readPlaybackControl(made.id).revision;
+  const removed=store.removeMembers(made.id,[members[123]],rev);
+  const restored=store.restoreMembers(made.id,[{member:members[123],position:124}],removed.revision,allowFixtureSources);
+  assert.equal(restored.total,200);assert.deepEqual(store.read(made.id).members,members);
+  assert.throws(()=>store.restoreMembers(made.id,[{member:{source:'google',id:'extra'},position:1}],restored.revision,allowFixtureSources),{code:'member-limit'});
+  const removedAgain=store.removeMembers(made.id,[members[123]],restored.revision);
+  assert.throws(()=>store.restoreMembers(made.id,[{member:members[0],position:1}],removedAgain.revision,allowFixtureSources),{code:'member-conflict'});
+  assert.equal(store.read(made.id).members.length,199);
+});
+
+test('reserved inventory composes read-only feed observations under the same admission', t => {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-review-inventory-'));
+  const first=new DatabaseSync(path.join(dir,'feeds.sqlite3')), second=new DatabaseSync(path.join(dir,'feeds.sqlite3'));
+  t.after(()=>{second.close();first.close();fs.rmSync(dir,{recursive:true,force:true});});
+  second.exec('PRAGMA busy_timeout=0');
+  const store=initializeManualFeedStore(first);
+  const a=store.create({...sample(),name:'First'},allowFixtureSources);
+  const b=store.create({...sample(),requestId:'1d850243-3496-41ed-872b-33845b0980e2',name:'Second',members:[{source:'google',id:'google-1'}]},allowFixtureSources);
+  store.setPlaybackControl(b.id,true,store.readPlaybackControl(b.id).revision,()=>true);
+  const before=first.prepare('SELECT total_changes() AS count').get().count;
+  let escapedReader;
+  const seen=store.withReferenceInventory((inventory,reader)=>{
+    escapedReader=reader;
+    assert.deepEqual(inventory.googleIds,['google-1']);
+    assert.deepEqual(Object.keys(reader).sort(),['list','read']);
+    const list=reader.list();assert.equal(list.complete,true);
+    assert.throws(()=>second.exec('BEGIN IMMEDIATE'),/locked|busy/i);
+    return list.feeds.map(feed=>reader.read(feed.id));
+  });
+  assert.deepEqual(seen.map(feed=>({name:feed.name,enabled:feed.playbackEnabled,members:feed.members})),[
+    {name:'First',enabled:false,members:sample().members},
+    {name:'Second',enabled:true,members:[{source:'google',id:'google-1'}]}
+  ]);
+  assert.equal(first.prepare('SELECT total_changes() AS count').get().count,before);
+  assert.throws(()=>escapedReader.list(),/admission ended/);
+  assert.throws(()=>escapedReader.read(a.id),/admission ended/);
+  second.exec('BEGIN IMMEDIATE');second.exec('ROLLBACK');
+  assert.equal(store.read(a.id).name,'First');
 });

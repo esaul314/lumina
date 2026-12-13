@@ -5,13 +5,17 @@ const {compileFunction}=require('node:vm'),{createRequire}=require('node:module'
 const filename=path.join(__dirname,'googlePhotos.js');
 const source=fs.readFileSync(filename,'utf8');
 const bytes=Buffer.from('Fixture media bytes');
-function fixture(t,{manualFeeds=false,nodeEnv='isolated-media-fixture',serviceSource=source,tokensState={accessToken:'fixture-access',expiry:Number.MAX_SAFE_INTEGER},onOpen=()=>{},disableDeadline=false,deadlineMs=40,ioEffects={},fetchImpl=async()=>({ok:true,arrayBuffer:async()=>bytes,headers:{get:()=> 'image/jpeg'}})}={}){
+const digestOf=value=>require('node:crypto').createHash('sha256').update(value).digest('hex');
+const oldImageDigest=digestOf('old-image');
+const emptyReferenceInventory=callback=>callback({status:'available',complete:true,localIds:[],googleIds:[]});
+function fixture(t,{envValues={},manualFeeds=false,nodeEnv='isolated-media-fixture',serviceSource=source,tokensState={accessToken:'fixture-access',expiry:Number.MAX_SAFE_INTEGER},onOpen=()=>{},disableDeadline=false,deadlineMs=40,ioEffects={},fsSafeImpl=null,persistImpl=()=>assert.fail('Unexpected credential write'),fetchImpl=async()=>({ok:true,arrayBuffer:async()=>bytes,headers:{get:()=> 'image/jpeg'}})}={}){
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-media-containment-'));
   const media=path.join(directory,'google_photos_media'),cache=path.join(directory,'google_photos_cache.json');
   fs.mkdirSync(media);fs.writeFileSync(cache,'[]');
-  const calls=[],io=[],warnings=[],descriptors=new Map(),timers=new Set();
+  const calls=[],io=[],warnings=[],errors=[],descriptors=new Map(),timers=new Set();
   const schedule=(fn,delay)=>{
-    const timer=setTimeout(()=>{timers.delete(timer);fn();},delay===15000?(disableDeadline?10000:deadlineMs):delay);
+    const scaled=delay===15000?deadlineMs:delay===60000?deadlineMs*4:delay;
+    const timer=setTimeout(()=>{timers.delete(timer);fn();},disableDeadline && [15000,60000].includes(delay)?10000:scaled);
     timers.add(timer);return timer;
   };
   const cancel=timer=>{clearTimeout(timer);timers.delete(timer);};
@@ -30,22 +34,23 @@ function fixture(t,{manualFeeds=false,nodeEnv='isolated-media-fixture',serviceSo
       return result;
     };
   }
-  fixtureFs.fstatSync=fd=>{inside(fd);return fs.fstatSync(fd);};
+  fixtureFs.fstatSync=(fd,...args)=>{inside(fd);return fs.fstatSync(fd,...args);};
+  fixtureFs.readSync=(fd,...args)=>{const file=inside(fd);io.push(['readSync',file]);return fs.readSync(fd,...args);};
   fixtureFs.ftruncateSync=(fd,length)=>{inside(fd);return fs.ftruncateSync(fd,length);};
   fixtureFs.closeSync=fd=>{inside(fd);try{return fs.closeSync(fd);}finally{descriptors.delete(fd);}};
   const moduleFixture={exports:{}},nativeRequire=createRequire(filename);
   compileFunction(serviceSource+'\n;tokens='+JSON.stringify(tokensState)+';',
     ['module','require','__dirname','process','fetch','console','setTimeout','clearTimeout'],{filename})(
-    moduleFixture,name=>name==='fs'?fixtureFs:name==='../config/env.js'
-      ?{readEnvVar:()=>'',persistEnvVars:()=>assert.fail('Unexpected credential write')}:nativeRequire(name),
+    moduleFixture,name=>name==='fs'?fixtureFs:name==='@openclaw/fs-safe'&&fsSafeImpl?fsSafeImpl:name==='../config/env.js'
+      ?{readEnvVar:key=>envValues[key]??'',persistEnvVars:persistImpl}:nativeRequire(name),
     __dirname,{env:{NODE_ENV:nodeEnv,LUMINA_GOOGLE_PHOTOS_CACHE_PATH:cache,...(manualFeeds?{LUMINA_MANUAL_FEEDS_DIR:directory}:{})}},
     (...args)=>{calls.push(args);return fetchImpl(...args);},
-    {log(){},warn:(...args)=>warnings.push(args),error(){}},schedule,cancel);
+    {log(){},warn:(...args)=>warnings.push(args),error:(...args)=>errors.push(args)},schedule,cancel);
   t.after(()=>{
     try{assert.equal(timers.size,0,'Content timers released');assert.equal(descriptors.size,0,'Owned descriptors released');}
     finally{timers.forEach(clearTimeout);descriptors.forEach((_file,fd)=>fs.closeSync(fd));fs.rmSync(directory,{recursive:true,force:true});}
   });
-  return {...moduleFixture.exports,directory,media,cache,calls,io,warnings,descriptors,timers};
+  return {...moduleFixture.exports,directory,media,cache,calls,io,warnings,errors,descriptors,timers};
 }
 
 test('non-mock media lazy download preserves content type and caches bytes',async t=>{
@@ -189,12 +194,12 @@ test('null/throwing batch items and network rejection do not stop later valid re
   assert.deepEqual(fs.readFileSync(path.join(f.media,'later.jpg')),bytes);
 });
 
-async function proxyServer(t,f,{routeSource}={}){
+async function proxyServer(t,f,{routeSource,googleRedirectUri='http://127.0.0.1:12345/api/auth/google/callback'}={}){
   const routesFile=path.resolve(__dirname,'../routes.js'),nativeRequire=createRequire(routesFile),moduleFixture={exports:{}};
   compileFunction(routeSource??fs.readFileSync(routesFile,'utf8'),['module','require'],{filename:routesFile})(
     moduleFixture,name=>name==='./services/googlePhotos.js'?f:name==='./services/weather.js'?{}:nativeRequire(name));
   const app=require('express')();
-  moduleFixture.exports({app,state:{},collections:{},getWeatherData:()=>null,setWeatherData(){}});
+  moduleFixture.exports({app,state:{},collections:{},getWeatherData:()=>null,setWeatherData(){},googleRedirectUri});
   const server=http.createServer(app);
   t.after(async()=>{const stopped=new Promise(resolve=>server.close(resolve));server.closeAllConnections();await stopped;});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -795,11 +800,285 @@ test('manual-feed real refresh repairs a unique source without collapsing other 
   fs.writeFileSync(f.cache,JSON.stringify(rows));
   await assert.rejects(f.refreshCachedMediaItem('DUP'),/ambiguous/);
   assert.equal(f.calls.length,0);
-  const repaired=await f.refreshCachedMediaItem('REPAIR');
+  const {row:repaired,superseded}=await f.refreshCachedMediaItem('REPAIR');assert.equal(superseded,false);
   assert.equal(repaired.rating,4);assert.equal(repaired.loved,true);
   const saved=JSON.parse(fs.readFileSync(f.cache,'utf8'));
   assert.deepEqual(saved.slice(0,2),rows.slice(0,2));assert.equal(saved[2].rating,4);assert.equal(saved[2].loved,true);
   assert.equal(saved[2].isBroken,true);assert.equal(saved[2].custom,'keep');assert.equal(f.calls.length,1);
+});
+
+for (const manualFeeds of [false,true]) {
+  test(`Google refresh rejects duplicate matching Picker IDs without applying a provider row (manual feeds=${manualFeeds})`,async t=>{
+    const exposing=source.replace('module.exports = {','module.exports = { refreshCachedMediaItem,');
+    assert.notEqual(exposing,source);
+    const f=fixture(t,{manualFeeds,nodeEnv:'test',serviceSource:exposing,fetchImpl:async()=>({
+      ok:true,json:async()=>({mediaItems:[
+        {id:'OTHER',baseUrl:'https://lh3.googleusercontent.com/other'},
+        {id:'ROW',baseUrl:'https://lh3.googleusercontent.com/first'},
+        {id:'ROW',baseUrl:'https://lh3.googleusercontent.com/second'}
+      ]})
+    })});
+    const before=JSON.stringify([{id:'ROW',googlePickerSessionId:'fixture-session',
+      googleBaseUrl:'https://lh3.googleusercontent.com/old',rating:8,loved:true}]);
+    fs.writeFileSync(f.cache,before);
+    const writes=f.io.filter(([method])=>method==='writeFileSync'||method==='renameSync').length;
+    await assert.rejects(f.refreshCachedMediaItem('ROW'),/Duplicate selected media identity/);
+    assert.equal(fs.readFileSync(f.cache,'utf8'),before,'no Picker row is applied');
+    assert.equal(f.io.filter(([method])=>method==='writeFileSync'||method==='renameSync').length,writes);
+    assert.equal(f.calls.length,1,'the actual isolated Picker listing was read');
+  });
+}
+
+for (const manualFeeds of [false,true]) {
+  test(`ambiguous Picker refresh cannot fall back to stale content (manual feeds=${manualFeeds})`,async t=>{
+    const f=fixture(t,{manualFeeds,nodeEnv:'test',fetchImpl:async url=>String(url).startsWith('https://photospicker.googleapis.com/')
+      ? {ok:true,json:async()=>({mediaItems:[{id:'ROW',baseUrl:'https://lh3.googleusercontent.com/first'},
+        {id:'ROW',baseUrl:'https://lh3.googleusercontent.com/second'}]})}
+      : {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes}});
+    const before=JSON.stringify([{id:'ROW',googlePickerSessionId:'fixture-session',
+      googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:1,rating:8}]);
+    fs.writeFileSync(f.cache,before);
+    await assert.rejects(f.fetchMediaItemBytes('ROW'),/Duplicate selected media identity/);
+    assert.equal(f.calls.length,1,'no cached-base or fallback content request');
+    assert.equal(fs.existsSync(path.join(f.media,'ROW.jpg')),false);
+    assert.equal(fs.readFileSync(f.cache,'utf8'),before);
+  });
+}
+
+test('a malformed trailing Picker row fails the refresh without applying the earlier match',async t=>{
+  const exposing=source.replace('module.exports = {','module.exports = { refreshCachedMediaItem,');
+  assert.notEqual(exposing,source);
+  const f=fixture(t,{manualFeeds:true,serviceSource:exposing,fetchImpl:async()=>({ok:true,json:async()=>({mediaItems:[
+    {id:'ROW',baseUrl:'https://lh3.googleusercontent.com/first'},null
+  ]})})});
+  const before=JSON.stringify([{id:'ROW',googlePickerSessionId:'fixture-session',rating:8}]);
+  fs.writeFileSync(f.cache,before);
+  await assert.rejects(f.refreshCachedMediaItem('ROW'),/Invalid Picker media item/);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);
+});
+
+for (const manualFeeds of [false,true]) {
+  for (const [shape,rows] of [
+    ['null between duplicates',[{id:'ROW'},null,{id:'ROW'}]],
+    ['null after duplicates',[{id:'ROW'},{id:'ROW'},null]],
+    ['missing ID after match',[{id:'ROW'},{}]],
+    ['null ID without match',[{id:null}]],
+    ['numeric ID without match',[{id:42}]],
+    ['empty ID without match',[{id:''}]],
+    ['padded ID after match',[{id:'ROW'},{id:' ROW '}]]
+  ]) {
+    test(`malformed Picker rows cannot trigger content fallback (manual feeds=${manualFeeds}, ${shape})`,async t=>{
+      const f=fixture(t,{manualFeeds,nodeEnv:'test',fetchImpl:async url=>String(url).startsWith('https://photospicker.googleapis.com/')
+        ? {ok:true,json:async()=>({mediaItems:rows})}
+        : {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes}});
+      const before=JSON.stringify([{id:'ROW',googlePickerSessionId:'fixture-session',
+        googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:1,rating:8}]);
+      fs.writeFileSync(f.cache,before);
+      await assert.rejects(f.fetchMediaItemBytes('ROW'),error=>error.code==='GOOGLE_PICKER_IDENTITY_UNCERTAIN');
+      assert.equal(f.calls.length,1);assert.equal(fs.existsSync(path.join(f.media,'ROW.jpg')),false);
+      assert.equal(fs.readFileSync(f.cache,'utf8'),before);
+    });
+  }
+}
+
+test('a duplicate on final Picker retry rejects without a later content request',async t=>{
+  const f=fixture(t,{manualFeeds:true,nodeEnv:'test',fetchImpl:async url=>String(url).startsWith('https://photospicker.googleapis.com/')
+    ? {ok:true,json:async()=>({mediaItems:[{id:'ROW'},{id:'ROW'}]})}
+    : {ok:false,status:403}});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'ROW',googlePickerSessionId:'fixture-session',
+    googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:Date.now()}]));
+  await assert.rejects(f.fetchMediaItemBytes('ROW'),error=>error.code==='GOOGLE_PICKER_IDENTITY_UNCERTAIN');
+  assert.equal(f.calls.length,2,'one failed old-content request and one Picker listing');
+  assert.equal(fs.existsSync(path.join(f.media,'ROW.jpg')),false);
+});
+
+test('legacy media does not fall back to an older source after observing a newer one',async t=>{
+  let ready,release;const started=new Promise(resolve=>{ready=resolve;});const gate=new Promise(resolve=>{release=resolve;});
+  const f=fixture(t,{nodeEnv:'test',fetchImpl:async url=>{
+    if(String(url).startsWith('https://photospicker.googleapis.com/')){
+      ready();await gate;return {ok:true,json:async()=>({mediaItems:[{id:'ROW',baseUrl:'https://lh3.googleusercontent.com/ignored'}]})};
+    }
+    return String(url).includes('/new') ? {ok:false,status:404}
+      : {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes};
+  }});
+  const old={id:'ROW',googlePickerSessionId:'old-session',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:1};
+  fs.writeFileSync(f.cache,JSON.stringify([old]));const pending=f.fetchMediaItemBytes('ROW');await started;
+  const newer=JSON.stringify([{...old,googlePickerSessionId:'new-session',googleBaseUrl:'https://lh3.googleusercontent.com/new'}]);
+  fs.writeFileSync(f.cache,newer);release();
+  await assert.rejects(pending,/fetch failed \(404\)/);
+  assert.equal(f.calls.length,2);assert.ok(String(f.calls[1][0]).includes('/new'));
+  assert.equal(fs.existsSync(path.join(f.media,'ROW.jpg')),false);assert.equal(fs.readFileSync(f.cache,'utf8'),newer);
+});
+
+for(const manualFeeds of [false,true]) {
+  test(`delayed Google refresh retains newer curation (manual feeds=${manualFeeds})`,async t=>{
+    let release,ready;const started=new Promise(resolve=>{ready=resolve;});
+    const gate=new Promise(resolve=>{release=resolve;});
+    const exposing=source.replace('module.exports = {','module.exports = { refreshCachedMediaItem,');
+    const f=fixture(t,{manualFeeds,serviceSource:exposing,fetchImpl:async()=>{
+      ready();await gate;return {ok:true,json:async()=>({mediaItems:[{id:'ROW',baseUrl:'https://lh3.googleusercontent.com/refreshed',mimeType:'image/jpeg'}]})};
+    }});
+    fs.writeFileSync(f.cache,JSON.stringify([{id:'ROW',googlePickerSessionId:'fixture-session',
+      googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:1,
+      rating:3,loved:false,width:640,height:360,isBroken:true,custom:'retain'}]));
+    const pending=f.refreshCachedMediaItem('ROW');await started;
+    f.updateCachedMediaItemMetadata('ROW',{rating:8,loved:true,width:1920,height:1080});
+    release();const {row:result,superseded}=await pending;assert.equal(superseded,false);
+    const saved=JSON.parse(fs.readFileSync(f.cache,'utf8')).find(item=>item.id==='ROW');
+    assert.equal(saved.rating,8);assert.equal(saved.loved,true);assert.equal(saved.width,1920);assert.equal(saved.height,1080);
+    assert.equal(saved.isBroken,true);assert.equal(saved.custom,'retain');
+    assert.equal(saved.googleBaseUrl,'https://lh3.googleusercontent.com/refreshed');
+    assert.equal(result.rating,8);assert.equal(result.loved,true);assert.equal(f.calls.length,1);
+  });
+}
+
+for (const [initial,newer] of [[undefined,2560],[0,null]]) {
+  test(`delayed Google refresh preserves a newer raw width (${initial} to ${newer})`,async t=>{
+    let release,ready;const started=new Promise(resolve=>{ready=resolve;});const gate=new Promise(resolve=>{release=resolve;});
+    const exposing=source.replace('module.exports = {','module.exports = { refreshCachedMediaItem,');
+    const f=fixture(t,{manualFeeds:true,serviceSource:exposing,fetchImpl:async()=>{
+      ready();await gate;return {ok:true,json:async()=>({mediaItems:[{id:'ROW',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mediaFileMetadata:{width:'4000',height:'3000'}}}]})};
+    }});
+    const row={id:'ROW',googlePickerSessionId:'fixture-session',googleBaseUrl:'https://lh3.googleusercontent.com/old',rating:8};
+    if(initial!==undefined)row.width=initial;
+    fs.writeFileSync(f.cache,JSON.stringify([row]));const pending=f.refreshCachedMediaItem('ROW');await started;
+    f.updateCachedMediaItemMetadata('ROW',{width:newer});release();await pending;
+    assert.equal(JSON.parse(fs.readFileSync(f.cache,'utf8'))[0].width,newer);
+  });
+}
+
+for (const olderRows of [[],[{id:'ROW',baseUrl:'https://lh3.googleusercontent.com/a'},
+  {id:'ROW',baseUrl:'https://lh3.googleusercontent.com/b'}]]) {
+  test(`newer Google source wins over a ${olderRows.length ? 'duplicate' : 'missing'} older Picker response`,async t=>{
+    let release,ready;const started=new Promise(resolve=>{ready=resolve;});const gate=new Promise(resolve=>{release=resolve;});
+    const exposing=source.replace('module.exports = {','module.exports = { refreshCachedMediaItem,');
+    const f=fixture(t,{manualFeeds:true,serviceSource:exposing,fetchImpl:async()=>{ready();await gate;return {ok:true,json:async()=>({mediaItems:olderRows})};}});
+    const old={id:'ROW',googlePickerSessionId:'old-session',googleBaseUrl:'https://lh3.googleusercontent.com/old',rating:8};
+    fs.writeFileSync(f.cache,JSON.stringify([old]));const pending=f.refreshCachedMediaItem('ROW');await started;
+    const newer=JSON.stringify([{...old,googlePickerSessionId:'new-session',googleBaseUrl:'https://lh3.googleusercontent.com/new'}]);
+    fs.writeFileSync(f.cache,newer);release();const {row:result,superseded}=await pending;assert.equal(superseded,true);
+    assert.equal(result.googleBaseUrl,'https://lh3.googleusercontent.com/new');assert.equal(fs.readFileSync(f.cache,'utf8'),newer);
+  });
+}
+
+test('delayed Google refresh does not recreate a removed cache row',async t=>{
+  let release,ready;const started=new Promise(resolve=>{ready=resolve;});const gate=new Promise(resolve=>{release=resolve;});
+  const exposing=source.replace('module.exports = {','module.exports = { refreshCachedMediaItem,');
+  const f=fixture(t,{manualFeeds:true,serviceSource:exposing,fetchImpl:async()=>{
+    ready();await gate;return {ok:true,json:async()=>({mediaItems:[{id:'ROW',baseUrl:'https://lh3.googleusercontent.com/stale'}]})};
+  }});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'ROW',googlePickerSessionId:'fixture-session',googleBaseUrl:'https://lh3.googleusercontent.com/old'}]));
+  const pending=f.refreshCachedMediaItem('ROW');await started;
+  fs.writeFileSync(f.cache,'[]');release();assert.deepEqual(await pending,{row:null,superseded:true,source:null});
+  assert.equal(fs.readFileSync(f.cache,'utf8'),'[]');
+});
+
+test('older Google refresh does not replace a newer source observation',async t=>{
+  let release,ready;const started=new Promise(resolve=>{ready=resolve;});const gate=new Promise(resolve=>{release=resolve;});
+  const exposing=source.replace('module.exports = {','module.exports = { refreshCachedMediaItem,');
+  const f=fixture(t,{manualFeeds:true,serviceSource:exposing,fetchImpl:async()=>{
+    ready();await gate;return {ok:true,json:async()=>({mediaItems:[{id:'ROW',baseUrl:'https://lh3.googleusercontent.com/stale'}]})};
+  }});
+  const initial={id:'ROW',googlePickerSessionId:'fixture-session',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:1,rating:3};
+  fs.writeFileSync(f.cache,JSON.stringify([initial]));const pending=f.refreshCachedMediaItem('ROW');await started;
+  const newer=JSON.stringify([{...initial,googleBaseUrl:'https://lh3.googleusercontent.com/newer',googleBaseUrlFetchedAt:2,rating:8}]);
+  fs.writeFileSync(f.cache,newer);release();const {row:result,superseded}=await pending;assert.equal(superseded,true);
+  assert.equal(result.googleBaseUrl,'https://lh3.googleusercontent.com/newer');assert.equal(result.rating,8);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),newer,'no stale source write');
+});
+
+test('out-of-order Google refreshes retain the newer response',async t=>{
+  const releases=[],started=[];const ready=()=>new Promise(resolve=>started.push(resolve));
+  const firstStarted=ready(),secondStarted=ready();let count=0;
+  const exposing=source.replace('module.exports = {','module.exports = { refreshCachedMediaItem,');
+  const f=fixture(t,{manualFeeds:true,serviceSource:exposing,fetchImpl:async()=>{
+    const index=count++;started[index]();await new Promise(resolve=>{releases[index]=resolve;});
+    return {ok:true,json:async()=>({mediaItems:[{id:'ROW',baseUrl:'https://lh3.googleusercontent.com/'+(index?'newer':'older')}]})};
+  }});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'ROW',googlePickerSessionId:'fixture-session',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:1,rating:8}]));
+  const first=f.refreshCachedMediaItem('ROW');await firstStarted;const second=f.refreshCachedMediaItem('ROW');await secondStarted;
+  releases[1]();assert.equal((await second).row.googleBaseUrl,'https://lh3.googleusercontent.com/newer');
+  const afterNewer=fs.readFileSync(f.cache,'utf8');releases[0]();
+  const firstResult=await first;assert.equal(firstResult.superseded,true);assert.equal(firstResult.row.googleBaseUrl,'https://lh3.googleusercontent.com/newer');
+  assert.equal(fs.readFileSync(f.cache,'utf8'),afterNewer);assert.equal(f.calls.length,2);
+});
+
+test('manual-feed refresh does not normalize an unknown saved permanent value',async t=>{
+  const exposing=source.replace('module.exports = {','module.exports = { refreshCachedMediaItem,');
+  const f=fixture(t,{manualFeeds:true,serviceSource:exposing,fetchImpl:async()=>({ok:true,json:async()=>({mediaItems:[{id:'ROW',baseUrl:'https://lh3.googleusercontent.com/refreshed'}]})})});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'ROW',googlePickerSessionId:'fixture-session',googleBaseUrl:'https://lh3.googleusercontent.com/old',loved:'unknown',rating:4}]));
+  await f.refreshCachedMediaItem('ROW');
+  const saved=JSON.parse(fs.readFileSync(f.cache,'utf8'))[0];assert.equal(saved.loved,'unknown');assert.equal(saved.rating,4);
+});
+
+// Repeated incoming identities are ambiguous, even if the rows look identical.
+for (const shape of ['identical-flat','conflicting-flat','conflicting-nested']) {
+  test('manual Picker rejects incoming duplicate IDs without writes ('+shape+')',async t=>{
+    const {DatabaseSync}=require('node:sqlite'),{randomUUID}=require('node:crypto');
+    const {initializeManualFeedStore}=require('./manualFeedStore.js');
+    const {createManualFeedService}=require('./manualFeedService.js');
+    const f=fixture(t,{manualFeeds:true}),db=new DatabaseSync(':memory:');t.after(()=>db.close());
+    const store=initializeManualFeedStore(db),reference={source:'google',id:'DUPLICATE'};
+    const created=store.create({requestId:randomUUID(),name:'Fixture',members:[reference]},()=>true);
+    const service=createManualFeedService({store,observeOwners:()=>({local:{status:'available',collections:{}},
+      google:{status:'available',items:f.getCachedMediaItemsForIdentity()}})});
+    const original={id:'DUPLICATE',googleBaseUrl:'https://lh3.googleusercontent.com/original',
+      googlePickerSessionId:'fixture-session',rating:8,loved:true,custom:'retained'};
+    fs.writeFileSync(f.cache,JSON.stringify([original]));
+    const media=path.join(f.media,'DUPLICATE.jpg');fs.writeFileSync(media,bytes);
+    const item=(baseUrl,createTime,width,height)=>{
+      const file={baseUrl,mimeType:'image/jpeg',mediaFileMetadata:{width,height}};
+      return shape==='conflicting-nested' ? {id:'DUPLICATE',createTime,mediaFile:file} : {id:'DUPLICATE',createTime,...file};
+    };
+    const first=item('https://lh3.googleusercontent.com/first','2010-01-01T00:00:00Z','640','480');
+    const second=shape==='identical-flat'?structuredClone(first)
+      :item('https://lh3.googleusercontent.com/second','2020-01-01T00:00:00Z','480','640');
+    const beforeChanges=db.prepare('SELECT total_changes() AS n').get().n;
+    const beforeCache=fs.readFileSync(f.cache,'utf8');
+    const beforeIo=f.io.length;let inventories=0,downloads=0;
+    await assert.rejects(f.syncGoogleAlbum('fixture-session',{
+      withReferenceInventory:callback=>{inventories++;return store.withReferenceInventory(callback);},
+      listMediaItems:async()=>({mediaItems:[{id:'UNIQUE',baseUrl:'https://lh3.googleusercontent.com/unique'},first,second]}),
+      downloadMediaItems:async()=>{downloads++;}
+    }),/Duplicate selected media identity/);
+    assert.equal(inventories,0,'reject before entering the writer admission');
+    assert.equal(downloads,0,'reject before starting a downloader');
+    assert.equal(f.io.length,beforeIo,'reject before cache or media I/O');
+    assert.equal(fs.readFileSync(f.cache,'utf8'),beforeCache);
+    assert.deepEqual(store.read(created.id).members,[reference]);
+    assert.equal(service.read(created.id).members[0].status,'resolved');
+    assert.equal(db.prepare('SELECT total_changes() AS n').get().n,beforeChanges);
+    assert.deepEqual(fs.readFileSync(media),bytes);assert.equal(f.calls.length,0);
+  });
+}
+
+test('manual Picker detects duplicate IDs across provider pages before cache or media effects',async t=>{
+  let page=0,downloads=0,inventories=0;
+  const f=fixture(t,{manualFeeds:true,fetchImpl:async()=>({ok:true,json:async()=>++page===1
+    ? {mediaItems:[{id:'PAGED',baseUrl:'https://lh3.googleusercontent.com/first'}],nextPageToken:'next'}
+    : {mediaItems:[{id:'PAGED',baseUrl:'https://lh3.googleusercontent.com/second'}]}})});
+  const before=JSON.stringify([{id:'PAGED',rating:8,googlePickerSessionId:'original-session'}]);
+  fs.writeFileSync(f.cache,before);const beforeIo=f.io.length;
+  await assert.rejects(f.syncGoogleAlbum('fixture-session',{
+    withReferenceInventory:()=>{inventories++;},downloadMediaItems:async()=>{downloads++;}
+  }),/Duplicate selected media identity/);
+  assert.equal(f.calls.length,2);assert.match(f.calls[1][0],/pageToken=next/);
+  assert.equal(inventories,0);assert.equal(downloads,0);assert.equal(f.io.length,beforeIo);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);
+});
+
+test('a unique refresh is not blocked by duplicate unrelated Picker items',async t=>{
+  const exposing=source.replace('module.exports = {','module.exports = { refreshCachedMediaItem,');
+  assert.notEqual(exposing,source);
+  const f=fixture(t,{manualFeeds:true,serviceSource:exposing,fetchImpl:async()=>({ok:true,json:async()=>({mediaItems:[
+    {id:'ROW',baseUrl:'https://lh3.googleusercontent.com/fresh'},
+    {id:'OTHER',baseUrl:'https://lh3.googleusercontent.com/a'},
+    {id:'OTHER',baseUrl:'https://lh3.googleusercontent.com/b'}
+  ]})})});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'ROW',googlePickerSessionId:'fixture-session',rating:8}]));
+  const {row,superseded}=await f.refreshCachedMediaItem('ROW');
+  assert.equal(superseded,false);assert.equal(row.googleBaseUrl,'https://lh3.googleusercontent.com/fresh');
+  assert.equal(JSON.parse(fs.readFileSync(f.cache,'utf8'))[0].rating,8);
 });
 
 test('manual-feed Picker sync preserves ambiguous rows while repairing a unique photo',async t=>{
@@ -808,7 +1087,7 @@ test('manual-feed Picker sync preserves ambiguous rows while repairing a unique 
     {id:'UNAVAILABLE',rating:2},{malformed:'retain'}];
   fs.writeFileSync(f.cache,JSON.stringify(rows));
   let cleaned=0,downloaded;
-  await f.syncGoogleAlbum('fixture-session',{
+  await f.syncGoogleAlbum('fixture-session',{withReferenceInventory:emptyReferenceInventory,
     now:new Date('2026-12-04T00:00:00Z'),
     listMediaItems:async()=>({mediaItems:[
       {id:'REPAIR',baseUrl:'https://lh3.googleusercontent.com/repaired',mimeType:'image/jpeg'},
@@ -832,12 +1111,37 @@ test('manual-feed Picker sync refuses a selected ambiguous ID without changing t
   const before=JSON.stringify([{id:'DUP',rating:8},{id:'DUP',rating:9},{id:'OTHER',rating:4}]);
   fs.writeFileSync(f.cache,before);
   let effects=0;
-  await assert.rejects(f.syncGoogleAlbum('fixture-session',{
+  await assert.rejects(f.syncGoogleAlbum('fixture-session',{withReferenceInventory:emptyReferenceInventory,
     listMediaItems:async()=>({mediaItems:[{id:'DUP',baseUrl:'https://lh3.googleusercontent.com/new'}]}),
     cleanMediaFiles:()=>{effects++;},downloadMediaItems:async()=>{effects++;}
   }),/ambiguous/);
   assert.equal(fs.readFileSync(f.cache,'utf8'),before);assert.equal(effects,0);
 });
+
+for (const manualFeeds of [false,true]) {
+  test(`pending reviewed source survives ordinary cache retention (manual feeds=${manualFeeds})`,async t=>{
+    const {associateReviewedGoogleSource,undoReviewedGoogleSource,GOOGLE_SOURCE_UNDO}=require('../domain/googleSourceReview.js');
+    const f=fixture(t,{manualFeeds});
+    const old={id:'PENDING',source:'google_photos',url:f.buildGooglePhotoProxyUrl('PENDING'),
+      googleBaseUrl:'https://lh3.googleusercontent.com/old',googlePickerSessionId:'old-session',
+      googleBaseUrlFetchedAt:1,addedAt:'2020-01-01T00:00:00.000Z',rating:7};
+    const pending=associateReviewedGoogleSource(old,{googleBaseUrl:'https://lh3.googleusercontent.com/new',
+      googlePickerSessionId:'new-session',googleBaseUrlFetchedAt:2},digestOf('old-photo'));
+    const ordinary=Array.from({length:13},(_,i)=>({id:`OTHER_${i}`,googleBaseUrl:`https://lh3.googleusercontent.com/${i}`,
+      addedAt:'2026-12-01T00:00:00.000Z'}));
+    fs.writeFileSync(f.cache,JSON.stringify([pending,...ordinary]));
+    fs.writeFileSync(path.join(f.media,'PENDING.jpg'),'old-photo');
+    await f.syncGoogleAlbum('fixture-session',{withReferenceInventory:emptyReferenceInventory,
+      now:new Date('2026-12-12T00:00:00Z'),poolPolicy:{maxPhotos:12,retentionDays:30},
+      listMediaItems:async()=>({mediaItems:[]}),downloadMediaItems:async()=>{}});
+    const saved=JSON.parse(fs.readFileSync(f.cache,'utf8'));
+    const kept=saved.find(item=>item.id==='PENDING');
+    assert.deepEqual(kept?.[GOOGLE_SOURCE_UNDO],pending[GOOGLE_SOURCE_UNDO]);
+    assert.equal(undoReviewedGoogleSource(kept)?.googleBaseUrl,old.googleBaseUrl);
+    assert.equal(fs.readFileSync(path.join(f.media,'PENDING.jpg'),'utf8'),'old-photo');
+    assert.ok(saved.some(item=>item.id.startsWith('OTHER_')),'ordinary retention still operates');
+  });
+}
 
 test('manual-feed sync applies retention to ordinary photos and retains unresolved evidence',async t=>{
   const f=fixture(t,{manualFeeds:true});
@@ -845,7 +1149,7 @@ test('manual-feed sync applies retention to ordinary photos and retains unresolv
   const anomalies=[{id:'DUP',rating:8},{id:'DUP',rating:9},{id:'UNAVAILABLE',rating:4}];
   fs.writeFileSync(f.cache,JSON.stringify([...ordinary,...anomalies]));
   let cleaned=0,downloaded;
-  await f.syncGoogleAlbum('fixture-session',{
+  await f.syncGoogleAlbum('fixture-session',{withReferenceInventory:emptyReferenceInventory,
     now:new Date('2026-12-04T00:00:00Z'),poolPolicy:{maxPhotos:12},
     listMediaItems:async()=>({mediaItems:[{id:'NEW',baseUrl:'https://lh3.googleusercontent.com/new'}]}),
     cleanMediaFiles:()=>{cleaned++;},downloadMediaItems:async items=>{downloaded=items;}
@@ -857,7 +1161,7 @@ test('manual-feed sync applies retention to ordinary photos and retains unresolv
   assert.equal(cleaned,0,'unresolved rows defer orphan cleanup');assert.equal(downloaded.length,12);
   // An explicit fixture repair clears the condition; no failure latch survives.
   fs.writeFileSync(f.cache,JSON.stringify(saved.filter(row=>!['DUP','UNAVAILABLE'].includes(row.id))));
-  await f.syncGoogleAlbum('fixture-session',{
+  await f.syncGoogleAlbum('fixture-session',{withReferenceInventory:emptyReferenceInventory,
     now:new Date('2026-12-04T00:00:00Z'),poolPolicy:{maxPhotos:12},
     listMediaItems:async()=>({mediaItems:[]}),
     cleanMediaFiles:()=>{cleaned++;},downloadMediaItems:async()=>{}
@@ -865,10 +1169,135 @@ test('manual-feed sync applies retention to ordinary photos and retains unresolv
   assert.equal(cleaned,1,'cleanup resumes after the underlying anomalies are repaired');
 });
 
+for (const loved of [false,true]) {
+  test(`manual-feed Google reference under cache retention (permanent=${loved})`,async t=>{
+    const {DatabaseSync}=require('node:sqlite'),{randomUUID}=require('node:crypto');
+    const {initializeManualFeedStore}=require('./manualFeedStore.js');
+    const {createManualFeedService}=require('./manualFeedService.js');
+    const f=fixture(t,{manualFeeds:true}),db=new DatabaseSync(':memory:');t.after(()=>db.close());
+    const store=initializeManualFeedStore(db),reference={source:'google',id:'REF_TARGET'};
+    const created=store.create({requestId:randomUUID(),name:'Fixture',members:[reference]},()=>true);
+    const service=createManualFeedService({store,observeOwners:()=>({local:{status:'available',collections:{}},
+      google:{status:'available',items:f.getCachedMediaItemsForIdentity()}})});
+    const row=(id,extra={})=>({id,googleBaseUrl:'https://lh3.googleusercontent.com/'+id,
+      addedAt:'2026-12-01T00:00:00.000Z',rating:7,loved:false,...extra});
+    const initial=[row('REF_TARGET',{loved}),...Array.from({length:12},(_,i)=>row('OTHER_'+i))];
+    fs.writeFileSync(f.cache,JSON.stringify(initial));
+    const mediaFile=path.join(f.media,'REF_TARGET.jpg');fs.writeFileSync(mediaFile,bytes);
+    assert.equal(service.read(created.id).members[0].status,'resolved');
+    const sync=items=>f.syncGoogleAlbum('fixture-session',{withReferenceInventory:store.withReferenceInventory,now:new Date('2026-12-10T00:00:00.000Z'),
+      poolPolicy:{maxPhotos:12,retentionDays:365},listMediaItems:async()=>({mediaItems:items}),downloadMediaItems:async()=>{}});
+    await sync([]);
+    const after=JSON.parse(fs.readFileSync(f.cache,'utf8'));
+    assert.deepEqual(store.read(created.id).members,[reference],'feed membership is not removed');
+    assert.equal(service.read(created.id).members[0].status,'resolved');
+    assert.equal(after.find(item=>item.id==='REF_TARGET').rating,7);
+    assert.equal(after.find(item=>item.id==='REF_TARGET').loved,loved, 'protection does not set permanent');
+    assert.equal(fs.existsSync(mediaFile),true,'referenced local media survives cleanup');
+    const revision=store.readPlaybackControl(created.id).revision;
+    store.deleteFeed(created.id,revision,()=>true);
+    await sync([{id:'NEW',baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}]);
+    const later=JSON.parse(fs.readFileSync(f.cache,'utf8'));
+    assert.equal(later.some(item=>item.id==='REF_TARGET'),loved, 'last-reference removal permits normal policy');
+    assert.equal(fs.existsSync(mediaFile),loved);
+    assert.equal(f.calls.length,0,'no provider transport in the fixture');
+  });
+}
+
+test('Google sync observes a reference added during the held Picker request',async t=>{
+  const {DatabaseSync}=require('node:sqlite'),{randomUUID}=require('node:crypto');
+  const {initializeManualFeedStore}=require('./manualFeedStore.js');
+  const f=fixture(t,{manualFeeds:true}),db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  const store=initializeManualFeedStore(db),reference={source:'google',id:'HELD'};
+  const row=id=>({id,googleBaseUrl:'https://lh3.googleusercontent.com/'+id,addedAt:'2026-12-01T00:00:00Z',rating:8});
+  fs.writeFileSync(f.cache,JSON.stringify([row('HELD'),...Array.from({length:12},(_,i)=>row('OTHER_'+i))]));
+  fs.writeFileSync(path.join(f.media,'HELD.jpg'),bytes);
+  let release,started;const pending=new Promise(resolve=>{release=resolve;});
+  const waiting=new Promise(resolve=>{started=resolve;});
+  const run=f.syncGoogleAlbum('fixture-session',{withReferenceInventory:store.withReferenceInventory,
+    now:new Date('2026-12-10T00:00:00Z'),poolPolicy:{maxPhotos:12,retentionDays:365},
+    listMediaItems:()=>{started();return pending;},downloadMediaItems:async()=>{}});
+  await waiting;
+  store.create({requestId:randomUUID(),name:'Fixture feed',members:[reference]},()=>true);
+  release({mediaItems:[]});await run;
+  const saved=JSON.parse(fs.readFileSync(f.cache,'utf8'));
+  assert.equal(saved.find(item=>item.id==='HELD').rating,8);
+  assert.equal(fs.existsSync(path.join(f.media,'HELD.jpg')),true);
+  assert.equal(f.calls.length,0);
+});
+
+test('Google sync preserves a referenced dangling local file without inventing a row',async t=>{
+  const {DatabaseSync}=require('node:sqlite'),{randomUUID}=require('node:crypto');
+  const {initializeManualFeedStore}=require('./manualFeedStore.js');
+  const f=fixture(t,{manualFeeds:true}),db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  const store=initializeManualFeedStore(db);
+  store.create({requestId:randomUUID(),name:'Fixture feed',members:[{source:'google',id:'MISSING'}]},()=>true);
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'KEEP',googleBaseUrl:'https://lh3.googleusercontent.com/keep'}]));
+  fs.writeFileSync(path.join(f.media,'MISSING.jpg'),bytes);fs.writeFileSync(path.join(f.media,'UNREFERENCED.jpg'),bytes);
+  await f.syncGoogleAlbum('fixture-session',{withReferenceInventory:store.withReferenceInventory,
+    listMediaItems:async()=>({mediaItems:[]}),downloadMediaItems:async()=>{}});
+  assert.equal(fs.existsSync(path.join(f.media,'MISSING.jpg')),true);
+  assert.equal(fs.existsSync(path.join(f.media,'UNREFERENCED.jpg')),false);
+  assert.equal(JSON.parse(fs.readFileSync(f.cache,'utf8')).some(item=>item.id==='MISSING'),false);
+  assert.equal(f.calls.length,0);
+});
+
+for (const inventory of [undefined,()=>undefined,()=>{throw new Error('owner unavailable');},callback=>callback({status:'available',complete:true,googleIds:[{}]})]) {
+  test('Google sync refuses unavailable or malformed feed inventory before effects',async t=>{
+    const f=fixture(t,{manualFeeds:true}),before=JSON.stringify([{id:'KEEP',rating:8,googleBaseUrl:'https://lh3.googleusercontent.com/keep'}]);
+    fs.writeFileSync(f.cache,before);fs.writeFileSync(path.join(f.media,'orphan.jpg'),bytes);let downloads=0;
+    await assert.rejects(f.syncGoogleAlbum('fixture-session',{withReferenceInventory:inventory,
+      listMediaItems:async()=>({mediaItems:[]}),downloadMediaItems:async()=>{downloads++;}}));
+    assert.equal(fs.readFileSync(f.cache,'utf8'),before);assert.equal(fs.existsSync(path.join(f.media,'orphan.jpg')),true);
+    assert.equal(downloads,0);assert.equal(f.calls.length,0);
+  });
+}
+
+test('Google sync contains a late asynchronous inventory callback without source writes',async t=>{
+  const f=fixture(t,{manualFeeds:true}),before=JSON.stringify([{id:'KEEP',rating:8,googleBaseUrl:'https://lh3.googleusercontent.com/keep'}]);
+  fs.writeFileSync(f.cache,before);let late;
+  const asyncInventory=callback=>new Promise(resolve=>{late=()=>resolve(callback({status:'available',complete:true,googleIds:[]}));});
+  await assert.rejects(f.syncGoogleAlbum('fixture-session',{withReferenceInventory:asyncInventory,
+    listMediaItems:async()=>({mediaItems:[]}),downloadMediaItems:async()=>{}}),/not confirmed/);
+  assert.throws(()=>late(),/admission ended/);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);assert.equal(f.calls.length,0);
+});
+
+test('Google cache publication occurs under manual-feed SQLite writer admission',async t=>{
+  const {DatabaseSync}=require('node:sqlite'),{randomUUID}=require('node:crypto');
+  const {initializeManualFeedStore}=require('./manualFeedStore.js');let other,observed=false;
+  const f=fixture(t,{manualFeeds:true,ioEffects:{renameSync:perform=>{
+    assert.throws(()=>other.exec('BEGIN IMMEDIATE'),/locked|busy/i);observed=true;return perform();
+  }}});
+  const file=path.join(f.directory,'feed-fixture.sqlite3'),db=new DatabaseSync(file);other=new DatabaseSync(file);
+  try {
+    other.exec('PRAGMA busy_timeout=0');const store=initializeManualFeedStore(db);
+    store.create({requestId:randomUUID(),name:'Fixture feed',members:[{source:'google',id:'KEEP'}]},()=>true);
+    fs.writeFileSync(f.cache,JSON.stringify([{id:'KEEP',googleBaseUrl:'https://lh3.googleusercontent.com/keep'}]));
+    await f.syncGoogleAlbum('fixture-session',{withReferenceInventory:store.withReferenceInventory,
+      listMediaItems:async()=>({mediaItems:[]}),downloadMediaItems:async()=>{}});
+    assert.equal(observed,true);other.exec('BEGIN IMMEDIATE; ROLLBACK');
+  } finally { other.close();db.close(); }
+});
+
+test('Google sync reports an uncertain result after a cache write without replay',async t=>{
+  const {DatabaseSync}=require('node:sqlite'),{randomUUID}=require('node:crypto');
+  const {initializeManualFeedStore}=require('./manualFeedStore.js');
+  const f=fixture(t,{manualFeeds:true}),db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  const store=initializeManualFeedStore(db);
+  store.create({requestId:randomUUID(),name:'Fixture feed',members:[{source:'google',id:'KEEP'}]},()=>true);
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'KEEP',rating:8,googleBaseUrl:'https://lh3.googleusercontent.com/keep'}]));
+  const loseAck=callback=>{store.withReferenceInventory(callback);throw new Error('fixture lost acknowledgement');};
+  await assert.rejects(f.syncGoogleAlbum('fixture-session',{withReferenceInventory:loseAck,
+    listMediaItems:async()=>({mediaItems:[]}),downloadMediaItems:async()=>{}}),/lost acknowledgement/);
+  assert.equal(JSON.parse(fs.readFileSync(f.cache,'utf8')).find(item=>item.id==='KEEP').rating,8);
+  assert.equal(f.io.filter(([method])=>method==='renameSync').length,1, 'an uncertain result is not replayed');
+});
+
 test('manual-feed sync refuses a padded-ID collision and preserves corrupt cache bytes',async t=>{
   const f=fixture(t,{manualFeeds:true});
   const before=JSON.stringify([{id:' DUP ',rating:8}]);fs.writeFileSync(f.cache,before);
-  const options={listMediaItems:async()=>({mediaItems:[{id:'DUP',baseUrl:'https://lh3.googleusercontent.com/new'}]}),
+  const options={withReferenceInventory:emptyReferenceInventory,listMediaItems:async()=>({mediaItems:[{id:'DUP',baseUrl:'https://lh3.googleusercontent.com/new'}]}),
     cleanMediaFiles:()=>assert.fail('unexpected cleanup'),downloadMediaItems:async()=>assert.fail('unexpected download')};
   await assert.rejects(f.syncGoogleAlbum('fixture-session',options),/ambiguous/);
   assert.equal(fs.readFileSync(f.cache,'utf8'),before);
@@ -888,6 +1317,62 @@ test('manual-feed sync refuses a padded-ID collision and preserves corrupt cache
   assert.equal(JSON.parse(fs.readFileSync(f.cache,'utf8'))[0].loved,true);
 });
 
+
+for (const mode of ['retain','unavailable','overlap']) {
+  test(`actual Picker route, Google cache and SQLite ${mode==='retain'?'retain referenced data':mode==='unavailable'?'refuse unavailable inventory':'defer existing overlap'}`,async t=>{
+    const admitted=mode!=='unavailable';
+    const {DatabaseSync}=require('node:sqlite'),{randomUUID}=require('node:crypto');
+    const {initializeManualFeedStore}=require('./manualFeedStore.js');
+    const f=fixture(t,{manualFeeds:true,fetchImpl:async(url,options={})=>{
+      if(url==='https://photospicker.googleapis.com/v1/sessions' && options.method==='POST')
+        return {ok:true,json:async()=>({id:'fixture-session',pickerUri:'https://photos.google.com/picker/fixture'})};
+      if(url==='https://photospicker.googleapis.com/v1/sessions/fixture-session')
+        return {ok:true,json:async()=>({mediaItemsSet:true})};
+      if(url.startsWith('https://photospicker.googleapis.com/v1/mediaItems?'))
+        return {ok:true,json:async()=>({mediaItems:mode==='overlap'?[{id:'TARGET',type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}}]:[]})};
+      throw new Error('Unexpected fixture transport');
+    }});
+    const db=new DatabaseSync(':memory:'),store=initializeManualFeedStore(db);
+    const reference={source:'google',id:'TARGET'};
+    store.create({requestId:randomUUID(),name:'Fixture feed',members:[reference]},()=>true);
+    const ids=['TARGET',...Array.from({length:12},(_,i)=>'PHOTO_'+i)];
+    const before=JSON.stringify(ids.map(id=>({id,googleBaseUrl:'https://lh3.googleusercontent.com/'+id,
+      addedAt:'2026-12-01T00:00:00Z',rating:8,loved:false})));
+    fs.writeFileSync(f.cache,before);ids.forEach(id=>fs.writeFileSync(path.join(f.media,id+'.jpg'),bytes));
+    const routeFile=path.join(__dirname,'../routes.js'), routeModule={exports:{}}, nativeRequire=createRequire(routeFile);
+    compileFunction(fs.readFileSync(routeFile,'utf8'),['module','require'],{filename:routeFile})(routeModule,
+      name=>name==='./services/googlePhotos.js'?f:name==='./services/weather.js'?{}:nativeRequire(name));
+    const app=require('express')(),events=[],io={on(){},emit(event,payload){if(event==='google-photos-import-result')events.push(payload);}};
+    const state={currentCategory:'Scenic Nature',photosList:[],widgets:{},searchKeywords:{},feedConfigs:{},
+      poolPolicies:{'Google Photos':{maxPhotos:12,retentionDays:3650}},excludedKeywords:[],manualLocation:{}};
+    routeModule.exports({app,io,state,collections:{},getWeatherData:()=>null,setWeatherData(){},port:0,
+      withManualReferenceInventory:admitted?store.withReferenceInventory:()=>{throw new Error('fixture busy owner');},
+      readLocalGoogleIdsForReview:()=>new Set(),readPhotoCommentKeysForReview:()=>new Set()});
+    const server=http.createServer(app);await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    const nativeSet=global.setInterval,nativeClear=global.clearInterval;let tick;
+    global.setInterval=callback=>{tick=callback;return {fixture:true};};global.clearInterval=()=>{};
+    try {
+      const response=await fetch('http://127.0.0.1:'+server.address().port+'/api/auth/google/picker',{method:'POST',redirect:'manual'});
+      assert.equal(response.status,303);assert.equal(typeof tick,'function');await tick();
+      assert.deepEqual(events,[mode==='overlap'?{ok:false,reviewRequired:true}:{ok:admitted}]);
+      if(mode==='retain'){
+        const saved=JSON.parse(fs.readFileSync(f.cache,'utf8'));
+        assert.equal(saved.find(item=>item.id==='TARGET').rating,8);
+        assert.equal(saved.find(item=>item.id==='TARGET').loved,false);
+        assert.equal(fs.existsSync(path.join(f.media,'TARGET.jpg')),true);
+        assert.equal(saved.length,12);
+      } else {
+        assert.equal(fs.readFileSync(f.cache,'utf8'),before,'refusal occurs before source publication');
+        assert.equal(fs.existsSync(path.join(f.media,'TARGET.jpg')),true);
+      }
+      assert.equal(store.list().feeds[0].memberCount,1);
+      assert(f.calls.every(([url])=>url.startsWith('https://photospicker.googleapis.com/')),'all provider transport is injected');
+    } finally {
+      global.setInterval=nativeSet;global.clearInterval=nativeClear;
+      server.closeAllConnections();await new Promise(resolve=>server.close(resolve));db.close();
+    }
+  });
+}
 
 test('prefetch sends a bearer only to trusted Google media and rejects redirects',async t=>{
   const f=fixture(t,{fetchImpl:async (url,options)=>{
@@ -964,7 +1449,14 @@ test('preservation download never replaces concurrently created or empty files',
     {id:'empty',googleBaseUrl:'https://lh3.googleusercontent.com/empty'}],new Set(),{preserveExisting:true});
   assert.equal(fs.readFileSync(path.join(f.media,'race.jpg'),'utf8'),'other-writer-bytes');
   assert.equal(fs.statSync(path.join(f.media,'empty.jpg')).size,0);assert.equal(f.calls.length,1);
-  assert.equal(fs.readdirSync(f.media).some(name=>name.startsWith('.lumina-media-')),false);
+  const stages=fs.readdirSync(f.media).filter(name=>name.startsWith('.lumina-media-'));
+  assert.equal(stages.length,1,'collision may retain only the separate private stage');
+  assert.equal(fs.statSync(path.join(f.media,stages[0])).nlink,1);
+  assert.deepEqual(fs.readFileSync(path.join(f.media,stages[0])),bytes);
+  f.cleanOrphanedMediaFiles([{id:'race'},{id:'empty'}]);
+  assert.equal(fs.readdirSync(f.media).some(name=>name.startsWith('.lumina-media-')),false,'a fresh cleanup removes the orphan');
+  assert.equal(fs.readFileSync(path.join(f.media,'race.jpg'),'utf8'),'other-writer-bytes');
+  assert.equal(fs.statSync(path.join(f.media,'empty.jpg')).size,0);
 });
 
 test('selected-media recovery refuses a padded existing identity without writes',async t=>{
@@ -1052,10 +1544,12 @@ test('saved authorization without a refresh credential does not contact Google',
 
 test('strict identity observations retain duplicates and fail closed without cache repair',t=>{
   const f=fixture(t),{createManualFeedService}=require('./manualFeedService.js');
-  const items=[{id:'DUP',url:'old-a',loved:true},{id:'DUP',url:'old-b',loved:false},{id:'UNIQUE',url:'old-c'}];
+  const items=[{id:'DUP',url:'old-a',loved:true},{id:'DUP',url:'old-b',loved:false},{id:'UNIQUE',url:'old-c=w200',googleBaseUrl:'new-base'}];
   fs.writeFileSync(f.cache,JSON.stringify(items));
   const before=fs.readFileSync(f.cache,'utf8'),ioBefore=f.io.length;
   const rows=f.getCachedMediaItemsForIdentity();
+  assert.deepEqual(f.getCachedMediaItemsForIdentity({includeSourceAliases:true}).map(row=>row.identitySourceUrls),[['old-a'],['old-b'],['old-c=w200','new-base']]);
+  assert.equal(Object.hasOwn(rows[0],'identitySourceUrls'),false,'legacy consumers do not receive recovery aliases');
   assert.deepEqual(rows.map(row=>row.id),['DUP','DUP','UNIQUE']);
   assert.equal(f.getCachedMediaItems({readOnly:true,includeUnavailable:true}).length,2,'legacy gallery projection hides duplicate');
   const service=createManualFeedService({store:{},observeOwners:()=>({google:{status:'available',items:f.getCachedMediaItemsForIdentity()}})});
@@ -1072,6 +1566,26 @@ test('strict identity observations retain duplicates and fail closed without cac
   fs.unlinkSync(f.cache);
   assert.throws(()=>f.getCachedMediaItemsForIdentity(),{code:'ENOENT'});
   assert.equal(f.calls.length,0);
+});
+
+test('strict identity aliases retain every saved source base without cache writes',t=>{
+  const f=fixture(t), items=[
+    {id:'RENDERED',googleBaseUrl:'https://fixture.invalid/a=w200'},
+    {id:'FLAT',baseUrl:'https://fixture.invalid/b=w200'},
+    {id:'NESTED',mediaFile:{baseUrl:'https://fixture.invalid/c=w200'}}
+  ];
+  fs.writeFileSync(f.cache,JSON.stringify(items));
+  const before=fs.readFileSync(f.cache,'utf8'),ioBefore=f.io.length;
+  const rows=f.getCachedMediaItemsForIdentity({includeSourceAliases:true});
+  ['a','b','c'].forEach((id,index)=>assert(rows[index].identitySourceUrls.includes('https://fixture.invalid/'+id+'=w200')));
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);
+  assert.equal(f.io.slice(ioBefore).filter(([method])=>['writeFileSync','renameSync','unlinkSync'].includes(method)).length,0);
+  for(const row of [{id:'BAD',baseUrl:{unexpected:true}},{id:'BAD',mediaFile:'unexpected'}]) {
+    fs.writeFileSync(f.cache,JSON.stringify([row]));
+    assert.throws(()=>f.getCachedMediaItemsForIdentity({includeSourceAliases:true}),/cache unavailable/);
+  }
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'BAD',googleBaseUrl:'valid',url:{toString:null}}]));
+  assert.throws(()=>f.getCachedMediaItemsForIdentity(),TypeError,'non-recovery strict-reader behavior remains unchanged');
 });
 
 test('selected Gallery observation reaches strict Google owner and persists through the private API fixture',async t=>{
@@ -1373,6 +1887,180 @@ test('a missing cache directory is unavailable rather than a missing photo',t=>{
   assert.equal(f.calls.length,0);
 });
 
+const previewSource=source.replace('module.exports = {','module.exports = { fetchPickerPreview, listPickerReviewMediaItems,');
+
+test('Picker review listing keeps ordered pages private and performs no cache I/O',async t=>{
+  let page=0;
+  const f=fixture(t,{serviceSource:previewSource,disableDeadline:true,fetchImpl:async()=>new Response(JSON.stringify(++page===1
+    ? {mediaItems:[{id:'A',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/private-a'}}],nextPageToken:'next'}
+    : {mediaItems:[{id:'B',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/private-b'}}]}))});
+  const before=f.io.length,{mediaItems}=await f.listPickerReviewMediaItems('fixture-session');
+  assert.deepEqual(mediaItems.map(item=>item.id),['A','B']);assert.equal(f.calls.length,2);
+  assert.match(f.calls[0][0],/pageSize=100/);assert.match(f.calls[1][0],/pageToken=next/);
+  assert.equal(f.calls[0][1].redirect,'error');assert.equal(f.calls[0][1].headers.Authorization,'Bearer fixture-access');
+  assert.equal(f.io.length,before);
+});
+
+test('Picker review listing continues after an omitted empty page',async t=>{
+  let page=0;
+  const f=fixture(t,{serviceSource:previewSource,disableDeadline:true,fetchImpl:async()=>new Response(JSON.stringify(++page===1
+    ? {nextPageToken:'next'} : {mediaItems:[{id:'B'}]}))});
+  const before=f.io.length,{mediaItems}=await f.listPickerReviewMediaItems('fixture-session');
+  assert.deepEqual(mediaItems.map(item=>item.id),['B']);assert.equal(f.calls.length,2);assert.equal(f.io.length,before);
+});
+
+test('Picker review listing rejects cyclic or malformed pages without returning partial data',async t=>{
+  for (const mode of ['cycle','malformed']) {
+    let page=0;
+    const f=fixture(t,{serviceSource:previewSource,disableDeadline:true,fetchImpl:async()=>new Response(JSON.stringify(++page===1
+      ? {mediaItems:[{id:'A'}],nextPageToken:'again'}
+      : mode==='cycle' ? {mediaItems:[{id:'B'}],nextPageToken:'again'} : {mediaItems:null}))});
+    const before=f.io.length;
+    await assert.rejects(f.listPickerReviewMediaItems('fixture-session'),/Google review unavailable/);
+    assert.equal(f.calls.length,2);assert.equal(f.io.length,before);
+  }
+});
+
+test('Picker review listing rejects excessive page bytes or selected items',async t=>{
+  for (const body of [' '.repeat(1024*1024+1),JSON.stringify({mediaItems:Array.from({length:2001},(_,i)=>({id:String(i)}))})]) {
+    const f=fixture(t,{serviceSource:previewSource,disableDeadline:true,fetchImpl:async()=>new Response(body)}),before=f.io.length;
+    await assert.rejects(f.listPickerReviewMediaItems('fixture-session'),/Google review unavailable/);
+    assert.equal(f.calls.length,1);assert.equal(f.io.length,before);
+  }
+});
+
+test('Picker review listing refuses invalid session identifiers before provider access',async t=>{
+  const f=fixture(t,{serviceSource:previewSource,disableDeadline:true}),before=f.io.length;
+  for (const session of ['', 'x'.repeat(1025), String.fromCharCode(0xd800)]) {
+    await assert.rejects(f.listPickerReviewMediaItems(session),/Google review unavailable/);
+  }
+  assert.equal(f.calls.length,0);assert.equal(f.io.length,before);
+});
+
+for (const interruption of ['cancel','authorization']) {
+  test(`Picker review listing discards a delayed page after ${interruption}`,async t=>{
+    let ready,release;const started=new Promise(resolve=>{ready=resolve;}),response=new Promise(resolve=>{release=resolve;});
+    const f=fixture(t,{serviceSource:previewSource,disableDeadline:true,persistImpl:()=>{},fetchImpl:async()=>{ready();return response;}});
+    const before=f.io.length,controller=new AbortController(),pending=f.listPickerReviewMediaItems('fixture-session',{signal:controller.signal});
+    await started;
+    if(interruption==='cancel') {
+      controller.abort();await assert.rejects(pending,/Google review unavailable/);
+      release(new Response(JSON.stringify({mediaItems:[{id:'A'}]})));
+    } else {
+      f.saveGoogleCredentials('fixture-new-id','fixture-new-secret');
+      release(new Response(JSON.stringify({mediaItems:[{id:'A'}]})));await assert.rejects(pending,/Google review unavailable/);
+    }
+    assert.equal(f.calls.length,1);assert.equal(f.io.length,before);
+  });
+}
+
+test('Picker review listing times out even when the transport ignores abort',async t=>{
+  const f=fixture(t,{serviceSource:previewSource,fetchImpl:async()=>new Promise(()=>{})}),before=f.io.length;
+  await assert.rejects(f.listPickerReviewMediaItems('fixture-session'),/Google review unavailable/);
+  assert.equal(f.calls.length,1);assert.equal(f.calls[0][1].signal.aborted,true);assert.equal(f.io.length,before);
+});
+
+test('Picker review selected preview uses provider order without returning IDs or private URLs',async t=>{
+  const sharp=require('sharp'),incoming=await sharp({create:{width:800,height:600,channels:3,background:'#426889'}}).jpeg().toBuffer();
+  const item={id:'PRIVATE_ID',type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/private-base',mimeType:'image/jpeg'}};
+  const f=fixture(t,{serviceSource:previewSource,disableDeadline:true,fetchImpl:async url=>String(url).startsWith('https://photospicker.googleapis.com/')
+    ? new Response(JSON.stringify({mediaItems:[item]})) : new Response(incoming)}),before=f.io.length;
+  const observed=[];
+  const result=await f.getPickerReviewPreview('fixture-session',0,{observeSelected:receipt=>observed.push(receipt)});
+  const hash=value=>require('node:crypto').createHash('sha256').update(value).digest('hex');
+  assert.deepEqual(observed,[{id:'PRIVATE_ID',providerDigest:hash(JSON.stringify(item)),previewDigest:hash(result.preview)}]);
+  assert.deepEqual(Object.keys(result).sort(),['index','preview','total']);assert.equal(result.index,0);assert.equal(result.total,1);
+  assert.equal((await sharp(result.preview).metadata()).format,'jpeg');assert.equal(f.calls.length,2);assert.equal(f.io.length,before);
+  assert.doesNotMatch(JSON.stringify({index:result.index,total:result.total}),/PRIVATE_ID|private-base|fixture-access/);
+});
+
+test('Picker review selected preview rejects ambiguous or non-photo selection before content fetch',async t=>{
+  for (const items of [
+    [{id:'A',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/a'}},{id:'A',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/b'}}],
+    [{id:'A',type:'VIDEO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/a',mimeType:'video/mp4'}}],
+    [{id:'A',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/a',mimeType:'image/jpeg'}}],
+    [{id:'A',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/a',mimeType:'image/jpeg'}},{}],
+    [{id:'A',mimeType:'image/jpeg',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/a',mimeType:'image/png'}}]
+  ]) {
+    const f=fixture(t,{serviceSource:previewSource,disableDeadline:true,fetchImpl:async()=>new Response(JSON.stringify({mediaItems:items}))}),before=f.io.length;
+    await assert.rejects(f.getPickerReviewPreview('fixture-session',0),/Google review unavailable/);
+    assert.equal(f.calls.length,1);assert.equal(f.io.length,before);
+  }
+});
+
+test('Picker review selected preview refuses invalid indexes before provider access',async t=>{
+  const f=fixture(t,{serviceSource:previewSource,disableDeadline:true}),before=f.io.length;
+  for(const index of [-1,0.5,2000,NaN,'0']) await assert.rejects(f.getPickerReviewPreview('fixture-session',index),/Google review unavailable/);
+  assert.equal(f.calls.length,0);assert.equal(f.io.length,before);
+});
+
+test('Picker review preview returns a small JPEG from provider bytes without reading or writing the cache',async t=>{
+  assert.notEqual(previewSource,source);
+  const sharp=require('sharp');
+  const incoming=await sharp({create:{width:1200,height:800,channels:3,background:'#426889'}}).png().toBuffer();
+  const f=fixture(t,{serviceSource:previewSource,disableDeadline:true,fetchImpl:async()=>new Response(incoming,{headers:{'content-type':'image/png'}})});
+  const before=f.io.length, preview=await f.fetchPickerPreview('https://lh3.googleusercontent.com/synthetic');
+  const meta=await sharp(preview).metadata();
+  assert.equal(meta.format,'jpeg');assert.equal(meta.width,512);assert.equal(meta.height,341);
+  assert.equal(f.io.length,before,'no media-cache or photo-store I/O');
+  assert.equal(f.calls.length,1);assert.equal(f.calls[0][0],'https://lh3.googleusercontent.com/synthetic=w512-h512');
+  assert.equal(f.calls[0][1].redirect,'error');assert.equal(f.calls[0][1].headers.Authorization,'Bearer fixture-access');
+});
+
+test('Picker review preview never sends credentials to an untrusted host',async t=>{
+  const f=fixture(t,{serviceSource:previewSource,disableDeadline:true}),before=f.io.length;
+  for(const url of ['http://lh3.googleusercontent.com/a','https://example.invalid/a',
+    'https://lh3.googleusercontent.com.example.invalid/a','https://user@lh3.googleusercontent.com/a',
+    'https://lh3.googleusercontent.com:444/a','https://lh3.googleusercontent.com/a#fragment',
+    'https://lh3.googleusercontent.com/'+'x'.repeat(8192)]) {
+    await assert.rejects(f.fetchPickerPreview(url),/Google preview unavailable/);
+  }
+  assert.equal(f.calls.length,0);assert.equal(f.io.length,before);
+});
+
+test('Picker review preview rejects an oversized stream and cancels its reader',async t=>{
+  let cancelled=0,released=0;
+  const f=fixture(t,{serviceSource:previewSource,disableDeadline:true,fetchImpl:async()=>({ok:true,body:{getReader:()=>({
+    read:async()=>({done:false,value:new Uint8Array(2*1024*1024+1)}),
+    cancel:()=>{cancelled++;return Promise.resolve();},releaseLock:()=>{released++;}
+  })}})});
+  const before=f.io.length;
+  await assert.rejects(f.fetchPickerPreview('https://lh3.googleusercontent.com/synthetic'),/Google preview unavailable/);
+  assert.equal(cancelled,1);assert.equal(released,1);assert.equal(f.calls.length,1);assert.equal(f.io.length,before);
+});
+
+test('Picker review preview rejects non-raster bytes without cache effects',async t=>{
+  const f=fixture(t,{serviceSource:previewSource,disableDeadline:true,fetchImpl:async()=>new Response('<svg xmlns="http://www.w3.org/2000/svg"></svg>')}),before=f.io.length;
+  await assert.rejects(f.fetchPickerPreview('https://lh3.googleusercontent.com/synthetic'),/Google preview unavailable/);
+  assert.equal(f.calls.length,1);assert.equal(f.io.length,before);
+});
+
+for (const interruption of ['cancel','authorization']) {
+  test(`Picker review preview discards a delayed response after ${interruption}`,async t=>{
+    let ready,release;const started=new Promise(resolve=>{ready=resolve;});
+    const response=new Promise(resolve=>{release=resolve;});
+    const f=fixture(t,{serviceSource:previewSource,disableDeadline:true,persistImpl:()=>{},fetchImpl:async()=>{ready();return response;}});
+    const before=f.io.length,controller=new AbortController(),pending=f.fetchPickerPreview('https://lh3.googleusercontent.com/synthetic',{signal:controller.signal});
+    await started;
+    if(interruption==='cancel') {
+      controller.abort();
+      await assert.rejects(pending,/Google preview unavailable/);
+      release(new Response(Buffer.from('late synthetic bytes')));
+    } else {
+      f.saveGoogleCredentials('fixture-new-id','fixture-new-secret');
+      release(new Response(Buffer.from('late synthetic bytes')));
+      await assert.rejects(pending,/Google preview unavailable/);
+    }
+    assert.equal(f.calls.length,1);assert.equal(f.io.length,before);
+  });
+}
+
+test('Picker review preview times out even when the transport ignores abort',async t=>{
+  const f=fixture(t,{serviceSource:previewSource,fetchImpl:async()=>new Promise(()=>{})}),before=f.io.length;
+  await assert.rejects(f.fetchPickerPreview('https://lh3.googleusercontent.com/synthetic'),/Google preview unavailable/);
+  assert.equal(f.calls.length,1);assert.equal(f.calls[0][1].signal.aborted,true);assert.equal(f.io.length,before);
+});
+
 test('local gallery thumbnail is resized from cached bytes without touching original or provider', async t => {
   const sharp = require('sharp'), f = fixture(t);
   const original = await sharp({create:{width:1200,height:800,channels:3,background:'#426889'}}).jpeg().toBuffer();
@@ -1456,4 +2144,1645 @@ test('thumbnail preserves non-JPEG formats by falling back to their original cac
     assert.deepEqual(fs.readFileSync(filename),original);
   }
   assert.equal(f.calls.length,0);
+});
+
+test('delayed Picker sync cannot publish after uncertain credentials or account change',async t=>{
+  for(const mode of ['uncertain','exchange']){
+    let fail=false, release;
+    const f=fixture(t,{persistImpl:()=>{if(fail){const e=new Error('uncertain');e.code='PUBLICATION_UNCERTAIN';throw e;}}});
+    const effects=[];
+    const sync=f.syncGoogleAlbum('fixture-session',{
+      listMediaItems:()=>new Promise(resolve=>{release=resolve;}),
+      readCache:()=>{effects.push('read');return [];},
+      writeCache:()=>effects.push('write'),cleanMediaFiles:()=>effects.push('clean'),
+      downloadMediaItems:async()=>{effects.push('download');}
+    });
+    if(mode==='uncertain'){
+      fail=true;assert.throws(()=>f.saveGoogleCredentials('new','secret'),/uncertain/);
+      fail=false;assert.equal(f.saveGoogleCredentials('new','secret'),true);
+    }else{
+      await f.exchangeGoogleCode('fixture-code','http://localhost/callback');
+    }
+    release({mediaItems:[{id:'fixture',mimeType:'image/jpeg'}]});
+    await assert.rejects(sync,/authorization changed/);
+    assert.deepEqual(effects,[]);
+    assert.equal(fs.readFileSync(f.cache,'utf8'),'[]');
+    assert.deepEqual(fs.readdirSync(f.media),[]);
+  }
+});
+
+test('login launch refuses in-flight request and retained grant with actionable recovery',async t=>{
+  let release, fail=false;
+  const f=fixture(t,{
+    persistImpl:()=>{if(fail)throw new Error('fixture write failed');},
+    fetchImpl:()=>new Promise(resolve=>{release=resolve;})
+  });
+  f.saveGoogleCredentials('client','secret');
+  const exchange=f.exchangeGoogleCode('code','http://localhost/callback');
+  assert.throws(()=>f.getGoogleAuthUrl('http://localhost/callback','state'),/Wait for the request/);
+  fail=true;
+  release({ok:true,json:async()=>({access_token:'a',refresh_token:'r',expires_in:3600})});
+  await assert.rejects(exchange,/saving it was not confirmed/);
+  assert.throws(()=>f.getGoogleAuthUrl('http://localhost/callback','state'),/retry saving the retained authorization/);
+  fail=false;f.retryGoogleRefreshTokenSave();
+  assert.match(f.getGoogleAuthUrl('http://localhost/callback','state'),/^https:\/\/accounts\.google\.com/);
+});
+
+for (const mode of ['lazy', 'download']) {
+  test(`in-flight ${mode} media is discarded after credential replacement`, async t => {
+    let release, started;
+    const ready = new Promise(resolve => { started = resolve; });
+    const body = new Promise(resolve => { release = resolve; });
+    const f = fixture(t, {disableDeadline:true, persistImpl:()=>{},
+      fetchImpl:async()=>({ok:true, headers:{get:()=> 'image/jpeg'}, arrayBuffer:async()=>{started();return body;}})});
+    fs.writeFileSync(f.cache,JSON.stringify([{id:'old',googleBaseUrl:'https://lh3.googleusercontent.com/old'}]));
+    const pending = mode === 'lazy' ? f.fetchMediaItemBytes('old') :
+      f.downloadSyncMediaItems([{id:'old',googleBaseUrl:'https://lh3.googleusercontent.com/old'},
+        {id:'later',googleBaseUrl:'https://lh3.googleusercontent.com/later'}]);
+    await ready;
+    assert.equal(f.saveGoogleCredentials('new-id','new-secret'),true);
+    release(bytes);
+    if (mode === 'lazy') await assert.rejects(pending,/authorization changed/);
+    else await pending;
+    assert.equal(fs.existsSync(path.join(f.media,'old.jpg')),false);
+    assert.equal(fs.existsSync(path.join(f.media,'later.jpg')),false);
+    assert.equal(f.calls.length,1);
+  });
+}
+
+for (const change of ['uncertain-save', 'exchange']) {
+  test(`in-flight media is discarded after ${change}`, async t => {
+    let release, started;
+    const ready = new Promise(resolve => { started = resolve; });
+    const body = new Promise(resolve => { release = resolve; });
+    const f = fixture(t, {disableDeadline:true,
+      persistImpl:()=>{throw Object.assign(new Error('synthetic'),{code:'PUBLICATION_UNCERTAIN'});},
+      fetchImpl:async()=>({ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>{started();return body;}})});
+    fs.writeFileSync(f.cache,JSON.stringify([{id:'old',googleBaseUrl:'https://lh3.googleusercontent.com/old'}]));
+    const pending=f.fetchMediaItemBytes('old'); await ready;
+    if (change === 'uncertain-save') {
+      assert.throws(()=>f.saveGoogleCredentials('id','secret'),{code:'PUBLICATION_UNCERTAIN'});
+      assert.throws(()=>f.getGoogleAuthUrl('callback', 'state'),{code:'GOOGLE_CREDENTIALS_UNCERTAIN'});
+    }
+    else await f.exchangeGoogleCode('synthetic','callback');
+    release(bytes); await assert.rejects(pending,/authorization changed/);
+    assert.equal(fs.existsSync(path.join(f.media,'old.jpg')),false);
+  });
+}
+
+test('media cannot start under old token during an in-flight account exchange', async t => {
+  let release, started;
+  const ready=new Promise(resolve=>{started=resolve;});
+  const pendingProvider=new Promise(resolve=>{release=resolve;});
+  const f=fixture(t,{envValues:{GOOGLE_CLIENT_ID:'id',GOOGLE_CLIENT_SECRET:'secret'},persistImpl:()=>{},
+    fetchImpl:async()=>{started();return pendingProvider;}});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'old',googleBaseUrl:'https://lh3.googleusercontent.com/old'}]));
+  const exchange=f.exchangeGoogleCode('synthetic','callback'); await ready;
+  await assert.rejects(f.fetchMediaItemBytes('old'),/requires recovery/);
+  assert.equal(f.calls.length,1);
+  release({ok:true,json:async()=>({access_token:'new',refresh_token:'new',expires_in:60})});
+  await exchange;
+  assert.equal(fs.existsSync(path.join(f.media,'old.jpg')),false);
+});
+
+test('stale Picker metadata is not persisted after credential replacement',async t=>{
+  let release,ready; const started=new Promise(r=>ready=r); const gate=new Promise(r=>release=r);
+  const exposing=source.replace('module.exports = {','module.exports = { refreshCachedMediaItem,');
+  const f=fixture(t,{serviceSource:exposing,persistImpl:()=>{},fetchImpl:async()=>{ready();await gate;return {ok:true,json:async()=>({mediaItems:[{id:'ROW',baseUrl:'https://lh3.googleusercontent.com/stale',mimeType:'image/jpeg'}]})};}});
+  const before=JSON.stringify([{id:'ROW',googlePickerSessionId:'fixture',googleBaseUrl:'old'}]);fs.writeFileSync(f.cache,before);
+  const pending=f.refreshCachedMediaItem('ROW'); await started; const beforeCompletion=fs.readFileSync(f.cache,'utf8'); f.saveGoogleCredentials('new-id','new-secret');release();
+  await assert.rejects(pending,/authorization changed/);assert.equal(fs.readFileSync(f.cache,'utf8'),beforeCompletion);
+});
+
+test('delayed Picker creation rejects when authorization changes before response or JSON', async t => {
+  for (const delayAt of ['response', 'json']) {
+    let release, ready;
+    const started = new Promise(resolve => { ready = resolve; });
+    const gate = new Promise(resolve => { release = resolve; });
+    const wait = async () => { ready(); await gate; };
+    const f = fixture(t, { persistImpl: () => {}, fetchImpl: async () => {
+      if (delayAt === 'response') await wait();
+      return { ok: true, json: async () => {
+        if (delayAt === 'json') await wait();
+        return { id:'stale', pickerUri:'https://photos.google.com/picker/stale' };
+      }};
+    }});
+    const pending = f.createPickerSession();
+    await started; f.saveGoogleCredentials('new-id', 'new-secret'); release();
+    await assert.rejects(pending, /authorization changed/);
+  }
+});
+
+test('credential replacement retains deployed token state without blocking a new client ID', t => {
+  const writes = [];
+  const exposing = source + "\nmodule.exports.fixtureTokens=()=>tokens;";
+  const tokensState = {accessToken:'access', refreshToken:'refresh', expiry:9999999999999};
+  const f = fixture(t, {serviceSource:exposing, envValues:{GOOGLE_CLIENT_ID:'old', GOOGLE_CLIENT_SECRET:'old-secret'}, tokensState, persistImpl:v=>writes.push(v)});
+  assert.equal(f.saveGoogleCredentials('new', 'new-secret'), true);
+  assert.deepEqual(writes, [{GOOGLE_CLIENT_ID:'new', GOOGLE_CLIENT_SECRET:'new-secret'}]);
+  assert.deepEqual(f.fixtureTokens(), tokensState);
+});
+
+test("review: Picker waits for an ordinary in-flight token refresh", async t => {
+  let start,release;
+  const started=new Promise(r=>start=r), gate=new Promise(r=>release=r);
+  const exposing=source+"\nmodule.exports.fixtureRefresh=refreshAccessToken;";
+  const f=fixture(t,{serviceSource:exposing,envValues:{GOOGLE_CLIENT_ID:"id",GOOGLE_CLIENT_SECRET:"secret"},tokensState:{accessToken:"",refreshToken:"refresh",expiry:0},fetchImpl:async url=>{
+    if(url==="https://oauth2.googleapis.com/token"){start(); await gate; return {ok:true,json:async()=>({access_token:"fresh",expires_in:3600})};}
+    return {ok:true,json:async()=>({id:"fixture-session"})};
+  }});
+  const refresh=f.fixtureRefresh(); await started;
+  const picker=f.createPickerSessionUsingSavedAuthorization();
+  release(); await refresh;
+  assert.equal((await picker).id,"fixture-session");
+});
+
+test("unchanged client and changed client preserve existing tokens", async t => {
+  const writes=[];
+  const f=fixture(t,{envValues:{GOOGLE_CLIENT_ID:"id",GOOGLE_CLIENT_SECRET:"secret"},tokensState:{accessToken:"access",refreshToken:"refresh",expiry:9999999999999},persistImpl:v=>writes.push(v)});
+  assert.equal(f.saveGoogleCredentials("id","secret"),true);
+  assert.equal(writes.length,1);
+  const exposing=source+"\nmodule.exports.fixtureTokens=()=>tokens;";
+  const g=fixture(t,{serviceSource:exposing,envValues:{GOOGLE_CLIENT_ID:"id",GOOGLE_CLIENT_SECRET:"secret"},tokensState:{accessToken:"access",refreshToken:"",expiry:9999999999999},persistImpl:()=>{}});
+  assert.equal(g.saveGoogleCredentials("other","secret"),true);
+  assert.equal(g.fixtureTokens().accessToken,"access");
+  assert.equal(g.fixtureTokens().expiry,9999999999999);
+});
+
+test('Picker recovery tolerates an unrelated in-flight ordinary refresh', async t => {
+  let release, entered;
+  const started = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  const f = fixture(t, {serviceSource: source + '\nmodule.exports.fixtureRefresh=refreshAccessToken;',
+    envValues: {GOOGLE_CLIENT_ID:'id', GOOGLE_CLIENT_SECRET:'secret'},
+    tokensState: {accessToken:'access', refreshToken:'refresh', expiry:0},
+    fetchImpl: async () => { entered(); await gate; return {ok:true,json:async()=>({access_token:'fresh',expires_in:3600})}; }});
+  const refresh = f.fixtureRefresh(); await started;
+  assert.deepEqual(await f.recoverSelectedGooglePhotosMedia('fixture', {listMediaItems:async()=>({mediaItems:[]})}), []);
+  release(); await refresh;
+});
+
+for (const sameUrl of [false,true]) test("Picker retry uses current token after refresh, same URL: "+sameUrl,async t=>{
+  const exposed=source.replace("module.exports = {","module.exports = { refreshAccessToken,");
+  assert.notEqual(exposed,source);
+  let mediaRequests=0;
+  const f=fixture(t,{
+    serviceSource:exposed,
+    tokensState:{accessToken:"old-access",refreshToken:"fixture-refresh",expiry:Number.MAX_SAFE_INTEGER},
+    fetchImpl:async (url,options)=>{
+      if(url==="https://oauth2.googleapis.com/token") return {ok:true,json:async()=>({access_token:"new-access",expires_in:3600})};
+      if(url.startsWith("https://photospicker.googleapis.com/")) return {ok:true,json:async()=>({mediaItems:[{id:"token-retry",baseUrl:sameUrl ? "https://lh3.googleusercontent.com/old" : "https://lh3.googleusercontent.com/new"}]})};
+      if(++mediaRequests===1){assert.equal(options.headers.Authorization,"Bearer old-access");await f.refreshAccessToken();return {ok:false,status:403};}
+      assert.equal(options.headers.Authorization,"Bearer new-access");return response(bytes);
+    }
+  });
+  fs.writeFileSync(f.cache,JSON.stringify([{id:"token-retry",googleBaseUrl:"https://lh3.googleusercontent.com/old",googleBaseUrlFetchedAt:Date.now(),googlePickerSessionId:"fixture-session"}]));
+  assert.deepEqual((await f.fetchMediaItemBytes("token-retry")).buffer,bytes);
+  assert.equal(mediaRequests,2);
+});
+
+test("Picker retry waits for an in-flight token refresh",async t=>{
+  const exposed=source.replace("module.exports = {","module.exports = { refreshAccessToken,");
+  let startRefresh,releaseRefresh,mediaRequests=0,refreshPromise;
+  const started=new Promise(resolve=>{startRefresh=resolve;});
+  const held=new Promise(resolve=>{releaseRefresh=resolve;});
+  const f=fixture(t,{
+    serviceSource:exposed,
+    tokensState:{accessToken:"old-access",refreshToken:"fixture-refresh",expiry:Number.MAX_SAFE_INTEGER},
+    fetchImpl:async (url,options)=>{
+      if(url==="https://oauth2.googleapis.com/token"){startRefresh();await held;return {ok:true,json:async()=>({access_token:"new-access",expires_in:3600})};}
+      if(url.startsWith("https://photospicker.googleapis.com/")) return {ok:true,json:async()=>({mediaItems:[{id:"inflight",baseUrl:"https://lh3.googleusercontent.com/new"}]})};
+      if(++mediaRequests===1){refreshPromise=f.refreshAccessToken();return {ok:false,status:403};}
+      assert.equal(options.headers.Authorization,"Bearer new-access");return response(bytes);
+    }
+  });
+  fs.writeFileSync(f.cache,JSON.stringify([{id:"inflight",googleBaseUrl:"https://lh3.googleusercontent.com/old",googleBaseUrlFetchedAt:Date.now(),googlePickerSessionId:"fixture-session"}]));
+  const request=f.fetchMediaItemBytes("inflight");await started;await new Promise(setImmediate);
+  assert.equal(mediaRequests,1);releaseRefresh();await refreshPromise;
+  assert.deepEqual((await request).buffer,bytes);assert.equal(mediaRequests,2);
+});
+
+test('manual media request stops stale fallback after its cached row is removed during Picker refresh',async t=>{
+  let ready,release;const started=new Promise(resolve=>{ready=resolve;}),held=new Promise(resolve=>{release=resolve;});
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,fetchImpl:async url=>{
+    if(String(url).startsWith('https://photospicker.googleapis.com/')){ready();await held;return {ok:true,json:async()=>({mediaItems:[{id:'REMOVED',baseUrl:'https://lh3.googleusercontent.com/new'}]})};}
+    return {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes};
+  }});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'REMOVED',googlePickerSessionId:'fixture-session',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:1}]));
+  const request=f.fetchMediaItemBytes('REMOVED'),rejected=assert.rejects(request,/source.*(changed|unavailable)/i);
+  await started;fs.writeFileSync(f.cache,'[]');release();await rejected;
+  assert.equal(f.calls.length,1,'old content URL was never requested');
+  assert.equal(fs.existsSync(path.join(f.media,'REMOVED.jpg')),false);assert.equal(fs.readFileSync(f.cache,'utf8'),'[]');
+});
+
+test('manual media request discards in-flight content after its cached row is removed',async t=>{
+  let ready,release;const started=new Promise(resolve=>{ready=resolve;}),held=new Promise(resolve=>{release=resolve;});
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,fetchImpl:async()=>{
+    ready();await held;return {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes};
+  }});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'REMOVED',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:Date.now()}]));
+  const request=f.fetchMediaItemBytes('REMOVED'),rejected=assert.rejects(request,/source.*(changed|unavailable)/i);
+  await started;fs.writeFileSync(f.cache,'[]');release();await rejected;
+  assert.equal(fs.existsSync(path.join(f.media,'REMOVED.jpg')),false);assert.equal(fs.readFileSync(f.cache,'utf8'),'[]');
+});
+
+test('manual media request retains the established initially-absent on-demand path',async t=>{
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,fetchImpl:async url=>String(url).startsWith('https://photoslibrary.googleapis.com/')
+    ? {ok:true,json:async()=>({baseUrl:'https://lh3.googleusercontent.com/on-demand'})}
+    : {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes}});
+  assert.deepEqual((await f.fetchMediaItemBytes('INITIAL_ABSENT')).buffer,bytes);
+  assert.equal(fs.readFileSync(path.join(f.media,'INITIAL_ABSENT.jpg')).compare(bytes),0);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),'[]');
+});
+
+for(const [label,replacement] of [['unavailable','not-json'],['ambiguous',JSON.stringify([{id:'ROW'},{id:'ROW'}])]]) {
+  test(`manual media request refuses an ${label} cache owner before publishing content`,async t=>{
+    let ready,release;const started=new Promise(resolve=>{ready=resolve;}),held=new Promise(resolve=>{release=resolve;});
+    const f=fixture(t,{manualFeeds:true,disableDeadline:true,fetchImpl:async()=>{
+      ready();await held;return {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes};
+    }});
+    fs.writeFileSync(f.cache,JSON.stringify([{id:'ROW',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:Date.now()}]));
+    const request=f.fetchMediaItemBytes('ROW'),rejected=assert.rejects(request,/source.*(changed|unavailable)/i);
+    await started;fs.writeFileSync(f.cache,replacement);release();await rejected;
+    assert.equal(fs.existsSync(path.join(f.media,'ROW.jpg')),false);assert.equal(fs.readFileSync(f.cache,'utf8'),replacement);
+  });
+}
+
+test('manual media request allows a newer score edit without replacing its metadata',async t=>{
+  let ready,release;const started=new Promise(resolve=>{ready=resolve;}),held=new Promise(resolve=>{release=resolve;});
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,fetchImpl:async()=>{
+    ready();await held;return {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes};
+  }});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'ROW',rating:3,googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:Date.now()}]));
+  const request=f.fetchMediaItemBytes('ROW');await started;
+  f.updateCachedMediaItemMetadata('ROW',{rating:8});release();assert.deepEqual((await request).buffer,bytes);
+  assert.equal(JSON.parse(fs.readFileSync(f.cache,'utf8'))[0].rating,8);
+  assert.deepEqual(fs.readFileSync(path.join(f.media,'ROW.jpg')),bytes);
+});
+
+test('manual media request discards in-flight bytes when its saved source changes',async t=>{
+  let ready,release;const started=new Promise(resolve=>{ready=resolve;}),held=new Promise(resolve=>{release=resolve;});
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,fetchImpl:async()=>{
+    ready();await held;return {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes};
+  }});
+  const old={id:'ROW',rating:3,googlePickerSessionId:'old-session',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:Date.now()};
+  fs.writeFileSync(f.cache,JSON.stringify([old]));
+  const request=f.fetchMediaItemBytes('ROW'),rejected=assert.rejects(request,/source.*(changed|unavailable)/i);
+  await started;const newer=JSON.stringify([{...old,googlePickerSessionId:'new-session',googleBaseUrl:'https://lh3.googleusercontent.com/new'}]);
+  fs.writeFileSync(f.cache,newer);release();await rejected;
+  assert.equal(fs.existsSync(path.join(f.media,'ROW.jpg')),false);assert.equal(fs.readFileSync(f.cache,'utf8'),newer);
+});
+
+test('manual media final Picker retry stops after its cached row is removed',async t=>{
+  let ready,release;const started=new Promise(resolve=>{ready=resolve;}),held=new Promise(resolve=>{release=resolve;});
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,fetchImpl:async url=>{
+    if(String(url).startsWith('https://photospicker.googleapis.com/')){ready();await held;return {ok:true,json:async()=>({mediaItems:[{id:'ROW',baseUrl:'https://lh3.googleusercontent.com/new'}]})};}
+    return {ok:false,status:404,headers:{get:()=>null},arrayBuffer:async()=>Buffer.alloc(0)};
+  }});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'ROW',googlePickerSessionId:'fixture-session',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:Date.now()}]));
+  const request=f.fetchMediaItemBytes('ROW'),rejected=assert.rejects(request,/source.*(changed|unavailable)/i);
+  await started;fs.writeFileSync(f.cache,'[]');release();await rejected;
+  assert.equal(f.calls.length,2,'no content request follows the refused final refresh');
+  assert.equal(fs.existsSync(path.join(f.media,'ROW.jpg')),false);assert.equal(fs.readFileSync(f.cache,'utf8'),'[]');
+});
+
+test('manual media preserves the existing old-base fallback after its own normal refresh',async t=>{
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,fetchImpl:async url=>{
+    const address=String(url);
+    if(address.startsWith('https://photospicker.googleapis.com/'))return {ok:true,json:async()=>({mediaItems:[{id:'ROW',baseUrl:'https://lh3.googleusercontent.com/new'}]})};
+    if(address.includes('/new='))return {ok:false,status:404,headers:{get:()=>null},arrayBuffer:async()=>Buffer.alloc(0)};
+    assert.match(address,/\/old=/);return {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes};
+  }});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'ROW',rating:7,googlePickerSessionId:'fixture-session',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:1}]));
+  assert.deepEqual((await f.fetchMediaItemBytes('ROW')).buffer,bytes);
+  const saved=JSON.parse(fs.readFileSync(f.cache,'utf8'))[0];assert.equal(saved.rating,7);assert.equal(saved.googleBaseUrl,'https://lh3.googleusercontent.com/new');
+  assert.deepEqual(fs.readFileSync(path.join(f.media,'ROW.jpg')),bytes);
+});
+
+test('media HTTP reports a removed in-flight source as no-store failure, not stale bytes',async t=>{
+  let ready,release;const started=new Promise(resolve=>{ready=resolve;}),held=new Promise(resolve=>{release=resolve;});
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,fetchImpl:async()=>{
+    ready();await held;return {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes};
+  }});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'ROW',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:Date.now()}]));
+  const get=await proxyServer(t,f),pending=get('ROW');await started;
+  fs.writeFileSync(f.cache,'[]');release();const response=await pending;
+  assert.equal(response.status,502);assert.equal(response.headers['cache-control'],'no-store');
+  assert.deepEqual(JSON.parse(response.body),{error:'Failed to proxy Google Photos media item.'});
+  assert.equal(fs.existsSync(path.join(f.media,'ROW.jpg')),false);assert.equal(fs.readFileSync(f.cache,'utf8'),'[]');
+});
+
+for(const mode of ['http-body','network-error']) test(`Picker media failure excludes signed URLs from errors and logs (${mode})`,async t=>{
+  const secret='https://lh3.googleusercontent.com/signed?token=secret-fixture';let cancelled=0,bodyReads=0;
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,fetchImpl:async url=>{
+    if(String(url).startsWith('https://photospicker.googleapis.com/')){
+      if(mode==='network-error')throw new Error(`network failed for ${secret}`);
+      return {ok:false,status:403,body:{cancel:async()=>{cancelled++;}},text:async()=>{bodyReads++;return `fixture denied ${secret}`;}};
+    }
+    return {ok:false,status:404,headers:{get:()=>null},arrayBuffer:async()=>Buffer.alloc(0)};
+  }});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'ROW',googlePickerSessionId:'fixture-session',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:1}]));
+  const before=fs.readFileSync(f.cache,'utf8');
+  let thrown;try{await f.fetchMediaItemBytes('ROW');}catch(error){thrown=error;}
+  assert(thrown,'the failed request must reject');
+  const outputs=JSON.stringify({message:thrown.message,warnings:f.warnings,errors:f.errors});
+  assert.equal(outputs.includes(secret),false,'neither logs nor propagated errors include provider-controlled URL');
+  assert.equal(bodyReads,0);assert.equal(cancelled,mode==='http-body'?2:0);
+  if(mode==='http-body')assert.match(outputs,/HTTP 403/);
+  assert.equal(fs.existsSync(path.join(f.media,'ROW.jpg')),false);assert.equal(fs.readFileSync(f.cache,'utf8'),before);
+});
+
+test('Picker listing error does not wait for a stalled error-body cancellation',{timeout:1500},async t=>{
+  const f=fixture(t,{manualFeeds:true,fetchImpl:async()=>({ok:false,status:403,body:{cancel:()=>new Promise(()=>{})}})});
+  await assert.rejects(f.listPickerMediaItems('fixture-session'),/HTTP 403/);
+});
+
+for(const mode of ['reject','throw']) test(`Picker listing contains a ${mode} error-body cancellation without leaking details`,async t=>{
+  const secret='https://example.test/signed?token=secret-fixture';
+  const cancel=()=>{if(mode==='throw')throw new Error(secret);return Promise.reject(new Error(secret));};
+  const f=fixture(t,{manualFeeds:true,fetchImpl:async()=>({ok:false,status:503,body:{cancel}})});
+  await assert.rejects(f.listPickerMediaItems('fixture-session'),/HTTP 503/);
+  await new Promise(setImmediate);assert.equal(JSON.stringify(f.errors).includes(secret),false);
+});
+
+for(const operation of ['sync','recovery']) test(`Picker later-page failure leaves ${operation} cache and media unchanged`,async t=>{
+  const secret='https://example.test/signed?token=secret-fixture';let calls=0;
+  const f=fixture(t,{manualFeeds:true,fetchImpl:async()=>++calls===1
+    ? {ok:true,json:async()=>({mediaItems:[{id:'NEW',baseUrl:'https://lh3.googleusercontent.com/new'}],nextPageToken:'next'})}
+    : {ok:false,status:403,body:{cancel:async()=>{}},text:async()=>secret}});
+  const original=JSON.stringify([{id:'EXISTING',rating:8,googleBaseUrl:'https://lh3.googleusercontent.com/old'}]);
+  const local=path.join(f.media,'EXISTING.jpg');fs.writeFileSync(f.cache,original);fs.writeFileSync(local,bytes);
+  const request=operation==='sync' ? f.syncGoogleAlbum('fixture-session',{withReferenceInventory:emptyReferenceInventory})
+    : f.recoverSelectedGooglePhotosMedia('fixture-session');
+  await assert.rejects(request,/Google Picker media listing failed \(HTTP 403\)/);
+  assert.equal(calls,2);assert.equal(fs.readFileSync(f.cache,'utf8'),original);assert.deepEqual(fs.readFileSync(local),bytes);
+  assert.equal(fs.existsSync(path.join(f.media,'NEW.jpg')),false);
+  assert.equal(JSON.stringify({errors:f.errors,warnings:f.warnings}).includes(secret),false);
+});
+
+test('manual media refuses an old source changed while authentication is in flight',async t=>{
+  let ready,release;const started=new Promise(resolve=>{ready=resolve;}),held=new Promise(resolve=>{release=resolve;});
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,tokensState:{accessToken:'old',refreshToken:'fixture',expiry:0},fetchImpl:async url=>{
+    if(String(url)==='https://oauth2.googleapis.com/token'){ready();await held;return {ok:true,json:async()=>({access_token:'new',expires_in:3600})};}
+    return {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes};
+  }});
+  const old={id:'ROW',googlePickerSessionId:'old-session',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:Date.now()};
+  fs.writeFileSync(f.cache,JSON.stringify([old]));
+  const request=f.fetchMediaItemBytes('ROW'),rejected=assert.rejects(request,/source.*(changed|unavailable)/i);
+  await started;const newer=JSON.stringify([{...old,googlePickerSessionId:'new-session',googleBaseUrl:'https://lh3.googleusercontent.com/new'}]);
+  fs.writeFileSync(f.cache,newer);release();await rejected;
+  assert.equal(f.calls.length,1,'no content or Picker request uses the stale source');
+  assert.equal(fs.existsSync(path.join(f.media,'ROW.jpg')),false);assert.equal(fs.readFileSync(f.cache,'utf8'),newer);
+});
+
+test('manual media never falls back to an old source superseded during Picker refresh',async t=>{
+  let ready,release;const started=new Promise(resolve=>{ready=resolve;}),held=new Promise(resolve=>{release=resolve;});const content=[];
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,fetchImpl:async url=>{
+    const value=String(url);
+    if(value.startsWith('https://photospicker.googleapis.com/')){
+      if(value.includes('old-session')){ready();await held;return {ok:true,json:async()=>({mediaItems:[{id:'ROW',baseUrl:'https://lh3.googleusercontent.com/older-refresh'}]})};}
+      return {ok:true,json:async()=>({mediaItems:[{id:'ROW',baseUrl:'https://lh3.googleusercontent.com/new'}]})};
+    }
+    content.push(value);
+    if(value.includes('/new='))return {ok:false,status:404,headers:{get:()=>null},arrayBuffer:async()=>Buffer.alloc(0)};
+    return {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes};
+  }});
+  const old={id:'ROW',googlePickerSessionId:'old-session',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:1};
+  fs.writeFileSync(f.cache,JSON.stringify([old]));
+  const request=f.fetchMediaItemBytes('ROW'),rejected=assert.rejects(request,/media fetch failed/);
+  await started;const newer=JSON.stringify([{...old,googlePickerSessionId:'new-session',googleBaseUrl:'https://lh3.googleusercontent.com/new',googleBaseUrlFetchedAt:Date.now()}]);
+  fs.writeFileSync(f.cache,newer);release();await rejected;
+  assert(content.length>0);assert(content.every(url=>!url.includes('/old=')),'superseded old base must not be requested');
+  assert.equal(fs.existsSync(path.join(f.media,'ROW.jpg')),false);assert.equal(fs.readFileSync(f.cache,'utf8'),newer);
+});
+
+test('manual media refuses old fallback when the source changes during a failed Picker request',async t=>{
+  let ready,release;const started=new Promise(resolve=>{ready=resolve;}),held=new Promise(resolve=>{release=resolve;});
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,fetchImpl:async url=>{
+    if(String(url).startsWith('https://photospicker.googleapis.com/')){ready();await held;throw new Error('fixture provider failure');}
+    assert.fail('no content should be fetched after a source change');
+  }});
+  const old={id:'ROW',googlePickerSessionId:'old-session',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:1};
+  fs.writeFileSync(f.cache,JSON.stringify([old]));
+  const request=f.fetchMediaItemBytes('ROW'),rejected=assert.rejects(request,/source.*(changed|unavailable)/i);
+  await started;const newer=JSON.stringify([{...old,googlePickerSessionId:'new-session',googleBaseUrl:'https://lh3.googleusercontent.com/new'}]);
+  fs.writeFileSync(f.cache,newer);release();await rejected;
+  assert.equal(f.calls.length,1);assert.equal(fs.existsSync(path.join(f.media,'ROW.jpg')),false);assert.equal(fs.readFileSync(f.cache,'utf8'),newer);
+});
+
+test('manual media refuses stale content when source changes during the later token refresh',async t=>{
+  let pickerReady,pickerRelease,authReady,authRelease;
+  const pickerStarted=new Promise(resolve=>{pickerReady=resolve;}),pickerHeld=new Promise(resolve=>{pickerRelease=resolve;});
+  const authStarted=new Promise(resolve=>{authReady=resolve;}),authHeld=new Promise(resolve=>{authRelease=resolve;});
+  const exposing=source+'\nmodule.exports.fixtureExpire=()=>{ tokens.expiry=0; };';
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,serviceSource:exposing,
+    tokensState:{accessToken:'old',refreshToken:'fixture',expiry:Number.MAX_SAFE_INTEGER},fetchImpl:async url=>{
+      const value=String(url);
+      if(value.startsWith('https://photospicker.googleapis.com/')){pickerReady();await pickerHeld;return {ok:true,json:async()=>({mediaItems:[{id:'ROW',baseUrl:'https://lh3.googleusercontent.com/own-refresh'}]})};}
+      if(value==='https://oauth2.googleapis.com/token'){authReady();await authHeld;return {ok:true,json:async()=>({access_token:'new',expires_in:3600})};}
+      assert.fail('no content should be fetched after a source change');
+    }});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'ROW',rating:7,googlePickerSessionId:'fixture-session',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:1}]));
+  const request=f.fetchMediaItemBytes('ROW'),rejected=assert.rejects(request,/source.*(changed|unavailable)/i);
+  await pickerStarted;f.fixtureExpire();pickerRelease();await authStarted;
+  const current=JSON.parse(fs.readFileSync(f.cache,'utf8'))[0];
+  const newer=JSON.stringify([{...current,googlePickerSessionId:'new-session',googleBaseUrl:'https://lh3.googleusercontent.com/new'}]);
+  fs.writeFileSync(f.cache,newer);authRelease();await rejected;
+  assert.equal(f.calls.length,2);assert.equal(fs.existsSync(path.join(f.media,'ROW.jpg')),false);assert.equal(fs.readFileSync(f.cache,'utf8'),newer);
+});
+
+test('manual media refuses on-demand URL resolved after its saved source changes',async t=>{
+  let ready,release;const started=new Promise(resolve=>{ready=resolve;}),held=new Promise(resolve=>{release=resolve;});
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,fetchImpl:async url=>{
+    if(String(url).startsWith('https://photoslibrary.googleapis.com/')){ready();await held;return {ok:true,json:async()=>({baseUrl:'https://lh3.googleusercontent.com/old'})};}
+    assert.fail('no stale content should be requested');
+  }});
+  const old={id:'ROW',rating:7};fs.writeFileSync(f.cache,JSON.stringify([old]));
+  const request=f.fetchMediaItemBytes('ROW'),rejected=assert.rejects(request,/source.*(changed|unavailable)/i);
+  await started;const newer=JSON.stringify([{...old,googlePickerSessionId:'new-session',googleBaseUrl:'https://lh3.googleusercontent.com/new'}]);
+  fs.writeFileSync(f.cache,newer);release();await rejected;
+  assert.equal(f.calls.length,1);assert.equal(fs.existsSync(path.join(f.media,'ROW.jpg')),false);assert.equal(fs.readFileSync(f.cache,'utf8'),newer);
+});
+
+test('manual media can use a newer source observed during Picker refresh',async t=>{
+  let ready,release;const started=new Promise(resolve=>{ready=resolve;}),held=new Promise(resolve=>{release=resolve;});
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,fetchImpl:async url=>{
+    const value=String(url);
+    if(value.startsWith('https://photospicker.googleapis.com/')){ready();await held;return {ok:true,json:async()=>({mediaItems:[{id:'ROW',baseUrl:'https://lh3.googleusercontent.com/obsolete'}]})};}
+    assert.match(value,/\/new=/);return {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes};
+  }});
+  const old={id:'ROW',rating:7,googlePickerSessionId:'old-session',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:1};
+  fs.writeFileSync(f.cache,JSON.stringify([old]));const request=f.fetchMediaItemBytes('ROW');await started;
+  const newer=JSON.stringify([{...old,rating:9,googlePickerSessionId:'new-session',googleBaseUrl:'https://lh3.googleusercontent.com/new',googleBaseUrlFetchedAt:Date.now()}]);
+  fs.writeFileSync(f.cache,newer);release();assert.deepEqual((await request).buffer,bytes);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),newer);assert.deepEqual(fs.readFileSync(path.join(f.media,'ROW.jpg')),bytes);
+  assert.equal(f.calls.length,2);
+});
+
+for(const phase of ['initial','final']) test(`manual media rejects a newer source saved after ${phase} refresh resolves`,async t=>{
+  let content=0;const newer=JSON.stringify([{id:'ROW',rating:9,googlePickerSessionId:'newer-session',googleBaseUrl:'https://lh3.googleusercontent.com/newer',googleBaseUrlFetchedAt:20}]);
+  let f;f=fixture(t,{manualFeeds:true,disableDeadline:true,ioEffects:{renameSync:(perform,_from,to)=>{
+    const value=perform();if(to===f.cache)queueMicrotask(()=>fs.writeFileSync(f.cache,newer));return value;
+  }},fetchImpl:async url=>{
+    const value=String(url);
+    if(value.startsWith('https://photospicker.googleapis.com/'))return {ok:true,json:async()=>({mediaItems:[{id:'ROW',baseUrl:'https://lh3.googleusercontent.com/refresh'}]})};
+    content++;if(phase==='final'&&content===1)return {ok:false,status:404,headers:{get:()=>null},arrayBuffer:async()=>Buffer.alloc(0)};
+    return {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes};
+  }});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'ROW',rating:7,googlePickerSessionId:'session',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:phase==='final'?Date.now():1}]));
+  await assert.rejects(f.fetchMediaItemBytes('ROW'),/source.*(changed|unavailable)/i);
+  assert.equal(content,phase==='final'?1:0);assert.equal(fs.existsSync(path.join(f.media,'ROW.jpg')),false);assert.equal(fs.readFileSync(f.cache,'utf8'),newer);
+});
+
+test('manual media keeps ordinary old-base fallback after an own-refresh projection error',async t=>{
+  let reads=0;
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,fetchImpl:async url=>{
+    const value=String(url);
+    if(value.startsWith('https://photospicker.googleapis.com/'))return {ok:true,json:async()=>({mediaItems:[{id:'ROW',baseUrl:'https://lh3.googleusercontent.com/new'}]})};
+    assert.match(value,/\/old=/);return {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes};
+  }});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'ROW',rating:7,googlePickerSessionId:'session',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:1}]));
+  const options={get width(){if(++reads===1)throw new Error('fixture projection failure');return 640;},height:480};
+  assert.deepEqual((await f.fetchMediaItemBytes('ROW',options)).buffer,bytes);
+  assert.equal(JSON.parse(fs.readFileSync(f.cache,'utf8'))[0].rating,7);assert.equal(f.warnings.length,1);
+});
+
+test('manual refresh returns a row and raw source from the same cache observation',async t=>{
+  const exposing=source.replace('module.exports = {','module.exports = { refreshCachedMediaItem,');
+  const newer=JSON.stringify([{id:'ROW',googleBaseUrl:'https://lh3.googleusercontent.com/new',googleBaseUrlFetchedAt:2}]);
+  let armed=false,reads=0,f;f=fixture(t,{manualFeeds:true,serviceSource:exposing,ioEffects:{readFileSync:(perform,file)=>{
+    const value=perform();if(armed&&file===f.cache&&++reads===1)fs.writeFileSync(f.cache,newer);return value;
+  }}});
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'ROW',googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:1}]));
+  armed=true;const result=await f.refreshCachedMediaItem('ROW');
+  assert.equal(result.row.googleBaseUrl,result.source.googleBaseUrl,'row and source must describe the same read');
+  assert.equal(fs.readFileSync(f.cache,'utf8'),newer);
+});
+
+test('manual media refuses a stale candidate when source changes during URL projection',async t=>{
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,fetchImpl:async()=>assert.fail('stale content must not be fetched')});
+  const old={id:'ROW',rating:7,googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:Date.now()};
+  const newer=JSON.stringify([{...old,googleBaseUrl:'https://lh3.googleusercontent.com/new'}]);
+  fs.writeFileSync(f.cache,JSON.stringify([old]));let changed=false;
+  const options={get width(){if(!changed){changed=true;fs.writeFileSync(f.cache,newer);}return 640;},height:480};
+  await assert.rejects(f.fetchMediaItemBytes('ROW',options),/source.*(changed|unavailable)/i);
+  assert.equal(changed,true);assert.equal(f.calls.length,0);assert.equal(fs.existsSync(path.join(f.media,'ROW.jpg')),false);assert.equal(fs.readFileSync(f.cache,'utf8'),newer);
+});
+
+// Characterizes the current bare-ID association; it is not an ownership guarantee.
+test('Picker same-ID observations can attach orphaned legacy owners without a cache row',async t=>{
+  const {DatabaseSync}=require('node:sqlite'),{randomUUID}=require('node:crypto');
+  const {initializeManualFeedStore}=require('./manualFeedStore.js');
+  const {createManualFeedService}=require('./manualFeedService.js');
+  const {createPhotoCommentStore}=require('./photoComments.js');
+  const f=fixture(t,{manualFeeds:true}),db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  const store=initializeManualFeedStore(db),reference={source:'google',id:'FEED_ONLY'};
+  const feeds=['First fixture','Second fixture'].map(name=>store.create({
+    requestId:randomUUID(),name,members:[reference]},()=>true));
+  const unselected=store.create({requestId:randomUUID(),name:'Unselected fixture',
+    members:[{source:'google',id:'NOT_SELECTED'}]},()=>true);
+  const service=createManualFeedService({store,observeOwners:()=>({local:{status:'available',collections:{}},
+    google:{status:'available',items:f.getCachedMediaItemsForIdentity()}})});
+  const commentsFile=path.join(f.directory,'comments.json');
+  const commentsDoc={privatePhotoComments:{version:1,entries:{'google:COMMENT_ONLY':'fixture note'}}};
+  fs.writeFileSync(commentsFile,JSON.stringify(commentsDoc));
+  const comments=createPhotoCommentStore({jsonPath:commentsFile});
+  const oldBytes=Buffer.from('old orphan fixture bytes');
+  fs.writeFileSync(path.join(f.media,'FILE_ONLY.jpg'),oldBytes);
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'OCCUPIED',googleBaseUrl:'https://lh3.googleusercontent.com/old',
+    rating:7,loved:true,custom:'fixture metadata'}]));
+  const beforeChanges=db.prepare('SELECT total_changes() AS n').get().n;
+  assert.deepEqual(feeds.map(feed=>service.read(feed.id).members[0].status),['missing','missing']);
+  assert.equal(service.read(unselected.id).members[0].status,'missing');
+  assert.deepEqual(feeds.map(feed=>store.read(feed.id).playbackEnabled),[false,false]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')).map(row=>row.id),['OCCUPIED']);
+
+  const ids=['OCCUPIED','FEED_ONLY','COMMENT_ONLY','FILE_ONLY','CLEAN'];
+  let download=Promise.resolve(),downloadIds=[];
+  try {
+    await f.syncGoogleAlbum('fixture-session',{withReferenceInventory:store.withReferenceInventory,
+      listMediaItems:async()=>({mediaItems:ids.map(id=>({id,
+        baseUrl:'https://lh3.googleusercontent.com/fixture-'+id,mimeType:'image/jpeg'}))}),
+      downloadMediaItems:(items,priority)=>{
+        downloadIds=items.map(item=>item.id);download=f.downloadSyncMediaItems(items,priority);return download;
+      }});
+  } catch (error) { await download.catch(()=>{});throw error; }
+  await download;
+  assert.deepEqual(new Set(downloadIds),new Set(ids));assert.equal(downloadIds.length,ids.length);
+  assert.equal(f.calls.length,4,'the real downloader skips the existing nonempty file');
+  assert.deepEqual(new Set(f.calls.map(([url])=>new URL(url).pathname.split('=')[0])),
+    new Set(['OCCUPIED','FEED_ONLY','COMMENT_ONLY','CLEAN'].map(id=>'/fixture-'+id)));
+  assert.deepEqual(fs.readFileSync(path.join(f.media,'CLEAN.jpg')),bytes);
+  const rows=JSON.parse(fs.readFileSync(f.cache,'utf8'));
+  assert.deepEqual(new Set(rows.map(row=>row.id)),new Set(ids));assert.equal(rows.length,ids.length);
+  const occupied=rows.find(row=>row.id==='OCCUPIED');
+  assert.equal(occupied.googleBaseUrl,'https://lh3.googleusercontent.com/fixture-OCCUPIED');
+  assert.equal(occupied.googlePickerSessionId,'fixture-session');
+  assert.equal(occupied.rating,7);assert.equal(occupied.loved,true);assert.equal(occupied.custom,'fixture metadata');
+  assert.deepEqual(feeds.map(feed=>service.read(feed.id).members[0].status),['resolved','resolved']);
+  assert.equal(service.read(unselected.id).members[0].status,'missing');
+  assert.deepEqual(feeds.map(feed=>store.read(feed.id).members),[[reference],[reference]]);
+  assert.deepEqual(feeds.map(feed=>store.read(feed.id).playbackEnabled),[false,false]);
+  assert.equal(db.prepare('SELECT total_changes() AS n').get().n,beforeChanges);
+  const commentPhoto=rows.find(row=>row.id==='COMMENT_ONLY');
+  assert.equal(comments.read(commentPhoto).comment,'fixture note');
+  assert.equal(comments.read(rows.find(row=>row.id==='CLEAN')).comment,'');
+  assert.deepEqual(JSON.parse(fs.readFileSync(commentsFile,'utf8')),commentsDoc);
+  const request=await proxyServer(t,f),response=await request('FILE_ONLY');
+  assert.equal(response.status,200);assert.deepEqual(response.body,oldBytes);
+  const cleanResponse=await request('CLEAN');
+  assert.equal(cleanResponse.status,200);assert.deepEqual(cleanResponse.body,bytes);
+  assert.equal(f.calls.length,4,'both proxy reads use local fixture files, not provider fetch');
+});
+
+
+// Synthetic downloader custody controls: actual service, private fixture files.
+const custodySafe = require('@openclaw/fs-safe');
+const custodyRow = id => ({ id, url: `/api/google-photos/media/${id}`,
+  googleBaseUrl: 'https://lh3.googleusercontent.com/old', googlePickerSessionId: 'session-a', googleBaseUrlFetchedAt: 1 });
+const custodyStages = f => fs.readdirSync(f.media).filter(name => name.startsWith('.lumina-media-'));
+const custodyTarget = f => path.join(f.media, 'held.jpg');
+const custodyMove = intercept => ({
+  configureFsSafeNative: custodySafe.configureFsSafeNative,
+  root: async (dir, options) => {
+    const root = await custodySafe.root(dir, options);
+    return { move: (from, to, moveOptions) => intercept(root, dir, from, to, moveOptions) };
+  }
+});
+const heldCustodyMove = () => {
+  let entered, release;
+  const ready = new Promise(resolve => { entered = resolve; });
+  const wait = new Promise(resolve => { release = resolve; });
+  return { ready, release: () => release(), adapter: custodyMove(async (root, dir, from, to, options) => {
+    entered({ dir, from }); await wait; return root.move(from, to, options);
+  }) };
+};
+
+test('custody: fresh unique source publishes complete single-link bytes', async t => {
+  const f = fixture(t, { manualFeeds: true }), row = custodyRow('held');
+  fs.writeFileSync(f.cache, JSON.stringify([null, row]));
+  await f.downloadSyncMediaItems([row]);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(fs.readFileSync(custodyTarget(f)), bytes);
+  assert.equal(fs.statSync(custodyTarget(f)).nlink, 1);
+  assert.deepEqual(custodyStages(f), []);
+  assert.deepEqual(f.warnings, []);
+});
+
+for (const change of ['source', 'grant', 'unrelated rating']) {
+  test(`custody: ${change} while move waits is handled at final admission`, {timeout: 15000}, async t => {
+    const gate = heldCustodyMove(), row = custodyRow('held');
+    const f = fixture(t, { manualFeeds: true, fsSafeImpl: gate.adapter, persistImpl: () => {} });
+    fs.writeFileSync(f.cache, JSON.stringify([row]));
+    const pending = f.downloadSyncMediaItems([row]);
+    try {
+      const held = await gate.ready;
+      assert.deepEqual(fs.readFileSync(path.join(held.dir, held.from)), bytes, 'complete stage exists');
+      if (change === 'source') fs.writeFileSync(f.cache, JSON.stringify([{ ...row, googleBaseUrl: 'https://lh3.googleusercontent.com/new' }]));
+      if (change === 'grant') assert.equal(f.saveGoogleCredentials('synthetic-id', 'synthetic-secret'), true);
+      if (change === 'unrelated rating') fs.writeFileSync(f.cache, JSON.stringify([{ ...row, rating: 4 }]));
+      gate.release(); await pending;
+      assert.equal(f.calls.length, 1);
+      assert.match(f.calls[0][0], /\/old=/, 'bytes were requested from the observed source');
+      if (change === 'unrelated rating') {
+        assert.deepEqual(fs.readFileSync(custodyTarget(f)), bytes);
+        assert.equal(fs.statSync(custodyTarget(f)).nlink, 1);
+        assert.deepEqual(f.warnings, []);
+      } else {
+        assert.equal(fs.existsSync(custodyTarget(f)), false, 'stale bytes must not publish');
+        assert.equal(f.warnings.length, 1);
+        assert.equal(custodyStages(f).length, 1, 'uncertain stage remains separate');
+        f.cleanOrphanedMediaFiles([row]);
+        assert.deepEqual(custodyStages(f), [], 'a later fresh cleanup removes the orphan');
+      }
+    } finally { gate.release(); await pending; }
+  });
+}
+
+test('custody: late winning file is not overwritten', async t => {
+  let installed = false, completeStage = false;
+  const adapter = custodyMove((root, dir, from, to, options) => root.move(from, to, {
+    ...options, assertBeforeMutation: () => {
+      options.assertBeforeMutation();
+      completeStage = fs.readFileSync(path.join(dir, from)).equals(bytes);
+      if (!installed) { fs.writeFileSync(path.join(dir, to), 'late winner', {flag:'wx'}); installed = true; }
+    }
+  }));
+  const f = fixture(t, { manualFeeds: true, fsSafeImpl: adapter }), row = custodyRow('held');
+  fs.writeFileSync(f.cache, JSON.stringify([row]));
+  await f.downloadSyncMediaItems([row]);
+  assert.equal(installed, true); assert.equal(completeStage, true);
+  assert.equal(fs.readFileSync(custodyTarget(f), 'utf8'), 'late winner');
+  assert.equal(fs.statSync(custodyTarget(f)).nlink, 1);
+  f.cleanOrphanedMediaFiles([row]);
+  assert.equal(fs.readFileSync(custodyTarget(f), 'utf8'), 'late winner');
+});
+
+test('custody: a replaced stage is neither published nor deleted', {timeout:15000}, async t => {
+  const gate = heldCustodyMove(), row = custodyRow('held');
+  const f = fixture(t, {manualFeeds:true, fsSafeImpl:gate.adapter});
+  fs.writeFileSync(f.cache, JSON.stringify([row]));
+  const pending = f.downloadSyncMediaItems([row]);
+  try {
+    const held = await gate.ready, original = path.join(held.dir, held.from), saved = path.join(held.dir, 'detached-stage');
+    fs.renameSync(original, saved); fs.writeFileSync(original, 'replacement', {flag:'wx'});
+    gate.release(); await pending;
+    assert.equal(fs.existsSync(custodyTarget(f)), false);
+    assert.equal(fs.readFileSync(original, 'utf8'), 'replacement');
+    assert.deepEqual(fs.readFileSync(saved), bytes);
+    assert.equal(f.warnings.length, 1);
+  } finally { gate.release(); await pending; }
+});
+
+test('custody: old cleanup is skipped while a stage is owned, not replayed', {timeout:15000}, async t => {
+  const gate = heldCustodyMove(), row = custodyRow('held');
+  const f = fixture(t, {manualFeeds:true, fsSafeImpl:gate.adapter});
+  fs.writeFileSync(f.cache, JSON.stringify([row]));
+  const stale = path.join(f.media, 'stale.jpg'); fs.writeFileSync(stale, 'stale');
+  const pending = f.downloadSyncMediaItems([row]);
+  try {
+    const held = await gate.ready;
+    f.cleanOrphanedMediaFiles([]);
+    assert.equal(fs.existsSync(path.join(held.dir, held.from)), true);
+    assert.equal(fs.existsSync(stale), true);
+    gate.release(); await pending;
+    assert.deepEqual(fs.readFileSync(custodyTarget(f)), bytes);
+    assert.equal(fs.existsSync(stale), true, 'the skipped inventory was not replayed');
+    f.cleanOrphanedMediaFiles([row]);
+    assert.equal(fs.existsSync(stale), false);
+    assert.deepEqual(fs.readFileSync(custodyTarget(f)), bytes);
+  } finally { gate.release(); await pending; }
+});
+
+test('custody: unavailable native move fails closed without leaking details or linking', async t => {
+  const adapter = { configureFsSafeNative: ({mode}) => assert.equal(mode, 'require'),
+    root: async () => { throw Object.assign(new Error('private fixture diagnostic'), {code:'helper-unavailable'}); } };
+  const f = fixture(t, {manualFeeds:true, fsSafeImpl:adapter}), row = custodyRow('held');
+  fs.writeFileSync(f.cache, JSON.stringify([row]));
+  await f.downloadSyncMediaItems([row]);
+  assert.equal(fs.existsSync(custodyTarget(f)), false);
+  assert.equal(f.io.some(([method]) => method === 'linkSync'), false);
+  assert.equal(f.warnings.length, 1);
+  assert.doesNotMatch(JSON.stringify(f.warnings), /private fixture diagnostic/);
+});
+
+test('custody: duplicate or unreadable source fails closed without exposing cache text', async t => {
+  const f = fixture(t, {manualFeeds:true}), row = custodyRow('held');
+  fs.writeFileSync(f.cache, JSON.stringify([row, {...row}]));
+  await f.downloadSyncMediaItems([row]);
+  assert.equal(f.calls.length, 0); assert.equal(fs.existsSync(custodyTarget(f)), false);
+  fs.writeFileSync(f.cache, '{"private-fixture-marker":');
+  await f.downloadSyncMediaItems([row]);
+  assert.equal(f.calls.length, 0); assert.equal(fs.existsSync(custodyTarget(f)), false);
+  assert.doesNotMatch(JSON.stringify(f.warnings), /private-fixture-marker/);
+});
+
+
+for (const mode of ['native', 'yielding negative control']) {
+  test(`custody upgrade: ${mode} checks the microtask gap after final assertion`, async t => {
+    let callbacks = 0; const observed = [];
+    const adapter = custodyMove(async (root, dir, from, to, options) => {
+      const observe = () => { options.assertBeforeMutation(); callbacks++; queueMicrotask(() => observed.push(fs.existsSync(path.join(dir, to)))); };
+      if (mode === 'yielding negative control') {
+        observe(); await Promise.resolve();
+        return root.move(from, to, {...options, assertBeforeMutation: () => {}});
+      }
+      return root.move(from, to, {...options, assertBeforeMutation: observe});
+    });
+    const f = fixture(t, {manualFeeds:true, fsSafeImpl:adapter}), row = custodyRow('held');
+    fs.writeFileSync(f.cache, JSON.stringify([row]));
+    await f.downloadSyncMediaItems([row]);
+    assert.equal(callbacks, 1, 'final authority assertion ran exactly once');
+    assert.deepEqual(observed, [mode === 'native'], 'the negative control detects an intervening microtask');
+    assert.deepEqual(fs.readFileSync(custodyTarget(f)), bytes);
+    assert.equal(fs.statSync(custodyTarget(f)).nlink, 1);
+  });
+}
+
+test('custody upgrade: post-publication error preserves the target', async t => {
+  let published = false;
+  const adapter = custodyMove(async (root, dir, from, to, options) => {
+    await root.move(from, to, options); published = true;
+    throw new Error('synthetic post-publication error');
+  });
+  const f = fixture(t, {manualFeeds:true, fsSafeImpl:adapter}), row = custodyRow('held');
+  fs.writeFileSync(f.cache, JSON.stringify([row]));
+  await f.downloadSyncMediaItems([row]);
+  assert.equal(published, true);
+  assert.deepEqual(fs.readFileSync(custodyTarget(f)), bytes);
+  assert.equal(fs.statSync(custodyTarget(f)).nlink, 1);
+  assert.deepEqual(custodyStages(f), []);
+  assert.equal(f.warnings.length, 1);
+  f.cleanOrphanedMediaFiles([row]);
+  assert.deepEqual(fs.readFileSync(custodyTarget(f)), bytes);
+});
+
+test('Picker review selected preview refuses an asynchronous owner observation',async t=>{
+  const sharp=require('sharp'),incoming=await sharp({create:{width:4,height:4,channels:3,background:'#426889'}}).jpeg().toBuffer();
+  const f=fixture(t,{serviceSource:previewSource,disableDeadline:true,fetchImpl:async url=>String(url).startsWith('https://photospicker.googleapis.com/')
+    ? new Response(JSON.stringify({mediaItems:[{id:'FIXTURE',type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/fixture'}}]}))
+    : new Response(incoming)});
+  await assert.rejects(f.getPickerReviewPreview('fixture-session',0,{observeSelected:()=>Promise.reject(new Error('private'))}),/Google review unavailable/);
+});
+
+test('private Google review observes a selected raw row and orphan media without writes', t=>{
+  const f=fixture(t),id='FIXTURE',media=path.join(f.media,id+'.jpg');
+  const before=f.io.length;
+  assert.deepEqual(f.observeGoogleReviewOwners(id),{cache:null,media:{status:'absent'}});
+  const row={id,googleBaseUrl:'https://lh3.googleusercontent.com/private',rating:7};
+  fs.writeFileSync(f.cache,JSON.stringify([row]));fs.writeFileSync(media,bytes);
+  const observed=f.observeGoogleReviewOwners(id);
+  assert.deepEqual(observed.cache,row);assert.equal(observed.media.status,'nonempty');assert.equal(observed.media.stamp.length,5);
+  fs.truncateSync(media,0);assert.equal(f.observeGoogleReviewOwners(id).media.status,'empty');
+  fs.writeFileSync(f.cache,'[]');assert.equal(f.observeGoogleReviewOwners(id).cache,null);
+  assert.equal(f.calls.length,0);
+  assert.equal(f.io.slice(before).some(([method])=>['writeFileSync','unlinkSync','renameSync','mkdirSync'].includes(method)),false);
+});
+
+test('private Google review rejects malformed, unsafe or ambiguous cache observations', t=>{
+  const f=fixture(t),row={id:'FIXTURE',googleBaseUrl:'https://lh3.googleusercontent.com/private'};
+  for(const value of ['{}','{',Buffer.from('{"x":"\xff"}','binary'),JSON.stringify([row,row])]) {
+    fs.writeFileSync(f.cache,value);assert.throws(()=>f.observeGoogleReviewOwners('FIXTURE'));
+  }
+  fs.truncateSync(f.cache,8*1024*1024+1);assert.throws(()=>f.observeGoogleReviewOwners('FIXTURE'),/unavailable/);
+  fs.unlinkSync(f.cache);const outside=path.join(f.directory,'outside.json');fs.writeFileSync(outside,'[]');fs.symlinkSync(outside,f.cache);
+  assert.throws(()=>f.observeGoogleReviewOwners('FIXTURE'),/unavailable/);assert.equal(fs.readFileSync(outside,'utf8'),'[]');
+  assert.equal(f.calls.length,0);
+});
+
+test('private Google review refuses unsafe media instead of claiming absence',t=>{
+  const f=fixture(t),outside=path.join(f.directory,'outside.jpg'),media=path.join(f.media,'FIXTURE.jpg');
+  fs.writeFileSync(outside,'outside');fs.symlinkSync(outside,media);
+  assert.throws(()=>f.observeGoogleReviewOwners('FIXTURE'),/unavailable/);
+  assert.equal(fs.readFileSync(outside,'utf8'),'outside');assert.equal(f.calls.length,0);
+});
+
+test('private local review previews common formats without changing originals',async t=>{
+  const sharp=require('sharp'),f=fixture(t,{disableDeadline:true});
+  const input=sharp({create:{width:16,height:8,channels:4,background:'#22558880'}});
+  const images=await Promise.all([input.clone().png().toBuffer(),input.clone().webp().toBuffer(),input.clone().gif().toBuffer()]);
+  for (const [index,original] of images.entries()) {
+    const id=`FORMAT_${index}`, filename=path.join(f.media,id+'.jpg');
+    fs.writeFileSync(filename,original);
+    await assert.rejects(f.fetchLocalThumbnail(id),/Cached JPEG unavailable/);
+    let observed;
+    const preview=await f.fetchLocalReviewThumbnail(id,{observeInput:digest=>{observed=digest;}}), meta=await sharp(preview).metadata();
+    assert.equal(observed,digestOf(original));assert.equal(meta.format,'jpeg');assert.equal(meta.width,16);assert.equal(meta.height,8);
+    assert.deepEqual(fs.readFileSync(filename),original);
+  }
+  const jpeg=await input.clone().jpeg().toBuffer();
+  fs.writeFileSync(path.join(f.media,'JPEG.jpg'),jpeg);
+  assert.equal((await sharp(await f.fetchLocalReviewThumbnail('JPEG')).metadata()).format,'jpeg');
+  assert.deepEqual(fs.readFileSync(path.join(f.media,'JPEG.jpg')),jpeg);
+  fs.writeFileSync(path.join(f.media,'SVG.jpg'),'<svg xmlns="http://www.w3.org/2000/svg"/>');
+  await assert.rejects(f.fetchLocalReviewThumbnail('SVG'),/Local comparison unavailable/);
+  assert.equal(f.calls.length,0);
+  assert.equal(f.io.filter(([method])=>['writeFileSync','renameSync','unlinkSync'].includes(method)).length,0);
+});
+
+test('private local review rejects high-bit raster header lookalikes',t=>{
+  const exposing=source.replace('module.exports = {','module.exports = { isReviewImage,');
+  const f=fixture(t,{serviceSource:exposing});
+  const gif=Buffer.from([...Buffer.from('GIF89a')].map(value=>value|0x80));
+  const webp=Buffer.from([...Buffer.from('RIFF0000WEBP')].map((value,index)=>index<4||index>=8?value|0x80:value));
+  assert.equal(f.isReviewImage(gif),false);
+  assert.equal(f.isReviewImage(webp),false);
+});
+
+test('reviewed new-item batch publishes only clean photos once and preserves old owners',t=>{
+  const f=fixture(t,{manualFeeds:true}),old={id:'old',url:'/api/google-photos/media/old',custom:{keep:true}};
+  fs.writeFileSync(f.cache,JSON.stringify([old]));fs.writeFileSync(path.join(f.media,'file.jpg'),'keep-file');
+  const photo=id=>({id,type:'PHOTO',mediaFile:{baseUrl:`https://lh3.googleusercontent.com/${id}`,mimeType:'image/jpeg'}});
+  const items=[photo('newA'),photo('old'),photo('file'),photo('note'),photo('feed'),photo('newB'),{id:'video',type:'VIDEO'}];
+  const before=f.io.length,result=f.appendReviewedNewMediaItems(items,'fixture-session',f.getGoogleAuthorizationEpoch(),new Set(['note','feed']));
+  assert.deepEqual(result.rows.map(row=>row.id),['newA','newB']);
+  assert.deepEqual(result.reviewIndexes,[1,2,3,4]);assert.equal(result.nonPhotos,1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')).map(row=>row.id),['old','newA','newB']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8'))[0],old);
+  assert.equal(fs.readFileSync(path.join(f.media,'file.jpg'),'utf8'),'keep-file');
+  assert.equal(f.io.slice(before).filter(([method])=>method==='renameSync').length,1);
+  assert.equal(f.calls.length,0);
+  const bytes=fs.readFileSync(f.cache),again=f.appendReviewedNewMediaItems(items,'fixture-session',f.getGoogleAuthorizationEpoch(),new Set(['note','feed']));
+  assert.equal(again.rows.length,0);assert.deepEqual(again.reviewIndexes,[0,1,2,3,4,5]);assert.deepEqual(fs.readFileSync(f.cache),bytes);
+});
+
+test('reviewed new-item batch refuses malformed or unsafe selection without partial write',t=>{
+  const f=fixture(t,{manualFeeds:true}),photo=id=>({id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}});
+  const before=fs.readFileSync(f.cache);
+  for(const items of [[photo('one'),photo('one')],[photo('one'),{...photo('two'),mediaFile:{baseUrl:'https://example.invalid/x'}}],
+    [photo('one'),{id:'bad/path',type:'PHOTO'}],[photo('one'),{id:'bad',type:'UNKNOWN'}],
+    [photo('one'),{id:'untyped',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/untyped'}}],
+    [photo('one'),{id:'unspecified',type:'TYPE_UNSPECIFIED',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/unspecified'}}]]) {
+    assert.throws(()=>f.appendReviewedNewMediaItems(items,'fixture-session',f.getGoogleAuthorizationEpoch(),new Set()));
+    assert.deepEqual(fs.readFileSync(f.cache),before);
+  }
+  const outside=path.join(f.directory,'outside');fs.writeFileSync(outside,'preserve');fs.symlinkSync(outside,path.join(f.media,'two.jpg'));
+  assert.throws(()=>f.appendReviewedNewMediaItems([photo('one'),photo('two')],'fixture-session',f.getGoogleAuthorizationEpoch(),new Set()));
+  assert.deepEqual(fs.readFileSync(f.cache),before);assert.equal(fs.readFileSync(outside,'utf8'),'preserve');
+});
+
+test('Picker batch consumes one bounded paginated listing without fetching thumbnails',async t=>{
+  let page=0,observations=0;
+  const f=fixture(t,{disableDeadline:true,fetchImpl:async()=>new Response(JSON.stringify(++page===1
+    ? {mediaItems:[{id:'PRIVATE_A',type:'PHOTO'}],nextPageToken:'next'}
+    : {mediaItems:[{id:'PRIVATE_B',type:'PHOTO'}]}))});
+  const result=await f.withPickerReviewItems('fixture-session',{observeSelected:items=>{observations++;return {count:items.length};}});
+  assert.deepEqual(result,{count:2});assert.equal(observations,1);assert.equal(f.calls.length,2);
+  assert.ok(f.calls.every(([url])=>String(url).startsWith('https://photospicker.googleapis.com/')));
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE|fixture-access|fixture-session/);
+  const duplicate=fixture(t,{disableDeadline:true,fetchImpl:async()=>new Response(JSON.stringify({mediaItems:[{id:'A'},{id:'A'}]}))});
+  await assert.rejects(duplicate.withPickerReviewItems('fixture-session',{observeSelected:()=>{throw new Error('must not run');}}),/unavailable/);
+  await assert.rejects(f.withPickerReviewItems('fixture-session',{observeSelected:()=>Promise.resolve()}),/unavailable/);
+});
+
+test('Picker review permits responsive pages across a longer overall listing deadline',async t=>{
+  let page=0;
+  const f=fixture(t,{deadlineMs:100,fetchImpl:async()=>{
+    await new Promise(resolve=>setTimeout(resolve,10));
+    const id=`P${page++}`;
+    return new Response(JSON.stringify({mediaItems:[{id}],...(page<20?{nextPageToken:`next${page}`}:{})}));
+  }});
+  const result=await f.withPickerReviewItems('fixture-session',{observeSelected:items=>items.length});
+  assert.equal(result,20);assert.equal(f.calls.length,20);
+});
+
+test('Picker new-only batch handles a full 2000-item selection with one listing and one cache write',async t=>{
+  let page=0;
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,fetchImpl:async()=>{
+    const start=page++*100;
+    const mediaItems=Array.from({length:100},(_,i)=>({id:`N${start+i}`,type:'PHOTO',
+      mediaFile:{baseUrl:`https://lh3.googleusercontent.com/item${start+i}`,mimeType:'image/jpeg'}}));
+    return new Response(JSON.stringify({mediaItems,...(page<20?{nextPageToken:`page${page}`}:{})}));
+  }});
+  const before=f.io.length;
+  const result=await f.withPickerReviewItems('fixture-session',{observeSelected:items=>
+    f.appendReviewedNewMediaItems(items,'fixture-session',f.getGoogleAuthorizationEpoch(),new Set(['N4','N1999']))});
+  assert.equal(f.calls.length,20);assert.equal(page,20);assert.equal(result.rows.length,1998);
+  assert.deepEqual(result.reviewIndexes,[4,1999]);assert.equal(result.nonPhotos,0);
+  assert.equal(f.io.slice(before).filter(([method])=>method==='renameSync').length,1);
+  const rows=JSON.parse(fs.readFileSync(f.cache,'utf8'));assert.equal(rows.length,1998);
+  assert.equal(rows.some(row=>row.id==='N4'||row.id==='N1999'),false);
+  assert.ok(f.calls.every(([url])=>String(url).startsWith('https://photospicker.googleapis.com/')));
+});
+
+test('reviewed existing source association and undo preserve image and unrelated edits',t=>{
+  const {GOOGLE_SOURCE_UNDO}=require('../domain/googleSourceReview.js'),{publicPhoto}=require('../domain/snapshot.js');
+  const f=fixture(t,{manualFeeds:true}),id='EXISTING',epoch=f.getGoogleAuthorizationEpoch();
+  const old={id,source:'google_photos',url:f.buildGooglePhotoProxyUrl(id),googleBaseUrl:'https://lh3.googleusercontent.com/old',
+    googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1,rating:7,custom:{keep:true}};
+  const other={id:'OTHER',url:'/api/google-photos/media/OTHER',custom:'untouched'};
+  const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+  fs.writeFileSync(f.cache,JSON.stringify([old,other]));fs.writeFileSync(path.join(f.media,id+'.jpg'),'old-image');
+  assert.deepEqual(f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,oldImageDigest),{id});
+  let rows=JSON.parse(fs.readFileSync(f.cache,'utf8')),associated=rows[0];
+  assert.equal(associated.googleBaseUrl,'https://lh3.googleusercontent.com/new');assert.ok(associated[GOOGLE_SOURCE_UNDO]);
+  const gallery=require('../domain/permanentGallery.js').projectPermanentGallery({collections:{},
+    googlePhotos:f.getCachedMediaItems({readOnly:true,includeUnavailable:true,preserveMembership:true}),scope:'google-cache',sort:'review',page:1,pageSize:24});
+  assert.equal(gallery.photos[0].sourceReviewPending,true);
+  assert.doesNotMatch(JSON.stringify(gallery),/old-session|new-session|luminaGoogleSourceUndo|googleusercontent/);
+  assert.deepEqual(rows[1],other);assert.equal(fs.readFileSync(path.join(f.media,id+'.jpg'),'utf8'),'old-image');
+  assert.doesNotMatch(JSON.stringify(publicPhoto(associated)),/old-session|new-session|luminaGoogleSourceUndo|googleusercontent/);
+  f.updateCachedMediaItemMetadata(id,{rating:9});
+  const current=f.observeGoogleReviewOwners(id).cache;
+  assert.deepEqual(f.undoReviewedExistingMediaItem(id,epoch,current),{id});
+  rows=JSON.parse(fs.readFileSync(f.cache,'utf8'));
+  assert.deepEqual(rows[0],{...old,rating:9});assert.deepEqual(rows[1],other);
+  assert.equal(fs.readFileSync(path.join(f.media,id+'.jpg'),'utf8'),'old-image');assert.equal(f.calls.length,0);
+});
+
+test('reviewed existing source refuses a changed local image before association and undo',t=>{
+  const f=fixture(t,{manualFeeds:true}),id='EXISTING',epoch=f.getGoogleAuthorizationEpoch();
+  const old={id,source:'google_photos',url:f.buildGooglePhotoProxyUrl(id),googleBaseUrl:'https://lh3.googleusercontent.com/old',
+    googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1};
+  const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+  const file=path.join(f.media,id+'.jpg');fs.writeFileSync(f.cache,JSON.stringify([old]));fs.writeFileSync(file,'old-image');
+  for(const digest of [undefined,'not-a-digest']) {
+    const before=fs.readFileSync(f.cache);
+    assert.throws(()=>f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,digest));
+    assert.deepEqual(fs.readFileSync(f.cache),before);
+  }
+  fs.writeFileSync(file,'new-image'); // Same size, different bytes after the comparison.
+  const before=fs.readFileSync(f.cache);
+  assert.throws(()=>f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,oldImageDigest),/changed/);
+  assert.deepEqual(fs.readFileSync(f.cache),before);assert.equal(fs.readFileSync(file,'utf8'),'new-image');
+  fs.writeFileSync(file,'old-image');f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,oldImageDigest);
+  const associated=f.observeGoogleReviewOwners(id).cache;fs.writeFileSync(file,'new-image');
+  const associatedBytes=fs.readFileSync(f.cache);
+  assert.throws(()=>f.undoReviewedExistingMediaItem(id,epoch,associated));
+  assert.throws(()=>f.keepReviewedExistingMediaItem(id,epoch,associated));
+  assert.deepEqual(fs.readFileSync(f.cache),associatedBytes);assert.equal(fs.readFileSync(file,'utf8'),'new-image');
+  assert.equal(f.calls.length,0);
+});
+
+test('reviewed existing source explicit keep removes only the receipt',t=>{
+  const {GOOGLE_SOURCE_UNDO}=require('../domain/googleSourceReview.js');
+  const f=fixture(t,{manualFeeds:true}),id='EXISTING',epoch=f.getGoogleAuthorizationEpoch();
+  const old={id,source:'google_photos',url:f.buildGooglePhotoProxyUrl(id),googleBaseUrl:'https://lh3.googleusercontent.com/old',
+    googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1,rating:7,extra:{unchanged:true}};
+  const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+  const file=path.join(f.media,id+'.jpg');fs.writeFileSync(f.cache,JSON.stringify([old]));fs.writeFileSync(file,'old-image');
+  f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,oldImageDigest);
+  f.updateCachedMediaItemMetadata(id,{rating:9});const pending=f.observeGoogleReviewOwners(id).cache;
+  assert.ok(pending[GOOGLE_SOURCE_UNDO]);assert.deepEqual(f.keepReviewedExistingMediaItem(id,epoch,pending),{id});
+  const kept=f.observeGoogleReviewOwners(id).cache;
+  assert.equal(Object.hasOwn(kept,GOOGLE_SOURCE_UNDO),false);assert.equal(kept.googleBaseUrl,'https://lh3.googleusercontent.com/new');
+  assert.equal(kept.googlePickerSessionId,'new-session');assert.equal(kept.rating,9);assert.deepEqual(kept.extra,{unchanged:true});
+  const saved=fs.readFileSync(f.cache);assert.throws(()=>f.keepReviewedExistingMediaItem(id,epoch,kept));
+  assert.deepEqual(fs.readFileSync(f.cache),saved);assert.equal(fs.readFileSync(file,'utf8'),'old-image');assert.equal(f.calls.length,0);
+});
+
+test('pending reviewed source can be observed and resolved without a Picker session',t=>{
+  for (const choice of ['keep','undo']) {
+    const f=fixture(t,{manualFeeds:true}),id='EXISTING',epoch=f.getGoogleAuthorizationEpoch();
+    const old={id,source:'google_photos',url:f.buildGooglePhotoProxyUrl(id),googleBaseUrl:'https://lh3.googleusercontent.com/old',
+      googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1,rating:7};
+    const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+    const file=path.join(f.media,id+'.jpg');fs.writeFileSync(f.cache,JSON.stringify([old]));fs.writeFileSync(file,'old-image');
+    assert.deepEqual(f.getPendingSourceReview(id),{pending:false});
+    f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,oldImageDigest);
+    const status=f.getPendingSourceReview(id);
+    assert.deepEqual(Object.keys(status).sort(),['pending','revision']);assert.equal(status.pending,true);assert.match(status.revision,/^[a-f0-9]{64}$/);
+    assert.deepEqual(f.getPendingSourceReview(id),status);assert.doesNotMatch(JSON.stringify(status),/session|googleusercontent|EXISTING/);
+    f.updateCachedMediaItemMetadata(id,{rating:9});const changed=fs.readFileSync(f.cache);
+    assert.throws(()=>f.resolvePendingSourceReview(id,epoch,status.revision,choice),/changed/);
+    assert.deepEqual(fs.readFileSync(f.cache),changed);
+    const fresh=f.getPendingSourceReview(id);assert.notEqual(fresh.revision,status.revision);
+    assert.throws(()=>f.resolvePendingSourceReview(id,epoch,fresh.revision,'invalid'));
+    assert.deepEqual(f.resolvePendingSourceReview(id,epoch,fresh.revision,choice),{id});
+    assert.deepEqual(f.getPendingSourceReview(id),{pending:false});
+    const resolved=f.observeGoogleReviewOwners(id).cache;
+    assert.equal(resolved.googleBaseUrl,choice==='keep'?'https://lh3.googleusercontent.com/new':old.googleBaseUrl);
+    assert.equal(resolved.rating,9);assert.equal(fs.readFileSync(file,'utf8'),'old-image');assert.equal(f.calls.length,0);
+    assert.throws(()=>f.resolvePendingSourceReview(id,epoch,fresh.revision,choice),/changed/);
+  }
+});
+
+test('reviewed missing image keeps the prior source until an explicit decision',t=>{
+  for(const choice of ['keep','undo']){
+    const f=fixture(t,{manualFeeds:true}),id='MISSING',epoch=f.getGoogleAuthorizationEpoch();
+    const old={id,source:'google_photos',url:f.buildGooglePhotoProxyUrl(id),googleBaseUrl:'https://lh3.googleusercontent.com/old',
+      googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1,rating:7};
+    const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+    const file=path.join(f.media,id+'.jpg');fs.writeFileSync(f.cache,JSON.stringify([old]));
+    assert.deepEqual(f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,'absent'),{id});
+    assert.equal(fs.existsSync(file),false);assert.equal(f.calls.length,0);
+    const status=f.getPendingSourceReview(id);assert.equal(status.pending,true);assert.equal(status.missing,true);
+    const result=f.resolvePendingSourceReview(id,epoch,status.revision,choice);
+    assert.deepEqual(result,choice==='keep'?{id,needsDownload:true}:{id});
+    const resolved=f.observeGoogleReviewOwners(id).cache;
+    assert.equal(resolved.googleBaseUrl,choice==='keep'?'https://lh3.googleusercontent.com/new':old.googleBaseUrl);
+    assert.equal(resolved.rating,7);assert.equal(fs.existsSync(file),false);assert.equal(f.calls.length,0);
+  }
+});
+
+test('reviewed missing image refuses resolution when a local file appears',t=>{
+  const f=fixture(t,{manualFeeds:true}),id='MISSING',epoch=f.getGoogleAuthorizationEpoch();
+  const old={id,source:'google_photos',url:f.buildGooglePhotoProxyUrl(id),googleBaseUrl:'https://lh3.googleusercontent.com/old',
+    googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1};
+  const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+  const file=path.join(f.media,id+'.jpg');fs.writeFileSync(f.cache,JSON.stringify([old]));
+  f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,'absent');
+  const status=f.getPendingSourceReview(id),before=fs.readFileSync(f.cache);fs.writeFileSync(file,'user-file');
+  assert.throws(()=>f.getPendingSourceReview(id),/changed/);
+  for(const choice of ['keep','undo'])assert.throws(()=>f.resolvePendingSourceReview(id,epoch,status.revision,choice));
+  assert.deepEqual(fs.readFileSync(f.cache),before);assert.equal(fs.readFileSync(file,'utf8'),'user-file');assert.equal(f.calls.length,0);
+});
+
+test('pending source decision survives a fresh synthetic service process',t=>{
+  const {spawnSync}=require('node:child_process');
+  const child=String.raw`
+    const fs=require('node:fs'),path=require('node:path'),{compileFunction}=require('node:vm'),{createRequire}=require('node:module');
+    const [file,cache,dir,expected,choice]=process.argv.slice(1),nativeRequire=createRequire(file),moduleFixture={exports:{}};
+    compileFunction(fs.readFileSync(file,'utf8'),['module','require','__dirname','process','fetch','console','setTimeout','clearTimeout'],{filename:file})(
+      moduleFixture,name=>name==='sharp'?{concurrency(){},cache(){}}:name==='../config/env.js'?{readEnvVar:()=>'',persistEnvVars:()=>{throw new Error('unexpected credential write');}}:nativeRequire(name),
+      path.dirname(file),{env:{NODE_ENV:'isolated-restart-fixture',LUMINA_GOOGLE_PHOTOS_CACHE_PATH:cache,LUMINA_MANUAL_FEEDS_DIR:dir}},
+      ()=>{throw new Error('unexpected synthetic network');},console,setTimeout,clearTimeout);
+    const service=moduleFixture.exports,status=service.getPendingSourceReview('EXISTING');
+    if(!status.pending||status.revision!==expected)throw new Error('pending decision was not recovered');
+    service.resolvePendingSourceReview('EXISTING',service.getGoogleAuthorizationEpoch(),expected,choice);
+    if(service.getPendingSourceReview('EXISTING').pending)throw new Error('decision not resolved');
+    console.log('FRESH_PROCESS_RESOLVED');
+  `;
+  for(const choice of ['keep','undo']){
+    const f=fixture(t,{manualFeeds:true}),id='EXISTING',epoch=f.getGoogleAuthorizationEpoch();
+    const old={id,source:'google_photos',url:f.buildGooglePhotoProxyUrl(id),googleBaseUrl:'https://lh3.googleusercontent.com/old',
+      googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1,rating:7};
+    const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+    const file=path.join(f.media,id+'.jpg');fs.writeFileSync(f.cache,JSON.stringify([old]));fs.writeFileSync(file,'old-image');
+    f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,oldImageDigest);
+    const pending=f.getPendingSourceReview(id);
+    const result=spawnSync(process.execPath,['-e',child,filename,f.cache,f.directory,pending.revision,choice],{encoding:'utf8',timeout:5000,stdio:['ignore','pipe','pipe']});
+    assert.equal(result.error,undefined);assert.equal(result.status,0,result.stderr);assert.match(result.stdout,/FRESH_PROCESS_RESOLVED/);
+    const resolved=f.observeGoogleReviewOwners(id).cache;
+    assert.equal(resolved.googleBaseUrl,choice==='keep'?'https://lh3.googleusercontent.com/new':old.googleBaseUrl);
+    assert.equal(resolved.rating,7);assert.deepEqual(f.getPendingSourceReview(id),{pending:false});
+    assert.equal(fs.readFileSync(file,'utf8'),'old-image');assert.equal(f.calls.length,0);
+  }
+});
+
+test('pending reviewed source observation refuses changed local image or malformed receipt',t=>{
+  const {GOOGLE_SOURCE_UNDO}=require('../domain/googleSourceReview.js');
+  const f=fixture(t,{manualFeeds:true}),id='EXISTING',epoch=f.getGoogleAuthorizationEpoch();
+  const old={id,source:'google_photos',url:f.buildGooglePhotoProxyUrl(id),googleBaseUrl:'https://lh3.googleusercontent.com/old',
+    googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1};
+  const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+  const file=path.join(f.media,id+'.jpg');fs.writeFileSync(f.cache,JSON.stringify([old]));fs.writeFileSync(file,'old-image');
+  f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,oldImageDigest);
+  const pending=f.observeGoogleReviewOwners(id).cache, before=fs.readFileSync(f.cache);
+  fs.writeFileSync(file,'new-image');assert.throws(()=>f.getPendingSourceReview(id),/changed/);
+  assert.deepEqual(fs.readFileSync(f.cache),before);assert.equal(fs.readFileSync(file,'utf8'),'new-image');
+  fs.writeFileSync(file,'old-image');const tampered={...pending,[GOOGLE_SOURCE_UNDO]:{version:99}};
+  fs.writeFileSync(f.cache,JSON.stringify([tampered]));const bad=fs.readFileSync(f.cache);
+  assert.throws(()=>f.getPendingSourceReview(id),/unavailable/);assert.deepEqual(fs.readFileSync(f.cache),bad);assert.equal(f.calls.length,0);
+});
+
+test('reviewed existing source refuses stale, noncanonical, ambiguous or unavailable owners',t=>{
+  for(const mode of ['stale','noncanonical','ambiguous','missing','unsafe','invalid-source','wrong-epoch','already-reviewed']) {
+    const f=fixture(t,{manualFeeds:true}),id='EXISTING',epoch=f.getGoogleAuthorizationEpoch();
+    const old={id,source:'google_photos',url:f.buildGooglePhotoProxyUrl(id),googleBaseUrl:'https://lh3.googleusercontent.com/old',
+      googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1,rating:7};
+    const item={id,type:'PHOTO',mediaFile:{baseUrl:mode==='invalid-source'?'https://example.invalid/new':'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+    let rows=[mode==='noncanonical'?{...old,url:'/old-noncanonical'}:old];
+    if(mode==='ambiguous')rows.push({...old});
+    fs.writeFileSync(f.cache,JSON.stringify(rows));
+    const image=path.join(f.media,id+'.jpg');
+    if(mode==='unsafe'){const outside=path.join(f.directory,'outside');fs.writeFileSync(outside,'outside');fs.symlinkSync(outside,image);}
+    else if(mode!=='missing')fs.writeFileSync(image,'old-image');
+    let expected=rows[0];
+    if(mode==='stale'){expected=old;fs.writeFileSync(f.cache,JSON.stringify([{...old,rating:9}]));}
+    if(mode==='already-reviewed'){
+      f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,oldImageDigest);
+      expected=f.observeGoogleReviewOwners(id).cache;
+    }
+    const before=fs.readFileSync(f.cache);
+    assert.throws(()=>f.associateReviewedExistingMediaItem(item,'new-session',mode==='wrong-epoch'?epoch+1:epoch,expected,oldImageDigest));
+    assert.deepEqual(fs.readFileSync(f.cache),before,mode);
+    if(mode==='unsafe')assert.equal(fs.readFileSync(path.join(f.directory,'outside'),'utf8'),'outside');
+    else if(mode!=='missing')assert.equal(fs.readFileSync(image,'utf8'),'old-image');
+    assert.equal(f.calls.length,0);
+  }
+});
+
+test('reviewed existing source treats a post-rename failure as uncertain and requires fresh undo',t=>{
+  let failAfterRename=false;
+  const f=fixture(t,{manualFeeds:true,ioEffects:{renameSync:perform=>{
+    const value=perform();if(failAfterRename){failAfterRename=false;throw new Error('synthetic lost acknowledgement');}return value;
+  }}}),id='EXISTING',epoch=f.getGoogleAuthorizationEpoch();
+  const old={id,source:'google_photos',url:f.buildGooglePhotoProxyUrl(id),googleBaseUrl:'https://lh3.googleusercontent.com/old',
+    googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1,rating:7};
+  const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+  fs.writeFileSync(f.cache,JSON.stringify([old]));fs.writeFileSync(path.join(f.media,id+'.jpg'),'old-image');
+  failAfterRename=true;
+  assert.throws(()=>f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,oldImageDigest),/lost acknowledgement/);
+  const observed=f.observeGoogleReviewOwners(id).cache,bytesAfter=fs.readFileSync(f.cache);
+  assert.throws(()=>f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,oldImageDigest));
+  assert.deepEqual(fs.readFileSync(f.cache),bytesAfter);
+  assert.deepEqual(f.undoReviewedExistingMediaItem(id,epoch,observed),{id});
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')),[old]);
+  assert.equal(fs.readFileSync(path.join(f.media,id+'.jpg'),'utf8'),'old-image');
+});
+
+for(const mode of ['sync','recovery','refresh']) {
+  test(`pending reviewed source is not superseded by routine ${mode}`,async t=>{
+    const exposing=source.replace('module.exports = {','module.exports = { refreshCachedMediaItem,');
+    const f=fixture(t,{manualFeeds:true,serviceSource:exposing,fetchImpl:async()=>({ok:true,json:async()=>({mediaItems:[
+      {id:'EXISTING',type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/later',mimeType:'image/jpeg'}}]})})});
+    const id='EXISTING',epoch=f.getGoogleAuthorizationEpoch();
+    const old={id,source:'google_photos',url:f.buildGooglePhotoProxyUrl(id),googleBaseUrl:'https://lh3.googleusercontent.com/old',
+      googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1,rating:7};
+    const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+    const later={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/later',mimeType:'image/jpeg'}};
+    fs.writeFileSync(f.cache,JSON.stringify([old]));fs.writeFileSync(path.join(f.media,id+'.jpg'),'old-image');
+    f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,oldImageDigest);const before=fs.readFileSync(f.cache);
+    let downloads=0,cleanups=0;
+    const options={listMediaItems:async()=>({mediaItems:[later]}),downloadMediaItems:async()=>{downloads++;}};
+    const operation=mode==='sync'?f.syncGoogleAlbum('other-session',{...options,withReferenceInventory:emptyReferenceInventory,cleanMediaFiles:()=>{cleanups++;}})
+      :mode==='recovery'?f.recoverSelectedGooglePhotosMedia('other-session',options):f.refreshCachedMediaItem(id);
+    await assert.rejects(operation,/review/i);
+    assert.deepEqual(fs.readFileSync(f.cache),before);assert.equal(fs.readFileSync(path.join(f.media,id+'.jpg'),'utf8'),'old-image');
+    assert.equal(downloads,0);assert.equal(cleanups,0);assert.equal(f.calls.length,0);
+  });
+}
+
+for(const mode of ['proxy','downloader']) {
+  test(`pending reviewed source preserves local bytes when ${mode} would fetch`,async t=>{
+    const f=fixture(t,{manualFeeds:true}),id='EXISTING',epoch=f.getGoogleAuthorizationEpoch();
+    const old={id,source:'google_photos',url:f.buildGooglePhotoProxyUrl(id),googleBaseUrl:'https://lh3.googleusercontent.com/old',
+      googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1,rating:7};
+    const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+    const file=path.join(f.media,id+'.jpg');fs.writeFileSync(f.cache,JSON.stringify([old]));fs.writeFileSync(file,'old-image');
+    f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,oldImageDigest);
+    assert.equal((await f.fetchMediaItemBytes(id)).buffer.toString(),'old-image');assert.equal(f.calls.length,0);
+    fs.truncateSync(file,0);const current=f.observeGoogleReviewOwners(id).cache;
+    if(mode==='proxy')await assert.rejects(f.fetchMediaItemBytes(id),/review/i);
+    else await f.downloadSyncMediaItems([current],new Set([id]));
+    assert.equal(f.calls.length,0);assert.equal(fs.statSync(file).size,0);
+  });
+}
+
+test('reviewed source requires configured inventory for association but permits undo after it is disabled',t=>{
+  const {associateReviewedGoogleSource}=require('../domain/googleSourceReview.js');
+  const f=fixture(t,{manualFeeds:false}),id='EXISTING',epoch=f.getGoogleAuthorizationEpoch();
+  const old={id,source:'google_photos',url:f.buildGooglePhotoProxyUrl(id),googleBaseUrl:'https://lh3.googleusercontent.com/old',
+    googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1};
+  const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+  fs.writeFileSync(f.cache,JSON.stringify([old]));fs.writeFileSync(path.join(f.media,id+'.jpg'),'old-image');
+  const before=fs.readFileSync(f.cache);
+  assert.throws(()=>f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,oldImageDigest));assert.deepEqual(fs.readFileSync(f.cache),before);
+  const pending=associateReviewedGoogleSource(old,{googleBaseUrl:'https://lh3.googleusercontent.com/new',
+    googlePickerSessionId:'new-session',googleBaseUrlFetchedAt:2},oldImageDigest);
+  fs.writeFileSync(f.cache,JSON.stringify([pending]));
+  assert.deepEqual(f.undoReviewedExistingMediaItem(id,epoch,pending),{id});
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')),[old]);
+});
+
+test('reviewed existing source refuses missing new provider URL instead of old-source fallback',t=>{
+  const f=fixture(t,{manualFeeds:true}),id='EXISTING',epoch=f.getGoogleAuthorizationEpoch();
+  const old={id,source:'google_photos',url:f.buildGooglePhotoProxyUrl(id),googleBaseUrl:'https://lh3.googleusercontent.com/old',
+    googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1};
+  fs.writeFileSync(f.cache,JSON.stringify([old]));fs.writeFileSync(path.join(f.media,id+'.jpg'),'old-image');
+  const before=fs.readFileSync(f.cache);
+  for(const baseUrl of [undefined,'','   ']) {
+    const item={id,type:'PHOTO',mediaFile:{...(baseUrl===undefined?{}:{baseUrl}),mimeType:'image/jpeg'}};
+    assert.throws(()=>f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,oldImageDigest));
+    assert.deepEqual(fs.readFileSync(f.cache),before);
+  }
+});
+
+test('reviewed existing source does not create an undo receipt for malformed old access fields',t=>{
+  const f=fixture(t,{manualFeeds:true}),id='EXISTING',epoch=f.getGoogleAuthorizationEpoch();
+  const base={id,source:'google_photos',url:f.buildGooglePhotoProxyUrl(id),googleBaseUrl:'https://lh3.googleusercontent.com/old',
+    googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1};
+  const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+  fs.writeFileSync(path.join(f.media,id+'.jpg'),'old-image');
+  for(const patch of [{googleBaseUrl:'https://example.invalid/not-google'},{googlePickerSessionId:{unexpected:true}},
+    {googleBaseUrlFetchedAt:-1},{googlePickerSessionId:'bad\nsession'}]) {
+    const old={...base,...patch};fs.writeFileSync(f.cache,JSON.stringify([old]));const before=fs.readFileSync(f.cache);
+    assert.throws(()=>f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,oldImageDigest));
+    assert.deepEqual(fs.readFileSync(f.cache),before);
+  }
+  assert.equal(fs.readFileSync(path.join(f.media,id+'.jpg'),'utf8'),'old-image');
+});
+
+test('reviewed existing source refuses malformed prior receipt without restoring it',t=>{
+  const {GOOGLE_SOURCE_UNDO}=require('../domain/googleSourceReview.js');
+  const f=fixture(t,{manualFeeds:true}),id='EXISTING',epoch=f.getGoogleAuthorizationEpoch();
+  const old={id,source:'google_photos',url:f.buildGooglePhotoProxyUrl(id),googleBaseUrl:'https://lh3.googleusercontent.com/old',
+    googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1};
+  const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+  fs.writeFileSync(f.cache,JSON.stringify([old]));fs.writeFileSync(path.join(f.media,id+'.jpg'),'old-image');
+  f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,oldImageDigest);
+  const associated=f.observeGoogleReviewOwners(id).cache;
+  for(const before of [{googleBaseUrl:'https://example.invalid/not-google'},{googlePickerSessionId:{unexpected:true}},
+    {googleBaseUrlFetchedAt:-1},{googlePickerSessionId:'bad\nsession'}]) {
+    const tampered={...associated,[GOOGLE_SOURCE_UNDO]:{...associated[GOOGLE_SOURCE_UNDO],before}};
+    fs.writeFileSync(f.cache,JSON.stringify([tampered]));const bytesBefore=fs.readFileSync(f.cache);
+    assert.throws(()=>f.undoReviewedExistingMediaItem(id,epoch,tampered));
+    assert.deepEqual(fs.readFileSync(f.cache),bytesBefore);
+  }
+  assert.equal(fs.readFileSync(path.join(f.media,id+'.jpg'),'utf8'),'old-image');
+});
+
+test('reviewed existing source undo refuses newer source or stale row observations',t=>{
+  const f=fixture(t,{manualFeeds:true}),id='EXISTING',epoch=f.getGoogleAuthorizationEpoch();
+  const old={id,source:'google_photos',url:f.buildGooglePhotoProxyUrl(id),googleBaseUrl:'https://lh3.googleusercontent.com/old',
+    googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1};
+  const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+  fs.writeFileSync(f.cache,JSON.stringify([old]));fs.writeFileSync(path.join(f.media,id+'.jpg'),'old-image');
+  f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,oldImageDigest);
+  const observed=f.observeGoogleReviewOwners(id).cache;
+  fs.writeFileSync(f.cache,JSON.stringify([{...observed,rating:9}]));
+  const updated=f.observeGoogleReviewOwners(id).cache;
+  assert.throws(()=>f.undoReviewedExistingMediaItem(id,epoch,observed),/changed/);
+  fs.writeFileSync(f.cache,JSON.stringify([{...updated,googleBaseUrl:'https://lh3.googleusercontent.com/newer'}]));
+  const newer=f.observeGoogleReviewOwners(id).cache,before=fs.readFileSync(f.cache);
+  assert.throws(()=>f.undoReviewedExistingMediaItem(id,epoch,newer),/unavailable/);
+  assert.deepEqual(fs.readFileSync(f.cache),before);assert.equal(fs.readFileSync(path.join(f.media,id+'.jpg'),'utf8'),'old-image');
+});
+
+test('one-item reviewed batch preserves unrelated rows and defers collisions',t=>{
+  const f=fixture(t,{manualFeeds:true}),unrelated={id:'other',url:'/api/google-photos/media/other',custom:{keep:true}};
+  fs.writeFileSync(f.cache,JSON.stringify([unrelated]));
+  const item={id:'new-item',type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+  const run=items=>f.appendReviewedNewMediaItems(items,'fixture-session',f.getGoogleAuthorizationEpoch(),new Set());
+  const result=run([item]);assert.equal(result.rows.length,1);assert.equal(result.rows[0].id,'new-item');
+  const saved=JSON.parse(fs.readFileSync(f.cache,'utf8'));assert.deepEqual(saved[0],unrelated);assert.equal(saved[1].id,'new-item');
+  const before=fs.readFileSync(f.cache);
+  assert.deepEqual(run([{id:'other-new',type:'VIDEO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new'}}]),{rows:[],reviewIndexes:[],nonPhotos:1});
+  for (const invalid of [
+    {id:'other-new',type:'PHOTO',mimeType:'image/png',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}},
+    {id:'other-new',type:'PHOTO',mediaFile:{baseUrl:'https://example.invalid/new',mimeType:'image/jpeg'}}
+  ]) assert.throws(()=>run([invalid]),/unavailable/i);
+  assert.deepEqual(run([item]),{rows:[],reviewIndexes:[0],nonPhotos:0});
+  assert.deepEqual(fs.readFileSync(f.cache),before);assert.deepEqual(fs.readdirSync(f.media),[]);assert.equal(f.calls.length,0);
+});
+
+test('one-item reviewed batch refuses a stale cache and defers existing local media',t=>{
+  let cacheStats=0,f;
+  f=fixture(t,{manualFeeds:true,ioEffects:{lstatSync:(perform,file)=>{
+    if(file===f.cache && ++cacheStats===3) fs.writeFileSync(f.cache,JSON.stringify([{id:'other',url:'/other',note:'newer'}]));
+    return perform();
+  }}});
+  const item={id:'new-item',type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+  const run=()=>f.appendReviewedNewMediaItems([item],'fixture-session',f.getGoogleAuthorizationEpoch(),new Set());
+  assert.throws(run,/changed|unavailable/i);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')),[{id:'other',url:'/other',note:'newer'}]);
+  fs.writeFileSync(path.join(f.media,'new-item.jpg'),'existing');cacheStats=100;
+  const before=fs.readFileSync(f.cache);
+  assert.deepEqual(run(),{rows:[],reviewIndexes:[0],nonPhotos:0});
+  assert.deepEqual(fs.readFileSync(f.cache),before);assert.equal(fs.readFileSync(path.join(f.media,'new-item.jpg'),'utf8'),'existing');
+  assert.equal(f.calls.length,0);
+});
+
+test('reviewed new-item cache restart refuses replay after an interrupted rename',t=>{
+  const {spawnSync}=require('node:child_process');
+  const child=String.raw`
+    const fs=require('node:fs'),path=require('node:path'),{compileFunction}=require('node:vm'),{createRequire}=require('node:module');
+    const [file,cache,dir,phase]=process.argv.slice(1),nativeRequire=createRequire(file),moduleFixture={exports:{}};
+    const fixtureFs={...fs,renameSync:(from,to)=>{
+      if(to!==cache)throw new Error('unexpected synthetic rename');
+      fs.writeSync(2,phase==='before'?'BEFORE_RENAME\n':'AFTER_RENAME\n');
+      if(phase==='before')process.kill(process.pid,'SIGKILL');
+      const result=fs.renameSync(from,to);
+      if(phase==='after')process.kill(process.pid,'SIGKILL');
+      return result;
+    }};
+    compileFunction(fs.readFileSync(file,'utf8'),['module','require','__dirname','process','fetch','console','setTimeout','clearTimeout'],{filename:file})(
+      moduleFixture,name=>name==='fs'?fixtureFs:name==='sharp'?{concurrency(){},cache(){}}:name==='../config/env.js'?{readEnvVar:()=>'',persistEnvVars:()=>{throw new Error('unexpected synthetic credentials');}}:nativeRequire(name),
+      path.dirname(file),{env:{NODE_ENV:'isolated-restart-fixture',LUMINA_GOOGLE_PHOTOS_CACHE_PATH:cache,LUMINA_MANUAL_FEEDS_DIR:dir}},
+      ()=>{throw new Error('unexpected synthetic network');},console,setTimeout,clearTimeout);
+    const item={id:'new-item',type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+    if(phase==='retry'){
+      const result=moduleFixture.exports.appendReviewedNewMediaItems([item],'fixture-session',0,new Set());
+      if(result.rows.length!==0||result.reviewIndexes.length!==1||result.reviewIndexes[0]!==0)throw new Error('repeat was not deferred');
+      console.log('FRESH_REVIEW_REQUIRED');
+    }else{moduleFixture.exports.appendReviewedNewMediaItems([item],'fixture-session',0,new Set());throw new Error('synthetic interruption did not occur');}
+  `;
+  for(const phase of ['before','after']){
+    const f=fixture(t,{manualFeeds:true}),unrelated={id:'other',url:'/other',custom:'preserved'};
+    fs.writeFileSync(f.cache,JSON.stringify([unrelated]));const before=fs.readFileSync(f.cache);
+    const run=mode=>spawnSync(process.execPath,['-e',child,filename,f.cache,f.directory,mode],{encoding:'utf8',timeout:5000,stdio:['ignore','pipe','pipe']});
+    const stopped=run(phase);assert.equal(stopped.error,undefined);assert.equal(stopped.signal,'SIGKILL');
+    assert.match(stopped.stderr,phase==='before'?/BEFORE_RENAME/:/AFTER_RENAME/);
+    if(phase==='before'){
+      assert.deepEqual(fs.readFileSync(f.cache),before);
+      const stages=fs.readdirSync(f.directory).filter(name=>name.startsWith('google_photos_cache.json.')&&name.endsWith('.tmp'));
+      assert.equal(stages.length,1);assert.equal(fs.statSync(path.join(f.directory,stages[0])).nlink,1);
+    }else{
+      const published=fs.readFileSync(f.cache);assert.deepEqual(JSON.parse(published).map(row=>row.id),['other','new-item']);
+      const retry=run('retry');assert.equal(retry.status,0);assert.match(retry.stdout,/FRESH_REVIEW_REQUIRED/);
+      assert.deepEqual(fs.readFileSync(f.cache),published);
+    }
+    assert.deepEqual(fs.readdirSync(f.media),[]);assert.equal(f.calls.length,0);
+  }
+});
+
+test('private Picker session cleanup is bounded to its authorization',async t=>{
+  const f=fixture(t,{persistImpl:()=>{},fetchImpl:async url=>({ok:String(url).endsWith('/bad-result')?'yes':true})});
+  const epoch=f.getGoogleAuthorizationEpoch();
+  assert.equal(await f.deletePickerReviewSession('fixture:session',epoch),true);
+  assert.equal(f.calls.length,1);
+  assert.equal(f.calls[0][0],'https://photospicker.googleapis.com/v1/sessions/fixture%3Asession');
+  assert.equal(f.calls[0][1].method,'DELETE');assert.equal(f.calls[0][1].redirect,'error');
+  assert.equal(await f.deletePickerReviewSession('bad-result',epoch),false);
+  for (const id of ['','.','..','a/b','a\\b','a\n',String.fromCharCode(0),String.fromCharCode(31),String.fromCharCode(127)]) {
+    assert.equal(await f.deletePickerReviewSession(id,epoch),false);
+  }
+  assert.equal(f.calls.length,2);
+  const pending=f.deletePickerReviewSession('second-session',epoch);
+  await Promise.resolve();f.saveGoogleCredentials('new-client','new-secret');
+  assert.equal(await pending,false);assert.equal(f.calls.length,2);
+});
+
+test('existing Picker deletion keeps its legacy one-argument behavior',async t=>{
+  const f=fixture(t,{fetchImpl:async()=>({ok:true})});
+  assert.equal(await f.deletePickerSession('legacy:session',null),true);
+  assert.equal(f.calls[0][0],'https://photospicker.googleapis.com/v1/sessions/legacy:session');
+  assert.deepEqual(Object.keys(f.calls[0][1]).sort(),['headers','method']);
+  assert.equal(await f.deletePickerSession('MOCK_session'),true);assert.equal(f.calls.length,1);
+});
+
+test('private Picker session cleanup times out if the provider ignores abort',async t=>{
+  let release,signal;
+  const f=fixture(t,{fetchImpl:async (_url,options)=>{signal=options.signal;return new Promise(resolve=>{release=resolve;});}});
+  assert.equal(await f.deletePickerReviewSession('fixture-session',f.getGoogleAuthorizationEpoch()),false);
+  assert.equal(signal.aborted,true);release({ok:true});await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.calls.length,1);
+});
+
+test('private local review thumbnail respects cancellation before any file read',async t=>{
+  const f=fixture(t),controller=new AbortController(),before=f.io.length;controller.abort();
+  await assert.rejects(f.fetchLocalReviewThumbnail('FIXTURE',{signal:controller.signal}),/Local comparison unavailable/);
+  assert.equal(f.io.length,before);assert.equal(f.calls.length,0);
+});
+
+test('private Google review permits a missing cache but still sees an orphan local file',t=>{
+  const f=fixture(t),media=path.join(f.media,'ORPHAN.jpg');
+  fs.unlinkSync(f.cache);fs.writeFileSync(media,bytes);
+  const observed=f.observeGoogleReviewOwners('ORPHAN');
+  assert.equal(observed.cache,null);assert.equal(observed.media.status,'nonempty');
+  assert.equal(fs.existsSync(f.cache),false);assert.equal(f.calls.length,0);
+});
+
+test('Picker review fingerprints the provider item and displayed bytes separately',async t=>{
+  const sharp=require('sharp'),image=await sharp({create:{width:4,height:4,channels:3,background:'#426889'}}).jpeg().toBuffer();
+  let filename='first.jpg';
+  const f=fixture(t,{serviceSource:previewSource,disableDeadline:true,fetchImpl:async url=>String(url).startsWith('https://photospicker.googleapis.com/')
+    ? new Response(JSON.stringify({mediaItems:[{id:'FIXTURE',type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/fixture',filename}}]}))
+    : new Response(image)});
+  const receipts=[];
+  await f.getPickerReviewPreview('fixture-session',0,{observeSelected:receipt=>receipts.push(receipt)});
+  filename='second.jpg';
+  await f.getPickerReviewPreview('fixture-session',0,{observeSelected:receipt=>receipts.push(receipt)});
+  assert.notEqual(receipts[0].providerDigest,receipts[1].providerDigest);
+  assert.equal(receipts[0].previewDigest,receipts[1].previewDigest);
+  assert.equal(f.calls.length,4);
+});
+
+
+test('rowless reviewed source keeps or removes only its newly created cache row',t=>{
+  for (const missing of [false,true]) for (const choice of ['keep','undo']) {
+    const f=fixture(t,{manualFeeds:true}),id='ROWLESS',epoch=f.getGoogleAuthorizationEpoch();
+    const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+    const other={id:'OTHER',url:'/api/google-photos/media/OTHER',custom:'untouched'};
+    const file=path.join(f.media,id+'.jpg');fs.writeFileSync(f.cache,JSON.stringify([other]));
+    if(!missing) fs.writeFileSync(file,'old-image');
+    assert.equal(f.observeGoogleReviewOwners(id).cache,null);
+    assert.deepEqual(f.associateReviewedExistingMediaItem(item,'new-session',epoch,null,missing?'absent':oldImageDigest),{id});
+    const status=f.getPendingSourceReview(id);assert.equal(status.created,true);assert.equal(status.undoAvailable,true);
+    assert.equal(Boolean(status.missing),missing);
+    assert.deepEqual(f.resolvePendingSourceReview(id,epoch,status.revision,choice),{id,needsRefresh:true,...(choice==='keep'&&missing?{needsDownload:true}:{})});
+    const rows=JSON.parse(fs.readFileSync(f.cache,'utf8'));assert.deepEqual(rows[0],other);
+    assert.equal(rows.length,choice==='undo'?1:2);assert.equal(f.getPendingSourceReview(id).pending,false);
+    if(!missing) assert.equal(fs.readFileSync(file,'utf8'),'old-image');else assert.equal(fs.existsSync(file),false);
+    assert.equal(f.calls.length,0);
+  }
+});
+
+test('rowless undo refuses later row edits while keep preserves them',t=>{
+  const f=fixture(t,{manualFeeds:true}),id='ROWLESS',epoch=f.getGoogleAuthorizationEpoch();
+  const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+  fs.writeFileSync(f.cache,'[]');fs.writeFileSync(path.join(f.media,id+'.jpg'),'old-image');
+  f.associateReviewedExistingMediaItem(item,'new-session',epoch,null,oldImageDigest);
+  f.updateCachedMediaItemMetadata(id,{rating:9});
+  const status=f.getPendingSourceReview(id),before=fs.readFileSync(f.cache);
+  assert.equal(status.created,true);assert.equal(status.undoAvailable,false);
+  assert.throws(()=>f.resolvePendingSourceReview(id,epoch,status.revision,'undo'));
+  assert.deepEqual(fs.readFileSync(f.cache),before);
+  assert.deepEqual(f.resolvePendingSourceReview(id,epoch,status.revision,'keep'),{id,needsRefresh:true});
+  assert.equal(f.observeGoogleReviewOwners(id).cache.rating,9);
+});
+
+test('rowless source review refuses stale row or newly appeared image',t=>{
+  const f=fixture(t,{manualFeeds:true}),id='ROWLESS',epoch=f.getGoogleAuthorizationEpoch();
+  const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+  fs.writeFileSync(f.cache,JSON.stringify([{id,url:f.buildGooglePhotoProxyUrl(id)}]));
+  const before=fs.readFileSync(f.cache);assert.throws(()=>f.associateReviewedExistingMediaItem(item,'new-session',epoch,null,'absent'));
+  assert.deepEqual(fs.readFileSync(f.cache),before);
+  fs.writeFileSync(f.cache,'[]');f.associateReviewedExistingMediaItem(item,'new-session',epoch,null,'absent');
+  fs.writeFileSync(path.join(f.media,id+'.jpg'),'appeared');const pending=fs.readFileSync(f.cache);
+  assert.throws(()=>f.getPendingSourceReview(id));assert.deepEqual(fs.readFileSync(f.cache),pending);
+});
+
+
+test('rowless review handles absent cache and never exceeds the row bound',t=>{
+  const f=fixture(t,{manualFeeds:true}),id='ROWLESS',epoch=f.getGoogleAuthorizationEpoch();
+  const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+  fs.unlinkSync(f.cache);fs.writeFileSync(path.join(f.media,id+'.jpg'),'old-image');
+  f.associateReviewedExistingMediaItem(item,'new-session',epoch,null,oldImageDigest);
+  const status=f.getPendingSourceReview(id);f.resolvePendingSourceReview(id,epoch,status.revision,'undo');
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')),[],'undo leaves an empty cache rather than deleting a file');
+  const rows=Array.from({length:40000},(_,i)=>({id:`old-${i}`,url:`/api/google-photos/media/old-${i}`}));
+  fs.writeFileSync(f.cache,JSON.stringify(rows));const before=fs.readFileSync(f.cache);
+  assert.throws(()=>f.associateReviewedExistingMediaItem(item,'new-session',epoch,null,oldImageDigest));
+  assert.deepEqual(fs.readFileSync(f.cache),before);
+});
+
+
+test('reviewed selection refuses a proxy alias owned by a different cache row',t=>{
+  for(const prefix of ['', 'https://other.invalid']) {
+    const f=fixture(t,{manualFeeds:true}),id='ROWLESS',epoch=f.getGoogleAuthorizationEpoch();
+    const other={id:'OTHER',url:prefix+'/api/google-photos/media/ROWLESS?w=64',custom:'preserve'};
+    const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+    fs.writeFileSync(f.cache,JSON.stringify([other]));const before=fs.readFileSync(f.cache);
+    const batch=f.appendReviewedNewMediaItems([item],'new-session',epoch,new Set());
+    assert.deepEqual(batch,{rows:[],reviewIndexes:[0],nonPhotos:0});
+    assert.throws(()=>f.observeGoogleReviewOwners(id));
+    assert.throws(()=>f.associateReviewedExistingMediaItem(item,'new-session',epoch,null,'absent'));
+    assert.deepEqual(fs.readFileSync(f.cache),before);assert.equal(f.calls.length,0);
+  }
+});
+
+
+for (const operation of ['sync','recovery']) {
+  test(`guarded legacy ${operation} defers known history before any publication`,async t=>{
+    for(const mode of ['cache','alias','file','feed','protected','unavailable']) {
+      const f=fixture(t,{manualFeeds:true}),id='CHOSEN';let clean=0,download=0;
+      const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+      const rows=mode==='cache'?[{id,url:f.buildGooglePhotoProxyUrl(id)}]
+        :mode==='alias'?[{id:'OTHER',url:'/api/google-photos/media/CHOSEN?w=64'}]:[];
+      fs.writeFileSync(f.cache,JSON.stringify(rows));if(mode==='file')fs.writeFileSync(path.join(f.media,id+'.jpg'),'old-image');
+      const before=fs.readFileSync(f.cache),inventory={status:'available',complete:true,googleIds:mode==='feed'?[id]:[]};
+      const options={listMediaItems:async()=>({mediaItems:[item]}),withReferenceInventory:callback=>callback(inventory),
+        readReviewProtectedIds:()=>mode==='unavailable'?null:new Set(mode==='protected'?[id]:[]),
+        cleanMediaFiles:()=>{clean++;},downloadMediaItems:async()=>{download++;}};
+      const run=operation==='sync'?f.syncGoogleAlbum('session',options):f.recoverSelectedGooglePhotosMedia('session',options);
+      await assert.rejects(run,error=>mode==='unavailable'?!error.code:error.code==='GOOGLE_REVIEW_REQUIRED',mode);
+      assert.deepEqual(fs.readFileSync(f.cache),before,mode);assert.equal(clean,0,mode);assert.equal(download,0,mode);
+      if(mode==='file')assert.equal(fs.readFileSync(path.join(f.media,id+'.jpg'),'utf8'),'old-image');
+    }
+  });
+}
+
+test('guarded quick import keeps retention and cleanup while protecting noted or locally referenced rows',async t=>{
+  const f=fixture(t,{manualFeeds:true}),id='NEW';let cleaned,downloaded=0;
+  const rows=Array.from({length:14},(_,index)=>({id:`OLD_${index}`,url:f.buildGooglePhotoProxyUrl(`OLD_${index}`),
+    googleBaseUrl:'https://lh3.googleusercontent.com/old',addedAt:'2020-01-01T00:00:00.000Z'}));
+  fs.writeFileSync(f.cache,JSON.stringify(rows));
+  const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+  const options={listMediaItems:async()=>({mediaItems:[item]}),withReferenceInventory:callback=>callback({status:'available',complete:true,googleIds:['OLD_1']}),
+    readReviewProtectedIds:()=>new Set(['OLD_0']),poolPolicy:{maxPhotos:12,retentionDays:1},now:new Date('2026-12-12T00:00:00Z'),
+    cleanMediaFiles:items=>{cleaned=items;},downloadMediaItems:async()=>{downloaded++;}};
+  assert.equal((await f.syncGoogleAlbum('session',options)).length,1);
+  const saved=JSON.parse(fs.readFileSync(f.cache,'utf8'));assert.deepEqual(saved.map(row=>row.id).sort(),['NEW','OLD_0','OLD_1']);
+  assert.ok(cleaned.some(row=>row.id==='OLD_0'));assert.ok(cleaned.some(row=>row.id==='OLD_1'));assert.equal(downloaded,1);
+});
+
+
+test('guarded legacy recovery retains the review-required result through the SQLite owner',async t=>{
+  const {DatabaseSync}=require('node:sqlite'),{initializeManualFeedStore}=require('./manualFeedStore.js');
+  const db=new DatabaseSync(':memory:'),store=initializeManualFeedStore(db);t.after(()=>db.close());
+  const f=fixture(t,{manualFeeds:true}),id='TARGET';let downloads=0;
+  store.create({requestId:require('node:crypto').randomUUID(),name:'Fixture',members:[{source:'google',id}]},()=>true);
+  fs.writeFileSync(f.cache,'[]');const before=fs.readFileSync(f.cache);
+  await assert.rejects(f.recoverSelectedGooglePhotosMedia('session',{
+    listMediaItems:async()=>({mediaItems:[{id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}}]}),
+    withReferenceInventory:store.withReferenceInventory,readReviewProtectedIds:()=>new Set(),downloadMediaItems:async()=>{downloads++;}
+  }),error=>error.code==='GOOGLE_REVIEW_REQUIRED');
+  assert.deepEqual(fs.readFileSync(f.cache),before);assert.equal(downloads,0);assert.equal(store.list().feeds[0].memberCount,1);
+});
+
+
+test('a failed inventory admission never becomes a confirmed review-required result',async t=>{
+  for(const operation of ['sync','recovery']) {
+    const f=fixture(t,{manualFeeds:true}),id='TARGET';let downloads=0;
+    fs.writeFileSync(f.cache,JSON.stringify([{id,url:f.buildGooglePhotoProxyUrl(id)}]));const before=fs.readFileSync(f.cache);
+    const options={listMediaItems:async()=>({mediaItems:[{id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}}]}),
+      withReferenceInventory:callback=>{callback({status:'available',complete:true,googleIds:[]});throw new Error('synthetic admission failure');},
+      readReviewProtectedIds:()=>new Set(),downloadMediaItems:async()=>{downloads++;}};
+    const result=operation==='sync'?f.syncGoogleAlbum('session',options):f.recoverSelectedGooglePhotosMedia('session',options);
+    await assert.rejects(result,error=>error.code!=='GOOGLE_REVIEW_REQUIRED');
+    assert.deepEqual(fs.readFileSync(f.cache),before);assert.equal(downloads,0);
+  }
+});
+
+
+test('initially rowless media request cannot overwrite a pending reviewed source',async t=>{
+  let ready,release;const started=new Promise(resolve=>{ready=resolve;}),held=new Promise(resolve=>{release=resolve;});
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,fetchImpl:async url=>{
+    if(String(url).startsWith('https://photoslibrary.googleapis.com/')) return {ok:true,json:async()=>({baseUrl:'https://lh3.googleusercontent.com/old'})};
+    ready();await held;return {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes};
+  }});
+  const id='ROWLESS_HELD',file=path.join(f.media,id+'.jpg');
+  const request=f.fetchMediaItemBytes(id),rejected=assert.rejects(request,/source.*(changed|unavailable)/i);
+  await started;
+  f.associateReviewedExistingMediaItem({id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}},
+    'new-session',f.getGoogleAuthorizationEpoch(),null,'absent');
+  const pending=fs.readFileSync(f.cache);release();await rejected;
+  assert.deepEqual(fs.readFileSync(f.cache),pending);assert.equal(fs.existsSync(file),false);
+  assert.equal(f.getPendingSourceReview(id).pending,true);
+});
+
+test('initially rowless media request preserves a file that appears during fetch',async t=>{
+  let ready,release;const started=new Promise(resolve=>{ready=resolve;}),held=new Promise(resolve=>{release=resolve;});
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,fetchImpl:async url=>{
+    if(String(url).startsWith('https://photoslibrary.googleapis.com/')) return {ok:true,json:async()=>({baseUrl:'https://lh3.googleusercontent.com/old'})};
+    ready();await held;return {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes};
+  }});
+  const id='ROWLESS_FILE',file=path.join(f.media,id+'.jpg');
+  const request=f.fetchMediaItemBytes(id),rejected=assert.rejects(request,/(source|media).*(changed|appeared|unavailable)/i);
+  await started;fs.writeFileSync(file,'newer-file');release();await rejected;
+  assert.equal(fs.readFileSync(file,'utf8'),'newer-file');assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')),[]);
+});
+
+test('quick import retains a cache row whose proxy alias is externally referenced',async t=>{
+  const f=fixture(t,{manualFeeds:true});
+  const alias={id:'OWNER_A',url:'/api/google-photos/media/REFERENCE_B',googleBaseUrl:'https://lh3.googleusercontent.com/old',addedAt:'2026-12-10T00:00:00.000Z'};
+  const other=Array.from({length:12},(_,i)=>({id:`OTHER_${i}`,googleBaseUrl:`https://lh3.googleusercontent.com/other-${i}`,addedAt:'2026-12-11T00:00:00.000Z'}));
+  fs.writeFileSync(f.cache,JSON.stringify([alias,...other]));fs.writeFileSync(path.join(f.media,'OWNER_A.jpg'),'protected-image');
+  await f.syncGoogleAlbum('fixture-session',{withReferenceInventory:emptyReferenceInventory,readReviewProtectedIds:()=>new Set(['REFERENCE_B']),
+    poolPolicy:{maxPhotos:12,retentionDays:30},now:new Date('2026-12-12T00:00:00.000Z'),
+    listMediaItems:async()=>({mediaItems:[{id:'FRESH',baseUrl:'https://lh3.googleusercontent.com/fresh',mimeType:'image/jpeg'}]}),
+    downloadMediaItems:async()=>{}});
+  const rows=JSON.parse(fs.readFileSync(f.cache,'utf8'));
+  assert.ok(rows.some(row=>row.id==='OWNER_A'));assert.ok(rows.some(row=>row.id==='FRESH'));
+  assert.equal(fs.readFileSync(path.join(f.media,'OWNER_A.jpg'),'utf8'),'protected-image');
+});
+
+
+for (const mode of ['pending source','new file']) {
+  test(`rowless media no-replace admission refuses a ${mode} appearing during staging`,async t=>{
+    let ready,release,checks=0;const staged=new Promise(resolve=>{ready=resolve;}),held=new Promise(resolve=>{release=resolve;});
+    const safe=custodyMove(async(root,dir,from,to,options)=>{
+      ready();await held;
+      return root.move(from,to,{...options,assertBeforeMutation:()=>{checks++;options.assertBeforeMutation();}});
+    });
+    const f=fixture(t,{manualFeeds:true,disableDeadline:true,fsSafeImpl:safe,fetchImpl:async url=>String(url).startsWith('https://photoslibrary.googleapis.com/')
+      ? {ok:true,json:async()=>({baseUrl:'https://lh3.googleusercontent.com/old'})}
+      : {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes}});
+    const id='ROWLESS_STAGE',file=path.join(f.media,id+'.jpg');
+    const request=f.fetchMediaItemBytes(id),rejected=assert.rejects(request,/(source|media).*(changed|appeared|unavailable)/i);
+    await staged;
+    if(mode==='pending source') f.associateReviewedExistingMediaItem({id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}},
+      'new-session',f.getGoogleAuthorizationEpoch(),null,'absent');
+    else fs.writeFileSync(file,'newer-file');
+    release();await rejected;
+    if(mode==='pending source') {assert.equal(checks,1,'the real pre-mutation assertion was reached');assert.equal(fs.existsSync(file),false);assert.equal(f.getPendingSourceReview(id).pending,true);}
+    else {assert.equal(fs.readFileSync(file,'utf8'),'newer-file');assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')),[]);}
+  });
+}
+
+
+for (const mode of ['rowless empty','existing row absent file']) {
+  test(`manual media preserves newer bytes when an ${mode} changes during fetch`,async t=>{
+    let ready,release;const started=new Promise(resolve=>{ready=resolve;}),held=new Promise(resolve=>{release=resolve;});
+    const f=fixture(t,{manualFeeds:true,disableDeadline:true,fetchImpl:async url=>{
+      if(String(url).startsWith('https://photoslibrary.googleapis.com/'))return {ok:true,json:async()=>({baseUrl:'https://lh3.googleusercontent.com/old'})};
+      ready();await held;return {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes};
+    }});
+    const id='HELD_MEDIA',file=path.join(f.media,id+'.jpg');
+    if(mode==='rowless empty')fs.writeFileSync(file,'');
+    else fs.writeFileSync(f.cache,JSON.stringify([{id,googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:Date.now()}]));
+    const request=f.fetchMediaItemBytes(id),rejected=assert.rejects(request,/(source|media).*(changed|appeared|unavailable)/i);
+    await started;fs.writeFileSync(file,'newer-image');release();await rejected;
+    assert.equal(fs.readFileSync(file,'utf8'),'newer-image');
+  });
+}
+
+test('quick import preserves unreferenced alias bytes while removing unrelated orphan',async t=>{
+  const f=fixture(t,{manualFeeds:true}),id='OWNER_A',alias='ALIAS_B';
+  const rows=[{id,url:`/api/google-photos/media/${alias}`,googleBaseUrl:'https://lh3.googleusercontent.com/old',addedAt:'2026-12-10T00:00:00.000Z'},
+    ...Array.from({length:12},(_,i)=>({id:`OTHER_${i}`,googleBaseUrl:`https://lh3.googleusercontent.com/other-${i}`,addedAt:'2026-12-11T00:00:00.000Z'}))];
+  fs.writeFileSync(f.cache,JSON.stringify(rows));for(const name of [id,alias,'ORPHAN'])fs.writeFileSync(path.join(f.media,name+'.jpg'),name);
+  await f.syncGoogleAlbum('fixture-session',{withReferenceInventory:emptyReferenceInventory,readReviewProtectedIds:()=>new Set(),
+    poolPolicy:{maxPhotos:12,retentionDays:30},now:new Date('2026-12-12T00:00:00.000Z'),
+    listMediaItems:async()=>({mediaItems:[{id:'FRESH',baseUrl:'https://lh3.googleusercontent.com/fresh',mimeType:'image/jpeg'}]}),downloadMediaItems:async()=>{}});
+  assert.ok(JSON.parse(fs.readFileSync(f.cache,'utf8')).some(row=>row.id===id));
+  assert.equal(fs.readFileSync(path.join(f.media,id+'.jpg'),'utf8'),id);assert.equal(fs.readFileSync(path.join(f.media,alias+'.jpg'),'utf8'),alias);
+  assert.equal(fs.existsSync(path.join(f.media,'ORPHAN.jpg')),false,'unrelated orphan cleanup ran');
+});
+
+
+test('existing source change during media no-replace staging preserves newer owner',async t=>{
+  let ready,release,checks=0;const staged=new Promise(resolve=>{ready=resolve;}),held=new Promise(resolve=>{release=resolve;});
+  const safe=custodyMove(async(root,dir,from,to,options)=>{
+    ready();await held;return root.move(from,to,{...options,assertBeforeMutation:()=>{checks++;options.assertBeforeMutation();}});
+  });
+  const f=fixture(t,{manualFeeds:true,disableDeadline:true,fsSafeImpl:safe,fetchImpl:async()=>({ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes})});
+  const id='EXISTING_STAGE',old={id,googleBaseUrl:'https://lh3.googleusercontent.com/old',googleBaseUrlFetchedAt:Date.now()};
+  fs.writeFileSync(f.cache,JSON.stringify([old]));
+  const request=f.fetchMediaItemBytes(id),rejected=assert.rejects(request,/(source|media).*(changed|unavailable)/i);
+  await staged;const newer=JSON.stringify([{...old,googleBaseUrl:'https://lh3.googleusercontent.com/new'}]);fs.writeFileSync(f.cache,newer);
+  release();await rejected;assert.equal(checks,1,'the pre-mutation source check ran');
+  assert.equal(fs.readFileSync(f.cache,'utf8'),newer);assert.equal(fs.existsSync(path.join(f.media,id+'.jpg')),false);
 });

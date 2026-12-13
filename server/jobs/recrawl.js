@@ -1,7 +1,7 @@
 // @ts-check
 
 const { curry } = require('../utils/fn.js');
-const { captureCrawlRows, resolveCrawlResult } = require('../domain/crawlRebase.js');
+const { captureCrawlRows, resolveCrawlResult, tagCrawlCollections } = require('../domain/crawlRebase.js');
 const {
   JOB_STATUS_EVENT,
   createAsyncJobService,
@@ -9,20 +9,12 @@ const {
   normalizeScopeCategories
 } = require('./jobService.js');
 
-const mapCategoryPhoto = curry((category, photo) => ({ ...photo, category }));
-const tagCategoryPhotos = curry((category, photos = []) => photos.map(mapCategoryPhoto(category)));
 const pickRecord = curry((keys, record = {}) => keys.reduce((picked, key) => {
   if (record[key] !== undefined) {
     picked[key] = record[key];
   }
   return picked;
 }, {}));
-
-function mergeUpdatedCollections(collections, updatedCollections) {
-  Object.entries(updatedCollections).forEach(([category, photos]) => {
-    collections[category] = tagCategoryPhotos(category, photos);
-  });
-}
 
 function buildCategoryCounts(categories, collections) {
   return categories.map((category) => ({
@@ -48,6 +40,7 @@ async function executeRecrawlPass({
   collections,
   crawlCollections,
   persistCollections,
+  withCrawlPublication = (_current, _updated, publish) => publish(),
   buildActiveFeed,
   getActiveCategories,
   broadcastStateSync,
@@ -94,8 +87,11 @@ async function executeRecrawlPass({
   });
 
   if (updatedAny) {
-    mergeUpdatedCollections(collections, updatedCollections);
-    persistCollections(collections, state);
+    const taggedCollections = tagCrawlCollections(updatedCollections);
+    withCrawlPublication(collections, taggedCollections, () => {
+      Object.assign(collections, taggedCollections);
+      persistCollections(collections, state);
+    });
   }
 
   // ponytail: scope is fixed at start; playback follows the current selection.
@@ -140,6 +136,7 @@ function createRecrawlJobService({
   io,
   crawlCollections,
   persistCollections,
+  withCrawlPublication = (_current, _updated, publish) => publish(),
   buildActiveFeed,
   getActiveCategories,
   broadcastStateSync,
@@ -164,6 +161,7 @@ function createRecrawlJobService({
       collections,
       crawlCollections,
       persistCollections,
+      withCrawlPublication,
       buildActiveFeed,
       getActiveCategories,
       broadcastStateSync,

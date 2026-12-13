@@ -172,7 +172,7 @@ function updatePhotoRating(collections, state, url, rating) {
 
 /**
  * 🛑 markPhotoBroken
- * Sets photo rating to 1 and isBroken to true. Persists changes.
+ * Marks a photo broken without changing its rating. Persists changes.
  *
  * @param {PhotoCollections} collections
  * @param {PhotoState | null | undefined} state
@@ -180,6 +180,7 @@ function updatePhotoRating(collections, state, url, rating) {
  * @returns {boolean}
  */
 function markPhotoBroken(collections, state, url) {
+  // ponytail: the shared pruning signal removes this URL without changing its rating.
   const updated = updatePhotoField(collections, state, url, projectBrokenPhoto, 1);
   
   if (updated && process.env.NODE_ENV !== 'test') {

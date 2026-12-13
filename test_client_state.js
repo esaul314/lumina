@@ -752,11 +752,9 @@ async function runClientStateTests({
     }
   });
 
-  await dispatchHarness.socketHandlers['mark-photo-broken']({ url: 'land-1' });
-  assertTest('TV broken-image socket dispatches the shared domain command', () => {
-    assert.deepStrictEqual(dispatchedCommands, [
-      { type: 'mark-photo-broken', payload: { url: 'land-1' } }
-    ]);
+  assertTest('obsolete broken-image socket is not registered', () => {
+    assert.strictEqual(dispatchHarness.socketHandlers['mark-photo-broken'], undefined);
+    assert.deepStrictEqual(dispatchedCommands, []);
   });
 
   assertTest('socket shared listener-spec table registers every shared command handler', () => {
@@ -774,23 +772,17 @@ async function runClientStateTests({
       return null;
     }
   });
-  await statePatchHarness.socketHandlers['change-theme'](' Cosmic Night ');
-  await statePatchHarness.socketHandlers['toggle-widget']({ widgetName: 'clock', visible: 0 });
+  assert.equal(statePatchHarness.socketHandlers['change-theme'], undefined);
+  assert.equal(statePatchHarness.socketHandlers['change-interval'], undefined);
+  assert.equal(statePatchHarness.socketHandlers['toggle-widget'], undefined);
+  await statePatchHarness.socketHandlers['toggle-allow-openai-fallback'](false);
 
   assertTest('socket state-patch listener specs dispatch shared patch-state commands declaratively', () => {
     assert.deepStrictEqual(statePatchCommands, [
       {
         type: 'patch-state',
         payload: {
-          theme: 'Cosmic Night'
-        }
-      },
-      {
-        type: 'patch-state',
-        payload: {
-          widgets: {
-            clock: 0
-          }
+          allowOpenAiFallback: false
         }
       }
     ]);

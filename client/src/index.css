@@ -80,6 +80,7 @@ body {
    ========================================================================== */
 
 .lumina-tv-container {
+  --ambient-fallback: linear-gradient(135deg, #314d61, #60475d, #6a5745);
   position: relative;
   width: 100vw;
   height: 100vh;
@@ -97,6 +98,8 @@ body {
 
 /* --- THE AMBIENT BACKDROP SLIDESHOW --- */
 .slideshow-container {
+  /* ponytail: first-frame fades also reveal the ambient fallback, never black. */
+  background: var(--ambient-fallback);
   position: absolute;
   top: 0;
   left: 0;
@@ -111,8 +114,8 @@ body {
   left: 0;
   width: 100%;
   height: 100%;
-  opacity: 0;
-  transition: opacity var(--transition-slow);
+  /* ponytail: keep the outgoing frame opaque beneath the incoming fade. */
+  opacity: 1;
   background-size: cover;
   background-position: center;
   z-index: 1;
@@ -123,6 +126,12 @@ body {
 .slide.active {
   opacity: 1;
   z-index: 2;
+  animation: slideFadeIn var(--transition-slow);
+}
+
+@keyframes slideFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 .slide.active.animated {
@@ -1156,6 +1165,10 @@ body {
 .google-picker-form p:empty { display: none; }
 .google-picker-form button, .google-picker-continue { min-width: 44px; min-height: 44px; }
 .google-picker-continue { display: flex; align-items: center; justify-content: center; text-align: center; }
+/* ponytail: bound comparison images rather than introducing a responsive layout manager. */
+.google-review-previews { display: flex; flex-wrap: wrap; gap: 12px; }
+.google-review-previews figure { margin: 0; min-width: 0; max-width: 100%; }
+.google-review-previews img { display: block; max-width: min(100%, 256px); height: auto; }
 .source-setup-context > label, .source-parameter-form > label { display: block; font-size: .85rem; margin-bottom: 6px; }
 .source-setup-context select, .source-parameter-form input, .source-parameter-form textarea { width: 100%; min-width: 0; min-height: 44px; padding: 10px; border: 1px solid #ffffff33; border-radius: 8px; background: #101820; color: #f8fafc; font: inherit; }
 .source-setup-context p, .source-availability, .source-format-help p { font-size: .85rem; line-height: 1.5; }
@@ -2424,6 +2437,7 @@ body.mode-remote {
   height: 100%;
   position: relative;
   overflow: hidden;
+  background-color: #000;
 }
 
 .single-slide-image {
@@ -2467,6 +2481,13 @@ body.mode-remote {
 .slide-half-image.animated,
 .single-slide-image.animated {
   animation: kenBurns 60s infinite alternate ease-in-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slide.active,
+  .slide.active.animated,
+  .slide-half-image.animated,
+  .single-slide-image.animated { animation: none; }
 }
 
 /* Specific Credit Labels for the split portrait layout */
@@ -2750,7 +2771,7 @@ summary.remote-section-title::-webkit-details-marker {
 .photo-comment-conflict button { margin: 4px; }
 .photo-comment-conflict small { display: block; }
 
-.direct-curation-context { font-size: .82rem; overflow-wrap: anywhere; }
+.direct-curation-context, .direct-transition-hint { font-size: .82rem; overflow-wrap: anywhere; }
 .deck-curation-help { margin: 6px 0; font-size: .8rem; }
 .deck-curation-help summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
 .deck-curation-help summary::before { content: "▸"; margin-right: 6px; }
@@ -2826,3 +2847,9 @@ summary.remote-section-title::-webkit-details-marker {
 .recrawl-feedback-status.is-error, .recrawl-feedback-status.is-unconfirmed { border-color: #eab308; }
 .recrawl-feedback .remote-btn { min-height: 44px; white-space: normal; }
 .recrawl-feedback .remote-btn[aria-disabled="true"] { opacity: 0.6; cursor: wait; }
+
+/* A failed preload is transient, not a saved-photo classification. */
+.slide-unavailable {
+  position: absolute; inset: 0; display: grid; place-items: center;
+  background: var(--ambient-fallback); color: #fff; font-size: 1rem;
+}

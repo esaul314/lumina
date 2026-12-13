@@ -1,10 +1,19 @@
 # Manual-feed pilot
 
 This is an **experimental, opt-in** feature. It is not a sharing service or a
-replacement for a verified backup. The current pilot supports references to
-Google Photos items known to Lumina; a reference does not guarantee that image
-bytes or the provider will remain available. Preview reflects current metadata
-and visibility filters, not future availability.
+replacement for a verified backup. The pilot supports references to local and
+Google Photos items known to Lumina, including mixed-source feeds. A reference
+does not guarantee that image bytes or the provider will remain available.
+Preview reflects current metadata and visibility filters, not future availability.
+
+For direct users of the experimental admin API, the old `POST` route
+`/api/admin/manual-feeds/:id/members/replace-missing-local` is no longer
+registered. Use `/api/admin/manual-feeds/:id/members/replace-missing` and update
+request and response handling: the response capability is
+`manual-feed-replace-v1` rather than `manual-feed-replace-local-v1`. Local
+replacement still requires a valid `sourceExpected`; same-source Google
+replacement uses a `google-cache` observation. If a replacement was not
+confirmed, refresh the feed and review its references before trying again.
 
 The Gallery can create and maintain saved feeds, preview eligibility, and
 control their use for playback. A feed can contain at most 200 references;

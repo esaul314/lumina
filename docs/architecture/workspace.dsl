@@ -16,9 +16,9 @@ workspace "Lumina architecture" "Current and reference responsibility views; not
                 transport = component "REST and socket adapters" "server/routes.js; server/sockets.js. Commands plus source-specific endpoints." "Express / Socket.IO" "Current"
                 dispatch = component "Command/effect shell" "dispatch.js plus snapshot apply/replace/sync helpers; mutates state, runs ordered effects and writers." "JavaScript" "Current"
                 core = component "Functional core" "Reducers, selectors and snapshot build projections; excludes mutable apply helpers. Time/RNG need explicit inputs." "Reducers / selectors / codecs" "Current"
-                workflows = component "Jobs and runtimes" "server/jobs and server/runtime; one vision execution home, injected effects, timers and shared state." "JavaScript" "Current"
-                adapters = component "External adapters" "server/services except history; HTTP, desktop and device effects." "JavaScript" "Current"
-                persistence = component "Persistence and codecs" "server/config and sensorHistory; codecs plus file/SQLite writers." "Files / node:sqlite" "Current"
+                workflows = component "Jobs and workflows" "server/jobs, server/runtime and manual-feed service; bounded workflows with injected effects and shared state." "JavaScript" "Current"
+                adapters = component "External adapters" "Provider, desktop and device effects in server/services; excludes history and manual-feed owners." "JavaScript" "Current"
+                persistence = component "Persistence and codecs" "server/config, sensorHistory and manualFeedStore; codecs plus file/SQLite writers." "Files / node:sqlite" "Current"
                 state = component "Shared mutable shell state" "screensaverState, collections and runtime caches; domain snapshots are projections." "In-process data, not a new store" "Current"
 
                 targetBoot = component "TARGET: composition root" "Same service; explicit start/stop and injected dependencies; no import-time scheduling." "CommonJS" "Target"
@@ -29,8 +29,10 @@ workspace "Lumina architecture" "Current and reference responsibility views; not
                 targetAdapters = component "TARGET: external adapters" "Existing providers/OS/device boundaries; extend proved request policy only where needed." "JavaScript" "Target"
                 targetPersistence = component "TARGET: persistence adapters" "Existing JSON/SQLite formats and atomic merge behavior; no migration or new database." "Files / node:sqlite" "Target"
             }
-            json = container "Local files" "Settings, collections, active categories and source metadata; existing formats." "JSON / private environment files" "Store"
+            json = container "Application files" "Settings, collections, active categories and other metadata except the separate Google cache; existing formats." "JSON / private environment files" "Store"
+            googleCache = container "Google cache and media" "Existing source-owned cache JSON and local media files, separate from collections and feed membership." "JSON / media files" "Store"
             history = container "Sensor history" "Existing local telemetry database; no separate database server." "SQLite file" "Store"
+            manualStore = container "Manual feeds" "Optional private feed membership and ordering; opened lazily when configured." "SQLite file" "Store"
         }
 
         user -> lumina "Views and controls" "Browser interaction"
@@ -44,8 +46,10 @@ workspace "Lumina architecture" "Current and reference responsibility views; not
         user -> web "Uses TV or remote role" "Browser interaction"
         web -> daemon "REST mutations/queries; Socket.IO live events" "HTTP / WebSocket"
         web -> images "Loads media" "HTTP(S)"
-        daemon -> json "Read-merge-write existing snapshots" "Filesystem"
+        daemon -> json "Read / merge / replace; single-writer boundary" "Filesystem"
+        daemon -> googleCache "Read and update source cache and local media" "Filesystem"
         daemon -> history "Record and query telemetry" "node:sqlite"
+        daemon -> manualStore "Read and change private feed membership" "node:sqlite"
         daemon -> images "Crawls feeds" "HTTP(S)"
         daemon -> environment "Reads forecast/news" "HTTP(S)"
         daemon -> sensor "Polls adapter" "LAN HTTP"
@@ -61,6 +65,9 @@ workspace "Lumina architecture" "Current and reference responsibility views; not
         boot -> persistence "Loads and saves" "In-process call / reference"
         boot -> state "Initializes and mutates" "In-process call / reference"
         transport -> dispatch "Dispatches decoded commands" "In-process call / reference"
+        transport -> workflows "Manual-feed and occurrence-curation routes invoke workflows" "In-process call / reference"
+        transport -> persistence "Curation observations read saved collections via injected callbacks" "In-process call / reference"
+        transport -> state "Picker sync can refresh the selected photo list" "In-process call / reference"
         transport -> core "Decodes and projects" "In-process call / reference"
         transport -> adapters "Source-local queries / compatibility" "In-process call / reference"
         dispatch -> core "Reduces and projects" "In-process call / reference"
@@ -70,10 +77,14 @@ workspace "Lumina architecture" "Current and reference responsibility views; not
         workflows -> core "Derives policy and selection" "In-process call / reference"
         workflows -> state "Updates feeds and runtime values" "In-process call / reference"
         workflows -> adapters "Calls external effects" "In-process call / reference"
-        workflows -> persistence "Persists results" "In-process call / reference"
+        workflows -> persistence "Reads and persists results" "In-process call / reference"
+        adapters -> core "Use source reference validation and retention policy" "In-process call / reference"
+        adapters -> persistence "Google sync invokes injected feed reference admission" "In-process call / reference"
+        adapters -> googleCache "Read / replace cache and local media" "Filesystem"
         persistence -> core "Uses normalization/policy" "In-process call / reference"
         persistence -> json "Reads / writes" "Filesystem"
         persistence -> history "Records / queries" "node:sqlite"
+        persistence -> manualStore "Reads / writes private feed store" "node:sqlite"
         web -> transport "Current HTTP / live channel" "HTTP / WebSocket"
 
         targetBoot -> targetTransport "Registers with explicit callbacks" "In-process call / reference"
@@ -93,6 +104,7 @@ workspace "Lumina architecture" "Current and reference responsibility views; not
         targetPersistence -> targetCore "Use existing codecs and policy" "In-process call / reference"
         targetPersistence -> json "Same formats / merge semantics" "Filesystem"
         targetPersistence -> history "Same telemetry store" "node:sqlite"
+        targetPersistence -> manualStore "Same optional private feed store" "node:sqlite"
         web -> targetTransport "Same wire contracts" "HTTP / WebSocket"
     }
     configuration {
@@ -106,7 +118,7 @@ workspace "Lumina architecture" "Current and reference responsibility views; not
         }
         container lumina "containers" {
             title "CURRENT AND TARGET - unchanged containers"
-            include user web daemon json history images environment sensor desktop vision google
+            include user web daemon json googleCache history manualStore images environment sensor desktop vision google
             autoLayout lr
         }
         component daemon "current-components" {

@@ -850,7 +850,7 @@ function GeneralSettingsTab({
           )}
           {useapiStatus === 'error' && (
             <div style={{ color: '#ef4444', fontSize: '0.8rem', textAlign: 'center', fontWeight: 500 }}>
-              ✗ Token save not confirmed. Check the server before retrying.
+              ✗ Token save not confirmed; it may have been saved. Your entry is kept. Inspect the server before retrying.
             </div>
           )}
           <button 
@@ -906,7 +906,7 @@ function GeneralSettingsTab({
           )}
           {tumblrApiStatus === 'error' && (
             <div style={{ color: '#ef4444', fontSize: '0.8rem', textAlign: 'center', fontWeight: 500 }}>
-              ✗ Tumblr key save not confirmed. Check the server before retrying.
+              ✗ Tumblr key save not confirmed; it may have been saved. Your entry is kept. Inspect the server before retrying.
             </div>
           )}
           <button

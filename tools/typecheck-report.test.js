@@ -150,7 +150,7 @@ test('compile-time fixtures check positive cases and detect a weakened negative 
     // @ts-expect-error family dispatch retains the closed command vocabulary
     fixtureCanonicalFamily(fixtureFamilyState, { type: 'unknown-command' }, fixtureEnvironment);
     // @ts-expect-error family dispatch retains canonical payloads
-    fixtureCanonicalFamily(fixtureFamilyState, { type: 'change-interval', payload: { intervalMs: 'wrong' } }, fixtureEnvironment);
+    fixtureCanonicalFamily(fixtureFamilyState, { type: 'set-split-crop', payload: { percent: 'wrong' } }, fixtureEnvironment);
     // @ts-expect-error family dispatch retains the resolved environment
     fixtureCanonicalFamily(fixtureFamilyState, null, { now: 'wrong', rng: () => 0 });
     /** @type {ReducerFamily} */

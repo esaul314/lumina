@@ -138,7 +138,7 @@ function stateSyncResult(nextState, effects = []) {
 }
 
 /**
- * Describe photo update followed by state sync, retaining state/effect aliases.
+ * Describe a complete state sync followed by a photo hint, retaining state/effect aliases.
  * Event construction and undefined-only defaults follow stateSyncResult.
  * @template S
  * @param {S} nextState
@@ -417,7 +417,7 @@ function reduceFeedMutation(state, options, env) {
 }
 
 /**
- * Describe photo update then sync for a truthy change, otherwise sync alone.
+ * Describe a complete sync then photo hint for a truthy change, otherwise sync alone.
  * Each call owns a fresh outer array and event records; no effects are executed.
  * @param {unknown} photoChanged Truthiness, not boolean validation.
  * @returns {Event[]}
@@ -518,13 +518,13 @@ function emitStateSync(events = []) {
 }
 
 /**
- * Append fresh photo-update then sync descriptions, retaining original entries
+ * Append a complete sync before the photo hint, retaining original entries
  * in order. Outer copying, undefined-only defaults and failures follow sync.
  * @param {readonly Event[]} [events]
  * @returns {Event[]}
  */
 function emitPhotoUpdate(events = []) {
-  return [...events, { type: 'photo-update' }, { type: 'state-sync' }];
+  return [...events, { type: 'state-sync' }, { type: 'photo-update' }];
 }
 
 /**
@@ -1064,7 +1064,7 @@ function buildPlaybackCommandReducer({
 const reducePhotoCommand = {
   'set-photo-curation': buildPhotoCommandReducer({
     buildPatch: ({patch}) => ({...patch}),
-    resolveAfterUpdate: ({patch}) => patch?.rating === 1 ? recomputeAndEnsureActivePhoto : keepUpdatedPhotoState
+    resolveAfterUpdate: ({patch}) => patch?.rating === 1 || patch?.isBroken === false ? recomputeAndEnsureActivePhoto : keepUpdatedPhotoState
   }),
   'rate-photo': buildPhotoCommandReducer({
     buildPatch: ({ rating }) => ({
@@ -1077,10 +1077,7 @@ const reducePhotoCommand = {
     )
   }),
   'mark-photo-broken': buildPhotoCommandReducer({
-    buildPatch: () => ({
-      rating: 1,
-      isBroken: true
-    }),
+    buildPatch: () => ({ isBroken: true }),
     resolveAfterUpdate: () => recomputeAndEnsureActivePhoto
   }),
   'set-photo-crop': buildPhotoCommandReducer({
@@ -1854,16 +1851,6 @@ const reduceSimpleCommand = {
     'scaleMode',
     (command) => /** @type {'cover' | 'contain'} */ (command.payload?.mode),
     { persist: true }
-  ),
-  'change-theme': buildFieldCommandReducer(
-    selectConfig,
-    'theme',
-    (command, nextState) => String(command.payload?.theme || nextState.config.theme)
-  ),
-  'change-interval': buildFieldCommandReducer(
-    selectConfig,
-    'slideshowInterval',
-    (command) => Number(command.payload?.intervalMs)
   ),
   'set-screensaver-active': buildEntriesCommandReducer(
     selectRuntime,

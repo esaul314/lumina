@@ -41,8 +41,12 @@ rendered by Lumina. Your images, widgets, and layout will be your own.*
   items must be re-reviewed against current state before an explicit save. The
   report is not a durable image identity or a guarantee across tab closure.
   After checking a saved manual feed's references, an optional local-cache check
-  reports nonempty, missing/empty and unavailable cached files. It does not
-  download photos, validate image contents or establish provider connectivity.
+  reports nonempty, missing/empty and unavailable Google cached files; local
+  references count as unavailable. It does not download photos, validate image
+  contents or establish provider connectivity.
+  For one selected local image with a shared URL, manual-feed creation can
+  review and choose a currently observed row; it does not merge scores or
+  establish historical identity. Same-URL comments remain shared.
 - **Mix your sources.** Configure image pools using sources such as Reddit,
   Tumblr, Unsplash, Wallhaven, Picsum, Bing, NASA APOD, and museum collections,
   or select images with Google Photos Picker. Availability, provider policies,
@@ -94,13 +98,22 @@ default port 5000 is already occupied.
 Edit `config.json` for non-secret local settings such as location and sensor
 configuration. Put provider credentials in `.env`; both files are ignored by
 Git. A fresh configuration can be explored without enabling every integration.
+An absent `.env` is allowed, and inherited environment variables take precedence.
+Startup retains dotenv's existing linked-file behavior. An active encrypted
+`.env.vault` from an older installation is no longer supported: securely migrate
+its values to a private `.env` before upgrading, then remove `DOTENV_KEY` from
+Lumina’s startup environment. Keep the encrypted vault as a backup. Lumina refuses
+to start with both that vault and `DOTENV_KEY` rather than silently ignoring it.
+Settings saves refuse symlinked, multiple-linked or nonregular targets. An
+interrupted initial save may leave a
+secret-bearing staging hard link; startup can load the published file, but this
+does not confirm that the previous save completed safely. Inspect `.env` and
+retained `.env.*.tmp` files securely before recovery; do not delete a stage or
+retry blindly. Recovery of a grant held only in a stopped process is not guaranteed.
 
 > **Already running Lumina?** Building to `client/dist` replaces the assets
 > served by that installation. Build separately for testing and use a planned
 > deployment rather than overwriting a live display.
-
-An experimental manual-feed pilot is available only with explicit configuration; see the
-[manual-feed pilot notes](docs/manual-feed-pilot.md) before using real data.
 
 ## Remote access and security
 
@@ -114,10 +127,17 @@ polling and WebSocket upgrades. Forward only to the loopback listener, preserve
 the external Host and browser Origin, and set `LUMINA_REMOTE_ORIGIN` to that
 exact HTTPS origin, including a non-default port. That setting permits an
 origin; **it does not provide authentication or TLS**. Do not expose the
-listener or rely on plain HTTP passwords.
+listener or rely on plain HTTP passwords. Service logs can contain cached-media
+filenames or IDs and Google Picker-session identifiers; restrict access to logs
+and review them before sharing.
 
-After updating the server, reload an open browser tab to get the matching UI;
-copy any unsaved drafts first.
+After updating the server, copy any unsaved drafts, then reload all open Lumina
+display and remote-control browser tabs so they use the matching UI. Some older
+Socket.IO control and failure-reporting events were retired; direct integrations
+must be updated to use current interfaces. Older versions could send an
+all-images-failed email using `alertEmail`; that alert was
+retired for safety and has no current replacement. Do not rely on the old
+setting for display-failure notifications.
 
 ## Make it your own
 
@@ -127,8 +147,35 @@ copy any unsaved drafts first.
 - **Google Photos:** configure your Google OAuth client and registered callback.
   `GOOGLE_REDIRECT_URI` must be the exact trusted callback ending in
   `/api/auth/google/callback`; HTTPS is required except for loopback
-  development. Picker sessions and cached image availability have their own
-  limits.
+  development. Open Lumina for sign-in at the callback's exact origin (scheme,
+  hostname and port); a different address is rejected before Google consent.
+  Local OAuth uses localhost or 127.0.0.1 and a non-default listener port
+  (normally 5000); the current boundary does not support IPv6 loopback, other
+  127/8 aliases or browser sign-in on HTTP port 80.
+  Picker sessions and cached image availability have their own limits. A normal
+  sync can report success before its background downloads finish, so that result
+  alone does not prove image bytes were cached. Protected new-file and
+  preserve-existing downloads need the native no-replace operation provided by
+  `@openclaw/fs-safe` and supported by the host and filesystem. The lockfile
+  includes Linux x64 and arm64 native packages; other environments and
+  filesystems are not universally verified. If the native operation is
+  unavailable, the protected download fails rather than replacing an existing
+  file. The service may log “Failed to pre-download media item”; other errors
+  can produce the same warning.
+  If Google does not return a usable new authorization, Lumina does not
+  replace the previously saved refresh token; any earlier client-credential
+  changes remain. Return to Image Feeds and try the saved authorization if it
+  still works, or deliberately retry Google consent. Google may issue a refresh
+  token only on first authorization, so retrying might not resolve the issue.
+  Use the same Google account as before: this check does not verify account
+  identity or establish who owns older cached photos. The authorization page
+  asks you to confirm before starting; a new confirmed attempt supersedes an
+  older pending sign-in. An already-open photo selection may finish until the
+  authorization changes. If two browser responses arrive out of order, the
+  newer attempt may need to be started again. The non-mutating login HEAD
+  returns 409 for either a pending attempt (which a new POST can supersede) or
+  a busy exchange/recovery (which it cannot); without an Origin header it
+  checks the callback host but cannot prove the scheme.
 - **Weather and indoor readings:** set a location manually or use the optional
   IP-based lookup. Manual location avoids the lookup; weather requests still go
   to Open-Meteo. Configure an Ecowitt-compatible LAN gateway if you want indoor
@@ -136,6 +183,39 @@ copy any unsaved drafts first.
 - **Private notes:** photo comments are kept in local application data and are
   not included in the shared TV snapshot. They are not a substitute for
   operating-system access controls.
+
+### Optional reviewed Google imports
+
+Reviewed import and manual feeds require a private feed directory and a shared
+writer lock. They are opt-in; without them, reviewed import is unavailable and
+older import/recovery paths do not have the same cross-owner review protection.
+This is not proof that an older photo belongs to the current Google account.
+
+For a fresh installation, create a new private state directory and feed directory
+owned by the user running Lumina (the second command intentionally fails if the
+chosen directory already exists):
+
+```bash
+mkdir -p "$HOME/.local/state"
+mkdir -m 700 "$HOME/.local/state/lumina"
+mkdir -m 700 "$HOME/.local/state/lumina/feeds"
+```
+
+Add these settings to `.env` (or update their existing values), replacing
+`/home/YOUR-USER` with the actual absolute home directory. Do not use `~` or
+`$HOME` in these values; the `.env` loader does not expand them.
+
+```dotenv
+LUMINA_MANUAL_FEEDS_DIR="/home/YOUR-USER/.local/state/lumina/feeds"
+LUMINA_WRITER_LOCK_FILE="/home/YOUR-USER/.local/state/lumina/writer.lock"
+```
+
+Restart Lumina after saving configuration. All Lumina launchers and cooperating
+backup writers must use the same lock path; the lock cannot stop older or direct
+writers that ignore it. Keep the lock file and its private parent directory stable.
+For an existing installation, preserve its data and configuration and reuse its
+existing owner paths rather than creating a second store. If review is still
+unavailable, check those paths and permissions; no Google selection was started.
 
 The project is evolving. Manual feeds are still under development, and
 server-initiated Vision analysis is currently restricted. See the
@@ -176,6 +256,27 @@ The suite includes pure-domain checks, storage and API tests, and focused
 browser fixtures. Read the output as well as the exit status: some known
 cross-process writer tests are marked TODO. `npm run typecheck:domain` is a
 diagnostic baseline and currently reports existing errors.
+
+For the optional headless manual-feed choice journey, run
+`npm run test:manual-choice` with Chromium installed (or set `CHROMIUM_PATH`).
+It serves a synthetic component fixture and intercepts its API calls; it does
+not exercise the live service or provider. On a shared display host, apply its
+documented CPU cap to the test process and its browser children.
+
+The opt-in Google authorization browser fixture requires Linux user and network
+namespaces, iproute2, Chromium, and the pinned Node version. The fixture checks
+that its network namespace differs from the supplied parent, that routes are
+loopback-only and that no network sockets are listening. The following command
+creates a fresh namespace; run it from the repository root on a systemd user host:
+
+```sh
+LUMINA_TEST_PARENT_NETNS="$(readlink /proc/self/ns/net)" systemd-run --user --scope --quiet -p CPUQuota=35% unshare --user --map-root-user --net sh -c 'ip link set lo up && LUMINA_TEST_AUTH_BROWSER=1 node --test --test-name-pattern="isolated browser can confirm" server/routes.auth.test.js'
+```
+
+The fixture uses synthetic credentials in the fresh isolated namespace. These
+checks do not protect against a privileged hostile host. If namespaces are
+unavailable, do not replace isolation with ordinary browser interception;
+redirect chains can escape interception.
 
 The Vite development server is not a secure remote-access path; its current
 cross-origin development setup is incompatible with the server's loopback

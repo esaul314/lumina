@@ -1,6 +1,7 @@
 // @ts-check
 
 const config = require('./configLoader.js');
+const { randomUUID } = require('node:crypto');
 const { collectKeywordTerms } = require('../utils/keywordSpecs.js');
 
 /** @typedef {Record<string, unknown>} FeedSourceConfig */
@@ -76,6 +77,9 @@ const defaultKeywords = {
   'AI Creations': ['surreal digital art', 'generative art', 'midjourney landscape', 'cyberpunk landscape']
 };
 
+/** @param {any} photo */
+const photoUrl = photo => photo?.url;
+
 /** @type {unknown} */
 let _activePhoto = null;
 
@@ -90,6 +94,7 @@ const screensaverState = {
   },
   /** @param {unknown} val */
   set activePhoto(val) {
+    if (photoUrl(_activePhoto) !== photoUrl(val)) this.slideshowRevision = randomUUID();
     _activePhoto = val;
     this.activeSecondPhoto = null;
   },
