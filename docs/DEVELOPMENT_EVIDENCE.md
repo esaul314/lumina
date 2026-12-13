@@ -6,6 +6,24 @@ replacement for the candidate-verification policy in CONVENTIONS.md. For a norma
 committed PR, the commit and its test/review results are usually enough; use this
 helper when uncommitted or isolated inputs need binding.
 
+## Frontend-only publication
+
+For a reviewed frontend-only release, use the pinned Node runtime and run:
+
+~~~sh
+python3 tools/frontend_release.py --target /path/to/live/client/dist \
+  --expected-index CURRENT_INDEX_SHA256 --commit EXACT_SOURCE_COMMIT \
+  --url http://127.0.0.1:PORT --test-selector LUMINA_TEST_ONLY_GALLERY_UX
+~~~
+
+Choose the existing browser-test selector relevant to the change. The tool builds
+and tests in temporary storage, checks the current index, publishes content-named
+assets before switching the index, and verifies loopback HTTP readback. On readback
+failure it restores the prior index when still safe, preserving its access metadata.
+It retains prior assets; newly added assets may also remain after a failed switch.
+The backend is not restarted. Temporary files are cleaned on ordinary exit; SIGKILL
+can leave them behind. The directory lock coordinates cooperating publishers only.
+
 ## Runtime dependency handoff for collection preservation
 
 The collection codec requires the lockfile-pinned `jsonc-parser` at module load.

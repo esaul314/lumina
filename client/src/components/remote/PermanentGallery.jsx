@@ -442,6 +442,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
     request.exclusion !== defaultQuery.exclusion && ['Exclusions', exclusionOptions.find(([value])=>value===request.exclusion)?.[1] ?? request.exclusion],
     request.commentPresence !== 'any' && ['Private comment', request.commentPresence]
   ].filter(Boolean);
+  const hasYearDraft = draftYear !== (request.creationYear === 'any' ? '' : request.creationYear);
   const filterCount = appliedQuery.filter(([label])=>label!=='Search').length;
   const resultScope = page?.scopes?.find(scope=>scope.id===page.scope)?.label ?? page?.scope;
   const clearSelection = () => {
@@ -484,7 +485,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
             <label>Google creation year (UTC)<input type="text" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} list={quickId + '-years'} value={draftYear} onChange={event => setDraftYear(event.target.value)} placeholder="Any year" /></label>
             <datalist id={quickId + '-years'}>{knownYears.map(year => <option key={year} value={year} />)}</datalist>
             <button type="submit">Apply year</button>
-            {draftYear !== (request.creationYear === 'any' ? '' : request.creationYear) && <small>Year draft not applied.</small>}
+            {hasYearDraft && <small>Year draft not applied.</small>}
             <small>Suggestions are recorded Google creation years in this library; unknown dates are excluded when a year is set.</small>
           </form>
           <label>Added to Lumina year (UTC)<select aria-label="Added to Lumina year (UTC)" value={request.addedYear} onChange={event => changeContext({addedYear:event.target.value})}>
@@ -553,9 +554,10 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
         </details>
       </details>
     </div>
-    {(appliedQuery.length > 0 || draftQuery !== '') && <div className="gallery-active-query" aria-label="Applied gallery query">
+    {(appliedQuery.length > 0 || draftQuery !== '' || hasYearDraft) && <div className="gallery-active-query" aria-label="Applied gallery query">
       <div>{appliedQuery.map(([label,value])=><span key={label}>{label}: {value}</span>)}
-        {draftQuery !== request.q && <small>Search draft not applied.</small>}</div>
+        {draftQuery !== request.q && <small>Search draft not applied.</small>}
+        {hasYearDraft && <small>Year draft not applied.</small>}</div>
       <button onClick={() => { setDraftQuery(''); setDraftYear(''); changeContext(defaultQuery); }}>Reset search and filters</button>
     </div>}
     <section className="gallery-selection" aria-label="Temporary image selection">
