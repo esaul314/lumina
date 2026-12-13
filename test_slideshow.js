@@ -1452,7 +1452,6 @@ async function runPhotoEditSaveSafety(browser) {
     });
     try {
       await remote.goto(fixture.url + '/?mode=remote');
-      const selected = fixture.state.activePhoto.url;
       const cases = [
         ['rating', 7, async () => remote.getByRole('button', { name: /Set rating 7 for/ }).click(), 'photo rating'],
         ['cropPercent', 49, async () => {
@@ -1463,6 +1462,11 @@ async function runPhotoEditSaveSafety(browser) {
         ['loved', true, async () => remote.getByRole('switch', { name: /^Permanent collection/ }).click(), 'loved photo']
       ];
       for (const [field, value, change, label] of cases) {
+        await expect.poll(async () => {
+          const observed = await remote.evaluate(() => ({ url: window.__state?.activePhoto?.url, revision: window.__state?.slideshowRevision }));
+          return observed.url === fixture.state.activePhoto?.url && observed.revision === fixture.state.slideshowRevision;
+        }).toBe(true);
+        const selected = fixture.state.activePhoto.url;
         const clean = fixture.readPersisted(), duplicate = structuredClone(clean);
         duplicate.feeds.Other = [{ ...duplicate.feeds.Fixture[0] }];
         fixture.writePersistedFixture(duplicate);
@@ -1479,7 +1483,7 @@ async function runPhotoEditSaveSafety(browser) {
         assert.deepEqual(requests[start + 1], requests[start], 'retry sends the original request');
       }
     } finally { await remote.close(); }
-  }, portraitPhotos().filter(row => !row.url.includes('broken')), { strictPhotoEdits: true });
+  }, portraitPhotos().filter(row => !row.url.includes('broken')), { strictPhotoEdits: true, actualStateRoute: true });
   await withFixture(browser, async ({ page, fixture }) => {
     const remote = await page.context().newPage(), outcomes = [];
     remote.on('response', response => {
@@ -1588,7 +1592,82 @@ async function runPhotoEditSaveSafety(browser) {
       await expect(slider).toBeEnabled();
     } finally { releaseConflict(); await remote.close(); }
   }, landscapePhotos().filter(row => !row.url.includes('broken')), { strictPhotoEdits: true });
-  console.log('PASS: photo edit duplicate refusal, explicit retry and stale-selection crop protection in Direct Control');
+  for (const side of ['primary', 'secondary']) await withFixture(browser, async ({ page, fixture }) => {
+    const remote = await page.context().newPage(), requests = [], statuses = [];
+    remote.on('request', request => {
+      if (request.method() === 'PATCH' && new URL(request.url()).pathname === '/api/photos') requests.push(request.postDataJSON());
+    });
+    remote.on('response', response => {
+      if (response.request().method() === 'PATCH' && new URL(response.url()).pathname === '/api/photos') statuses.push(response.status());
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await expect.poll(() => remote.evaluate(() => typeof window.__state?.slideshowRevision)).toBe('string');
+      if (side === 'secondary') await remote.getByRole('button', { name: 'Select right photo', exact: true }).press('Enter');
+      const original = await remote.evaluate(selectedSide => ({
+        url: selectedSide === 'primary' ? window.__state.activePhoto.url : window.__state.activeSecondPhoto.url,
+        revision: window.__state.slideshowRevision
+      }), side);
+      await remote.evaluate(() => {
+        window.__heldPhotoListeners = Object.fromEntries(['state-sync', 'photo-update'].map(event => {
+          const listeners = [...window.__socket.listeners(event)]; window.__socket.off(event); return [event, listeners];
+        }));
+      });
+      await fixture.select('p2');
+      assert.notEqual(fixture.state.slideshowRevision, original.revision);
+      const before = fixture.readPersisted();
+      const cases = [
+        ['photo rating', 'rating 7', () => remote.getByRole('button', { name: /Set rating 7 for/ }).click()],
+        ['loved photo', 'add to Permanent', () => remote.getByRole('switch', { name: /^Permanent collection/ }).click()],
+        ['photo pairing', 'disable pairing', () => remote.getByRole('switch', { name: /^Allow Side-by-Side Pairing/ }).click()]
+      ];
+      for (const [label, detail, act] of cases) {
+        await act();
+        const notice = remote.getByRole('alert').filter({ hasText: 'Photo selection changed or could not be confirmed' });
+        await expect(notice).toContainText(detail);
+        await expect(notice).toContainText('was not applied');
+        await expect(remote.getByRole('button', { name: /Set rating 7 for/ })).toBeDisabled();
+        await expect(remote.getByRole('switch', { name: /^Permanent collection/ })).toBeDisabled();
+        await expect(remote.getByRole('switch', { name: /^Allow Side-by-Side Pairing/ })).toBeDisabled();
+        await notice.getByRole('button', { name: `Dismiss ${label} notice` }).click();
+      }
+      assert.deepEqual(statuses, [409, 409, 409]);
+      assert.equal(requests.length, 3);
+      assert.ok(requests.every(request => request.url === original.url
+        && request.expectedSelection.revision === original.revision && request.expectedSelection.side === side));
+      assert.deepEqual(fixture.readPersisted(), before);
+    } finally { await remote.close(); }
+  }, portraitPhotos().filter(row => !row.url.includes('broken')), { strictPhotoEdits: true });
+  await withFixture(browser, async ({ page, fixture }) => {
+    const remote = await page.context().newPage();
+    let attempts = 0;
+    await remote.route('**/api/photos', async route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      attempts++;
+      if (attempts !== 1) return route.continue();
+      const response = await route.fetch();
+      assert.equal(response.status(), 200, 'the first write committed before its acknowledgement was lost');
+      await route.abort('failed');
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await expect.poll(() => remote.evaluate(() => typeof window.__state?.slideshowRevision)).toBe('string');
+      const original = fixture.state.activePhoto.url;
+      await remote.getByRole('button', { name: /Set rating 7 for/ }).click();
+      const retry = remote.getByRole('button', { name: 'Retry photo rating save', exact: true });
+      await expect(retry).toBeVisible();
+      assert.equal(fixture.readPersisted().feeds.Fixture.find(row => row.url === original).rating, 7);
+      await fixture.select('b');
+      await expect.poll(() => remote.evaluate(() => window.__state?.slideshowRevision)).toBe(fixture.state.slideshowRevision);
+      await retry.click();
+      const notice = remote.getByRole('alert').filter({ hasText: 'Photo selection changed or could not be confirmed' });
+      await expect(notice).toContainText('This attempt was not applied');
+      await expect(notice).toContainText('an earlier attempt may already have applied');
+      assert.equal(attempts, 2);
+      assert.equal(fixture.readPersisted().feeds.Fixture.find(row => row.url === original).rating, 7);
+    } finally { await remote.close(); }
+  }, landscapePhotos().filter(row => !row.url.includes('broken')), { strictPhotoEdits: true, actualStateRoute: true });
+  console.log('PASS: Direct Control photo edits retain failed intent and reject stale selections');
 }
 
 async function runWeatherLocationSaveSafety(browser) {

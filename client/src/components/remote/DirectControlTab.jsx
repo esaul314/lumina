@@ -14,7 +14,7 @@ function DirectControlTab({
   secondPhoto,
   dragState,
   activePhotoCrop,
-  cropBlocked,
+  photoBlocked,
   previewContainerRef,
   tvPreviewFrameStyle,
   tvPreviewMetaLabel,
@@ -36,6 +36,8 @@ function DirectControlTab({
   isSplitLayoutActive
 }) {
   const sideLabel = isSplitLayoutActive ? (selectedPhotoSide === 'left' ? ' (Left Photo)' : ' (Right Photo)') : '';
+  const selectedContext = { expectedSelection: { revision: state.slideshowRevision,
+    side: selectedPhotoSide === 'right' && isSplitLayoutActive ? 'secondary' : 'primary' }, title: selectedPhoto?.title };
   const handlePairingToggle = () => {
     if (!selectedPhoto) {
       return;
@@ -45,7 +47,8 @@ function DirectControlTab({
     actions.setPreventPairing(selectedPhoto.url, nextPreventPairing, {
       // Preserve the focused portrait as a single-image preview instead of
       // collapsing back to the other half of the split frame immediately.
-      preserveActive: isSplitLayoutActive && nextPreventPairing
+      preserveActive: isSplitLayoutActive && nextPreventPairing,
+      ...selectedContext
     });
   };
 
@@ -270,7 +273,7 @@ function DirectControlTab({
                 min="0"
                 max={MAX_PHOTO_CROP_PERCENT}
                 value={activePhotoCrop}
-                disabled={cropBlocked}
+                disabled={photoBlocked}
                 onChange={(e) => handlePhotoCropChange(e.target.value)}
                 className="split-crop-slider direct-photo-crop"
                 style={{ flex: 1 }}
@@ -295,6 +298,7 @@ function DirectControlTab({
               aria-label={`Allow Side-by-Side Pairing${sideLabel}`}
               aria-checked={!selectedPhoto.preventPairing}
               className="switch-wrapper tv-widget-switch"
+              disabled={photoBlocked}
               onClick={handlePairingToggle}>
               <span className={`switch-slider ${!selectedPhoto.preventPairing ? 'checked' : ''}`}></span>
             </button>
@@ -308,14 +312,15 @@ function DirectControlTab({
               {' '}{selectedPhoto.title || 'Untitled photo'}
             </p>
             <p className="direct-transition-hint">The TV may still show the previous image while this selection loads.</p>
-            <PhotoRatingControl photo={selectedPhoto} onRate={actions.ratePhoto}
-              sideLabel={sideLabel} />
+            <PhotoRatingControl photo={selectedPhoto} disabled={photoBlocked}
+              onRate={(url, rating) => actions.ratePhoto(url, rating, selectedContext)} sideLabel={sideLabel} />
             <div className="direct-permanent-control">
               <span>Permanent collection</span>
               <button type="button" className="remote-btn" role="switch"
                 aria-label={`Permanent collection${sideLabel}`}
                 aria-checked={Boolean(selectedPhoto.loved)}
-                onClick={() => actions.setLoved(selectedPhoto.url, !selectedPhoto.loved)}>
+                disabled={photoBlocked}
+                onClick={() => actions.setLoved(selectedPhoto.url, !selectedPhoto.loved, selectedContext)}>
                 {selectedPhoto.loved ? 'Included' : 'Not included'}
               </button>
             </div>
