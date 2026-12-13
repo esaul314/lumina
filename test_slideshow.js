@@ -1480,7 +1480,115 @@ async function runPhotoEditSaveSafety(browser) {
       }
     } finally { await remote.close(); }
   }, portraitPhotos().filter(row => !row.url.includes('broken')), { strictPhotoEdits: true });
-  console.log('PASS: photo edit duplicate refusal and explicit original-value retry in Direct Control');
+  await withFixture(browser, async ({ page, fixture }) => {
+    const remote = await page.context().newPage(), outcomes = [];
+    remote.on('response', response => {
+      if (response.request().method() === 'PATCH' && new URL(response.url()).pathname === '/api/photos') outcomes.push(response.status());
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      const preview = remote.locator('.swipe-pad [style*="ns-resize"]').first();
+      await preview.scrollIntoViewIfNeeded();
+      const box = await preview.boundingBox(); assert.ok(box);
+      await remote.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await remote.mouse.down();
+      await expect.poll(() => remote.locator('.swipe-pad [style*="grabbing"]').count()).toBe(1);
+      await remote.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 12);
+      await remote.clock.runFor(40);
+      await expect.poll(() => outcomes).toEqual([200]);
+      assert.ok(Number.isFinite(fixture.readPersisted().feeds.Fixture[0].cropPositionY));
+      await remote.mouse.up();
+      await remote.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await remote.mouse.down();
+      await expect.poll(() => remote.locator('.swipe-pad [style*="grabbing"]').count()).toBe(1);
+      await remote.evaluate(() => {
+        window.__heldPhotoListeners = Object.fromEntries(['state-sync', 'photo-update'].map(event => {
+          const listeners = [...window.__socket.listeners(event)]; window.__socket.off(event); return [event, listeners];
+        }));
+      });
+      const observed = await remote.evaluate(() => window.__state.activePhoto.url);
+      await fixture.select('b'); assert.notEqual(fixture.state.activePhoto.url, observed);
+      const before = fixture.readPersisted();
+      await remote.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 24);
+      await remote.clock.runFor(40);
+      const notice = remote.getByRole('alert').filter({ hasText: 'Photo selection changed or could not be confirmed' });
+      await expect(notice).toContainText('vertical position');
+      assert.deepEqual(outcomes, [200, 409]); assert.deepEqual(fixture.readPersisted(), before);
+      await remote.mouse.up();
+    } finally { await remote.close(); }
+  }, landscapePhotos().filter(row => !row.url.includes('broken')), { strictPhotoEdits: true });
+  await withFixture(browser, async ({ page, fixture }) => {
+    const remote = await page.context().newPage(), writes = [];
+    let releaseConflict, conflictArrived = false, failNext = false;
+    const held = new Promise(resolve => { releaseConflict = resolve; });
+    remote.on('request', request => {
+      if (request.method() === 'PATCH' && new URL(request.url()).pathname === '/api/photos') writes.push(request.postDataJSON());
+    });
+    await remote.route('**/api/photos', async route => {
+      if (failNext) {
+        failNext = false;
+        await route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"Synthetic unavailable"}' });
+        return;
+      }
+      const response = await route.fetch();
+      if (response.status() === 409) { conflictArrived = true; await held; }
+      await route.fulfill({ response });
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      const slider = remote.getByRole('slider', { name: /^Photo crop\/zoom/ });
+      await expect(slider).toBeVisible();
+      await remote.evaluate(() => {
+        window.__heldPhotoListeners = Object.fromEntries(['state-sync', 'photo-update'].map(event => {
+          const listeners = [...window.__socket.listeners(event)]; window.__socket.off(event); return [event, listeners];
+        }));
+      });
+      const observed = await remote.evaluate(() => ({ url: window.__state.activePhoto.url, revision: window.__state.slideshowRevision }));
+      await fixture.select('b');
+      assert.notEqual(fixture.state.activePhoto.url, observed.url);
+      assert.notEqual(fixture.state.slideshowRevision, observed.revision);
+      assert.equal(await remote.evaluate(() => window.__state.activePhoto.url), observed.url, 'browser still sees old selection');
+      const before = fixture.readPersisted();
+      await slider.fill('37'); await remote.clock.runFor(40);
+      await expect.poll(() => conflictArrived).toBe(true);
+      await remote.evaluate(() => {
+        for (const [event, listeners] of Object.entries(window.__heldPhotoListeners)) listeners.forEach(listener => window.__socket.on(event, listener));
+        delete window.__heldPhotoListeners;
+      });
+      fixture.broadcastStateSync();
+      await expect.poll(() => remote.evaluate(() => window.__state.activePhoto.url)).toBe(fixture.state.activePhoto.url);
+      failNext = true;
+      await slider.fill('40'); await remote.clock.runFor(40);
+      const retry = remote.getByRole('button', { name: 'Retry photo crop save', exact: true });
+      await expect(retry).toBeEnabled();
+      await slider.fill('42');
+      const preview = remote.locator('.swipe-pad [style*="ns-resize"]').first();
+      await preview.scrollIntoViewIfNeeded(); const box = await preview.boundingBox(); assert.ok(box);
+      await remote.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await remote.mouse.down();
+      await expect.poll(() => remote.locator('.swipe-pad [style*="grabbing"]').count()).toBe(1);
+      await remote.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 24);
+      releaseConflict();
+      const notices = remote.getByRole('alert').filter({ hasText: 'Photo selection changed or could not be confirmed' });
+      await expect(notices).toHaveCount(3);
+      await expect(notices.filter({ hasText: 'zoom 37%' })).toHaveCount(1);
+      await expect(notices.filter({ hasText: 'zoom 42%' })).toHaveCount(1);
+      await expect(notices.filter({ hasText: 'vertical position' })).toHaveCount(1);
+      await expect(notices.first().getByRole('button', { name: /Retry/ })).toHaveCount(0);
+      await expect(slider).toBeDisabled();
+      await expect(retry).toBeDisabled();
+      await retry.evaluate(button => {
+        // Exercise the handler even though the native disabled button blocks clicks.
+        button.disabled = false; button.click(); button.disabled = true;
+      });
+      await expect.poll(() => remote.locator('.swipe-pad [style*="grabbing"]').count()).toBe(0);
+      await remote.clock.runFor(40);
+      assert.equal(writes.length, 2, 'queued adjustments and retries do not send after a conflict');
+      assert.deepEqual(fixture.readPersisted(), before);
+      await remote.mouse.up();
+      while (await notices.count()) await notices.first().getByRole('button', { name: 'Dismiss photo crop notice' }).click();
+      await expect(retry).toBeEnabled();
+      await expect(slider).toBeEnabled();
+    } finally { releaseConflict(); await remote.close(); }
+  }, landscapePhotos().filter(row => !row.url.includes('broken')), { strictPhotoEdits: true });
+  console.log('PASS: photo edit duplicate refusal, explicit retry and stale-selection crop protection in Direct Control');
 }
 
 async function runWeatherLocationSaveSafety(browser) {
@@ -3741,7 +3849,8 @@ async function runDeckPhotoControlAccessibility(browser) {
       const crop=deck.getByRole('slider',{name:'Photo crop/zoom (Rating Deck)',exact:true}); await expect(crop).toBeVisible();
       await crop.focus();await remote.keyboard.press('ArrowLeft');const value=Number(await crop.inputValue());await remote.clock.runFor(40);
       await expect.poll(()=>fixture.readPersisted().feeds.Fixture.find(photo=>photo.url===selected).cropPercent).toBe(value);
-      assert(patches.some(p=>p.url===selected&&p.cropPercent===value));
+      assert(patches.some(p=>p.url===selected&&p.cropPercent===value&&!Object.hasOwn(p,'expectedSelection')),
+        'Rating Deck edits an observed off-screen photo without a TV-selection guard');
       const pairing=deck.getByRole('switch',{name:'Allow Side-by-Side Pairing (Rating Deck)',exact:true});await expect(pairing).toHaveAttribute('aria-checked','true');
       await pairing.focus();await remote.keyboard.press('Space');await expect.poll(()=>fixture.readPersisted().feeds.Fixture.find(photo=>photo.url===selected).preventPairing).toBe(true);await expect(pairing).toHaveAttribute('aria-checked','false');
       await pairing.focus();await remote.keyboard.press('Enter');await expect.poll(()=>fixture.readPersisted().feeds.Fixture.find(photo=>photo.url===selected).preventPairing).toBe(false);await expect(pairing).toHaveAttribute('aria-checked','true');
@@ -12153,7 +12262,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_MANUAL_LOCATION==='1'){await runManualLocationAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GENERAL_SWITCHES==='1'){await runGeneralSwitchAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_BADGE_DUPLICATES==='1'){await runBadgeDuplicateSafety(browser);return;}
-    if(process.env.LUMINA_TEST_ONLY_PHOTO_EDIT_SAVE==='1'){await runPhotoEditSaveSafety(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_PHOTO_EDIT_SAVE==='1'){await runPhotoEditSaveSafety(browser);await runDeckPhotoControlAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_WEATHER_LOCATION_SAVE==='1'){for(const [name,run,options] of weatherCases){await withFixture(browser,run,landscapePhotos(),options);console.log(`PASS: ${name}`);}await runWeatherLocationSaveSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_WIDGET_SWITCHES==='1'){await runWidgetSwitchAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DISPLAY_PREFERENCES==='1'){for(const [name,run] of unratedPlaybackCases){await withFixture(browser,run);console.log(`PASS: ${name}`);}for(const [name,run,photos] of blueLightCases){await withFixture(browser,run,photos);console.log(`PASS: ${name}`);}return;}

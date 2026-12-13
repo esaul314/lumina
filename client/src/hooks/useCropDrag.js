@@ -1,8 +1,8 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { findPhotoByUrl, getFramePhoto } from '../state/frameSelectors';
 import { getPointerClientY, projectCropPosition } from '../state/cropDrag';
 
-export function useCropDrag(actions, state, previewDimensions) {
+export function useCropDrag(actions, state, previewDimensions, blocked = false) {
   const [dragState, setDragState] = useState({
     isDragging: false,
     startY: 0,
@@ -15,14 +15,24 @@ export function useCropDrag(actions, state, previewDimensions) {
 
   useEffect(() => {
     return () => {
-      if (cropTimeoutRef.current) {
-        clearTimeout(cropTimeoutRef.current);
-      }
+      if (cropTimeoutRef.current) clearTimeout(cropTimeoutRef.current.timer);
     };
   }, []);
 
+  useLayoutEffect(() => {
+    if (!blocked) return;
+    if (cropTimeoutRef.current) {
+      const { timer, intent } = cropTimeoutRef.current;
+      clearTimeout(timer);
+      cropTimeoutRef.current = null;
+      actions.retainUnsentCrop(intent);
+    }
+    setDragState(previous => previous.isDragging ? { ...previous, isDragging: false } : previous);
+    setCurrentDragY(null);
+  }, [blocked]);
+
   const handleDragStart = (e, photoUrl, isSecond) => {
-    if (!photoUrl) return;
+    if (!photoUrl || blocked) return;
     e.preventDefault();
     const clientY = getPointerClientY(e);
     if (clientY === null) return;
@@ -38,7 +48,9 @@ export function useCropDrag(actions, state, previewDimensions) {
       startY: clientY,
       startCropY: currentCropY,
       photoUrl: photoUrl,
-      isSecond: isSecond
+      isSecond: isSecond,
+      revision: state.slideshowRevision,
+      title: photoObj?.title
     });
     setCurrentDragY(currentCropY);
   };
@@ -47,6 +59,7 @@ export function useCropDrag(actions, state, previewDimensions) {
     if (!dragState.isDragging) return;
 
     const handleDragMove = (e) => {
+      if (blocked) return;
       const clientY = getPointerClientY(e);
       const newCropY = clientY === null
         ? null
@@ -61,13 +74,14 @@ export function useCropDrag(actions, state, previewDimensions) {
 
       setCurrentDragY(newCropY);
 
-      if (cropTimeoutRef.current) {
-        clearTimeout(cropTimeoutRef.current);
-      }
-
-      cropTimeoutRef.current = setTimeout(() => {
-        actions.setPhotoCrop(dragState.photoUrl, undefined, newCropY);
+      if (cropTimeoutRef.current) clearTimeout(cropTimeoutRef.current.timer);
+      const intent = { url: dragState.photoUrl, cropPositionY: newCropY, title: dragState.title,
+        expectedSelection: { revision: dragState.revision, side: dragState.isSecond ? 'secondary' : 'primary' } };
+      const timer = setTimeout(() => {
+        cropTimeoutRef.current = null;
+        actions.setPhotoCrop(intent.url, undefined, intent.cropPositionY, intent.expectedSelection, intent.title);
       }, 30);
+      cropTimeoutRef.current = { timer, intent };
     };
 
     const handleDragEnd = () => {
@@ -86,7 +100,7 @@ export function useCropDrag(actions, state, previewDimensions) {
       window.removeEventListener('touchmove', handleDragMove);
       window.removeEventListener('touchend', handleDragEnd);
     };
-  }, [dragState, previewDimensions.height, actions]);
+  }, [dragState, previewDimensions.height, actions, blocked]);
 
   return {
     dragState,

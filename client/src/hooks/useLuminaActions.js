@@ -39,6 +39,9 @@ import {
   buildWidgetVisibilityPatch
 } from '../state/actionPlans';
 
+const describeCrop = ({ cropPercent, cropPositionY, title }) =>
+  `${title || 'Selected photo'}: ${cropPercent !== undefined ? `zoom ${cropPercent}%` : `vertical position ${cropPositionY}%`}`;
+
 export function useLuminaActions(setState) {
   const [photoEditFailures, setPhotoEditFailures] = useState([]);
   const nextPhotoEditId = useRef(0);
@@ -96,17 +99,18 @@ export function useLuminaActions(setState) {
       ? { ...current, [flag]: configured } : current);
   };
 
-  // Keep each failed intent, including its original values, until a retry succeeds.
-  const runPhotoEdit = (label, action, existingId) => {
+  // Keep failed intents for explicit retry or, after a stale selection, review.
+  const runPhotoEdit = (label, action, existingId, description) => {
     const id = existingId ?? ++nextPhotoEditId.current;
     if (existingId !== undefined) setPhotoEditFailures(rows => rows.map(row => row.id === id ? { ...row, pending: true } : row));
     void (async () => {
       try {
         await action();
         setPhotoEditFailures(rows => rows.filter(row => row.id !== id));
-      } catch {
+      } catch (error) {
         setPhotoEditFailures(rows => {
-          const failure = { id, label, action, pending: false };
+          const selectionChanged = ['PHOTO_SELECTION_CHANGED', 'PHOTO_SELECTION_UNAVAILABLE'].includes(error?.payload?.code);
+          const failure = { id, label, action, description, selectionChanged, pending: false };
           return rows.some(row => row.id === id) ? rows.map(row => row.id === id ? failure : row) : [...rows, failure];
         });
       }
@@ -115,15 +119,26 @@ export function useLuminaActions(setState) {
 
   return useMemo(() => ({
     photoEditFailures,
-    retryPhotoEdit: ({ id, label, action }) => runPhotoEdit(label, action, id),
-    setPhotoCrop: (url, cropPercent, cropPositionY) => {
+    retryPhotoEdit: ({ id, label, action, description }) => {
+      if (label === 'Photo crop' && photoEditFailures.some(failure => failure.selectionChanged)) return;
+      runPhotoEdit(label, action, id, description);
+    },
+    dismissPhotoEdit: id => setPhotoEditFailures(rows => rows.filter(row => row.id !== id)),
+    retainUnsentCrop: intent => {
+      const id = ++nextPhotoEditId.current;
+      setPhotoEditFailures(rows => [...rows, { id, label: 'Photo crop',
+        description: describeCrop(intent), selectionChanged: true, pending: false }]);
+    },
+    setPhotoCrop: (url, cropPercent, cropPositionY, expectedSelection, title) => {
+      const description = describeCrop({ cropPercent, cropPositionY, title });
       runPhotoEdit('Photo crop', async () => {
-        await patchPhoto({ url, cropPercent, cropPositionY }, { signal: AbortSignal.timeout(15_000) });
+        await patchPhoto({ url, cropPercent, cropPositionY,
+          ...(expectedSelection !== undefined ? { expectedSelection } : {}) }, { signal: AbortSignal.timeout(15_000) });
         applyPhotoPatch(url, {
           ...(cropPercent !== undefined ? { cropPercent } : {}),
           ...(cropPositionY !== undefined ? { cropPositionY } : {})
         });
-      });
+      }, undefined, description);
     },
     setPreventPairing: (url, preventPairing, options = {}) => {
       runPhotoEdit('Photo pairing', async () => {

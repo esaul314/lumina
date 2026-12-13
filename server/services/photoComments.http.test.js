@@ -869,3 +869,46 @@ test('smart timer resynchronizes after a partially delivered failed broadcast', 
   assert.equal(f.events.at(-1)[1].slideshowRevision, old);
   assert.equal((await f.request('POST', {expectedRevision: old}, '/api/photos/next-smart')).status, 200);
 }));
+
+
+test('current-photo crop refuses a changed or returned selection', () => withHttp(async f => {
+  const url = '/api/photos', revision = f.state.slideshowRevision;
+  const b = { url: 'https://images.example.test/b.jpg', title: 'Other photo' };
+  f.collections.A.push(b);
+  f.state.photosList = structuredClone(f.collections.A);
+  const initial = fs.readFileSync(f.jsonPath, 'utf8');
+  const edit = { url: a.url, cropPercent: 37, expectedSelection: { revision, side: 'primary' } };
+  assert.equal(typeof revision, 'string');
+  assert.equal((await f.request('POST', {}, '/api/photos/next')).status, 200);
+  assert.equal(f.state.activePhoto.url, b.url);
+  assert.notEqual(f.state.slideshowRevision, revision);
+  let response = await f.request('PATCH', edit, url);
+  assert.equal(response.status, 409);
+  assert.equal(response.body.code, 'PHOTO_SELECTION_CHANGED');
+  assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), initial);
+  assert.equal((await f.request('POST', {}, '/api/photos/prev')).status, 200);
+  assert.equal(f.state.activePhoto.url, a.url);
+  assert.notEqual(f.state.slideshowRevision, revision);
+  response = await f.request('PATCH', edit, url);
+  assert.equal(response.status, 409, 'A to B to A does not revive the old observation');
+  assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), initial);
+  response = await f.request('PATCH', { ...edit, expectedSelection: { side: 'primary' } }, url);
+  assert.equal(response.status, 400);
+  response = await f.request('PATCH', { ...edit, expectedSelection: { revision: f.state.slideshowRevision, side: 'secondary' } }, url);
+  assert.equal(response.status, 409, 'the target must still occupy the observed side');
+  const current = { revision: f.state.slideshowRevision, side: 'primary' };
+  response = await f.request('PATCH', { ...edit, rating: 3, expectedSelection: current }, url);
+  assert.equal(response.status, 400, 'a guarded crop cannot partially execute a multi-command patch');
+  assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), initial);
+  response = await f.request('PATCH', { ...edit, expectedSelection: current }, url);
+  assert.equal(response.status, 200);
+  assert.equal(JSON.parse(fs.readFileSync(f.jsonPath, 'utf8')).feeds.A[0].cropPercent, 37);
+  assert.equal((await f.request('PATCH', { url: a.url, cropPercent: 38 }, url)).status, 200, 'off-screen editing remains supported');
+  const secondary = f.collections.B[0];
+  f.state.activeSecondPhoto = secondary;
+  f.state.currentFrame = { ...f.state.currentFrame, layout: 'split' };
+  response = await f.request('PATCH', { url: secondary.url, cropPositionY: 61,
+    expectedSelection: { revision: f.state.slideshowRevision, side: 'secondary' } }, url);
+  assert.equal(response.status, 200, 'the observed secondary can be cropped');
+  assert.equal(JSON.parse(fs.readFileSync(f.jsonPath, 'utf8')).feeds.B[0].cropPositionY, 61);
+}, { persistRatings: true, uniqueInitial: true }));

@@ -24,6 +24,17 @@ It retains prior assets; newly added assets may also remain after a failed switc
 The backend is not restarted. Temporary files are cleaned on ordinary exit; SIGKILL
 can leave them behind. The directory lock coordinates cooperating publishers only.
 
+## Current-photo crop guard
+
+Direct Control sends the observed slideshow revision and frame side with its crop
+patch. The server checks the current selection immediately before dispatch; a
+rejected adjustment remains visible while Remote stays open and is not automatically
+retried; leaving Remote or reloading discards that notice. Rating Deck can still
+crop a different observed photo without that selection
+precondition. The guard does not order socket/REST snapshots, cover other edit
+types, fence independent writers, or detect secondary-photo A→B→A when the
+primary revision does not change.
+
 ## Runtime dependency handoff for collection preservation
 
 The collection codec requires the lockfile-pinned `jsonc-parser` at module load.

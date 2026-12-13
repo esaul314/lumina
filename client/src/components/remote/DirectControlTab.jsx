@@ -14,6 +14,7 @@ function DirectControlTab({
   secondPhoto,
   dragState,
   activePhotoCrop,
+  cropBlocked,
   previewContainerRef,
   tvPreviewFrameStyle,
   tvPreviewMetaLabel,
@@ -269,6 +270,7 @@ function DirectControlTab({
                 min="0"
                 max={MAX_PHOTO_CROP_PERCENT}
                 value={activePhotoCrop}
+                disabled={cropBlocked}
                 onChange={(e) => handlePhotoCropChange(e.target.value)}
                 className="split-crop-slider direct-photo-crop"
                 style={{ flex: 1 }}
