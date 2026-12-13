@@ -484,6 +484,10 @@ module.exports = function configureRoutes({
     },
     { results: [], changed: false }
   )(commands);
+  const dispatchSingle = async command => {
+    const result = await dispatchCommand(command);
+    return { results: [result], changed: didDispatchChange(result) };
+  };
   const getEffectValue = (result, effectType) => result?.effectResults?.find((entry) => entry.effect?.type === effectType)?.value;
   const resolveWeatherData = async () => {
     const cached = getWeatherData();
@@ -644,7 +648,8 @@ module.exports = function configureRoutes({
     emptyMessage = invalidMessage,
     unavailableMessage = 'Dispatcher unavailable.',
     guards = [],
-    protectPoolBatch = false
+    protectPoolBatch = false,
+    synchronousSingle = () => false
   }) => createDispatchRoute({
     decode,
     present,
@@ -659,8 +664,11 @@ module.exports = function configureRoutes({
           ? createRouteFailure(emptyStatus, emptyMessage)
           : null
       ),
-      run: async ({ decoded }) => {
-        const batchResult = await dispatchAll(decoded.commands, protectPoolBatch);
+      run: async ({ req, decoded }) => {
+        // ponytail: a guarded single command starts before this route yields.
+        const batchResult = synchronousSingle({ req, decoded })
+          ? await dispatchSingle(decoded.commands[0])
+          : await dispatchAll(decoded.commands, protectPoolBatch);
         return {
           batchResult,
           results: batchResult.results,
@@ -1806,8 +1814,26 @@ module.exports = function configureRoutes({
     emptyStatus: 404,
     emptyMessage: 'Photo URL not found in available photo collections.',
     guards: [
+      ({ req, decoded }) => {
+        if (!Object.hasOwn(req.body || {}, 'expectedSelection')) return null;
+        const expected = req.body.expectedSelection;
+        if (!isObject(expected) || typeof expected.revision !== 'string' || !expected.revision
+          || !['primary', 'secondary'].includes(expected.side)
+          || decoded.commands.length !== 1 || decoded.commands[0].type !== 'set-photo-crop') {
+          return createRouteFailure(400, 'A current photo and slideshow revision are required.',
+            { code: 'PHOTO_SELECTION_UNAVAILABLE' });
+        }
+        const selected = expected.side === 'primary' ? state.activePhoto : state.activeSecondPhoto;
+        if (state.slideshowRevision !== expected.revision || selected?.url !== decoded.responsePhoto.url
+          || (expected.side === 'secondary' && state.currentFrame?.layout !== 'split')) {
+          return createRouteFailure(409, 'The selected photo changed; the adjustment was not applied.',
+            { code: 'PHOTO_SELECTION_CHANGED' });
+        }
+        return null;
+      },
       ({ decoded }) => ensureKnownPhoto(decoded.responsePhoto.url)
     ],
+    synchronousSingle: ({ req }) => Object.hasOwn(req.body || {}, 'expectedSelection'),
     present: ({ decoded }) => ({
       photo: publicPhoto(decoded.responsePhoto)
     })

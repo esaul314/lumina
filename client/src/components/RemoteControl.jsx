@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { 
   Sliders, Smartphone, Image as ImageIcon
 } from 'lucide-react';
@@ -110,6 +110,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
 
   // 1. Socket Actions Helper Hook
   const actions = useLuminaActions(setClientState);
+  const cropBlocked = actions.photoEditFailures.some(failure => failure.selectionChanged);
 
   // 2. Active Photo Orientation & Secondary Split Pairing Sync Hook
   const { 
@@ -138,7 +139,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
     dragState, 
     currentDragY, 
     handleDragStart 
-  } = useCropDrag(actions, state, tvPreviewDimensions);
+  } = useCropDrag(actions, state, tvPreviewDimensions, cropBlocked);
 
   // 5. Active Photo Crop (Debounced range input) State
   const [selectedPhotoSide, setSelectedPhotoSide] = useState('left'); // 'left' | 'right'
@@ -172,25 +173,32 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
 
   useEffect(() => {
     return () => {
-      if (cropTimeoutRef.current) {
-        clearTimeout(cropTimeoutRef.current);
-      }
+      if (cropTimeoutRef.current) clearTimeout(cropTimeoutRef.current.timer);
     };
   }, []);
 
+  useLayoutEffect(() => {
+    if (!cropBlocked || !cropTimeoutRef.current) return;
+    const { timer, intent } = cropTimeoutRef.current;
+    clearTimeout(timer);
+    cropTimeoutRef.current = null;
+    actions.retainUnsentCrop(intent);
+  }, [cropBlocked]);
+
   const handlePhotoCropChange = (val) => {
+    if (cropBlocked) return;
     const numericVal = parseInt(val, 10);
     setActivePhotoCrop(numericVal);
 
-    if (cropTimeoutRef.current) {
-      clearTimeout(cropTimeoutRef.current);
-    }
-
-    cropTimeoutRef.current = setTimeout(() => {
-      if (selectedPhoto) {
-        actions.setPhotoCrop(selectedPhoto.url, numericVal);
-      }
+    if (cropTimeoutRef.current) clearTimeout(cropTimeoutRef.current.timer);
+    if (!selectedPhoto) return;
+    const intent = { url: selectedPhoto.url, cropPercent: numericVal, title: selectedPhoto.title,
+      expectedSelection: { revision: state.slideshowRevision, side: selectedPhotoSide === 'right' && isSplitLayoutActive ? 'secondary' : 'primary' } };
+    const timer = setTimeout(() => {
+      cropTimeoutRef.current = null;
+      actions.setPhotoCrop(intent.url, intent.cropPercent, undefined, intent.expectedSelection, intent.title);
     }, 30); // 30ms debounce for near-instant TV feedback!
+    cropTimeoutRef.current = { timer, intent };
   };
 
   useEffect(() => {
@@ -775,9 +783,14 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
   return (
     <div className={`lumina-remote-container theme-${state.theme.toLowerCase().replace(' ', '-')}`}>
       {actions.photoEditFailures.map(failure => <div key={failure.id} role="alert">
-        <p>{failure.label} save could not be confirmed. The change may already be in memory. Retrying can replace a newer edit.</p>
-        <button type="button" className="remote-btn" disabled={failure.pending}
-          onClick={() => actions.retryPhotoEdit(failure)}>Retry {failure.label.toLowerCase()} save</button>
+        {failure.selectionChanged ? <>
+          <p>Photo selection changed or could not be confirmed. This adjustment was not applied: {failure.description}. Review the current photo before adjusting again. This notice is lost when you leave Remote or reload.</p>
+          <button type="button" className="remote-btn" onClick={() => actions.dismissPhotoEdit(failure.id)}>Dismiss photo crop notice</button>
+        </> : <>
+          <p>{failure.label} save could not be confirmed. The change may already be in memory. Retrying can replace a newer edit.</p>
+          <button type="button" className="remote-btn" disabled={failure.pending || (cropBlocked && failure.label === 'Photo crop')}
+            onClick={() => actions.retryPhotoEdit(failure)}>Retry {failure.label.toLowerCase()} save</button>
+        </>}
       </div>)}
       {/* 2. Navigation Tabs */}
       <div style={{ display: 'flex', flexWrap: 'wrap', width: '100%', maxWidth: '480px', gap: '8px', marginBottom: '16px' }}>
@@ -830,6 +843,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
           dragState={dragState}
           currentDragY={currentDragY}
           activePhotoCrop={activePhotoCrop}
+          cropBlocked={cropBlocked}
           previewContainerRef={previewContainerRef}
           tvPreviewFrameStyle={tvPreviewFrameStyle}
           tvPreviewMetaLabel={tvPreviewMetaLabel}
