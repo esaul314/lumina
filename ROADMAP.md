@@ -1,8 +1,13 @@
 # Lumina Product Roadmap
 
-## Public release and direction — 1.1.112
+## Public source checkpoint — 1.1.123
 
-The latest released source is 1.1.112. The server binds
+The public source manifest reports version 1.1.123. The earlier release notes
+below are historical; they may not reflect later changes already in the source.
+
+## Historical public release and direction — 1.1.112
+
+The 1.1.112 source was released. The server binds
 to loopback; remote administration requires a separately authenticated HTTPS
 proxy. Google Photos Picker access depends on a valid user grant and provider
 availability. Recovering missing cached images is not guaranteed.
