@@ -3936,6 +3936,18 @@ async function runDeckPhotoControlAccessibility(browser) {
       await pairing.click();await expect.poll(()=>fixture.readPersisted().feeds.Fixture.find(photo=>photo.url===selected).preventPairing).toBe(true);await expect(pairing).toHaveAttribute('aria-checked','false');
       await pairing.click();await expect.poll(()=>fixture.readPersisted().feeds.Fixture.find(photo=>photo.url===selected).preventPairing).toBe(false);await expect(pairing).toHaveAttribute('aria-checked','true');
       assert.notEqual(fixture.readPersisted().feeds.Fixture.find(photo=>photo.url===other).preventPairing,true);
+      const clean=fixture.readPersisted(), duplicate=structuredClone(clean);
+      duplicate.feeds.Other=[{...duplicate.feeds.Fixture[0]}];fixture.writePersistedFixture(duplicate);
+      await pairing.click();
+      const retry=remote.getByRole('button',{name:'Retry photo pairing save',exact:true});
+      await expect(retry).toBeVisible();
+      fixture.holdBroadcastSync(true);await fixture.select('p3');
+      const pending=remote.getByRole('status').filter({hasText:'Waiting for the current photo update'});
+      await expect(pending).toBeVisible();await expect(retry).toBeEnabled();
+      fixture.writePersistedFixture(clean);await retry.click();
+      await expect(retry).toHaveCount(0);
+      await expect.poll(()=>fixture.readPersisted().feeds.Fixture.find(photo=>photo.url===selected).preventPairing).toBe(true);
+      fixture.holdBroadcastSync(false);fixture.broadcastStateSync();await expect(pending).toHaveCount(0);
       for(const width of [320,1280]){await remote.setViewportSize({width,height:900});for(const control of [crop,pairing]){const box=await control.boundingBox();assert(box.width>=44&&box.height>=44);}}
       await remote.setViewportSize({width:320,height:900});const initialText=await deck.locator('.deck-crop-heading').evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
       await remote.addStyleTag({content:'html {font-size:200% !important}'});
@@ -3947,8 +3959,8 @@ async function runDeckPhotoControlAccessibility(browser) {
       const nav=deck.locator('.deck-photo-navigation button');await expect(nav).toHaveCount(3);
       for(const button of await nav.all()) assert(await button.evaluate(el=>{const b=el.getBoundingClientRect();const nodes=[...el.childNodes].filter(n=>n.nodeType===Node.TEXT_NODE&&n.textContent.trim());return b.width>=44&&b.height>=44&&el.scrollWidth<=el.clientWidth+1&&nodes.every(n=>{const r=document.createRange();r.selectNodeContents(n);return [...r.getClientRects()].every(x=>x.left>=b.left-1&&x.right<=b.right+1);});}), 'deck navigation label fits');
       await remote.screenshot({path:path.join(captureDirectory,'deck-photo-200.png')});
-    } finally {await remote.close();}
-  },portraitPhotos().filter(photo=>!photo.url.includes('broken')));
+    } finally {fixture.holdBroadcastSync(false);await remote.close();}
+  },portraitPhotos().filter(photo=>!photo.url.includes('broken')), {strictPhotoEdits:true, actualStateRoute:true});
   console.log('PASS: Rating Deck crop and pairing are keyboard accessible and affect selected fixture photo');
 }
 
@@ -4056,7 +4068,7 @@ async function runDirectPhotoControlAccessibility(browser) {
       await expect.poll(() => fixture.readPersisted().feeds.Fixture.find(photo => photo.url === right).preventPairing).toBe(false);
       await expect(remote.getByRole('switch', {name:/^Allow Side-by-Side Pairing/})).toHaveAttribute('aria-checked', 'true');
     } finally { await remote.close(); }
-  }, portraitPhotos().filter(photo => !photo.url.includes('broken')));
+  }, portraitPhotos().filter(photo => !photo.url.includes('broken')), { actualStateRoute: true });
   await withFixture(browser, async ({page, fixture}) => {
     const remote = await page.context().newPage();
     try {
@@ -4067,8 +4079,79 @@ async function runDirectPhotoControlAccessibility(browser) {
       await expect.poll(() => fixture.readPersisted().feeds.Fixture.find(photo => photo.url === left).preventPairing).toBe(true);
       assert.notEqual(fixture.readPersisted().feeds.Fixture.find(photo => photo.url === right).preventPairing, true);
     } finally { await remote.close(); }
-  }, portraitPhotos().filter(photo => !photo.url.includes('broken')));
-  console.log('PASS: Direct photo crop and pairing controls expose side and preserve selected-photo effects');
+  }, portraitPhotos().filter(photo => !photo.url.includes('broken')), { actualStateRoute: true });
+  await withFixture(browser, async ({page, fixture}) => {
+    const remote = await page.context().newPage();
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await expect.poll(() => remote.evaluate(() => window.__state?.activePhoto?.url)).toBe('/fixtures/a.svg');
+      const socketId = await remote.evaluate(() => {
+        window.__syncRequests = 0; window.__remoteReconnects = 0; window.__hints = 0;
+        window.__socket.onAnyOutgoing(event => { if (event === 'request-state-sync') window.__syncRequests++; });
+        window.__socket.on('connect', () => { window.__remoteReconnects++; });
+        window.__socket.on('photo-update', () => { window.__hints++; });
+        return window.__socket.id;
+      });
+      await fixture.select('b');
+      await expect.poll(() => remote.evaluate(() => window.__state?.slideshowRevision)).toBe(fixture.state.slideshowRevision);
+      await remote.clock.runFor(1200);
+      assert.equal(await remote.evaluate(() => window.__syncRequests), 0, 'normal sync needs no recovery request');
+      const priorRevision = await remote.evaluate(() => window.__state.slideshowRevision);
+      const priorHints = await remote.evaluate(() => window.__hints);
+      fixture.holdBroadcastSync(true); await fixture.select('c');
+      await expect.poll(() => remote.evaluate(() => window.__hints)).toBeGreaterThan(priorHints);
+      await expect.poll(() => remote.evaluate(() => window.__state?.activePhoto?.url)).toBe('/fixtures/c.svg');
+      assert.equal(await remote.evaluate(() => window.__state.slideshowRevision), priorRevision,
+        'the delivered photo hint is not a full snapshot');
+      const pending = remote.getByRole('status').filter({ hasText: 'Waiting for the current photo update' });
+      await expect(pending).toBeVisible();
+      await expect(remote.getByRole('button', {name:/Set rating 7 for/})).toBeDisabled();
+      await remote.clock.runFor(1100);
+      await expect.poll(() => remote.evaluate(() => window.__state?.slideshowRevision)).toBe(fixture.state.slideshowRevision);
+      await expect(pending).toHaveCount(0);
+      await expect(remote.getByRole('button', {name:/Set rating 7 for/})).toBeEnabled();
+      assert.equal(await remote.evaluate(() => window.__socket.id), socketId, 'recovery preserves the socket');
+      assert.equal(await remote.evaluate(() => window.__remoteReconnects), 0);
+      assert.equal(await remote.evaluate(() => window.__syncRequests), 1, 'one targeted request recovers the view');
+      await remote.clock.runFor(5000);
+      assert.equal(await remote.evaluate(() => window.__syncRequests), 1, 'successful recovery does not poll');
+    } finally { fixture.holdBroadcastSync(false); await remote.close(); }
+  }, landscapePhotos().filter(photo => !photo.url.includes('broken')), { observeActivePhoto: true });
+  await withFixture(browser, async ({page, fixture}) => {
+    const remote = await page.context().newPage();
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await expect.poll(() => remote.evaluate(() => window.__state?.activePhoto?.url)).toBe('/fixtures/a.svg');
+      const theme = await remote.evaluate(() => {
+        window.__syncRequests = 0; window.__incomplete = 0;
+        window.__socket.onAnyOutgoing(event => { if (event === 'request-state-sync') window.__syncRequests++; });
+        window.__socket.on('state-sync', value => { if (!value?.currentFrame) window.__incomplete++; });
+        return window.__state.theme;
+      });
+      fixture.holdBroadcastSync(true); fixture.holdTargetedSync(true); await fixture.select('b');
+      const pending = remote.getByRole('status').filter({ hasText: 'Waiting for the current photo update' });
+      await expect(pending).toBeVisible();
+      fixture.holdBroadcastSync(false);
+      fixture.emitJob('state-sync', {allowOpenAiFallback:false, fallbackConsentRevision:fixture.state.fallbackConsentRevision,
+        photosList:fixture.state.photosList, slideshowRevision:fixture.state.slideshowRevision});
+      await expect.poll(() => remote.evaluate(() => window.__incomplete)).toBe(1);
+      await remote.getByRole('button', {name:'System', exact:true}).click();
+      await expect(remote.getByRole('switch', {name:'Allow Fallback API', exact:true})).toBeDisabled();
+      await remote.getByRole('button', {name:'Direct Control', exact:true}).click();
+      await expect(pending).toBeVisible();
+      await expect(remote.getByRole('button', {name:/Set rating 7 for/})).toBeDisabled();
+      assert.equal(await remote.evaluate(() => window.__state.theme), theme, 'a frame-less reply cannot replace the view');
+      await remote.clock.runFor(1100);
+      await expect.poll(() => remote.evaluate(() => window.__syncRequests)).toBe(1);
+      await remote.clock.runFor(5000);
+      assert.equal(await remote.evaluate(() => window.__syncRequests), 1, 'a missing reply is not retried forever');
+      await expect(pending).toBeVisible();
+      fixture.holdTargetedSync(false); fixture.broadcastStateSync();
+      await expect(pending).toHaveCount(0);
+      await expect(remote.getByRole('button', {name:/Set rating 7 for/})).toBeEnabled();
+    } finally { fixture.holdBroadcastSync(false); fixture.holdTargetedSync(false); await remote.close(); }
+  }, landscapePhotos().filter(photo => !photo.url.includes('broken')), { observeActivePhoto: true });
+  console.log('PASS: Direct photo controls and Remote lost-snapshot recovery');
 }
 
 async function runAdminNavigationAccessibility(browser) {
@@ -4865,7 +4948,21 @@ const galleryCases = [
       await expect(review).toContainText('does not perform the older automatic disk cleanup');
       const [popup]=await Promise.all([remote.waitForEvent('popup'),review.getByRole('button',{name:'Choose photos with review'}).click()]);
       await expect(popup.getByRole('heading',{name:'Fixture Picker'})).toBeVisible();await popup.close();
+      control.hold=true;
       await review.getByRole('button',{name:'Finished choosing photos'}).click();
+      await expect.poll(()=>control.started).toBe(true);
+      await expect(review.getByRole('status')).toContainText('Saving selection');
+      const socketId=await remote.evaluate(()=>window.__socket.id);
+      const previousRevision=await remote.evaluate(()=>window.__state.slideshowRevision);
+      fixture.holdBroadcastSync(true);await fixture.select('b');
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.activePhoto?.url)).toBe('/fixtures/b.svg');
+      assert.equal(await remote.evaluate(()=>window.__state.slideshowRevision),previousRevision,'only a photo hint arrived');
+      await expect(remote.getByRole('status').filter({hasText:'Waiting for the current photo update'})).toBeVisible();
+      await remote.clock.runFor(1100);
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.slideshowRevision)).toBe(fixture.state.slideshowRevision);
+      assert.equal(await remote.evaluate(()=>window.__socket.id),socketId,'recovery keeps the Picker socket');
+      await expect(review.getByRole('status')).toContainText('Saving selection');
+      fixture.holdBroadcastSync(false);control.hold=false;control.release();control.started=false;
       await expect(review).toContainText('1 new photo recorded');await expect(review).toContainText('Downloads are pending');
       control.holdPreview=true;await review.getByRole('button',{name:'Review selection 2'}).click();
       await expect.poll(()=>control.previewStarted).toBe(true);
@@ -4918,8 +5015,8 @@ const galleryCases = [
       await review.getByRole('button',{name:'Close review'}).click();
       await expect(review.getByRole('status')).toContainText('may have completed');control.release();
       await expect.poll(()=>control.finished).toBe(3);assert.equal(control.batch,2);assert.equal(control.downloads,1);assert.equal(control.associations.length,3);
-    } finally {control.release?.();control.releasePreview?.();await remote.close();await page.context().unroute('https://photos.google.com/picker/fixture/autoclose');}
-  }, undefined, {reviewFixture:pickerReviewFixture}],
+    } finally {fixture.holdBroadcastSync(false);control.release?.();control.releasePreview?.();await remote.close();await page.context().unroute('https://photos.google.com/picker/fixture/autoclose');}
+  }, undefined, {reviewFixture:pickerReviewFixture, observeActivePhoto:true}],
   ['pending Google source decision requires explicit fresh review and no automatic replay', async ({page,fixture}) => {
     const remote=await page.context().newPage(), url='/api/google-photos/media/FIXTURE?w=2560&h=1440';
     const revision='a'.repeat(64), requests=[];let pending=true, missing=false, created=false, undoAvailable=true, reads=0, releaseHeld, startedHeld;

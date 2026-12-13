@@ -53,6 +53,38 @@ test('connected socket omits internal library but retains active public snapshot
   assert.equal(collections.pool[0].googleBaseUrl,'SYNTHETIC_SECRET');
 });
 
+test('snapshot recovery replies only to the requesting admitted socket', async t => {
+  const photo = {url:'/api/google-photos/media/fixture',googleBaseUrl:'SYNTHETIC_SECRET',rating:7};
+  const state = {library:{collections:{pool:[photo]}},photosList:[photo],activePhoto:photo,
+    currentCategory:'pool',theme:'fixture-theme',config:{theme:'fixture-theme'},widgets:{},
+    searchKeywords:{pool:[]},feedConfigs:{},poolPolicies:{},excludedKeywords:[]};
+  const before = JSON.stringify(state), calls = [], receivedByOther = [];
+  const server = http.createServer(), io = new Server(server);
+  loadSockets(async () => '')({io,state,getLocalIpAddresses:()=>[],port:0,
+    dispatchCommand:async command => { calls.push(command); }});
+  io.on('connection', socket => socket.on('fixture-barrier', acknowledge => acknowledge()));
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const requester = connect(url,{autoConnect:false,reconnection:false});
+  const other = connect(url,{autoConnect:false,reconnection:false});
+  t.after(async () => { requester.disconnect(); other.disconnect(); await new Promise(resolve => io.close(resolve)); });
+  const initial = client => new Promise((resolve,reject) => {
+    client.once('state-sync',resolve); client.once('connect_error',reject); client.connect();
+  });
+  await Promise.all([initial(requester),initial(other)]);
+  other.on('state-sync', snapshot => receivedByOther.push(snapshot));
+  const reply = new Promise(resolve => requester.once('state-sync',resolve));
+  requester.emit('request-state-sync',{recipient:other.id});
+  const snapshot = await reply;
+  await new Promise((resolve,reject) => other.timeout(2000).emit('fixture-barrier', error => error ? reject(error) : resolve()));
+  assert.equal(snapshot.photosList[0].rating,7);
+  assert.equal(Object.hasOwn(snapshot,'library'),false);
+  assert.doesNotMatch(JSON.stringify(snapshot),/SYNTHETIC_SECRET/);
+  assert.deepEqual(receivedByOther,[],'another socket receives no broadcast');
+  assert.deepEqual(calls,[],'request does not dispatch a mutation');
+  assert.equal(JSON.stringify(state),before,'request does not change the state');
+});
+
 test('unauthenticated legacy photo request cannot disclose a provider URL', async t => {
   const calls = [], received = [];
   let legacyListeners;
