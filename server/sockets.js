@@ -139,8 +139,10 @@ module.exports = function configureSockets({
   io.on('connection', (socket) => {
     console.log('Device connected to Lumina network:', socket.id);
 
-    // Sync immediately on connect
-    socket.emit('state-sync', publicSnapshot(state));
+    // ponytail: the same public snapshot serves connect and a read-only recovery.
+    const sendSnapshot = () => socket.emit('state-sync', publicSnapshot(state));
+    sendSnapshot();
+    socket.on('request-state-sync', sendSnapshot);
     socket.emit('ip-info', {
       localIps: getLocalIpAddresses(),
       port

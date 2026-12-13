@@ -35,6 +35,13 @@ different observed photo without that selection precondition. The guard does not
 order socket/REST snapshots, cover comments, fence independent writers, or detect
 secondary-photo A→B→A when the primary revision does not change.
 
+If Remote receives a photo hint without its full snapshot, it pauses guarded
+current-photo controls (not comments or off-screen Rating Deck edits) and requests
+the existing public snapshot once on the same socket. It does not disconnect an
+active Picker session or poll; if no valid snapshot arrives, the pending status
+remains visible. Finish active work before reloading. This does not establish
+ordering between REST and socket snapshots.
+
 ## Runtime dependency handoff for collection preservation
 
 The collection codec requires the lockfile-pinned `jsonc-parser` at module load.
