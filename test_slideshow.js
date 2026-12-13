@@ -17,9 +17,16 @@ const { createDomainDispatcher } = require('./server/domain/dispatch.js');
 const { buildDomainState, buildSnapshot } = require('./server/domain/snapshot.js');
 const { SOCKET_DURABLE_COMMAND_SPECS, decodeStatePatchCommand } = require('./server/domain/commands.js');
 
-// Keep captures with this run's isolated assets, never overwrite another review.
-const captureDirectory = process.env.LUMINA_TEST_ARTIFACTS || path.join(__dirname, '.agents/instruction-archives/browser');
-fs.mkdirSync(captureDirectory, { recursive: true });
+// Captures are temporary unless the caller explicitly owns their destination.
+const requestedCaptureDirectory = process.env.LUMINA_TEST_ARTIFACTS;
+const captureDirectory = requestedCaptureDirectory || fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-browser-captures-'));
+if (requestedCaptureDirectory) {
+  fs.mkdirSync(captureDirectory, { recursive: true });
+  if (fs.readdirSync(captureDirectory).length) throw new Error('LUMINA_TEST_ARTIFACTS must be an empty directory');
+} else process.once('exit', () => {
+  try { fs.rmSync(captureDirectory, { recursive: true, force: true }); }
+  catch (error) { console.error('Failed to remove temporary browser captures:', error); process.exitCode = 1; }
+});
 const INTERVAL = 120000;
 const RETRY_DELAYS = [1000, 2000, 4000, 8000];
 const photo = (id, orientation = 'landscape') => ({

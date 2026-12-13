@@ -111,6 +111,35 @@ test('slideshow entrypoint builds in a private disposable directory and cleans f
   }
 });
 
+test('slideshow capture cleanup owns only its default temporary directory', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-capture-owner-test-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const tmp = path.join(directory, 'tmp'), home = path.join(directory, 'home');
+  fs.mkdirSync(tmp); fs.mkdirSync(home);
+  const base = { ...process.env, HOME: home, TMPDIR: tmp,
+    LUMINA_CHROMIUM_PATH: path.join(directory, 'browser-does-not-exist') };
+  delete base.LUMINA_TEST_ARTIFACTS;
+  const run = (env, expected) => {
+    const result = spawnSync(process.execPath, [path.join(root, 'test_slideshow.js')], {
+      cwd: root, env, encoding: 'utf8', timeout: 15000
+    });
+    assert.equal(result.error, undefined);
+    assert.equal(result.signal, null);
+    assert.notEqual(result.status, 0, 'the deliberate failure must be reported');
+    assert.match(result.stderr, expected);
+    assert.deepEqual(fs.readdirSync(tmp).filter(name => name.startsWith('lumina-browser-captures-')), []);
+  };
+  run(base, /browser-does-not-exist/);
+  const caller = path.join(directory, 'caller-captures');
+  fs.mkdirSync(caller);
+  run({ ...base, LUMINA_TEST_ARTIFACTS: caller }, /browser-does-not-exist/);
+  assert.equal(fs.existsSync(caller), true, 'the caller owns its capture directory');
+  const collision = path.join(caller, 'fixture-failure.png');
+  fs.writeFileSync(collision, 'caller data');
+  run({ ...base, LUMINA_TEST_ARTIFACTS: caller }, /must be an empty directory/);
+  assert.equal(fs.readFileSync(collision, 'utf8'), 'caller data');
+});
+
 test('consent revision parser orders only bounded revisions within one epoch', async () => {
   const { pathToFileURL } = require('node:url');
   const { parseConsentRevision, compareConsentRevisions } = await import(pathToFileURL(

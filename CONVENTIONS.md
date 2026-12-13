@@ -122,6 +122,15 @@ The Beads-specific queue steps below apply when Beads is used.
    `batch close`, forced closure or unfiltered `close --claim-next`. Verify all
    selected outcomes, backup and task-owned cleanup; stop their continuations.
    Empty ready is neither completion nor another commission.
+
+   **Release-space closure:** capture only data actually needed for recovery.
+   Keep a coherent current data recovery point instead of accumulating routine
+   old-version snapshots; preserve independent backups, unique user data and
+   unresolved decisions. Keep a replaced recovery point only until its replacement
+   is verified. Reflinks save space but are not independent backups. At closure
+   remove task-owned restore rehearsals, temporary builds, dependencies and
+   worktrees once useful evidence is recorded. No cleanup daemon or persistent
+   index is required.
 7. **Capture once, budget honestly.** Issue plus linked evidence satisfy per-step
    continuity. Roadmaps capture decisions/risks/milestones; journals new learning.
    Report commit subject, roadmap movement, result and next action, not copied
@@ -154,14 +163,16 @@ relevant test/config inputs. Reuse its passing full-suite/lint result across
 handoffs; a turn ending or new reviewer alone doesn't require another run.
 The coordinator inspects the complete diff/binding; independent review adds adversarial
 probes, not a duplicate workflow. Repairs rerun affected checks and required
-full-suite gates on the revised candidate; preserve rejected evidence. Relevant
-input changes, failures or uncertain coverage invalidate evidence. Matching task
-IDs alone never justify reuse.
+full-suite gates on the revised candidate. Record test and review outcomes once;
+retain detailed failure evidence only while an issue is open, and remove
+task-owned artifacts at closure. Relevant input changes, failures or uncertain
+coverage invalidate checks. Matching task IDs alone never justify reuse.
 
-For capture/verification, use the stdlib [candidate-evidence helper](./docs/DEVELOPMENT_EVIDENCE.md)
-instead of rebuilding file-hash scripts. It binds inputs, not acceptance; retain
-check logs and independent review. Prefer coherent risk-based review boundaries,
-not one review per commit or a duplicate full-suite run per handoff.
+Git and the PR or test run normally identify the candidate. The optional
+[candidate-evidence helper](./docs/DEVELOPMENT_EVIDENCE.md) can capture a manifest
+for uncommitted or isolated inputs when needed; it is not an acceptance gate.
+Prefer coherent risk-based review boundaries, not one review per commit or a
+duplicate full-suite run per handoff.
 
 Documentation-only edits may reuse accepted application checks after verifying
 unchanged executable/test/config inputs and that changed documents aren't

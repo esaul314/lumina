@@ -2,7 +2,9 @@
 
 Use the declared Node runtime on the authoritative host. This helper is a small
 stdlib-only input check, not a test runner, approval gate, deployment tool or
-replacement for the candidate-verification policy in CONVENTIONS.md.
+replacement for the candidate-verification policy in CONVENTIONS.md. For a normal
+committed PR, the commit and its test/review results are usually enough; use this
+helper when uncommitted or isolated inputs need binding.
 
 ## Runtime dependency handoff for collection preservation
 
@@ -10,8 +12,10 @@ The collection codec requires the lockfile-pinned `jsonc-parser` at module load.
 Before deploying source that contains this dependency, stage and verify the
 production dependency set from the same package/lockfile; source-and-assets-only
 promotion is insufficient. A missing dependency prevents normal application
-startup. Keep a verified path to restore the prior source and its compatible
-node_modules without overwriting newer user data. A clean isolated `npm ci
+startup. During a transition, keep a verified way to restore the prior source and
+compatible node_modules without overwriting newer user data; discard temporary
+copies after acceptance unless needed for a specific current recovery. A clean
+isolated `npm ci
 --omit=dev --ignore-scripts` is useful evidence, but does not by itself prove the
 live service's resolution, actual startup or rollback. For unknown top-level JSON
 extensions the generic snapshot, guarded curation and comment writers share
@@ -22,9 +26,9 @@ and retain changes in memory. Direct or older writers that ignore the shared own
 remain outside its guarantee.
 
 Do not run `npm ci` against a live dependency directory: it replaces its contents.
-Stage a lockfile-matched tree separately and retain the prior compatible tree;
-include development dependencies when the installation also serves development
-tooling. Qualify the actual owner transition before relying on this handoff.
+Stage a lockfile-matched tree separately; include development dependencies when
+the installation also serves development tooling. Qualify the actual owner
+transition before relying on this handoff.
 The pre-change collection writer can drop unowned top-level fields on save. Before
 starting it, inspect the latest stopped-writer snapshot for those fields; if any
 are present, do not assume downgrade is safe. Preserve the latest data and use a
@@ -45,29 +49,31 @@ This path requires the lockfile-pinned native `sharp` package and its platform
 binary. Install and verify dependencies from the same lockfile in a separate
 candidate tree before the service transition; do not run `npm ci` over the live
 dependency tree. If the dependency cannot load, the service cannot start.
-Retain the prior source and compatible dependency tree, inspect the latest
-stopped user data before any downgrade, and use the project's data-safe
-recovery procedure instead of replacing current data with an older snapshot.
+Apply the transition and data-safe recovery rule described above.
 The image library uses one libvips thread per image and no sharp cache; this
 does not limit concurrent image requests. Page concurrency and process memory
 still require measurement on the target.
 
 ## Capture and verify
 
-From the repository root, after required checks pass and before review:
+When an input manifest is needed, run from the repository root after required
+checks pass and before review:
 
 ~~~sh
-mkdir -p .agents/instruction-archives/ACTIVITY
+mkdir -p .agents/tmp/ACTIVITY
 node tools/candidate-evidence.js capture \
-  > .agents/instruction-archives/ACTIVITY/candidate.json
+  > .agents/tmp/ACTIVITY/candidate.json
 node tools/candidate-evidence.js verify \
-  .agents/instruction-archives/ACTIVITY/candidate.json
+  .agents/tmp/ACTIVITY/candidate.json
 ~~~
 
-Replace ACTIVITY with the selected work's evidence directory. Keep the manifest
+Replace ACTIVITY with a task-owned temporary directory name. Keep the manifest
 outside Git or in an ignored directory; otherwise the manifest itself becomes a
-new input. Capture includes all tracked and new **unignored** files, even an
-unstaged new module/test, plus their working bytes, HEAD and actual Node version.
+new input. At closure, remove the task-owned manifest, build outputs and test
+captures after recording concise check and review outcomes; retain details only
+while needed for an unresolved issue. Capture includes all tracked and new
+**unignored** files, even an unstaged new module/test, plus their working bytes,
+HEAD and actual Node version.
 Deleted tracked paths are explicit nulls. Ignored live/config/cache data is not
 read or hashed by default. The helper prints JSON; it never writes source files.
 
@@ -75,13 +81,14 @@ For a built frontend, add explicit regular files from the isolated output:
 
 ~~~sh
 node tools/candidate-evidence.js capture \
-  --artifact .agents/instruction-archives/ACTIVITY/dist/index.html \
-  --artifact .agents/instruction-archives/ACTIVITY/dist/assets/EXACT-BUNDLE.js \
-  > .agents/instruction-archives/ACTIVITY/candidate.json
+  --artifact .agents/tmp/ACTIVITY/dist/index.html \
+  --artifact .agents/tmp/ACTIVITY/dist/assets/EXACT-BUNDLE.js \
+  > .agents/tmp/ACTIVITY/candidate.json
 ~~~
 
 List every relevant built asset, not only index.html; use the actual build output,
-not guessed names. Verify reads those artifact paths from the retained manifest.
+not guessed names. Verify reads those artifact paths from the manifest while
+review is active.
 All paths must be inside the repository without symlinks or traversal; explicit
 artifacts must exist. Git paths must be losslessly decodable UTF-8; unsupported
 filename bytes fail explicitly rather than appearing deleted. Literal Unicode
@@ -90,7 +97,7 @@ manifest/log files private when paths are sensitive.
 
 Exit codes: **0** captured/matched; **1** differences (JSON lists changed source/
 artifact paths and HEAD/Node drift); **2** malformed arguments/manifest or I/O.
-A nonzero result is never approval. Preserve the old evidence and classify the
+A nonzero result is never approval. Keep the evidence while classifying the
 difference: code/test/config/runtime changes invalidate affected checks; a
 documentation-only or accepted-commit HEAD change may retain checks after exact
 input/diff inspection. Record that mapping instead of silently editing history.
@@ -105,15 +112,16 @@ input/diff inspection. Record that mapping instead of silently editing history.
   The standard `npm run test:slideshow` also builds in a unique temporary
   directory and removes it on normal exit or ordinary failure, rather than
   replacing the live `client/dist`. A SIGKILL may leave temporary files behind.
-  Set `LUMINA_TEST_ARTIFACTS` to a fresh ignored evidence directory for screenshots;
-  the default is ignored `.agents/instruction-archives/browser`. Do not overwrite
-  prior review captures. Do not replace the live index, open a GUI or install
-  another browser to test.
+  Browser captures use a temporary directory removed on normal exit. When captures
+  must be kept, set `LUMINA_TEST_ARTIFACTS` to a fresh, empty directory unique to
+  the run: fixed capture names can collide. The caller owns that directory and its
+  cleanup. Abrupt termination may leave temporary files. Do not replace the live
+  index, open a GUI or install another browser to test.
 - New modules need direct compiler coverage when the existing graph omits them.
   Distinguish new diagnostics from newly reachable existing/imported errors.
 - Review coherent risk/acceptance boundaries, not each commit. Passing checks
   precede freezing; independent review adds adversarial/negative controls rather
-  than repeating the same full suite. Preserve rejections and recheck repairs.
+  than repeating the same full suite. Record rejection reasons and recheck repairs.
 - Lifecycle acceptance must inspect durable artifacts and fail if the claimed
   path is disabled. Seed after earlier normalizers so the path is actually reached.
 
