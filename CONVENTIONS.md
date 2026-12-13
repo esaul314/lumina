@@ -83,12 +83,13 @@ the product roadmap; tests alone do not establish a good interaction design.
 
 ## Roadmap and complexity discipline
 
-Roadmaps own design; Beads owns only the commissioned queue. Fila retains scope
-and acceptance; Git/tests/reviews prove results.
+Roadmaps own design; an optional tracker owns only its commissioned queue. The
+designated maintainer retains scope and acceptance; Git/tests/reviews prove results.
+The Beads-specific queue steps below apply when Beads is used.
 
 1. **One owner per truth.** `ROADMAP.md` owns product priorities/feedback/deferrals;
    `FUNCTIONAL_REFACTOR_ROADMAP.md` owns engineering direction/milestones.
-   Beads owns queue state/dependencies/claims. Keep one acceptance record linked
+   When used, Beads owns queue state/dependencies/claims. Keep one acceptance record linked
    to tests/review/commits; indexes and memory point there. Journal generic lessons
    in `DEVELOPER_LOG.md`, private setup/recovery in ignored agent notes.
 2. **Commission once.** Ground scope/exclusions; create meaningful outcomes,
@@ -104,8 +105,8 @@ and acceptance; Git/tests/reviews prove results.
    nor completion. Renew only verified work; no automatic reclaim.
 4. **One capable executor.** Prefer direct execution; delegate implementation for
    concrete isolation, continuity, parallelism or capability benefit, not relay.
-   One active writer per checkout; independent review is read-only. Fila alone
-   writes Beads and accepts results. Native sessions own execution/results;
+   One active writer per checkout; independent review is read-only. The designated
+   coordinator owns shared-queue updates and acceptance. Native sessions own execution/results;
    background progress requires an authorized native continuation. Follow the
    owner/spec link; update it for real handoffs/broken links, not phase notes.
    Claims aren't process liveness or authority to overlap writers.
@@ -151,7 +152,7 @@ producer/consumer seams, not every helper or a diagnostic-count target.
 Bind checks to the exact candidate (commit plus diff), runtime, dependencies and
 relevant test/config inputs. Reuse its passing full-suite/lint result across
 handoffs; a turn ending or new reviewer alone doesn't require another run.
-Fila inspects the complete diff/binding; independent review adds adversarial
+The coordinator inspects the complete diff/binding; independent review adds adversarial
 probes, not a duplicate workflow. Repairs rerun affected checks and required
 full-suite gates on the revised candidate; preserve rejected evidence. Relevant
 input changes, failures or uncertain coverage invalidate evidence. Matching task
@@ -175,5 +176,5 @@ As an AI agent, you must execute the following procedures without exception:
 3. **No Infinite Loops**: Never allow skips, state transitions, or socket synchronizations to trigger recursively without rate limits or counter bounds.
 4. **Pre-flight Check**: Follow [candidate verification](#candidate-verification); required checks must cover the candidate, not merely a previous task result.
 5. **No Unplanned Browser Installations**: Run browser tests in the project’s documented target environment. Do not install browsers or system dependencies on a separate controller or shared host without authorization.
-6. **Stop and Ask If Lost**: If you suspect you are lost, encounter an environmental mismatch, or feel any ambiguity about your execution location, you **must stop immediately and ask Alex for clarification**. Do not proceed with high-risk assumptions.
+6. **Stop and Ask If Lost**: If you suspect you are lost, encounter an environmental mismatch, or feel any ambiguity about your execution location, you **must stop immediately and ask the project maintainer for clarification**. Do not proceed with high-risk assumptions.
 7. **Do Not Run Deployment / Backup Scripts Through an Active Mount**: When this workspace is mounted directly from the target host, edits already apply there. Do not run copy, sync, or backup scripts that duplicate project files; they can corrupt the mount or overwrite live configuration.

@@ -31,7 +31,7 @@ As always, document, create tests, and be a shining example of expert functional
   syntax, concise object literals, template literals, default parameters, arrow functions, const/let, modules, and declarative array/object transformations when they make intent clearer.
 ```
 
-Keep the living roadmap enriched with Alex's feedback and discoveries; apply [roadmap and complexity discipline](./CONVENTIONS.md#roadmap-and-complexity-discipline), not a static task dump. Report commit subjects and roadmap movement, not bare hashes.
+Keep the living roadmap enriched with user and maintainer feedback and discoveries; apply [roadmap and complexity discipline](./CONVENTIONS.md#roadmap-and-complexity-discipline), not a static task dump. Report commit subjects and roadmap movement, not bare hashes.
 
 
 Welcome, fellow AI agent or human developer! This document is designed to give you an immediate, comprehensive understanding of **Lumina**, a highly-optimized, Chromecast Ambient-mode screensaver and smart-display dashboard. It runs as a system-wide background daemon on Linux (GNOME/Mutter displays) with dynamic mobile remote control capabilities.
@@ -55,8 +55,8 @@ Current engineering status and next work have one owner:
 [FUNCTIONAL_REFACTOR_ROADMAP.md](./FUNCTIONAL_REFACTOR_ROADMAP.md#step-6-prepare-the-codebase-for-typescript-without-a-premature-rewrite).
 Read [ROADMAP.md](./ROADMAP.md) for product intent, feedback and deferrals, and
 [CONVENTIONS.md](./CONVENTIONS.md#roadmap-and-complexity-discipline) for task/WIP
-and complexity discipline, including the commissioned Beads queue-first workflow.
-Beads selects eligible work; Fila retains scope/review/acceptance. Do not mirror
+and complexity discipline. When Beads is used, it selects eligible work; the
+designated maintainer retains scope/review/acceptance. Do not mirror
 queue transitions or append per-helper history to this guide.
 
 The source-grounded [C4 architecture record](./docs/architecture/README.md) owns
