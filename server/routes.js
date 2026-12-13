@@ -1819,14 +1819,15 @@ module.exports = function configureRoutes({
         const expected = req.body.expectedSelection;
         if (!isObject(expected) || typeof expected.revision !== 'string' || !expected.revision
           || !['primary', 'secondary'].includes(expected.side)
-          || decoded.commands.length !== 1 || decoded.commands[0].type !== 'set-photo-crop') {
+          || decoded.commands.length !== 1
+          || !['set-photo-crop', 'rate-photo', 'set-photo-loved', 'set-photo-prevent-pairing'].includes(decoded.commands[0].type)) {
           return createRouteFailure(400, 'A current photo and slideshow revision are required.',
             { code: 'PHOTO_SELECTION_UNAVAILABLE' });
         }
         const selected = expected.side === 'primary' ? state.activePhoto : state.activeSecondPhoto;
         if (state.slideshowRevision !== expected.revision || selected?.url !== decoded.responsePhoto.url
           || (expected.side === 'secondary' && state.currentFrame?.layout !== 'split')) {
-          return createRouteFailure(409, 'The selected photo changed; the adjustment was not applied.',
+          return createRouteFailure(409, 'The selected photo changed; this attempt was not applied.',
             { code: 'PHOTO_SELECTION_CHANGED' });
         }
         return null;

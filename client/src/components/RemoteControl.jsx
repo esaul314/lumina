@@ -110,7 +110,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
 
   // 1. Socket Actions Helper Hook
   const actions = useLuminaActions(setClientState);
-  const cropBlocked = actions.photoEditFailures.some(failure => failure.selectionChanged);
+  const photoBlocked = actions.photoEditFailures.some(failure => failure.selectionChanged);
 
   // 2. Active Photo Orientation & Secondary Split Pairing Sync Hook
   const { 
@@ -139,7 +139,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
     dragState, 
     currentDragY, 
     handleDragStart 
-  } = useCropDrag(actions, state, tvPreviewDimensions, cropBlocked);
+  } = useCropDrag(actions, state, tvPreviewDimensions, photoBlocked);
 
   // 5. Active Photo Crop (Debounced range input) State
   const [selectedPhotoSide, setSelectedPhotoSide] = useState('left'); // 'left' | 'right'
@@ -178,15 +178,15 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
   }, []);
 
   useLayoutEffect(() => {
-    if (!cropBlocked || !cropTimeoutRef.current) return;
+    if (!photoBlocked || !cropTimeoutRef.current) return;
     const { timer, intent } = cropTimeoutRef.current;
     clearTimeout(timer);
     cropTimeoutRef.current = null;
     actions.retainUnsentCrop(intent);
-  }, [cropBlocked]);
+  }, [photoBlocked]);
 
   const handlePhotoCropChange = (val) => {
-    if (cropBlocked) return;
+    if (photoBlocked) return;
     const numericVal = parseInt(val, 10);
     setActivePhotoCrop(numericVal);
 
@@ -784,11 +784,11 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
     <div className={`lumina-remote-container theme-${state.theme.toLowerCase().replace(' ', '-')}`}>
       {actions.photoEditFailures.map(failure => <div key={failure.id} role="alert">
         {failure.selectionChanged ? <>
-          <p>Photo selection changed or could not be confirmed. This adjustment was not applied: {failure.description}. Review the current photo before adjusting again. This notice is lost when you leave Remote or reload.</p>
-          <button type="button" className="remote-btn" onClick={() => actions.dismissPhotoEdit(failure.id)}>Dismiss photo crop notice</button>
+          <p>Photo selection changed or could not be confirmed. This attempt was not applied; an earlier attempt may already have applied: {failure.description}. Review the current photo before editing again. This notice is lost when you leave Remote or reload.</p>
+          <button type="button" className="remote-btn" onClick={() => actions.dismissPhotoEdit(failure.id)}>Dismiss {failure.label.toLowerCase()} notice</button>
         </> : <>
           <p>{failure.label} save could not be confirmed. The change may already be in memory. Retrying can replace a newer edit.</p>
-          <button type="button" className="remote-btn" disabled={failure.pending || (cropBlocked && failure.label === 'Photo crop')}
+          <button type="button" className="remote-btn" disabled={failure.pending || (photoBlocked && failure.guarded)}
             onClick={() => actions.retryPhotoEdit(failure)}>Retry {failure.label.toLowerCase()} save</button>
         </>}
       </div>)}
@@ -843,7 +843,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
           dragState={dragState}
           currentDragY={currentDragY}
           activePhotoCrop={activePhotoCrop}
-          cropBlocked={cropBlocked}
+          photoBlocked={photoBlocked}
           previewContainerRef={previewContainerRef}
           tvPreviewFrameStyle={tvPreviewFrameStyle}
           tvPreviewMetaLabel={tvPreviewMetaLabel}

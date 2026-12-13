@@ -1,10 +1,10 @@
-function PhotoRatingControl({ photo, onRate, sideLabel = '' }) {
+function PhotoRatingControl({ photo, onRate, sideLabel = '', disabled = false }) {
   const unrated = photo.rating === null || photo.rating === undefined;
   const label = unrated ? 'Unrated'
     : photo.rating === 1 ? '1 · Banned / blocked'
       : typeof photo.rating === 'number' ? `${photo.rating} / 10` : `Legacy rating: ${String(photo.rating)}`;
   return (
-    <fieldset className="photo-rating-control" aria-label={`Photo rating${sideLabel}`}>
+    <fieldset className="photo-rating-control" aria-label={`Photo rating${sideLabel}`} disabled={disabled}>
       <legend>Photo rating{sideLabel}</legend>
       <div className="photo-rating-summary">
         <span>{label}</span>

@@ -912,3 +912,47 @@ test('current-photo crop refuses a changed or returned selection', () => withHtt
   assert.equal(response.status, 200, 'the observed secondary can be cropped');
   assert.equal(JSON.parse(fs.readFileSync(f.jsonPath, 'utf8')).feeds.B[0].cropPositionY, 61);
 }, { persistRatings: true, uniqueInitial: true }));
+
+
+test('current-photo curation refuses changed and returned selections', () => withHttp(async f => {
+  const url = '/api/photos', revision = f.state.slideshowRevision;
+  const b = { url: 'https://images.example.test/b.jpg', title: 'Other photo' };
+  f.collections.A.push(b); f.state.photosList = structuredClone(f.collections.A);
+  const fields = [['rating', 7], ['loved', true], ['preventPairing', true]];
+  for (const [field, value] of fields) {
+    const response = await f.request('PATCH', { url: a.url, [field]: value,
+      expectedSelection: { revision, side: 'primary' } }, url);
+    assert.equal(response.status, 200, `current ${field} edit`);
+    assert.equal(JSON.parse(fs.readFileSync(f.jsonPath, 'utf8')).feeds.A[0][field], value);
+  }
+  assert.equal((await f.request('POST', {}, '/api/photos/next')).status, 200);
+  assert.equal(f.state.activePhoto.url, b.url);
+  const before = fs.readFileSync(f.jsonPath, 'utf8');
+  for (const [field, value] of [['rating', 8], ['loved', false], ['preventPairing', false]]) {
+    const response = await f.request('PATCH', { url: a.url, [field]: value,
+      expectedSelection: { revision, side: 'primary' } }, url);
+    assert.equal(response.status, 409, `stale ${field} edit`);
+    assert.equal(response.body.code, 'PHOTO_SELECTION_CHANGED');
+    assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), before);
+  }
+  assert.equal((await f.request('POST', {}, '/api/photos/prev')).status, 200);
+  assert.equal(f.state.activePhoto.url, a.url);
+  assert.equal((await f.request('PATCH', { url: a.url, rating: 8,
+    expectedSelection: { revision, side: 'primary' } }, url)).status, 409, 'A→B→A cannot revive an old observation');
+  assert.equal((await f.request('PATCH', { url: b.url, rating: 9 }, url)).status, 200,
+    'off-screen curation remains supported');
+  for (const [field, value] of [['rating', 6], ['loved', true], ['preventPairing', true]]) {
+    const secondary = f.collections.B[0];
+    f.state.activeSecondPhoto = secondary;
+    f.state.currentFrame = { ...f.state.currentFrame, layout: 'split' };
+    const observed = { revision: f.state.slideshowRevision, side: 'secondary' };
+    const edit = { url: secondary.url, [field]: value, expectedSelection: observed };
+    assert.equal((await f.request('PATCH', edit, url)).status, 200, 'current secondary ' + field);
+    assert.equal(JSON.parse(fs.readFileSync(f.jsonPath, 'utf8')).feeds.B[0][field], value);
+    const saved = fs.readFileSync(f.jsonPath, 'utf8');
+    f.state.activeSecondPhoto = f.collections.A[0];
+    f.state.currentFrame = { ...f.state.currentFrame, layout: 'split' };
+    assert.equal((await f.request('PATCH', edit, url)).status, 409, 'changed secondary ' + field);
+    assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), saved);
+  }
+}, { persistRatings: true, uniqueInitial: true }));
