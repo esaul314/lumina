@@ -168,6 +168,27 @@ unchanged executable/test/config inputs and that changed documents aren't
 test/build inputs; validate diff, links and instruction consistency instead.
 Release, live rollback, physical-device and security gates remain unchanged.
 
+### Git branches and publication
+
+Keep `main` as the reviewed public history. Use a maintained development branch
+and short-lived task branches only when useful; each active branch or worktree
+should have a clear owner and purpose. After integration, remove obsolete branches
+only when their work and recovery needs are accounted for. A clean Git status
+does not establish that a worktree's ignored data or evidence is disposable.
+
+Push with an explicit destination ref. Before publishing, review the exact source,
+commit metadata and diff for private data, verify relevant behavior, and preserve
+work already present on `main`. If development has a separate private history, a
+reviewed source snapshot based on public `main` can avoid publishing that history;
+record its source revision and verification. Equal source trees do not imply shared
+commit ancestry. Do not rewrite published history as a routine sync method.
+
+Use an owned, verified commit identity when linking to an account, or a neutral
+non-GitHub `.invalid` identity for project automation. Do not invent
+`users.noreply.github.com` addresses: they can belong to someone else. Source
+publication does not replace the project's live-release provenance and recovery
+checks.
+
 ## 🤖 Mandatory AI Agent Behaviors
 
 As an AI agent, you must execute the following procedures without exception:
