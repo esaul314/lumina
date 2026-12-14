@@ -40,10 +40,10 @@ rendered by Lumina. Your images, widgets, and layout will be your own.*
   Clear it on shared devices. Restoring a report never applies changes: remaining
   items must be re-reviewed against current state before an explicit save. The
   report is not a durable image identity or a guarantee across tab closure.
-  After checking a saved manual feed's references, an optional local-cache check
-  reports nonempty, missing/empty and unavailable Google cached files; local
-  references count as unavailable. It does not download photos, validate image
-  contents or establish provider connectivity.
+  After checking a saved manual feed's references, an optional cache check
+  reports nonempty, missing/empty and unavailable Google cached files. Local
+  references are reported separately as not checked. It does not download photos,
+  validate image contents or establish provider connectivity.
   For one selected local image with a shared URL, manual-feed creation can
   review and choose a currently observed row; it does not merge scores or
   establish historical identity. Same-URL comments remain shared.
