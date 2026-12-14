@@ -4883,7 +4883,35 @@ const unconfiguredPickerReviewFixture = (() => {
   };
 })();
 
+const unavailableSavedFeedCase = ['unavailable saved feed explains how to check references', async ({page,fixture}) => {
+  const id='11111111-1111-4111-8111-111111111111', requestId='22222222-2222-4222-8222-222222222222';
+  fixture.manualDb.prepare('INSERT INTO manual_feeds (id,name,name_key,request_id,request_hash,playback_enabled) VALUES (?,?,?,?,?,0)')
+    .run(id,'Missing fixture','missing fixture',requestId,'synthetic');
+  fixture.manualDb.prepare('INSERT INTO manual_feed_members (feed_id,ordinal,source,source_id) VALUES (?,0,?,?)')
+    .run(id,'google','missing-fixture');
+  const playback=structuredClone({category:fixture.state.currentCategory,photo:fixture.state.activePhoto});
+  const remote=await page.context().newPage();
+  try {
+    await remote.goto(fixture.url+'/?mode=remote');
+    await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+    await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+    const gallery=remote.locator('.permanent-gallery');
+    await gallery.getByLabel('Library').selectOption('manual:'+id);
+    const warning=gallery.getByRole('alert');
+    await expect(warning).toContainText('A source reference may be missing, ambiguous or temporarily unavailable');
+    await expect(warning).toContainText('does not mean the original photo was deleted');
+    await expect(warning).toContainText('open Review selection, then Saved manual feeds, and choose Check references');
+    await gallery.getByRole('button',{name:'Review selection'}).click();
+    const creator=gallery.getByRole('region',{name:'Create manual feed'});
+    await creator.getByText('Saved manual feeds',{exact:true}).click();
+    await creator.getByRole('button',{name:'Check references for Missing fixture'}).click();
+    await expect(creator.getByRole('status')).toContainText('Missing: 1');
+    assert.deepEqual({category:fixture.state.currentCategory,photo:fixture.state.activePhoto},playback,'checking references does not change playback');
+  } finally { await remote.close(); }
+}, undefined, {manualFeeds:true}];
+
 const galleryCases = [
+  unavailableSavedFeedCase,
   ['stalled local-cache preview releases feed controls for retry', async ({page,fixture}) => {
     const id='11111111-1111-4111-8111-111111111111', requestId='22222222-2222-4222-8222-222222222222';
     fixture.manualDb.prepare('INSERT INTO manual_feeds (id,name,name_key,request_id,request_hash,playback_enabled) VALUES (?,?,?,?,?,0)')
@@ -12487,6 +12515,10 @@ async function main() {
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if (process.env.LUMINA_TEST_ONLY_GALLERY_UNAVAILABLE === '1') {
+      const [name,run,photos,options]=unavailableSavedFeedCase;
+      await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);return;
+    }
     if (process.env.LUMINA_TEST_ONLY_GOOGLE_REVIEW === '1') {
       const names=new Set(['reviewed Google selection discloses unchecked manual feeds','private Picker review adds new items and explicitly compares overlaps']);
       const selected=galleryCases.filter(([name])=>names.has(name));assert.equal(selected.length,names.size);
