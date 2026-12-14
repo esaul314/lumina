@@ -5252,7 +5252,13 @@ const galleryCases = [
       .run(id,'Timeout fixture','timeout fixture',requestId,'synthetic');
     fixture.manualDb.prepare('INSERT INTO manual_feed_members (feed_id,ordinal,source,source_id) VALUES (?,0,?,?)')
       .run(id,'google','cache-one');
+    const localId='33333333-3333-4333-8333-333333333333';
+    fixture.collections.Fixture[0].localReferenceId=localId;
+    fixture.writePersistedFixture({feeds:fixture.collections});
+    fixture.manualDb.prepare('INSERT INTO manual_feed_members (feed_id,ordinal,source,source_id) VALUES (?,1,?,?)')
+      .run(id,'local',localId);
     fixture.manualControl.cache={'cache-one':'nonempty'};
+    const beforeMembers=fixture.manualDb.prepare('SELECT ordinal,source,source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(id);
     const beforeCategory=fixture.state.currentCategory, remote=await page.context().newPage();
     try {
       await remote.goto(fixture.url+'/?mode=remote');
@@ -5264,7 +5270,7 @@ const galleryCases = [
       await creator.getByText('Saved manual feeds',{exact:true}).click();
       const feed=creator.locator('li').filter({hasText:'Timeout fixture'}).first();
       await feed.getByRole('button',{name:'Check references for Timeout fixture'}).click();
-      await expect(feed.getByRole('status')).toContainText('1 of 1 references resolved');
+      await expect(feed.getByRole('status')).toContainText('2 of 2 references resolved');
       const check=feed.getByRole('button',{name:'Check local cache for Timeout fixture'});
       await expect(check).toBeVisible();
       let stalled;
@@ -5275,7 +5281,10 @@ const galleryCases = [
       await expect(check).toBeEnabled();
       await stalled.abort().catch(()=>{});await remote.unroute('**/api/admin/manual-feeds/*/cache');
       await check.click();
-      await expect(feed.getByRole('status')).toContainText('1 of 1 references have nonempty local cache files');
+      await expect(feed.getByRole('status')).toContainText('1 of 1 Google references have nonempty local cache files');
+      await expect(feed.getByRole('status')).toContainText('Google cache check unavailable: 0');
+      await expect(feed.getByRole('status')).toContainText('1 local reference was not checked');
+      assert.deepEqual(fixture.manualDb.prepare('SELECT ordinal,source,source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(id),beforeMembers,'cache check leaves membership unchanged');
       assert.equal(fixture.state.currentCategory,beforeCategory,'cache check and retry never select playback');
     } finally {await remote.close();}
   }, undefined, {manualFeeds:true,googlePhotos:[{id:'cache-one',url:'/api/google-photos/media/cache-one?w=2560&h=1440',title:'Cache fixture'}]}],
@@ -7714,8 +7723,8 @@ async function runGalleryManualFeeds(browser) {
       fixture.manualControl.cache={'pilot-one':'nonempty','pilot-two':'missing','pilot-three':'unavailable'};
       const beforeCacheCategory=fixture.state.currentCategory;
       await feed.getByRole('button',{name:'Check local cache for Renamed set'}).click();
-      await expect(feed.getByRole('status')).toContainText('1 of 3 references have nonempty local cache files');
-      await expect(feed.getByRole('status')).toContainText('Missing or empty: 1 · check unavailable: 1');
+      await expect(feed.getByRole('status')).toContainText('1 of 3 Google references have nonempty local cache files');
+      await expect(feed.getByRole('status')).toContainText('Missing or empty: 1 · Google cache check unavailable: 1');
       await expect(feed.getByRole('status')).toContainText('does not validate image content');
       assert.equal(cacheChecks,1,'cache inspection is explicitly requested once');
       assert.equal(fixture.state.currentCategory,beforeCacheCategory,'cache check never selects playback');
@@ -12858,6 +12867,12 @@ async function main() {
       return;
     }
     if (process.env.LUMINA_TEST_ONLY_DIRECT_NAVIGATION_SYNC === '1') { await runDirectNavigationSync(browser); return; }
+    if (process.env.LUMINA_TEST_ONLY_FEED_CACHE_SCOPE === '1') {
+      const [name, run, photos, options] = galleryCases.find(([label]) => label === 'stalled local-cache preview releases feed controls for retry');
+      await withFixture(browser, run, photos, options);
+      console.log(`PASS: ${name}`);
+      return;
+    }
     if (process.env.LUMINA_TEST_ONLY_GALLERY_UNAVAILABLE === '1') {
       const [name,run,photos,options]=unavailableSavedFeedCase;
       await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);return;
