@@ -85,7 +85,7 @@ function formatTvPreviewMetaLabel(displayInfo, viewport) {
   return displayName;
 }
 
-function RemoteControl({ state, socket, setClientState, connectionInfo, fallbackAvailable, fallbackConsent, photoPending = false, markPhotoPending }) {
+function RemoteControl({ state, socket, setClientState, connectionInfo, fallbackAvailable, fallbackConsent, photoPending = false, photoRequest = null, connected = false, markPhotoPending }) {
   // One bounded private session survives panel/inspector unmounts, never browser storage.
   const commentSession = useState([]);
   const curationSession = useState([]);
@@ -782,7 +782,11 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
 
   return (
     <div className={`lumina-remote-container theme-${state.theme.toLowerCase().replace(' ', '-')}`}>
-      {photoPending && <p role="status">Waiting for the current photo update. Finish any active review before reloading if this does not recover.</p>}
+      {photoPending && <div>
+        <p role="status">Waiting for the current photo update. Finish any active review before reloading if this does not recover.</p>
+        <button type="button" className="remote-btn" disabled={!connected}
+          onClick={() => { if (socket.connected) socket.emit('request-state-sync', photoRequest); }}>Retry photo update</button>
+      </div>}
       {actions.photoEditFailures.map(failure => <div key={failure.id} role="alert">
         {failure.selectionChanged ? <>
           <p>Photo selection changed or could not be confirmed. This attempt was not applied; an earlier attempt may already have applied: {failure.description}. Review the current photo before editing again. This notice is lost when you leave Remote or reload.</p>

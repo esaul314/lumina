@@ -4367,7 +4367,55 @@ async function runPhotoEditRefreshOrdering(browser) {
     }
   }, landscapePhotos().filter(item => !item.url.includes('broken')),
   { observeActivePhoto: true, actualStateRoute: true, strictPhotoEdits: true });
+  await runManualPhotoSyncRetry(browser);
   console.log('PASS: photo actions keep the newer live selection and flag an unconfirmed refresh');
+}
+
+async function runManualPhotoSyncRetry(browser) {
+  await withFixture(browser, async ({ page, fixture }) => {
+    const remote = await page.context().newPage();
+    let photoWrites = 0;
+    remote.on('request', request => {
+      if (request.method() === 'PATCH' && new URL(request.url()).pathname === '/api/photos') photoWrites++;
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await expect.poll(() => remote.evaluate(() => window.__state?.slideshowRevision))
+        .toBe(fixture.state.slideshowRevision);
+      const socketId = await remote.evaluate(() => {
+        window.__retryTokens = [];
+        window.__socket.onAnyOutgoing((event, token) => {
+          if (event === 'request-state-sync') window.__retryTokens.push(token);
+        });
+        return window.__socket.id;
+      });
+      fixture.holdBroadcastSync(true); fixture.holdTargetedSync(true);
+      await remote.getByRole('button', { name: /^Set rating 1 for/ }).click();
+      await expect.poll(() => fixture.readPersisted().feeds.Fixture.find(item => item.title === 'a').rating).toBe(1);
+      const pending = remote.getByRole('status').filter({ hasText: 'Waiting for the current photo update' });
+      await expect(pending).toBeVisible();
+      await remote.clock.runFor(1100);
+      await expect.poll(() => remote.evaluate(() => window.__retryTokens.length)).toBeGreaterThanOrEqual(2);
+      await expect(pending).toBeVisible();
+      const retry = remote.getByRole('button', { name: 'Retry photo update' });
+      await expect(retry).toBeEnabled();
+      assert.equal(photoWrites, 1, 'the original edit was sent once');
+      fixture.holdTargetedSync(false);
+      await retry.click();
+      await expect(pending).toHaveCount(0);
+      await expect.poll(() => remote.evaluate(() => window.__state?.slideshowRevision)).toBe(fixture.state.slideshowRevision);
+      const tokens = await remote.evaluate(() => window.__retryTokens);
+      assert.ok(Number.isSafeInteger(tokens[0]) && tokens[0] > 0, 'the action used a correlation token');
+      assert.equal(tokens.at(-1), tokens[0], 'manual retry reuses the pending token');
+      assert.equal(await remote.evaluate(() => window.__socket.id), socketId, 'manual retry keeps the same connection');
+      assert.equal(photoWrites, 1, 'manual retry never replays the edit');
+    } finally {
+      fixture.holdBroadcastSync(false); fixture.holdTargetedSync(false);
+      await remote.close();
+    }
+  }, landscapePhotos().filter(item => !item.url.includes('broken')),
+  { observeActivePhoto: true, actualStateRoute: true, strictPhotoEdits: true });
+  console.log('PASS: manual photo-sync retry uses the same request and connection');
 }
 
 async function runDirectNavigationSync(browser) {
@@ -12860,6 +12908,7 @@ async function main() {
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if (process.env.LUMINA_TEST_ONLY_PHOTO_SYNC_RETRY === '1') { await runManualPhotoSyncRetry(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_PHOTO_EDIT_REFRESH === '1') {
       await runPhotoEditRefreshOrdering(browser);
       await runDirectNavigationSync(browser);

@@ -265,6 +265,8 @@ function App() {
           socket={socket} 
           setClientState={setClientState}
           photoPending={photoPending}
+          photoRequest={photoRequest}
+          connected={connected}
           markPhotoPending={markPhotoPending}
           fallbackAvailable={fallbackAvailable}
           fallbackConsent={fallbackConsent}
