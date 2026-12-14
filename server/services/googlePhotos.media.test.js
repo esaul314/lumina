@@ -1499,14 +1499,14 @@ test('preservation download never replaces concurrently created or empty files',
     fs.writeFileSync(path.join(f.media,'race.jpg'),'other-writer-bytes'); return bytes;
   }})});
   fs.writeFileSync(path.join(f.media,'empty.jpg'),'');
-  await f.downloadSyncMediaItems([{id:'race',googleBaseUrl:'https://lh3.googleusercontent.com/race'},
-    {id:'empty',googleBaseUrl:'https://lh3.googleusercontent.com/empty'}],new Set(),{preserveExisting:true});
+  const rows=[{id:'race',googleBaseUrl:'https://lh3.googleusercontent.com/race'},
+    {id:'empty',googleBaseUrl:'https://lh3.googleusercontent.com/empty'}];
+  fs.writeFileSync(f.cache,JSON.stringify(rows));
+  await f.downloadSyncMediaItems(rows,new Set(),{preserveExisting:true});
   assert.equal(fs.readFileSync(path.join(f.media,'race.jpg'),'utf8'),'other-writer-bytes');
   assert.equal(fs.statSync(path.join(f.media,'empty.jpg')).size,0);assert.equal(f.calls.length,1);
   const stages=fs.readdirSync(f.media).filter(name=>name.startsWith('.lumina-media-'));
-  assert.equal(stages.length,1,'collision may retain only the separate private stage');
-  assert.equal(fs.statSync(path.join(f.media,stages[0])).nlink,1);
-  assert.deepEqual(fs.readFileSync(path.join(f.media,stages[0])),bytes);
+  assert.equal(stages.length,0,'the changed target is noticed before staging');
   f.cleanOrphanedMediaFiles([{id:'race'},{id:'empty'}]);
   assert.equal(fs.readdirSync(f.media).some(name=>name.startsWith('.lumina-media-')),false,'a fresh cleanup removes the orphan');
   assert.equal(fs.readFileSync(path.join(f.media,'race.jpg'),'utf8'),'other-writer-bytes');
@@ -2811,6 +2811,22 @@ const heldCustodyMove = () => {
     entered({ dir, from }); await wait; return root.move(from, to, options);
   }) };
 };
+
+test('reviewed preservation download checks a changed source without manual feeds', {timeout:15000}, async t => {
+  for (const changed of [false,true]) {
+    const gate=heldCustodyMove(),row=custodyRow('held'),f=fixture(t,{fsSafeImpl:gate.adapter});
+    fs.writeFileSync(f.cache,JSON.stringify([row]));
+    const pending=f.downloadSyncMediaItems([row],new Set(),{preserveExisting:true});
+    try {
+      await gate.ready;
+      if (changed) fs.writeFileSync(f.cache,JSON.stringify([{...row,googleBaseUrl:'https://lh3.googleusercontent.com/new'}]));
+      gate.release();await pending;
+      assert.equal(f.calls.length,1);
+      if (changed) assert.equal(fs.existsSync(custodyTarget(f)),false,'stale bytes are not published');
+      else assert.deepEqual(fs.readFileSync(custodyTarget(f)),bytes);
+    } finally {gate.release();await pending;}
+  }
+});
 
 test('custody: fresh unique source publishes complete single-link bytes', async t => {
   const f = fixture(t, { manualFeeds: true }), row = custodyRow('held');
