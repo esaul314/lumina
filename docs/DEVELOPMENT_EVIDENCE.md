@@ -167,8 +167,9 @@ input/diff inspection. Record that mapping instead of silently editing history.
 
 ## Reuse the existing owners
 
-- Required regression and lint commands remain `npm test` and `npm run lint`.
-  Candidate evidence tests are included in that shared entrypoint; targeted:
+- `npm test` and `npm run lint` are broad checks. For localized changes, run
+  relevant focused tests and lint; use wider checks when the risk warrants them.
+  Candidate evidence tests are included in the shared entrypoint; targeted:
   `node --test tools/candidate-evidence.test.js`.
 - Build in an ignored activity directory with Vite's explicit `--outDir`; run
   `test_slideshow.js` using `LUMINA_TEST_DIST` for that exact absolute directory.

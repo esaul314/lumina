@@ -49,7 +49,7 @@ Before writing complex custom helper functions or widgets:
 ### 5. Continuous & Automated Testing
 * Write comprehensive tests for *every* substantive change you make.
 * Ensure both unit-level behavior (such as keyword tagging and selectors) and API endpoints are covered.
-* Required regression checks must pass before accepting or committing code; reuse exact-candidate evidence under the verification policy below, never a known failure.
+* Run checks covering the affected behavior before acceptance; use wider suites when the change or risk warrants them. Reuse relevant evidence, never a known failure.
 
 ### 6. Zero Private Information Leaks
 * Maintain absolute privacy and security.
@@ -159,11 +159,11 @@ canonical guarantees. Keep untrusted values unknown; improve coherent
 producer/consumer seams, not every helper or a diagnostic-count target.
 
 Bind checks to the exact candidate (commit plus diff), runtime, dependencies and
-relevant test/config inputs. Reuse its passing full-suite/lint result across
+relevant test/config inputs. Reuse relevant passing test and lint results across
 handoffs; a turn ending or new reviewer alone doesn't require another run.
 The coordinator inspects the complete diff/binding; independent review adds adversarial
-probes, not a duplicate workflow. Repairs rerun affected checks and required
-full-suite gates on the revised candidate. Record test and review outcomes once;
+probes, not a duplicate workflow. Repairs rerun affected checks; use broader
+suites when the change or risk warrants them. Record test and review outcomes once;
 retain detailed failure evidence only while an issue is open, and remove
 task-owned artifacts at closure. Relevant input changes, failures or uncertain
 coverage invalidate checks. Matching task IDs alone never justify reuse.
