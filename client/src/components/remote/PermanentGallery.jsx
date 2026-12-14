@@ -215,6 +215,12 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
     const controller = new AbortController();
     pendingRead.current = controller;
     let current = true;
+    const timeout = setTimeout(() => {
+      if (!current || pendingRead.current !== controller) return;
+      controller.abort();
+      pendingRead.current = null;
+      setResult(previous => ({ status: 'error', message: 'Gallery took too long to respond. Try again.', data: previous.data }));
+    }, 15000);
     setResult(previous => ({ status: 'loading', data: previous.data }));
     const { path, options } = permanentGalleryRequest(request.page, queryContext(request));
     fetch(path, { ...options, signal: controller.signal })
@@ -246,8 +252,9 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
           pendingRead.current = null;
           setResult(previous => ({ status: 'error', message: error.message, data: previous.data }));
         }
-      });
-    return () => { current = false; controller.abort(); };
+      })
+      .finally(() => clearTimeout(timeout));
+    return () => { current = false; clearTimeout(timeout); controller.abort(); };
   }, [request]);
 
   useEffect(() => {
