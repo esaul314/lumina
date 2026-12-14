@@ -6487,8 +6487,15 @@ async function runGalleryMatchingSelection(browser) {
       await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();await remote.getByRole('button',{name:'Gallery',exact:true}).click();
       const gallery=remote.locator('.permanent-gallery'),grid=gallery.getByRole('list',{name:'Gallery thumbnails'});
       await expect(grid.locator('li')).toHaveCount(24);await grid.getByRole('checkbox',{name:'Select Match image 000',exact:true}).check();
-      await gallery.getByText('More options',{exact:true}).click();await gallery.getByRole('button',{name:'Preview all matching images'}).click();
-      const preview=gallery.getByRole('region',{name:'Matching image preview'});await expect(preview).toContainText('48 observed matches');
+      await gallery.getByText('More options',{exact:true}).click();
+      const preview=gallery.getByRole('region',{name:'Matching image preview'}),previewButton=gallery.getByRole('button',{name:'Preview all matching images'});
+      let stalled;await remote.route('**/api/admin/permanent-gallery-selection?*',route=>{stalled=route;});
+      await previewButton.click();await expect.poll(()=>Boolean(stalled)).toBe(true);
+      await remote.clock.fastForward(15001);
+      await expect(gallery.getByRole('alert')).toContainText('Matching preview took too long', {timeout:2500});
+      await expect(previewButton).toBeEnabled();await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      await stalled.abort().catch(()=>{});await remote.unroute('**/api/admin/permanent-gallery-selection?*');
+      await previewButton.click();await expect(preview).toContainText('48 observed matches');
       await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
       await preview.getByRole('button',{name:'Add previewed matches to selection'}).click();
       await expect(gallery.getByLabel('Temporary selection counts')).toContainText('48 selected');await expect(preview).toHaveCount(0);
