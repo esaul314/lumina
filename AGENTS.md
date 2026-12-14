@@ -150,7 +150,7 @@ lumina/
   effects are presentation concerns, not duplicated domain state.
 
 Detailed pre-consolidation integration explanations and migration observations
-are retained as historical material in [DEVELOPER_LOG.md](./DEVELOPER_LOG.md#historical-agent-guide-reference--2026-11-23).
+remain in Git history.
 Use actual source/tests and the current engineering checkpoint for live truth;
 that historical record is not an additional queue or authority grant.
 
@@ -221,9 +221,8 @@ If you are an AI agent or developer modifying this codebase, you **MUST** strict
 9. **Target Active Slides in Browser Automation Tests**: When writing end-to-end integration tests (e.g., in `test_split_sync.js`), always prepend `.slide.active` to selectors targeting images or content. This ensures selectors target the active slide and do not match old transitioning-out slides still lingering in the DOM during cross-fades.
 10. **Authoritative Checkout / Coordination**: Develop and test in the project’s designated checkout and target environment. Coordinate concurrent writers, preserve existing work, and avoid duplicate checkouts or installing browser dependencies on an unrelated shared host.
 11. **No Personal Information in Git Commits**: Because git commits are pushed to a public repository on GitHub, you **MUST** ensure that no personal information (such as personal usernames, credentials, access tokens, OAuth secrets, local IP schemes, or personal paths) is saved in the project's git commits. Always inspect diffs (`git diff`) before committing. Keep host-private instructions in ignored `.agents/MEMORY.md`; tracked documentation is not an exception to privacy.
-12. **Capture at the Right Owner**: Record new generic design lessons in `DEVELOPER_LOG.md` and private setup/recovery changes in ignored `.agents/MEMORY.md`. Update only the affected owner; link acceptance evidence instead of copying counts/status into both files. No new learning means no journal filler.
+12. **Capture at the Right Owner**: Keep enduring general guidance in `CONVENTIONS.md` when useful and private setup/recovery changes in ignored `.agents/MEMORY.md`. Link existing evidence rather than duplicating status.
 13. **Git Metadata Authority**: Complete scoped atomic commits after verification. A blocked metadata operation is not permission to bypass controls; use the supported authorized path. Push/publication requires current explicit authority and is not implied by local development acceptance.
-14. **Functional-Excellence Learning**: Record substantive new design/compatibility learning once in `DEVELOPER_LOG.md`, linking its evidence; update the roadmap when direction, risks, acceptance or milestone outcomes change. Explain the pure boundary and imperative shell where relevant, not a prescribed ledger for every turn. Functional clarity remains a product objective.
 
 
 

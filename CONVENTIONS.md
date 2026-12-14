@@ -90,8 +90,8 @@ The Beads-specific queue steps below apply when Beads is used.
 1. **One owner per truth.** `ROADMAP.md` owns product priorities/feedback/deferrals;
    `FUNCTIONAL_REFACTOR_ROADMAP.md` owns engineering direction/milestones.
    When used, Beads owns queue state/dependencies/claims. Keep one acceptance record linked
-   to tests/review/commits; indexes and memory point there. Journal generic lessons
-   in `DEVELOPER_LOG.md`, private setup/recovery in ignored agent notes.
+   to tests/review/commits; indexes and memory point there. Keep enduring guidance
+   here when useful and private setup/recovery in ignored agent notes.
 2. **Commission once.** Ground scope/exclusions; create meaningful outcomes,
    acceptance, priorities, real prerequisites and native owner/spec links under
    one batch label. Prefer native graph import; independent-task Markdown remains
