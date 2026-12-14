@@ -257,7 +257,8 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
   const addLocalBatch = async review => {
     const controller = new AbortController(), present = new Set(review.present);
     batchAbort.current = controller;
-    let added = 0, skipped = 0, total = review.total, revision = review.revision, pendingAdd = false, stopped = false;
+    let added = 0, skipped = 0, total = review.total, revision = review.revision, stopped = false;
+    // ponytail: the stage also identifies an add whose result is unconfirmed.
     let currentIndex = -1, stage = 'idle', lastAddition = null;
     const rows = review.items.map(({title,observedScope}) => ({
       title:typeof title === 'string' && title.trim() ? title : 'Untitled photo',
@@ -277,14 +278,14 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         if (stale()) { mark(index,'preparation-unconfirmed'); stage = 'idle'; stopped = true; break; }
         const key = referenceKey(prepared.reference);
         if (present.has(key)) { skipped++; mark(index,'already'); stage = 'idle'; continue; }
-        pendingAdd = true; stage = 'adding';
+        stage = 'adding';
         const result = await request(path + '/members', {method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
           body:JSON.stringify({members:[prepared.reference],expectedRevision:revision,sourceExpected:prepared.sourceExpected})});
         if (result?.capability !== 'manual-feed-append-v1' || result.id !== feed.id || result.added !== 1
           || result.total !== total + 1 || typeof result.revision !== 'string' || !result.revision || result.revision.length > 128) {
           throw new Error('Add unconfirmed.');
         }
-        pendingAdd = false; stage = 'idle'; added++; total = result.total; revision = result.revision; present.add(key); mark(index,'added');
+        stage = 'idle'; added++; total = result.total; revision = result.revision; present.add(key); mark(index,'added');
         lastAddition = {kind:'batch-add',members:[prepared.reference],total,revision,sourceExpected:prepared.sourceExpected};
       }
       if (stale()) stopped = true;
@@ -296,7 +297,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     } catch {
       if (stage === 'adding') mark(currentIndex,'unconfirmed');
       else if (stage === 'preparing') mark(currentIndex,'preparation-unconfirmed');
-      setStatus(`${added} confirmed added, ${skipped} already in this feed. ${pendingAdd ? 'The current photo may have been added. ' : ''}Remaining photos, if any, were not attempted. Refresh and review again; references may have been saved.`);
+      setStatus(`${added} confirmed added, ${skipped} already in this feed. ${stage === 'adding' ? 'The current photo may have been added. ' : ''}Remaining photos, if any, were not attempted. Refresh and review again; references may have been saved.`);
     } finally {
       batchAbort.current = null; setMembershipReview(null); void refresh();
     }
