@@ -2607,10 +2607,8 @@ const downloadSyncMediaItems = async (items, priorityIds = new Set(), { preserve
         if (observesSource && !stillOwned()) throw new Error('Google media source or local file changed.');
       };
       const exclusive = preserveExisting || (observesSource && file.status === 'absent');
-      const written = exclusive
-        ? await writeNewLocalMediaFile(filePath, media.buffer, assertCurrent)
-        : writeLocalMediaFile(filePath, media.buffer);
-      if (written) console.log(`Google Photos Service: Successfully pre-downloaded item: ${id}`);
+      if (exclusive) await writeNewLocalMediaFile(filePath, media.buffer, assertCurrent);
+      else writeLocalMediaFile(filePath, media.buffer);
     } catch (err) {
       // Do not interpolate a rejected unknown id or let it terminate the batch.
       console.warn('Google Photos Service: Failed to pre-download media item:', err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
