@@ -4022,6 +4022,81 @@ async function runMoodChoiceAccessibility(browser) {
   console.log('PASS: mood choices expose selection, keyboard and fixture theme actions');
 }
 
+async function runDirectCommentPending(browser) {
+  const photos = portraitPhotos().filter(row => !row.url.includes('broken'))
+    .map(row => ({ ...row, loved: true }));
+  await withFixture(browser, async ({ page, fixture }) => {
+    const remote = await page.context().newPage();
+    let writes = 0;
+    remote.on('request', request => {
+      if (new URL(request.url()).pathname === '/api/admin/photo-comment' && request.method() === 'PATCH') writes++;
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await remote.getByRole('button', { name: 'Select right photo', exact: true }).click();
+      const right = await remote.evaluate(() => window.__state.currentFrame.secondary.url);
+      const editor = remote.getByRole('region', { name: 'Private photo comment', exact: true });
+      const text = editor.getByRole('textbox', { name: 'Private photo comment', exact: true });
+      const save = editor.getByRole('button', { name: 'Save comment', exact: true });
+      const clear = editor.getByRole('button', { name: 'Clear comment', exact: true });
+      await openComment(remote);
+      await expect(text).toBeEnabled();
+      await text.fill('Retained right photo draft');
+      await expect(save).toBeEnabled();
+      const original = fixture.commentStore.read({ url: right }).comment;
+
+      fixture.holdTargetedSync(true);
+      fixture.holdBroadcastSync(true);
+      fixture.emitJob('photo-update', photos.find(row => row.url === '/fixtures/p3.svg'));
+      const pending = remote.getByRole('status').filter({ hasText: 'Waiting for the current photo update' });
+      await expect(pending).toBeVisible();
+      await expect(text).toHaveValue('Retained right photo draft');
+      await expect(text).toBeDisabled();
+      await expect(save).toBeDisabled();
+      await expect(clear).toBeDisabled();
+      await expect(editor.getByRole('status')).toHaveText('Review the current photo before editing; any comment draft is kept.');
+      await save.evaluate(button => button.click());
+      assert.equal(writes, 0, 'the paused editor does not send a comment write');
+      assert.equal(fixture.commentStore.read({ url: right }).comment, original);
+
+      await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+      await remote.getByRole('button', { name: 'Gallery', exact: true }).click();
+      await remote.getByRole('button', { name: 'Open p1', exact: true }).click();
+      const galleryEditor = remote.getByRole('dialog', { name: 'Collection image inspector' })
+        .getByRole('region', { name: 'Private photo comment', exact: true });
+      await galleryEditor.locator('summary').click();
+      const galleryText = galleryEditor.getByRole('textbox', { name: 'Private photo comment', exact: true });
+      await expect(galleryText).toBeEnabled();
+      await galleryText.fill('Gallery comment while Direct waits');
+      await galleryEditor.getByRole('button', { name: 'Save comment', exact: true }).click();
+      await expect(galleryEditor.getByRole('status')).toHaveText('Comment saved');
+      assert.equal(fixture.commentStore.read({ url: '/fixtures/p1.svg' }).comment, 'Gallery comment while Direct waits');
+      assert.equal(fixture.commentStore.read({ url: right }).comment, original);
+      assert.equal(writes, 1, 'Gallery can save without saving the paused Direct draft');
+      await remote.keyboard.press('Escape');
+      await remote.getByRole('button', { name: 'Direct Control', exact: true }).click();
+      await expect(text).toHaveValue('Retained right photo draft');
+      await expect(save).toBeDisabled();
+
+      fixture.holdTargetedSync(false);
+      fixture.holdBroadcastSync(false);
+      fixture.broadcastStateSync();
+      await expect(pending).toHaveCount(0);
+      await expect(text).toBeEnabled();
+      await expect(text).toHaveValue('Retained right photo draft');
+      await save.click();
+      await expect(editor.getByRole('status')).toHaveText('Comment saved');
+      assert.equal(fixture.commentStore.read({ url: right }).comment, 'Retained right photo draft');
+      assert.equal(writes, 2, 'the retained Direct draft saves only after synchronization');
+    } finally {
+      fixture.holdTargetedSync(false);
+      fixture.holdBroadcastSync(false);
+      await remote.close();
+    }
+  }, photos, { observeActivePhoto: true });
+  console.log('PASS: Direct comment drafts wait for photo sync; Gallery remains usable');
+}
+
 async function runDirectPhotoControlAccessibility(browser) {
   await withFixture(browser, async ({page, fixture}) => {
     const remote = await page.context().newPage(), patches = [];
@@ -12688,6 +12763,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_GENERAL_RANGE==='1'){await runGeneralRangeAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DECK_PHOTO_ACCESS==='1'){await runDeckPhotoControlAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MOOD_CHOICE==='1'){await runMoodChoiceAccessibility(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_DIRECT_COMMENT_SYNC === '1') { await runDirectCommentPending(browser); return; }
     if(process.env.LUMINA_TEST_ONLY_DIRECT_PHOTO_ACCESS==='1'){await runDirectPhotoControlAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_ADMIN_NAV==='1'){await runAdminNavigationAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MANUAL_LOCATION==='1'){await runManualLocationAccessibility(browser);return;}
@@ -12766,7 +12842,7 @@ async function main() {
     }
     const otherFocused = ['OVERLAY','UNRATED','FEEDS','GALLERY','BLUE_LIGHT','TRENDS']
       .some(name => process.env[`LUMINA_TEST_ONLY_${name}`] === '1');
-    if (!otherFocused) { await runAdminNavigationAccessibility(browser); await runDirectNavigationSync(browser); await runDirectPhotoControlAccessibility(browser); await runMoodChoiceAccessibility(browser); await runDeckPhotoControlAccessibility(browser); await runGeneralRangeAccessibility(browser); }
+    if (!otherFocused) { await runAdminNavigationAccessibility(browser); await runDirectNavigationSync(browser); await runDirectCommentPending(browser); await runDirectPhotoControlAccessibility(browser); await runMoodChoiceAccessibility(browser); await runDeckPhotoControlAccessibility(browser); await runGeneralRangeAccessibility(browser); }
     if (!otherFocused || process.env.LUMINA_TEST_ONLY_FORECAST === '1') {
       for(const [name,run,options] of forecastCases){
         await withFixture(browser,run,landscapePhotos(),options());console.log(`PASS: ${name}`);
