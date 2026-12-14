@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatCacheSummary, formatReferenceSummary } from './src/state/manualFeedSummary.js';
+import { formatCacheSummary, formatReferenceSummary, readReferenceSummary } from './src/state/manualFeedSummary.js';
 
 const base = {resolved:3,count:3,missing:0,ambiguous:0,unavailable:0,visibleCount:2,
   exclusionReasons:{rating:1},scheduledCount:1};
@@ -38,4 +38,49 @@ test('separates unchecked local references from Google cache failures', () => {
       `1 of 3 Google references have nonempty local cache files. Missing or empty: 1 · Google cache check unavailable: 1. ${suffix}`]
   ];
   variants.forEach(([input, expected]) => assert.equal(formatCacheSummary(input), expected));
+});
+
+const referenceResponse = () => ({
+  capability:'manual-feeds-v1', id:'feed',
+  members:[
+    {reference:{source:'google',id:'g1'},status:'resolved',observation:{position:0}},
+    {reference:{source:'local',id:'l1'},status:'resolved',observation:{pool:'Scenic',position:1}}
+  ],
+  visibleCount:1, exclusionReasons:{rating:1}, scheduledCount:1
+});
+
+test('decodes a resolved mixed-source reference summary without changing its input', () => {
+  const input = referenceResponse(), before = structuredClone(input);
+  assert.deepEqual(readReferenceSummary(input, 'feed'), {
+    members:input.members, count:2, resolved:2, missing:0, ambiguous:0, unavailable:0,
+    local:1, visibleCount:1, exclusionReasons:{rating:1}, scheduledCount:1
+  });
+  assert.deepEqual(input, before);
+});
+
+test('decodes unresolved references without inventing visibility or schedule', () => {
+  const input = referenceResponse();
+  input.members[1] = {reference:{source:'local',id:'l1'},status:'missing'};
+  input.visibleCount = null; input.exclusionReasons = null; delete input.scheduledCount;
+  assert.deepEqual(readReferenceSummary(input, 'feed'), {
+    members:input.members, count:2, resolved:1, missing:1, ambiguous:0, unavailable:0,
+    local:1, visibleCount:null, exclusionReasons:null, scheduledCount:null
+  });
+});
+
+test('rejects malformed members, duplicate references and inconsistent visibility', () => {
+  const invalid = [
+    {...referenceResponse(),id:'other'},
+    {...referenceResponse(),members:[null]},
+    {...referenceResponse(),members:[{reference:{source:'local',id:'l1'},status:'resolved',observation:{position:0}}]},
+    {...referenceResponse(),members:[referenceResponse().members[0],referenceResponse().members[0]]},
+    {...referenceResponse(),exclusionReasons:{rating:2}},
+    {...referenceResponse(),visibleCount:3}
+  ];
+  invalid.forEach(input => assert.throws(() => readReferenceSummary(input, 'feed'), /References unavailable/));
+});
+
+test('keeps an invalid schedule separate from an invalid reference response', () => {
+  [-1,2,'1'].forEach(scheduledCount =>
+    assert.throws(() => readReferenceSummary({...referenceResponse(),scheduledCount}, 'feed'), /Schedule unavailable/));
 });

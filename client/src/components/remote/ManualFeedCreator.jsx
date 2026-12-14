@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { exclusionLabels, formatCacheSummary, formatReferenceSummary } from '../../state/manualFeedSummary.js';
+import { formatCacheSummary, formatReferenceSummary, readReferenceSummary, validStoredReferences } from '../../state/manualFeedSummary.js';
 
 const endpoint = '/api/admin/manual-feeds';
 const selectionKey = items => JSON.stringify(items.map(({ observedScopeId, url }) => [observedScopeId, url]));
@@ -45,12 +45,6 @@ const prepareLocalSelection = async (item, existingOnly = false, signal, occurre
     || !/^[a-f0-9]{64}$/.test(result.sourceExpected)) throw new Error('Local preparation unconfirmed.');
   return result;
 };
-const validStoredReferences = members => Array.isArray(members) && members.length > 0 && members.length <= 200
-  && members.every(({reference}) => reference && ['local','google'].includes(reference.source)
-    && typeof reference.id === 'string' && reference.id.length > 0 && reference.id.length <= 1024
-    && reference.id.trim() === reference.id)
-  && new Set(members.map(({reference}) => JSON.stringify([reference.source,reference.id]))).size === members.length;
-
 // ponytail: resolve the displayed source and its guard in the same owner read.
 const resolveScopedSelection = async item => {
   const id = item.observedScopeId.slice('manual:'.length);
@@ -85,10 +79,6 @@ function ManualSourceReview({sources, checked, onChange}) {
       Use the current saved-feed member or members, even if different from the earlier selection</label>
   </div>;
 }
-
-const validExclusionReasons = (value, expected) => value && typeof value === 'object' && !Array.isArray(value)
-  && Object.entries(value).every(([key,count]) => Object.hasOwn(exclusionLabels,key) && Number.isSafeInteger(count) && count > 0)
-  && Object.values(value).reduce((total,count) => total + count,0) === expected;
 
 const undoActionLabel = ({kind}) => ({
   rename:'rename', add:'addition', remove:'removal', move:'photo move', 'batch-add':'photo added from batch'
@@ -136,28 +126,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     return () => { mounted.current = false; batchAbort.current?.abort(); referenceAbort.current?.abort(); };
   }, []);
   const readControl = () => readFeedControl(feed.id);
-  const checkReferences = async signal => {
-    const data = await request(path, {signal});
-    if (data?.capability !== 'manual-feeds-v1' || data.id !== feed.id
-      || !Array.isArray(data.members) || data.members.some(member => !member || typeof member !== 'object'
-        || !['resolved','missing','ambiguous','unavailable'].includes(member.status)
-        || (member.status === 'resolved' && (!Number.isSafeInteger(member.observation?.position) || member.observation.position < 0
-          || (member.reference?.source === 'local' && (typeof member.observation.pool !== 'string' || !member.observation.pool)))))
-      || !validStoredReferences(data.members) || !(data.visibleCount === null && data.exclusionReasons === null
-        || (Number.isSafeInteger(data.visibleCount) && data.visibleCount >= 0 && data.visibleCount <= data.members.length
-          && data.members.every(member => member.status === 'resolved')
-          && validExclusionReasons(data.exclusionReasons, data.members.length - data.visibleCount)))) {
-      throw new Error('References unavailable.');
-    }
-    const scheduledCount = data.scheduledCount ?? null;
-    if (!(scheduledCount === null || (Number.isSafeInteger(scheduledCount) && scheduledCount >= 0
-      && Number.isSafeInteger(data.visibleCount) && scheduledCount <= data.visibleCount))) throw new Error('Schedule unavailable.');
-    const countStatus = status => data.members.filter(member => member.status === status).length;
-    return { members:data.members, count:data.members.length, resolved:countStatus('resolved'), missing:countStatus('missing'),
-      ambiguous:countStatus('ambiguous'), unavailable:countStatus('unavailable'),
-      local:data.members.filter(member => member.reference.source === 'local').length, visibleCount:data.visibleCount,
-      exclusionReasons:data.exclusionReasons, scheduledCount };
-  };
+  const checkReferences = async signal => readReferenceSummary(await request(path, {signal}), feed.id);
   const perform = async action => {
     if (busy.current) return;
     busy.current = true; referenceGeneration.current = null; setPending(true); setStatus(''); setReferenceIssues(null);
