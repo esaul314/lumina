@@ -820,13 +820,18 @@ module.exports = function configureRoutes({
   };
 
   // An absent manual-feed owner is unknown; use the existing reviewed path.
-  const sendReviewedImportGuidance = (res, {authorized = false, setupRequired = false, status = 200} = {}) => {
+  const sendReviewedImportGuidance = (res, {authorized = false, setupRequired = false, tokenUnavailable = false, status = 200} = {}) => {
     res.setHeader('Cache-Control','no-store');
     res.setHeader('Referrer-Policy','no-referrer');
-    const back = authorized ? '/?mode=remote&amp;googleAuth=success' : '/?mode=remote';
-    const notice = authorized ? '<p>Google authorization saved.</p>' : setupRequired
+    const back = authorized && !tokenUnavailable ? '/?mode=remote&amp;googleAuth=success' : '/?mode=remote';
+    const notice = authorized ? '<p>Google authorization saved.</p>' : setupRequired && status !== 409
       ? '<p>Google authorization was not saved. Configure both Google client credentials before continuing.</p>' : '';
-    res.status(status).type('html').send(`${notice}<p>Quick import requires configured manual feeds. Return to Lumina and choose <strong>Choose photos with review</strong> in Image Feeds.</p><a href="${back}">Return to Lumina</a>`);
+    const next = tokenUnavailable
+      ? 'A usable Google access token could not be confirmed. Return to Lumina and check Google authorization before selecting photos.'
+      : setupRequired
+        ? 'Return to Lumina, configure both Google client credentials in Image Feeds, and authorize before using <strong>Choose photos with review</strong>.'
+        : 'Quick import requires configured manual feeds. Return to Lumina and choose <strong>Choose photos with review</strong> in Image Feeds.';
+    res.status(status).type('html').send(`${notice}<p>${next}</p><a href="${back}">Return to Lumina</a>`);
   };
 
   // Import status is an ephemeral report, without provider details or IDs.
@@ -1134,8 +1139,8 @@ module.exports = function configureRoutes({
   }));
 
   app.post('/api/auth/google/credentials', createAsyncRoute(async (req, res) => {
-    const { clientId, clientSecret } = req.body;
-    if (!clientId || !clientSecret) {
+    const { clientId, clientSecret } = req.body || {};
+    if (typeof clientId !== 'string' || !clientId.trim() || typeof clientSecret !== 'string' || !clientSecret.trim()) {
       sendError(res, 400, 'Client ID and Client Secret are required.');
       return;
     }
@@ -1153,12 +1158,13 @@ module.exports = function configureRoutes({
     }
     try {
       const ownerEpoch = googlePhotos.getGoogleAuthorizationEpoch();
-      const session = await googlePhotos.createPickerSessionUsingSavedAuthorization();
+      const session = await googlePhotos.createPickerSessionUsingSavedAuthorization({requireCompleteAuthorization:true});
       if (ownerEpoch !== googlePhotos.getGoogleAuthorizationEpoch()) throw new Error('Google authorization changed');
       const pickerUrl = pickerAutocloseUrl(session);
       startPickerSessionPoller(session.id, { ownerEpoch });
       res.redirect(303, pickerUrl);
-    } catch {
+    } catch (error) {
+      if (error?.code === 'GOOGLE_QUICK_SETUP_REQUIRED') { sendReviewedImportGuidance(res,{setupRequired:true,status:409}); return; }
       res.status(503).send('Google Photos selection could not start. Existing authorization may need to be renewed; return to Lumina and check its Google Photos setup.');
     }
   });
@@ -1602,13 +1608,20 @@ module.exports = function configureRoutes({
         res.status(409).send('Google sign-in was superseded. Begin again if needed.');
         return;
       }
+      const authorized = typeof grant?.accessToken === 'string' && !!grant.accessToken && !grant.accessToken.startsWith('MOCK_')
+        && typeof grant?.refreshToken === 'string' && !!grant.refreshToken && !grant.refreshToken.startsWith('MOCK_');
+      if (!authorized) { sendReviewedImportGuidance(res,{setupRequired:true}); return; }
       if (typeof withManualReferenceInventory !== 'function') {
-        const authorized = typeof grant?.accessToken === 'string' && !!grant.accessToken && !grant.accessToken.startsWith('MOCK_')
-          && typeof grant?.refreshToken === 'string' && !!grant.refreshToken && !grant.refreshToken.startsWith('MOCK_');
-        sendReviewedImportGuidance(res,{authorized,setupRequired:!authorized}); return;
+        sendReviewedImportGuidance(res,{authorized:true}); return;
       }
       const ownerEpoch = googlePhotos.getGoogleAuthorizationEpoch();
-      const session = await googlePhotos.createPickerSession();
+      let session;
+      try { session = await googlePhotos.createPickerSession({requireCompleteAuthorization:true}); }
+      catch (error) {
+        if (pending.intent !== googleLoginIntent) { res.status(409).send('Google sign-in was superseded. Begin again if needed.'); return; }
+        if (error?.code === 'GOOGLE_QUICK_SETUP_REQUIRED') { sendReviewedImportGuidance(res,{authorized:true,tokenUnavailable:true,status:409}); return; }
+        throw error;
+      }
       if (pending.intent !== googleLoginIntent || ownerEpoch !== googlePhotos.getGoogleAuthorizationEpoch()) {
         res.status(409).send('Google sign-in was superseded. Begin again if needed.');
         return;
@@ -1628,35 +1641,8 @@ module.exports = function configureRoutes({
     }
   });
 
-  app.get('/api/auth/google/sandbox-callback', createGoogleAuthRoute(
-    'Google Photos Sandbox Callback error',
-    'Sandbox Google Photos Link Failed',
-    async (req, res) => {
-      await googlePhotos.exchangeGoogleCode('sandbox-code', '');
-      if (typeof withManualReferenceInventory !== 'function') {
-        sendReviewedImportGuidance(res,{setupRequired:true}); return;
-      }
-      const ownerEpoch = googlePhotos.getGoogleAuthorizationEpoch();
-      const session = await googlePhotos.createPickerSession();
-      if (ownerEpoch !== googlePhotos.getGoogleAuthorizationEpoch()) throw new Error('Google authorization changed');
-      try {
-        await googlePhotos.syncGoogleAlbum(session.id, {
-          poolPolicy: state.poolPolicies?.[GOOGLE_PHOTOS_CATEGORY],
-          withReferenceInventory: withManualReferenceInventory,
-          ...(typeof withManualReferenceInventory === 'function' ? {readReviewProtectedIds} : {})
-        });
-      } catch (error) { reportGoogleImport(false,error?.code === 'GOOGLE_REVIEW_REQUIRED'); throw error; }
-
-      if (ownerEpoch !== googlePhotos.getGoogleAuthorizationEpoch()) throw new Error('Google authorization changed');
-      if (getSelectedCategories().includes(GOOGLE_PHOTOS_CATEGORY)) {
-        refreshActiveFeed();
-      }
-      broadcast();
-      reportGoogleImport(true);
-
-      res.redirect('/?mode=remote&googleAuth=success');
-    }
-  ));
+  // ponytail: missing credentials never create a mock session or touch the real cache.
+  app.get('/api/auth/google/sandbox-callback', (_req, res) => sendReviewedImportGuidance(res,{setupRequired:true}));
 
   app.get('/api/config', (_req, res) => {
     res.json({

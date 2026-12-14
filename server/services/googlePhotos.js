@@ -558,14 +558,14 @@ function saveGoogleCredentials(clientId, clientSecret) {
 }
 
 /**
- * Build an authorization URL from the callback URI, state challenge and client ID.
+ * Build an authorization URL from the callback URI, state challenge and client credentials.
  *
- * A falsy client ID logs and returns a relative sandbox-callback URL, encoding
- * the URI with encodeURIComponent; the sandbox does not use OAuth state. A truthy
- * ID returns Google's absolute OAuth URL with URLSearchParams encoding, offline
- * access, authorization-code response, optional caller-supplied state, consent
- * prompt, and only the Picker media-items readonly scope. This builder does not
- * validate the callback URI or check the client secret; the route validates its trusted configuration.
+ * Missing either client credential returns a relative setup URL, encoding the URI
+ * with encodeURIComponent; the setup path does not use OAuth state. Both client
+ * credentials permit Google's absolute OAuth URL with URLSearchParams encoding,
+ * offline access, authorization-code response, optional caller-supplied state,
+ * consent prompt, and only the Picker media-items readonly scope. This builder does
+ * not validate the callback URI; the route validates its trusted configuration.
  *
  * Native input coercion is preserved, not a supported non-string interface.
  * In particular, lone UTF-16 surrogates throw in the sandbox branch after logging,
@@ -591,8 +591,8 @@ function getGoogleAuthUrl(redirectUri, state) {
     error.code = 'GOOGLE_CREDENTIALS_UNCERTAIN';
     throw error;
   }
-  if (!credentials.clientId) {
-    console.log('Google Photos Service: Client ID not configured. Generating developmental sandbox auth URL.');
+  if (!credentials.clientId || !credentials.clientSecret) {
+    console.log('Google Photos Service: Client credentials not configured. Returning setup guidance.');
     return `/api/auth/google/sandbox-callback?redirect_uri=${encodeURIComponent(redirectUri)}`;
   }
 
@@ -1140,6 +1140,9 @@ async function recoverSelectedGooglePhotosMedia(sessionId, {
   }));
 }
 
+const isNonMockGoogleValue = value => typeof value === 'string' && value.trim() === value && !!value && !value.startsWith('MOCK_');
+const quickSetupRequired = () => Object.assign(new Error('Google credentials or authorization are incomplete.'),{code:'GOOGLE_QUICK_SETUP_REQUIRED'});
+
 /**
  * Create a synthetic or authenticated Picker session from service-owned state.
  *
@@ -1156,16 +1159,18 @@ async function recoverSelectedGooglePhotosMedia(sessionId, {
  * Authentication, clock, network, token refresh, and logging stay in this
  * effectful service shell; this is not a pure projection or validity guarantee.
  *
+ * @param {{requireCompleteAuthorization?: boolean}} [options]
  * @returns {Promise<unknown>} Synthetic session or unvalidated response JSON.
  * @throws {unknown} Rejects on missing access token or branch-specific failures.
  */
-async function createPickerSession() {
+async function createPickerSession({requireCompleteAuthorization = false} = {}) {
   const ownerEpoch = googleAuthorizationEpoch;
   assertPickerOwner(ownerEpoch);
   if (!tokens.accessToken) {
     throw new Error('Google Photos Service: No active token session.');
   }
 
+  if (requireCompleteAuthorization && !isNonMockGoogleValue(tokens.accessToken)) throw quickSetupRequired();
   if (tokens.accessToken.startsWith('MOCK_')) {
     return {
       id: 'MOCK_SESSION_ID_' + Date.now(),
@@ -1176,6 +1181,7 @@ async function createPickerSession() {
 
   const token = await getValidToken();
   assertPickerOwner(ownerEpoch);
+  if (requireCompleteAuthorization && !isNonMockGoogleValue(token)) throw quickSetupRequired();
   try {
     const res = await fetch('https://photospicker.googleapis.com/v1/sessions', {
       method: 'POST',
@@ -1204,17 +1210,24 @@ async function createPickerSession() {
 
 /** Start a Picker session on an explicit request using the saved authorization.
  * Refresh only the short-lived access token when needed; never persist or rotate
- * the saved refresh token. The ordinary Picker creator keeps its own contract.
+ * the saved refresh token. Quick import can require complete, non-mock setup;
+ * explicit reviewed selection and recovery retain their existing contract.
+ * @param {{requireCompleteAuthorization?: boolean}} [options]
  * @returns {Promise<unknown>} Picker session returned by the provider.
  */
-async function createPickerSessionUsingSavedAuthorization() {
+async function createPickerSessionUsingSavedAuthorization({requireCompleteAuthorization = false} = {}) {
   const ownerEpoch = googleAuthorizationEpoch;
+  const requireSetup = (requireAccess = false) => {
+    if (requireCompleteAuthorization && (![credentials.clientId,credentials.clientSecret,tokens.refreshToken].every(isNonMockGoogleValue)
+      || ((requireAccess || tokens.accessToken) && !isNonMockGoogleValue(tokens.accessToken)))) throw quickSetupRequired();
+  };
+  requireSetup();
   // A normal refresh owns the provider temporarily; join it before checking ownership.
   if (pendingRefresh) await pendingRefresh;
   assertPickerOwner(ownerEpoch);
   if (!tokens.accessToken) await getValidToken();
-  assertPickerOwner(ownerEpoch);
-  return createPickerSession();
+  assertPickerOwner(ownerEpoch);requireSetup(true);
+  return createPickerSession({requireCompleteAuthorization});
 }
 
 /**

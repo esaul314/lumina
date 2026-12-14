@@ -59,7 +59,11 @@ acknowledgement that older feed references cannot be checked. Known local items,
 notes and cached rows remain protected; existing overlaps are not associated in
 that mode. A later reattached feed may contain references that were unknowable at
 import. Preserve-existing downloads recheck their source before publication.
-Without a manual-feed owner, Quick import is refused before a Picker is opened;
+Missing either Google client credential leads to setup guidance, not a mock
+exchange or cache sync. Quick import requires complete non-mock credentials and
+a non-mock token immediately before the Picker request; explicit recovery keeps
+its existing contract. Without a manual-feed owner, Quick import is refused
+before a Picker is opened;
 authorization leads back to reviewed selection instead. Configured Quick import
 still applies retention and can clean old files. Playback hides unavailable and
 duplicate rows in its projection. Other or direct legacy cache writers can still
