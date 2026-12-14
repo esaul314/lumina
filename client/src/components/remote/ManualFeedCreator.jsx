@@ -90,6 +90,10 @@ const validExclusionReasons = (value, expected) => value && typeof value === 'ob
   && Object.entries(value).every(([key,count]) => Object.hasOwn(exclusionLabels,key) && Number.isSafeInteger(count) && count > 0)
   && Object.values(value).reduce((total,count) => total + count,0) === expected;
 
+const undoActionLabel = ({kind}) => ({
+  rename:'rename', add:'addition', remove:'removal', move:'photo move', 'batch-add':'photo added from batch'
+})[kind];
+
 const validMovePosition = ({position,from,total}) => {
   const value = Number(position);
   return Number.isSafeInteger(value) && value >= 1 && value <= total && value !== from;
@@ -285,7 +289,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     const controller = new AbortController(), present = new Set(review.present);
     batchAbort.current = controller;
     let added = 0, skipped = 0, total = review.total, revision = review.revision, pendingAdd = false, stopped = false;
-    let currentIndex = -1, stage = 'idle';
+    let currentIndex = -1, stage = 'idle', lastAddition = null;
     const rows = review.items.map(({title,observedScope}) => ({
       title:typeof title === 'string' && title.trim() ? title : 'Untitled photo',
       scope:typeof observedScope === 'string' && observedScope.trim() ? observedScope : 'Local pool', status:'not-attempted'
@@ -312,9 +316,12 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
           throw new Error('Add unconfirmed.');
         }
         pendingAdd = false; stage = 'idle'; added++; total = result.total; revision = result.revision; present.add(key); mark(index,'added');
+        lastAddition = {kind:'batch-add',members:[prepared.reference],total,revision,sourceExpected:prepared.sourceExpected};
       }
       if (stale()) stopped = true;
       if (!stopped && (await readControl()).revision !== revision) throw new Error('Feed changed.');
+      if (stale()) stopped = true;
+      if (!stopped && lastAddition) setLastUndo(lastAddition);
       setStatus(stopped ? `${added} confirmed added, ${skipped} already in this feed. Remaining photos, if any, were not attempted. Refresh and review again; references may have been saved.`
         : `${added} added, ${skipped} already in this feed. Original photos are unchanged.`);
     } catch {
@@ -402,7 +409,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         if (currentAction()) onRenamed(feed.id, result.name);
         const galleryRequested = await refresh({shouldNotify:currentAction});
         undoStatus('Previous feed name restored. Photos and playback setting are unchanged.',galleryRequested);
-      } else if (undo.kind === 'add') {
+      } else if (undo.kind === 'add' || undo.kind === 'batch-add') {
         const result = await request(path + '/members/remove', {method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({members:undo.members,expectedRevision:undo.revision,
             ...(undo.sourceExpected ? {sourceExpected:undo.sourceExpected} : {})})});
@@ -410,7 +417,10 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
           || result.removed !== undo.members.length || result.total !== undo.total - undo.members.length
           || typeof result.revision !== 'string' || !result.revision) throw new Error('Undo unconfirmed.');
         const galleryRequested = await refresh({shouldNotify:currentAction});
-        undoStatus('Feed addition undone. Original photos are unchanged; any prepared local reference remains.',galleryRequested);
+        const message = undo.kind === 'batch-add'
+          ? 'Last photo added from the batch was removed from this feed. Original photos are unchanged; any prepared local reference remains.'
+          : 'Feed addition undone. Original photos are unchanged; any prepared local reference remains.';
+        undoStatus(message,galleryRequested);
       } else if (undo.kind === 'remove') {
         const result = await request(path + '/members/restore', {method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({entries:undo.entries,expectedRevision:undo.revision,
@@ -683,8 +693,8 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         aria-label={`Play only ${feed.name}`}>Play only this feed</button>}
     {lastUndo && active && <div>
       <button type="button" disabled={pending} onClick={undoLast}
-        aria-label={`Undo last ${lastUndo.kind === 'rename' ? 'rename' : lastUndo.kind === 'add' ? 'addition' : lastUndo.kind === 'remove' ? 'removal' : 'photo move'} in ${feed.name}`}>
-        Undo last {lastUndo.kind === 'rename' ? 'rename' : lastUndo.kind === 'add' ? 'addition' : lastUndo.kind === 'remove' ? 'removal' : 'move'}</button>
+        aria-label={`Undo last ${undoActionLabel(lastUndo)} in ${feed.name}`}>
+        Undo last {undoActionLabel(lastUndo)}</button>
       <small>Available until you leave this review. Feed or source changes can prevent undo; playback may refresh.</small>
     </div>}
     {status && <p role="status">{status}</p>}

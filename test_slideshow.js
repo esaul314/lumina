@@ -6344,6 +6344,7 @@ async function runMultiLocalAppend(browser) {
       assert.equal(JSON.stringify(fixture.readPersisted()),beforeReview,'review does not assign references');
       await creator.getByRole('button',{name:'Add reviewed photos',exact:true}).click();
       await expect(creator).toContainText('1 added, 1 already in this feed');
+      await expect(creator.getByRole('button',{name:'Undo last photo added from batch in Local batch target'})).toBeVisible();
       const results=creator.getByRole('list',{name:'Local batch results'});
       await expect(results.locator('li')).toHaveCount(2);
       await expect(results.locator('li').nth(0)).toContainText('1. a ·');
@@ -6365,6 +6366,7 @@ async function runMultiLocalAppend(browser) {
       await creator.getByRole('button',{name:'Add reviewed photos',exact:true}).click();
       await expect(creator).toContainText('1 confirmed added');
       await expect(creator).toContainText('may have been added');
+      await expect(creator.getByRole('button',{name:'Undo last photo added from batch in Local batch target'})).toHaveCount(0);
       await expect(results.locator('li')).toHaveCount(3);
       await expect(results.locator('li').nth(0)).toContainText('1. c ·');
       await expect(results.locator('li').nth(0)).toContainText('Added');
@@ -6449,6 +6451,50 @@ async function runMultiLocalAppend(browser) {
       await remote.unroute('**/prepare-local-selection',hold);
     } finally {await remote.close();}
   },landscapePhotos(),{manualFeeds:true});
+  await withFixture(browser,async({page,fixture})=>{
+    const remote=await page.context().newPage();
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByLabel('Feed name').fill('Batch undo fixture');
+      await creator.getByRole('button',{name:'Prepare local photo and preview',exact:true}).click();
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator).toContainText('Batch undo fixture saved with playback disabled');
+      const feed=fixture.manualDb.prepare('SELECT id FROM manual_feeds WHERE name=?').get('Batch undo fixture');
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      for(const name of ['b','c']) await gallery.getByRole('checkbox',{name:'Select '+name,exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await creator.getByText('Saved manual feeds').click();
+      const control=creator.getByRole('listitem').filter({hasText:'Batch undo fixture'});
+      const review=control.getByRole('button',{name:'Review adding selection to Batch undo fixture'});
+      await review.click();await control.getByRole('button',{name:'Add reviewed photos'}).click();
+      await expect(control.getByRole('status')).toContainText('2 added, 1 already');
+      const members=()=>fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id).map(row=>row.source_id);
+      const before=members(),source=JSON.stringify(fixture.readPersisted());
+      assert.equal(before.length,3);
+      await control.getByRole('button',{name:'Undo last photo added from batch in Batch undo fixture'}).click();
+      await expect(control.getByRole('status')).toContainText('Last photo added from the batch was removed');
+      assert.deepEqual(members(),before.slice(0,2),'only the final new member is undone');
+      assert.equal(JSON.stringify(fixture.readPersisted()),source,'source photos and prepared references remain unchanged');
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      await gallery.getByRole('checkbox',{name:'Select d',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await review.click();await control.getByRole('button',{name:'Add reviewed photos'}).click();
+      await expect(control.getByRole('status')).toContainText('2 added, 2 already');
+      const after=members(),lastPhoto=fixture.collections.Fixture.find(row=>row.title==='d'),oldRating=lastPhoto.rating;
+      lastPhoto.rating=oldRating === 7 ? 6 : 7;
+      await control.getByRole('button',{name:'Undo last photo added from batch in Batch undo fixture'}).click();
+      await expect(control.getByRole('status')).toContainText('Undo not confirmed');
+      assert.deepEqual(members(),after,'a changed source prevents the undo');
+      lastPhoto.rating=oldRating;
+    } finally {await remote.close();}
+  },[...landscapePhotos(),photo('d')],{manualFeeds:true});
   console.log('PASS: local batch addition skips existing, stops on stale/close, reports uncertain commit without replay');
 }
 
