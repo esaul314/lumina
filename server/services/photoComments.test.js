@@ -191,18 +191,28 @@ test('pure exact compare and actual two stores preserve concurrent data, require
 
 test('pure bounded comment drafts retain navigation, isolate stale completions and never evict protected entries', async () => {
   const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/photoComments.js'),'utf8');
-  const {updateCommentEntries:reduce,findCommentEntry:find,canRetainComment,readCommentResult,COMMENT_DRAFT_LIMIT}=await import('data:text/javascript,'+encodeURIComponent(source));
+  const {updateCommentEntries:reduce,findCommentEntry:find,canRetainComment,readCommentConflict,readCommentResult,COMMENT_DRAFT_LIMIT}=await import('data:text/javascript,'+encodeURIComponent(source));
   const token=Symbol(),result={key:'url:a',comment:''};
   assert.throws(()=>readCommentResult(result),/support safe saves/);
   assert.deepEqual(readCommentResult({...result,precondition:'exact-comment-v1'}),result);
+  const latest={...result,comment:'Remote',precondition:'exact-comment-v1'};
+  assert.deepEqual(readCommentConflict({status:409,payload:{latest}},'url:a'),{key:'url:a',comment:'Remote'});
+  assert.equal(readCommentConflict({status:409,payload:{latest}},'url:other'),null);
+  assert.equal(readCommentConflict({status:409,payload:{latest:{...latest,precondition:'invalid'}}},'url:a'),null);
+  assert.equal(readCommentConflict({status:500,payload:{latest}},'url:a'),null);
   const initial=Object.freeze([]),read=reduce(initial,{type:'read',url:'a',request:token});
   let state=reduce(read,{type:'loaded',url:'a',request:token,result});state=reduce(state,{type:'edit',url:'a',draft:'My draft'});
   const original=state.map(row=>({...row}));const frozen=Object.freeze(state.map(row=>Object.freeze(row)));
-  assert.deepEqual(reduce(frozen,{type:'loaded',url:'a',request:Symbol(),result:{...result,comment:'Late'}}),frozen);
+  assert.equal(reduce(frozen,{type:'loaded',url:'a',request:Symbol(),result:{...result,comment:'Late'}}),frozen);
+  assert.equal(reduce(frozen,{type:'toString',url:'a'}),frozen,'unknown action names are ignored');
   let refreshed=reduce(frozen,{type:'read',url:'a',request:token});refreshed=reduce(refreshed,{type:'loaded',url:'a',request:token,result:{...result,comment:'Other client'}});
   assert.equal(find(refreshed,'a').draft,'My draft');assert.equal(find(refreshed,'a').latest,'Other client');
   refreshed=reduce(refreshed,{type:'reconcile',url:'a',draft:'keep'});assert.equal(find(refreshed,'a').saved,'Other client');assert.equal(find(refreshed,'a').draft,'My draft');
   let pending=reduce(refreshed,{type:'saving',url:'a',request:token});
+  assert.equal(reduce(pending,{type:'conflict',url:'a',request:Symbol(),result:{...result,comment:'Late'}}),pending);
+  assert.equal(reduce(pending,{type:'conflict',url:'a',request:token,result:{key:'url:other',comment:'Wrong'}}),pending);
+  const conflict=reduce(pending,{type:'conflict',url:'a',request:token,result:{...result,comment:'Remote'}});
+  assert.equal(find(conflict,'a').latest,'Remote');assert.equal(find(conflict,'a').draft,'My draft');
   // A newer draft may have been retained by another mounted view; late ack preserves it.
   pending=pending.map(row=>({...row,draft:'Even newer draft'}));pending=reduce(pending,{type:'saved',url:'a',request:token,result:{...result,comment:'My draft'},draft:'My draft'});
   assert.equal(find(pending,'a').draft,'Even newer draft');assert.equal(find(pending,'a').saved,'My draft');
