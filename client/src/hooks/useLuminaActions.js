@@ -58,10 +58,17 @@ export function useLuminaActions(setState, socket, markPhotoPending) {
   const refreshPhotoState = async onPending => {
     // ponytail: connected photo actions use the ordered socket snapshot, not a stale GET.
     if (socket?.connected) return requestPhotoState(onPending);
-    const snapshot = await getStateSnapshot();
-    // If the socket reconnected during the read, its current snapshot wins.
-    if (socket?.connected) return requestPhotoState(onPending);
-    setState(normalizeSnapshotResponse(snapshot));
+    try {
+      const signal = AbortSignal.timeout(15_000);
+      const snapshot = await getStateSnapshot({ signal });
+      if (signal.aborted) throw signal.reason;
+      // If the socket reconnected during the read, its current snapshot wins.
+      if (socket?.connected) return requestPhotoState(onPending);
+      setState(normalizeSnapshotResponse(snapshot));
+    } catch {
+      // The photo action was acknowledged; retry the observation, not the write.
+      requestPhotoState(onPending);
+    }
   };
   const navigate = async advance => {
     try { await advance({ signal: AbortSignal.timeout(15_000) }); }

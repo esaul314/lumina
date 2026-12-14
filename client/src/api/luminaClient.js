@@ -2,8 +2,8 @@
 
 import { postJson, readJson, requestJson } from './jsonClient.js';
 
-export function getStateSnapshot() {
-  return readJson('/api/state');
+export function getStateSnapshot({ signal } = {}) {
+  return requestJson('/api/state', { requireJson: true, signal });
 }
 
 export function getPools() {
