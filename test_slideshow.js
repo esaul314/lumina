@@ -4136,6 +4136,10 @@ async function runDirectPhotoControlAccessibility(browser) {
       const left = fixture.state.activePhoto.url, right = fixture.state.activeSecondPhoto.url;
       const leftRange = remote.getByRole('slider', {name:'Photo crop/zoom (Left Photo)', exact:true});
       await expect(leftRange).toBeVisible();
+      const permanent = remote.getByRole('switch', {name:/^Permanent collection/});
+      const retentionHelp = 'A rating alone does not prevent routine cleanup. Photos saved as Permanent are protected from age and size limits.';
+      await expect(remote.getByText(retentionHelp, {exact:true})).toBeVisible();
+      await expect(permanent).toHaveAccessibleDescription(retentionHelp);
       await leftRange.focus(); await remote.keyboard.press('ArrowLeft'); const leftValue = Number(await leftRange.inputValue()); await remote.clock.runFor(40);
       await expect.poll(() => fixture.readPersisted().feeds.Fixture.find(photo => photo.url === left).cropPercent).toBe(leftValue);
       assert(patches.some(p => p.url === left && p.cropPercent === leftValue));
@@ -4167,11 +4171,12 @@ async function runDirectPhotoControlAccessibility(browser) {
       assert.notEqual(fixture.readPersisted().feeds.Fixture.find(photo => photo.url === left).preventPairing, true);
       const after = remote.getByRole('switch', {name:/^Allow Side-by-Side Pairing/});
       await expect(after).toHaveAttribute('aria-checked', 'false');
+      await expect(after).toBeEnabled();
       await after.focus(); await remote.keyboard.press('Enter');
       await expect.poll(() => fixture.readPersisted().feeds.Fixture.find(photo => photo.url === right).preventPairing).toBe(false);
       await expect(remote.getByRole('switch', {name:/^Allow Side-by-Side Pairing/})).toHaveAttribute('aria-checked', 'true');
     } finally { await remote.close(); }
-  }, portraitPhotos().filter(photo => !photo.url.includes('broken')), { actualStateRoute: true });
+  }, portraitPhotos().filter(photo => !photo.url.includes('broken')), { actualStateRoute: true, observeActivePhoto: true });
   await withFixture(browser, async ({page, fixture}) => {
     const remote = await page.context().newPage();
     try {
