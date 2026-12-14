@@ -6439,6 +6439,7 @@ async function runMultiLocalAppend(browser) {
       await gallery.getByRole('button',{name:'Remove selection 2',exact:true}).click();
       await held.continue().catch(()=>{});
       await expect(creator).toContainText('0 confirmed added');
+      await expect(creator).not.toContainText('The current photo may have been added.');
       await expect(results.locator('li').nth(0)).toContainText('Not added');
       await expect(results.locator('li').nth(0)).toContainText('reference may have been saved');
       await expect(results.locator('li').nth(1)).toContainText('Not attempted');
