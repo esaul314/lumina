@@ -16,18 +16,18 @@ The target end state is:
 - side effects are explicit, isolated, and observable
 - the code reads as composition of small, purposeful functions rather than a sequence of ad hoc mutations
 
-For the current release, use [the product roadmap](./ROADMAP.md#current-release--1154-dashboard-slider-accuracy-and-accessibility); historical release notes below do not track later releases.
+For the current release, use [the product roadmap](./ROADMAP.md); historical release notes below do not track later releases.
 
 The [current Step6 checkpoint](#step-6-prepare-the-codebase-for-typescript-without-a-premature-rewrite)
 owns engineering status/next work. Product direction remains in [ROADMAP.md](./ROADMAP.md).
-Historical per-helper notes are in the developer journal, not repeated here.
+Historical per-helper notes remain in Git history, not repeated here.
 
 ## Continuous Functional-Excellence Ledger
 
 Apply [CONVENTIONS.md](./CONVENTIONS.md#roadmap-and-complexity-discipline): retain
-generic rationale/tests in DEVELOPER_LOG, design/acceptance here, product feedback
-in ROADMAP and task readiness in Beads. Functional clarity is a product objective;
-do not duplicate a per-helper journal in every document.
+design/acceptance here, product feedback in ROADMAP, reusable practices in
+CONVENTIONS and task readiness in Beads when used. Functional clarity is a product
+objective; do not duplicate a per-helper journal in every document.
 
 ## Coding Philosophy, Conventions, Style, and Objectives
 
@@ -198,7 +198,7 @@ Acceptance criteria:
 - The reducer remains readable to a human who is learning from the code.
 
 Step4 is accepted against the criteria above. Detailed historical slices,
-including later contract observations, moved to the developer journal. Use Step6
+including later contract observations, remain in Git history. Use Step6
 below for current work rather than reopening the completed readability pass.
 
 ### Step 5: Align the client control surface with the same functional boundaries
