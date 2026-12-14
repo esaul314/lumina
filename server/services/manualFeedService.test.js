@@ -676,16 +676,27 @@ test('explicit local cache inspection counts only saved references without owner
   const f=fixture(t), saved=createReviewed(f.service, request()), observed=[], before=JSON.stringify(f.store.read(saved.id));
   const service=createManualFeedService({store:f.store,observeOwners:()=>assert.fail('No provider or owner lookup'),
     inspectCachedMedia:id=>{observed.push(id);return 'nonempty';}});
-  assert.deepEqual(service.inspectCache(saved.id),{id:saved.id,total:2,nonempty:1,missing:0,unavailable:1});
+  assert.deepEqual(service.inspectCache(saved.id),{id:saved.id,total:2,nonempty:1,missing:0,unavailable:1,localNotChecked:1});
   assert.deepEqual(observed,['g1']);assert.equal(JSON.stringify(f.store.read(saved.id)),before);
   assert.equal(service.inspectCache('1d850243-3496-41ed-872b-33845b0980e2'),null);
+});
+
+test('a local-only cache check reports uninspected references without reading a provider',()=>{
+  const service=createManualFeedService({
+    store:{read:()=>({members:[{source:'local',id:'local-fixture'}]})},
+    observeOwners:()=>assert.fail('No owner lookup'),
+    inspectCachedMedia:()=>assert.fail('Local references have no Google cache lookup')
+  });
+  assert.deepEqual(service.inspectCache('fixture'),{
+    id:'fixture',total:1,nonempty:0,missing:0,unavailable:1,localNotChecked:1
+  });
 });
 
 test('cache inspection contains adapter failures and rejects unsafe stored collections',()=>{
   const members=[{source:'google',id:'a'},{source:'google',id:'b'},{source:'google',id:'c'}];
   const service=createManualFeedService({store:{read:()=>({members})},observeOwners:()=>assert.fail('not used'),
     inspectCachedMedia:id=>{if(id==='a')return 'missing';if(id==='b')throw new Error('permission');return 'unexpected';}});
-  assert.deepEqual(service.inspectCache('fixture'),{id:'fixture',total:3,nonempty:0,missing:1,unavailable:2});
+  assert.deepEqual(service.inspectCache('fixture'),{id:'fixture',total:3,nonempty:0,missing:1,unavailable:2,localNotChecked:0});
   const invalid=createManualFeedService({store:{read:()=>({members:Array(201).fill(members[0])})},observeOwners:()=>({})});
   assert.throws(()=>invalid.inspectCache('fixture'));
 });

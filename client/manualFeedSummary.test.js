@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatReferenceSummary } from './src/state/manualFeedSummary.js';
+import { formatCacheSummary, formatReferenceSummary } from './src/state/manualFeedSummary.js';
 
 const base = {resolved:2,count:3,missing:1,ambiguous:0,unavailable:0,visibleCount:2,
   exclusionReasons:{rating:1},scheduledCount:1};
@@ -17,4 +17,17 @@ test('distinguishes unavailable visibility, unavailable schedule and full schedu
     [{...base,scheduledCount:2}, `${prefix} 2 of 3 currently visible in this feed alone. Excluded: 1 rated 1. ${suffix}`]
   ];
   variants.forEach(([input, expected]) => assert.equal(formatReferenceSummary(input), expected));
+});
+
+test('separates unchecked local references from Google cache failures', () => {
+  const suffix = 'This does not validate image content, provider access or future playback; a missing cache file does not mean the original is deleted.';
+  const variants = [
+    [{total:3,nonempty:1,missing:1,unavailable:1,localNotChecked:1},
+      `1 of 2 Google references have nonempty local cache files. Missing or empty: 1 · Google cache check unavailable: 0. 1 local reference was not checked. ${suffix}`],
+    [{total:2,nonempty:0,missing:0,unavailable:2,localNotChecked:2},
+      `No Google references to check. 2 local references were not checked. ${suffix}`],
+    [{total:3,nonempty:1,missing:1,unavailable:1,localNotChecked:0},
+      `1 of 3 Google references have nonempty local cache files. Missing or empty: 1 · Google cache check unavailable: 1. ${suffix}`]
+  ];
+  variants.forEach(([input, expected]) => assert.equal(formatCacheSummary(input), expected));
 });

@@ -3830,7 +3830,7 @@ test('Gallery browses a disabled manual feed through the real application owner 
   const feed=await create.json(), scope='manual:'+feed.id;
   const cache=await fetch(origin+'/api/admin/manual-feeds/'+feed.id+'/cache');
   assert.equal(cache.status,200);
-  assert.deepEqual(await cache.json(),{capability:'manual-feed-cache-v1',id:feed.id,total:2,nonempty:1,missing:1,unavailable:0});
+  assert.deepEqual(await cache.json(),{capability:'manual-feed-cache-v1',id:feed.id,total:2,nonempty:1,missing:1,unavailable:0,localNotChecked:0});
   assert.equal(feed.playbackEnabled,false);
   const read=()=>fetch(origin+'/api/admin/permanent-gallery?scope='+encodeURIComponent(scope));
   let response=await read(), body=await response.json();

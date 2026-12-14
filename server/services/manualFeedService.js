@@ -205,8 +205,9 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
           if (observed === 'nonempty' || observed === 'missing') status = observed;
         } catch { /* An unreadable or unsafe local file is unavailable. */ }
       }
-      return {...result,[status]:result[status] + 1};
-    }, {nonempty:0,missing:0,unavailable:0});
+      return {...result,[status]:result[status] + 1,
+        localNotChecked:result.localNotChecked + Number(member.source === 'local')};
+    }, {nonempty:0,missing:0,unavailable:0,localNotChecked:0});
     return {id,total:saved.members.length,...counts};
   };
   /** Summaries contain only stored counts; they do not assert source health. */
