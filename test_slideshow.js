@@ -6223,6 +6223,24 @@ const galleryCases = [
     await delayed.fulfill({ json: { page: 2, pageSize: 24, pages: 2, total: 30,
       photos: Array.from({ length: 6 }, (_, index) => ({ url: `/fixtures/stale-${index}.svg`, title: 'STALE', pool: 'Hidden', exclusions: [] })) } }).catch(() => {});
     await expect(gallery).not.toContainText('STALE');
+    const counts = gallery.getByLabel('Temporary selection counts');
+    const thumbnails = gallery.getByRole('list', {name:'Gallery thumbnails'});
+    await thumbnails.getByRole('checkbox').first().check();
+    await expect(counts).toContainText('1 selected');
+    mode = 'delay'; delayed = null;
+    await gallery.getByRole('button', {name:'Next page', exact:true}).click();
+    await expect.poll(() => Boolean(delayed)).toBe(true);
+    await remote.clock.fastForward(15001);
+    await expect(gallery.getByRole('alert')).toContainText('Gallery took too long to respond', {timeout:2500});
+    await expect(counts).toContainText('1 selected');
+    await expect(thumbnails.getByRole('checkbox').first()).toBeDisabled();
+    const expired = delayed; mode = 'ready';
+    await gallery.getByRole('button', {name:'Retry collection'}).click();
+    await expect(gallery.locator('p[role="status"]')).toContainText('Page 2 of 2');
+    await expect(counts).toContainText('1 selected');
+    await expired.fulfill({json:{page:2,pageSize:24,pages:2,total:30,
+      photos:[{url:'/fixtures/late.svg',title:'STALE',pool:'Hidden',exclusions:[]}]}}).catch(() => {});
+    await expect(gallery).not.toContainText('STALE');
     fixture.collections.Hidden = []; await toggle.click(); await toggle.click();
     await expect(gallery).toContainText('No permanent images yet');
     await remote.close();
@@ -13268,6 +13286,10 @@ async function main() {
       await withFixture(browser, run, photos, options);
       console.log(`PASS: ${name}`);
       return;
+    }
+    if (process.env.LUMINA_TEST_ONLY_GALLERY_READ_RETRY === '1') {
+      const [name,run,photos,options] = galleryCases.find(([label]) => label === 'gallery errors, malformed data, retry, empty and stale completion are local');
+      await withFixture(browser,run,photos,options); console.log(`PASS: ${name}`); return;
     }
     if (process.env.LUMINA_TEST_ONLY_GALLERY_UNAVAILABLE === '1') {
       const [name,run,photos,options]=unavailableSavedFeedCase;
