@@ -4861,6 +4861,22 @@ const pickerReviewFixture = (() => {
   return {service,inventory,comment,google,keys:()=>new Set(['google:EXIST_A']),localIds:()=>new Set(['LOCAL_COLLISION']),calls};
 })();
 
+// The same synthetic selection without a configured manual-feed owner.
+const unconfiguredPickerReviewFixture = {
+  ...pickerReviewFixture, inventory:undefined,
+  google:id=>id==='EXIST_A' ? {cache:null,media:{status:'nonempty',stamp:['1','2','3','4','5']}} : pickerReviewFixture.google(id),
+  service:{...pickerReviewFixture.service,
+    async withPickerReviewItems(_session,{observeSelected}) {
+      return observeSelected(['NEW_FIXTURE','EXIST_A'].map(id=>({id,type:'PHOTO',mediaFile:{baseUrl:`https://lh3.googleusercontent.com/${id}`,mimeType:'image/jpeg'}})));
+    },
+    appendReviewedNewMediaItems(_items,_session,_epoch,protectedIds) {
+      assert(protectedIds.has('EXIST_A'));assert(protectedIds.has('LOCAL_COLLISION'));
+      return {rows:[{id:'NEW_FIXTURE'}],reviewIndexes:[1],nonPhotos:0};
+    },
+    async downloadSyncMediaItems() {}
+  }
+};
+
 const galleryCases = [
   ['stalled local-cache preview releases feed controls for retry', async ({page,fixture}) => {
     const id='11111111-1111-4111-8111-111111111111', requestId='22222222-2222-4222-8222-222222222222';
@@ -4938,6 +4954,31 @@ const galleryCases = [
       await expect(review.getByRole('button',{name:'Choose photos with review'})).toBeVisible();
     } finally {await remote.close();}
   }],
+  ['reviewed Google selection discloses unchecked manual feeds', async ({page,fixture}) => {
+    const remote=await page.context().newPage();
+    await page.context().route('https://photos.google.com/picker/fixture/autoclose',route=>route.fulfill({status:200,contentType:'text/html',body:'<h1>Fixture Picker</h1>'}));
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Focus Google Photos Picker',exact:true}).click();
+      const review=remote.getByRole('region',{name:'Review Google Photos selection'});
+      const [popup]=await Promise.all([remote.waitForEvent('popup'),review.getByRole('button',{name:'Choose photos with review'}).click()]);
+      await expect(popup.getByRole('heading',{name:'Fixture Picker'})).toBeVisible();await popup.close();
+      await expect(review).toContainText('a matching reference could point to a selected photo');
+      const finish=review.getByRole('button',{name:'Finished choosing photos'});
+      await expect(finish).toBeDisabled();
+      await review.getByLabel('I understand old manual-feed references cannot be checked.').check();
+      await expect(finish).toBeEnabled();await finish.click();
+      await expect(review).toContainText('1 photo with no known local history recorded');
+      await expect(review).toContainText('Existing overlaps remain unchanged');
+      await review.getByRole('button',{name:'Review selection 2'}).click();
+      await expect(review.getByAltText('Selected Google photo preview')).toBeVisible();
+      await expect(review).toContainText('No prior Google source record exists; association is unavailable');
+      await expect(review).not.toContainText('Associating creates a pending record');
+      await expect(review.getByRole('button',{name:'Associate with existing photo'})).toHaveCount(0);
+      await expect(review.getByRole('button',{name:'Associate missing image source'})).toHaveCount(0);
+      await review.getByRole('button',{name:'Close review'}).click();
+    } finally {await remote.close();await page.context().unroute('https://photos.google.com/picker/fixture/autoclose');}
+  }, undefined, {reviewFixture:unconfiguredPickerReviewFixture, observeActivePhoto:true}],
   ['private Picker review adds new items and explicitly compares overlaps', async ({page,fixture}) => {
     const remote=await page.context().newPage(),control=pickerReviewFixture.calls;
     await page.context().route('https://photos.google.com/picker/fixture/autoclose',route=>route.fulfill({status:200,contentType:'text/html',body:'<h1>Fixture Picker</h1>'}));
@@ -12389,6 +12430,12 @@ async function main() {
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if (process.env.LUMINA_TEST_ONLY_GOOGLE_REVIEW === '1') {
+      const names=new Set(['reviewed Google selection discloses unchecked manual feeds','private Picker review adds new items and explicitly compares overlaps']);
+      const selected=galleryCases.filter(([name])=>names.has(name));assert.equal(selected.length,names.size);
+      for (const [name,run,photos,options] of selected) {await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);}
+      return;
+    }
     if (process.env.LUMINA_SLIDESHOW_CASE) {
       for (const [name, run, photos, options] of [...cases, ...galleryCases].filter(([name]) => name.includes(process.env.LUMINA_SLIDESHOW_CASE))) { await withFixture(browser, run, photos, options); console.log(`PASS: ${name}`); }
       return;

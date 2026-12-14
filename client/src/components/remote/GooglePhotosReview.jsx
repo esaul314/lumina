@@ -75,20 +75,22 @@ export default function GooglePhotosReview({ socket }) {
       const picker = new URL(result.pickerUrl);
       if (!result.ok || picker.origin !== 'https://photos.google.com' || picker.username || picker.password || popup.closed) throw new Error('Picker unavailable');
       popup.opener = null; popup.location.replace(picker.href); owner.popup = null;
-      setView({phase:'selecting'});
+      setView({phase:'selecting',manualFeedInventory:result.manualFeedInventory,acknowledgeUnknownManualFeeds:false});
     } catch { close('The Google selection could not start. Try again.'); }
   };
   const saveNew = async () => {
-    const owner=current.current;if (!owner) return;
-    setView({phase:'saving-new'});
-    const result=await send(owner,'google-photos-review-confirm-new-batch',[],75000,'batch');
+    const owner=current.current, unconfigured=view.manualFeedInventory === 'unconfigured';
+    if (!owner || (unconfigured && !view.acknowledgeUnknownManualFeeds)) return;
+    setView(previous=>({...previous,phase:'saving-new'}));
+    const options=unconfigured ? [{acknowledgeUnknownManualFeeds:true}] : [];
+    const result=await send(owner,'google-photos-review-confirm-new-batch',options,75000,'batch');
     if (!result) return;
     if (result.transportFailure || result.uncertain || typeof result.ok !== 'boolean' || (result.ok && !validBatch(result))) {
       setView({phase:'uncertain'}); return;
     }
-    if (!validBatch(result)) { setView({phase:'selecting',notice:'Selection is not ready or its owners are unavailable. Finish selecting, then try again.'}); return; }
-    setView({phase:'list',remaining:[...result.reviewIndexes],addedCount:result.addedCount,
-      nonPhotoCount:result.nonPhotoCount,localStatus:result.localStatus,feedStatus:result.feedStatus});
+    if (!validBatch(result)) { setView(previous=>({...previous,phase:'selecting',notice:'Selection is not ready or its owners are unavailable. Finish selecting, then try again.'})); return; }
+    setView(previous=>({...previous,phase:'list',remaining:[...result.reviewIndexes],addedCount:result.addedCount,
+      nonPhotoCount:result.nonPhotoCount,localStatus:result.localStatus,feedStatus:result.feedStatus}));
   };
   const preview = async () => {
     const owner=current.current,index=view.remaining?.[0];
@@ -144,11 +146,18 @@ export default function GooglePhotosReview({ socket }) {
     {view.notice && <p role="status">{view.notice}</p>}
     {view.phase === 'idle' && <button type="button" onClick={start}>Choose photos with review</button>}
     {busy && <p role="status">{view.phase === 'opening' ? 'Opening Google Photos…' : view.phase === 'loading-preview' ? 'Loading comparison…' : 'Saving selection…'}</p>}
-    {view.phase === 'selecting' && <button type="button" onClick={saveNew}>Finished choosing photos</button>}
+    {view.phase === 'selecting' && <>
+      {view.manualFeedInventory === 'unconfigured' && <>
+        <p>Manual feeds are not configured, so Lumina cannot check old manual-feed references. If an old feed store is reattached later, a matching reference could point to a selected photo.</p>
+        <label><input type="checkbox" checked={view.acknowledgeUnknownManualFeeds === true} onChange={event=>setView(previous=>({...previous,acknowledgeUnknownManualFeeds:event.target.checked}))} /> I understand old manual-feed references cannot be checked.</label>
+      </>}
+      <button type="button" disabled={view.manualFeedInventory === 'unconfigured' && !view.acknowledgeUnknownManualFeeds} onClick={saveNew}>Finished choosing photos</button>
+    </>}
     {view.phase === 'list' && <>
-      <p>{view.addedCount} new {view.addedCount === 1 ? 'photo' : 'photos'} recorded. {view.localStatus === 'pending' ? 'Downloads are pending.' : view.localStatus === 'unavailable' ? 'Downloads could not be started.' : ''}
+      <p>{view.addedCount} {view.manualFeedInventory === 'unconfigured' ? `${view.addedCount === 1 ? 'photo' : 'photos'} with no known local history` : view.addedCount === 1 ? 'new photo' : 'new photos'} recorded. {view.localStatus === 'pending' ? 'Downloads are pending.' : view.localStatus === 'unavailable' ? 'Downloads could not be started.' : ''}
         {' '}{view.nonPhotoCount} non-photo {view.nonPhotoCount === 1 ? 'item' : 'items'} skipped.
         {' '}{view.feedStatus === 'announced' ? 'An active-feed update was sent.' : view.feedStatus === 'unavailable' ? 'The active-feed update was not confirmed; reload or reselect it.' : ''}</p>
+      {view.manualFeedInventory === 'unconfigured' && view.remaining.length > 0 && <p>Existing overlaps remain unchanged; association requires checking manual-feed references.</p>}
       {view.remaining.length ? <><p>{view.remaining.length} {view.remaining.length === 1 ? 'selection needs' : 'selections need'} review.</p>
         <button type="button" onClick={preview}>Review selection {view.remaining[0]+1}</button>
         <button type="button" onClick={() => skip('Selection skipped; existing data was unchanged.')}>Skip this selection</button></>
@@ -162,7 +171,10 @@ export default function GooglePhotosReview({ socket }) {
           : !view.comparison.canRecover && <p>The existing image is unavailable; this selection cannot be associated here.</p>}
       </div>
       {view.comparison.localConflict && <p>A saved local collection may refer to this Google photo. Linking it here is unavailable; skip to leave both owners unchanged.</p>}
-      {view.comparison.rowless && !view.comparison.localConflict && <p>No prior Google source record exists. Associating creates a pending record; undo can remove it only while that record remains unchanged. Existing files, notes and feed references are preserved.</p>}
+      {view.comparison.rowless && !view.comparison.localConflict && (view.comparison.canAssociate || view.comparison.canRecover)
+        && <p>No prior Google source record exists. Associating creates a pending record; undo can remove it only while that record remains unchanged. Existing files, notes and feed references are preserved.</p>}
+      {view.comparison.rowless && !view.comparison.localConflict && !view.comparison.canAssociate && !view.comparison.canRecover
+        && <p>No prior Google source record exists; association is unavailable for this selection.</p>}
       {view.comparison.commentPresent && <p>A private note already exists for this selection.</p>}
       {view.comparison.memberships.map((item,index)=><p key={index}>Referenced by {item.name}, position {item.position}{item.playbackEnabled === false ? ' (playback off)' : ''}.</p>)}
       {view.comparison.canAssociate && <button type="button" onClick={associate}>Associate with existing photo</button>}

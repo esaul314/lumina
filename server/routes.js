@@ -1182,15 +1182,18 @@ module.exports = function configureRoutes({
     socket.on('google-photos-review-start', async (requestId, acknowledge) => {
       if (typeof acknowledge !== 'function' || typeof requestId !== 'string'
         || !/^[0-9a-f-]{36}$/i.test(requestId)) return;
-      if (![withManualReferenceInventory,readPhotoCommentForReview,readPhotoCommentKeysForReview,
-        readLocalGoogleIdsForReview,readGoogleForReview].every(owner => typeof owner === 'function')) {
+      const unconfigured = withManualReferenceInventory == null;
+      if ((!unconfigured && typeof withManualReferenceInventory !== 'function')
+        || ![readPhotoCommentForReview,readPhotoCommentKeysForReview,readLocalGoogleIdsForReview,readGoogleForReview]
+          .every(owner => typeof owner === 'function')) {
         acknowledge({ok:false,reason:'review-unavailable'}); return;
       }
       if (review) { acknowledge({ok:false,message:'Finish or cancel the current review first.'}); return; }
       // ponytail: observe existing owners before opening Google; publication rechecks them.
       let active = true, invoked = false, admitted;
       try {
-        admitted = withManualReferenceInventory(inventory => {
+        if (unconfigured) { readReviewProtectedIds(); invoked = true; admitted = true; }
+        else admitted = withManualReferenceInventory(inventory => {
           if (!active || invoked || !inventory || inventory.status !== 'available' || inventory.complete !== true
             || !Array.isArray(inventory.googleIds) || inventory.googleIds.some(id => typeof id !== 'string')) throw new Error('Review unavailable.');
           invoked = true; readReviewProtectedIds(); return true;
@@ -1215,7 +1218,7 @@ module.exports = function configureRoutes({
           return;
         }
         const pickerUrl = pickerAutocloseUrl(session);
-        acknowledge({ok:true,pickerUrl});
+        acknowledge({ok:true,pickerUrl,...(unconfigured ? {manualFeedInventory:'unconfigured'} : {})});
       } catch {
         if (review === current) { clearReview(current); if (socket.connected) acknowledge({ok:false,message:'Review could not start.'}); }
       }
@@ -1347,14 +1350,19 @@ module.exports = function configureRoutes({
 
     // Explicitly save only selected items with no observed legacy owners.
     // One provider listing and one cache rename serve the whole selection.
-    socket.on('google-photos-review-confirm-new-batch', async (requestId, acknowledge) => {
+    socket.on('google-photos-review-confirm-new-batch', async (requestId, options, acknowledge) => {
+      if (typeof options === 'function') { acknowledge = options; options = {}; }
       if (typeof acknowledge !== 'function') return;
-      const current = review;
+      const current = review, unconfigured = withManualReferenceInventory == null;
       if (!current || current.requestId !== requestId || !reviewIsCurrent(current) || current.busy
-        || !current.sessionId || current.retainSession || typeof withManualReferenceInventory !== 'function'
+        || !current.sessionId || current.retainSession || (!unconfigured && typeof withManualReferenceInventory !== 'function')
         || typeof readPhotoCommentKeysForReview !== 'function' || typeof readLocalGoogleIdsForReview !== 'function') {
         if (current && !reviewIsCurrent(current)) clearReview(current);
         acknowledge({ok:false,message:'Review is unavailable or has expired.'}); return;
+      }
+      // Unknown feed references are not the same as an empty inventory.
+      if (unconfigured && options?.acknowledgeUnknownManualFeeds !== true) {
+        acknowledge({ok:false,reason:'manual-feeds-unchecked'}); return;
       }
       current.busy = true;
       current.selection = null;
@@ -1366,13 +1374,13 @@ module.exports = function configureRoutes({
             if (!reviewIsCurrent(current) || saved || attempted) throw new Error('Review unavailable.');
             let active = true, invoked = false, admitted;
             try {
-              admitted = withManualReferenceInventory(inventory => {
-                if (!active || invoked || !inventory || inventory.status !== 'available' || inventory.complete !== true
-                  || !Array.isArray(inventory.googleIds) || inventory.googleIds.some(id => typeof id !== 'string')) {
+              const publish = inventory => {
+                if (!active || invoked || (!unconfigured && (!inventory || inventory.status !== 'available' || inventory.complete !== true
+                  || !Array.isArray(inventory.googleIds) || inventory.googleIds.some(id => typeof id !== 'string')))) {
                   throw new Error('Review inventory unavailable.');
                 }
                 invoked = true;
-                const protectedIds = new Set([...inventory.googleIds,...readReviewProtectedIds()]);
+                const protectedIds = new Set([...(inventory?.googleIds ?? []),...readReviewProtectedIds()]);
                 // A thrown error after this point may follow the atomic rename.
                 const retained = current.retainSession;
                 attempted = true; current.retainSession = true;
@@ -1387,7 +1395,8 @@ module.exports = function configureRoutes({
                 overlaps = new Map(saved.reviewIndexes.map(index => [index,items[index].id]));
                 if (!saved.rows.length) { attempted = false; current.retainSession = retained; }
                 return saved;
-              });
+              };
+              admitted = unconfigured ? publish(null) : withManualReferenceInventory(publish);
             } finally { active = false; }
             if (admitted && typeof admitted.then === 'function') {
               Promise.resolve(admitted).catch(() => {}); throw new Error('Review admission unavailable.');

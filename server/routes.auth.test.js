@@ -103,7 +103,9 @@ async function withAuthServer(run, {
       startReview: requestId => new Promise(resolve => invoke('google-photos-review-start',requestId,resolve)),
       previewReview: (requestId,index) => new Promise(resolve => invoke('google-photos-review-preview',requestId,index,resolve)),
       confirmExisting: (requestId,index,missing=false) => new Promise(resolve => invoke('google-photos-review-confirm-existing',requestId,index,missing,resolve)),
-      confirmNewBatch: requestId => new Promise(resolve => invoke('google-photos-review-confirm-new-batch',requestId,resolve)),
+      confirmNewBatch: (requestId,options) => new Promise(resolve => options === undefined
+        ? invoke('google-photos-review-confirm-new-batch',requestId,resolve)
+        : invoke('google-photos-review-confirm-new-batch',requestId,options,resolve)),
       cancelReview: requestId => new Promise(resolve => invoke('google-photos-review-cancel',requestId,resolve)),
       disconnect: () => { socket.connected = false; invoke('disconnect'); }
     };
@@ -1372,16 +1374,22 @@ test('uncertain credential login fails closed with sanitized recovery guidance',
   }, {authUrlImpl: () => { const error = new Error('private'); error.code = 'GOOGLE_CREDENTIALS_UNCERTAIN'; throw error; }});
 });
 
-test('review start requires a feed owner before opening a provider session',async()=>{
+test('review start checks known owners with or without configured manual feeds',async()=>{
   await withAuthServer(async f=>{
-    const result=await f.connect().startReview(recoveryRequest);
-    assert.deepEqual(result,{ok:false,reason:'review-unavailable'});
-    assert.equal(f.calls.picker,0,'no provider session is created for an unavailable review');
+    const client=f.connect(),result=await client.startReview(recoveryRequest);
+    assert.equal(result.ok,true);assert.equal(result.manualFeedInventory,'unconfigured');
+    assert.equal(f.calls.picker,1);await client.cancelReview(recoveryRequest);
   });
+  await withAuthServer(async f=>{
+    assert.deepEqual(await f.connect().startReview(recoveryRequest),{ok:false,reason:'review-unavailable'});
+    assert.equal(f.calls.picker,0,'unavailable local owners do not open Google');
+  },{reviewKeys:()=>null});
   const inventory=callback=>callback({status:'available',complete:true,googleIds:[],localIds:[]},
     {list:()=>({complete:true,feeds:[]}),read:()=>null});
   await withAuthServer(async f=>{
-    assert.equal((await f.connect().startReview(recoveryRequest)).ok,true);assert.equal(f.calls.picker,1);
+    const client=f.connect(),started=await client.startReview(recoveryRequest);
+    assert.equal(started.ok,true);assert.equal(started.manualFeedInventory,undefined);assert.equal(f.calls.picker,1);
+    await client.cancelReview(recoveryRequest);
   },{referenceInventory:inventory});
 });
 
@@ -1461,7 +1469,7 @@ test('private Picker existing confirmation is explicit, selected-only and revali
     const old={id:'fixture-id',googleBaseUrl:'https://lh3.googleusercontent.com/old',rating:4};
     await withReviewAuthServer(async f=>{
       const client=f.connect(),other=f.connect(),started=await client.startReview(recoveryRequest);
-      if (mode==='unconfigured') {assert.deepEqual(started,{ok:false,reason:'review-unavailable'});assert.equal(f.calls.picker,0);return;}
+      if (mode==='unconfigured') {assert.equal(started.ok,true);assert.equal(started.manualFeedInventory,'unconfigured');}
       const preview=await client.previewReview(recoveryRequest,0);assert.equal(preview.ok,true);
       assert.doesNotMatch(JSON.stringify(preview),/picker-session|googleusercontent|fixture-id|PRIVATE_NOTE|localDigest/);
       changed=true;
@@ -1637,6 +1645,60 @@ test('private new-only batch returns counts, protects notes and feeds, and does 
     }});
 });
 
+test('unconfigured reviewed batch requires explicit unknown-feed acknowledgement and protects known owners',()=>{
+  const items=[{id:'FRESH'},{id:'NOTE'},{id:'LOCAL'},{id:'VIDEO'}];
+  return withReviewAuthServer(async f=>{
+    const a=f.connect(),b=f.connect(),started=await a.startReview(recoveryRequest);
+    assert.equal(started.manualFeedInventory,'unconfigured');
+    assert.equal((await b.confirmNewBatch(recoveryRequest,{acknowledgeUnknownManualFeeds:true})).ok,false);
+    for (const options of [undefined,{}, {acknowledgeUnknownManualFeeds:false}, {acknowledgeUnknownManualFeeds:'true'}]) {
+      assert.deepEqual(await a.confirmNewBatch(recoveryRequest,options),{ok:false,reason:'manual-feeds-unchecked'});
+    }
+    assert.equal(f.calls.reviewBatches.length,0);assert.equal(f.calls.reviewBatchAppends.length,0);assert.equal(f.calls.reviewDownloads.length,0);
+    const result=await a.confirmNewBatch(recoveryRequest,{acknowledgeUnknownManualFeeds:true});
+    assert.deepEqual(result,{ok:true,addedCount:1,reviewIndexes:[1,2],nonPhotoCount:1,localStatus:'pending',feedStatus:'not-selected'});
+    assert.doesNotMatch(JSON.stringify(result),/FRESH|NOTE|LOCAL|VIDEO|PRIVATE/);
+    assert.equal(f.calls.reviewBatches.length,1);assert.equal(f.calls.reviewBatchAppends.length,1);
+    assert.deepEqual([...f.calls.reviewBatchAppends[0].protectedIds].sort(),['LOCAL','NOTE']);
+    assert.deepEqual(f.calls.reviewDownloads[0].options,{preserveExisting:true});
+    assert.equal((await a.confirmNewBatch(recoveryRequest,{acknowledgeUnknownManualFeeds:true})).ok,false);
+    await a.cancelReview(recoveryRequest);assert.deepEqual(b.events,[]);
+  },{referenceInventory:null,reviewKeys:()=>new Set(['google:NOTE']),reviewLocalIds:()=>new Set(['LOCAL']),
+    reviewBatch:async (_session,{observeSelected})=>observeSelected(items),
+    reviewBatchAppend:(_items,_session,_epoch,protectedIds)=>{
+      assert.deepEqual([...protectedIds].sort(),['LOCAL','NOTE']);
+      return {rows:[{id:'FRESH'}],reviewIndexes:[1,2],nonPhotos:1};
+    }});
+});
+
+test('unconfigured reviewed batch preserves real fixture rows, files and known owners',async()=>{
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-review-unconfigured-'));
+  const cache=path.join(directory,'cache.json'),media=path.join(directory,'google_photos_media');
+  fs.mkdirSync(media);
+  const old={id:'CACHED',url:'/api/google-photos/media/CACHED',custom:{untouched:true}};
+  fs.writeFileSync(cache,JSON.stringify([old]));fs.writeFileSync(path.join(media,'FILE.jpg'),'old synthetic image');
+  const before=fs.readFileSync(cache);
+  const service=syntheticGoogleExchange(()=>assert.fail('no provider access'),undefined,undefined,fs,cache,
+    {NODE_ENV:'isolated-review-fixture'}).service;
+  const photo=id=>({id,type:'PHOTO',mediaFile:{baseUrl:`https://lh3.googleusercontent.com/${id}`,mimeType:'image/jpeg'}});
+  const items=['NEW','CACHED','FILE','NOTE','LOCAL'].map(photo).concat([{id:'VIDEO',type:'VIDEO'}]);
+  try {
+    await withReviewAuthServer(async f=>{
+      const client=f.connect();assert.equal((await client.startReview(recoveryRequest)).manualFeedInventory,'unconfigured');
+      assert.equal((await client.confirmNewBatch(recoveryRequest)).reason,'manual-feeds-unchecked');
+      assert.deepEqual(fs.readFileSync(cache),before);
+      const result=await client.confirmNewBatch(recoveryRequest,{acknowledgeUnknownManualFeeds:true});
+      assert.deepEqual(result,{ok:true,addedCount:1,reviewIndexes:[1,2,3,4],nonPhotoCount:1,localStatus:'pending',feedStatus:'not-selected'});
+      const rows=JSON.parse(fs.readFileSync(cache,'utf8'));
+      assert.deepEqual(rows[0],old);assert.equal(rows[1].id,'NEW');assert.equal(rows.length,2);
+      assert.equal(fs.readFileSync(path.join(media,'FILE.jpg'),'utf8'),'old synthetic image');
+      await client.cancelReview(recoveryRequest);
+    },{referenceInventory:null,reviewKeys:()=>new Set(['google:NOTE']),reviewLocalIds:()=>new Set(['LOCAL']),
+      reviewBatch:async (_session,{observeSelected})=>observeSelected(items),
+      reviewBatchAppend:(...args)=>service.appendReviewedNewMediaItems(...args)});
+  } finally {fs.rmSync(directory,{recursive:true,force:true});}
+});
+
 test('reviewed new batch announces a selected Google feed without hiding refresh failure', async () => {
   for (const fail of [false,true]) {
     let rows=[],broadcasts=0;
@@ -1713,7 +1775,7 @@ test('batch overlap review rejects a reordered provider selection',()=>{
 });
 
 test('private new-only batch fails closed on missing owners and uncertain publication',async()=>{
-  for(const mode of ['missing-feed-owner','bad-notes','async-inventory','uncertain']) {
+  for(const mode of ['bad-notes','async-inventory','uncertain']) {
     const inventory=callback=>mode==='async-inventory'
       ? Promise.resolve().then(()=>callback({status:'available',complete:true,googleIds:[]},{}))
       : callback({status:'available',complete:true,googleIds:[]},{});
@@ -1729,7 +1791,7 @@ test('private new-only batch fails closed on missing owners and uncertain public
       if(mode==='uncertain') assert.equal((await a.confirmNewBatch(recoveryRequest)).ok,false);
       await a.cancelReview(recoveryRequest);await new Promise(resolve=>setImmediate(resolve));
       assert.equal(f.calls.reviewDeletes.length,mode==='uncertain'?0:1);
-    },{referenceInventory:mode==='missing-feed-owner'?null:inventory,
+    },{referenceInventory:inventory,
       reviewKeys:()=>mode==='bad-notes'?null:new Set(),
       reviewBatchAppend:()=>{throw new Error('PRIVATE uncertain');}});
   }
