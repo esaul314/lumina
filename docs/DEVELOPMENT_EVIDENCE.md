@@ -50,9 +50,13 @@ Picker refresh updates only its unambiguous raw row and preserves unrelated rows
 Before fetching a missing local image, a point-in-time raw identity check refuses
 ambiguous or unreadable cached identities. Without manual feeds, already-present
 local bytes remain readable; configured manual feeds check identity earlier.
+Automatic metadata reports and direct edits use the same raw-row owner in both
+configurations: unrelated cache rows remain. An ambiguous automatic report skips
+persistence with a warning but still announces its in-memory update; strict edits
+remain refused.
 Playback still hides unavailable and duplicate rows in its projection. Legacy
-import/edit writers can still normalize data; this is not durable identity or
-independent-writer fencing.
+import and other cache writers can still normalize data; this is not durable
+identity or independent-writer fencing.
 
 ## Runtime dependency handoff for collection preservation
 
