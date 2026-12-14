@@ -1943,7 +1943,8 @@ function pickerSelectionIsNew(ids, rows, protectedIds) {
 }
 
 /** Append selected items with no observed legacy owner in one cache publication.
- * `protectedIds` is the caller's complete, synchronous comment/feed inventory.
+ * `protectedIds` is the caller's synchronous inventory of known owners; an
+ * unconfigured feed inventory is unknown and must be disclosed by the caller.
  * Existing rows/files and protected IDs are left for individual review. No
  * cleanup or download occurs here. Independent writers are not fenced.
  * @param {any[]} items @param {string} sessionId @param {number} ownerEpoch
@@ -2542,7 +2543,7 @@ async function getPickerReviewPreview(sessionId, index, {signal,observeSelected}
  * Authenticated requests use the existing token only for trusted Google media hosts.
  * A batch captures its authorization epoch; stale responses and later rows are
  * discarded after an account or credential change, without cancelling transport.
- * In manual-feed mode, a fresh source and local-file observation must still
+ * In manual-feed or preserve-existing mode, fresh source and local-file observations must still
  * match at publication; this relies on cooperating writers and is not cross-process CAS.
  *
  * @param {ReadonlyArray<{id?: unknown, googleBaseUrl?: string} | null | undefined>} items Untrusted selected media; valid later items still run.
@@ -2557,7 +2558,8 @@ const downloadSyncMediaItems = async (items, priorityIds = new Set(), { preserve
   console.log(`Google Photos Service: Starting background download of ${items.length} media items...`);
   // ponytail: prioritize fresh Picker URLs before they expire without a job queue.
   const mediaOwner = googleAuthorizationEpoch;
-  const manual = Boolean(process.env.LUMINA_MANUAL_FEEDS_DIR);
+  // ponytail: reviewed additions reuse source checks without a second owner.
+  const observesSource = Boolean(process.env.LUMINA_MANUAL_FEEDS_DIR) || preserveExisting;
   const queue = priorityIds.size ? [...items.filter(item => priorityIds.has(item?.id)), ...items.filter(item => !priorityIds.has(item?.id))] : items;
   for (const item of queue) {
     try {
@@ -2565,32 +2567,32 @@ const downloadSyncMediaItems = async (items, priorityIds = new Set(), { preserve
       const id = item?.id;
       const filePath = getLocalMediaFilePath(id);
       assertLocalMediaPath(filePath);
-      const file = manual ? observeDownloadFile(id) : null;
-      if (manual) {
+      const file = observesSource ? observeDownloadFile(id) : null;
+      if (observesSource) {
         if (file.status === 'unavailable' || file.status === 'nonempty' || (preserveExisting && file.status !== 'absent')) continue;
       } else if (fs.existsSync(filePath) && (preserveExisting || withLocalMediaFile(filePath, fs.constants.O_RDONLY, fd => fs.fstatSync(fd).size > 0))) continue;
-      const source = manual ? readDownloadSource(id) : null;
-      if (manual && (!source || hasGoogleSourceUndo(source) || !sameCachedSource(source, item))) continue;
+      const source = observesSource ? readDownloadSource(id) : null;
+      if (observesSource && (!source || hasGoogleSourceUndo(source) || !sameCachedSource(source, item))) continue;
       const stillOwned = () => {
         const current = readDownloadSource(id);
         return current && !hasGoogleSourceUndo(current) && sameCachedSource(source, current) && sameDownloadFile(file, observeDownloadFile(id));
       };
-      const url = buildGooglePhotoContentUrl(manual ? source.googleBaseUrl : item?.googleBaseUrl);
+      const url = buildGooglePhotoContentUrl(observesSource ? source.googleBaseUrl : item?.googleBaseUrl);
       if (!url) continue;
       const requiresAuth = !id.startsWith('MOCK_');
       if (requiresAuth && !isTrustedGoogleMediaUrl(url)) continue;
       if (requiresAuth) assertMediaOwner(mediaOwner);
       const token = requiresAuth ? await getValidToken() : null;
       if (requiresAuth) assertMediaOwner(mediaOwner);
-      if (manual && !stillOwned()) continue;
+      if (observesSource && !stillOwned()) continue;
       const media = await fetchMediaContent(url, requiresAuth ? { Authorization: `Bearer ${token}` } : {});
       if (requiresAuth) assertMediaOwner(mediaOwner);
-      if (!media.ok || (manual && !stillOwned())) continue;
+      if (!media.ok || (observesSource && !stillOwned())) continue;
       const assertCurrent = () => {
         if (requiresAuth) assertMediaOwner(mediaOwner);
-        if (manual && !stillOwned()) throw new Error('Google media source or local file changed.');
+        if (observesSource && !stillOwned()) throw new Error('Google media source or local file changed.');
       };
-      const exclusive = preserveExisting || (manual && file.status === 'absent');
+      const exclusive = preserveExisting || (observesSource && file.status === 'absent');
       const written = exclusive
         ? await writeNewLocalMediaFile(filePath, media.buffer, assertCurrent)
         : writeLocalMediaFile(filePath, media.buffer);

@@ -54,6 +54,11 @@ Automatic metadata reports and direct edits use the same raw-row owner in both
 configurations: unrelated cache rows remain. An ambiguous automatic report skips
 persistence with a warning but still announces its in-memory update; strict edits
 remain refused.
+Reviewed additions also work without configured manual feeds after an explicit
+acknowledgement that older feed references cannot be checked. Known local items,
+notes and cached rows remain protected; existing overlaps are not associated in
+that mode. A later reattached feed may contain references that were unknowable at
+import. Preserve-existing downloads recheck their source before publication.
 Playback still hides unavailable and duplicate rows in its projection. Legacy
 import and other cache writers can still normalize data; this is not durable
 identity or independent-writer fencing.
