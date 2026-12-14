@@ -7748,6 +7748,7 @@ async function runGalleryManualFeeds(browser) {
       const savedRow=rows.pop();
       await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
       await expect(feed.getByRole('status')).toContainText('2 of 3 references resolved. Missing: 1');
+      await expect(feed.getByRole('status')).toContainText('the feed is unavailable for a fresh playback selection');
       const issueSummary=feed.getByText('Unresolved reference positions',{exact:true});
       await issueSummary.focus();await remote.keyboard.press('Enter');
       let issues=feed.getByRole('list',{name:'Unresolved reference positions'});
@@ -7775,6 +7776,7 @@ async function runGalleryManualFeeds(browser) {
       rows.push(savedRow, {...savedRow});
       await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
       await expect(feed.getByRole('status')).toContainText('2 of 3 references resolved. Missing: 0 · ambiguous: 1');
+      await expect(feed.getByRole('status')).toContainText('the feed is unavailable for a fresh playback selection');
       await feed.getByText('Unresolved reference positions',{exact:true}).click();
       issues=feed.getByRole('list',{name:'Unresolved reference positions'});
       await expect(issues).toContainText('Position 2 · Google · ambiguous');
