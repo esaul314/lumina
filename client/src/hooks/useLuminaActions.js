@@ -44,12 +44,21 @@ const describeCrop = ({ cropPercent, cropPositionY, title }) =>
   describePhotoEdit(title, cropPercent !== undefined ? `zoom ${cropPercent}%` : `vertical position ${cropPositionY}%`);
 const selectionPrecondition = expectedSelection => expectedSelection !== undefined ? { expectedSelection } : {};
 
-export function useLuminaActions(setState) {
+export function useLuminaActions(setState, socket) {
   const [photoEditFailures, setPhotoEditFailures] = useState([]);
   const nextPhotoEditId = useRef(0);
   const refreshState = async () => {
     const snapshot = await getStateSnapshot();
     setState(normalizeSnapshotResponse(snapshot));
+  };
+  const navigate = async advance => {
+    await advance();
+    // ponytail: connected navigation uses the ordered socket snapshot, not a stale GET.
+    if (socket?.connected) { socket.emit('request-state-sync'); return; }
+    const snapshot = await getStateSnapshot();
+    // If the socket reconnected during the read, its current snapshot wins.
+    if (socket?.connected) socket.emit('request-state-sync');
+    else setState(normalizeSnapshotResponse(snapshot));
   };
 
   const applySnapshotPatch = (updater) => {
@@ -247,18 +256,8 @@ export function useLuminaActions(setState) {
         applyStateResponse(nextState);
       });
     },
-    triggerNext: () => {
-      void runAction(async () => {
-        await nextPhoto();
-        await refreshState();
-      });
-    },
-    triggerPrev: () => {
-      void runAction(async () => {
-        await prevPhoto();
-        await refreshState();
-      });
-    },
+    triggerNext: () => { void runAction(() => navigate(nextPhoto)); },
+    triggerPrev: () => { void runAction(() => navigate(prevPhoto)); },
     changeScaleMode: (value, observedState) => saveLayoutPreference('scaleMode', value, observedState),
     toggleSplitPortrait: (value, observedState) => saveLayoutPreference('splitPortrait', value, observedState),
     changeSplitCrop: (value, observedState) => saveLayoutPreference('splitCropPercent', value, observedState),
@@ -320,5 +319,5 @@ export function useLuminaActions(setState) {
         return { success: false };
       }
     }
-  }), [setState, photoEditFailures]);
+  }), [setState, socket, photoEditFailures]);
 }

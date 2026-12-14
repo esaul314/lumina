@@ -20,12 +20,48 @@ const currentValue = (observation, field) => {
   return ({null:'unrated', unchanged:'mixed or unknown', true:'permanent', false:'not permanent'})[value] ?? value;
 };
 const validValue = (field, value) => field === 'rating' ? validScore(value) : ['true','false'].includes(value);
+const confirmsOccurrence = (row, field, value) => {
+  if (field === 'loved') return row.membership === value;
+  return value === 'null' ? row.scoreState === 'unrated'
+    : row.scoreState === 'scored' && row.savedScore === Number(value);
+};
 const confirmsValue = (current, expected, field, value) => current.editable && current.count === expected.count
   && current.expected.owners === expected.expected.owners && current.count > 0 && current.count <= LIMIT
-  && current.occurrences.every(row => field === 'loved' ? row.membership === value
-    : value === 'null' ? row.scoreState === 'unrated' : row.scoreState === 'scored' && row.savedScore === Number(value));
+  && current.occurrences.every(row => confirmsOccurrence(row,field,value));
 
-// One bounded review and one sequential pass; no batch store, background job or replay.
+const phaseLabels = {
+  reviewing:'Reviewing saved curation…', applying:'Applying reviewed changes…',
+  done:'Batch stopped or finished. Review each result below.'
+};
+const batchMessage = (view, selectionChanged) => {
+  if (view.phase === 'stopped') return view.target
+    ? 'Review stopped; earlier batch results remain. No changes were made by this review.'
+    : 'Review stopped; no changes were made.';
+  return phaseLabels[view.phase] ?? (selectionChanged
+    ? 'Selection changed. Review again before applying.' : 'Review the results below before applying.');
+};
+const rowLabels = {
+  waiting:'Not attempted', protected:'Skipped · curation draft or save in progress',
+  unsupported:'Skipped · not safely editable or over 20 copies', unavailable:'Review unavailable',
+  saved:'Saved', reported:'Previously reported saved · Saved outcome not rechecked',
+  matching:'Matched when reviewed · not retried', conflict:'Conflict · not saved',
+  unconfirmed:'Unconfirmed · review before retrying'
+};
+const batchRowLabel = (row, phase, field) => {
+  if (row.status === 'ready') return phase === 'done' ? 'Not attempted in this apply pass'
+    : `Ready · ${row.observed.count} local copies · current ${currentValue(row.observed,field)}`;
+  if (row.status === 'needs-review') return previousOutcomeLabels[row.previousOutcome] ?? 'Not confirmed saved · review required';
+  if (row.status === 'conflict' && row.previousOutcome === 'unconfirmed') return 'This attempt conflicted · an earlier save may have applied';
+  return rowLabels[row.status] ?? row.status;
+};
+const replaceRow = (rows, index, next) => rows.map((row, position) => position === index ? next : row);
+const isConfirmedConflict = (error, url) => {
+  if (error.status !== 409) return false;
+  try { readCurationResult(error.payload?.latest, url); return true; }
+  catch { return false; }
+};
+
+// Ordered effects allow Stop to prevent later requests; no background job or replay.
 export default function BatchRating({items: selection, session, active, onUpdated}) {
   const [recovered,setRecovered] = useState(null);
   const [storageNotice,setStorageNotice] = useState('');
@@ -44,13 +80,23 @@ export default function BatchRating({items: selection, session, active, onUpdate
   const changed = key => selectionKey(itemsRef.current) !== key;
   const invalidate = url => setEntries(current => current.map(entry => entry.url === url
     ? {...entry,settlement:(entry.settlement ?? 0) + 1} : entry));
+  const reviewRow = async (row, target) => {
+    if (hasPendingWork(entriesRef.current, row.url)) return {...row,status:'protected'};
+    try {
+      const observed = readCurationResult(await getPhotoCuration(row.url), row.url);
+      const editable = observed.editable && observed.count > 0 && observed.count <= LIMIT;
+      if (!editable) return {...row,observed,status:'unsupported'};
+      const matching = target && confirmsValue(observed,observed,target.field,target.value);
+      return {...row,observed,status:matching ? 'matching' : 'ready'};
+    } catch { return {...row,status:'unavailable'}; }
+  };
   const review = async (remaining = false) => {
     if (busy.current || !items.length || items.length > LIMIT) return;
     if (remaining && (!['done','stopped'].includes(view?.phase) || !view.target || changed(view.key)
       || view.target.field !== field || view.target.value !== value)) return;
     busy.current = true; stop.current = false;
     const key = selectionKey(items), target = remaining ? view.target : undefined;
-    const rows = remaining ? view.rows.map(row => alreadyAccountedFor(row.status) ? {...row}
+    let rows = remaining ? view.rows.map(row => alreadyAccountedFor(row.status) ? {...row}
       : {...row,previousOutcome:reportOutcome(row),status:'needs-review'})
       : items.map(({url,title}) => ({url,title,status:'waiting'}));
     update({phase:'reviewing',key,target,rows:[...rows]});
@@ -58,16 +104,8 @@ export default function BatchRating({items: selection, session, active, onUpdate
       for (const [index,row] of rows.entries()) {
         if (stop.current || changed(key) || !mounted.current) break;
         if (!['waiting','needs-review'].includes(row.status)) continue;
-        if (hasPendingWork(entriesRef.current,row.url)) rows[index] = {...row,status:'protected'};
-        else {
-          try {
-            const observed = readCurationResult(await getPhotoCuration(row.url), row.url);
-            const editable = observed.editable && observed.count > 0 && observed.count <= LIMIT;
-            const matching = editable && target && confirmsValue(observed,observed,target.field,target.value);
-            rows[index] = {...row, observed, status:matching ? 'matching' : editable ? 'ready' : 'unsupported'};
-          } catch { rows[index] = {...row,status:'unavailable'}; }
-        }
-        update({phase:'reviewing',key,target,rows:[...rows]});
+        rows = replaceRow(rows, index, await reviewRow(row, target));
+        update({phase:'reviewing',key,target,rows});
       }
       const stopped = stop.current || changed(key) || !mounted.current;
       update({phase:stopped ? 'stopped' : 'ready',key,target,rows:[...rows]});
@@ -76,32 +114,31 @@ export default function BatchRating({items: selection, session, active, onUpdate
   const apply = async () => {
     if (busy.current || view?.phase !== 'ready' || changed(view.key) || !validValue(field,value)
       || view.target && (view.target.field !== field || view.target.value !== value)) return;
-    const key=view.key, rows=view.rows.map(row=>({...row})), target={field,value};
+    const key=view.key, target={field,value};
+    let rows=view.rows.map(row=>({...row}));
     const patch = field === 'rating' ? {rating: value === 'null' ? null : Number(value)} : {loved: value === 'true'};
     if (!rows.some(row=>row.status==='ready')) return;
     busy.current=true;stop.current=false;update({phase:'applying',key,target,rows:[...rows]});
     let touched=false;
+    const saveRow = async row => {
+      if (hasPendingWork(entriesRef.current,row.url)) return {...row,status:'protected'};
+      try {
+        const result=readCurationResult(await setPhotoCuration(row.url,patch,row.observed.expected),row.url);
+        touched=true;invalidate(row.url);
+        if (!confirmsValue(result,row.observed,field,value)) throw new Error('Save not confirmed.');
+        return {...row,status:'saved'};
+      } catch (error) {
+        if (isConfirmedConflict(error,row.url)) return {...row,status:'conflict'};
+        touched=true;invalidate(row.url);stop.current=true;
+        return {...row,status:'unconfirmed'};
+      }
+    };
     try {
       for (const [index,row] of rows.entries()) {
         if (stop.current || changed(key) || !mounted.current) break;
         if (row.status !== 'ready') continue;
-        if (hasPendingWork(entriesRef.current,row.url)) rows[index]={...row,status:'protected'};
-        else {
-          try {
-            const result=readCurationResult(await setPhotoCuration(row.url,patch,row.observed.expected),row.url);
-            touched=true;invalidate(row.url);
-            if (!confirmsValue(result,row.observed,field,value)) throw new Error('Save not confirmed.');
-            rows[index]={...row,status:'saved'};
-          } catch (error) {
-            let conflict = false;
-            if (error.status === 409) {
-              try { readCurationResult(error.payload?.latest, row.url); conflict = true; } catch { /* An invalid conflict cannot confirm the result. */ }
-            }
-            if (conflict) rows[index]={...row,status:'conflict'};
-            else {rows[index]={...row,status:'unconfirmed'};touched=true;invalidate(row.url);stop.current=true;}
-          }
-        }
-        update({phase:'applying',key,target,rows:[...rows]});
+        rows = replaceRow(rows, index, await saveRow(row));
+        update({phase:'applying',key,target,rows});
       }
       update({phase:'done',key,target,rows:[...rows]});
       if (mounted.current && touched) onUpdated();
@@ -155,12 +192,8 @@ export default function BatchRating({items: selection, session, active, onUpdate
     <button type="button" disabled={running || Boolean(recovered) || !items.length || items.length > LIMIT} onClick={()=>review()}>{field === 'rating' ? 'Review selected ratings' : 'Review selected membership'}</button>
     {items.length > LIMIT && <p role="alert">Select at most {LIMIT} images for one review.</p>}
     {view && <>
-      <p role="status">{view.phase === 'reviewing' ? 'Reviewing saved curation…' : view.phase === 'applying' ? 'Applying reviewed changes…'
-        : view.phase === 'stopped' ? view.target ? 'Review stopped; earlier batch results remain. No changes were made by this review.' : 'Review stopped; no changes were made.' : view.phase === 'done' ? 'Batch stopped or finished. Review each result below.'
-          : changed(view.key) ? 'Selection changed. Review again before applying.' : 'Review the results below before applying.'}</p>
-      <ol>{view.rows.map(row=><li key={row.url}>{row.title} · {row.status === 'ready'
-        ? view.phase === 'done' ? 'Not attempted in this apply pass' : `Ready · ${row.observed.count} local copies · current ${currentValue(row.observed,field)}`
-        : ({waiting:'Not attempted','needs-review':previousOutcomeLabels[row.previousOutcome] ?? 'Not confirmed saved · review required',protected:'Skipped · curation draft or save in progress',unsupported:'Skipped · not safely editable or over 20 copies',unavailable:'Review unavailable',saved:'Saved',reported:'Previously reported saved · Saved outcome not rechecked',matching:'Matched when reviewed · not retried',conflict:row.previousOutcome === 'unconfirmed' ? 'This attempt conflicted · an earlier save may have applied' : 'Conflict · not saved',unconfirmed:'Unconfirmed · review before retrying'}[row.status] ?? row.status)}</li>)}</ol>
+      <p role="status">{batchMessage(view, changed(view.key))}</p>
+      <ol>{view.rows.map(row=><li key={row.url}>{row.title} · {batchRowLabel(row, view.phase, field)}</li>)}</ol>
       {['done','stopped'].includes(view.phase) && view.target && <button type="button" onClick={saveReport}>Save recovery report</button>}
       {canReviewRemaining && <button type="button" onClick={()=>review(true)}>Review remaining items</button>}
       {running ? <button type="button" onClick={()=>{stop.current=true;}}>Stop after current request</button>

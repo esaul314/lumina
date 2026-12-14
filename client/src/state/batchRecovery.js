@@ -1,10 +1,12 @@
 // A report is an opt-in same-tab hint, not an identity or write authorization.
 export const recoveryKey = 'lumina.batchRecovery.v1';
 const keys = (value, expected) => value && typeof value === 'object' && !Array.isArray(value)
-  && Object.keys(value).sort().join(',') === expected.sort().join(',');
+  && Object.keys(value).length === expected.length && expected.every(key => Object.hasOwn(value, key));
 const text = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max;
-const targetValid = ({field,value}) => typeof value === 'string' && (field === 'rating' ? value === 'null' || /^(?:[1-9]|10)$/.test(value)
-  : field === 'loved' && ['true','false'].includes(value));
+const targetValid = ({field,value}) => typeof value === 'string' && (
+  field === 'rating' && (value === 'null' || /^(?:[1-9]|10)$/.test(value))
+  || field === 'loved' && ['true','false'].includes(value)
+);
 const outcomes = ['saved','unconfirmed','conflict','review'];
 const valid = report => keys(report,['version','target','rows']) && [1,2].includes(report.version)
   && keys(report.target,['field','value']) && targetValid(report.target)
@@ -14,9 +16,10 @@ const valid = report => keys(report,['version','target','rows']) && [1,2].includ
     : keys(row,['url','title','outcome']) && outcomes.includes(row.outcome)))
   && new Set(report.rows.map(row => row.url)).size === report.rows.length;
 // Keep prior uncertainty across a later, interrupted review; never infer a save.
-export const reportOutcome = ({status,previousOutcome}) => ['saved','reported'].includes(status) ? 'saved'
-  : status === 'unconfirmed' || previousOutcome === 'unconfirmed' ? 'unconfirmed'
-    : status === 'conflict' || previousOutcome === 'conflict' ? 'conflict' : 'review';
+const unresolvedOutcomes = ['unconfirmed','conflict'];
+export const reportOutcome = ({status,previousOutcome}) => ['saved','reported'].includes(status)
+  ? 'saved'
+  : unresolvedOutcomes.find(outcome => status === outcome || previousOutcome === outcome) ?? 'review';
 export const makeRecoveryReport = view => ({version:2,target:{field:view.target.field,value:view.target.value},
   rows:view.rows.map(row=>({url:row.url,title:row.title,outcome:reportOutcome(row)}))});
 export const encodeRecoveryReport = view => {

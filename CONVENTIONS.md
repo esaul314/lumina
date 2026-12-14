@@ -33,6 +33,15 @@ Always prefer declarative and functional programming styles to imperative loops 
 * Use pure functions where possible to make operations predictable and easy to unit test.
 * Consider functional utility libraries (e.g. `lodash/fp` or `ramda`) if complex transformations are needed, but only if they produce more elegant, readable, and compact code than standard ES6 functional methods.
 
+**Recurring quality story (trial):** After four other roadmap stories are
+completed, make the fifth a focused readability and functional-design sweep.
+Review recent changes and simplify a demonstrated hotspot when worthwhile; reuse
+relevant tests and record the outcome in Workboard. Count completed stories,
+not commits or release increments, from the closure of the current sweep. This
+does not defer urgent fixes or replace review on ordinary changes. At closure,
+leave the next sweep as a backlog card with its due threshold; use the existing
+board rather than a separate counter or scheduler.
+
 ### 3. Smart Library Selection
 Before writing complex custom helper functions or widgets:
 * Research and consider if there is a sufficiently mature, lightweight, and actively maintained library available that solves the problem.
