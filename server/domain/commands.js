@@ -726,15 +726,10 @@ const REST_ADVANCE_PHOTO_ROUTE_SPECS = [...ADVANCE_PHOTO_TRANSPORT_SPECS.map(({
   notFoundMessage: ADVANCE_PHOTO_TRANSPORT_SPECS[0].notFoundMessage, notFoundStatus: 500
 })];
 
-const createSocketListenerSpec = curry((family, spec) => ({
-  family,
-  ...spec
-}));
-
 const SOCKET_COMMAND_LISTENER_SPECS = [
-  ...SOCKET_STATE_PATCH_SPECS.map(createSocketListenerSpec('state-patch')),
-  ...SOCKET_DURABLE_COMMAND_SPECS.map(createSocketListenerSpec('durable-command'))
-];
+  ...SOCKET_STATE_PATCH_SPECS,
+  ...SOCKET_DURABLE_COMMAND_SPECS
+].map(spec => ({ ...spec }));
 
 /** Strict private-text boundary; no coercion of URLs or comment values.
  * @param {unknown} input

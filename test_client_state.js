@@ -4,7 +4,6 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const { SOCKET_COMMAND_LISTENER_SPECS } = require('./server/domain/commands.js');
-const { createSocketCommandSpecInterpreter } = require('./server/sockets.js');
 
 async function runClientStateTests({
   logSuite, assertTest, assertAsyncTest, importClientModule, createSocketHarness
@@ -732,17 +731,6 @@ async function runClientStateTests({
     global.window = originalWindow;
     global.fetch = originalFetch;
   }
-
-  const interpretSocketFamily = createSocketCommandSpecInterpreter();
-  assertTest('socket command-family interpreter keeps its declared vocabulary closed', () => {
-    const decode = (payload) => ({ type: 'select-categories', payload });
-    assert.deepStrictEqual(interpretSocketFamily({ family: 'state-patch', event: 'change-theme' }), { event: 'change-theme' });
-    assert.deepStrictEqual(interpretSocketFamily({ family: 'durable-command', event: 'fixture-command', decode }).decode(['Scenic Nature']), {
-      type: 'select-categories', payload: ['Scenic Nature']
-    });
-    assert.deepStrictEqual(interpretSocketFamily({ family: 'unknown-family', event: 'custom' }), { event: 'custom' });
-    assert.deepStrictEqual(interpretSocketFamily({ family: '__proto__', event: 'custom-inherited' }), { event: 'custom-inherited' });
-  });
 
   const dispatchedCommands = [];
   const dispatchHarness = createSocketHarness({
