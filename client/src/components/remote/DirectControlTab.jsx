@@ -314,10 +314,14 @@ function DirectControlTab({
             <p className="direct-transition-hint">The TV may still show the previous image while this selection loads.</p>
             <PhotoRatingControl photo={selectedPhoto} disabled={photoBlocked}
               onRate={(url, rating) => actions.ratePhoto(url, rating, selectedContext)} sideLabel={sideLabel} />
+            <p id="direct-permanent-help" className="direct-curation-context">
+              A rating alone does not prevent routine cleanup. Photos saved as Permanent are protected from age and size limits.
+            </p>
             <div className="direct-permanent-control">
               <span>Permanent collection</span>
               <button type="button" className="remote-btn" role="switch"
                 aria-label={`Permanent collection${sideLabel}`}
+                aria-describedby="direct-permanent-help"
                 aria-checked={Boolean(selectedPhoto.loved)}
                 disabled={photoBlocked}
                 onClick={() => actions.setLoved(selectedPhoto.url, !selectedPhoto.loved, selectedContext)}>
