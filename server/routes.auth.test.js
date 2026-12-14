@@ -76,7 +76,7 @@ async function withAuthServer(run, {
     async recoverSelectedGooglePhotosMedia(sessionId,options) { calls.recoveries.push(sessionId); calls.recoveryOptions.push(options); return recoverMedia(sessionId,options); },
     async getPickerSession(...args) { return getPickerSessionImpl(...args); },
     async getPickerReviewPreview(sessionId,index,options) { calls.reviewPreviews.push({sessionId,index,signal:options.signal}); const result=await reviewPreview(sessionId,index,options); options.observeSelected(reviewReceipt(result),result.item ?? fixtureReviewItem,result.preview); return result; },
-    associateReviewedExistingMediaItem(item,sessionId,epoch,row,digest) { calls.reviewAssociations.push({id:item.id,sessionId,epoch,row,digest}); return reviewAssociate(item,sessionId,epoch,row,digest); },
+    associateReviewedExistingMediaItem(item,sessionId,epoch,row,digest,options) { calls.reviewAssociations.push({id:item.id,sessionId,epoch,row,digest}); return reviewAssociate(item,sessionId,epoch,row,digest,options); },
     async withPickerReviewItems(sessionId,options) { calls.reviewBatches.push({sessionId,signal:options.signal}); return reviewBatch(sessionId,options); },
     appendReviewedNewMediaItems(items,sessionId,epoch,protectedIds) { calls.reviewBatchAppends.push({items,sessionId,epoch,protectedIds}); return reviewBatchAppend(items,sessionId,epoch,protectedIds); },
     async downloadSyncMediaItems(items,priority,options) { calls.reviewDownloads.push({items,priority,options}); return reviewDownload(items,priority,options); },
@@ -1793,6 +1793,74 @@ test('unconfigured reviewed batch preserves real fixture rows, files and known o
       reviewBatch:async (_session,{observeSelected})=>observeSelected(items),
       reviewBatchAppend:(...args)=>service.appendReviewedNewMediaItems(...args)});
   } finally {fs.rmSync(directory,{recursive:true,force:true});}
+});
+
+test('unconfigured existing overlap requires acknowledged batch and preserves real owner data',async()=>{
+  for (const {missing,rowless,choice} of [
+    {missing:false,rowless:false,choice:'undo'}, {missing:true,rowless:false,choice:'undo'},
+    {missing:false,rowless:true,choice:'undo'}, {missing:false,rowless:true,choice:'keep'}
+  ]) {
+    const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-review-existing-'));
+    const cache=path.join(directory,'cache.json'),media=path.join(directory,'google_photos_media');
+    fs.mkdirSync(media);
+    const service=syntheticGoogleExchange(()=>assert.fail('no provider access'),undefined,undefined,fs,cache,
+      {NODE_ENV:'isolated-review-fixture'}).service;
+    const id='fixture-id',epoch=service.getGoogleAuthorizationEpoch();
+    const old=rowless?null:{id,url:service.buildGooglePhotoProxyUrl(id),source:'google_photos',googleBaseUrl:'https://lh3.googleusercontent.com/old',
+      googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1,rating:7,custom:{preserved:true}};
+    const other={id:'OTHER',url:'/api/google-photos/media/OTHER',custom:'untouched'},original=rowless?[other]:[old,other];
+    const file=path.join(media,id+'.jpg');fs.writeFileSync(cache,JSON.stringify(original));
+    if(!missing)fs.writeFileSync(file,'old-image');
+    const before=fs.readFileSync(cache),digest=missing?'absent':require('node:crypto').createHash('sha256').update('old-image').digest('hex');
+    try {
+      assert.throws(()=>service.associateReviewedExistingMediaItem(fixtureReviewItem,'picker-session',epoch,old,digest));
+      assert.deepEqual(fs.readFileSync(cache),before);
+      await withReviewAuthServer(async f=>{
+        const client=f.connect(),otherClient=f.connect();
+        assert.equal((await client.startReview(recoveryRequest)).manualFeedInventory,'unconfigured');
+        const unacknowledged=await client.previewReview(recoveryRequest,0);
+        assert.equal(unacknowledged.legacy.comparisonReady,false);
+        assert.notEqual(unacknowledged.legacy.recoveryReady,true);
+        assert.equal((await client.confirmExisting(recoveryRequest,0,missing)).ok,false);
+        assert.equal((await client.confirmNewBatch(recoveryRequest)).reason,'manual-feeds-unchecked');
+        assert.deepEqual(fs.readFileSync(cache),before);
+        const batch=await client.confirmNewBatch(recoveryRequest,{acknowledgeUnknownManualFeeds:true});
+        assert.deepEqual(batch.reviewIndexes,[0]);assert.equal(batch.addedCount,0);
+        const preview=await client.previewReview(recoveryRequest,0);
+        assert.equal(preview.legacy.feedInventory,'unconfigured');assert.equal(preview.legacy.memberships,null);
+        assert.equal(missing ? preview.legacy.recoveryReady : preview.legacy.comparisonReady,true);
+        assert.equal((await otherClient.confirmExisting(recoveryRequest,0,missing)).ok,false);
+        assert.deepEqual(await client.confirmExisting(recoveryRequest,0,missing),{ok:true,localStatus:'existing',undoAvailable:true});
+        const pending=service.getPendingSourceReview(id);assert.equal(pending.pending,true);
+        assert.equal(Boolean(pending.missing),missing);assert.equal(Boolean(pending.created),rowless);
+        assert.deepEqual(JSON.parse(fs.readFileSync(cache,'utf8')).find(row=>row.id==='OTHER'),other);
+        if(missing)assert.equal(fs.existsSync(file),false);else assert.equal(fs.readFileSync(file,'utf8'),'old-image');
+        assert.deepEqual(service.resolvePendingSourceReview(id,epoch,pending.revision,choice),rowless?{id,needsRefresh:true}:{id});
+        const resolved=JSON.parse(fs.readFileSync(cache,'utf8'));
+        if(choice==='undo')assert.deepEqual(resolved,original);
+        else {assert.deepEqual(resolved.find(row=>row.id==='OTHER'),other);assert.equal(resolved.find(row=>row.id===id).googleBaseUrl,fixtureReviewItem.mediaFile.baseUrl);}
+        assert.deepEqual(f.calls.reviewDownloads,[]);await client.cancelReview(recoveryRequest);
+      },{referenceInventory:null,reviewKeys:()=>new Set(['google:fixture-id']),
+        reviewGoogle:value=>service.observeGoogleReviewOwners(value),reviewLocalPreview:async()=>Buffer.from('old-image'),
+        reviewBatchAppend:(...args)=>service.appendReviewedNewMediaItems(...args),
+        reviewAssociate:(...args)=>service.associateReviewedExistingMediaItem(...args)});
+    } finally {fs.rmSync(directory,{recursive:true,force:true});}
+  }
+});
+
+test('unconfigured existing overlap refuses a changed local owner before association',async()=>{
+  let changed=false;
+  const old={id:'fixture-id',googleBaseUrl:'https://lh3.googleusercontent.com/old',rating:4};
+  await withReviewAuthServer(async f=>{
+    const client=f.connect();await client.startReview(recoveryRequest);
+    await client.confirmNewBatch(recoveryRequest,{acknowledgeUnknownManualFeeds:true});
+    assert.equal((await client.previewReview(recoveryRequest,0)).legacy.comparisonReady,true);
+    changed=true;assert.equal((await client.confirmExisting(recoveryRequest,0)).ok,false);
+    assert.deepEqual(f.calls.reviewAssociations,[]);await client.cancelReview(recoveryRequest);
+  },{referenceInventory:null,reviewKeys:()=>new Set(['google:fixture-id']),
+    reviewLocalIds:()=>new Set(changed?['fixture-id']:[]),
+    reviewGoogle:()=>({cache:old,media:{status:'nonempty',stamp:['1','2','3','4','5']}}),
+    reviewBatchAppend:()=>({rows:[],reviewIndexes:[0],nonPhotos:0})});
 });
 
 test('reviewed new batch announces a selected Google feed without hiding refresh failure', async () => {

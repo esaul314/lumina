@@ -4862,8 +4862,10 @@ const pickerReviewFixture = (() => {
 })();
 
 // The same synthetic selection without a configured manual-feed owner.
-const unconfiguredPickerReviewFixture = {
-  ...pickerReviewFixture, inventory:undefined,
+const unconfiguredPickerReviewFixture = (() => {
+  const associations=[];
+  return {
+  ...pickerReviewFixture, inventory:undefined, calls:{associations},
   google:id=>id==='EXIST_A' ? {cache:null,media:{status:'nonempty',stamp:['1','2','3','4','5']}} : pickerReviewFixture.google(id),
   service:{...pickerReviewFixture.service,
     async withPickerReviewItems(_session,{observeSelected}) {
@@ -4873,9 +4875,13 @@ const unconfiguredPickerReviewFixture = {
       assert(protectedIds.has('EXIST_A'));assert(protectedIds.has('LOCAL_COLLISION'));
       return {rows:[{id:'NEW_FIXTURE'}],reviewIndexes:[1],nonPhotos:0};
     },
-    async downloadSyncMediaItems() {}
+    async downloadSyncMediaItems() {},
+    associateReviewedExistingMediaItem(item,_session,_epoch,_row,observedDigest) {
+      associations.push({id:item.id,observedDigest}); return {id:item.id};
+    }
   }
-};
+  };
+})();
 
 const galleryCases = [
   ['stalled local-cache preview releases feed controls for retry', async ({page,fixture}) => {
@@ -4955,7 +4961,7 @@ const galleryCases = [
     } finally {await remote.close();}
   }],
   ['reviewed Google selection discloses unchecked manual feeds', async ({page,fixture}) => {
-    const remote=await page.context().newPage();
+    const remote=await page.context().newPage(),control=unconfiguredPickerReviewFixture.calls, priorAssociations=control.associations.length;
     await page.context().route('https://photos.google.com/picker/fixture/autoclose',route=>route.fulfill({status:200,contentType:'text/html',body:'<h1>Fixture Picker</h1>'}));
     try {
       await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
@@ -4972,13 +4978,16 @@ const galleryCases = [
       await review.getByLabel('I understand old manual-feed references cannot be checked.').check();
       await expect(finish).toBeEnabled();await finish.click();
       await expect(review).toContainText('1 photo with no known local history recorded');
-      await expect(review).toContainText('Existing overlaps remain unchanged');
+      await expect(review).toContainText('old manual-feed references remain unchecked');
       await review.getByRole('button',{name:'Review selection 2'}).click();
       await expect(review.getByAltText('Selected Google photo preview')).toBeVisible();
-      await expect(review).toContainText('No prior Google source record exists; association is unavailable');
-      await expect(review).not.toContainText('Associating creates a pending record');
-      await expect(review.getByRole('button',{name:'Associate with existing photo'})).toHaveCount(0);
-      await expect(review.getByRole('button',{name:'Associate missing image source'})).toHaveCount(0);
+      await expect(review.getByAltText('Existing local photo preview')).toBeVisible();
+      await expect(review).toContainText('Old manual-feed references could point to this source');
+      await expect(review).toContainText('Associating creates a pending record');
+      await review.getByRole('button',{name:'Associate with existing photo'}).click();
+      await expect(review.getByRole('status')).toContainText('Source associated');
+      assert.equal(control.associations.length,priorAssociations+1);
+      assert.equal(control.associations.at(-1).id,'EXIST_A');
       await review.getByRole('button',{name:'Close review'}).click();
     } finally {await remote.close();await page.context().unroute('https://photos.google.com/picker/fixture/autoclose');}
   }, undefined, {reviewFixture:unconfiguredPickerReviewFixture, observeActivePhoto:true}],

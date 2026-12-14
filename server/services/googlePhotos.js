@@ -2071,10 +2071,11 @@ function mutateReviewedExistingRow(id, ownerEpoch, expectedRow, transform) {
  * No network or download occurs here; `expectedRow` is server-owned and null
  * only when that owner observed no existing cache row.
  * @param {any} item @param {string} sessionId @param {number} ownerEpoch @param {unknown} expectedRow
- * @param {string} expectedMediaDigest Digest of the local bytes used for comparison. */
-function associateReviewedExistingMediaItem(item, sessionId, ownerEpoch, expectedRow, expectedMediaDigest) {
+ * @param {string} expectedMediaDigest Digest of the local bytes used for comparison.
+ * @param {{allowUnconfigured?: boolean}} [options] The caller has acknowledged unknown feed references. */
+function associateReviewedExistingMediaItem(item, sessionId, ownerEpoch, expectedRow, expectedMediaDigest, {allowUnconfigured = false} = {}) {
   const {id,file} = reviewPickerImage(item), incomingBase = file.baseUrl;
-  if (!process.env.LUMINA_MANUAL_FEEDS_DIR || typeof sessionId !== 'string' || !sessionId || sessionId.length > 1024 || !sessionId.isWellFormed()
+  if ((!process.env.LUMINA_MANUAL_FEEDS_DIR && allowUnconfigured !== true) || typeof sessionId !== 'string' || !sessionId || sessionId.length > 1024 || !sessionId.isWellFormed()
     || typeof incomingBase !== 'string' || incomingBase !== incomingBase.trim() || !isTrustedGoogleMediaUrl(incomingBase)
     || (expectedMediaDigest !== 'absent' && (typeof expectedMediaDigest !== 'string' || !/^[a-f0-9]{64}$/.test(expectedMediaDigest)))) {
     throw new Error('Review publication unavailable.');
