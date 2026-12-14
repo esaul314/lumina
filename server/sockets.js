@@ -5,11 +5,9 @@ const { publicSnapshot } = require('./domain/snapshot.js');
 const {
   SOCKET_COMMAND_LISTENER_SPECS,
 } = require('./domain/commands.js');
-const { createClosedInterpreter } = require('./utils/fn.js');
 const buildSocketErrorLogger = (label) => (error) => {
   console.error(`Socket Event: ${label} failed:`, error?.message ?? String(error));
 };
-const registerCommandSpecs = (listenForCommand) => (specs) => specs.forEach(listenForCommand);
 const toViewportDimensions = (payload) => ({
   width: Number(payload?.width),
   height: Number(payload?.height)
@@ -102,15 +100,6 @@ const registerSocketListeners = (socket, listeners) => listeners.forEach(({ even
     .then(() => handler(payload))
     .catch(buildSocketErrorLogger(event)));
 });
-const createSocketCommandSpecInterpreter = () => {
-  const interpretFamily = createClosedInterpreter({
-    'state-patch': (spec) => spec,
-    'durable-command': (spec) => spec
-  }, (interpret, spec) => interpret(spec), (spec) => spec);
-
-  return ({ family, ...spec }) => interpretFamily(family, spec);
-};
-
 /**
  * 🛰️ configureSockets
  * Orchestrates Socket.IO event hooks, synchronizing the smart display
@@ -159,8 +148,6 @@ module.exports = function configureSockets({
       handler: createCommandListener({ dispatchCommand, ...spec })
     }]);
 
-    const registerCommands = registerCommandSpecs(listenForCommand);
-
     registerSocketListeners(socket, [
       {
         event: 'report-tv-viewport',
@@ -193,11 +180,6 @@ module.exports = function configureSockets({
       }
     ]);
 
-    const interpretSocketCommandSpec = createSocketCommandSpecInterpreter();
-
-    registerCommands(SOCKET_COMMAND_LISTENER_SPECS.map(interpretSocketCommandSpec));
+    SOCKET_COMMAND_LISTENER_SPECS.forEach(listenForCommand);
   });
 };
-
-module.exports.createSocketCommandSpecInterpreter = createSocketCommandSpecInterpreter;
-module.exports.registerCommandSpecs = registerCommandSpecs;

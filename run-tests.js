@@ -89,9 +89,6 @@ const configureRoutes = require('./server/routes.js');
 const { buildWeatherResponse } = configureRoutes;
 const configureSockets = require('./server/sockets.js');
 const {
-  registerCommandSpecs
-} = configureSockets;
-const {
   createSensorAdapter,
   createSensorPlatform
 } = require('./server/services/sensorPlatform.js');
@@ -10138,23 +10135,6 @@ assertTest('createTypedHandlerInvoker shares closed type dispatch for domain ite
   assert.strictEqual(invoke({ type: 'toString', payload: 7 }), undefined);
   assert.strictEqual(invoke({ type: '__proto__', payload: 9 }), undefined);
   assert.deepStrictEqual(seen, ['inspect']);
-});
-
-assertTest('registerCommandSpecs keeps command listener registration data-driven', () => {
-  const received = [];
-  const register = registerCommandSpecs((spec) => received.push(spec));
-  const specs = [{
-    event: 'change-theme',
-    decode: () => ({ type: 'patch-state' }),
-    fallback: () => 'legacy',
-    intercept: () => false,
-    afterDispatch: () => {},
-    onError: () => {}
-  }];
-
-  register(specs);
-
-  assert.deepStrictEqual(received, specs);
 });
 
 assertTest('normalizeRuntimeFlags projects environment flags without mutating its input', () => {

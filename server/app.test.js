@@ -703,6 +703,30 @@ test('strict policy and rating failures retry; unchanged widget patch retains le
   assert.equal(writes, 5); assert.equal(durable.poolPolicies.A.maxPhotos, 500);
 });
 
+test('socket registration forwards consent and photo metadata commands', async () => {
+  const filename = path.join(__dirname, 'sockets.js'), fixture = { exports: {} };
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['module', 'require', 'console'], { filename })(
+    fixture, createRequire(filename), quiet);
+  const listeners = new Map(), dispatched = [];
+  let connect;
+  fixture.exports({
+    io: { on: (_event, handler) => { connect = handler; }, emit() {} },
+    state: {}, getLocalIpAddresses: () => [], port: 0,
+    dispatchCommand: command => { dispatched.push(command); }
+  });
+  connect({ id: 'fixture', on: (event, handler) => listeners.set(event, handler), emit() {} });
+  const { SOCKET_COMMAND_LISTENER_SPECS: specs, SOCKET_STATE_PATCH_SPECS, SOCKET_DURABLE_COMMAND_SPECS } = require('./domain/commands.js');
+  const sources = [...SOCKET_STATE_PATCH_SPECS, ...SOCKET_DURABLE_COMMAND_SPECS];
+  assert.ok(specs.every((spec, index) => spec !== sources[index]), 'listener specs retain independent copies');
+  assert.deepEqual(specs.map(({event}) => event).filter(event => !listeners.has(event)), []);
+  await listeners.get('toggle-allow-openai-fallback')(false);
+  await listeners.get('report-photo-metadata')({ url: '/fixture/photo', orientation: 'landscape', width: 800, height: 600 });
+  assert.deepEqual(dispatched, [
+    { type: 'patch-state', payload: { allowOpenAiFallback: false } },
+    { type: 'report-photo-metadata', payload: { url: '/fixture/photo', orientation: 'landscape', width: 800, height: 600 } }
+  ]);
+});
+
 test('actual socket registration contains ignored listener promises; old boundary exits Node', () => {
   const { spawnSync } = require('node:child_process');
   const script = String.raw`
