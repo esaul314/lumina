@@ -790,22 +790,67 @@ test('manual-feed metadata path respects test-mode write suppression',t=>{
   assert.equal(fs.readFileSync(f.cache,'utf8'),before);
 });
 
-test('manual-feed real refresh repairs a unique source without collapsing other identities',async t=>{
-  const exposing=source.replace('module.exports = {','module.exports = { refreshCachedMediaItem,');
-  assert.notEqual(exposing,source);
-  const f=fixture(t,{manualFeeds:true,serviceSource:exposing,fetchImpl:async()=>({
-    ok:true,json:async()=>({mediaItems:[{id:'REPAIR',baseUrl:'https://lh3.googleusercontent.com/repaired',mimeType:'image/jpeg'}]})
-  })});
-  const rows=[{id:'DUP',rating:8},{id:'DUP',rating:9},{id:'REPAIR',rating:4,loved:true,isBroken:true,custom:'keep',googlePickerSessionId:'fixture-session'}];
-  fs.writeFileSync(f.cache,JSON.stringify(rows));
-  await assert.rejects(f.refreshCachedMediaItem('DUP'),/ambiguous/);
-  assert.equal(f.calls.length,0);
-  const {row:repaired,superseded}=await f.refreshCachedMediaItem('REPAIR');assert.equal(superseded,false);
-  assert.equal(repaired.rating,4);assert.equal(repaired.loved,true);
-  const saved=JSON.parse(fs.readFileSync(f.cache,'utf8'));
-  assert.deepEqual(saved.slice(0,2),rows.slice(0,2));assert.equal(saved[2].rating,4);assert.equal(saved[2].loved,true);
-  assert.equal(saved[2].isBroken,true);assert.equal(saved[2].custom,'keep');assert.equal(f.calls.length,1);
+for (const manualFeeds of [false,true]) {
+  test(`Google refresh preserves unrelated rows and refuses ambiguous targets (manual feeds=${manualFeeds})`,async t=>{
+    const exposing=source.replace('module.exports = {','module.exports = { refreshCachedMediaItem,');
+    assert.notEqual(exposing,source);
+    const f=fixture(t,{manualFeeds,serviceSource:exposing,fetchImpl:async()=>({
+      ok:true,json:async()=>({mediaItems:[
+        {id:'DUP',baseUrl:'https://lh3.googleusercontent.com/duplicate'},
+        {id:'REPAIR',baseUrl:'https://lh3.googleusercontent.com/repaired',mimeType:'image/jpeg'}]})
+    })});
+    const rows=[
+      {id:'DUP',googlePickerSessionId:'fixture-session',googleBaseUrl:'https://lh3.googleusercontent.com/first',rating:8},
+      {id:'DUP',googlePickerSessionId:'fixture-session',googleBaseUrl:'https://lh3.googleusercontent.com/second',rating:9},
+      {id:'UNAVAILABLE',rating:5,custom:'retain unavailable'},
+      {id:'REPAIR',rating:4,loved:true,isBroken:true,custom:'keep',googlePickerSessionId:'fixture-session'}
+    ];
+    const before=JSON.stringify(rows);fs.writeFileSync(f.cache,before);
+    await assert.rejects(f.refreshCachedMediaItem('DUP'),/ambiguous/);
+    assert.equal(fs.readFileSync(f.cache,'utf8'),before,'an ambiguous target must not rewrite the cache');
+    assert.equal(f.calls.length,0,'ambiguity is rejected before the provider request');
+    const {row:repaired,superseded}=await f.refreshCachedMediaItem('REPAIR');assert.equal(superseded,false);
+    assert.equal(repaired.rating,4);assert.equal(repaired.loved,true);
+    const saved=JSON.parse(fs.readFileSync(f.cache,'utf8'));
+    assert.deepEqual(saved.slice(0,3),rows.slice(0,3),'unrelated raw rows remain');
+    assert.equal(saved[3].rating,4);assert.equal(saved[3].loved,true);
+    assert.equal(saved[3].isBroken,true);assert.equal(saved[3].custom,'keep');
+    assert.equal(saved[3].googleBaseUrl,'https://lh3.googleusercontent.com/repaired');
+    assert.equal(f.calls.length,1);
+  });
+}
+
+test('unconfigured ambiguous automatic refresh never falls back to old image content',async t=>{
+  const f=fixture(t,{fetchImpl:async url=>String(url).startsWith('https://photospicker.googleapis.com/')
+    ? {ok:true,json:async()=>({mediaItems:[{id:'DUP',baseUrl:'https://lh3.googleusercontent.com/duplicate'}]})}
+    : {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes}});
+  const rows=[{id:'DUP',googlePickerSessionId:'fixture-session',googleBaseUrl:'https://lh3.googleusercontent.com/first',googleBaseUrlFetchedAt:1},
+    {id:'DUP',googlePickerSessionId:'fixture-session',googleBaseUrl:'https://lh3.googleusercontent.com/second',googleBaseUrlFetchedAt:1}];
+  const before=JSON.stringify(rows);fs.writeFileSync(f.cache,before);
+  await assert.rejects(f.fetchMediaItemBytes('DUP'),/ambiguous/);
+  assert.equal(f.calls.length,0,'no provider or stale image content request');
+  assert.equal(fs.existsSync(path.join(f.media,'DUP.jpg')),false);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before);
 });
+
+for (const [scenario,stamp] of [['provider failure',1],['fresh cached URL',Date.now()]]) {
+  test(`unconfigured ambiguous ${scenario} never fetches remote bytes, but keeps local bytes available`,async t=>{
+    const f=fixture(t,{fetchImpl:async url=>{
+      if (String(url).startsWith('https://photospicker.googleapis.com/')) throw new Error('fixture Picker unavailable');
+      return {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes};
+    }});
+    const rows=[{id:'DUP',googlePickerSessionId:'fixture-session',googleBaseUrl:'https://lh3.googleusercontent.com/first',googleBaseUrlFetchedAt:stamp},
+      {id:'DUP',googlePickerSessionId:'fixture-session',googleBaseUrl:'https://lh3.googleusercontent.com/second',googleBaseUrlFetchedAt:stamp}];
+    const before=JSON.stringify(rows);fs.writeFileSync(f.cache,before);
+    await assert.rejects(f.fetchMediaItemBytes('DUP'),/ambiguous/);
+    assert.equal(f.calls.length,0,'no provider or cached-base request');
+    assert.equal(fs.existsSync(path.join(f.media,'DUP.jpg')),false);
+    assert.equal(fs.readFileSync(f.cache,'utf8'),before);
+    fs.writeFileSync(path.join(f.media,'DUP.jpg'),bytes);
+    assert.deepEqual((await f.fetchMediaItemBytes('DUP')).buffer,bytes,'pre-existing bytes remain readable');
+    assert.equal(f.calls.length,0);assert.equal(fs.readFileSync(f.cache,'utf8'),before);
+  });
+}
 
 for (const manualFeeds of [false,true]) {
   test(`Google refresh rejects duplicate matching Picker IDs without applying a provider row (manual feeds=${manualFeeds})`,async t=>{
