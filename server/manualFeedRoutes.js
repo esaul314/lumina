@@ -356,9 +356,11 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
       if (!result) return res.status(404).json({ code:'not-found', error:'Manual feed not found.' });
       if (!isRecord(result) || result.id !== req.params.id || !validCount(result.total) || result.total < 1
         || ![result.nonempty,result.missing,result.unavailable].every(value => Number.isSafeInteger(value) && value >= 0 && value <= 200)
-        || result.nonempty + result.missing + result.unavailable !== result.total) throw new Error('Invalid local cache observation.');
+        || result.nonempty + result.missing + result.unavailable !== result.total
+        || !Number.isSafeInteger(result.localNotChecked) || result.localNotChecked < 0
+        || result.localNotChecked > result.unavailable) throw new Error('Invalid local cache observation.');
       return res.json({capability:'manual-feed-cache-v1',id:result.id,total:result.total,
-        nonempty:result.nonempty,missing:result.missing,unavailable:result.unavailable});
+        nonempty:result.nonempty,missing:result.missing,unavailable:result.unavailable,localNotChecked:result.localNotChecked});
     } catch (error) { return fail(res, error); }
   });
   router.get('/:id', (req, res) => {

@@ -607,11 +607,11 @@ test('a lost deletion acknowledgement leaves the committed absence visible', asy
 
 test('explicit local cache check returns bounded aggregate without private identifiers',async t=>{
   const f=await fixture(t,{inspectCachedMedia:()=> 'nonempty'});
-  // Seed a pre-existing mixed feed directly; new mixed feeds are intentionally refused.
+  // Seed a synthetic mixed feed directly to exercise both source types.
   const created=f.seed({...input(),members:[{source:'local',id:'l1'},{source:'google',id:'g1'}]});
   const result=await f.request('GET','/'+created.id+'/cache');
   assert.equal(result.status,200);assert.equal(result.cache,'no-store');
-  assert.deepEqual(result.body,{capability:'manual-feed-cache-v1',id:created.id,total:2,nonempty:1,missing:0,unavailable:1});
+  assert.deepEqual(result.body,{capability:'manual-feed-cache-v1',id:created.id,total:2,nonempty:1,missing:0,unavailable:1,localNotChecked:1});
   assert(!result.raw.includes('g1'));assert(!result.raw.includes('PRIVATE'));assert(!result.raw.includes('secret-url'));
   assert.equal((await f.request('GET','/'+created.id+'/cache',undefined,'https://evil.example')).status,403);
   assert.equal((await f.request('GET','/unknown/cache')).status,400);
