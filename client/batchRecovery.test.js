@@ -7,6 +7,11 @@ test('recovery retains only explicit historical hints, never write tokens',()=>{
   assert.deepEqual(result.rows.map(row=>row.outcome),['saved','unconfirmed']);
   assert.doesNotMatch(encoded,/private-token|private-comment|expected|revision/);
 });
+test('an in-flight save remains unconfirmed while later items need review',()=>{
+  const rows=[{url:'a',title:'A',status:'saved'}, {url:'b',title:'B',status:'saving'}, {url:'c',title:'C',status:'ready'}];
+  assert.deepEqual(decodeRecoveryReport(encodeRecoveryReport({target:view.target,rows})).rows.map(row=>row.outcome),
+    ['saved','unconfirmed','review']);
+});
 test('rejects malformed, oversized, duplicate, injected and unsupported reports',()=>{
   const good=JSON.parse(encodeRecoveryReport(view));
   for (const bad of [null,'', '{', 'x'.repeat(65537),JSON.stringify({...good,version:3}),

@@ -10131,12 +10131,29 @@ async function runGalleryBatchRating(browser) {
       await expect(batch.getByRole('status')).toHaveCount(0);
       fixture.curationExternal.length=0;
       await batch.getByLabel('Batch score').selectOption('7');await review();
-      let calls=0;
+      let calls=0,firstAck;
       await remote.route('**/api/admin/photo-curation',async route=>{
         if(route.request().method()!=='PATCH')return route.continue();
-        calls++;if(calls===1)return route.continue();await route.fetch();return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Lost acknowledgement"}'});
+        calls++;
+        if(calls===1){const response=await route.fetch();await new Promise(resolve=>{firstAck=resolve;});return route.fulfill({response});}
+        await route.fetch();return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Lost acknowledgement"}'});
       });
-      await apply();await expect(batch.getByRole('status')).toContainText('Batch stopped or finished');
+      await apply();await expect.poll(()=>typeof firstAck).toBe('function');await expect(row('p1')).toContainText('Saving');
+      await remote.evaluate(()=>{
+        window.__originalBatchFetch=window.fetch;window.__raceReport=null;
+        window.fetch=(input,options)=>{
+          if(new URL(input,location.href).pathname==='/api/admin/photo-curation' && options?.method==='PATCH'){
+            const button=[...document.querySelectorAll('.gallery-batch-rating button')].find(item=>item.textContent==='Save recovery report');
+            button?.click();window.__raceReport=sessionStorage.getItem('lumina.batchRecovery.v1');
+          }
+          return window.__originalBatchFetch(input,options);
+        };
+      });
+      firstAck();await expect(batch.getByRole('status')).toContainText('Batch stopped or finished');
+      const raceReport=JSON.parse(await remote.evaluate(()=>window.__raceReport));
+      assert.deepEqual(raceReport.rows.map(item=>item.outcome),['saved','unconfirmed','review'], 'report uses current progress before the next render');
+      await remote.evaluate(()=>{window.fetch=window.__originalBatchFetch;});
+      await batch.getByRole('button',{name:'Clear recovery report'}).click();
       await expect(row('p1')).toContainText('Saved');await expect(row('p2')).toContainText('Unconfirmed');await expect(row('p3')).toContainText('Not attempted');
       assert.equal(calls,2);assert.deepEqual(fixture.readPersisted().feeds.Fixture.map(item=>item.rating),[7,7,10]);
       await remote.unroute('**/api/admin/photo-curation');
@@ -10264,6 +10281,11 @@ async function runGalleryBatchRating(browser) {
         calls++;const response=await route.fetch();await new Promise(resolve=>{release=resolve;});await route.fulfill({response});
       });
       await apply();await expect.poll(()=>typeof release).toBe('function');
+      await expect(row('p1')).toContainText('Saving');
+      await batch.getByRole('button',{name:'Save recovery report'}).click();
+      const inFlight=JSON.parse(await remote.evaluate(()=>sessionStorage.getItem('lumina.batchRecovery.v1')));
+      assert.deepEqual(inFlight.rows.map(item=>item.outcome),['unconfirmed','review','review'], 'in-flight report never guesses a committed result');
+      assert.equal(fixture.readPersisted().feeds.Fixture[0].rating,6,'the fixture committed before acknowledging the save');
       await batch.getByRole('button',{name:'Stop after current request'}).click();release();
       await expect(batch.getByRole('status')).toContainText('Batch stopped or finished');
       await expect(row('p1')).toContainText('Saved');await expect(row('p2')).toContainText('Not attempted');
@@ -10297,6 +10319,17 @@ async function runGalleryBatchRating(browser) {
       await gallery.getByRole('button',{name:'Open p3',exact:true}).click();
       if(!await editor.locator('details').first().evaluate(el=>el.open)) await editor.locator('summary').first().click();
       await expect(editor.getByLabel('Saved score',{exact:true})).toHaveValue('3');
+      let reloadWrites=0;
+      remote.on('request',request=>{if(request.method()==='PATCH' && new URL(request.url()).pathname==='/api/admin/photo-curation') reloadWrites++;});
+      await remote.reload();
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+      await batch.locator('summary').click();
+      await batch.getByRole('button',{name:'Load recovery report'}).click();
+      await expect(row('p1')).toContainText('Previous save unconfirmed');
+      await expect(row('p2')).toContainText('Not confirmed saved · review required');
+      assert.equal(reloadWrites,0,'loading the in-flight snapshot never replays edits');
     } finally { await remote.close(); }
   }, portraitPhotos().filter(row=>!row.url.includes('broken')));
   console.log('PASS: batch rating reviews ownership and reports conflict, unconfirmed save and stop without replay');

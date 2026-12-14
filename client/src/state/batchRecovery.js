@@ -17,9 +17,11 @@ const valid = report => keys(report,['version','target','rows']) && [1,2].includ
   && new Set(report.rows.map(row => row.url)).size === report.rows.length;
 // Keep prior uncertainty across a later, interrupted review; never infer a save.
 const unresolvedOutcomes = ['unconfirmed','conflict'];
-export const reportOutcome = ({status,previousOutcome}) => ['saved','reported'].includes(status)
-  ? 'saved'
-  : unresolvedOutcomes.find(outcome => status === outcome || previousOutcome === outcome) ?? 'review';
+export const reportOutcome = ({status,previousOutcome}) => {
+  const current = status === 'saving' ? 'unconfirmed' : status;
+  return ['saved','reported'].includes(current) ? 'saved'
+    : unresolvedOutcomes.find(outcome => current === outcome || previousOutcome === outcome) ?? 'review';
+};
 export const makeRecoveryReport = view => ({version:2,target:{field:view.target.field,value:view.target.value},
   rows:view.rows.map(row=>({url:row.url,title:row.title,outcome:reportOutcome(row)}))});
 export const encodeRecoveryReport = view => {
