@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { getPhotoCuration, setPhotoCuration } from '../../api/luminaClient.js';
-import { decodeRecoveryReport, encodeRecoveryReport, recoveryKey } from '../../state/batchRecovery.js';
+import { decodeRecoveryReport, encodeRecoveryReport, recoveryKey, reportOutcome } from '../../state/batchRecovery.js';
 import { curationBusy, curationSavedValue, findCurationEntry, readCurationResult } from '../../state/permanentGallery.js';
 
 const LIMIT = 20;
 const alreadyAccountedFor = status => ['saved','matching','reported'].includes(status);
+const previousOutcomeLabels = {unconfirmed:'Previous save unconfirmed · review before retrying',
+  conflict:'Previous attempt conflicted · review before retrying'};
 const selectionKey = items => JSON.stringify(items.map(({url}) => url));
 // The existing curation session owns drafts; a batch must never consume them.
 const hasPendingWork = (entries, url) => {
@@ -48,7 +50,8 @@ export default function BatchRating({items: selection, session, active, onUpdate
       || view.target.field !== field || view.target.value !== value)) return;
     busy.current = true; stop.current = false;
     const key = selectionKey(items), target = remaining ? view.target : undefined;
-    const rows = remaining ? view.rows.map(row => alreadyAccountedFor(row.status) ? {...row} : {...row,status:'needs-review'})
+    const rows = remaining ? view.rows.map(row => alreadyAccountedFor(row.status) ? {...row}
+      : {...row,previousOutcome:reportOutcome(row),status:'needs-review'})
       : items.map(({url,title}) => ({url,title,status:'waiting'}));
     update({phase:'reviewing',key,target,rows:[...rows]});
     try {
@@ -114,7 +117,7 @@ export default function BatchRating({items: selection, session, active, onUpdate
   const loadReport = () => {
     try {
       const report=decodeRecoveryReport(sessionStorage.getItem(recoveryKey));
-      const rows=report.rows.map(({url,title,saved})=>({url,title,status:saved ? 'reported' : 'needs-review'}));
+      const rows=report.rows.map(({url,title,outcome})=>({url,title,status:outcome === 'saved' ? 'reported' : 'needs-review',previousOutcome:outcome}));
       setRecovered(rows.map(({url,title})=>({url,title})));
       setField(report.target.field);
       if (report.target.field === 'rating') setScore(report.target.value); else setMembership(report.target.value);
@@ -157,7 +160,7 @@ export default function BatchRating({items: selection, session, active, onUpdate
           : changed(view.key) ? 'Selection changed. Review again before applying.' : 'Review the results below before applying.'}</p>
       <ol>{view.rows.map(row=><li key={row.url}>{row.title} · {row.status === 'ready'
         ? view.phase === 'done' ? 'Not attempted in this apply pass' : `Ready · ${row.observed.count} local copies · current ${currentValue(row.observed,field)}`
-        : ({waiting:'Not attempted','needs-review':'Not confirmed saved · review required',protected:'Skipped · curation draft or save in progress',unsupported:'Skipped · not safely editable or over 20 copies',unavailable:'Review unavailable',saved:'Saved',reported:'Previously reported saved · Saved outcome not rechecked',matching:'Matched when reviewed · not retried',conflict:'Conflict · not saved',unconfirmed:'Unconfirmed · review before retrying'}[row.status] ?? row.status)}</li>)}</ol>
+        : ({waiting:'Not attempted','needs-review':previousOutcomeLabels[row.previousOutcome] ?? 'Not confirmed saved · review required',protected:'Skipped · curation draft or save in progress',unsupported:'Skipped · not safely editable or over 20 copies',unavailable:'Review unavailable',saved:'Saved',reported:'Previously reported saved · Saved outcome not rechecked',matching:'Matched when reviewed · not retried',conflict:row.previousOutcome === 'unconfirmed' ? 'This attempt conflicted · an earlier save may have applied' : 'Conflict · not saved',unconfirmed:'Unconfirmed · review before retrying'}[row.status] ?? row.status)}</li>)}</ol>
       {['done','stopped'].includes(view.phase) && view.target && <button type="button" onClick={saveReport}>Save recovery report</button>}
       {canReviewRemaining && <button type="button" onClick={()=>review(true)}>Review remaining items</button>}
       {running ? <button type="button" onClick={()=>{stop.current=true;}}>Stop after current request</button>
