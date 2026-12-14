@@ -563,6 +563,12 @@ test('saved-feed visibility fails closed on unavailable sources and evaluator fa
   evaluate=()=>({count:1,reasons:{rating:1},scheduledCount:0});assert.equal(service.read(made.id).scheduledCount,0);
   evaluate=()=>({count:1,reasons:{rating:1},scheduledCount:2});
   assert.equal(service.read(made.id).scheduledCount,null);assert.equal(service.read(made.id).visibleCount,1);
+  evaluate=()=>({count:1,reasons:{rating:1},get scheduledCount(){throw new Error('schedule unavailable');}});
+  const noSchedule=service.read(made.id);
+  assert.equal(noSchedule.visibleCount,1);assert.deepEqual(noSchedule.exclusionReasons,{rating:1});assert.equal(noSchedule.scheduledCount,null);
+  let reasonReads=0;
+  evaluate=()=>({count:1,get reasons(){if (++reasonReads === 1) return {rating:1};throw new Error('reasons unavailable');}});
+  const partial=service.read(made.id);assert.equal(partial.visibleCount,1);assert.equal(partial.exclusionReasons,null);
   evaluate=()=>{throw new Error('PRIVATE');};assert.equal(service.read(made.id).visibleCount,null);
   evaluate=()=>({count:3,reasons:{}});assert.equal(service.read(made.id).visibleCount,null);
   evaluate=()=>({count:1,reasons:{bogus:1}});assert.equal(service.read(made.id).visibleCount,null);

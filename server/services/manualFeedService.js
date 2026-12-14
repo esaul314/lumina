@@ -53,6 +53,26 @@ const validExclusionReasons = (value, expected) => isRecord(value)
   && Object.entries(value).every(([key, count]) => exclusionKeys.includes(key) && typeof count === 'number' && Number.isSafeInteger(count) && count > 0)
   && /** @type {number[]} */ (Object.values(value)).reduce((total, count) => total + count, 0) === expected;
 
+const unavailableVisibility = () => ({visibleCount:null,exclusionReasons:null,scheduledCount:null});
+/** @param {Record<string, unknown>} preview @param {number} visibleCount */
+const scheduleCount = (preview, visibleCount) => {
+  try {
+    const count = preview.scheduledCount;
+    return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0
+      && count <= visibleCount ? count : null;
+  } catch { return null; }
+};
+/** Project a preview without changing its owner or treating an unavailable schedule as zero.
+ * @param {unknown} preview @param {number} total */
+const projectVisibility = (preview, total) => {
+  if (!(isRecord(preview) && typeof preview.count === 'number' && Number.isSafeInteger(preview.count) && preview.count >= 0
+    && preview.count <= total && validExclusionReasons(preview.reasons, total - preview.count))) return unavailableVisibility();
+  const visibleCount = preview.count;
+  try {
+    return { visibleCount, exclusionReasons:{...preview.reasons}, scheduledCount:scheduleCount(preview,visibleCount) };
+  } catch { return {...unavailableVisibility(),visibleCount}; }
+};
+
 /** Coordinate current source observations with the transactional owner.
  * Source snapshots and SQLite are not a cross-process transaction; callers
  * must supply synchronous current observations and enforce writer ownership.
@@ -191,6 +211,21 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
   };
   /** Summaries contain only stored counts; they do not assert source health. */
   const list = () => store.list();
+  /** Preview failure must not block reference inspection.
+   * @param {string} id @param {Record<string, unknown>} saved @param {unknown} owners @param {number} total */
+  const inspectVisibility = (id, saved, owners, total) => {
+    try {
+      const key = `manual:${id}`, projection = projectFeedSources([saved], owners);
+      if (projection.availability[key] !== 'resolved' || typeof previewVisibility !== 'function') return unavailableVisibility();
+      const preview = previewVisibility(id, projection.collections[key]);
+      // ponytail: preview is synchronous; contain an unexpected async rejection.
+      if (preview && typeof /** @type {{then?:unknown}} */ (preview).then === 'function') {
+        Promise.resolve(preview).catch(() => {});
+        return unavailableVisibility();
+      }
+      return projectVisibility(preview,total);
+    } catch { return unavailableVisibility(); }
+  };
   /** Resolve current source observations without returning private photo rows.
    * @param {string} id */
   const read = id => {
@@ -198,26 +233,7 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
     if (!saved) return null;
     const owners = observeOwners();
     const members = resolveManualMembers(saved.members, isRecord(owners) ? owners : {});
-    let visibleCount = null, exclusionReasons = null, scheduledCount = null;
-    try {
-      const key = `manual:${id}`;
-      const projection = projectFeedSources([saved], owners);
-      if (projection.availability[key] === 'resolved' && typeof previewVisibility === 'function') {
-        const preview = previewVisibility(id, projection.collections[key]);
-        // ponytail: preview is synchronous; contain an unexpected async rejection.
-        if (preview && typeof /** @type {{then?:unknown}} */ (preview).then === 'function') {
-          Promise.resolve(preview).catch(() => {});
-          throw new Error('Preview must be synchronous.');
-        }
-        if (isRecord(preview) && typeof preview.count === 'number' && Number.isSafeInteger(preview.count) && preview.count >= 0
-          && preview.count <= members.length && validExclusionReasons(preview.reasons, members.length - preview.count)) {
-          visibleCount = preview.count; exclusionReasons = { ...preview.reasons };
-          if (Number.isSafeInteger(preview.scheduledCount) && preview.scheduledCount >= 0
-            && preview.scheduledCount <= visibleCount) scheduledCount = preview.scheduledCount;
-        }
-      }
-    } catch { /* ponytail: an uncertain preview never blocks reference inspection. */ }
-    return { ...saved, members, visibleCount, exclusionReasons, scheduledCount };
+    return { ...saved, members, ...inspectVisibility(id,saved,owners,members.length) };
   };
   /** Resolve a single synchronous owner observation for the Google-only pilot.
    * An empty registered category is unavailable, never a partial feed or a
