@@ -12,9 +12,9 @@ Every time you modify a file, run a test, or implement a feature, identify at le
 * **Tech Debt Logging**: If the fix is complex or requires extensive architectural changes, do not let it pass silently; document it explicitly in the **Tech Debt / Backlog** section in the documentation.
 * **General Cleanup**: Improve comments, add typing guards, eliminate redundant variables, or standardise spelling normalizations wherever possible.
 
-The improvement record is part of the product: journal new generic lessons and
-update the roadmap for changed direction, risks or milestone acceptance. Link
-supporting evidence, not duplicate result histories. Functional clarity, explicit
+The improvement record is part of the product: record reusable lessons in these
+conventions and update the roadmap for changed direction, risks or milestone
+acceptance. Link supporting evidence, not duplicate result histories. Functional clarity, explicit
 effects and teachable composition are requirements in their own right.
 
 ---
@@ -132,7 +132,8 @@ The Beads-specific queue steps below apply when Beads is used.
    worktrees once useful evidence is recorded. No cleanup daemon or persistent
    index is required.
 7. **Capture once, budget honestly.** Issue plus linked evidence satisfy per-step
-   continuity. Roadmaps capture decisions/risks/milestones; journals new learning.
+   continuity. Roadmaps capture decisions/risks/milestones; conventions capture
+   enduring practices.
    Report commit subject, roadmap movement, result and next action, not copied
    histories. Use native scoped counts and lint new/changed briefs once; inspect
    warnings even at exit0, and don't mistake field presence for acceptance.

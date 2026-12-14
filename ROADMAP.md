@@ -3725,7 +3725,8 @@ private-data preservation. Editing the pin alone still does not authorize deploy
   silently change a global/default runtime or duplicate version configuration.
 - Retain the current runtime, define a scoped rollback, and qualify candidate
   failure/recovery before any separately commissioned service switch. Record
-  benefits, incompatibilities and the go/no-go decision in the developer journal.
+  benefits, incompatibilities and the go/no-go decision in the engineering
+  checkpoint or linked task evidence.
 
 
 Convert the stabilized local codebase to TypeScript to build a bulletproof type contract before expanding into Phase 2's public services and third-party sensors.
