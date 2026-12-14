@@ -75,6 +75,44 @@ test('proxy service refuses traversal before cache/network and leaves outside se
   assert.equal(fs.readFileSync(sentinel,'utf8'),'Outside secret fixture');
 });
 
+test('Picker lifecycle diagnostic privacy: service messages omit identifiers', async t => {
+  const session = 'PRIVATE_FIXTURE_SESSION', detail = 'PRIVATE_PROVIDER_DETAIL';
+  const failure = new Error(`${session}: ${detail}`);
+  const f = fixture(t, { fetchImpl: async () => { throw failure; } });
+  const effects = [];
+  await f.syncGoogleAlbum(session, {
+    listMediaItems: async () => ({ mediaItems: [] }),
+    readCache: () => [],
+    writeCache: items => effects.push(['write', items.length]),
+    cleanMediaFiles: items => effects.push(['clean', items.length]),
+    downloadMediaItems: async () => { throw failure; }
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  await assert.rejects(f.getPickerSession(session), error => error === failure);
+  assert.equal(await f.deletePickerSession(session), false);
+
+  const diagnostics = JSON.stringify([...f.logs, ...f.warnings, ...f.errors]);
+  assert.ok(!diagnostics.includes(session), 'session identifier stays out of diagnostics');
+  assert.ok(!diagnostics.includes(detail), 'provider details stay out of diagnostics');
+  assert.match(diagnostics, /incoming=0/);
+  assert.match(diagnostics, /failed|error/i);
+  assert.deepEqual(effects, [['write', 0], ['clean', 0]]);
+  for (const value of [null, undefined]) {
+    const unavailable = fixture(t, { fetchImpl: async () => { throw value; } });
+    await assert.rejects(unavailable.getPickerSession(session), error => error === value);
+    assert.equal(await unavailable.deletePickerSession(session), false);
+  }
+  const exposing = source.replace('module.exports = {', 'module.exports = { refreshCachedMediaItem,');
+  const missing = fixture(t, { serviceSource: exposing, fetchImpl: async () => ({
+    ok: true, json: async () => ({ mediaItems: [] })
+  }) });
+  const rows = [{ id: 'ROW', googlePickerSessionId: session, googleBaseUrl: 'https://lh3.googleusercontent.com/image' }];
+  fs.writeFileSync(missing.cache, JSON.stringify(rows));
+  await assert.rejects(missing.refreshCachedMediaItem('ROW'), error =>
+    /no longer present/.test(error.message) && !error.message.includes(session));
+  assert.deepEqual(JSON.parse(fs.readFileSync(missing.cache, 'utf8')), rows);
+});
+
 test('successful background download does not log its media identifier',async t=>{
   const f=fixture(t),id='PRIVATE_FIXTURE_MEDIA_ID';
   await f.downloadSyncMediaItems([{id,googleBaseUrl:'https://lh3.googleusercontent.com/image'}]);
