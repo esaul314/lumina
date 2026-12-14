@@ -324,7 +324,7 @@ function DirectControlTab({
                 {selectedPhoto.loved ? 'Included' : 'Not included'}
               </button>
             </div>
-            <PhotoCommentEditor url={selectedPhoto.url} session={commentSession} />
+            <PhotoCommentEditor url={selectedPhoto.url} session={commentSession} paused={photoBlocked} />
           </div>
         )}
 
