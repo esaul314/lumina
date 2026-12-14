@@ -69,7 +69,7 @@ export default function GooglePhotosReview({ socket }) {
     const result = await send(owner,'google-photos-review-start');
     if (!result) return;
     if (result.ok === false && result.reason === 'review-unavailable') {
-      close('Reviewed import is unavailable. Check manual-feed setup or try again. No photos were selected.'); return;
+      close('Reviewed import is unavailable. Check local photo data and any configured manual-feed setup, then try again. No photos were selected.'); return;
     }
     try {
       const picker = new URL(result.pickerUrl);

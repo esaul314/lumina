@@ -185,16 +185,23 @@ setting for display-failure notifications.
   not included in the shared TV snapshot. They are not a substitute for
   operating-system access controls.
 
-### Optional reviewed Google imports
+### Reviewed Google imports and optional manual feeds
 
-Reviewed import and manual feeds require a private feed directory and a shared
-writer lock. They are opt-in; without them, reviewed import is unavailable and
-older import/recovery paths do not have the same cross-owner review protection.
-This is not proof that an older photo belongs to the current Google account.
+After Google authorization, reviewed selection works with or without configured
+manual feeds, provided the local review data can be checked. Without manual
+feeds, Lumina cannot check references in an older feed store and asks for an
+explicit acknowledgment before recording the selection. A reattached store
+could contain a reference to a selected photo. A preview or matching ID does not
+prove that an older photo belongs to the current Google account.
 
-For a fresh installation, create a new private state directory and feed directory
-owned by the user running Lumina (the second command intentionally fails if the
-chosen directory already exists):
+Quick import is a separate option requiring a configured manual-feed owner. It
+applies the pool retention policy and may clean older cached files; existing
+history may instead require review.
+
+Manual feeds are opt-in and require a private feed directory and shared writer
+lock. To enable them on a fresh installation, create private state and feed
+directories owned by the user running Lumina (the second command intentionally
+fails if the chosen directory already exists):
 
 ```bash
 mkdir -p "$HOME/.local/state"
@@ -215,8 +222,9 @@ Restart Lumina after saving configuration. All Lumina launchers and cooperating
 backup writers must use the same lock path; the lock cannot stop older or direct
 writers that ignore it. Keep the lock file and its private parent directory stable.
 For an existing installation, preserve its data and configuration and reuse its
-existing owner paths rather than creating a second store. If review is still
-unavailable, check those paths and permissions; no Google selection was started.
+existing owner paths rather than creating a second store. If a configured manual
+feed owner is unavailable, review stops before opening Google; check its paths
+and permissions. Other unavailable local review data can also prevent review.
 
 The project is evolving. Manual feeds are still under development, and
 server-initiated Vision analysis is currently restricted. See the

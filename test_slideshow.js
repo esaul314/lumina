@@ -5204,7 +5204,7 @@ const galleryCases = [
       await remote.getByRole('button',{name:'Focus Google Photos Picker',exact:true}).click();
       const review=remote.getByRole('region',{name:'Review Google Photos selection'});
       const [popup]=await Promise.all([remote.waitForEvent('popup'),review.getByRole('button',{name:'Choose photos with review'}).click()]);
-      await expect(review.getByRole('status')).toContainText('Reviewed import is unavailable. Check manual-feed setup or try again. No photos were selected.');
+      await expect(review.getByRole('status')).toContainText('Reviewed import is unavailable. Check local photo data and any configured manual-feed setup, then try again. No photos were selected.');
       await expect.poll(()=>popup.isClosed()).toBe(true);
       await expect(review.getByRole('button',{name:'Choose photos with review'})).toBeVisible();
     } finally {await remote.close();}
@@ -12742,7 +12742,7 @@ async function main() {
       await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);return;
     }
     if (process.env.LUMINA_TEST_ONLY_GOOGLE_REVIEW === '1') {
-      const names=new Set(['reviewed Google selection discloses unchecked manual feeds','private Picker review adds new items and explicitly compares overlaps']);
+      const names=new Set(['unavailable Google review closes the blank popup before provider selection','reviewed Google selection discloses unchecked manual feeds','private Picker review adds new items and explicitly compares overlaps']);
       const selected=galleryCases.filter(([name])=>names.has(name));assert.equal(selected.length,names.size);
       for (const [name,run,photos,options] of selected) {await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);}
       return;
