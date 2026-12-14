@@ -76,6 +76,11 @@ test('snapshot recovery replies only to the requesting admitted socket', async t
   const reply = new Promise(resolve => requester.once('state-sync',resolve));
   requester.emit('request-state-sync',{recipient:other.id});
   const snapshot = await reply;
+  const correlated = new Promise(resolve => requester.once('state-sync', (value, request) => resolve({value, request})));
+  requester.emit('request-state-sync', 17);
+  const tagged = await correlated;
+  assert.equal(tagged.request,17,'only the requesting socket receives its request marker');
+  assert.equal(tagged.value.photosList[0].rating,7);
   await new Promise((resolve,reject) => other.timeout(2000).emit('fixture-barrier', error => error ? reject(error) : resolve()));
   assert.equal(snapshot.photosList[0].rating,7);
   assert.equal(Object.hasOwn(snapshot,'library'),false);
