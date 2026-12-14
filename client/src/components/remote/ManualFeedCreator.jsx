@@ -146,11 +146,14 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
           && validExclusionReasons(data.exclusionReasons, data.members.length - data.visibleCount)))) {
       throw new Error('References unavailable.');
     }
+    const scheduledCount = data.scheduledCount ?? null;
+    if (!(scheduledCount === null || (Number.isSafeInteger(scheduledCount) && scheduledCount >= 0
+      && Number.isSafeInteger(data.visibleCount) && scheduledCount <= data.visibleCount))) throw new Error('Schedule unavailable.');
     const countStatus = status => data.members.filter(member => member.status === status).length;
     return { members:data.members, count:data.members.length, resolved:countStatus('resolved'), missing:countStatus('missing'),
       ambiguous:countStatus('ambiguous'), unavailable:countStatus('unavailable'),
       local:data.members.filter(member => member.reference.source === 'local').length, visibleCount:data.visibleCount,
-      exclusionReasons:data.exclusionReasons };
+      exclusionReasons:data.exclusionReasons, scheduledCount };
   };
   const perform = async action => {
     if (busy.current) return;
@@ -554,7 +557,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     const reasons = result.exclusionReasons && Object.entries(result.exclusionReasons)
       .map(([reason,count]) => `${count} ${exclusionLabels[reason]}`).join(' · ');
     setShowCacheCheck(true);
-    setStatus(`${result.resolved} of ${result.count} references resolved. Missing: ${result.missing} · ambiguous: ${result.ambiguous} · source unavailable: ${result.unavailable}. ${result.visibleCount === null ? 'Feed visibility unavailable.' : `${result.visibleCount} of ${result.count} currently visible in this feed alone.`}${reasons ? ` Excluded: ${reasons}.` : ''} This does not verify photo files or provider connectivity; time, preferences and other feeds can change playback.`);
+    setStatus(`${result.resolved} of ${result.count} references resolved. Missing: ${result.missing} · ambiguous: ${result.ambiguous} · source unavailable: ${result.unavailable}. ${result.visibleCount === null ? 'Feed visibility unavailable.' : `${result.visibleCount} of ${result.count} currently visible in this feed alone.`}${reasons ? ` Excluded: ${reasons}.` : ''}${result.visibleCount !== null && result.scheduledCount === null ? ' Smart-rotation schedule check unavailable.' : result.scheduledCount !== null && result.scheduledCount < result.visibleCount ? ` Smart rotation: ${result.scheduledCount} of ${result.visibleCount} currently match their schedules; manual Next/Previous can differ.` : ''} This does not verify photo files or provider connectivity; time, preferences and other feeds can change playback.`);
   }, 'Reference status unavailable. Check the source and try again.');
   const inspectCache = () => observeReference(async signal => {
     const result = await request(path + '/cache', {signal});

@@ -222,7 +222,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
       },
       canDeleteFeed:id=>!String(state.currentCategory??'').split(',').map(name=>name.trim()).includes(`manual:${id}`),
       previewVisibility:(id,rows)=>{
-        const category=`manual:${id}`,{buildBalancedFeed,photoVisibilityExclusion}=require('./server/domain/selectors.js');
+        const category=`manual:${id}`,{buildBalancedFeed,photoVisibilityExclusion,filterPhotosForTime}=require('./server/domain/selectors.js');
         const visible=buildBalancedFeed({selectedCategories:[category],collections,
           externalCollections:{...manualExternal({requestedCategories:[category]}),[category]:rows},excludedKeywords:state.excludedKeywords});
         const urls=new Set(visible.map(photo=>photo.url));
@@ -230,7 +230,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
           const reason=photoVisibilityExclusion(photo,state.excludedKeywords)??'other';
           return {...counts,[reason]:(counts[reason]??0)+1};
         },{});
-        return {count:visible.length,reasons};
+        return {count:visible.length,reasons,scheduledCount:filterPhotosForTime(visible,new Date()).length};
       }, observeOwners:()=>({local:{status:'available',collections},google:{status:'available',items:googlePhotos}})});
     service.prepareLocalSelection = ({scope,url,existingOnly}) => {
       const pool=scope.slice(6);
@@ -6746,7 +6746,7 @@ async function runMissingGoogleCleanup(browser) {
       await remote.route(feedRead,async route=>{
         const response=await route.fetch(),body=await response.json();
         body.members[0].status='ambiguous';body.members[1].status='unavailable';
-        body.visibleCount=null;body.exclusionReasons=null;
+        body.visibleCount=null;body.exclusionReasons=null;body.scheduledCount=null;
         await route.fulfill({response,json:body});
       });
       await feed.getByRole('button',{name:'Review missing references for Recovery set'}).click();
@@ -7325,6 +7325,8 @@ async function runGalleryManualFeeds(browser) {
       await grid.getByRole('checkbox',{name:'Select Pilot Google',exact:true}).check();
       await grid.getByRole('checkbox',{name:'Select Pilot Google 2',exact:true}).check();
       await gallery.getByRole('button',{name:'Review selection'}).click();
+      const hour=new Date().getHours(),time=value=>String(value%24).padStart(2,'0')+':00';
+      rows[0].timeRanges=[{start:time(hour+4),end:time(hour+5)}];
       const beforeReferenceCheck=fixture.manualDb.prepare('SELECT feed_id,ordinal,source,source_id FROM manual_feed_members ORDER BY feed_id,ordinal').all();
       const beforeReferencePlayback=structuredClone({category:fixture.state.currentCategory,photo:fixture.state.activePhoto});
       await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
@@ -7334,8 +7336,19 @@ async function runGalleryManualFeeds(browser) {
       assert.equal(cacheChecks,0,'Gallery and reference review do not inspect cache files');
       await expect(feed.getByRole('status')).toContainText('Missing: 0 · ambiguous: 0 · source unavailable: 0');
       await expect(feed.getByRole('status')).toContainText('3 of 3 currently visible in this feed alone');
+      await expect(feed.getByRole('status')).toContainText('Smart rotation: 2 of 3 currently match their schedules');
+      await expect(feed.getByRole('status')).toContainText('manual Next/Previous can differ');
+      delete rows[0].timeRanges;
       await expect(feed.getByRole('status')).toContainText('does not verify photo files');
       await expect(feed.getByText('Unresolved reference positions',{exact:true})).toHaveCount(0);
+      const scheduleRead=/\/api\/admin\/manual-feeds\/[a-f0-9-]+$/;
+      await remote.route(scheduleRead,async route=>{
+        const response=await route.fetch(),body=await response.json();body.scheduledCount=null;
+        await route.fulfill({response,json:body});
+      });
+      await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
+      await expect(feed.getByRole('status')).toContainText('Smart-rotation schedule check unavailable');
+      await remote.unroute(scheduleRead);
       fixture.manualControl.cache={'pilot-one':'nonempty','pilot-two':'missing','pilot-three':'unavailable'};
       const beforeCacheCategory=fixture.state.currentCategory;
       await feed.getByRole('button',{name:'Check local cache for Renamed set'}).click();
@@ -7402,7 +7415,7 @@ async function runGalleryManualFeeds(browser) {
       const savedFeedRead=/\/api\/admin\/manual-feeds\/[a-f0-9-]+$/;
       await remote.route(savedFeedRead,async route=>{
         const response=await route.fetch(),body=await response.json();
-        body.members[0].reference={source:'local',id:'synthetic-local'};body.visibleCount=null;body.exclusionReasons=null;
+        body.members[0].reference={source:'local',id:'synthetic-local'};body.visibleCount=null;body.exclusionReasons=null;body.scheduledCount=null;
         await route.fulfill({response,json:body});
       });
       await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
@@ -7415,7 +7428,7 @@ async function runGalleryManualFeeds(browser) {
         const response=await route.fetch(),body=await response.json();
         body.members[0]={reference:body.members[0].reference,status:'unavailable'};
         body.members[1]={reference:{source:'local',id:'00000000-0000-4000-8000-000000000001'},status:'ambiguous'};
-        body.visibleCount=null;body.exclusionReasons=null;
+        body.visibleCount=null;body.exclusionReasons=null;body.scheduledCount=null;
         await route.fulfill({response,json:body});
       });
       await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
@@ -7448,7 +7461,7 @@ async function runGalleryManualFeeds(browser) {
       await remote.route(savedFeedRead,async route=>{
         const response=await route.fetch(),body=await response.json();
         body.members=Array.from({length:200},(_,i)=>({reference:{source:'google',id:`private-synthetic-${i}`},status:'missing'}));
-        body.visibleCount=null;body.exclusionReasons=null;await route.fulfill({response,json:body});
+        body.visibleCount=null;body.exclusionReasons=null;body.scheduledCount=null;await route.fulfill({response,json:body});
       });
       await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
       await feed.getByText('Unresolved reference positions',{exact:true}).click();
@@ -7462,7 +7475,7 @@ async function runGalleryManualFeeds(browser) {
         if (releaseReferenceRead) return route.continue();
         const response=await route.fetch(),body=await response.json();
         body.members[0]={reference:body.members[0].reference,status:'unavailable'};
-        body.visibleCount=null;body.exclusionReasons=null;
+        body.visibleCount=null;body.exclusionReasons=null;body.scheduledCount=null;
         releaseReferenceRead=()=>route.fulfill({response,json:body}).catch(()=>{});
       });
       await feed.getByRole('button',{name:'Check references for Renamed set'}).click();
@@ -7483,7 +7496,7 @@ async function runGalleryManualFeeds(browser) {
         if (releasePreRefresh) return route.continue();
         const response=await route.fetch(),body=await response.json();
         body.members[0]={reference:body.members[0].reference,status:'unavailable'};
-        body.visibleCount=null;body.exclusionReasons=null;
+        body.visibleCount=null;body.exclusionReasons=null;body.scheduledCount=null;
         releasePreRefresh=()=>route.fulfill({response,json:body}).catch(()=>{});
       });
       await feed.getByRole('button',{name:'Check references for Renamed set'}).click();

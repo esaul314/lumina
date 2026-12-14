@@ -378,7 +378,12 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
           && validExclusionReasons(result.exclusionReasons, members.length - result.visibleCount)))) {
         throw new Error('Invalid manual feed visibility.');
       }
-      return res.json({ capability, ...feed, members, visibleCount: result.visibleCount, exclusionReasons: result.exclusionReasons });
+      const scheduledCount = result.scheduledCount ?? null;
+      if (!(scheduledCount === null || (Number.isSafeInteger(scheduledCount)
+        && scheduledCount >= 0 && Number.isSafeInteger(result.visibleCount)
+        && scheduledCount <= result.visibleCount))) throw new Error('Invalid schedule preview.');
+      return res.json({ capability, ...feed, members, visibleCount: result.visibleCount,
+        exclusionReasons: result.exclusionReasons, scheduledCount });
     } catch (error) { return fail(res, error); }
   });
   return router;

@@ -3461,6 +3461,11 @@ test('real app dispatcher plays an enabled manual feed and clears it when disabl
   const effectsBefore=h.effects.length, sourceBeforePreview=structuredClone(rows);
   response=await fetch(base+'/'+id);let preview=await response.json();
   assert.equal(response.status,200);assert.equal(preview.playbackEnabled,false);assert.equal(preview.visibleCount,2);assert.deepEqual(preview.exclusionReasons,{});
+  const hour=new Date().getHours(), time=value=>String(value%24).padStart(2,'0')+':00';
+  rows[0].timeRanges=[{start:time(hour+4),end:time(hour+5)}];
+  response=await fetch(base+'/'+id);preview=await response.json();
+  assert.equal(preview.visibleCount,2);assert.equal(preview.scheduledCount,1);
+  delete rows[0].timeRanges;
   rows[0].rating=1;rows[1].title='Excluded fixture';app.screensaverState.excludedKeywords=['Excluded'];
   response=await fetch(base+'/'+id);preview=await response.json();assert.equal(preview.visibleCount,0);
   assert.deepEqual(preview.exclusionReasons,{rating:1,keyword:1});

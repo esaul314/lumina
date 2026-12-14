@@ -198,7 +198,7 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
     if (!saved) return null;
     const owners = observeOwners();
     const members = resolveManualMembers(saved.members, isRecord(owners) ? owners : {});
-    let visibleCount = null, exclusionReasons = null;
+    let visibleCount = null, exclusionReasons = null, scheduledCount = null;
     try {
       const key = `manual:${id}`;
       const projection = projectFeedSources([saved], owners);
@@ -212,10 +212,12 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
         if (isRecord(preview) && typeof preview.count === 'number' && Number.isSafeInteger(preview.count) && preview.count >= 0
           && preview.count <= members.length && validExclusionReasons(preview.reasons, members.length - preview.count)) {
           visibleCount = preview.count; exclusionReasons = { ...preview.reasons };
+          if (Number.isSafeInteger(preview.scheduledCount) && preview.scheduledCount >= 0
+            && preview.scheduledCount <= visibleCount) scheduledCount = preview.scheduledCount;
         }
       }
     } catch { /* ponytail: an uncertain preview never blocks reference inspection. */ }
-    return { ...saved, members, visibleCount, exclusionReasons };
+    return { ...saved, members, visibleCount, exclusionReasons, scheduledCount };
   };
   /** Resolve a single synchronous owner observation for the Google-only pilot.
    * An empty registered category is unavailable, never a partial feed or a
