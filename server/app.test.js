@@ -3182,33 +3182,40 @@ test('real app owns optional private manual feeds, origin boundary and shutdown'
   assert.deepEqual(external[category].map(row=>row.id),['fixture','fixture-two']);
 });
 
-test('manual feed reads preserve Google identity evidence through startup and media lookup', async t => {
+test('Google feed and local media reads preserve identity evidence with or without manual feeds', async t => {
   const os = require('node:os'), { createRequire } = require('node:module');
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-google-owner-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const cache = path.join(directory, 'cache.json'), media = path.join(directory, 'google_photos_media');
-  const raw = [
-    { id:'DUP', googleBaseUrl:'https://lh3.googleusercontent.com/one', rating:8 },
-    { id:'DUP', googleBaseUrl:'https://lh3.googleusercontent.com/two', rating:9 },
-    { id:'UNAVAILABLE', url:'legacy', rating:4 }
-  ];
-  const before=JSON.stringify(raw); fs.writeFileSync(cache,before);
-  const filename=path.join(__dirname,'services/googlePhotos.js'), nativeRequire=createRequire(filename), module={exports:{}};
-  compileFunction(fs.readFileSync(filename,'utf8'),['module','require','__dirname','process','console'],{filename})(
-    module, name => name==='../config/env.js' ? {readEnvVar:()=>'',persistEnvVars:()=>assert.fail('unexpected credential write')} : nativeRequire(name),
-    path.dirname(filename), {env:{NODE_ENV:'production',LUMINA_GOOGLE_PHOTOS_CACHE_PATH:cache,LUMINA_MANUAL_FEEDS_DIR:directory}}, quiet);
-  const google=module.exports;
-  fs.writeFileSync(path.join(media,'UNAVAILABLE.jpg'),Buffer.from('fixture bytes'));
-  const h=appFixture('production',{googleAdapter:google,extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}});
-  const app=h.exports.createApplication();
-  t.after(()=>app.stopServer());
-  const afterStartup=fs.readFileSync(cache,'utf8');
-  fs.writeFileSync(cache,before);
-  const result=await google.fetchMediaItemBytes('UNAVAILABLE');
-  const afterMedia=fs.readFileSync(cache,'utf8');
-  assert.equal(result.buffer.toString(),'fixture bytes');
-  assert.deepEqual({afterStartup,afterMedia},{afterStartup:before,afterMedia:before});
-  assert.deepEqual(google.getCachedMediaItemsForIdentity().map(row=>row.id),['DUP','DUP','UNAVAILABLE']);
+  for (const configured of [false, true]) await t.test(configured ? 'configured' : 'unconfigured', async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-google-owner-'));
+    let app;
+    t.after(async () => { if (app) await app.stopServer(); fs.rmSync(directory, { recursive: true, force: true }); });
+    const cache = path.join(directory, 'cache.json'), media = path.join(directory, 'google_photos_media');
+    const raw = [
+      { id:'DUP', googleBaseUrl:'https://lh3.googleusercontent.com/one', rating:8 },
+      { id:'DUP', googleBaseUrl:'https://lh3.googleusercontent.com/two', rating:9 },
+      { id:'UNAVAILABLE', rating:4 }
+    ];
+    const before = JSON.stringify(raw); fs.writeFileSync(cache,before);
+    const filename = path.join(__dirname,'services/googlePhotos.js'), nativeRequire = createRequire(filename), module = {exports:{}};
+    const env = {NODE_ENV:'production',LUMINA_GOOGLE_PHOTOS_CACHE_PATH:cache,...(configured ? {LUMINA_MANUAL_FEEDS_DIR:directory} : {})};
+    compileFunction(fs.readFileSync(filename,'utf8'),['module','require','__dirname','process','console','fetch'],{filename})(
+      module, name => name==='../config/env.js' ? {readEnvVar:()=>'',persistEnvVars:()=>assert.fail('unexpected credential write')} : nativeRequire(name),
+      path.dirname(filename), {env}, quiet, () => assert.fail('unexpected provider access'));
+    const google = module.exports;
+    fs.writeFileSync(path.join(media,'UNAVAILABLE.jpg'),Buffer.from('fixture bytes'));
+    const extraEnv = configured ? {LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'} : {};
+    const h = appFixture('production',{googleAdapter:google,extraEnv});
+    app = h.exports.createApplication();
+    const afterStartup = fs.readFileSync(cache,'utf8');
+    const visible = h.captured.domain.getRuntimeContext().externalCollections['Google Photos'];
+    assert.deepEqual(visible.map(row => row.id),['DUP'], 'playback projection remains filtered and deduplicated');
+    const afterProjection = fs.readFileSync(cache,'utf8');
+    fs.writeFileSync(cache,before);
+    const result = await google.fetchMediaItemBytes('UNAVAILABLE');
+    const afterMedia = fs.readFileSync(cache,'utf8');
+    assert.equal(result.buffer.toString(),'fixture bytes');
+    assert.deepEqual({afterStartup,afterProjection,afterMedia},{afterStartup:before,afterProjection:before,afterMedia:before});
+    assert.deepEqual(google.getCachedMediaItemsForIdentity().map(row=>row.id),['DUP','DUP','UNAVAILABLE']);
+  });
 });
 
 test('configured unavailable manual store fails closed; unconfigured app does not mount it', async t => {

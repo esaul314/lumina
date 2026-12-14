@@ -202,51 +202,24 @@ function writeCachedMediaItems(items) {
   }
 }
 
-/**
- * Upsert one supplied row into a freshly normalized cache, then persist it.
- *
- * With manual feeds configured, read raw rows instead: merge one unambiguous
- * matching row, append a new ID, and preserve unrelated rows. An ambiguous ID
- * or invalid cache fails without rewriting it. This protects identity evidence;
- * it does not serialize other processes.
- *
- * In legacy mode, existing rows pass through the shared normalization/filter/dedupe pipeline
- * before item.id is read. Native Map keys are used without trimming, coercion,
- * or proxy decoding: replacement retains its position; a new key appends.
- * The supplied row replaces the whole entry without normalization, metadata
- * merging, retention, or cap enforcement. Callers own those policies.
- *
- * Every successful call writes, even for identical rows or in test mode, and
- * returns the exact supplied reference only after the synchronous write.
- * Outside test mode the reader may first persist changed normalization, so
- * one call can write twice. Input getters and JSON hooks retain native effects.
- * Reader, input-access, serialization, and write failures propagate without an
- * upsert catch, retry, or rollback; an earlier normalization write can survive
- * a later failure. Reader warnings remain its responsibility. Authentication,
- * network, and clock work are not performed here.
- *
- * @template {import('./googlePhotosCache.js').GooglePhotoMediaItem & {id: string}} T
- * @param {T} item Caller-prepared row; runtime inputs are not validated.
- * @returns {T} The original row, not a merged or detached copy.
- * @throws {unknown} Unhandled reader, input-access, serialization, or write failure.
+/** Update the observed row without normalizing unrelated cache evidence.
+ * An unavailable cache, missing row or ambiguous identity rejects rather than
+ * recreating a row or guessing. This does not serialize independent writers.
+ * @param {import('./googlePhotosCache.js').GooglePhotoMediaItem & {id: string}} item
+ * @returns {typeof item}
  */
 function updateCachedMediaItem(item) {
-  if (process.env.LUMINA_MANUAL_FEEDS_DIR) {
-    // ponytail: update one unambiguous raw row; never normalize unrelated evidence.
-    const items = fs.existsSync(CACHE_PATH) ? JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8')) : [];
-    if (!Array.isArray(items) || typeof item?.id !== 'string' || !item.id || item.id !== item.id.trim()) {
-      throw new Error('Invalid photo cache or item');
-    }
-    if (ambiguousManualIds(items).has(item.id)) throw new Error('Photo cache occurrence unavailable or ambiguous');
-    const indexes = items.flatMap((row, index) => row?.id === item.id ? [index] : []);
-    const merged = indexes.length ? items.map((row, index) => index === indexes[0] ? { ...row, ...item } : row) : [...items, item];
-    writeCachedMediaItems(merged);
-    return item;
+  let items;
+  try { items = fs.existsSync(CACHE_PATH) ? JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8')) : []; }
+  catch { throw uncertainPickerIdentity('Photo cache unavailable'); }
+  if (!Array.isArray(items) || typeof item?.id !== 'string' || !item.id || item.id !== item.id.trim()) {
+    throw uncertainPickerIdentity('Invalid photo cache or item');
   }
-  const itemsMap = new Map(getCachedMediaItems().map((entry) => [entry.id, entry]));
-  itemsMap.set(item.id, item);
-  const mergedItems = Array.from(itemsMap.values());
-  writeCachedMediaItems(mergedItems);
+  if (ambiguousManualIds(items).has(item.id)) throw uncertainPickerIdentity('Photo cache occurrence unavailable or ambiguous');
+  const index = items.findIndex(row => row?.id === item.id);
+  if (index < 0) throw uncertainPickerIdentity('Photo cache occurrence unavailable or ambiguous');
+  // ponytail: refresh one unambiguous raw row; do not repair unrelated evidence.
+  writeCachedMediaItems(items.map((row, i) => i === index ? { ...row, ...item } : row));
   return item;
 }
 
@@ -462,12 +435,11 @@ function applyCachedMediaItemMetadataToState(state, mediaIdentifier, metadata = 
  * retention, broken-photo filtering, or network/file availability checks.
  *
  * The result is a newly normalized row, not a memoized or persisted reference.
- * Normalization can synchronously persist changed serialization outside test
- * mode, including on a miss. Manual-feed mode uses strict identity lookup
- * without repair; duplicate IDs fail instead of selecting a row. Missing files and caught read/parse failures
- * yield null; reader warnings are retained. Valid non-array JSON, normalization,
- * existence-check, and persistence failures propagate without a lookup catch.
- * This remains a service effect shell, not a pure in-memory selector.
+ * Lookup does not write normalization repairs. Manual-feed mode uses strict
+ * identity lookup; duplicate IDs or an unreadable existing cache fail instead
+ * of selecting a row. Otherwise, missing files and handled read/parse failures
+ * yield null with reader warnings. Normalization and existence-check failures
+ * can propagate. This is an effect shell, not a pure in-memory selector.
  *
  * @param {string} mediaItemId Stable Google Photos id, used verbatim.
  * @returns {(import('./googlePhotosCache.js').GooglePhotoMediaItem & {id: string; url: string}) | null}
@@ -481,26 +453,31 @@ function findCachedMediaItem(mediaItemId) {
       || ambiguousManualIds(rows).has(mediaItemId)) throw new Error('Photo cache occurrence unavailable or ambiguous');
     return rows.find(item => item.id === mediaItemId) || null;
   }
-  return getCachedMediaItems().find((item) => item.id === mediaItemId) || null;
+  // ponytail: a media lookup must not repair unrelated saved rows.
+  return getCachedMediaItems({ readOnly: true }).find((item) => item.id === mediaItemId) || null;
 }
 
-/** A refresh compares raw manual-owner fields, not render defaults.
- * One synchronous read yields both views; independent writers are not fenced. */
+/** A refresh observes one source without repairing the cache. Configured mode
+ * compares raw fields; legacy mode keeps its normalized comparison. Independent
+ * writers are not fenced. */
 function observeCachedRefreshItem(mediaItemId) {
-  if (!process.env.LUMINA_MANUAL_FEEDS_DIR) {
-    const row = findCachedMediaItem(mediaItemId);
-    return {row, raw:row};
-  }
   if (!fs.existsSync(CACHE_PATH)) return {row:null, raw:null};
-  // ponytail: normalize and inspect the same raw read, never two separate snapshots.
-  const items = JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8'));
-  const rows = projectCachedIdentityRows(items);
-  if (typeof mediaItemId !== 'string' || !mediaItemId || mediaItemId !== mediaItemId.trim()
-    || ambiguousManualIds(rows).has(mediaItemId) || ambiguousManualIds(items).has(mediaItemId)) {
-    throw new Error('Photo cache occurrence unavailable or ambiguous');
+  let items;
+  try { items = JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8')); }
+  catch { throw uncertainPickerIdentity('Photo cache unavailable'); }
+  if (!Array.isArray(items) || typeof mediaItemId !== 'string' || !mediaItemId
+    || mediaItemId !== mediaItemId.trim() || ambiguousManualIds(items).has(mediaItemId)) {
+    throw uncertainPickerIdentity('Photo cache occurrence unavailable or ambiguous');
   }
-  const index = rows.findIndex(item => item.id === mediaItemId);
-  return index < 0 ? {row:null, raw:null} : {row:rows[index], raw:items[index]};
+  const index = items.findIndex(item => item?.id === mediaItemId);
+  // ponytail: in the unconfigured mode validate only the target, not unrelated legacy rows.
+  let rows;
+  try { rows = projectCachedIdentityRows(process.env.LUMINA_MANUAL_FEEDS_DIR ? items : index < 0 ? [] : [items[index]]); }
+  catch { throw uncertainPickerIdentity('Photo cache unavailable or ambiguous'); }
+  if (ambiguousManualIds(rows).has(mediaItemId)) throw uncertainPickerIdentity('Photo cache occurrence unavailable or ambiguous');
+  if (index < 0) return {row:null, raw:null};
+  const row = process.env.LUMINA_MANUAL_FEEDS_DIR ? rows[index] : rows[0];
+  return {row, raw:process.env.LUMINA_MANUAL_FEEDS_DIR ? items[index] : row};
 }
 
 const cachedSourceFields = ['googlePickerSessionId', 'googleBaseUrl', 'googleBaseUrlFetchedAt', 'url'];
@@ -559,7 +536,7 @@ async function refreshCachedMediaItem(mediaItemId) {
     if (Object.is(before.raw[field], after.raw[field]) && Object.hasOwn(refreshed, field)) patch[field] = refreshed[field];
   }
   const result = { ...current, ...patch };
-  updateCachedMediaItem(process.env.LUMINA_MANUAL_FEEDS_DIR ? patch : result);
+  updateCachedMediaItem(patch);
   // The caller compares the source that produced this row, not a later read.
   return {row:result, superseded:false, source:cachedSourceSnapshot({...after.raw, ...patch})};
 }
@@ -1533,10 +1510,11 @@ async function refreshMediaItemUrl(mediaItemId, renderOptions = {}) {
  * Resolve and return image bytes for a Google Photos media item.
  *
  * A non-empty local file is returned immediately, using cached MIME metadata
- * or `image/jpeg`; an empty file is a cache miss and fetched again. Cache lookup
- * and any normalization write follow id/path safety checks but precede ordinary
- * file existence checks, even on a local hit. A missing metadata row does not block a local
- * read. Non-empty hits return the original Buffer without reading render
+ * or `image/jpeg`; an empty file is a cache miss and fetched again. Read-only
+ * cache lookup follows id/path safety checks but precedes local-file checks.
+ * A missing metadata row does not block a local read. Before a remote fetch,
+ * raw cache identity is checked for ambiguity; this is a point-in-time check.
+ * Non-empty hits return the original Buffer without reading render
  * options, authenticating, checking base-URL age, or fetching remote content.
  * MIME selection uses truthiness, not validation. Repeated calls read anew.
  *
@@ -1623,7 +1601,7 @@ async function fetchMediaItemBytes(mediaItemIdInput, renderOptions = {}) {
   assertLocalMediaPath(localFilePath);
   const initialCache = process.env.LUMINA_MANUAL_FEEDS_DIR
     ? observeCachedRefreshItem(mediaItemId) : {row:findCachedMediaItem(mediaItemId), raw:null};
-  const cachedItem = initialCache.row;
+  let cachedItem = initialCache.row;
   const observesSource = Boolean(process.env.LUMINA_MANUAL_FEEDS_DIR);
   const initialFile = observesSource ? observeDownloadFile(mediaItemId) : null;
   if (initialFile?.status === 'unavailable') throw new Error('Google Photos media unavailable while loading.');
@@ -1644,7 +1622,9 @@ async function fetchMediaItemBytes(mediaItemIdInput, renderOptions = {}) {
     }
   }
 
-  // Existing local bytes remain viewable; never replace them while undo is pending.
+  // Existing local bytes remain viewable; check raw identity before remote access.
+  if (!observesSource) cachedItem = observeCachedRefreshItem(mediaItemId).row;
+  // Never replace a photo while its source undo is pending.
   assertSourceReviewResolved(cachedItem);
   const contentTypeHint = cachedItem?.mimeType || 'image/jpeg';
   const initiallyObserved = Boolean(observesSource && cachedItem);

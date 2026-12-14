@@ -534,8 +534,8 @@ function createApplication() {
   function getExternalCollections(cacheOptions = undefined) {
     const { requestedCategories, ...otherOptions } = cacheOptions ?? {};
     const legacyOptions = requestedCategories === undefined ? cacheOptions : Object.keys(otherOptions).length ? otherOptions : undefined;
-    // ponytail: manual-feed identity must observe raw cache evidence before any repair.
-    const googleOptions = process.env.LUMINA_MANUAL_FEEDS_DIR ? { ...legacyOptions, readOnly: true } : legacyOptions;
+    // ponytail: viewing a feed observes the cache without rewriting source evidence.
+    const googleOptions = { ...legacyOptions, readOnly: true };
     const googlePhotosPolicy = screensaverState.poolPolicies?.['Google Photos'];
     const googlePhotosItems = applyPoolPolicy(new Date(), googlePhotosPolicy)(
       googlePhotos.getCachedMediaItems(googleOptions)
