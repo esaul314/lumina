@@ -36,7 +36,7 @@ async function withAuthServer(run, {
   configuredRedirectUri = trustedRedirectUri,
   providerConfigured = true,
   savedPicker = async () => ({ id: 'picker-session', pickerUri: 'https://photos.google.com/picker/session' }),
-  exchangeImpl, pickerImpl, retryTokenSaveImpl, authUrlImpl, syncImpl, referenceInventory = fixtureReferenceInventory, realAccessBoundary = false, logger = console,
+  exchangeImpl, pickerImpl, retryTokenSaveImpl, authUrlImpl, syncImpl, deletePickerSessionImpl = async () => {}, referenceInventory = fixtureReferenceInventory, realAccessBoundary = false, logger = console,
   reviewPreview = async (_session, index) => ({index,total:1,preview:Buffer.from('synthetic-image')}),
   reviewReceipt = result => fixtureReviewReceipt(result.preview,result.item ?? fixtureReviewItem),
   reviewComment = photo => ({key:`google:${photo.url.split('/').pop()}`,comment:'PRIVATE_NOTE',precondition:'exact-comment-v1'}),
@@ -81,7 +81,7 @@ async function withAuthServer(run, {
     appendReviewedNewMediaItems(items,sessionId,epoch,protectedIds) { calls.reviewBatchAppends.push({items,sessionId,epoch,protectedIds}); return reviewBatchAppend(items,sessionId,epoch,protectedIds); },
     async downloadSyncMediaItems(items,priority,options) { calls.reviewDownloads.push({items,priority,options}); return reviewDownload(items,priority,options); },
     async fetchLocalReviewThumbnail(id,options) { const result=await reviewLocalPreview(id,options); if (reviewEmitLocalDigest) options.observeInput?.(require('node:crypto').createHash('sha256').update(result).digest('hex')); return result; },
-    async deletePickerSession(id) { calls.deletedSessions.push(id); },
+    async deletePickerSession(id) { calls.deletedSessions.push(id); return deletePickerSessionImpl(id); },
     async deletePickerReviewSession(id,epoch) { calls.reviewDeletes.push({id,epoch}); return reviewDelete(id,epoch); }
   };
   const state = {
@@ -779,6 +779,37 @@ for (const success of [true,false]) {
     },{pickerReady:true,referenceInventory,syncImpl:success?undefined:()=>{throw new Error('PRIVATE provider detail');}});
   });
 }
+
+test('Picker lifecycle diagnostic privacy: poller messages omit identifiers', async () => {
+  const session = 'PRIVATE_FIXTURE_SESSION', detail = 'PRIVATE_PROVIDER_DETAIL';
+  for (const outcome of ['success', 'failure', 'timeout']) {
+    const logs = [];
+    const logger = Object.fromEntries(['log', 'warn', 'error'].map(level => [level, (...args) => logs.push(args)]));
+    const realNow = Date.now;
+    try {
+      await withAuthServer(async f => {
+        const response = await f.request('/api/auth/google/picker', {}, 'POST');
+        assert.equal(response.status, 303);
+        if (outcome === 'timeout') Date.now = () => realNow() + 301000;
+        await [...f.intervalHandles][0].callback();
+        assert.deepEqual(f.calls.importEvents, [{ ok: outcome === 'success' }]);
+        if (outcome === 'timeout') assert.deepEqual(f.calls.deletedSessions, [session]);
+        const diagnostics = JSON.stringify(logs);
+        assert.ok(!diagnostics.includes(session), 'session identifier stays out of diagnostics');
+        assert.ok(!diagnostics.includes(detail), 'provider details stay out of diagnostics');
+        assert.match(diagnostics, /Picker Poller/);
+      }, {
+        pickerReady: true,
+        logger,
+        savedPicker: async () => ({ id: session, pickerUri: 'https://photos.google.com/picker/session' }),
+        syncImpl: outcome === 'failure' ? () => { throw new Error(`${session}: ${detail}`); } : undefined,
+        deletePickerSessionImpl: outcome === 'timeout' ? () => { throw new Error(`${session}: ${detail}`); } : undefined
+      });
+    } finally {
+      Date.now = realNow;
+    }
+  }
+});
 
 const recoveryRequest = '11111111-1111-4111-8111-111111111111';
 test('guarded legacy Picker reports review-required without exposing identity', async () => {

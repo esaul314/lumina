@@ -2328,7 +2328,7 @@ const googlePhotosPickerSyncChecks = [
     assert.strictEqual(fixture.errors.length, 0);
     rejectDownload(new Error('download unavailable'));
     await flushPromises();
-    assert.deepStrictEqual(fixture.errors, [['Google Photos Service: Error in background downloader:', 'download unavailable']]);
+    assert.deepStrictEqual(fixture.errors, [['Google Photos Service: Background download failed.']]);
     assert.strictEqual(settled, true);
   }),
   assertAsyncTest('Google Photos Picker sync still applies policy and effects to empty or non-array incoming lists', async () => {
@@ -2740,22 +2740,22 @@ const googlePhotosPickerRetrievalChecks = [
   assertAsyncTest('Google Photos Picker retrieval logs request and JSON failures, skips HTTP bodies, and retains tokens', async () => {
     const failure = new Error('fixture request failure');
     const cases = [
-      [async () => { throw failure; }, err => err === failure, failure.message],
+      [async () => { throw failure; }, err => err === failure],
       [async () => ({ ok: false, status: 403,
         text: () => { throw new Error('Unexpected HTTP body read'); },
         json: () => { throw new Error('Unexpected HTTP JSON read'); }
-      }), err => err.message === 'Google Picker GET session failed (403)', 'Google Picker GET session failed (403)'],
-      [async () => ({ ok: true, json: async () => { throw failure; } }), err => err === failure, failure.message],
-      [async () => { throw 'opaque failure'; }, err => err === 'opaque failure', undefined],
-      ...[null, undefined].map(value => [async () => { throw value; }, err => err.name === 'TypeError' && /message/.test(err.message), null])
+      }), err => err.message === 'Google Picker GET session failed (403)'],
+      [async () => ({ ok: true, json: async () => { throw failure; } }), err => err === failure],
+      [async () => { throw 'opaque failure'; }, err => err === 'opaque failure'],
+      ...[null, undefined].map(value => [async () => { throw value; }, err => err === value])
     ];
-    await Promise.all(cases.map(async ([fetchResponse, expected, message]) => {
+    await Promise.all(cases.map(async ([fetchResponse, expected]) => {
       const fixture = createGooglePhotosServiceFixture({
         initialTokens: { accessToken: 'cached', expiry: Infinity }, now: () => 1_000, fetchResponse
       });
       const before = fixture.readTokens();
       await assert.rejects(fixture.getPickerSession('session'), expected);
-      assert.deepStrictEqual(fixture.errors, message === null ? [] : [['Google Photos Service: Failed to get session session:', message]]);
+      assert.deepStrictEqual(fixture.errors, [['Google Photos Service: Failed to get Picker session.']]);
       assert.deepStrictEqual(fixture.readTokens(), before);
       [fixture.writes, fixture.persisted].forEach(records => assert.deepStrictEqual(records, []));
     }));
@@ -3045,29 +3045,23 @@ const googlePhotosPickerDeletionChecks = [
       [fixture.writes, fixture.persisted].forEach(records => assert.deepStrictEqual(records, []));
     }));
   }),
-  assertAsyncTest('Google Photos Picker deletion handles request and property failures but rejects nullish thrown values', async () => {
+  assertAsyncTest('Google Photos Picker deletion handles request and property failures with a private diagnostic', async () => {
     const failure = new Error('fixture deletion failure');
     const cases = [
-      [async () => { throw failure; }, failure.message],
-      [async () => ({ get ok() { throw failure; } }), failure.message],
-      [async () => null, 'property-access'],
-      [async () => undefined, 'property-access'],
-      [async () => { throw 'opaque failure'; }, undefined],
-      ...[null, undefined].map(value => [async () => { throw value; }, null])
+      async () => { throw failure; },
+      async () => ({ get ok() { throw failure; } }),
+      async () => null,
+      async () => undefined,
+      async () => { throw 'opaque failure'; },
+      ...[null, undefined].map(value => async () => { throw value; })
     ];
-    await Promise.all(cases.map(async ([fetchResponse, message]) => {
+    await Promise.all(cases.map(async fetchResponse => {
       const fixture = createGooglePhotosServiceFixture({
         initialTokens: { accessToken: 'cached', expiry: Infinity }, now: () => 1_000, fetchResponse
       });
       const before = fixture.readTokens();
-      const pending = fixture.deletePickerSession('session');
-      if (message === null) await assert.rejects(pending, err => err.name === 'TypeError' && /message/.test(err.message));
-      else assert.strictEqual(await pending, false);
-      assert.strictEqual(fixture.errors.length, message === null ? 0 : 1);
-      if (message !== null) {
-        assert.strictEqual(fixture.errors[0][0], 'Google Photos Service: Failed to delete session session:');
-        if (message !== 'property-access') assert.strictEqual(fixture.errors[0][1], message);
-      }
+      assert.strictEqual(await fixture.deletePickerSession('session'), false);
+      assert.deepStrictEqual(fixture.errors, [['Google Photos Service: Failed to delete Picker session.']]);
       assert.deepStrictEqual(fixture.readTokens(), before);
       [fixture.writes, fixture.persisted].forEach(records => assert.deepStrictEqual(records, []));
     }));
@@ -3082,7 +3076,7 @@ const googlePhotosPickerDeletionChecks = [
     assert.strictEqual(await refreshed.deletePickerSession('session'), false);
     assert.strictEqual(calls, 2);
     assert.deepStrictEqual(refreshed.readTokens(), { accessToken: 'refreshed', refreshToken: 'fixture-refresh', expiry: 61_000 });
-    assert.deepStrictEqual(refreshed.errors, [['Google Photos Service: Failed to delete session session:', failure.message]]);
+    assert.deepStrictEqual(refreshed.errors, [['Google Photos Service: Failed to delete Picker session.']]);
     [refreshed.writes, refreshed.persisted].forEach(records => assert.deepStrictEqual(records, []));
   }),
   assertAsyncTest('Google Photos Picker deletion forwards raw ok values and issues a new request on every real call', async () => {

@@ -476,7 +476,7 @@ async function refreshCachedMediaItem(mediaItemId) {
   if (matches.length > 1) throw uncertainPickerIdentity('Duplicate selected media identity');
   const match = matches[0];
   if (!match) {
-    throw new Error(`Google Photos Service: Media item ${mediaItemId} is no longer present in picker session ${sessionId}.`);
+    throw new Error('Google Photos Service: Media item is no longer present in its Picker session.');
   }
 
   const refreshed = buildCachedMediaItem(match, sessionId, current);
@@ -930,7 +930,7 @@ const withPickerReferenceInventory = (withInventory, publish) => {
  *
  * Synchronous adapter/start failures and listing rejection use a fixed log and
  * rethrow without rollback of prior writes or cleanup. The separate background
- * handler can still replace nullish rejections while reading err.message.
+ * handler logs a fixed failure without exposing provider details.
  * Repeated syncs still run effects. Keep networking, cache access, cleanup,
  * downloads, and logging in this data-first effect shell; union and policy
  * projections remain separate from orchestration.
@@ -963,7 +963,7 @@ async function syncGoogleAlbum(sessionId, {
       return [];
     }
 
-    console.log(`Google Photos Service: Syncing selected items from session ${sessionId}...`);
+    console.log('Google Photos Service: Syncing selected items...');
     const { mediaItems } = await listMediaItems(sessionId);
     assertPickerOwner(ownerEpoch);
 
@@ -1026,7 +1026,7 @@ async function syncGoogleAlbum(sessionId, {
       const cachedItemsToKeep = partition ? [...retained, ...partition.preserved] : retained;
       writeCache(cachedItemsToKeep);
       console.log(
-        `Google Photos Service: Picker sync session ${sessionId}: `
+        'Google Photos Service: Picker sync: '
         + `incoming=${syncedItems.length}, existing=${cachedItems.length}, `
         + `merged=${mergedItems.length}, retained=${cachedItemsToKeep.length}, `
         + `policyDropped=${mergedItems.length - retained.length}.`
@@ -1038,8 +1038,8 @@ async function syncGoogleAlbum(sessionId, {
           ? [...cachedItemsToKeep, ...[...protectedIds].map(id => ({id}))] : cachedItemsToKeep;
         cleanMediaFiles(filesToKeep);
       }
-      downloadMediaItems(partition ? retained : cachedItemsToKeep, new Set(syncedItems.map((item) => item.id))).catch((err) => {
-        console.error('Google Photos Service: Error in background downloader:', err.message);
+      downloadMediaItems(partition ? retained : cachedItemsToKeep, new Set(syncedItems.map((item) => item.id))).catch(() => {
+        console.error('Google Photos Service: Background download failed.');
       });
       return syncedItems;
     };
@@ -1241,10 +1241,9 @@ async function createPickerSessionUsingSavedAuthorization({requireCompleteAuthor
  *
  * Input dispatch and token-resolution failures reject outside the request catch;
  * token resolution retains its own refresh, mutation, and logging effects.
- * Request, unsuccessful-status, and JSON failures enter the catch, which logs
- * the supplied id and err.message before rethrowing the original value. HTTP
- * failure bodies are not read. Nullish thrown values fail while reading
- * err.message instead, replacing that rejection without a session error log.
+ * Request, unsuccessful-status, and JSON failures log a fixed message and
+ * rethrow the original value. HTTP failure bodies are not read.
+ * Nullish thrown values are also rethrown without exposing identifiers.
  * Authentication, clock, network, token refresh, and logging remain in this
  * effectful service shell; this is not a pure projection or validity guarantee.
  *
@@ -1276,7 +1275,7 @@ async function getPickerSession(sessionId) {
 
     return await res.json();
   } catch (err) {
-    console.error(`Google Photos Service: Failed to get session ${sessionId}:`, err.message);
+    console.error('Google Photos Service: Failed to get Picker session.');
     throw err;
   }
 }
@@ -1374,8 +1373,8 @@ async function listPickerMediaItems(sessionId) {
  * adapters are not validated or coerced. HTTP failures resolve false silently.
  * Request/property-access failures log and resolve false without rolling back
  * refreshed tokens. Input dispatch and authentication failures instead reject.
- * Nullish thrown values reject while reading err.message without a deletion
- * error log. Network, authentication, and logging stay in this effectful shell;
+ * Nullish thrown values also resolve false with a fixed legacy error log.
+ * Network, authentication, and logging stay in this effectful shell;
  * repeated real calls issue new requests, not a cached or idempotent guarantee.
  *
  * Private review cleanup supplies an owner epoch and abort signal: it validates
@@ -1410,8 +1409,8 @@ async function deletePickerSession(sessionId, options) {
     });
     if (review) { signal?.throwIfAborted(); assertPickerOwner(ownerEpoch); }
     return review ? res.ok === true : res.ok;
-  } catch (err) {
-    if (!review) console.error(`Google Photos Service: Failed to delete session ${sessionId}:`, err.message);
+  } catch {
+    if (!review) console.error('Google Photos Service: Failed to delete Picker session.');
     return false;
   }
 }

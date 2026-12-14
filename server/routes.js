@@ -863,12 +863,12 @@ module.exports = function configureRoutes({
           requestId, ok: false, message: 'Google Photos selection timed out; no recovery result was confirmed.'
         });
         else reportGoogleImport(false);
-        console.log(`Google Picker Poller: Session ${sessionId} timed out.`);
+        console.log('Google Picker Poller: Selection timed out.');
         clearInterval(intervalId);
         try {
           await googlePhotos.deletePickerSession(sessionId);
-        } catch (error) {
-          console.error(`Google Picker Poller: Failed to delete timed out session ${sessionId}:`, error.message);
+        } catch {
+          console.error('Google Picker Poller: Failed to delete timed-out selection.');
         }
         return;
       }
@@ -881,7 +881,7 @@ module.exports = function configureRoutes({
         if (!session.mediaItemsSet) return;
         closed = true;
 
-        console.log(`Google Picker Poller: Session ${sessionId} completed. ${recoveryOnly ? 'Recovering selected items' : 'Syncing items'}...`);
+        console.log(`Google Picker Poller: Selection completed. ${recoveryOnly ? 'Recovering selected items' : 'Syncing items'}...`);
         clearInterval(intervalId);
 
         const reviewedOwners = typeof withManualReferenceInventory === 'function' ? {readReviewProtectedIds} : {};
@@ -910,7 +910,7 @@ module.exports = function configureRoutes({
 
         broadcast(recoveryOnly ? { readOnly: true } : undefined);
         if (!recoveryOnly) reportGoogleImport(true);
-        console.log(`Google Picker Poller: Session ${sessionId} completed and cached successfully.`);
+        console.log('Google Picker Poller: Selection processed.');
       } catch (error) {
         if (timedOut || cancelStale()) return;
         const reviewRequired = error?.code === 'GOOGLE_REVIEW_REQUIRED';
@@ -920,7 +920,9 @@ module.exports = function configureRoutes({
             : 'Recovery could not be confirmed. Check the Gallery before retrying; selected metadata may already have been recorded.'
         });
         else reportGoogleImport(false,reviewRequired);
-        console.error(`Google Picker Poller error for session ${sessionId}:`, error.message);
+        console.error(reviewRequired
+          ? 'Google Picker Poller: Selection requires review.'
+          : 'Google Picker Poller: Selection could not be confirmed.');
         clearInterval(intervalId);
       } finally {
         inFlight = false;
