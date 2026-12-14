@@ -465,13 +465,13 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
       </select></label>
       <form onSubmit={event => { event.preventDefault(); changeContext({ q: draftQuery }); }}>
         <label>Search images<input type="search" placeholder={request.privateCommentSearch ? 'Private comments' : request.privateCrawlSearch ? 'Recorded crawl query' : 'Title, author, pool or source'} maxLength={200} value={draftQuery} onChange={event => setDraftQuery(event.target.value)} /></label>
-        <label><input type="checkbox" checked={request.privateCommentSearch} onChange={event => {
+        <button type="submit" aria-label="Search images">Search</button>
+        <label className="gallery-search-option"><input type="checkbox" checked={request.privateCommentSearch} onChange={event => {
           setDraftQuery(''); changeContext({q:'', privateCommentSearch:event.target.checked, privateCrawlSearch:false});
         }} />Search private comments</label>
-        <label><input type="checkbox" checked={request.privateCrawlSearch} onChange={event => {
+        <label className="gallery-search-option"><input type="checkbox" checked={request.privateCrawlSearch} onChange={event => {
           setDraftQuery(''); changeContext({q:'', privateCrawlSearch:event.target.checked, privateCommentSearch:false});
         }} />Search recorded crawl queries</label>
-        <button type="submit" aria-label="Search images">Search</button>
       </form>
     </div>
     <div className="gallery-toolbar">

@@ -10200,14 +10200,31 @@ async function runGalleryQuickRating(browser) {
       await rateA().focus();await remote.keyboard.press('Enter');
       const quick=a.getByRole('region',{name:'Quick photo rating'});
       const score=quick.getByLabel('Score',{exact:true});
+      const searchForm=gallery.locator('.gallery-query-primary form');
+      const searchInput=searchForm.getByRole('searchbox',{name:'Search images'});
+      const searchButton=searchForm.getByRole('button',{name:'Search images'});
       await expect(score).toBeEnabled();
       for (const width of [320,375,1280]) {
         await remote.setViewportSize({width,height:850});
         assert.equal(await gallery.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true,'quick rating fits Gallery');
+        const layout=await searchForm.evaluate(form=>{
+          const rect=element=>{const {left,right,top,bottom,width,height}=element.getBoundingClientRect();return {left,right,top,bottom,width,height};};
+          return {form:rect(form),search:rect(form.querySelector('input[type=search]')),
+            submit:rect(form.querySelector('button[type=submit]')),
+            options:[...form.querySelectorAll('.gallery-search-option')].map(label=>({label:rect(label),input:rect(label.querySelector('input'))}))};
+        });
+        assert(layout.search.width>=120 && layout.search.right<=layout.submit.left+1
+          && Math.abs(layout.search.bottom-layout.submit.bottom)<=1, `search and submit fit in one row: ${JSON.stringify(layout)}`);
+        assert.equal(layout.options.length,2);
+        for (const option of layout.options) {
+          assert(option.label.height>=44 && option.label.left>=layout.form.left-1 && option.label.right<=layout.form.right+1
+            && option.input.width===24 && option.input.height===24, `checkbox label fits and has a usable target: ${JSON.stringify(option)}`);
+        }
         for (const item of [rateA(),score,quick.getByRole('button',{name:'Save',exact:true})]) {
           const box=await item.boundingBox();assert(box && box.width>=44 && box.height>=44,'rating touch target');
         }
       }
+      await searchInput.focus(); await remote.keyboard.press('Tab'); await expect(searchButton).toBeFocused();
       await remote.setViewportSize({width:320,height:800});
       if (process.env.LUMINA_TEST_ARTIFACTS) await gallery.screenshot({path:path.join(captureDirectory,'gallery-quick-rating.png')});
       const zoom=await remote.addStyleTag({content:'html { font-size: 200% !important; }'});
