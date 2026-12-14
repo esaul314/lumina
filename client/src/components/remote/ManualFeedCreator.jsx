@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { exclusionLabels, formatReferenceSummary } from '../../state/manualFeedSummary.js';
 
 const endpoint = '/api/admin/manual-feeds';
 const selectionKey = items => JSON.stringify(items.map(({ observedScopeId, url }) => [observedScopeId, url]));
@@ -85,8 +86,6 @@ function ManualSourceReview({sources, checked, onChange}) {
   </div>;
 }
 
-const exclusionLabels = {'missing-url':'missing URL',rating:'rated 1',broken:'marked broken',
-  source:'source policy',keyword:'excluded keyword',other:'other policy or duplicate'};
 const validExclusionReasons = (value, expected) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.entries(value).every(([key,count]) => Object.hasOwn(exclusionLabels,key) && Number.isSafeInteger(count) && count > 0)
   && Object.values(value).reduce((total,count) => total + count,0) === expected;
@@ -554,10 +553,8 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     // ponytail: retain only the information needed for this read-only, point-in-time explanation.
     setReferenceIssues(result.members.flatMap(({reference,status},index) => status === 'resolved' ? []
       : [{position:index + 1,source:reference.source,status}]));
-    const reasons = result.exclusionReasons && Object.entries(result.exclusionReasons)
-      .map(([reason,count]) => `${count} ${exclusionLabels[reason]}`).join(' · ');
     setShowCacheCheck(true);
-    setStatus(`${result.resolved} of ${result.count} references resolved. Missing: ${result.missing} · ambiguous: ${result.ambiguous} · source unavailable: ${result.unavailable}. ${result.visibleCount === null ? 'Feed visibility unavailable.' : `${result.visibleCount} of ${result.count} currently visible in this feed alone.`}${reasons ? ` Excluded: ${reasons}.` : ''}${result.visibleCount !== null && result.scheduledCount === null ? ' Smart-rotation schedule check unavailable.' : result.scheduledCount !== null && result.scheduledCount < result.visibleCount ? ` Smart rotation: ${result.scheduledCount} of ${result.visibleCount} currently match their schedules; manual Next/Previous can differ.` : ''} This does not verify photo files or provider connectivity; time, preferences and other feeds can change playback.`);
+    setStatus(formatReferenceSummary(result));
   }, 'Reference status unavailable. Check the source and try again.');
   const inspectCache = () => observeReference(async signal => {
     const result = await request(path + '/cache', {signal});
