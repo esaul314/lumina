@@ -44,21 +44,27 @@ const describeCrop = ({ cropPercent, cropPositionY, title }) =>
   describePhotoEdit(title, cropPercent !== undefined ? `zoom ${cropPercent}%` : `vertical position ${cropPositionY}%`);
 const selectionPrecondition = expectedSelection => expectedSelection !== undefined ? { expectedSelection } : {};
 
-export function useLuminaActions(setState, socket) {
+export function useLuminaActions(setState, socket, markPhotoPending) {
   const [photoEditFailures, setPhotoEditFailures] = useState([]);
   const nextPhotoEditId = useRef(0);
   const refreshState = async () => {
     const snapshot = await getStateSnapshot();
     setState(normalizeSnapshotResponse(snapshot));
   };
-  const navigate = async advance => {
-    await advance();
-    // ponytail: connected navigation uses the ordered socket snapshot, not a stale GET.
-    if (socket?.connected) { socket.emit('request-state-sync'); return; }
+  const requestPhotoState = onPending => {
+    socket.emit('request-state-sync', onPending?.());
+  };
+  const refreshPhotoState = async onPending => {
+    // ponytail: connected photo actions use the ordered socket snapshot, not a stale GET.
+    if (socket?.connected) return requestPhotoState(onPending);
     const snapshot = await getStateSnapshot();
     // If the socket reconnected during the read, its current snapshot wins.
-    if (socket?.connected) socket.emit('request-state-sync');
-    else setState(normalizeSnapshotResponse(snapshot));
+    if (socket?.connected) return requestPhotoState(onPending);
+    setState(normalizeSnapshotResponse(snapshot));
+  };
+  const navigate = async advance => {
+    await advance();
+    await refreshPhotoState();
   };
 
   const applySnapshotPatch = (updater) => {
@@ -156,7 +162,7 @@ export function useLuminaActions(setState, socket) {
         await patchPhoto({ url, preventPairing, preserveActive: options.preserveActive,
           ...selectionPrecondition(options.expectedSelection) }, { signal: AbortSignal.timeout(15_000) });
         if (options.preserveActive && preventPairing) {
-          await refreshState();
+          await refreshPhotoState(markPhotoPending);
           return;
         }
         applyPhotoPatch(url, { preventPairing });
@@ -175,7 +181,7 @@ export function useLuminaActions(setState, socket) {
       runPhotoEdit('Photo rating', async () => {
         await patchPhoto({ url, rating, ...selectionPrecondition(options.expectedSelection) }, { signal: AbortSignal.timeout(15_000) });
         if (rating === 1) {
-          await refreshState();
+          await refreshPhotoState(markPhotoPending);
           return;
         }
         applyPhotoPatch(url, { rating });
@@ -185,7 +191,7 @@ export function useLuminaActions(setState, socket) {
     setActivePhoto: (photo) => {
       void runAction(async () => {
         await previewPhoto(photo);
-        await refreshState();
+        await refreshPhotoState(markPhotoPending);
       });
     },
     // Source cards await scoped runtime observations.
@@ -319,5 +325,5 @@ export function useLuminaActions(setState, socket) {
         return { success: false };
       }
     }
-  }), [setState, socket, photoEditFailures]);
+  }), [setState, socket, markPhotoPending, photoEditFailures]);
 }

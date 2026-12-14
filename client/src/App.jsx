@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { io } from 'socket.io-client';
 import Dashboard from './components/Dashboard';
 import RemoteControl from './components/RemoteControl';
@@ -45,13 +45,19 @@ function App() {
   const [deviceMode, setDeviceMode] = useState(null); // 'tv' or 'remote'
   // Keep snapshot and consent freshness in one React update so a late socket
   // observation cannot make a retained newer consent value appear freshly read.
-  const [snapshot, setSnapshot] = useState({ value: null, fresh: false, epoch: null, conflict: false, photoPending: false });
-  const { value: state, fresh: freshSnapshot, photoPending } = snapshot;
+  const [snapshot, setSnapshot] = useState({ value: null, fresh: false, epoch: null, conflict: false, photoPending: false, photoRequest: null });
+  const { value: state, fresh: freshSnapshot, photoPending, photoRequest } = snapshot;
+  const nextPhotoRequest = useRef(0);
   const setState = update => setSnapshot(previous => ({
     ...previous,
     value: typeof update === 'function' ? update(previous.value) : update
   }));
   const setFreshSnapshot = fresh => setSnapshot(previous => ({ ...previous, fresh }));
+  const markPhotoPending = () => {
+    const request = ++nextPhotoRequest.current;
+    setSnapshot(previous => ({ ...previous, photoPending: true, photoRequest: request }));
+    return request;
+  };
   const setClientState = update => setState(previous => {
     const next = typeof update === 'function' ? update(previous) : update;
     return mergeSocketConsent(previous, next, false);
@@ -92,7 +98,7 @@ function App() {
       console.log('Disconnected from Lumina Sync Server');
     });
 
-    socket.on('state-sync', (syncedState) => {
+    socket.on('state-sync', (syncedState, request) => {
       const next = normalizeSnapshotResponse(syncedState);
       setSnapshot(previous => {
         if (!next || typeof next !== 'object' || typeof next.allowOpenAiFallback !== 'boolean' || previous.conflict) {
@@ -118,12 +124,15 @@ function App() {
         if (previous.epoch && parsed.epoch !== previous.epoch) {
           return { ...previous, fresh: false, conflict: true };
         }
+        // ponytail: only the requested post-action snapshot releases that pause.
+        const awaitingRequest = previous.photoRequest != null && request !== previous.photoRequest;
         return {
           ...previous,
           value: mergeSocketConsent(previous.value, next, !previous.epoch),
           fresh: true,
           epoch: parsed.epoch,
-          photoPending: false
+          photoPending: awaitingRequest,
+          photoRequest: awaitingRequest ? previous.photoRequest : null
         };
       });
     });
@@ -155,12 +164,12 @@ function App() {
 
   // ponytail: request the existing socket snapshot without interrupting a Picker session.
   useEffect(() => {
-    if (deviceMode !== 'remote' || !photoPending || !connected) return undefined;
+    if (!photoPending || !connected || (deviceMode !== 'remote' && photoRequest == null)) return undefined;
     const timer = setTimeout(() => {
-      if (socket.connected) socket.emit('request-state-sync');
+      if (socket.connected) socket.emit('request-state-sync', photoRequest);
     }, 1000);
     return () => clearTimeout(timer);
-  }, [deviceMode, photoPending, connected]);
+  }, [deviceMode, photoPending, photoRequest, connected]);
 
   // Expose state for testing
   useEffect(() => {
@@ -256,6 +265,7 @@ function App() {
           socket={socket} 
           setClientState={setClientState}
           photoPending={photoPending}
+          markPhotoPending={markPhotoPending}
           fallbackAvailable={fallbackAvailable}
           fallbackConsent={fallbackConsent}
           connectionInfo={connectionInfo}
@@ -264,6 +274,7 @@ function App() {
         <Dashboard 
           state={state}
           photoPending={photoPending}
+          photoRequestPending={photoRequest != null}
           socket={socket}
           setClientState={setClientState}
           fallbackAvailable={fallbackAvailable}

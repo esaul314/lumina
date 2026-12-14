@@ -85,7 +85,7 @@ function formatTvPreviewMetaLabel(displayInfo, viewport) {
   return displayName;
 }
 
-function RemoteControl({ state, socket, setClientState, connectionInfo, fallbackAvailable, fallbackConsent, photoPending = false }) {
+function RemoteControl({ state, socket, setClientState, connectionInfo, fallbackAvailable, fallbackConsent, photoPending = false, markPhotoPending }) {
   // One bounded private session survives panel/inspector unmounts, never browser storage.
   const commentSession = useState([]);
   const curationSession = useState([]);
@@ -109,7 +109,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
   const remoteDimensionsCache = useRef({});
 
   // 1. Socket Actions Helper Hook
-  const actions = useLuminaActions(setClientState, socket);
+  const actions = useLuminaActions(setClientState, socket, markPhotoPending);
   const photoBlocked = photoPending || actions.photoEditFailures.some(failure => failure.selectionChanged);
 
   // 2. Active Photo Orientation & Secondary Split Pairing Sync Hook
