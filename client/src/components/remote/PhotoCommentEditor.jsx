@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { getPhotoComment, setPhotoComment } from '../../api/luminaClient.js';
-import { canRetainComment, findCommentEntry, readCommentResult, updateCommentEntries, COMMENT_DRAFT_LIMIT } from '../../state/photoComments.js';
+import { canRetainComment, findCommentEntry, readCommentConflict, readCommentResult, updateCommentEntries, COMMENT_DRAFT_LIMIT } from '../../state/photoComments.js';
 
 const commentStatus = ({ blocked, saving, entry, loaded, conflict, dirty }) => {
   if (blocked) return `Comment draft limit ${COMMENT_DRAFT_LIMIT} reached. Return to a drafted image and save or cancel it.`;
@@ -45,12 +45,10 @@ function PhotoCommentEditor({ url, session, paused = false }) {
       if (result.key !== entry.key) throw new Error('Comment identity changed. Reload before saving.');
       update({type:'saved',request,result,draft});
     } catch (error) {
-      if (error.status === 409) {
-        try { const result = readCommentResult(error.payload?.latest);
-          if (result.key === entry.key) { update({type:'conflict',request,result}); return; }
-        } catch { /* An invalid conflict response cannot authorize another write. */ }
-      }
-      update({type:'save-error',request,error:error.message});
+      const latest = readCommentConflict(error, entry.key);
+      update(latest
+        ? { type: 'conflict', request, result: latest }
+        : { type: 'save-error', request, error: error.message });
     }
   };
   const status = [

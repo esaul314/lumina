@@ -18,39 +18,84 @@ export const readCommentResult = value => {
     || row.comment.length > 2000 || row.comment.trim() !== row.comment) throw new Error('Invalid comment response.');
   return {key:row.key,comment:row.comment};
 };
+/** @param {{status?:number,payload?:{latest?:unknown}}} error @param {string|undefined} key */
+export const readCommentConflict = (error, key) => {
+  if (error.status !== 409) return null;
+  try {
+    const result = readCommentResult(error.payload?.latest);
+    return result.key === key ? result : null;
+  } catch {
+    return null;
+  }
+};
+
 /** @typedef {{url:string,type:string,request?:unknown,result?:{key:string,comment:string},draft?:string,error?:string,expanded?:boolean}} CommentAction */
+/** @param {CommentEntry} entry @param {CommentAction} action @param {'request'|'saveRequest'} field */
+const matchesRequest = (entry, action, field) =>
+  entry[field] !== undefined && entry[field] === action.request;
+
+/** @param {CommentEntry} entry @param {CommentAction} action @returns {CommentEntry} */
+const resolveRead = (entry, action) => {
+  const { result } = action;
+  if (!matchesRequest(entry, action, 'request') || !result) return entry;
+  if (entry.key && entry.key !== result.key) {
+    return { ...entry, status: 'error', error: 'Comment identity changed. Reload before saving.' };
+  }
+  const dirty = entry.saved !== undefined && entry.draft !== entry.saved;
+  return {
+    ...entry, key: result.key, request: undefined, status: 'ready', error: '',
+    ...(dirty
+      ? { latest: result.comment === entry.saved ? undefined : result.comment }
+      : { saved: result.comment, draft: result.comment, latest: undefined })
+  };
+};
+
+/** @param {CommentEntry} entry @param {CommentAction} action @returns {CommentEntry} */
+const resolveSave = (entry, action) => {
+  if (!matchesRequest(entry, action, 'saveRequest')) return entry;
+  if (action.type === 'save-error') {
+    return { ...entry, status: 'ready', saveRequest: undefined, error: action.error ?? 'Comment not saved.' };
+  }
+  const { result } = action;
+  if (!result || result.key !== entry.key) return entry;
+  return action.type === 'conflict'
+    ? { ...entry, status: 'ready', saveRequest: undefined, latest: result.comment, error: 'Comment changed elsewhere. Review the latest saved text.' }
+    : { ...entry, status: 'ready', saveRequest: undefined, saved: result.comment, latest: undefined, error: '',
+      draft: entry.draft === action.draft ? result.comment : entry.draft };
+};
+
+// ponytail: ignored or stale actions return the original entry without mutation.
+/** @type {Record<string, (entry:CommentEntry, action:CommentAction) => CommentEntry>} */
+const commentTransitions = {
+  read: (entry, action) => entry.status === 'saving' ? entry
+    : { ...entry, request: action.request, status: 'loading', error: '' },
+  loaded: resolveRead,
+  'read-error': (entry, action) => matchesRequest(entry, action, 'request')
+    ? { ...entry, status: 'error', error: action.error ?? 'Unable to load comment.' } : entry,
+  edit: (entry, action) => entry.status !== 'saving' && typeof action.draft === 'string' && action.draft.length <= 2000
+    ? { ...entry, draft: action.draft } : entry,
+  expanded: (entry, action) => ({ ...entry, expanded: action.expanded === true }),
+  cancel: entry => ({ ...entry, draft: entry.saved ?? '', status: 'loading', request: undefined, error: '' }),
+  reconcile: (entry, action) => entry.latest === undefined ? entry : {
+    ...entry, saved: entry.latest, draft: action.draft === 'keep' ? entry.draft : entry.latest,
+    latest: undefined, error: ''
+  },
+  saving: (entry, action) => ({ ...entry, status: 'saving', saveRequest: action.request, error: '' }),
+  saved: resolveSave,
+  conflict: resolveSave,
+  'save-error': resolveSave
+};
+
 /** @param {ReadonlyArray<CommentEntry>} entries @param {CommentAction} action @returns {ReadonlyArray<CommentEntry>} */
 export const updateCommentEntries = (entries, action) => {
   const previous = findCommentEntry(entries, action.url);
   if (!previous && (action.type !== 'read' || !canRetainComment(entries, action.url))) return entries;
   /** @type {CommentEntry} */
-  const entry = previous ?? {url:action.url,draft:'',status:'loading',error:'',expanded:false};
-  /** @type {CommentEntry} */
-  let next = entry;
-  const result = action.result;
-  if (action.type === 'read' && entry.status !== 'saving') next = {...entry,request:action.request,status:'loading',error:''};
-  if (action.type === 'loaded' && entry.request !== undefined && entry.request === action.request && result) {
-    const dirty = entry.saved !== undefined && entry.draft !== entry.saved;
-    if (entry.key && entry.key !== result.key) next = {...entry,status:'error',error:'Comment identity changed. Reload before saving.'};
-    else next = {...entry,key:result.key,request:undefined,status:'ready',error:'', ...(dirty
-      ? {latest:result.comment === entry.saved ? undefined : result.comment}
-      : {saved:result.comment,draft:result.comment,latest:undefined})};
-  }
-  if (action.type === 'read-error' && entry.request !== undefined && entry.request === action.request) next = {...entry,status:'error',error:action.error ?? 'Unable to load comment.'};
-  if (action.type === 'edit' && entry.status !== 'saving' && typeof action.draft === 'string' && action.draft.length <= 2000) next = {...entry,draft:action.draft};
-  if (action.type === 'expanded') next = {...entry,expanded:action.expanded === true};
-  if (action.type === 'cancel') next = {...entry,draft:entry.saved ?? '',status:'loading',request:undefined,error:''};
-  if (action.type === 'reconcile' && entry.latest !== undefined) next = {...entry,saved:entry.latest,
-    draft:action.draft === 'keep' ? entry.draft : entry.latest,latest:undefined,error:''};
-  if (action.type === 'saving') next = {...entry,status:'saving',saveRequest:action.request,error:''};
-  if (['saved','conflict','save-error'].includes(action.type) && entry.saveRequest !== undefined && entry.saveRequest === action.request) {
-    if (action.type === 'save-error') next = {...entry,status:'ready',saveRequest:undefined,error:action.error ?? 'Comment not saved.'};
-    else if (result && result.key === entry.key) next = action.type === 'conflict'
-      ? {...entry,status:'ready',saveRequest:undefined,latest:result.comment,error:'Comment changed elsewhere. Review the latest saved text.'}
-      : {...entry,status:'ready',saveRequest:undefined,saved:result.comment,latest:undefined,error:'',draft:entry.draft === action.draft ? result.comment : entry.draft};
-  }
-  if (next === entry && previous) return entries;
-  const retained = previous ? entries : entries.filter((_, index) => entries.length < COMMENT_DRAFT_LIMIT
-    || index !== entries.findIndex(row => !protectedEntry(row)));
-  return previous ? retained.map(row => row.url === action.url ? next : row) : [...retained,next];
+  const entry = previous ?? { url: action.url, draft: '', status: 'loading', error: '', expanded: false };
+  const transition = Object.hasOwn(commentTransitions, action.type) ? commentTransitions[action.type] : undefined;
+  const next = transition ? transition(entry, action) : entry;
+  if (previous && next === entry) return entries;
+  if (previous) return entries.map(row => row.url === action.url ? next : row);
+  const evict = entries.length < COMMENT_DRAFT_LIMIT ? -1 : entries.findIndex(row => !protectedEntry(row));
+  return [...entries.filter((_, index) => index !== evict), next];
 };
