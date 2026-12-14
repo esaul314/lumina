@@ -732,18 +732,27 @@ test('strict cache edits preserve raw unrelated rows and refuse ambiguous or cor
   assert.equal(fs.readFileSync(f.cache,'utf8'),'{bad');
 });
 
-test('manual-feed metadata updates preserve unrelated ambiguous and unavailable rows',t=>{
-  const f=fixture(t,{manualFeeds:true});
-  const rows=[{id:'EDIT',rating:4,legacy:'keep'},{id:'DUP',rating:8},{id:'DUP',rating:9},{id:'UNAVAILABLE',rating:2}];
-  fs.writeFileSync(f.cache,JSON.stringify(rows));
-  assert.equal(f.updateCachedMediaItemMetadata('EDIT',{rating:7}).rating,7);
-  assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')),[{...rows[0],rating:7},...rows.slice(1)]);
-  const before=fs.readFileSync(f.cache,'utf8');
-  assert.throws(()=>f.updateCachedMediaItemMetadata('DUP',{rating:5}),/ambiguous/);
-  assert.equal(fs.readFileSync(f.cache,'utf8'),before);
-  assert.equal(f.updateCachedMediaItemMetadata('MISSING',{rating:5}),null);
-  assert.equal(fs.readFileSync(f.cache,'utf8'),before);
-});
+for (const manualFeeds of [false,true]) {
+  test(`metadata updates preserve unrelated ambiguous and unavailable rows (manual feeds=${manualFeeds})`,t=>{
+    const f=fixture(t,{manualFeeds});
+    const rows=[{id:'EDIT',rating:4,legacy:'keep'},{id:'DUP',rating:8},{id:'DUP',rating:9},{id:'UNAVAILABLE',rating:2},42,'keep',[1,2],null];
+    fs.writeFileSync(f.cache,JSON.stringify(rows));
+    const updated=f.updateCachedMediaItemMetadata('EDIT',{rating:7});
+    assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')),[{...rows[0],rating:7},...rows.slice(1)]);
+    assert.equal(updated?.rating,7);
+    const before=fs.readFileSync(f.cache,'utf8');
+    assert.throws(()=>f.updateCachedMediaItemMetadata('DUP',{rating:5}),/ambiguous/);
+    assert.equal(fs.readFileSync(f.cache,'utf8'),before);
+    assert.equal(f.updateCachedMediaItemMetadata('MISSING',{rating:5}),null);
+    assert.equal(f.updateCachedMediaItemMetadata('EDIT',{}),null);
+    assert.equal(fs.readFileSync(f.cache,'utf8'),before);
+    const padded=JSON.stringify([{id:'DUP',rating:8},{id:' DUP ',rating:9}]);
+    fs.writeFileSync(f.cache,padded);
+    assert.throws(()=>f.updateCachedMediaItemMetadata('DUP',{rating:5}),/ambiguous/);
+    assert.throws(()=>f.commitCachedMediaItemMetadata('DUP',{rating:5}),/ambiguous/);
+    assert.equal(fs.readFileSync(f.cache,'utf8'),padded);
+  });
+}
 
 test('manual-feed refresh preserves unrelated rows and never guesses an ambiguous ID',t=>{
   const exposing=source.replace('module.exports = {','module.exports = { updateCachedMediaItem, findCachedMediaItem,');
