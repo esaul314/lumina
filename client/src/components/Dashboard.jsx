@@ -88,7 +88,7 @@ function IndoorSparkline({ chart }) {
   </figure>;
 }
 
-function Dashboard({ state, socket, setClientState, connectionInfo, fallbackAvailable = false, fallbackConsent, allowScreensaverDismissal = false, photoPending = false }) {
+function Dashboard({ state, socket, setClientState, connectionInfo, fallbackAvailable = false, fallbackConsent, allowScreensaverDismissal = false, photoPending = false, photoRequestPending = false }) {
   const { consentChange, consentNotice, changeFallbackConsent, revokeFallbackAndUnlock } = fallbackConsent;
   const [currentTime, setCurrentTime] = useState(new Date());
   const [weather, setWeather] = useState(null);
@@ -250,14 +250,14 @@ function Dashboard({ state, socket, setClientState, connectionInfo, fallbackAvai
     return () => clearInterval(weatherTimer);
   }, []);
 
-  // A lost full snapshot gets one read-only recovery via the existing connect snapshot.
+  // A lost untagged snapshot gets one recovery via the existing connect snapshot.
   useEffect(() => {
-    if (!photoPending) return;
+    if (!photoPending || photoRequestPending) return;
     const timer = setTimeout(() => {
       if (socket.connected) { socket.disconnect(); socket.connect(); }
     }, 1000);
     return () => clearTimeout(timer);
-  }, [photoPending, socket]);
+  }, [photoPending, photoRequestPending, socket]);
 
   // The server checks for empty playback and selects from its current feed.
   useEffect(() => {

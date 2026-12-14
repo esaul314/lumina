@@ -4257,6 +4257,119 @@ async function runDirectPhotoControlAccessibility(browser) {
   console.log('PASS: Direct photo controls and Remote lost-snapshot recovery');
 }
 
+async function runPhotoEditRefreshOrdering(browser) {
+  const exercise = async ({ photos, prepare = async () => {}, trigger, verify }) => {
+    await withFixture(browser, async ({ page, fixture }) => {
+      const remote = await page.context().newPage();
+      let heldRead, stateReads = 0;
+      try {
+        await remote.goto(fixture.url + '/?mode=remote');
+        await expect.poll(() => remote.evaluate(() => window.__socket?.connected)).toBe(true);
+        await expect.poll(() => remote.evaluate(() => window.__state?.slideshowRevision))
+          .toBe(fixture.state.slideshowRevision);
+        await prepare(remote);
+        await remote.evaluate(() => {
+          window.__photoEditSyncs = 0;
+          window.__socket.onAnyOutgoing(event => {
+            if (event === 'request-state-sync') window.__photoEditSyncs++;
+          });
+        });
+        await remote.route('**/api/state', async route => {
+          stateReads++;
+          heldRead = { route, response: await route.fetch() };
+        });
+        await trigger(remote);
+        await expect.poll(async () => Boolean(heldRead) ||
+          (await remote.evaluate(() => window.__photoEditSyncs)) > 0).toBe(true);
+        await verify(fixture);
+        const oldPhoto = fixture.state.activePhoto.url;
+        const newer = photos.findLast(item => item.url !== oldPhoto && item.rating !== 1);
+        await fixture.select(newer.title);
+        const newestRevision = fixture.state.slideshowRevision;
+        await expect.poll(() => remote.evaluate(() => window.__state?.slideshowRevision)).toBe(newestRevision);
+        if (heldRead) {
+          const oldSnapshot = await heldRead.response.json();
+          assert.notEqual(oldSnapshot.slideshowRevision, newestRevision, 'the held read predates the new selection');
+          await heldRead.route.fulfill({ response: heldRead.response });
+          heldRead = null;
+          await remote.waitForTimeout(150);
+        }
+        assert.equal(await remote.evaluate(() => window.__state.activePhoto.url), newer.url,
+          'a completed older photo edit must not restore its old view');
+        assert.equal(stateReads, 0, 'connected photo actions use the existing socket snapshot');
+      } finally {
+        if (heldRead) await heldRead.route.abort().catch(() => {});
+        await remote.close();
+      }
+    }, photos, { observeActivePhoto: true, actualStateRoute: true, strictPhotoEdits: true });
+  };
+
+  await exercise({
+    photos: landscapePhotos().filter(item => !item.url.includes('broken')),
+    trigger: remote => remote.getByRole('button', { name: /^Set rating 1 for/ }).click(),
+    verify: fixture => expect.poll(() => fixture.readPersisted().feeds.Fixture.find(item => item.title === 'a').rating).toBe(1)
+  });
+  await exercise({
+    photos: portraitPhotos().filter(item => !item.url.includes('broken')),
+    trigger: remote => remote.getByRole('switch', { name: 'Allow Side-by-Side Pairing (Left Photo)', exact: true }).click(),
+    verify: fixture => expect.poll(() => fixture.readPersisted().feeds.Fixture.find(item => item.title === 'p1').preventPairing).toBe(true)
+  });
+  await exercise({
+    photos: landscapePhotos().filter(item => !item.url.includes('broken')),
+    prepare: async remote => {
+      await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+      await remote.locator('.image-feeds-rating').getByRole('button', { name: 'Next', exact: true }).click();
+    },
+    trigger: remote => remote.getByRole('button', { name: /Cast to TV/ }).click(),
+    verify: fixture => expect.poll(() => fixture.state.activePhoto.url).toBe('/fixtures/b.svg')
+  });
+  await withFixture(browser, async ({ page, fixture }) => {
+    const remote = await page.context().newPage();
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await expect.poll(() => remote.evaluate(() => window.__state?.slideshowRevision))
+        .toBe(fixture.state.slideshowRevision);
+      const earlier = await (await remote.request.get(fixture.url + '/api/state')).json();
+      const socketId = await remote.evaluate(revision => {
+        window.__oldSnapshotSeen = 0;
+        window.__socket.removeAllListeners('photo-update');
+        window.__socket.on('state-sync', value => {
+          if (value.slideshowRevision === revision) window.__oldSnapshotSeen++;
+        });
+        return window.__socket.id;
+      }, earlier.slideshowRevision);
+      fixture.holdBroadcastSync(true);
+      fixture.holdTargetedSync(true);
+      await remote.getByRole('button', { name: /^Set rating 1 for/ }).click();
+      await expect.poll(() => fixture.readPersisted().feeds.Fixture.find(item => item.title === 'a').rating).toBe(1);
+      const pending = remote.getByRole('status').filter({ hasText: 'Waiting for the current photo update' });
+      await expect(pending).toBeVisible();
+      await expect(remote.getByRole('button', { name: /^Set rating 7 for/ })).toBeDisabled();
+      fixture.holdBroadcastSync(false);
+      fixture.emitJob('state-sync', earlier);
+      fixture.holdBroadcastSync(true);
+      await expect.poll(() => remote.evaluate(() => window.__oldSnapshotSeen)).toBe(1);
+      await expect(pending).toBeVisible();
+      await expect(remote.getByRole('button', { name: /^Set rating 7 for/ })).toBeDisabled();
+      await remote.getByRole('button', { name: /Switch to TV View/ }).click();
+      await expect(remote.locator('body')).toHaveClass(/mode-tv/);
+      fixture.holdTargetedSync(false);
+      await remote.clock.runFor(1100);
+      await expect.poll(() => remote.evaluate(() => window.__state?.slideshowRevision))
+        .toBe(fixture.state.slideshowRevision);
+      assert.equal(await remote.evaluate(() => window.__socket.id), socketId, 'tagged recovery survives a mode switch without reconnecting');
+      await remote.getByRole('button', { name: /Switch to Remote/ }).click();
+      await expect(pending).toHaveCount(0);
+    } finally {
+      fixture.holdBroadcastSync(false);
+      fixture.holdTargetedSync(false);
+      await remote.close();
+    }
+  }, landscapePhotos().filter(item => !item.url.includes('broken')),
+  { observeActivePhoto: true, actualStateRoute: true, strictPhotoEdits: true });
+  console.log('PASS: photo actions keep the newer live selection and flag an unconfirmed refresh');
+}
+
 async function runDirectNavigationSync(browser) {
   await withFixture(browser, async ({page, fixture}) => {
     const remote = await page.context().newPage();
@@ -12736,6 +12849,14 @@ async function main() {
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if (process.env.LUMINA_TEST_ONLY_PHOTO_EDIT_REFRESH === '1') {
+      await runPhotoEditRefreshOrdering(browser);
+      await runDirectNavigationSync(browser);
+      const [name, run, photos, options] = cases.find(([label]) => label === 'a lost photo hint snapshot reconnects once without showing the banned frame');
+      await withFixture(browser, run, photos, options);
+      console.log(`PASS: ${name}`);
+      return;
+    }
     if (process.env.LUMINA_TEST_ONLY_DIRECT_NAVIGATION_SYNC === '1') { await runDirectNavigationSync(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_GALLERY_UNAVAILABLE === '1') {
       const [name,run,photos,options]=unavailableSavedFeedCase;

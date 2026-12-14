@@ -140,7 +140,8 @@ module.exports = function configureSockets({
     console.log('Device connected to Lumina network:', socket.id);
 
     // ponytail: the same public snapshot serves connect and a read-only recovery.
-    const sendSnapshot = () => socket.emit('state-sync', publicSnapshot(state));
+    const sendSnapshot = request => socket.emit('state-sync', publicSnapshot(state),
+      ...(Number.isSafeInteger(request) && request > 0 ? [request] : []));
     sendSnapshot();
     socket.on('request-state-sync', sendSnapshot);
     socket.emit('ip-info', {
