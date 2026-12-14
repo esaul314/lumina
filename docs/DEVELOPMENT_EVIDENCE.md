@@ -42,6 +42,18 @@ active Picker session or poll; if no valid snapshot arrives, the pending status
 remains visible. Finish active work before reloading. This does not establish
 ordering between REST and socket snapshots.
 
+## Google cache observation
+
+Feed projection and existing-local-media lookup read the Google cache without
+writing a normalized copy, whether or not manual feeds are configured. An automatic
+Picker refresh updates only its unambiguous raw row and preserves unrelated rows.
+Before fetching a missing local image, a point-in-time raw identity check refuses
+ambiguous or unreadable cached identities. Without manual feeds, already-present
+local bytes remain readable; configured manual feeds check identity earlier.
+Playback still hides unavailable and duplicate rows in its projection. Legacy
+import/edit writers can still normalize data; this is not durable identity or
+independent-writer fencing.
+
 ## Runtime dependency handoff for collection preservation
 
 The collection codec requires the lockfile-pinned `jsonc-parser` at module load.
