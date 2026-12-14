@@ -6474,6 +6474,12 @@ async function runGalleryMatchingSelection(browser) {
       await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
       await preview.getByRole('button',{name:'Add previewed matches to selection'}).click();
       await expect(gallery.getByLabel('Temporary selection counts')).toContainText('48 selected');await expect(preview).toHaveCount(0);
+      const exception=grid.getByRole('checkbox',{name:'Select Match image 001',exact:true});
+      await exception.uncheck();await expect(gallery.getByLabel('Temporary selection counts')).toContainText('47 selected');
+      await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+      await expect(gallery.getByRole('list',{name:'Selected observations'})).not.toContainText('Match image 001');
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      await exception.check();await expect(gallery.getByLabel('Temporary selection counts')).toContainText('48 selected');
       await remote.route('**/api/admin/permanent-gallery-selection?*',async route=>{const response=await route.fetch(),body=await response.json();delete body.capability;await route.fulfill({response,json:body});});
       await gallery.getByRole('button',{name:'Preview all matching images'}).click();await expect(gallery.getByRole('alert')).toContainText('Complete selection preview is unavailable');
       await expect(gallery.getByLabel('Temporary selection counts')).toContainText('48 selected');await remote.unroute('**/api/admin/permanent-gallery-selection?*');
@@ -6484,6 +6490,44 @@ async function runGalleryMatchingSelection(browser) {
       await expect(preview).toHaveCount(0);await expect(gallery.getByLabel('Temporary selection counts')).toContainText('48 selected');assert.deepEqual(writes,[]);
     } finally {await remote.close();}
   },photos);
+  await withFixture(browser,async({page,fixture})=>{
+    const remote=await page.context().newPage(),writes=[];
+    remote.on('request',request=>{
+      if(request.method()==='PATCH' && new URL(request.url()).pathname==='/api/admin/photo-curation') writes.push(request.postDataJSON().url);
+    });
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByText('More options',{exact:true}).click();
+      await gallery.getByRole('button',{name:'Preview all matching images'}).click();
+      const preview=gallery.getByRole('region',{name:'Matching image preview'});
+      await expect(preview).toContainText('3 observed matches');
+      await preview.getByRole('button',{name:'Add previewed matches to selection'}).click();
+      const missing=fixture.collections.Fixture[1].url;
+      fixture.collections.Fixture=fixture.collections.Fixture.filter(row=>row.url!==missing);
+      fixture.saveLegacy();
+      const savedBeforeReview=JSON.stringify(fixture.readPersisted());
+      await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+      await expect(gallery.getByText(/Saved observations, not confirmed current membership/)).toBeVisible();
+      const batch=gallery.locator('.gallery-batch-rating');
+      await batch.locator('summary').click();
+      await batch.getByLabel('Batch score').selectOption('9');
+      await batch.getByRole('button',{name:'Review selected ratings'}).click();
+      await expect(batch.getByRole('status')).toContainText('Review the results');
+      await expect(batch.getByRole('listitem').filter({hasText:'Vanished 1 ·'})).toContainText('Skipped · not safely editable');
+      await expect(batch.getByRole('listitem').filter({hasText:'Vanished 0 ·'})).toContainText('Ready');
+      assert.equal(JSON.stringify(fixture.readPersisted()),savedBeforeReview,'review does not write to the source');
+      assert.deepEqual(writes,[]);
+      await batch.getByRole('button',{name:'Apply reviewed score'}).click();
+      await expect(batch.getByRole('status')).toContainText('Batch stopped or finished');
+      const remaining=fixture.readPersisted().feeds.Fixture;
+      assert.deepEqual(writes.sort(),remaining.map(row=>row.url).sort(),'only present exact URLs are written');
+      assert(remaining.every(row=>row.rating===9) && !remaining.some(row=>row.url===missing));
+    } finally {await remote.close();}
+  },Array.from({length:3},(_,i)=>({...photo('vanished-'+i),title:'Vanished '+i,loved:true})));
+
   await withFixture(browser,async({page,fixture})=>{
     const remote=await page.context().newPage();try{await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();await remote.getByRole('button',{name:'Gallery',exact:true}).click();
       const gallery=remote.locator('.permanent-gallery');await expect(gallery.getByRole('list',{name:'Gallery thumbnails'}).locator('li')).toHaveCount(24);
