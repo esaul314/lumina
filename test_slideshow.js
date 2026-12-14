@@ -4154,6 +4154,124 @@ async function runDirectPhotoControlAccessibility(browser) {
   console.log('PASS: Direct photo controls and Remote lost-snapshot recovery');
 }
 
+async function runDirectNavigationSync(browser) {
+  await withFixture(browser, async ({page, fixture}) => {
+    const remote = await page.context().newPage();
+    let heldRead, heldNext, holdRead = true, stateReads = 0, secondNextFinished = false, nextCalls = 0;
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await expect.poll(() => remote.evaluate(() => window.__state?.activePhoto?.url)).toBe('/fixtures/a.svg');
+      const socketId = await remote.evaluate(() => {
+        window.__navigationSyncs = 0; window.__navigationReplies = 0;
+        window.__socket.onAnyOutgoing(event => { if (event === 'request-state-sync') window.__navigationSyncs++; });
+        window.__socket.on('state-sync', () => { window.__navigationReplies++; });
+        // Simulate lost broadcasts without triggering the separate photo-hint recovery timer.
+        window.__socket.removeAllListeners('photo-update');
+        return window.__socket.id;
+      });
+      await remote.route('**/api/state', async route => {
+        stateReads++;
+        if (!holdRead) return route.continue();
+        const response = await route.fetch();
+        heldRead = { route, response };
+      });
+      const syncs = () => remote.evaluate(() => window.__navigationSyncs);
+      const replies = () => remote.evaluate(() => window.__navigationReplies);
+      const revision = () => remote.evaluate(() => window.__state?.slideshowRevision);
+      const next = remote.getByRole('button', {name:'Next', exact:true});
+      const prev = remote.getByRole('button', {name:'Prev', exact:true});
+
+      fixture.holdBroadcastSync(true);
+      await next.click();
+      await expect.poll(async () => stateReads > 0 || (await syncs()) > 0).toBe(true);
+      if (!stateReads) await expect.poll(replies).toBe(1);
+      fixture.holdBroadcastSync(false);
+      await fixture.select('c');
+      const newest = fixture.state.slideshowRevision;
+      await expect.poll(revision).toBe(newest);
+      assert.equal(await remote.evaluate(() => window.__state.activePhoto.url), '/fixtures/c.svg');
+      assert.equal(stateReads, 0, 'connected navigation does not start a stale full-state GET');
+
+      fixture.holdBroadcastSync(true);
+      const beforePrev = fixture.state.slideshowRevision, beforeSync = await syncs(), beforeReply = await replies();
+      await prev.click();
+      await expect.poll(() => fixture.state.slideshowRevision).not.toBe(beforePrev);
+      const afterPrev = fixture.state.slideshowRevision;
+      await expect.poll(syncs).toBe(beforeSync + 1);
+      await expect.poll(replies).toBe(beforeReply + 1);
+      await expect.poll(revision).toBe(afterPrev);
+      assert.equal(await remote.evaluate(() => window.__socket.id), socketId, 'recovery does not disconnect the socket');
+      fixture.holdBroadcastSync(false);
+
+      await fixture.select('a');
+      await expect.poll(revision).toBe(fixture.state.slideshowRevision);
+      fixture.holdBroadcastSync(true);
+      const beforeOverlapping = await syncs(), repliesBefore = await replies();
+      await remote.route('**/api/photos/next', async route => {
+        const number = ++nextCalls, response = await route.fetch();
+        if (number === 1) heldNext = { route, response };
+        else { await route.fulfill({response}); secondNextFinished = true; }
+      });
+      await next.click();
+      await expect.poll(() => Boolean(heldNext)).toBe(true);
+      const firstRevision = fixture.state.slideshowRevision;
+      await next.click();
+      await expect.poll(() => secondNextFinished).toBe(true);
+      const lastRevision = fixture.state.slideshowRevision;
+      assert.notEqual(lastRevision, firstRevision, 'the second navigation changed the selection');
+      await expect.poll(syncs).toBe(beforeOverlapping + 1);
+      await expect.poll(replies).toBe(repliesBefore + 1);
+      await expect.poll(revision).toBe(lastRevision);
+      await heldNext.route.fulfill({response:heldNext.response}); heldNext = null;
+      await expect.poll(syncs).toBe(beforeOverlapping + 2);
+      await expect.poll(replies).toBe(repliesBefore + 2);
+      await expect.poll(revision).toBe(lastRevision);
+      assert.equal(stateReads, 0, 'overlapping connected navigation does not fetch state');
+      await remote.unroute('**/api/photos/next'); fixture.holdBroadcastSync(false);
+
+      await remote.evaluate(() => window.__socket.disconnect());
+      await expect.poll(() => remote.evaluate(() => window.__socket.connected)).toBe(false);
+      holdRead = false;
+      const beforeDisconnected = fixture.state.slideshowRevision;
+      const stateResponse = remote.waitForResponse(result => new URL(result.url()).pathname === '/api/state' && result.request().method() === 'GET');
+      await prev.click(); await stateResponse;
+      await expect.poll(() => fixture.state.slideshowRevision).not.toBe(beforeDisconnected);
+      await expect.poll(revision).toBe(fixture.state.slideshowRevision);
+      assert.equal(stateReads, 1, 'HTTP navigation still refreshes while the socket is disconnected');
+
+      holdRead = true;
+      await next.click(); await expect.poll(() => Boolean(heldRead)).toBe(true);
+      const heldSnapshot = await heldRead.response.json();
+      const newerPhoto = heldSnapshot.activePhoto.url === '/fixtures/c.svg' ? 'a' : 'c';
+      await fixture.select(newerPhoto);
+      const afterReconnect = fixture.state.slideshowRevision;
+      assert.notEqual(heldSnapshot.slideshowRevision, afterReconnect, 'held HTTP snapshot is older');
+      await remote.evaluate(() => window.__socket.connect());
+      await expect.poll(revision).toBe(afterReconnect);
+      const beforeRelease = await syncs(), beforeReleaseReply = await replies();
+      fixture.holdTargetedSync(true);
+      await heldRead.route.fulfill({response:heldRead.response}); heldRead = null;
+      await expect.poll(syncs).toBe(beforeRelease + 1);
+      await remote.waitForTimeout(100); // Allow a wrongly applied HTTP response to render.
+      assert.equal(await replies(), beforeReleaseReply, 'the recovery response is held');
+      assert.equal(await revision(), afterReconnect, 'the old HTTP snapshot is never applied');
+      assert.equal(await remote.evaluate(() => window.__state.activePhoto.url), `/fixtures/${newerPhoto}.svg`, 'the newer photo remains selected before recovery');
+      await expect(remote.locator('.swipe-pad')).toContainText(`SELECTED PHOTO: ${newerPhoto}`);
+      fixture.holdTargetedSync(false);
+      await remote.evaluate(() => window.__socket.emit('request-state-sync'));
+      await expect.poll(replies).toBe(beforeReleaseReply + 1);
+      await expect.poll(revision).toBe(afterReconnect);
+      assert.equal(await remote.evaluate(() => window.__state.activePhoto.url), `/fixtures/${newerPhoto}.svg`);
+    } finally {
+      fixture.holdBroadcastSync(false); fixture.holdTargetedSync(false);
+      if (heldRead) await heldRead.route.abort().catch(() => {});
+      if (heldNext) await heldNext.route.abort().catch(() => {});
+      await remote.close();
+    }
+  }, landscapePhotos().filter(item => !item.url.includes('broken')), {observeActivePhoto:true,actualStateRoute:true});
+  console.log('PASS: Direct Control navigation keeps the current snapshot');
+}
+
 async function runAdminNavigationAccessibility(browser) {
   await withFixture(browser, async ({ page, fixture }) => {
     const remote = await page.context().newPage();
@@ -12515,6 +12633,7 @@ async function main() {
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if (process.env.LUMINA_TEST_ONLY_DIRECT_NAVIGATION_SYNC === '1') { await runDirectNavigationSync(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_GALLERY_UNAVAILABLE === '1') {
       const [name,run,photos,options]=unavailableSavedFeedCase;
       await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);return;
@@ -12647,7 +12766,7 @@ async function main() {
     }
     const otherFocused = ['OVERLAY','UNRATED','FEEDS','GALLERY','BLUE_LIGHT','TRENDS']
       .some(name => process.env[`LUMINA_TEST_ONLY_${name}`] === '1');
-    if (!otherFocused) { await runAdminNavigationAccessibility(browser); await runDirectPhotoControlAccessibility(browser); await runMoodChoiceAccessibility(browser); await runDeckPhotoControlAccessibility(browser); await runGeneralRangeAccessibility(browser); }
+    if (!otherFocused) { await runAdminNavigationAccessibility(browser); await runDirectNavigationSync(browser); await runDirectPhotoControlAccessibility(browser); await runMoodChoiceAccessibility(browser); await runDeckPhotoControlAccessibility(browser); await runGeneralRangeAccessibility(browser); }
     if (!otherFocused || process.env.LUMINA_TEST_ONLY_FORECAST === '1') {
       for(const [name,run,options] of forecastCases){
         await withFixture(browser,run,landscapePhotos(),options());console.log(`PASS: ${name}`);
