@@ -23,13 +23,18 @@ export const formatCacheSummary = ({ total, nonempty, missing, unavailable, loca
   ].filter(Boolean).join(' ');
 };
 
+const visibilitySummary = ({count, resolved, visibleCount}) => {
+  if (resolved < count) return `At this check, the feed is unavailable for a fresh playback selection because a reference could not be resolved.`;
+  return visibleCount === null ? 'Feed visibility unavailable.'
+    : `${visibleCount} of ${count} currently visible in this feed alone.`;
+};
+
 export const formatReferenceSummary = result => {
   const reasons = result.exclusionReasons && Object.entries(result.exclusionReasons)
     .map(([reason,count]) => `${count} ${exclusionLabels[reason]}`).join(' · ');
   return [
     `${result.resolved} of ${result.count} references resolved. Missing: ${result.missing} · ambiguous: ${result.ambiguous} · source unavailable: ${result.unavailable}.`,
-    result.visibleCount === null ? 'Feed visibility unavailable.'
-      : `${result.visibleCount} of ${result.count} currently visible in this feed alone.`,
+    visibilitySummary(result),
     reasons && `Excluded: ${reasons}.`,
     scheduleSummary(result),
     'This does not verify photo files or provider connectivity; time, preferences and other feeds can change playback.'

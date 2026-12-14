@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { formatCacheSummary, formatReferenceSummary } from './src/state/manualFeedSummary.js';
 
-const base = {resolved:2,count:3,missing:1,ambiguous:0,unavailable:0,visibleCount:2,
+const base = {resolved:3,count:3,missing:0,ambiguous:0,unavailable:0,visibleCount:2,
   exclusionReasons:{rating:1},scheduledCount:1};
-const prefix = '2 of 3 references resolved. Missing: 1 · ambiguous: 0 · source unavailable: 0.';
+const prefix = '3 of 3 references resolved. Missing: 0 · ambiguous: 0 · source unavailable: 0.';
 const suffix = 'This does not verify photo files or provider connectivity; time, preferences and other feeds can change playback.';
 
 test('summarizes visibility, exclusions and a partially matching schedule', () => {
@@ -17,6 +17,14 @@ test('distinguishes unavailable visibility, unavailable schedule and full schedu
     [{...base,scheduledCount:2}, `${prefix} 2 of 3 currently visible in this feed alone. Excluded: 1 rated 1. ${suffix}`]
   ];
   variants.forEach(([input, expected]) => assert.equal(formatReferenceSummary(input), expected));
+});
+
+test('explains why unresolved references make the whole feed unavailable', () => {
+  const message = 'At this check, the feed is unavailable for a fresh playback selection because a reference could not be resolved.';
+  const incomplete = {...base,resolved:2,visibleCount:null,exclusionReasons:null,scheduledCount:null};
+  [{missing:1}, {ambiguous:1}, {unavailable:1}].forEach(issue => {
+    assert.ok(formatReferenceSummary({...incomplete,...issue}).includes(message));
+  });
 });
 
 test('separates unchecked local references from Google cache failures', () => {
