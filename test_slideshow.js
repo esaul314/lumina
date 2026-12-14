@@ -9719,6 +9719,14 @@ async function runGalleryBatchRating(browser) {
       await expect(row('p1')).toContainText('Saved');await expect(row('p2')).toContainText('Unconfirmed');await expect(row('p3')).toContainText('Not attempted');
       assert.equal(calls,2);assert.deepEqual(fixture.readPersisted().feeds.Fixture.map(item=>item.rating),[7,7,10]);
       await remote.unroute('**/api/admin/photo-curation');
+      let firstReview;
+      await remote.route('**/api/admin/photo-curation?*',route=>{firstReview=route;});
+      await batch.getByRole('button',{name:'Review remaining items'}).click();
+      await expect.poll(()=>Boolean(firstReview)).toBe(true);
+      await batch.getByRole('button',{name:'Stop after current request'}).click();
+      await firstReview.continue();
+      await expect(batch.getByRole('status')).toContainText('earlier batch results remain');
+      await remote.unroute('**/api/admin/photo-curation?*');
       await batch.getByRole('button',{name:'Save recovery report'}).click();
       const stored=await remote.evaluate(()=>sessionStorage.getItem('lumina.batchRecovery.v1'));
       assert.ok(stored && !stored.includes('expected') && !stored.includes('revision'), 'recovery report excludes write tokens');
@@ -9734,7 +9742,7 @@ async function runGalleryBatchRating(browser) {
       await batch.locator('summary').click();
       await batch.getByRole('button',{name:'Load recovery report'}).click();
       await expect(row('p1')).toContainText('Previously reported saved');
-      await expect(row('p2')).toContainText('Not confirmed saved · review required');
+      await expect(row('p2')).toContainText('Previous save unconfirmed · review before retrying');
       await expect(row('p3')).toContainText('Not confirmed saved · review required');
       await expect(batch.getByText(/Recovery mode: reviewing 3 images/)).toBeVisible();
       await expect(batch.getByLabel('Batch field')).toBeDisabled();
@@ -9780,6 +9788,30 @@ async function runGalleryBatchRating(browser) {
       await expect(batch.getByRole('alert')).toContainText('unavailable or invalid');
       assert.deepEqual(retryWrites,[fixture.collections.Fixture[2].url,fixture.collections.Fixture[2].url],'invalid storage never writes');
       await batch.getByRole('button',{name:'Clear recovery report'}).click();
+      const previousRows=fixture.collections.Fixture.slice(0,2).map(({url,title},index)=>({url,title,outcome:index ? 'unconfirmed' : 'conflict'}));
+      await remote.evaluate(rows=>sessionStorage.setItem('lumina.batchRecovery.v1',JSON.stringify({
+        version:2,target:{field:'rating',value:'6'},rows
+      })),previousRows);
+      await batch.getByRole('button',{name:'Load recovery report'}).click();
+      await expect(row('p1')).toContainText('Previous attempt conflicted · review before retrying');
+      await expect(row('p2')).toContainText('Previous save unconfirmed · review before retrying');
+      assert.deepEqual(retryWrites,[fixture.collections.Fixture[2].url,fixture.collections.Fixture[2].url],'loading historical outcomes never writes');
+      await batch.getByRole('button',{name:'Review remaining items'}).click();
+      await expect(row('p1')).toContainText('Ready');await expect(row('p2')).toContainText('Ready');
+      await remote.route('**/api/admin/photo-curation',async route=>{
+        if(route.request().method()!=='PATCH')return route.continue();
+        const target=route.request().postDataJSON().url;
+        const latest=await (await page.request.get(fixture.url+'/api/admin/photo-curation?url='+encodeURIComponent(target))).json();
+        return route.fulfill({status:409,json:{latest}});
+      });
+      await apply();await expect(row('p2')).toContainText('This attempt conflicted · an earlier save may have applied');
+      await remote.unroute('**/api/admin/photo-curation');
+      await batch.getByRole('button',{name:'Clear recovery report'}).click();
+      await batch.getByRole('button',{name:'Save recovery report'}).click();
+      const afterConflict=JSON.parse(await remote.evaluate(()=>sessionStorage.getItem('lumina.batchRecovery.v1')));
+      assert.equal(afterConflict.rows[1].outcome,'unconfirmed','a conflict must not erase earlier uncertainty');
+      await batch.getByRole('button',{name:'Clear recovery report'}).click();
+      await batch.getByRole('button',{name:'Return to current selection'}).click();
       // A v1 false does not say whether a previous attempt was unconfirmed.
       const unknownRows=fixture.collections.Fixture.slice(0,2).map(({url,title})=>({url,title,saved:false}));
       await remote.evaluate(rows=>sessionStorage.setItem('lumina.batchRecovery.v1',JSON.stringify({
