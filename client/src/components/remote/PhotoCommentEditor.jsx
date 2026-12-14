@@ -2,10 +2,9 @@ import { useEffect, useId, useState } from 'react';
 import { getPhotoComment, setPhotoComment } from '../../api/luminaClient.js';
 import { canRetainComment, findCommentEntry, readCommentResult, updateCommentEntries, COMMENT_DRAFT_LIMIT } from '../../state/photoComments.js';
 
-const commentStatus = ({ paused, blocked, saving, entry, loaded, conflict, dirty }) => {
-  if (saving) return 'Saving comment…';
-  if (paused) return 'Review the current photo before editing; any comment draft is kept.';
+const commentStatus = ({ blocked, saving, entry, loaded, conflict, dirty }) => {
   if (blocked) return `Comment draft limit ${COMMENT_DRAFT_LIMIT} reached. Return to a drafted image and save or cancel it.`;
+  if (saving) return 'Saving comment…';
   if (entry?.status === 'loading') return loaded ? 'Refreshing comment…' : 'Loading comment…';
   if (entry?.status === 'error') return 'Unable to load comment';
   if (conflict) return 'Comment conflict · draft retained';
@@ -54,7 +53,10 @@ function PhotoCommentEditor({ url, session, paused = false }) {
       update({type:'save-error',request,error:error.message});
     }
   };
-  const status = commentStatus({ paused, blocked, saving, entry, loaded, conflict, dirty });
+  const status = [
+    commentStatus({ blocked, saving, entry, loaded, conflict, dirty }),
+    paused && 'Review the current photo before editing; any comment draft is kept.'
+  ].filter(Boolean).join(' · ');
   return <section aria-label="Private photo comment">
     <details key={url} className="photo-comment-disclosure" open={Boolean(entry?.expanded)}
       onToggle={event => update({type:'expanded',expanded:event.currentTarget.open})}>

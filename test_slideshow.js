@@ -4027,7 +4027,7 @@ async function runDirectCommentPending(browser) {
     .map(row => ({ ...row, loved: true }));
   await withFixture(browser, async ({ page, fixture }) => {
     const remote = await page.context().newPage();
-    let writes = 0;
+    let writes = 0, releaseAck;
     remote.on('request', request => {
       if (new URL(request.url()).pathname === '/api/admin/photo-comment' && request.method() === 'PATCH') writes++;
     });
@@ -4054,7 +4054,7 @@ async function runDirectCommentPending(browser) {
       await expect(text).toBeDisabled();
       await expect(save).toBeDisabled();
       await expect(clear).toBeDisabled();
-      await expect(editor.getByRole('status')).toHaveText('Review the current photo before editing; any comment draft is kept.');
+      await expect(editor.getByRole('status')).toHaveText('Unsaved comment · Review the current photo before editing; any comment draft is kept.');
       await save.evaluate(button => button.click());
       assert.equal(writes, 0, 'the paused editor does not send a comment write');
       assert.equal(fixture.commentStore.read({ url: right }).comment, original);
@@ -4088,7 +4088,35 @@ async function runDirectCommentPending(browser) {
       await expect(editor.getByRole('status')).toHaveText('Comment saved');
       assert.equal(fixture.commentStore.read({ url: right }).comment, 'Retained right photo draft');
       assert.equal(writes, 2, 'the retained Direct draft saves only after synchronization');
+
+      await remote.route('**/api/admin/photo-comment', async route => {
+        if (route.request().method() !== 'PATCH') return route.continue();
+        const response = await route.fetch();
+        await new Promise(resolve => { releaseAck = resolve; });
+        await route.fulfill({ response });
+      });
+      await text.fill('Save finishing during sync');
+      await save.click();
+      await expect.poll(() => typeof releaseAck).toBe('function');
+      await expect(editor.getByRole('status')).toHaveText('Saving comment…');
+      fixture.holdTargetedSync(true);
+      fixture.holdBroadcastSync(true);
+      fixture.emitJob('photo-update', photos.find(row => row.url === '/fixtures/p3.svg'));
+      await expect(pending).toBeVisible();
+      await expect(text).toBeDisabled();
+      await expect(editor.getByRole('status')).toContainText('Saving comment…');
+      releaseAck();
+      await expect(editor.getByRole('status')).toHaveText('Comment saved · Review the current photo before editing; any comment draft is kept.');
+      assert.equal(fixture.commentStore.read({ url: right }).comment, 'Save finishing during sync');
+      assert.equal(writes, 3, 'a save already in flight is not repeated');
+      fixture.holdTargetedSync(false);
+      fixture.holdBroadcastSync(false);
+      fixture.broadcastStateSync();
+      await expect(pending).toHaveCount(0);
+      await expect(editor.getByRole('status')).toHaveText('Comment saved');
+      await remote.unroute('**/api/admin/photo-comment');
     } finally {
+      releaseAck?.();
       fixture.holdTargetedSync(false);
       fixture.holdBroadcastSync(false);
       await remote.close();
