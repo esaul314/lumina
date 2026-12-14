@@ -137,7 +137,7 @@ const hasReviewLegacy = selection => selection.google.cache !== null || selectio
   || selection.localConflict || Boolean(selection.comment) || (selection.memberships?.length ?? 0) > 0;
 
 // A curator sees only this projection on the initiating socket, never owner IDs or note text.
-const projectReviewSelection = (selection, previewStatus) => {
+const projectReviewSelection = (selection, previewStatus, uncheckedFeedsAccepted = false) => {
   return {
     cache: selection.google.cache === null ? 'absent' : 'present',
     media: selection.google.media.status,
@@ -145,7 +145,7 @@ const projectReviewSelection = (selection, previewStatus) => {
     feedInventory: selection.feedInventory,
     memberships: selection.memberships?.map(({name,playbackEnabled,ordinal}) => ({name,playbackEnabled,position:ordinal+1})) ?? null,
     ...(selection.localConflict ? {localConflict:true} : {}),
-    comparisonReady: !selection.localConflict && selection.feedInventory === 'available' && (!hasReviewLegacy(selection) || previewStatus === 'available')
+    comparisonReady: !selection.localConflict && (selection.feedInventory === 'available' || uncheckedFeedsAccepted) && (!hasReviewLegacy(selection) || previewStatus === 'available')
   };
 };
 
@@ -1291,8 +1291,12 @@ module.exports = function configureRoutes({
         // ponytail: one final observation covers both local decoding and an initially absent file.
         const fresh = captureReviewSelection(selection.id, readPhotoCommentForReview, withManualReferenceInventory, readGoogleForReview, readLocalGoogleIdsForReview);
         if (!isDeepStrictEqual(selection,fresh)) throw new Error('Review changed');
-        const legacy = projectReviewSelection(selection,previewStatus);
-        const recoveryReady = !selection.localConflict && selection.feedInventory === 'available' && hasReviewLegacy(selection) && selection.google.media.status === 'absent';
+        // In unconfigured mode the overlap map exists only after an acknowledged batch.
+        const uncheckedFeedsAccepted = selection.feedInventory === 'unconfigured' && withManualReferenceInventory == null
+          && current.overlaps?.get(index) === selection.id;
+        const legacy = projectReviewSelection(selection,previewStatus,uncheckedFeedsAccepted);
+        const recoveryReady = !selection.localConflict && (selection.feedInventory === 'available' || uncheckedFeedsAccepted)
+          && hasReviewLegacy(selection) && selection.google.media.status === 'absent';
         // This is not authorization: any future write must revalidate it again.
         current.selection = legacy.comparisonReady || recoveryReady ? {...selection,index,providerDigest:receipt.providerDigest,
           previewDigest:receipt.previewDigest,localDigest:recoveryReady ? 'absent' : localDigest,missing:recoveryReady} : null;
@@ -1309,12 +1313,14 @@ module.exports = function configureRoutes({
     socket.on('google-photos-review-confirm-existing', async (requestId, index, missingConfirmed, acknowledge) => {
       if (typeof acknowledge !== 'function') return;
       const current = review, selected = current?.selection;
+      const uncheckedFeedsAccepted = selected?.feedInventory === 'unconfigured' && withManualReferenceInventory == null
+        && current?.overlaps?.get(index) === selected.id;
       if (!current || current.requestId !== requestId || !reviewIsCurrent(current) || current.busy
-        || !current.sessionId || !selected || selected.index !== index || selected.feedInventory !== 'available'
+        || !current.sessionId || !selected || selected.index !== index
+        || !(uncheckedFeedsAccepted || (selected.feedInventory === 'available' && typeof withManualReferenceInventory === 'function'))
         || (selected.google.cache === null && !hasReviewLegacy(selected)) || typeof missingConfirmed !== 'boolean' || selected.missing !== missingConfirmed
         || (missingConfirmed ? selected.google.media.status !== 'absent' || selected.localDigest !== 'absent'
-          : selected.google.media.status !== 'nonempty' || typeof selected.localDigest !== 'string' || !/^[a-f0-9]{64}$/.test(selected.localDigest))
-        || typeof withManualReferenceInventory !== 'function') {
+          : selected.google.media.status !== 'nonempty' || typeof selected.localDigest !== 'string' || !/^[a-f0-9]{64}$/.test(selected.localDigest))) {
         if (current && !reviewIsCurrent(current)) clearReview(current);
         acknowledge({ok:false,message:'Review is unavailable or requires a new comparison.'}); return;
       }
@@ -1334,19 +1340,20 @@ module.exports = function configureRoutes({
             }
             let active = true, invoked = false, admitted;
             try {
-              admitted = withManualReferenceInventory((inventory,reader) => {
+              const publish = (inventory,reader) => {
                 if (!active || invoked) throw new Error('Review admission unavailable.');
                 invoked = true;
-                const fresh = captureReviewSelection(selected.id,readPhotoCommentForReview,(callback) => callback(inventory,reader),readGoogleForReview,readLocalGoogleIdsForReview);
+                const fresh = captureReviewSelection(selected.id,readPhotoCommentForReview,uncheckedFeedsAccepted ? null : (callback) => callback(inventory,reader),readGoogleForReview,readLocalGoogleIdsForReview);
                 const expected = {id:selected.id,comment:selected.comment,google:selected.google,localConflict:selected.localConflict,
                   feedInventory:selected.feedInventory,memberships:selected.memberships};
                 if (!isDeepStrictEqual(fresh,expected)) throw new Error('Review changed.');
                 // A failed or interrupted write may still have published the JSON rename.
                 attempted = true; current.retainSession = true;
-                saved = googlePhotos.associateReviewedExistingMediaItem(item,current.sessionId,current.epoch,selected.google.cache,selected.localDigest);
+                saved = googlePhotos.associateReviewedExistingMediaItem(item,current.sessionId,current.epoch,selected.google.cache,selected.localDigest,{allowUnconfigured:uncheckedFeedsAccepted});
                 if (!saved || saved.id !== selected.id) throw new Error('Review publication unavailable.');
                 return saved;
-              });
+              };
+              admitted = uncheckedFeedsAccepted ? publish(null,null) : withManualReferenceInventory(publish);
             } finally { active = false; }
             if (admitted && typeof admitted.then === 'function') {
               Promise.resolve(admitted).catch(() => {}); throw new Error('Review admission unavailable.');

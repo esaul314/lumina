@@ -157,7 +157,7 @@ export default function GooglePhotosReview({ socket }) {
       <p>{view.addedCount} {view.manualFeedInventory === 'unconfigured' ? `${view.addedCount === 1 ? 'photo' : 'photos'} with no known local history` : view.addedCount === 1 ? 'new photo' : 'new photos'} recorded. {view.localStatus === 'pending' ? 'Downloads are pending.' : view.localStatus === 'unavailable' ? 'Downloads could not be started.' : ''}
         {' '}{view.nonPhotoCount} non-photo {view.nonPhotoCount === 1 ? 'item' : 'items'} skipped.
         {' '}{view.feedStatus === 'announced' ? 'An active-feed update was sent.' : view.feedStatus === 'unavailable' ? 'The active-feed update was not confirmed; reload or reselect it.' : ''}</p>
-      {view.manualFeedInventory === 'unconfigured' && view.remaining.length > 0 && <p>Existing overlaps remain unchanged; association requires checking manual-feed references.</p>}
+      {view.manualFeedInventory === 'unconfigured' && view.remaining.length > 0 && <p>Existing overlaps need a separate decision; old manual-feed references remain unchecked.</p>}
       {view.remaining.length ? <><p>{view.remaining.length} {view.remaining.length === 1 ? 'selection needs' : 'selections need'} review.</p>
         <button type="button" onClick={preview}>Review selection {view.remaining[0]+1}</button>
         <button type="button" onClick={() => skip('Selection skipped; existing data was unchanged.')}>Skip this selection</button></>
@@ -165,6 +165,7 @@ export default function GooglePhotosReview({ socket }) {
     </>}
     {view.phase === 'review' && <div>
       <p>Compare the selected image with the saved image. Similarity alone does not prove they are the same photo.</p>
+      {view.manualFeedInventory === 'unconfigured' && <p>Old manual-feed references could point to this source if a feed store is reattached later.</p>}
       <div className="google-review-previews">
         <figure><img src={view.comparison.incoming} alt="Selected Google photo preview" /><figcaption>Selected in Google</figcaption></figure>
         {view.comparison.previous ? <figure><img src={view.comparison.previous} alt="Existing local photo preview" /><figcaption>Existing local image</figcaption></figure>
@@ -172,7 +173,7 @@ export default function GooglePhotosReview({ socket }) {
       </div>
       {view.comparison.localConflict && <p>A saved local collection may refer to this Google photo. Linking it here is unavailable; skip to leave both owners unchanged.</p>}
       {view.comparison.rowless && !view.comparison.localConflict && (view.comparison.canAssociate || view.comparison.canRecover)
-        && <p>No prior Google source record exists. Associating creates a pending record; undo can remove it only while that record remains unchanged. Existing files, notes and feed references are preserved.</p>}
+        && <p>No prior Google source record exists. Associating creates a pending record; undo can remove it only while that record remains unchanged. Existing files and notes are not changed.</p>}
       {view.comparison.rowless && !view.comparison.localConflict && !view.comparison.canAssociate && !view.comparison.canRecover
         && <p>No prior Google source record exists; association is unavailable for this selection.</p>}
       {view.comparison.commentPresent && <p>A private note already exists for this selection.</p>}

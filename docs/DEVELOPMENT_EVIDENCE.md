@@ -56,8 +56,9 @@ persistence with a warning but still announces its in-memory update; strict edit
 remain refused.
 Reviewed additions also work without configured manual feeds after an explicit
 acknowledgement that older feed references cannot be checked. Known local items,
-notes and cached rows remain protected; existing overlaps are not associated in
-that mode. A later reattached feed may contain references that were unknowable at
+notes and cached rows remain protected. After acknowledging unknown feed references,
+an eligible overlap without a local-owner conflict can use the existing explicit
+comparison and pending Keep/Undo flow. A later reattached feed may contain references that were unknowable at
 import. Preserve-existing downloads recheck their source before publication.
 Missing either Google client credential leads to setup guidance, not a mock
 exchange or cache sync. Quick import requires complete non-mock credentials and
