@@ -170,7 +170,6 @@ Playwright before calling the implementation complete.
 ## Documentation and completion
 
 The initial implementation updates `ROADMAP.md` to record that the local
-sensor platform has started with Ecowitt, and adds a privacy-safe entry to
-`DEVELOPER_LOG.md` describing the normalized contract, failure policy, and
-presentation decision. The actual endpoint and device details remain outside
+sensor platform has started with Ecowitt and records the normalized contract,
+failure policy, and presentation decision in the existing sensor documentation. The actual endpoint and device details remain outside
 tracked documentation.

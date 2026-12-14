@@ -165,7 +165,7 @@ active device into the legacy flat `enabled`, `baseUrl`, `pollIntervalMs`, and
 - Run lint, the full regression suite, and the client production build.
 - Inspect responsive layouts at compact and expanded widths.
 - Inspect the final public diff for local addresses and personal data.
-- Update `AGENTS.md`, `DEVELOPER_LOG.md`, and configuration examples.
+- Update the relevant project guidance and configuration examples.
 
 ## Acceptance criteria
 
