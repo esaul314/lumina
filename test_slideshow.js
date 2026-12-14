@@ -4961,6 +4961,9 @@ const galleryCases = [
       await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
       await remote.getByRole('button',{name:'Focus Google Photos Picker',exact:true}).click();
       const review=remote.getByRole('region',{name:'Review Google Photos selection'});
+      await expect(remote.getByText('Quick import requires configured manual feeds; otherwise choose photos with review above.',{exact:false})).toBeVisible();
+      const quick=await remote.evaluate(async()=>{const response=await fetch('/api/auth/google/picker',{method:'POST'});return {status:response.status,body:await response.text()};});
+      assert.equal(quick.status,409);assert.match(quick.body,/Choose photos with review/);
       const [popup]=await Promise.all([remote.waitForEvent('popup'),review.getByRole('button',{name:'Choose photos with review'}).click()]);
       await expect(popup.getByRole('heading',{name:'Fixture Picker'})).toBeVisible();await popup.close();
       await expect(review).toContainText('a matching reference could point to a selected photo');

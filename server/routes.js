@@ -819,6 +819,16 @@ module.exports = function configureRoutes({
     return protectedIds;
   };
 
+  // An absent manual-feed owner is unknown; use the existing reviewed path.
+  const sendReviewedImportGuidance = (res, {authorized = false, setupRequired = false, status = 200} = {}) => {
+    res.setHeader('Cache-Control','no-store');
+    res.setHeader('Referrer-Policy','no-referrer');
+    const back = authorized ? '/?mode=remote&amp;googleAuth=success' : '/?mode=remote';
+    const notice = authorized ? '<p>Google authorization saved.</p>' : setupRequired
+      ? '<p>Google authorization was not saved. Configure both Google client credentials before continuing.</p>' : '';
+    res.status(status).type('html').send(`${notice}<p>Quick import requires configured manual feeds. Return to Lumina and choose <strong>Choose photos with review</strong> in Image Feeds.</p><a href="${back}">Return to Lumina</a>`);
+  };
+
   // Import status is an ephemeral report, without provider details or IDs.
   const reportGoogleImport = (ok, reviewRequired = false) => {
     try { io.emit('google-photos-import-result', {ok,...(reviewRequired ? {reviewRequired:true} : {})}); }
@@ -1138,6 +1148,9 @@ module.exports = function configureRoutes({
   // Start only on an explicit same-origin form POST; never initiate a selection
   // or change saved credentials while rendering the admin page.
   app.post('/api/auth/google/picker', async (_req, res) => {
+    if (typeof withManualReferenceInventory !== 'function') {
+      sendReviewedImportGuidance(res,{status:409}); return;
+    }
     try {
       const ownerEpoch = googlePhotos.getGoogleAuthorizationEpoch();
       const session = await googlePhotos.createPickerSessionUsingSavedAuthorization();
@@ -1572,8 +1585,9 @@ module.exports = function configureRoutes({
         return;
       }
 
+      let grant;
       try {
-        await googlePhotos.exchangeGoogleCode(code, redirectUri);
+        grant = await googlePhotos.exchangeGoogleCode(code, redirectUri);
       } catch (error) {
         if (error?.code === 'GOOGLE_GRANT_INCOMPLETE') {
           res.status(409).type('html').send('<p>Google did not return a usable complete authorization. No new authorization was saved. This callback did not change any previously saved Google refresh token; client credentials changed earlier are not undone.</p><p>Return to Lumina and try the saved authorization if it still works, or try Google consent again. Google may issue a refresh token only on first authorization, so retrying may not resolve this. An earlier selection may need to be restarted. This does not verify the Google account.</p>');
@@ -1587,6 +1601,11 @@ module.exports = function configureRoutes({
       if (pending.intent !== googleLoginIntent) {
         res.status(409).send('Google sign-in was superseded. Begin again if needed.');
         return;
+      }
+      if (typeof withManualReferenceInventory !== 'function') {
+        const authorized = typeof grant?.accessToken === 'string' && !!grant.accessToken && !grant.accessToken.startsWith('MOCK_')
+          && typeof grant?.refreshToken === 'string' && !!grant.refreshToken && !grant.refreshToken.startsWith('MOCK_');
+        sendReviewedImportGuidance(res,{authorized,setupRequired:!authorized}); return;
       }
       const ownerEpoch = googlePhotos.getGoogleAuthorizationEpoch();
       const session = await googlePhotos.createPickerSession();
@@ -1614,6 +1633,9 @@ module.exports = function configureRoutes({
     'Sandbox Google Photos Link Failed',
     async (req, res) => {
       await googlePhotos.exchangeGoogleCode('sandbox-code', '');
+      if (typeof withManualReferenceInventory !== 'function') {
+        sendReviewedImportGuidance(res,{setupRequired:true}); return;
+      }
       const ownerEpoch = googlePhotos.getGoogleAuthorizationEpoch();
       const session = await googlePhotos.createPickerSession();
       if (ownerEpoch !== googlePhotos.getGoogleAuthorizationEpoch()) throw new Error('Google authorization changed');

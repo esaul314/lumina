@@ -13,6 +13,8 @@ const stateCookieName = 'lumina_google_oauth_state';
 const trustedRedirectUri = `https://photos.example.test${callbackPath}`;
 const fixtureReviewItem = {id:'fixture-id',type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/fixture',mimeType:'image/jpeg'}};
 const fixtureReviewReceipt = (preview,item=fixtureReviewItem) => ({id:'fixture-id',providerDigest:require('node:crypto').createHash('sha256').update(JSON.stringify(item)).digest('hex'),previewDigest:require('node:crypto').createHash('sha256').update(Buffer.isBuffer(preview)?preview:Buffer.alloc(0)).digest('hex')});
+const fixtureReferenceInventory = callback => callback({status:'available',complete:true,googleIds:[],localIds:[]},
+  {list:()=>({complete:true,feeds:[]}),read:()=>null});
 
 function loadRoutes(googlePhotos, logger = console) {
   const module = { exports: {} };
@@ -34,7 +36,7 @@ async function withAuthServer(run, {
   configuredRedirectUri = trustedRedirectUri,
   providerConfigured = true,
   savedPicker = async () => ({ id: 'picker-session', pickerUri: 'https://photos.google.com/picker/session' }),
-  exchangeImpl, pickerImpl, retryTokenSaveImpl, authUrlImpl, syncImpl, referenceInventory, realAccessBoundary = false, logger = console,
+  exchangeImpl, pickerImpl, retryTokenSaveImpl, authUrlImpl, syncImpl, referenceInventory = fixtureReferenceInventory, realAccessBoundary = false, logger = console,
   reviewPreview = async (_session, index) => ({index,total:1,preview:Buffer.from('synthetic-image')}),
   reviewReceipt = result => fixtureReviewReceipt(result.preview,result.item ?? fixtureReviewItem),
   reviewComment = photo => ({key:`google:${photo.url.split('/').pop()}`,comment:'PRIVATE_NOTE',precondition:'exact-comment-v1'}),
@@ -63,7 +65,7 @@ async function withAuthServer(run, {
         ? `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ redirect_uri: redirectUri, state })}`
         : `/api/auth/google/sandbox-callback?redirect_uri=${encodeURIComponent(redirectUri)}`;
     },
-    async exchangeGoogleCode(code, redirectUri) { authEpoch++; calls.exchanges.push({ code, redirectUri }); if (exchangeImpl) return exchangeImpl(); },
+    async exchangeGoogleCode(code, redirectUri) { authEpoch++; calls.exchanges.push({ code, redirectUri }); return exchangeImpl ? exchangeImpl(code,redirectUri) : {accessToken:'fixture-access',refreshToken:'fixture-refresh'}; },
     retryGoogleRefreshTokenSave() { return retryTokenSaveImpl?.(); },
     async createPickerSession() {
       calls.picker += 1;
@@ -209,7 +211,7 @@ const getState = authUrl => authUrl.searchParams.get('state');
 const getCookieValue = cookie => cookie.match(new RegExp(`^${stateCookieName}=([a-f0-9]+)`))?.[1] || '';
 
 // Compile the real service with disposable adapters; no Google traffic or disk writes.
-function syntheticGoogleExchange(fetchResponse, persistEnvVars = () => assert.fail('unexpected fixture credential write'), sharpImpl = { concurrency() {}, cache() {} }, fsImpl, cachePath = '/synthetic/google-cache.json', fixtureEnv = {}) {
+function syntheticGoogleExchange(fetchResponse, persistEnvVars = () => assert.fail('unexpected fixture credential write'), sharpImpl = { concurrency() {}, cache() {} }, fsImpl, cachePath = '/synthetic/google-cache.json', fixtureEnv = {}, credentialOverrides = {}) {
   const serviceLogs = [];
   const servicePath = path.join(__dirname, 'services/googlePhotos.js');
   const nativeRequire = createRequire(servicePath);
@@ -218,7 +220,7 @@ function syntheticGoogleExchange(fetchResponse, persistEnvVars = () => assert.fa
   const fakeFs = fsImpl ?? { existsSync: () => true, mkdirSync: () => assert.fail('unexpected fixture write') };
   const fakeSharp = sharpImpl;
   const fakeEnv = {
-    readEnvVar: key => ({ GOOGLE_CLIENT_ID: 'fixture-client', GOOGLE_CLIENT_SECRET: 'fixture-secret', GOOGLE_REFRESH_TOKEN: 'fixture-old' })[key] || '',
+    readEnvVar: key => ({ GOOGLE_CLIENT_ID: 'fixture-client', GOOGLE_CLIENT_SECRET: 'fixture-secret', GOOGLE_REFRESH_TOKEN: 'fixture-old', ...credentialOverrides })[key] || '',
     persistEnvVars
   };
   const fixtureRequire = name => name === 'fs' ? fakeFs : name === 'sharp' ? fakeSharp
@@ -663,6 +665,50 @@ test('Google Photos service carries OAuth state only in the real provider author
 });
 
 
+test('unconfigured quick import directs to review before opening Google',()=>withAuthServer(async f=>{
+  const result=await f.request('/api/auth/google/picker',{},'POST');
+  assert.equal(result.status,409);assert.match(result.body,/Choose photos with review/);
+  assert.doesNotMatch(result.body,/googleAuth=success/,'the fallback does not claim authorization');
+  assert.equal(f.calls.picker,0);assert.equal(f.calls.sandboxSyncs,0);assert.equal(f.intervalHandles.size,0);
+},{referenceInventory:null}));
+
+test('unconfigured OAuth callback saves authorization without starting quick import',()=>withAuthServer(async f=>{
+  const {authUrl,cookie}=await login(f.request),state=getState(authUrl);
+  const result=await f.request(callbackPath+'?'+new URLSearchParams({code:'fixture-code',state}),{Cookie:cookie});
+  assert.equal(result.status,200);assert.match(result.body,/authorization saved/i);assert.match(result.body,/Choose photos with review/);
+  assert.equal(result.headers['cache-control'],'no-store');assert.equal(result.headers['referrer-policy'],'no-referrer');
+  assert.equal(f.calls.exchanges.length,1);assert.equal(f.calls.picker,0);assert.equal(f.intervalHandles.size,0);
+},{referenceInventory:null}));
+
+test('unconfigured sandbox authorization directs to review without sync',()=>withAuthServer(async f=>{
+  const result=await f.request('/api/auth/google/sandbox-callback');
+  assert.equal(result.status,200);assert.match(result.body,/Choose photos with review/);
+  assert.doesNotMatch(result.body,/authorization saved|googleAuth=success/i);
+  assert.equal(f.calls.exchanges.length,1);assert.equal(f.calls.picker,0);assert.equal(f.calls.sandboxSyncs,0);
+},{configuredRedirectUri:'',providerConfigured:false,referenceInventory:null}));
+
+test('unconfigured review guidance never calls mock credentials saved Google authorization',async()=>{
+  for (const credentials of [
+    {GOOGLE_CLIENT_ID:'',GOOGLE_CLIENT_SECRET:'',GOOGLE_REFRESH_TOKEN:''},
+    {GOOGLE_CLIENT_ID:'fixture-client',GOOGLE_CLIENT_SECRET:'',GOOGLE_REFRESH_TOKEN:''}
+  ]) {
+    let providerCalls=0,writes=0;
+    const service=syntheticGoogleExchange(()=>{providerCalls++;assert.fail('No Google request expected');},
+      ()=>{writes++;},undefined,undefined,undefined,{},credentials).service;
+    await withAuthServer(async f=>{
+      const {authUrl,cookie}=await login(f.request);
+      const result=authUrl.pathname==='/api/auth/google/sandbox-callback'
+        ? await f.request(authUrl.pathname+authUrl.search)
+        : await f.request(callbackPath+'?'+new URLSearchParams({code:'fixture-code',state:getState(authUrl)}),{Cookie:cookie});
+      assert.equal(result.status,200);assert.match(result.body,/authorization was not saved/i);
+      assert.doesNotMatch(result.body,/authorization saved\.|googleAuth=success/i);
+      assert.equal(result.headers['cache-control'],'no-store');assert.equal(result.headers['referrer-policy'],'no-referrer');
+      assert.equal(f.calls.picker,0);assert.equal(f.intervalHandles.size,0);assert.equal(providerCalls,0);assert.equal(writes,0);
+    },{referenceInventory:null,authUrlImpl:(redirect,state)=>service.getGoogleAuthUrl(redirect,state),
+      exchangeImpl:(code,redirect)=>service.exchangeGoogleCode(code,redirect)});
+  }
+});
+
 test('saved authorization starts Picker only on explicit POST and schedules existing sync', () => withAuthServer(async f => {
   const noPost = await f.request('/api/auth/google/picker');
   assert.equal(noPost.status,404); assert.equal(f.calls.picker,0);
@@ -670,7 +716,7 @@ test('saved authorization starts Picker only on explicit POST and schedules exis
   assert.equal(result.status,303);
   assert.equal(result.headers.location,'https://photos.google.com/picker/session/autoclose');
   assert.equal(f.calls.picker,1); assert.equal(f.intervalHandles.size,1);
-}));
+},{referenceInventory:callback=>callback({status:'available',complete:true,googleIds:[],localIds:[]})}));
 
 for (const success of [true,false]) {
   test(`Picker import forwards feed admission and reports ${success?'success':'uncertainty'} without details`, () => {
@@ -1379,7 +1425,7 @@ test('review start checks known owners with or without configured manual feeds',
     const client=f.connect(),result=await client.startReview(recoveryRequest);
     assert.equal(result.ok,true);assert.equal(result.manualFeedInventory,'unconfigured');
     assert.equal(f.calls.picker,1);await client.cancelReview(recoveryRequest);
-  });
+  },{referenceInventory:null});
   await withAuthServer(async f=>{
     assert.deepEqual(await f.connect().startReview(recoveryRequest),{ok:false,reason:'review-unavailable'});
     assert.equal(f.calls.picker,0,'unavailable local owners do not open Google');
@@ -1395,8 +1441,7 @@ test('review start checks known owners with or without configured manual feeds',
 
 // Review tests default to the configured, empty owner; explicit null tests unconfigured mode.
 const withReviewAuthServer = (run,options={}) => withAuthServer(run,{
-  referenceInventory:callback=>callback({status:'available',complete:true,googleIds:[],localIds:[]},
-    {list:()=>({complete:true,feeds:[]}),read:()=>null}),...options
+  referenceInventory:fixtureReferenceInventory,...options
 });
 // Synthetic private preview: the client never supplies a session ID or URL.
 test('private Picker review delivers only projected bytes to its initiating socket', () => withReviewAuthServer(async f => {
