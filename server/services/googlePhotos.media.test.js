@@ -12,7 +12,7 @@ function fixture(t,{envValues={},manualFeeds=false,nodeEnv='isolated-media-fixtu
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-media-containment-'));
   const media=path.join(directory,'google_photos_media'),cache=path.join(directory,'google_photos_cache.json');
   fs.mkdirSync(media);fs.writeFileSync(cache,'[]');
-  const calls=[],io=[],warnings=[],errors=[],descriptors=new Map(),timers=new Set();
+  const calls=[],io=[],logs=[],warnings=[],errors=[],descriptors=new Map(),timers=new Set();
   const schedule=(fn,delay)=>{
     const scaled=delay===15000?deadlineMs:delay===60000?deadlineMs*4:delay;
     const timer=setTimeout(()=>{timers.delete(timer);fn();},disableDeadline && [15000,60000].includes(delay)?10000:scaled);
@@ -45,12 +45,12 @@ function fixture(t,{envValues={},manualFeeds=false,nodeEnv='isolated-media-fixtu
       ?{readEnvVar:key=>envValues[key]??'',persistEnvVars:persistImpl}:nativeRequire(name),
     __dirname,{env:{NODE_ENV:nodeEnv,LUMINA_GOOGLE_PHOTOS_CACHE_PATH:cache,...(manualFeeds?{LUMINA_MANUAL_FEEDS_DIR:directory}:{})}},
     (...args)=>{calls.push(args);return fetchImpl(...args);},
-    {log(){},warn:(...args)=>warnings.push(args),error:(...args)=>errors.push(args)},schedule,cancel);
+    {log:(...args)=>logs.push(args),warn:(...args)=>warnings.push(args),error:(...args)=>errors.push(args)},schedule,cancel);
   t.after(()=>{
     try{assert.equal(timers.size,0,'Content timers released');assert.equal(descriptors.size,0,'Owned descriptors released');}
     finally{timers.forEach(clearTimeout);descriptors.forEach((_file,fd)=>fs.closeSync(fd));fs.rmSync(directory,{recursive:true,force:true});}
   });
-  return {...moduleFixture.exports,directory,media,cache,calls,io,warnings,errors,descriptors,timers};
+  return {...moduleFixture.exports,directory,media,cache,calls,io,logs,warnings,errors,descriptors,timers};
 }
 
 test('non-mock media lazy download preserves content type and caches bytes',async t=>{
@@ -73,6 +73,14 @@ test('proxy service refuses traversal before cache/network and leaves outside se
   assert.equal(f.calls.length,0);
   assert.equal(f.io.filter(([method,file])=>method==='readFileSync' && file===sentinel).length,0);
   assert.equal(fs.readFileSync(sentinel,'utf8'),'Outside secret fixture');
+});
+
+test('successful background download does not log its media identifier',async t=>{
+  const f=fixture(t),id='PRIVATE_FIXTURE_MEDIA_ID';
+  await f.downloadSyncMediaItems([{id,googleBaseUrl:'https://lh3.googleusercontent.com/image'}]);
+  assert.deepEqual(fs.readFileSync(path.join(f.media,id+'.jpg')),bytes);assert.equal(f.calls.length,1);
+  assert.match(JSON.stringify(f.logs),/Starting background download of 1/);
+  assert.doesNotMatch(JSON.stringify(f.logs),/PRIVATE_FIXTURE_MEDIA_ID/);
 });
 
 test('invalid downloader item does not escape cache or block a later valid item',async t=>{

@@ -381,29 +381,21 @@ test('assembled callback retains uncertain authorization for an explicit private
   });
 });
 
-test('assembled callback does not log a Picker creation response body', async () => {
-  const sentinel = 'SYNTHETIC_TOKEN_HEADER.payload.signature';
-  let providerCalls = 0;
-  const { service, serviceLogs } = syntheticGoogleExchange(async () => {
+test('explicit Quick Picker failure does not log a provider response body', async () => {
+  const sentinel='SYNTHETIC_TOKEN_HEADER.payload.signature';let providerCalls=0;
+  const {service,serviceLogs}=syntheticGoogleExchange(async () => {
     providerCalls++;
-    return providerCalls === 1
-      ? { ok: true, json: async () => ({ access_token: 'synthetic-access', refresh_token: 'synthetic-refresh', expires_in: 3600 }) }
-      : { ok: false, status: 403, text: async () => sentinel };
-  }, () => {});
-  const routeLogs = [];
-  await withAuthServer(async ({ request }) => {
-    const { authUrl, cookie } = await login(request);
-    const result = await request(callbackPath + '?' + new URLSearchParams({ code: 'synthetic-code', state: getState(authUrl) }), { Cookie: cookie });
-    assert.equal(result.status, 500);
-    assert.equal(providerCalls, 2);
-    assert.doesNotMatch(result.body, /SYNTHETIC_TOKEN/);
-    assert.doesNotMatch(JSON.stringify(serviceLogs), /SYNTHETIC_TOKEN/);
-    assert.doesNotMatch(JSON.stringify(routeLogs), /SYNTHETIC_TOKEN/);
-  }, {
-    logger: { ...console, error: (...args) => routeLogs.push(args) },
-    exchangeImpl: () => service.exchangeGoogleCode('synthetic-code', trustedRedirectUri),
-    pickerImpl: () => service.createPickerSession()
+    return providerCalls===1
+      ? {ok:true,json:async()=>({access_token:'synthetic-access',expires_in:3600})}
+      : {ok:false,status:403,text:async()=>sentinel};
   });
+  const routeLogs=[];
+  await withAuthServer(async ({request})=>{
+    const result=await request('/api/auth/google/picker',{},'POST');
+    assert.equal(result.status,503);assert.equal(providerCalls,2);
+    assert.doesNotMatch(result.body+JSON.stringify(serviceLogs)+JSON.stringify(routeLogs),/SYNTHETIC_TOKEN/);
+  },{logger:{...console,error:(...args)=>routeLogs.push(args)},
+    savedPicker:options=>service.createPickerSessionUsingSavedAuthorization(options)});
 });
 
 test('spoofed unpaired-grant code remains a generic private failure', async () => {
@@ -463,11 +455,12 @@ test('Google login binds one-time state to the browser and uses the configured c
   const callback = await f.request(`${callbackPath}?${new URLSearchParams({ code: 'one-use-code', state })}`, {
     Host: 'another-attacker.invalid', Cookie: `${stateCookieName}=${state}`
   });
-  assert.equal(callback.status, 302);
-  assert.equal(callback.headers.location, 'https://photos.google.com/picker/session/autoclose');
+  assert.equal(callback.status, 200);
+  assert.equal(callback.headers.location, undefined);
+  assert.match(callback.body, /authorization saved/i);assert.match(callback.body, /Choose photos with review/);
   assert.equal(callback.headers['set-cookie'], undefined);
   assert.deepEqual(f.calls.exchanges, [{ code: 'one-use-code', redirectUri: trustedRedirectUri }]);
-  assert.equal(f.calls.picker, 1);
+  assert.equal(f.calls.picker, 0);assert.equal(f.intervalHandles.size, 0);
 
   const replay = await f.request(`${callbackPath}?${new URLSearchParams({ code: 'replay-code', state })}`, {
     Cookie: `${stateCookieName}=${state}`
@@ -475,7 +468,7 @@ test('Google login binds one-time state to the browser and uses the configured c
   assert.equal(replay.status, 400);
   assert.match(replay.body, /already used/);
   assert.equal(f.calls.exchanges.length, 1);
-  assert.equal(f.calls.picker, 1);
+  assert.equal(f.calls.picker, 0);
 }));
 
 test('missing, mismatched, malformed and expired state never reaches token exchange', () => withAuthServer(async f => {
@@ -669,28 +662,22 @@ test('unconfigured sandbox authorization directs to review without sync',()=>wit
   assert.equal(f.calls.exchanges.length,0);assert.equal(f.calls.picker,0);assert.equal(f.calls.sandboxSyncs,0);
 },{configuredRedirectUri:'',providerConfigured:false,referenceInventory:null}));
 
-test('configured OAuth callback keeps saved grant but refuses an invalid refreshed token',async()=>{
-  for (const refreshed of ['MOCK_REFRESHED',undefined]) {
-    let pickerCalls=0,writes=0;
-    const service=syntheticGoogleExchange(async (url,options)=>{
-      if (url==='https://oauth2.googleapis.com/token') {
-        const grant=new URLSearchParams(options.body).get('grant_type');
-        return {ok:true,json:async()=>grant==='authorization_code'
-          ? {access_token:'fixture-access',refresh_token:'fixture-refresh',expires_in:1}
-          : {access_token:refreshed,expires_in:3600}};
-      }
-      if (url==='https://photospicker.googleapis.com/v1/sessions') {pickerCalls++;return {ok:true,json:async()=>({id:'fixture-session',pickerUri:'https://photos.google.com/picker/session'})};}
-      assert.fail('Unexpected synthetic provider request');
-    },()=>{writes++;}).service;
-    await withAuthServer(async f=>{
-      const {authUrl,cookie}=await login(f.request),state=getState(authUrl);
-      const result=await f.request(callbackPath+'?'+new URLSearchParams({code:'fixture-code',state}),{Cookie:cookie});
-      assert.equal(result.status,409);assert.match(result.body,/authorization saved/i);assert.match(result.body,/usable.*access token/i);
-      assert.equal(writes,1);assert.equal(pickerCalls,0);assert.equal(f.intervalHandles.size,0);
-      assert.doesNotMatch(result.body,/fixture-refresh|MOCK_REFRESHED|googleAuth=success/);
-    },{authUrlImpl:(redirect,state)=>service.getGoogleAuthUrl(redirect,state),
-      exchangeImpl:(code,redirect)=>service.exchangeGoogleCode(code,redirect),pickerImpl:options=>service.createPickerSession(options)});
-  }
+test('configured OAuth callback saves a short-lived grant without starting a Picker',async()=>{
+  let providerCalls=0,writes=0;
+  const service=syntheticGoogleExchange(async (url,options)=>{
+    providerCalls++;assert.equal(url,'https://oauth2.googleapis.com/token');
+    assert.equal(new URLSearchParams(options.body).get('grant_type'),'authorization_code');
+    return {ok:true,json:async()=>({access_token:'fixture-access',refresh_token:'fixture-refresh',expires_in:1})};
+  },()=>{writes++;}).service;
+  await withAuthServer(async f=>{
+    const {authUrl,cookie}=await login(f.request),state=getState(authUrl);
+    const result=await f.request(callbackPath+'?'+new URLSearchParams({code:'fixture-code',state}),{Cookie:cookie});
+    assert.equal(result.status,200);assert.match(result.body,/authorization saved/i);assert.match(result.body,/Choose photos with review/);
+    assert.match(result.body,/googleAuth=success/);assert.equal(result.headers['referrer-policy'],'no-referrer');
+    assert.equal(writes,1);assert.equal(providerCalls,1);assert.equal(f.calls.picker,0);assert.equal(f.intervalHandles.size,0);
+    assert.doesNotMatch(result.body,/fixture-refresh/);
+  },{authUrlImpl:(redirect,state)=>service.getGoogleAuthUrl(redirect,state),
+    exchangeImpl:(code,redirect)=>service.exchangeGoogleCode(code,redirect),pickerImpl:options=>service.createPickerSession(options)});
 });
 
 test('incomplete credentials never start Google or mock import in either feed mode',async()=>{
@@ -1089,7 +1076,7 @@ test('newer admitted sign-in supersedes an older callback before either exchange
   assert.equal(oldStateWithNewCookie.status, 400);
   assert.equal(oldStateWithNewCookie.headers['set-cookie'], undefined);
   assert.equal(f.calls.exchanges.length, 0);
-  assert.equal((await callback(newer)).status, 302);
+  assert.equal((await callback(newer)).status, 200);
   assert.equal(f.calls.exchanges.length, 1);
 }));
 
@@ -1103,7 +1090,7 @@ test('HEAD readiness neither creates nor supersedes a pending sign-in', () => wi
   const result = await f.request(callbackPath + '?' + new URLSearchParams({
     code: 'synthetic', state: getState(pending.authUrl)
   }), { Cookie: pending.cookie });
-  assert.equal(result.status, 302);
+  assert.equal(result.status, 200);
   assert.equal(f.calls.exchanges.length, 1);
 }));
 
@@ -1148,7 +1135,7 @@ test('a later login is refused while the earlier exchange is in flight', async (
     assert.equal(newer.status, 409);
     assert.equal(newer.headers['set-cookie'], undefined);
     release();
-    assert.equal((await callback).status, 302);
+    assert.equal((await callback).status, 200);
     assert.equal(f.calls.exchanges.length, 1);
   }, {
     authUrlImpl: (redirectUri, state) => {
@@ -1170,7 +1157,7 @@ test('plain GET is a frame-denied confirmation and does not supersede a pending 
   const callback = await f.request(callbackPath + '?' + new URLSearchParams({
     code: 'synthetic', state: getState(pending.authUrl)
   }), { Cookie: pending.cookie });
-  assert.equal(callback.status, 302);
+  assert.equal(callback.status, 200);
 }));
 
 test('isolated browser can confirm a synthetic same-origin Google login without provider access',
@@ -1222,15 +1209,15 @@ test('isolated browser can confirm a synthetic same-origin Google login without 
           const cookies = await context.cookies(f.origin + callbackPath);
           assert.equal(cookies.find(cookie => cookie.name === stateCookieName)?.value, state);
 
-          const callback = page.waitForResponse(response => response.url().startsWith(redirectUri), { timeout: 10000 });
-          const photoFailure = page.waitForEvent('requestfailed', {
-            predicate: request => new URL(request.url()).origin === 'https://photos.google.com', timeout: 15000
-          });
-          await page.goto(redirectUri + '?' + new URLSearchParams({ code: 'synthetic', state }), { timeout: 15000 }).catch(() => {});
-          assert.equal((await callback).status(), 302);
-          assert.ok((await photoFailure).failure());
+          // The blocked provider navigation may still finish on the first tab.
+          const callbackPage=await context.newPage();
+          callbackPage.on('request',request=>{if(new URL(request.url()).origin!==f.origin)unexpected.push(new URL(request.url()).origin);});
+          const callback = await callbackPage.goto(redirectUri + '?' + new URLSearchParams({ code: 'synthetic', state }), { timeout: 15000 });
+          assert.equal(callback.status(), 200);
+          await callbackPage.getByText('Google authorization saved.').waitFor();
+          assert.match(await callbackPage.getByRole('link',{name:'Return to Lumina'}).getAttribute('href'),/googleAuth=success/);
           assert.equal(f.calls.exchanges.length, 1);
-          assert.equal(f.calls.picker, 1);
+          assert.equal(f.calls.picker, 0);assert.equal(f.intervalHandles.size,0);
           assert.deepEqual(unexpected, []);
         } finally {
           await context.close();
@@ -1273,7 +1260,7 @@ test('wrong callback origin fails before redirect without cancelling a pending s
   const state = getState(new URL(pending.headers.location));
   const result = await f.request(callbackPath + '?' + new URLSearchParams({ code: 'synthetic', state }),
     { Cookie: pending.headers['set-cookie'][0] });
-  assert.equal(result.status, 302);
+  assert.equal(result.status, 200);
   assert.equal(f.calls.exchanges.length, 1);
 }, { configuredRedirectUri: 'http://localhost:5000' + callbackPath }));
 
@@ -1293,37 +1280,21 @@ test('wrong callback origin is rejected behind the real origin boundary', () => 
   const callback = await f.request(callbackPath + '?' + new URLSearchParams({ code: 'synthetic', state }), {
     Host: matching.Host, Cookie: pending.headers['set-cookie'][0], 'Sec-Fetch-Site': 'cross-site'
   });
-  assert.equal(callback.status, 302);
+  assert.equal(callback.status, 200);
   assert.equal(f.calls.exchanges.length, 1);
 }, { realAccessBoundary: true, configuredRedirectUri: origin => origin.replace('127.0.0.1', 'localhost') + callbackPath }));
 
-test('a delayed older Picker response neither clears nor redirects over a newer login', async () => {
-  let entered, release, calls = 0;
-  const started = new Promise(resolve => { entered = resolve; });
-  const gate = new Promise(resolve => { release = resolve; });
-  await withAuthServer(async f => {
-    const older = await login(f.request);
-    const oldCallback = f.request(callbackPath + '?' + new URLSearchParams({
-      code: 'synthetic-old', state: getState(older.authUrl)
-    }), { Cookie: older.cookie });
-    await started;
-    const newer = await login(f.request);
-    release();
-    const oldResult = await oldCallback;
-    assert.equal(oldResult.status, 409);
-    assert.equal(oldResult.headers['set-cookie'], undefined);
-    assert.equal(oldResult.headers.location, undefined);
-    assert.equal(f.intervalHandles.size, 0);
-    const newResult = await f.request(callbackPath + '?' + new URLSearchParams({
-      code: 'synthetic-new', state: getState(newer.authUrl)
-    }), { Cookie: newer.cookie });
-    assert.equal(newResult.status, 302);
-    assert.equal(f.intervalHandles.size, 1);
-  }, { pickerImpl: async () => {
-    calls++;
-    if (calls === 1) { entered(); await gate; }
-    return { id: 'synthetic-picker-' + calls, pickerUri: 'https://photos.google.com/picker/session' };
-  } });
+test('a delayed older authorization cannot supersede a newer login', async () => {
+  let entered,release,calls=0;
+  const started=new Promise(resolve=>{entered=resolve;}),gate=new Promise(resolve=>{release=resolve;});
+  await withAuthServer(async f=>{
+    const older=await login(f.request);
+    const oldCallback=f.request(callbackPath+'?'+new URLSearchParams({code:'synthetic-old',state:getState(older.authUrl)}),{Cookie:older.cookie});
+    await started;const newer=await login(f.request);release();
+    const oldResult=await oldCallback;assert.equal(oldResult.status,409);assert.equal(oldResult.headers.location,undefined);
+    const next=await f.request(callbackPath+'?'+new URLSearchParams({code:'synthetic-new',state:getState(newer.authUrl)}),{Cookie:newer.cookie});
+    assert.equal(next.status,200);assert.equal(f.calls.picker,0);assert.equal(f.intervalHandles.size,0);
+  },{exchangeImpl:async()=>{if(++calls===1){entered();await gate;}return {accessToken:'fixture-access',refreshToken:'fixture-refresh'};}});
 });
 
 test('reversed login-cookie delivery refuses stale state and supports a fresh attempt', () => withAuthServer(async f => {
@@ -1339,7 +1310,7 @@ test('reversed login-cookie delivery refuses stale state and supports a fresh at
   const recovered = await f.request(callbackPath + '?' + new URLSearchParams({
     code: 'synthetic-fresh', state: getState(fresh.authUrl)
   }), { Cookie: fresh.cookie });
-  assert.equal(recovered.status, 302);
+  assert.equal(recovered.status, 200);
   assert.equal(f.calls.exchanges.length, 1);
 }));
 
@@ -1352,7 +1323,7 @@ test('HEAD callback cannot consume a valid login or exchange a code', () => with
   assert.equal(head.headers['set-cookie'], undefined);
   assert.equal(f.calls.exchanges.length, 0);
   const accepted = await f.request(path, { Cookie: pending.cookie });
-  assert.equal(accepted.status, 302);
+  assert.equal(accepted.status, 200);
   assert.equal(f.calls.exchanges.length, 1);
 }));
 
@@ -1361,7 +1332,8 @@ test('a Picker already handed to the user may finish until the authorization cha
   const callback = await f.request(callbackPath + '?' + new URLSearchParams({
     code: 'synthetic', state: getState(older.authUrl)
   }), { Cookie: older.cookie });
-  assert.equal(callback.status, 302);
+  assert.equal(callback.status, 200);assert.equal(f.intervalHandles.size, 0);
+  assert.equal((await f.request('/api/auth/google/picker',{},'POST')).status,303);
   assert.equal(f.intervalHandles.size, 1);
   const newer = await login(f.request);
   assert.equal(newer.response.status, 302);
@@ -1378,7 +1350,7 @@ test('a failed later login does not cancel an earlier admitted sign-in', () => {
     const result = await f.request(callbackPath + '?' + new URLSearchParams({
       code: 'synthetic', state: getState(pending.authUrl)
     }), { Cookie: pending.cookie });
-    assert.equal(result.status, 302);
+    assert.equal(result.status, 200);
     assert.equal(f.calls.exchanges.length, 1);
   }, { authUrlImpl: (redirectUri, state) => {
     if (++launches === 2) throw Object.assign(new Error('synthetic private failure'), { code: 'GOOGLE_AUTH_BUSY' });
@@ -1389,7 +1361,7 @@ test('a failed later login does not cancel an earlier admitted sign-in', () => {
 test('older browser callback cannot replace newer authorization',()=>withAuthServer(async f=>{
   const a=await login(f.request),b=await login(f.request);
   const callback=async entry=>f.request(callbackPath+'?'+new URLSearchParams({code:'synthetic',state:getState(entry.authUrl)}),{Cookie:entry.cookie});
-  assert.equal((await callback(b)).status,302);
+  assert.equal((await callback(b)).status,200);
   assert.equal((await callback(a)).status,400);assert.equal(f.calls.exchanges.length,1);
 }));
 

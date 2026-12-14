@@ -151,7 +151,8 @@ setting for display-failure notifications.
   hostname and port); a different address is rejected before Google consent.
   Local OAuth uses localhost or 127.0.0.1 and a non-default listener port
   (normally 5000); the current boundary does not support IPv6 loopback, other
-  127/8 aliases or browser sign-in on HTTP port 80.
+  127/8 aliases or browser sign-in on HTTP port 80. After authorization, return
+  to Image Feeds to choose photos with review; Quick import is a separate action.
   Picker sessions and cached image availability have their own limits. A normal
   sync can report success before its background downloads finish, so that result
   alone does not prove image bytes were cached. Protected new-file and

@@ -820,17 +820,15 @@ module.exports = function configureRoutes({
   };
 
   // An absent manual-feed owner is unknown; use the existing reviewed path.
-  const sendReviewedImportGuidance = (res, {authorized = false, setupRequired = false, tokenUnavailable = false, status = 200} = {}) => {
+  const sendReviewedImportGuidance = (res, {authorized = false, setupRequired = false, status = 200} = {}) => {
     res.setHeader('Cache-Control','no-store');
     res.setHeader('Referrer-Policy','no-referrer');
-    const back = authorized && !tokenUnavailable ? '/?mode=remote&amp;googleAuth=success' : '/?mode=remote';
+    const back = authorized ? '/?mode=remote&amp;googleAuth=success' : '/?mode=remote';
     const notice = authorized ? '<p>Google authorization saved.</p>' : setupRequired && status !== 409
       ? '<p>Google authorization was not saved. Configure both Google client credentials before continuing.</p>' : '';
-    const next = tokenUnavailable
-      ? 'A usable Google access token could not be confirmed. Return to Lumina and check Google authorization before selecting photos.'
-      : setupRequired
-        ? 'Return to Lumina, configure both Google client credentials in Image Feeds, and authorize before using <strong>Choose photos with review</strong>.'
-        : 'Quick import requires configured manual feeds. Return to Lumina and choose <strong>Choose photos with review</strong> in Image Feeds.';
+    const next = setupRequired
+      ? 'Return to Lumina, configure both Google client credentials in Image Feeds, and authorize before using <strong>Choose photos with review</strong>.'
+      : `${authorized ? '' : 'Quick import requires configured manual feeds. '}Return to Lumina and choose <strong>Choose photos with review</strong> in Image Feeds.`;
     res.status(status).type('html').send(`${notice}<p>${next}</p><a href="${back}">Return to Lumina</a>`);
   };
 
@@ -1618,24 +1616,8 @@ module.exports = function configureRoutes({
       const authorized = typeof grant?.accessToken === 'string' && !!grant.accessToken && !grant.accessToken.startsWith('MOCK_')
         && typeof grant?.refreshToken === 'string' && !!grant.refreshToken && !grant.refreshToken.startsWith('MOCK_');
       if (!authorized) { sendReviewedImportGuidance(res,{setupRequired:true}); return; }
-      if (typeof withManualReferenceInventory !== 'function') {
-        sendReviewedImportGuidance(res,{authorized:true}); return;
-      }
-      const ownerEpoch = googlePhotos.getGoogleAuthorizationEpoch();
-      let session;
-      try { session = await googlePhotos.createPickerSession({requireCompleteAuthorization:true}); }
-      catch (error) {
-        if (pending.intent !== googleLoginIntent) { res.status(409).send('Google sign-in was superseded. Begin again if needed.'); return; }
-        if (error?.code === 'GOOGLE_QUICK_SETUP_REQUIRED') { sendReviewedImportGuidance(res,{authorized:true,tokenUnavailable:true,status:409}); return; }
-        throw error;
-      }
-      if (pending.intent !== googleLoginIntent || ownerEpoch !== googlePhotos.getGoogleAuthorizationEpoch()) {
-        res.status(409).send('Google sign-in was superseded. Begin again if needed.');
-        return;
-      }
-      startPickerSessionPoller(session.id, { ownerEpoch });
-
-      res.redirect(`${session.pickerUri}/autoclose`);
+      // ponytail: authorization does not implicitly start the legacy import.
+      sendReviewedImportGuidance(res,{authorized:true});
     }
   ));
 
