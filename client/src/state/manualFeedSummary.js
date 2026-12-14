@@ -10,6 +10,19 @@ const scheduleSummary = ({visibleCount, scheduledCount}) => {
     : '';
 };
 
+export const formatCacheSummary = ({ total, nonempty, missing, unavailable, localNotChecked }) => {
+  const googleCount = total - localNotChecked;
+  const google = googleCount
+    ? `${nonempty} of ${googleCount} Google references have nonempty local cache files. Missing or empty: ${missing} · Google cache check unavailable: ${unavailable - localNotChecked}.`
+    : 'No Google references to check.';
+  const local = localNotChecked
+    ? `${localNotChecked} local ${localNotChecked === 1 ? 'reference was' : 'references were'} not checked.`
+    : '';
+  return [google, local,
+    'This does not validate image content, provider access or future playback; a missing cache file does not mean the original is deleted.'
+  ].filter(Boolean).join(' ');
+};
+
 export const formatReferenceSummary = result => {
   const reasons = result.exclusionReasons && Object.entries(result.exclusionReasons)
     .map(([reason,count]) => `${count} ${exclusionLabels[reason]}`).join(' · ');

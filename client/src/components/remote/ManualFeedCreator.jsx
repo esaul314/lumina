@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { exclusionLabels, formatReferenceSummary } from '../../state/manualFeedSummary.js';
+import { exclusionLabels, formatCacheSummary, formatReferenceSummary } from '../../state/manualFeedSummary.js';
 
 const endpoint = '/api/admin/manual-feeds';
 const selectionKey = items => JSON.stringify(items.map(({ observedScopeId, url }) => [observedScopeId, url]));
@@ -562,9 +562,11 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     if (result?.capability !== 'manual-feed-cache-v1' || result.id !== feed.id
       || !Number.isSafeInteger(result.total) || result.total < 1 || result.total > 200
       || counts.some(count => !Number.isSafeInteger(count) || count < 0 || count > 200)
-      || counts.reduce((sum,count)=>sum+count,0) !== result.total) throw new Error('Invalid cache result.');
+      || counts.reduce((sum,count)=>sum+count,0) !== result.total
+      || !Number.isSafeInteger(result.localNotChecked) || result.localNotChecked < 0
+      || result.localNotChecked > result.unavailable) throw new Error('Invalid cache result.');
     return result;
-  }, result => setStatus(`${result.nonempty} of ${result.total} references have nonempty local cache files. Missing or empty: ${result.missing} · check unavailable: ${result.unavailable}. This does not validate image content, provider access or future playback; a missing cache file does not mean the original is deleted.`),
+  }, result => setStatus(formatCacheSummary(result)),
   'Local cache status unavailable.');
   const play = () => perform(async () => {
     try {
