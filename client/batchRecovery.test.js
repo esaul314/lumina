@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {decodeRecoveryReport,encodeRecoveryReport} from './src/state/batchRecovery.js';
+import {decodeRecoveryReport,encodeRecoveryReport,reportOutcome} from './src/state/batchRecovery.js';
 const view = {target:{field:'rating',value:'7'},rows:[{url:'https://example.test/a',title:'A',status:'saved',observed:{expected:{revision:'private-token'},comment:'private-comment'}},{url:'https://example.test/b',title:'B',status:'unconfirmed'}]};
 test('recovery retains only explicit historical hints, never write tokens',()=>{
   const encoded=encodeRecoveryReport(view), result=decodeRecoveryReport(encoded);
@@ -26,4 +26,16 @@ test('previous reports keep their uncertainty and re-review does not erase it',(
     {url:'c',title:'C',status:'saved',previousOutcome:'unconfirmed'},
     {url:'d',title:'D',status:'conflict',previousOutcome:'unconfirmed'}];
   assert.deepEqual(decodeRecoveryReport(encodeRecoveryReport({target:view.target,rows})).rows.map(row=>row.outcome),['unconfirmed','conflict','saved','unconfirmed']);
+});
+
+test('confirmed saves take priority, then earlier uncertainty, then conflict',()=>{
+  const inputs=[
+    {status:'saved',previousOutcome:'unconfirmed'},
+    {status:'reported',previousOutcome:'conflict'},
+    {status:'conflict',previousOutcome:'unconfirmed'},
+    {status:'ready',previousOutcome:'conflict'},
+    {status:'unconfirmed',previousOutcome:'review'},
+    {status:'matching',previousOutcome:'review'}
+  ];
+  assert.deepEqual(inputs.map(reportOutcome),['saved','saved','unconfirmed','conflict','unconfirmed','review']);
 });
