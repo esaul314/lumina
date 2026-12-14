@@ -14,7 +14,11 @@
 .gallery-query { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0; }
 .gallery-query label { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; font-size: .85rem; }
 .gallery-query form { display: flex; flex: 2 1 240px; gap: 8px; align-items: end; min-width: 0; }
+.gallery-query-primary form { display: grid; grid-template-columns: minmax(0,1fr) auto; }
 .gallery-query select, .gallery-query input { min-height: 44px; width: 100%; min-width: 0; padding: 8px; color: inherit; background: #101820; border: 1px solid var(--glass-border); border-radius: 8px; font: inherit; }
+
+.gallery-query .gallery-search-option { grid-column: 1 / -1; flex-direction: row; align-items: center; min-height: 44px; gap: 8px; }
+.gallery-query .gallery-search-option input { flex: 0 0 24px; width: 24px; height: 24px; min-height: 24px; margin: 0; padding: 0; accent-color: #8bd7ff; }
 .gallery-query-primary > label { flex: 1 1 180px; }
 .gallery-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: start; }
 .gallery-toolbar > details { min-width: 0; flex: 1 1 180px; border: 1px solid var(--glass-border); border-radius: 10px; padding: 0 10px; font-size: .85rem; }
