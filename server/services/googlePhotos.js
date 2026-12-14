@@ -223,70 +223,19 @@ function updateCachedMediaItem(item) {
   return item;
 }
 
-/**
- * Apply an allowlisted metadata patch to a cached Google Photos row.
- *
- * With manual feeds configured, reuse the strict raw-row editor: preserve all
- * unrelated rows, return null for a missing ID and refuse ambiguous IDs.
- * As before, test mode suppresses this legacy adapter's persistence.
- *
- * In legacy mode, each call reads, normalizes, filters, and deduplicates before
- * decoding the identifier or projecting metadata, even for invalid identifiers
- * or empty patches. Outside exact NODE_ENV 'test', that reader may persist
- * normalization before a later no-match result or projection failure. Missing
- * files and handled read/parse failures become empty caches; valid non-array
- * JSON and unhandled reader failures still propagate.
- *
- * The service reads the normalized cache and delegates the immutable merge to
- * `mergeCachedMediaItemMetadata`. It returns the copied matching row, including
- * when its values are unchanged, or `null` when the identifier or patch does
- * not resolve to a row. The full cache is written only when a matched row
- * actually changes and the process is not in test mode; the projected row is
- * returned even when persistence is skipped.
- *
- * The merge decodes a proxy id once or trims the raw fallback, then compares
- * cached ids with strict equality, without trimming row ids or consulting row
- * URLs. Undefined patch fields are omitted; false, zero, null, and unvalidated
- * values remain. Change detection uses !==, not deep equality: NaN changes,
- * signed zero does not, and equal-looking object references can differ.
- *
- * A changed result writes the full normalized projection after any reader
- * write, not just the matching row. Test mode suppresses both writes, not reads
- * or projection. Repeated calls read anew; equal persisted scalar patches are
- * value-idempotent but still return fresh shallow copies. Returned edits do
- * not persist themselves. No retention, pool cap, authentication, network, or
- * clock work occurs here.
- *
- * Input access/coercion, unhandled reader, serialization, and write failures
- * propagate unchanged without an updater catch, logging, retry, or rollback.
- * Reader warnings remain reader-owned; earlier normalization or partial file
- * writes can survive failure. The row is returned only after required writes
- * complete. This data-first effect shell retains the pure merge separately;
- * it is not an atomic transaction or an immutable cache store.
- *
+/** Apply one allowlisted metadata patch without rewriting unrelated rows.
+ * Missing rows and empty patches return null; ambiguous IDs are refused.
+ * Test mode returns the projection without persisting it. This does not fence
+ * independent writers or guarantee power-loss durability.
  * @param {unknown} mediaIdentifier A Google media id or Lumina proxy URL.
  * @param {GooglePhotoMetadataPatchInput} [metadata={}]
  * @returns {LiveGooglePhoto | null}
- * @throws {unknown} Unhandled read, input-projection, serialization, or write failure.
  */
 function updateCachedMediaItemMetadata(mediaIdentifier, metadata = {}) {
-  if (process.env.LUMINA_MANUAL_FEEDS_DIR) {
-    return commitCachedMediaItemMetadata(mediaIdentifier, metadata, {
-      allowMissing: true, persist: process.env.NODE_ENV !== 'test'
-    });
-  }
-  const currentItems = getCachedMediaItems();
-  const merged = mergeCachedMediaItemMetadata(currentItems, mediaIdentifier, metadata);
-
-  if (!merged.updatedItem) {
-    return null;
-  }
-
-  if (merged.changed && process.env.NODE_ENV !== 'test') {
-    writeCachedMediaItems(merged.items);
-  }
-
-  return merged.updatedItem;
+  // ponytail: share the existing raw-row owner instead of repairing a whole cache.
+  return commitCachedMediaItemMetadata(mediaIdentifier, metadata, {
+    allowMissing: true, persist: process.env.NODE_ENV !== 'test'
+  });
 }
 
 /** Strict edit of one raw cache occurrence without normalization or repair.
@@ -299,15 +248,17 @@ function commitCachedMediaItemMetadata(mediaIdentifier, metadata = {}, { allowMi
   const items = JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8'));
   if (!Array.isArray(items)) throw new Error('Invalid photo cache');
   const id = getGooglePhotoMediaItemId(mediaIdentifier) || String(mediaIdentifier || '').trim();
-  const count = id ? items.filter(item => item && item.id === id).length : 0;
-  if (process.env.LUMINA_MANUAL_FEEDS_DIR && id && (id !== id.trim() || ambiguousManualIds(items).has(id))) {
-    throw new Error('Photo cache occurrence unavailable or ambiguous');
+  const unavailable = () => Object.assign(new Error('Photo cache occurrence unavailable or ambiguous'), {code:'GOOGLE_CACHE_IDENTITY_AMBIGUOUS'});
+  if (id && (id !== id.trim() || ambiguousManualIds(items).has(id))) throw unavailable();
+  const index = id ? items.findIndex(item => item?.id === id) : -1;
+  if (index < 0) { if (allowMissing) return null; throw unavailable(); }
+  const merged = mergeCachedMediaItemMetadata([items[index]], mediaIdentifier, metadata);
+  if (!merged.updatedItem) {
+    if (allowMissing) return null;
+    throw new Error('Photo metadata patch unavailable');
   }
-  if (allowMissing && count === 0) return null;
-  if (count !== 1) throw new Error('Photo cache occurrence unavailable or ambiguous');
-  const merged = mergeCachedMediaItemMetadata(items, mediaIdentifier, metadata);
-  if (!merged.updatedItem) throw new Error('Photo metadata patch unavailable');
-  if (merged.changed && persist) writeCachedMediaItems(merged.items);
+  // ponytail: only replace the observed row; other JSON values are not projections.
+  if (merged.changed && persist) writeCachedMediaItems(items.map((row, i) => i === index ? merged.updatedItem : row));
   return merged.updatedItem;
 }
 
@@ -443,7 +394,7 @@ function applyCachedMediaItemMetadataToState(state, mediaIdentifier, metadata = 
  *
  * @param {string} mediaItemId Stable Google Photos id, used verbatim.
  * @returns {(import('./googlePhotosCache.js').GooglePhotoMediaItem & {id: string; url: string}) | null}
- * @throws {unknown} Unhandled cache-reader or persistence failure.
+ * @throws {unknown} Unhandled cache-reader or normalization failure.
  */
 function findCachedMediaItem(mediaItemId) {
   if (process.env.LUMINA_MANUAL_FEEDS_DIR) {

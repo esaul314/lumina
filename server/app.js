@@ -745,7 +745,12 @@ function createApplication() {
   let visionAnalysisJobService = null;
   const persistExternalPhotoMetadata = ({ url, metadata }) => {
     if (!googlePhotos.isGooglePhotoProxyUrl(url)) return null;
-    return googlePhotos.updateCachedMediaItemMetadata(url, metadata || {});
+    try { return googlePhotos.updateCachedMediaItemMetadata(url, metadata || {}); }
+    catch (error) {
+      if (error?.code !== 'GOOGLE_CACHE_IDENTITY_AMBIGUOUS') throw error;
+      console.warn('Google Photos automatic metadata skipped: ambiguous cache identity.');
+      return null;
+    }
   };
   const persistExternalPhotoEdit = ({ url, metadata }) => {
     try {

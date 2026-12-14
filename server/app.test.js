@@ -3182,7 +3182,7 @@ test('real app owns optional private manual feeds, origin boundary and shutdown'
   assert.deepEqual(external[category].map(row=>row.id),['fixture','fixture-two']);
 });
 
-test('Google feed and local media reads preserve identity evidence with or without manual feeds', async t => {
+test('Google reads and metadata updates preserve identity evidence with or without manual feeds', async t => {
   const os = require('node:os'), { createRequire } = require('node:module');
   for (const configured of [false, true]) await t.test(configured ? 'configured' : 'unconfigured', async t => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-google-owner-'));
@@ -3192,7 +3192,8 @@ test('Google feed and local media reads preserve identity evidence with or witho
     const raw = [
       { id:'DUP', googleBaseUrl:'https://lh3.googleusercontent.com/one', rating:8 },
       { id:'DUP', googleBaseUrl:'https://lh3.googleusercontent.com/two', rating:9 },
-      { id:'UNAVAILABLE', rating:4 }
+      { id:'UNAVAILABLE', rating:4 },
+      { id:'EDIT', googleBaseUrl:'https://lh3.googleusercontent.com/edit', rating:3 }
     ];
     const before = JSON.stringify(raw); fs.writeFileSync(cache,before);
     const filename = path.join(__dirname,'services/googlePhotos.js'), nativeRequire = createRequire(filename), module = {exports:{}};
@@ -3203,18 +3204,40 @@ test('Google feed and local media reads preserve identity evidence with or witho
     const google = module.exports;
     fs.writeFileSync(path.join(media,'UNAVAILABLE.jpg'),Buffer.from('fixture bytes'));
     const extraEnv = configured ? {LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'} : {};
-    const h = appFixture('production',{googleAdapter:google,extraEnv});
+    const warnings=[];
+    const h = appFixture('production',{googleAdapter:google,extraEnv,consoleSink:{...quiet,warn:(...args)=>warnings.push(args)}});
     app = h.exports.createApplication();
     const afterStartup = fs.readFileSync(cache,'utf8');
     const visible = h.captured.domain.getRuntimeContext().externalCollections['Google Photos'];
-    assert.deepEqual(visible.map(row => row.id),['DUP'], 'playback projection remains filtered and deduplicated');
+    assert.deepEqual(visible.map(row => row.id),['DUP','EDIT'], 'playback projection remains filtered and deduplicated');
     const afterProjection = fs.readFileSync(cache,'utf8');
     fs.writeFileSync(cache,before);
     const result = await google.fetchMediaItemBytes('UNAVAILABLE');
     const afterMedia = fs.readFileSync(cache,'utf8');
     assert.equal(result.buffer.toString(),'fixture bytes');
     assert.deepEqual({afterStartup,afterProjection,afterMedia},{afterStartup:before,afterProjection:before,afterMedia:before});
-    assert.deepEqual(google.getCachedMediaItemsForIdentity().map(row=>row.id),['DUP','DUP','UNAVAILABLE']);
+    const updated=h.captured.domain.persistExternalPhotoMetadata({url:'/api/google-photos/media/EDIT',metadata:{width:800,height:600}});
+    assert.equal(updated.width,800);assert.equal(updated.height,600);
+    assert.deepEqual(JSON.parse(fs.readFileSync(cache,'utf8')),[...raw.slice(0,3),{...raw[3],width:800,height:600}]);
+    assert.deepEqual(google.getCachedMediaItemsForIdentity().map(row=>row.id),['DUP','DUP','UNAVAILABLE','EDIT']);
+    const ambiguousUrl='/api/google-photos/media/DUP?w=2560&h=1440';
+    const observed={...visible[0],url:ambiguousUrl,category:'Google Photos'},events=[];
+    const state={currentCategory:'Google Photos',photosList:[observed],activePhoto:observed,widgets:{},poolPolicies:{},searchKeywords:{},feedConfigs:{},excludedKeywords:[]};
+    const dispatcher=require('./domain/dispatch.js').createDomainDispatcher({state,collections:{},io:{emit:(...args)=>events.push(args)},
+      persistCollections(){},persistEnvVars(){},getRuntimeContext:()=>({externalCollections:{'Google Photos':[observed]}}),
+      persistExternalPhotoMetadata:h.captured.domain.persistExternalPhotoMetadata});
+    const beforeAmbiguous=fs.readFileSync(cache,'utf8');
+    await dispatcher.dispatchCommand({type:'report-photo-metadata',payload:{url:ambiguousUrl,orientation:'landscape',width:1024,height:768}});
+    assert.equal(fs.readFileSync(cache,'utf8'),beforeAmbiguous,'automatic ambiguity must not rewrite cache');
+    const sync=events.find(([event])=>event==='state-sync')?.[1];
+    assert.ok(sync,'best-effort refusal still announces the runtime update');
+    assert.deepEqual([sync.activePhoto?.width,sync.activePhoto?.height,sync.activePhoto?.orientation],[1024,768,'landscape']);
+    assert.equal(warnings.length,1);assert.match(String(warnings[0][0]),/ambiguous/);
+    assert.throws(()=>h.captured.domain.commitExternalPhotoEdit({url:ambiguousUrl,metadata:{rating:5}}),/could not be confirmed/);
+    assert.equal(fs.readFileSync(cache,'utf8'),beforeAmbiguous,'strict edit remains refused');
+    fs.writeFileSync(cache,'{invalid fixture');
+    assert.throws(()=>h.captured.domain.persistExternalPhotoMetadata({url:ambiguousUrl,metadata:{width:640}}),SyntaxError);
+    assert.equal(fs.readFileSync(cache,'utf8'),'{invalid fixture','unexpected failures are not hidden or repaired');
   });
 });
 
