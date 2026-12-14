@@ -4467,6 +4467,28 @@ async function runDirectNavigationSync(browser) {
       assert.equal(await remote.evaluate(() => window.__socket.id), socketId, 'recovery does not disconnect the socket');
       fixture.holdBroadcastSync(false);
 
+      // A confirmed navigation with a lost snapshot must not leave stale photo edits enabled.
+      await fixture.select('a');
+      await expect.poll(revision).toBe(fixture.state.slideshowRevision);
+      fixture.holdBroadcastSync(true); fixture.holdTargetedSync(true);
+      let lostNextCalls = 0;
+      await remote.route('**/api/photos/next', route => { lostNextCalls++; return route.continue(); });
+      const beforeLost = fixture.state.slideshowRevision, beforeLostSync = await syncs();
+      await next.click();
+      await expect.poll(() => fixture.state.slideshowRevision).not.toBe(beforeLost);
+      await expect.poll(syncs).toBeGreaterThan(beforeLostSync);
+      const pending = remote.getByText('Waiting for the current photo update. Finish any active review before reloading if this does not recover.', {exact:true});
+      await expect(pending).toBeVisible({timeout:2000});
+      await expect(remote.getByRole('switch', {name:'Permanent collection', exact:true})).toBeDisabled();
+      assert.equal(await remote.evaluate(() => window.__state.activePhoto.url), '/fixtures/a.svg', 'the old photo stays visible while the reply is lost');
+      fixture.holdTargetedSync(false);
+      await remote.getByRole('button', {name:'Retry photo update', exact:true}).click();
+      await expect.poll(revision).toBe(fixture.state.slideshowRevision);
+      await expect(pending).toHaveCount(0);
+      assert.equal(lostNextCalls, 1, 'retrying the snapshot must not navigate again');
+      assert.equal(await remote.evaluate(() => window.__socket.id), socketId, 'retry does not disconnect the socket');
+      await remote.unroute('**/api/photos/next'); fixture.holdBroadcastSync(false);
+
       await fixture.select('a');
       await expect.poll(revision).toBe(fixture.state.slideshowRevision);
       fixture.holdBroadcastSync(true);
@@ -4522,7 +4544,7 @@ async function runDirectNavigationSync(browser) {
       assert.equal(await remote.evaluate(() => window.__state.activePhoto.url), `/fixtures/${newerPhoto}.svg`, 'the newer photo remains selected before recovery');
       await expect(remote.locator('.swipe-pad')).toContainText(`SELECTED PHOTO: ${newerPhoto}`);
       fixture.holdTargetedSync(false);
-      await remote.evaluate(() => window.__socket.emit('request-state-sync'));
+      await remote.getByRole('button', {name:'Retry photo update', exact:true}).click();
       await expect.poll(replies).toBe(beforeReleaseReply + 1);
       await expect.poll(revision).toBe(afterReconnect);
       assert.equal(await remote.evaluate(() => window.__state.activePhoto.url), `/fixtures/${newerPhoto}.svg`);

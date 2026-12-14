@@ -64,7 +64,7 @@ export function useLuminaActions(setState, socket, markPhotoPending) {
   };
   const navigate = async advance => {
     await advance();
-    await refreshPhotoState();
+    await refreshPhotoState(markPhotoPending);
   };
 
   const applySnapshotPatch = (updater) => {
