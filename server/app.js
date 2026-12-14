@@ -48,6 +48,7 @@ function createApplication() {
   const {
     buildBalancedFeed,
     photoVisibilityExclusion,
+    filterPhotosForTime,
     getPhotoByUrl,
     selectSmartPhotoFromFeed,
     isTimeInSchedule
@@ -364,7 +365,10 @@ function createApplication() {
               ?? (remainingUrls.delete(photo.url) ? null : 'other');
             return reason ? { ...counts, [reason]:(counts[reason] ?? 0) + 1 } : counts;
           }, {});
-          return { count:visible.length, reasons };
+          // Schedule failures must not hide the independent visibility result.
+          let scheduledCount = null;
+          try { scheduledCount = filterPhotosForTime(visible, new Date()).length; } catch { /* unavailable */ }
+          return { count:visible.length, reasons, scheduledCount };
         }, observeOwners: ({ skipGoogle = false, preserveMembership = false, includeSourceAliases = false } = {}) => {
           let google = { status: 'unavailable' };
           if (!skipGoogle) {
