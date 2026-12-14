@@ -42,15 +42,15 @@ export function previewPhoto(photo) {
   });
 }
 
-export function nextPhoto() {
+export function nextPhoto({ signal } = {}) {
   return requestJson('/api/photos/next', {
-    method: 'POST'
+    method: 'POST', signal
   });
 }
 
-export function prevPhoto() {
+export function prevPhoto({ signal } = {}) {
   return requestJson('/api/photos/prev', {
-    method: 'POST'
+    method: 'POST', signal
   });
 }
 

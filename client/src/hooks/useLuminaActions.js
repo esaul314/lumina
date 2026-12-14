@@ -52,7 +52,8 @@ export function useLuminaActions(setState, socket, markPhotoPending) {
     setState(normalizeSnapshotResponse(snapshot));
   };
   const requestPhotoState = onPending => {
-    socket.emit('request-state-sync', onPending?.());
+    const request = onPending?.();
+    if (socket?.connected) socket.emit('request-state-sync', request);
   };
   const refreshPhotoState = async onPending => {
     // ponytail: connected photo actions use the ordered socket snapshot, not a stale GET.
@@ -63,7 +64,8 @@ export function useLuminaActions(setState, socket, markPhotoPending) {
     setState(normalizeSnapshotResponse(snapshot));
   };
   const navigate = async advance => {
-    await advance();
+    try { await advance({ signal: AbortSignal.timeout(15_000) }); }
+    catch (error) { requestPhotoState(markPhotoPending); throw error; }
     await refreshPhotoState(markPhotoPending);
   };
 
