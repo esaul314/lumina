@@ -65,13 +65,13 @@ async function withAuthServer(run, {
         ? `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ redirect_uri: redirectUri, state })}`
         : `/api/auth/google/sandbox-callback?redirect_uri=${encodeURIComponent(redirectUri)}`;
     },
-    async exchangeGoogleCode(code, redirectUri) { authEpoch++; calls.exchanges.push({ code, redirectUri }); return exchangeImpl ? exchangeImpl(code,redirectUri) : {accessToken:'fixture-access',refreshToken:'fixture-refresh'}; },
+    async exchangeGoogleCode(code, redirectUri) { authEpoch++; calls.exchanges.push({ code, redirectUri }); const result=exchangeImpl ? await exchangeImpl(code,redirectUri) : undefined; return result === undefined ? {accessToken:'fixture-access',refreshToken:'fixture-refresh'} : result; },
     retryGoogleRefreshTokenSave() { return retryTokenSaveImpl?.(); },
-    async createPickerSession() {
+    async createPickerSession(options) {
       calls.picker += 1;
-      return pickerImpl ? pickerImpl() : { id: 'picker-session', pickerUri: 'https://photos.google.com/picker/session' };
+      return pickerImpl ? pickerImpl(options) : { id: 'picker-session', pickerUri: 'https://photos.google.com/picker/session' };
     },
-    async createPickerSessionUsingSavedAuthorization() { calls.picker += 1; return savedPicker(); },
+    async createPickerSessionUsingSavedAuthorization(options) { calls.picker += 1; return savedPicker(options); },
     async syncGoogleAlbum(_session, options) { calls.sandboxSyncs += 1; calls.syncOptions.push(options); return syncImpl?.(); },
     async recoverSelectedGooglePhotosMedia(sessionId,options) { calls.recoveries.push(sessionId); calls.recoveryOptions.push(options); return recoverMedia(sessionId,options); },
     async getPickerSession(...args) { return getPickerSessionImpl(...args); },
@@ -406,26 +406,6 @@ test('assembled callback does not log a Picker creation response body', async ()
   });
 });
 
-test('assembled sandbox callback does not log a sync adapter failure', async () => {
-  const sentinel = 'SYNTHETIC_TOKEN_HEADER.payload.signature';
-  const { service, serviceLogs } = syntheticGoogleExchange(() => assert.fail('unexpected provider request'));
-  const routeLogs = [];
-  await withAuthServer(async ({ request }) => {
-    const result = await request('/api/auth/google/sandbox-callback');
-    assert.equal(result.status, 500);
-    assert.doesNotMatch(result.body, /SYNTHETIC_TOKEN/);
-    assert.doesNotMatch(JSON.stringify(serviceLogs), /SYNTHETIC_TOKEN/);
-    assert.doesNotMatch(JSON.stringify(routeLogs), /SYNTHETIC_TOKEN/);
-  }, {
-    logger: { ...console, error: (...args) => routeLogs.push(args) },
-    syncImpl: () => service.syncGoogleAlbum('synthetic-session', {
-      listMediaItems: async () => ({ mediaItems: [] }),
-      readCache: () => [],
-      writeCache: () => { throw new Error(sentinel); }
-    })
-  });
-});
-
 test('spoofed unpaired-grant code remains a generic private failure', async () => {
   const sentinel = 'SYNTHETIC_PRIVATE_PROVIDER_FAILURE';
   const { service, serviceLogs } = syntheticGoogleExchange(async () => {
@@ -464,17 +444,6 @@ test('spoofed uncertain-save code never offers retained-token recovery', async (
     logger: { ...console, error: (...args) => routeLogs.push(args) },
     exchangeImpl: () => service.exchangeGoogleCode('synthetic-code', trustedRedirectUri)
   });
-});
-
-test('Google sandbox callback does not expose arbitrary failure details', () => {
-  const routeLogs = [];
-  const logger = { ...console, error: (...args) => routeLogs.push(args) };
-  return withAuthServer(async ({ request }) => {
-    const result = await request('/api/auth/google/sandbox-callback');
-    assert.equal(result.status, 500);
-    assert.doesNotMatch(result.body, /SYNTHETIC_TOKEN/);
-    assert.doesNotMatch(JSON.stringify(routeLogs), /SYNTHETIC_TOKEN/);
-  }, { logger, exchangeImpl: () => { throw new Error('SYNTHETIC_TOKEN_HEADER.payload.signature'); } });
 });
 
 test('Google login binds one-time state to the browser and uses the configured callback, never Host headers', () => withAuthServer(async f => {
@@ -590,10 +559,9 @@ test('sandbox callback remains local and ignores untrusted Host redirect input',
   assert.equal(cookie, '');
 
   const sandbox = await f.request(`${authUrl.pathname}${authUrl.search}`, { Host: 'attacker.invalid' });
-  assert.equal(sandbox.status, 302);
-  assert.equal(sandbox.headers.location, '/?mode=remote&googleAuth=success');
-  assert.deepEqual(f.calls.exchanges, [{ code: 'sandbox-code', redirectUri: '' }]);
-  assert.equal(f.calls.sandboxSyncs, 1);
+  assert.equal(sandbox.status, 200);assert.match(sandbox.body,/authorization was not saved/i);
+  assert.equal(sandbox.headers.location,undefined);assert.doesNotMatch(sandbox.body,/googleAuth=success/);
+  assert.deepEqual(f.calls.exchanges,[]);assert.equal(f.calls.picker,0);assert.equal(f.calls.sandboxSyncs,0);
 }, { configuredRedirectUri: '', providerConfigured: false }));
 
 test('provider denial consumes a valid challenge without exchanging a code or starting a Picker session', () => withAuthServer(async f => {
@@ -645,7 +613,7 @@ test('Google Photos service carries OAuth state only in the real provider author
     compileFunction(fs.readFileSync(servicePath, 'utf8'), ['module', 'require', '__dirname'], { filename: servicePath })(
       module,
       name => name === '../config/env.js'
-        ? { readEnvVar: name => ({ GOOGLE_CLIENT_ID: 'test-client-id' })[name] || '', persistEnvVars() {} }
+        ? { readEnvVar: name => ({ GOOGLE_CLIENT_ID: 'test-client-id', GOOGLE_CLIENT_SECRET: 'test-client-secret' })[name] || '', persistEnvVars() {} }
         : nativeRequire(name),
       path.dirname(servicePath)
     );
@@ -672,6 +640,20 @@ test('unconfigured quick import directs to review before opening Google',()=>wit
   assert.equal(f.calls.picker,0);assert.equal(f.calls.sandboxSyncs,0);assert.equal(f.intervalHandles.size,0);
 },{referenceInventory:null}));
 
+test('configured sandbox never starts a mock exchange or real-cache sync',()=>withAuthServer(async f=>{
+  const result=await f.request('/api/auth/google/sandbox-callback');
+  assert.equal(result.status,200);assert.match(result.body,/authorization was not saved/i);
+  assert.doesNotMatch(result.body,/googleAuth=success/);
+  assert.equal(f.calls.exchanges.length,0);assert.equal(f.calls.picker,0);assert.equal(f.calls.sandboxSyncs,0);
+}));
+
+test('configured OAuth callback refuses a mock grant before opening Picker',()=>withAuthServer(async f=>{
+  const {authUrl,cookie}=await login(f.request),state=getState(authUrl);
+  const result=await f.request(callbackPath+'?'+new URLSearchParams({code:'fixture-code',state}),{Cookie:cookie});
+  assert.equal(result.status,200);assert.match(result.body,/authorization was not saved/i);
+  assert.doesNotMatch(result.body,/googleAuth=success/);assert.equal(f.calls.picker,0);assert.equal(f.intervalHandles.size,0);
+},{exchangeImpl:()=>({accessToken:'MOCK_ACCESS',refreshToken:'MOCK_REFRESH'})}));
+
 test('unconfigured OAuth callback saves authorization without starting quick import',()=>withAuthServer(async f=>{
   const {authUrl,cookie}=await login(f.request),state=getState(authUrl);
   const result=await f.request(callbackPath+'?'+new URLSearchParams({code:'fixture-code',state}),{Cookie:cookie});
@@ -684,30 +666,109 @@ test('unconfigured sandbox authorization directs to review without sync',()=>wit
   const result=await f.request('/api/auth/google/sandbox-callback');
   assert.equal(result.status,200);assert.match(result.body,/Choose photos with review/);
   assert.doesNotMatch(result.body,/authorization saved|googleAuth=success/i);
-  assert.equal(f.calls.exchanges.length,1);assert.equal(f.calls.picker,0);assert.equal(f.calls.sandboxSyncs,0);
+  assert.equal(f.calls.exchanges.length,0);assert.equal(f.calls.picker,0);assert.equal(f.calls.sandboxSyncs,0);
 },{configuredRedirectUri:'',providerConfigured:false,referenceInventory:null}));
 
-test('unconfigured review guidance never calls mock credentials saved Google authorization',async()=>{
+test('configured OAuth callback keeps saved grant but refuses an invalid refreshed token',async()=>{
+  for (const refreshed of ['MOCK_REFRESHED',undefined]) {
+    let pickerCalls=0,writes=0;
+    const service=syntheticGoogleExchange(async (url,options)=>{
+      if (url==='https://oauth2.googleapis.com/token') {
+        const grant=new URLSearchParams(options.body).get('grant_type');
+        return {ok:true,json:async()=>grant==='authorization_code'
+          ? {access_token:'fixture-access',refresh_token:'fixture-refresh',expires_in:1}
+          : {access_token:refreshed,expires_in:3600}};
+      }
+      if (url==='https://photospicker.googleapis.com/v1/sessions') {pickerCalls++;return {ok:true,json:async()=>({id:'fixture-session',pickerUri:'https://photos.google.com/picker/session'})};}
+      assert.fail('Unexpected synthetic provider request');
+    },()=>{writes++;}).service;
+    await withAuthServer(async f=>{
+      const {authUrl,cookie}=await login(f.request),state=getState(authUrl);
+      const result=await f.request(callbackPath+'?'+new URLSearchParams({code:'fixture-code',state}),{Cookie:cookie});
+      assert.equal(result.status,409);assert.match(result.body,/authorization saved/i);assert.match(result.body,/usable.*access token/i);
+      assert.equal(writes,1);assert.equal(pickerCalls,0);assert.equal(f.intervalHandles.size,0);
+      assert.doesNotMatch(result.body,/fixture-refresh|MOCK_REFRESHED|googleAuth=success/);
+    },{authUrlImpl:(redirect,state)=>service.getGoogleAuthUrl(redirect,state),
+      exchangeImpl:(code,redirect)=>service.exchangeGoogleCode(code,redirect),pickerImpl:options=>service.createPickerSession(options)});
+  }
+});
+
+test('incomplete credentials never start Google or mock import in either feed mode',async()=>{
   for (const credentials of [
     {GOOGLE_CLIENT_ID:'',GOOGLE_CLIENT_SECRET:'',GOOGLE_REFRESH_TOKEN:''},
     {GOOGLE_CLIENT_ID:'fixture-client',GOOGLE_CLIENT_SECRET:'',GOOGLE_REFRESH_TOKEN:''}
-  ]) {
+  ]) for (const referenceInventory of [null,fixtureReferenceInventory]) {
     let providerCalls=0,writes=0;
     const service=syntheticGoogleExchange(()=>{providerCalls++;assert.fail('No Google request expected');},
       ()=>{writes++;},undefined,undefined,undefined,{},credentials).service;
     await withAuthServer(async f=>{
-      const {authUrl,cookie}=await login(f.request);
-      const result=authUrl.pathname==='/api/auth/google/sandbox-callback'
-        ? await f.request(authUrl.pathname+authUrl.search)
-        : await f.request(callbackPath+'?'+new URLSearchParams({code:'fixture-code',state:getState(authUrl)}),{Cookie:cookie});
+      const {authUrl}=await login(f.request);
+      assert.equal(authUrl.pathname,'/api/auth/google/sandbox-callback');
+      const result=await f.request(authUrl.pathname+authUrl.search);
       assert.equal(result.status,200);assert.match(result.body,/authorization was not saved/i);
       assert.doesNotMatch(result.body,/authorization saved\.|googleAuth=success/i);
       assert.equal(result.headers['cache-control'],'no-store');assert.equal(result.headers['referrer-policy'],'no-referrer');
-      assert.equal(f.calls.picker,0);assert.equal(f.intervalHandles.size,0);assert.equal(providerCalls,0);assert.equal(writes,0);
-    },{referenceInventory:null,authUrlImpl:(redirect,state)=>service.getGoogleAuthUrl(redirect,state),
+      assert.equal(f.calls.exchanges.length,0);assert.equal(f.calls.picker,0);assert.equal(f.calls.sandboxSyncs,0);
+      assert.equal(f.intervalHandles.size,0);assert.equal(providerCalls,0);assert.equal(writes,0);assert.equal(service.isAuthenticated(),false);
+    },{referenceInventory,authUrlImpl:(redirect,state)=>service.getGoogleAuthUrl(redirect,state),
       exchangeImpl:(code,redirect)=>service.exchangeGoogleCode(code,redirect)});
   }
 });
+
+test('quick import refuses incomplete credentials even with a retained real access token',async()=>{
+  let pickerCalls=0;
+  const service=syntheticGoogleExchange(async url=>{
+    if (url==='https://oauth2.googleapis.com/token') return {ok:true,json:async()=>({access_token:'fixture-access',expires_in:3600})};
+    assert.equal(url,'https://photospicker.googleapis.com/v1/sessions');pickerCalls++;
+    return {ok:true,json:async()=>({id:'fixture-session',pickerUri:'https://photos.google.com/picker/session'})};
+  },()=>{}).service;
+  await service.createPickerSessionUsingSavedAuthorization({requireCompleteAuthorization:true});
+  assert.equal(service.saveGoogleCredentials('fixture-client',' '),true);pickerCalls=0;
+  await withAuthServer(async f=>{
+    const denied=await f.request('/api/auth/google/picker',{},'POST');
+    assert.equal(denied.status,409);assert.match(denied.body,/configure both Google client credentials/i);
+    assert.doesNotMatch(denied.body,/googleAuth=success|authorization was not saved/i);
+    assert.equal(pickerCalls,0);assert.equal(f.intervalHandles.size,0);assert.equal(f.calls.sandboxSyncs,0);
+    const recovery=await f.connect().start(recoveryRequest);
+    assert.equal(recovery.ok,true,'explicit recovery remains available');assert.equal(pickerCalls,1);
+  },{savedPicker:options=>service.createPickerSessionUsingSavedAuthorization(options)});
+});
+
+test('quick import rejects a mock or absent token produced by near-expiry refresh',async()=>{
+  for (const refreshed of ['MOCK_REFRESHED',undefined]) {
+    let pickerCalls=0;
+    const service=syntheticGoogleExchange(async (url,options)=>{
+      if (url==='https://oauth2.googleapis.com/token') {
+        const grant=new URLSearchParams(options.body).get('grant_type');
+        return {ok:true,json:async()=>grant==='authorization_code'
+          ? {access_token:'fixture-access',refresh_token:'fixture-refresh',expires_in:1}
+          : {access_token:refreshed,expires_in:3600}};
+      }
+      if (url==='https://photospicker.googleapis.com/v1/sessions') {pickerCalls++;return {ok:true,json:async()=>({id:'fixture-session',pickerUri:'https://photos.google.com/picker/session'})};}
+      assert.fail('Unexpected synthetic provider request');
+    },()=>{}).service;
+    await service.exchangeGoogleCode('fixture-code',trustedRedirectUri);
+    await withAuthServer(async f=>{
+      const denied=await f.request('/api/auth/google/picker',{},'POST');
+      assert.equal(denied.status,409);assert.equal(pickerCalls,0);assert.equal(f.intervalHandles.size,0);
+    },{savedPicker:options=>service.createPickerSessionUsingSavedAuthorization(options)});
+  }
+});
+
+test('quick import refuses a saved mock refresh token without provider access',async()=>{
+  let providerCalls=0;
+  const service=syntheticGoogleExchange(()=>{providerCalls++;assert.fail('No Google request expected');},undefined,undefined,undefined,undefined,{},
+    {GOOGLE_REFRESH_TOKEN:'MOCK_FIXTURE'}).service;
+  await withAuthServer(async f=>{
+    const denied=await f.request('/api/auth/google/picker',{},'POST');
+    assert.equal(denied.status,409);assert.equal(providerCalls,0);assert.equal(f.intervalHandles.size,0);
+  },{savedPicker:options=>service.createPickerSessionUsingSavedAuthorization(options)});
+});
+
+test('quick import refuses whitespace-only client credentials',()=>withAuthServer(async f=>{
+  const result=await f.request('/api/auth/google/credentials',{'Content-Type':'application/json'},'POST',{clientId:'client',clientSecret:'  '});
+  assert.equal(result.status,400);assert.equal(f.calls.picker,0);
+}));
 
 test('saved authorization starts Picker only on explicit POST and schedules existing sync', () => withAuthServer(async f => {
   const noPost = await f.request('/api/auth/google/picker');
@@ -754,16 +815,6 @@ test('guarded legacy Picker reports review-required without exposing identity', 
       ...(recovery?{recoverMedia:failure}:{syncImpl:failure})});
   }
 });
-test('sandbox Picker forwards the review-required result without private detail', () => {
-  const referenceInventory=callback=>callback({status:'available',complete:true,localIds:[],googleIds:[]});
-  return withAuthServer(async f=>{
-    const response=await f.request('/api/auth/google/sandbox-callback');assert.equal(response.status,500);
-    assert.deepEqual(f.calls.importEvents,[{ok:false,reviewRequired:true}]);
-    assert.doesNotMatch(response.body,/PRIVATE/);
-  },{configuredRedirectUri:'',providerConfigured:false,referenceInventory,
-    syncImpl:()=>{throw Object.assign(new Error('PRIVATE'),{code:'GOOGLE_REVIEW_REQUIRED'});}});
-});
-
 test('recovery is delivered only to the initiating socket', () => withAuthServer(async f => {
   const first = f.connect(), second = f.connect();
   const result = await first.start(recoveryRequest);

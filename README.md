@@ -257,6 +257,10 @@ browser fixtures. Read the output as well as the exit status: some known
 cross-process writer tests are marked TODO. `npm run typecheck:domain` is a
 diagnostic baseline and currently reports existing errors.
 
+For Google authorization changes, `npm run check:google-auth` runs the existing
+synthetic auth route suite and lint on its main files. It does not contact Google
+or replace additional service or browser checks warranted by a change.
+
 For the optional headless manual-feed choice journey, run
 `npm run test:manual-choice` with Chromium installed (or set `CHROMIUM_PATH`).
 It serves a synthetic component fixture and intercepts its API calls; it does

@@ -59,7 +59,11 @@ acknowledgement that older feed references cannot be checked. Known local items,
 notes and cached rows remain protected; existing overlaps are not associated in
 that mode. A later reattached feed may contain references that were unknowable at
 import. Preserve-existing downloads recheck their source before publication.
-Without a manual-feed owner, Quick import is refused before a Picker is opened;
+Missing either Google client credential leads to setup guidance, not a mock
+exchange or cache sync. Quick import requires complete non-mock credentials and
+a non-mock token immediately before the Picker request; explicit recovery keeps
+its existing contract. Without a manual-feed owner, Quick import is refused
+before a Picker is opened;
 authorization leads back to reviewed selection instead. Configured Quick import
 still applies retention and can clean old files. Playback hides unavailable and
 duplicate rows in its projection. Other or direct legacy cache writers can still
@@ -163,8 +167,9 @@ input/diff inspection. Record that mapping instead of silently editing history.
 
 ## Reuse the existing owners
 
-- Required regression and lint commands remain `npm test` and `npm run lint`.
-  Candidate evidence tests are included in that shared entrypoint; targeted:
+- `npm test` and `npm run lint` are broad checks. For localized changes, run
+  relevant focused tests and lint; use wider checks when the risk warrants them.
+  Candidate evidence tests are included in the shared entrypoint; targeted:
   `node --test tools/candidate-evidence.test.js`.
 - Build in an ignored activity directory with Vite's explicit `--outDir`; run
   `test_slideshow.js` using `LUMINA_TEST_DIST` for that exact absolute directory.

@@ -3672,16 +3672,16 @@ assertTest('Google Photos auth URL documents callback, branch encoding, and sync
   assert.match(contract, /@returns \{string\}/);
   assert.match(contract, /@throws \{URIError\}/);
   assert.match(contract, /@throws \{TypeError\}/);
-  assert.match(contract, /check the client secret/);
+  assert.match(contract, /Both client/);
   assert.match(contract, /optional caller-supplied state/);
   assert.match(contract, /not a pure projection/);
 });
 
-const googlePhotosAuthSandboxLog = 'Google Photos Service: Client ID not configured. Generating developmental sandbox auth URL.';
+const googlePhotosAuthSandboxLog = 'Google Photos Service: Client credentials not configured. Returning setup guidance.';
 
-assertTest('Google Photos auth URL uses a logged sandbox fallback only when the client ID is falsy', () => {
+assertTest('Google Photos auth URL uses setup guidance when either client credential is missing', () => {
   const callback = 'https://example.test/callback?a=+&b=%2F#snow ❄';
-  [{}, { GOOGLE_CLIENT_SECRET: 'secret' }, ...['', false, 0].map(GOOGLE_CLIENT_ID => ({ GOOGLE_CLIENT_ID }))]
+  [{}, { GOOGLE_CLIENT_SECRET: 'secret' }, { GOOGLE_CLIENT_ID: 'client' }, ...['', false, 0].map(GOOGLE_CLIENT_ID => ({ GOOGLE_CLIENT_ID }))]
     .forEach(envValues => {
       const fixture = createGooglePhotosServiceFixture({ envValues });
       assert.strictEqual(fixture.authUrl(callback), '/api/auth/google/sandbox-callback?redirect_uri=https%3A%2F%2Fexample.test%2Fcallback%3Fa%3D%2B%26b%3D%252F%23snow%20%E2%9D%84');
@@ -3690,32 +3690,30 @@ assertTest('Google Photos auth URL uses a logged sandbox fallback only when the 
     });
 });
 
-assertTest('Google Photos auth URL requests only Picker scope with encoded callback and ID even without a secret', () => {
-  ['', 'secret'].forEach(GOOGLE_CLIENT_SECRET => {
-    const fixture = createGooglePhotosServiceFixture({
-      envValues: Object.freeze({ GOOGLE_CLIENT_ID: 'client +&=', GOOGLE_CLIENT_SECRET })
-    });
-    const result = fixture.authUrl('https://example.test/callback?a=+&b=%2F#snow ❄');
-    const url = new URL(result);
-    assert.strictEqual(`${url.origin}${url.pathname}`, 'https://accounts.google.com/o/oauth2/v2/auth');
-    assert.deepStrictEqual([...url.searchParams], [
-      ['redirect_uri', 'https://example.test/callback?a=+&b=%2F#snow ❄'],
-      ['client_id', 'client +&='],
-      ['access_type', 'offline'],
-      ['response_type', 'code'],
-      ['prompt', 'consent'],
-      ['scope', 'https://www.googleapis.com/auth/photospicker.mediaitems.readonly']
-    ]);
-    assert.ok(result.includes('client_id=client+%2B%26%3D'));
-    assert.ok(result.includes('snow+%E2%9D%84'));
-    assert.deepStrictEqual(fixture.logs, []);
-    assert.deepStrictEqual(fixture.errors, []);
+assertTest('Google Photos auth URL requests only Picker scope when both credentials are present', () => {
+  const fixture = createGooglePhotosServiceFixture({
+    envValues: Object.freeze({ GOOGLE_CLIENT_ID: 'client +&=', GOOGLE_CLIENT_SECRET: 'secret' })
   });
+  const result = fixture.authUrl('https://example.test/callback?a=+&b=%2F#snow ❄');
+  const url = new URL(result);
+  assert.strictEqual(`${url.origin}${url.pathname}`, 'https://accounts.google.com/o/oauth2/v2/auth');
+  assert.deepStrictEqual([...url.searchParams], [
+    ['redirect_uri', 'https://example.test/callback?a=+&b=%2F#snow ❄'],
+    ['client_id', 'client +&='],
+    ['access_type', 'offline'],
+    ['response_type', 'code'],
+    ['prompt', 'consent'],
+    ['scope', 'https://www.googleapis.com/auth/photospicker.mediaitems.readonly']
+  ]);
+  assert.ok(result.includes('client_id=client+%2B%26%3D'));
+  assert.ok(result.includes('snow+%E2%9D%84'));
+  assert.deepStrictEqual(fixture.logs, []);
+  assert.deepStrictEqual(fixture.errors, []);
 });
 
 assertTest('Google Photos auth URL preserves native coercion without callback validation', () => {
   const cases = [[undefined, 'undefined'], [null, 'null'], ['', ''], [0, '0'], [false, 'false'], ['relative path', 'relative path']];
-  [{}, { GOOGLE_CLIENT_ID: 'client' }].forEach(envValues => {
+  [{}, { GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'secret' }].forEach(envValues => {
     const { authUrl } = createGooglePhotosServiceFixture({ envValues });
     cases.forEach(([input, expected]) => {
       const url = new URL(authUrl(input), 'https://example.test');
@@ -3726,7 +3724,7 @@ assertTest('Google Photos auth URL preserves native coercion without callback va
 
 assertTest('Google Photos auth URL preserves branch-specific Unicode handling and synchronous encoding failures', () => {
   const sandbox = createGooglePhotosServiceFixture();
-  const oauth = createGooglePhotosServiceFixture({ envValues: { GOOGLE_CLIENT_ID: 'client' } });
+  const oauth = createGooglePhotosServiceFixture({ envValues: { GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'secret' } });
   ['\uD800', '\uDC00'].forEach(input => {
     assert.throws(() => sandbox.authUrl(input), err => err.name === 'URIError');
     assert.strictEqual(new URL(oauth.authUrl(input)).searchParams.get('redirect_uri'), '\uFFFD');
@@ -3753,6 +3751,8 @@ assertTest('Google Photos auth URL is repeatable for fixed credentials and reads
   assert.deepStrictEqual(fixture.persisted, []);
   assert.strictEqual(fixture.saveCredentials(' updated-client ', ''), true);
   assert.deepStrictEqual(fixture.persisted, [{ GOOGLE_CLIENT_ID: 'updated-client', GOOGLE_CLIENT_SECRET: '' }]);
+  assert.ok(callbacks.map(project).every(result => result.startsWith('/api/auth/google/sandbox-callback?')));
+  assert.strictEqual(fixture.saveCredentials(' updated-client ', ' secret '), true);
   const persistedCount = fixture.persisted.length;
   const logCount = fixture.logs.length;
   const results = callbacks.map(project);
