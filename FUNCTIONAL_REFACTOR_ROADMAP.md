@@ -235,7 +235,7 @@ diagnostics: current 177 core / 26 transitive, not a green or unchanged whole gr
 
 Existing compiler/runtime owners preserve coercive ratings, inherited/accessor/native failures, awaited rating-before-broken dispatch and broken response rating1 precedence independent of request key order. REST batch decoding evaluates optional specs before collecting failures: invalid input dispatches nothing, while a later native accessor failure retains its existing precedence. REST PATCH trims URL upstream; Socket validates but preserves raw spelling. Shared command parity must not erase transport preprocessing differences.
 
-The bounded roadmap-to-queue pilot populated two outcomes once, amended the existing consumer brief from real findings, and resumed the same IDs without duplicate tasks or repeated accepted work. Both outcomes are independently accepted and atomically committed. [Retained pilot acceptance](./.agents/instruction-archives/roadmap-pilot-20261125/implementation_plan.md) owns exact tests/reviews/diagnostic deltas, rejected candidates, queue/backup evidence and coordination costs. The [developer journal](./DEVELOPER_LOG.md#2026-11-25--preserve-consumer-semantics-and-freeze-passing-candidates) retains reusable design/process lessons, not a second queue. Previous navigation, clone/crawler and five-boundary outcomes remain accepted history.
+The bounded roadmap-to-queue pilot populated two outcomes once, amended the existing consumer brief from real findings, and resumed the same IDs without duplicate tasks or repeated accepted work. Both outcomes are independently accepted and atomically committed. [Retained pilot acceptance](./.agents/instruction-archives/roadmap-pilot-20261125/implementation_plan.md) owns exact tests/reviews/diagnostic deltas, rejected candidates, queue/backup evidence and coordination costs. Earlier design and process lessons remain in Git history, not a second queue. Previous navigation, clone/crawler and five-boundary outcomes remain accepted history.
 
 The transport-contract pilot above was accepted source-only against 1.0.3,
 preserving its executable AST/exports. **The then-current live baseline was 1.1.0/b1a2c30**,
@@ -266,8 +266,7 @@ Acceptance criteria:
 
 ### Historical Step6 audits
 
-The October25/26 audits and subsequent per-helper observations are preserved in
-[DEVELOPER_LOG.md](./DEVELOPER_LOG.md#historical-roadmap-checkpoints--2026-11-23).
+The October25/26 audits and subsequent per-helper observations remain in Git history.
 They explain earlier gaps and decisions, not the present compiler/tool inventory.
 The current checkpoint above and the acceptance criteria remain authoritative.
 

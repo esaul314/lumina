@@ -102,8 +102,8 @@ Before closing substantive work:
    staging, commit, or push command needed.
 4. Continue the Git delivery path after approval; do not convert the ordinary
    sandbox failure into a handoff-only result.
-5. Record one generic lesson in `DEVELOPER_LOG.md` and any machine-specific
-   detail only in the ignored local journal.
+5. Record enduring general guidance in `CONVENTIONS.md` only when useful; keep
+   machine-specific details in ignored local notes.
 
 ## Follow-up for maintainers
 

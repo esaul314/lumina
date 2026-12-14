@@ -2297,7 +2297,7 @@ are in [the companion](./FUNCTIONAL_REFACTOR_ROADMAP.md#step-6-prepare-the-codeb
 The reported physical-TV pointer regression remains open. Isolated built-client
 coverage and a correct kiosk launch are not physical-TV acceptance. Product
 features, priorities and deferrals below remain authoritative; historical
-per-helper implementation narratives are in [the developer journal](./DEVELOPER_LOG.md#historical-roadmap-checkpoints--2026-11-23), not another task queue.
+per-helper implementation narratives remain in Git history, not another task queue.
 
 ### Photo timestamp foundation (2026-07-31)
 
@@ -4375,8 +4375,7 @@ failure already observed may have more than one cause and needs fresh diagnosis.
   was diagnosed against byte-identical old/new forecast code and request inputs;
   direct provider and live weather then recovered 200 without another restart.
   Provider availability remains external; physical-TV acceptance is still open.
-  See [weather/location behavior](./README.md#weather-and-location) and the
-  [design lesson](./DEVELOPER_LOG.md#2026-11-25--bounded-weather-location-and-provider-suitability).
+  See [weather/location behavior](./README.md#weather-and-location).
 - **Bounded forecast refresh/recovery — accepted2026-11-26; released in1.1.1.**
   Bound Open-Meteo headers AND body with one five-second deadline; one attempt,
   no generic request/retry framework. Preserve successful URL/query/WMO behavior.
