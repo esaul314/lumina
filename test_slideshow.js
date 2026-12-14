@@ -4421,7 +4421,7 @@ async function runManualPhotoSyncRetry(browser) {
 async function runDirectNavigationSync(browser) {
   await withFixture(browser, async ({page, fixture}) => {
     const remote = await page.context().newPage();
-    let heldRead, heldNext, holdRead = true, stateReads = 0, secondNextFinished = false, nextCalls = 0;
+    let heldRead, heldNext, heldAck, holdRead = true, stateReads = 0, secondNextFinished = false, nextCalls = 0;
     try {
       await remote.goto(fixture.url + '/?mode=remote');
       await expect.poll(() => remote.evaluate(() => window.__state?.activePhoto?.url)).toBe('/fixtures/a.svg');
@@ -4489,6 +4489,61 @@ async function runDirectNavigationSync(browser) {
       assert.equal(await remote.evaluate(() => window.__socket.id), socketId, 'retry does not disconnect the socket');
       await remote.unroute('**/api/photos/next'); fixture.holdBroadcastSync(false);
 
+      // The server may navigate even when the POST acknowledgment never arrives.
+      await fixture.select('a');
+      await expect.poll(revision).toBe(fixture.state.slideshowRevision);
+      fixture.holdBroadcastSync(true); fixture.holdTargetedSync(true);
+      await remote.evaluate(() => {
+        window.__originalNavTimeout = AbortSignal.timeout; window.__navTimeouts = [];
+        AbortSignal.timeout = milliseconds => {
+          window.__navTimeouts.push(milliseconds);
+          const controller = new AbortController();
+          setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), 150);
+          return controller.signal;
+        };
+      });
+      let stalledNextCalls = 0;
+      await remote.route('**/api/photos/next', async route => { stalledNextCalls++; await route.fetch(); heldAck = route; });
+      const beforeStalled = fixture.state.slideshowRevision, beforeStalledSync = await syncs();
+      await next.click();
+      await expect.poll(() => Boolean(heldAck)).toBe(true);
+      await expect.poll(() => fixture.state.slideshowRevision).not.toBe(beforeStalled);
+      await page.clock.runFor(200);
+      assert.deepEqual(await remote.evaluate(() => window.__navTimeouts), [15000], 'navigation requests a 15-second deadline');
+      await expect(pending).toBeVisible({timeout:2500});
+      await expect.poll(syncs).toBeGreaterThan(beforeStalledSync);
+      await expect(remote.getByRole('switch', {name:'Permanent collection', exact:true})).toBeDisabled();
+      fixture.holdTargetedSync(false);
+      await remote.getByRole('button', {name:'Retry photo update', exact:true}).click();
+      await expect.poll(revision).toBe(fixture.state.slideshowRevision);
+      await expect(pending).toHaveCount(0);
+      assert.equal(stalledNextCalls, 1, 'an unconfirmed navigation is never replayed');
+      assert.equal(await remote.evaluate(() => window.__socket.id), socketId, 'recovery keeps the same socket');
+      await remote.evaluate(() => { AbortSignal.timeout = window.__originalNavTimeout; delete window.__originalNavTimeout; delete window.__navTimeouts; });
+      await heldAck.abort().catch(() => {}); heldAck = null;
+      await remote.unroute('**/api/photos/next'); fixture.holdBroadcastSync(false);
+
+      // A failed acknowledgment while offline waits for a fresh socket snapshot, without queueing Next.
+      await fixture.select('a'); await expect.poll(revision).toBe(fixture.state.slideshowRevision);
+      await remote.evaluate(() => window.__socket.disconnect());
+      await expect.poll(() => remote.evaluate(() => window.__socket.connected)).toBe(false);
+      let offlineCalls = 0;
+      await remote.route('**/api/photos/next', async route => { offlineCalls++; await route.fetch(); await route.abort(); });
+      const beforeOffline = fixture.state.slideshowRevision, beforeOfflineSync = await syncs();
+      await next.click();
+      await expect.poll(() => fixture.state.slideshowRevision).not.toBe(beforeOffline);
+      await expect(pending).toBeVisible();
+      await expect(remote.getByRole('switch', {name:'Permanent collection', exact:true})).toBeDisabled();
+      await expect(remote.getByRole('button', {name:'Retry photo update', exact:true})).toBeDisabled();
+      assert.equal(await syncs(), beforeOfflineSync, 'no socket request is queued while disconnected');
+      assert.equal(offlineCalls, 1, 'offline recovery does not replay navigation');
+      await remote.unroute('**/api/photos/next');
+      await remote.evaluate(() => window.__socket.connect());
+      await expect.poll(() => remote.evaluate(() => window.__socket.connected)).toBe(true);
+      await remote.getByRole('button', {name:'Retry photo update', exact:true}).click();
+      await expect.poll(revision).toBe(fixture.state.slideshowRevision);
+      await expect(pending).toHaveCount(0);
+
       await fixture.select('a');
       await expect.poll(revision).toBe(fixture.state.slideshowRevision);
       fixture.holdBroadcastSync(true);
@@ -4552,6 +4607,7 @@ async function runDirectNavigationSync(browser) {
       fixture.holdBroadcastSync(false); fixture.holdTargetedSync(false);
       if (heldRead) await heldRead.route.abort().catch(() => {});
       if (heldNext) await heldNext.route.abort().catch(() => {});
+      if (heldAck) await heldAck.abort().catch(() => {});
       await remote.close();
     }
   }, landscapePhotos().filter(item => !item.url.includes('broken')), {observeActivePhoto:true,actualStateRoute:true});
