@@ -586,7 +586,9 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
     {result.status === 'error' && <div role="alert"><p>{result.message}</p>
       <button onClick={() => loadGallery({ expand: undefined })}>Retry collection</button></div>}
     {page && <>
-      {page.status === 'unavailable' ? !busy && <p role="alert">Collection unavailable. It may have been renamed, deleted or contain invalid data. Choose another library or retry.</p>
+      {page.status === 'unavailable' ? !busy && <p role="alert">{page.scope.startsWith('manual:')
+        ? 'Saved feed unavailable. A source reference may be missing, ambiguous or temporarily unavailable; this does not mean the original photo was deleted. If the feed is still listed, open Review selection, then Saved manual feeds, and choose Check references.'
+        : 'Collection unavailable. It may have been renamed, deleted or contain invalid data. Choose another library or retry.'}</p>
         : page.status === 'unknown' ? !busy && <p>Google cache availability unknown. No retained rows are known; this does not establish an empty or connected provider.</p>
         : (page.matching ?? page.total) === 0 ? !busy && <p>{page.total ? 'No images match this search.' : request.scope === 'permanent' ? 'No permanent images yet. Include an image in the Permanent collection to see it here.' : 'This stored collection is empty.'}</p> : <>
         <ul className="permanent-gallery-grid" aria-label="Gallery thumbnails">
