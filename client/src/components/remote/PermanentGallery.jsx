@@ -416,6 +416,11 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
     if (!readyPage) return;
     cancelPreview();
     const controller = new AbortController(); pendingPreview.current = controller;
+    const timeout = setTimeout(() => {
+      if (pendingPreview.current !== controller || controller.signal.aborted) return;
+      controller.abort(); pendingPreview.current = null;
+      setMatchPreview({status:'error', message:'Matching preview took too long. Try again.'});
+    }, 15000);
     setMatchPreview({status:'loading'});
     const context = queryContext(request), expected = {...context, q:page.q};
     const {path,options} = permanentGalleryRequest(1, context);
@@ -426,7 +431,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
       if (pendingPreview.current === controller && !controller.signal.aborted) setMatchPreview({status:'ready', data, observedScope, scopeId:request.scope});
     } catch (error) {
       if (pendingPreview.current === controller && !controller.signal.aborted) setMatchPreview({status:'error', message:error.message});
-    }
+    } finally { clearTimeout(timeout); }
   };
   const confirmMatching = () => {
     if (matchPreview?.status !== 'ready' || !readyPage) return;
