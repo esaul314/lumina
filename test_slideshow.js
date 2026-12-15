@@ -11234,7 +11234,20 @@ async function runGalleryBatchRating(browser) {
         await fileGallery.getByRole('button',{name:'Review selection',exact:true}).click();
         if (!await fileBatch.evaluate(element=>element.open)) await fileBatch.locator('summary').click();
         await expect(fileBatch.getByText(/Recovery mode:/)).toHaveCount(0);
-        assert.equal(fileWrites,0,'changing a score or leaving review never applies a delayed file');
+        const storedBeforeCollapse=await reopened.evaluate(()=>sessionStorage.getItem('lumina.batchRecovery.v1'));
+        await reopened.evaluate(()=>{window.__releaseReportFile=null;});
+        await reportFile.setInputFiles({name:'delayed-collapse.json',mimeType:'application/json',buffer:downloaded});
+        await expect.poll(()=>reopened.evaluate(()=>typeof window.__releaseReportFile)).toBe('function');
+        await fileBatch.locator('summary').click();
+        await expect(fileBatch).not.toHaveAttribute('open','');
+        await reopened.evaluate(()=>window.__releaseReportFile());
+        await new Promise(resolve=>setTimeout(resolve,40));
+        await fileBatch.locator('summary').click();
+        await expect(fileBatch.getByText(/Recovery mode:/)).toHaveCount(0);
+        await expect(fileBatch.getByLabel('Batch score')).toHaveValue('4');
+        assert.equal(await reopened.evaluate(()=>sessionStorage.getItem('lumina.batchRecovery.v1')),storedBeforeCollapse,
+          'closing the batch panel and opening files does not replace the tab report');
+        assert.equal(fileWrites,0,'changing a score or leaving either review never applies a delayed file');
       } finally { await reopened.close(); await download.delete(); }
       const retryWrites=[];
       await remote.route('**/api/admin/photo-curation',route=>{
