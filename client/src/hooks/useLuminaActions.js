@@ -47,6 +47,7 @@ const selectionPrecondition = expectedSelection => expectedSelection !== undefin
 
 export function useLuminaActions(setState, socket, markPhotoPending, observedSnapshot) {
   const [photoEditFailures, setPhotoEditFailures] = useState([]);
+  const [settingsSyncUncertain, setSettingsSyncUncertain] = useState(false);
   const nextPhotoEditId = useRef(0);
   const refreshState = async () => {
     const snapshot = await getStateSnapshot();
@@ -106,12 +107,30 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
   const applyStatePatch = (buildPatch) => (value) => {
     const patch = buildPatch(value);
     void runAction(async () => {
-      const nextState = await patchState(patch);
-      if (!nextState) return;
-      const confirmed = normalizeSnapshotResponse(nextState);
-      // A late receipt may update its requested fields, not an unrelated newer view.
-      setState(current => current === observedSnapshot ? confirmed
-        : reconcileStatePatch(current,confirmed,patch));
+      let latestSync = null, observationExpired = false;
+      const observeSync = snapshot => {
+        if (snapshot && typeof snapshot === 'object' && typeof snapshot.allowOpenAiFallback === 'boolean') latestSync = snapshot;
+      };
+      const expiry = AbortSignal.timeout(15_000);
+      const stopObserving = () => { observationExpired = true; socket?.off('state-sync', observeSync); };
+      socket?.on('state-sync', observeSync);
+      expiry.addEventListener('abort', stopObserving, { once: true });
+      try {
+        const nextState = await patchState(patch);
+        if (!nextState) return;
+        const confirmed = normalizeSnapshotResponse(nextState);
+        // ponytail: resolve a disagreement with the existing same-socket read, never replay the write.
+        if (observationExpired || latestSync && reconcileStatePatch(latestSync,confirmed,patch) !== latestSync) {
+          if (socket?.connected) socket.emit('request-state-sync');
+          else setSettingsSyncUncertain(true);
+          return;
+        }
+        setState(current => current === observedSnapshot ? confirmed
+          : reconcileStatePatch(current,confirmed,patch));
+      } finally {
+        expiry.removeEventListener('abort', stopObserving);
+        socket?.off('state-sync', observeSync);
+      }
     });
   };
 
@@ -150,6 +169,8 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
   };
 
   return useMemo(() => ({
+    settingsSyncUncertain,
+    dismissSettingsSyncUncertain: () => setSettingsSyncUncertain(false),
     photoEditFailures,
     retryPhotoEdit: ({ id, label, action, description, guarded }) => {
       if (guarded && photoEditFailures.some(failure => failure.selectionChanged)) return;
@@ -340,5 +361,5 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
         return { success: false };
       }
     }
-  }), [setState, socket, markPhotoPending, observedSnapshot, photoEditFailures]);
+  }), [setState, socket, markPhotoPending, observedSnapshot, photoEditFailures, settingsSyncUncertain]);
 }
