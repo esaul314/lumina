@@ -56,3 +56,12 @@ test('reconciles screen intent and its runtime mirror without replacing unrelate
   assert.deepEqual(reconcileStatePatch({runtime:{}},confirmed,{screensaverActive:true}),
     {screensaverActive:true,runtime:{}});
 });
+
+
+test('a setting receipt must contain every requested field and widget', async () => {
+  const { hasRequestedStateFields } = await import('./src/state/actionPlans.js');
+  assert.equal(hasRequestedStateFields({theme:'Zen',widgets:{clock:true}}, {theme:'Zen',widgets:{clock:true}}),true);
+  assert.equal(hasRequestedStateFields({theme:'Zen',widgets:{}}, {widgets:{clock:true}}),false);
+  assert.equal(hasRequestedStateFields({widgets:{clock:true}}, {theme:'Zen'}),false);
+  assert.equal(hasRequestedStateFields(null, {theme:'Zen'}),false);
+});
