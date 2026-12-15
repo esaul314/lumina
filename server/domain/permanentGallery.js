@@ -2,6 +2,7 @@
 const { photoCommentKey } = require('./photoComments.js');
 const { hasGoogleSourceUndo } = require('./googleSourceReview.js');
 const { matchesExcludedKeywords } = require('./selectors.js');
+const { isDisallowedUnsplashPhoto } = require('../utils/photoPolicy.js');
 const { normalizePhotoAddedAt, normalizeReliablePhotoAddedAt } = require('./photoTimestamps.js');
 
 /** @param {unknown} value @param {number} fallback @returns {number|null} */
@@ -18,7 +19,8 @@ const searchKey = value => normalize(value).normalize('NFD')
 const sorts = ['stored', 'title', 'title-desc', 'author', 'author-desc', 'pool', 'pool-desc', 'score', 'score-desc', 'captured', 'captured-desc', 'added', 'added-desc', 'review'];
 
 const { savedScore, scoreState, membershipState } = require('./photoCuration.js');
-const exclusionLabels = { banned: 'Banned rating', broken: 'Marked broken', keyword: 'Excluded keyword' };
+const exclusionLabels = { banned: 'Banned rating', broken: 'Marked broken', keyword: 'Excluded keyword',
+  'unsplash-plus': 'Unsplash Plus restriction' };
 const recordedSources = ['curated','google_photos','unsplash','wallhaven','reddit','picsum','bing','tumblr','tumblr_tagged','metmuseum','artic','nasa_apod','midjourney_useapi','lexica'];
 const filterOptions = {
   score: ['any', 'scored', 'unrated', 'unknown', ...Array.from({ length: 10 }, (_, i) => String(i + 1))],
@@ -102,6 +104,10 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], playbackPhoto
   const source = scopes.find(item => item.id === scope);
   const status = source?.status ?? 'unavailable';
   const owners = galleryOwners({ scope, status, collections, googlePhotos, playbackPhotos, manualGallery });
+  // ponytail: reflect known exact-URL restrictions in sources and the slideshow snapshot.
+  const restrictedUrls = new Set([...Object.values(collections), googlePhotos, playbackPhotos]
+    .flatMap(rows => Array.isArray(rows) ? rows : [])
+    .filter(isDisallowedUnsplashPhoto).map(photo => photo.url));
   const seen = new Set();
   const rows = owners.flatMap(([pool, photos]) => Array.isArray(photos) ? photos
     .filter(photo => photo && typeof photo.url === 'string' && photo.url.trim()
@@ -115,7 +121,8 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], playbackPhoto
       ...(pool === 'Google Photos' && hasGoogleSourceUndo(photo) ? {sourceReviewPending:true} : {}),
       ...(photo.orientation === 'portrait' || photo.orientation === 'landscape' ? { orientation: photo.orientation } : {}),
       exclusions: [photo.rating === 1 && 'Banned rating', photo.isBroken && 'Marked broken',
-        matchesExcludedKeywords(excludedKeywords, photo) && 'Excluded keyword'].filter(Boolean)
+        matchesExcludedKeywords(excludedKeywords, photo) && 'Excluded keyword',
+        (isDisallowedUnsplashPhoto(photo) || restrictedUrls.has(photo.url)) && 'Unsplash Plus restriction'].filter(Boolean)
     })) : []);
   // Google Picker documents createTime as media creation, not Lumina acquisition.
   /** @param {{sourceClass:string,rawCaptureTime:unknown}} row @returns {string|null} */

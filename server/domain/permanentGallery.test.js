@@ -1200,3 +1200,37 @@ test('real collection codec retains ambiguous recorded dates without inventing y
   assert.equal(publicPhoto(collections.A[3]).addedAt,'2021-01-01T04:30:00.000Z');
   assert.deepEqual(raw,before);
 });
+
+
+test('Gallery identifies known Unsplash Plus restrictions across exact-URL aliases', () => {
+  const {buildBalancedFeed}=require('./selectors.js');
+  const collections={
+    Local:[
+      {url:'shared',source:'curated',title:'Shared'},
+      {url:'direct',source:'unsplash',premium:true,title:'Direct'},
+      {url:'free',source:'unsplash',title:'Free'},
+      {url:'other',source:'wallhaven',premium:true,title:'Other'}
+    ],
+    Restricted:[{url:'shared',source:'unsplash',plus:true,title:'Restricted alias'}]
+  };
+  const before=structuredClone(collections);
+  const input={collections,scope:'local:Local',page:1,pageSize:24};
+  const view=projectPermanentGallery(input);
+  assert.deepEqual(view.photos.map(({url,exclusions})=>[url,exclusions]),[
+    ['shared',['Unsplash Plus restriction']],['direct',['Unsplash Plus restriction']],
+    ['free',[]],['other',[]]
+  ]);
+  assert.deepEqual(buildBalancedFeed({selectedCategories:['Local'],collections,externalCollections:{},rng:()=>0.5})
+    .map(photo=>photo.url).sort(),['free','other']);
+  assert.equal(galleryPageRequest({exclusion:'unsplash-plus'}).exclusion,'unsplash-plus');
+  assert.deepEqual(projectPermanentGallery({...input,exclusion:'unsplash-plus'}).photos.map(photo=>photo.url),['shared','direct']);
+  assert.deepEqual(projectPermanentGallery({...input,exclusion:'none'}).photos.map(photo=>photo.url),['free','other']);
+  // An in-memory slideshow alias can still make manual activation refuse this URL.
+  const playbackPhotos=[{url:'free',source:'unsplash',isPlus:true}];
+  const playbackBefore=structuredClone(playbackPhotos);
+  const withPlayback=projectPermanentGallery({...input,playbackPhotos});
+  assert.deepEqual(withPlayback.photos.find(photo=>photo.url==='free').exclusions,['Unsplash Plus restriction']);
+  assert.equal(require('../utils/photoPolicy.js').isDisallowedPhotoSelection('free',collections.Local[2],playbackPhotos),true);
+  assert.deepEqual(playbackPhotos,playbackBefore);
+  assert.deepEqual(collections,before);
+});
