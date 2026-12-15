@@ -9870,11 +9870,15 @@ async function runGalleryLargePerformance(browser) {
     for (const size of sizes) fixture.collections[`Large${size}`]=Array.from({length:size},(_,index)=>({
       ...photo(`bulk-${size}-${index}`),title:`Image ${size} ${String(index).padStart(5,'0')}`,loved:true
     }));
+    fixture.collections.Lazy=Array.from({length:24},(_,index)=>({
+      ...photo(`lazy-${index}`),title:`Lazy ${String(index).padStart(2,'0')}`,loved:false
+    }));
     const remote=await page.context().newPage(), samples=[];
-    const imageRequests=[], mutations=[];
+    const imageRequests=[], mutations=[], lazyRequests=new Set();
     remote.on('request',request=>{
       const path=new URL(request.url()).pathname;
       if(path.startsWith('/fixtures/bulk-')) imageRequests.push(request.url());
+      if(path.startsWith('/fixtures/lazy-')) lazyRequests.add(path);
       if ((path.startsWith('/api/admin/') || path === '/api/state') && !['GET','HEAD','OPTIONS'].includes(request.method())) mutations.push(path);
     });
     try {
@@ -9903,6 +9907,23 @@ async function runGalleryLargePerformance(browser) {
         const selectionMs=Math.round(performance.now()-selectedAt);await checkbox.uncheck();
         samples.push({size,trial:trial+1,usefulMs,selectionMs,decodedJsonBytes:body.length,rows:data.photos.length,dom,imageRequestsThroughSelection:matchingImages()-beforeImages});
       }
+      // The far-off fixture uses its original URL, not a provider thumbnail.
+      await remote.setViewportSize({width:320,height:568});
+      await scope.selectOption('local:Lazy');
+      const first=gallery.getByRole('img',{name:'Lazy 00',exact:true});
+      const far=gallery.getByRole('img',{name:'Lazy 23',exact:true});
+      await expect(first).toBeVisible();
+      await expect.poll(()=>lazyRequests.has('/fixtures/lazy-0.svg')).toBe(true);
+      await expect.poll(()=>far.evaluate(image=>(image.getBoundingClientRect().top-window.innerHeight)/window.innerHeight)).toBeGreaterThan(3);
+      await remote.waitForTimeout(250);
+      assert.equal(lazyRequests.has('/fixtures/lazy-23.svg'),false,'far image is not requested during the initial bounded wait');
+      const farRequest=remote.waitForRequest(request=>new URL(request.url()).pathname==='/fixtures/lazy-23.svg');
+      await far.scrollIntoViewIfNeeded();
+      await farRequest;
+      await expect.poll(()=>far.evaluate(image=>image.complete && image.naturalWidth>0)).toBe(true);
+      await remote.setViewportSize({width:375,height:850});
+      await scope.selectOption('local:Large10000');
+      await expect(gallery.getByRole('button',{name:'Open Image 10000 00000',exact:true})).toBeVisible();
       const pageResponse=remote.waitForResponse(result=>{
         const url=new URL(result.url());return url.pathname==='/api/admin/permanent-gallery' && url.searchParams.get('scope')==='local:Large10000' && url.searchParams.get('page')==='2' && result.status()===200;
       });
@@ -9921,7 +9942,7 @@ async function runGalleryLargePerformance(browser) {
       assert.equal(fixture.persistence.collections.length,writes,'no generic snapshot writes');
       assert.deepEqual(mutations.slice(mutationStart),[],'browsing and selection send no admin/state mutations');
       assert.equal(JSON.stringify(fixture.readPersisted()),persisted,'fixture-backed persisted collection is unchanged');
-      fs.writeFileSync(path.join(captureDirectory,'gallery-large-performance.json'),JSON.stringify({viewport:'375x850',transport:'isolated loopback',generatedRows:11500,pageAndSortChecked:true,oversizedRejected:true,samples},null,2),{flag:'wx'});
+      fs.writeFileSync(path.join(captureDirectory,'gallery-large-performance.json'),JSON.stringify({viewport:'375x850',transport:'isolated loopback',generatedRows:sizes.reduce((total,size)=>total+size,fixture.collections.Lazy.length),pageAndSortChecked:true,oversizedRejected:true,samples},null,2),{flag:'wx'});
       console.log('GALLERY_LARGE_MEASUREMENTS '+JSON.stringify(samples));
     } finally {await remote.close();}
   });
