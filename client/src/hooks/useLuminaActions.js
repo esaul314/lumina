@@ -20,6 +20,8 @@ import {
 } from '../api/luminaClient';
 import {
   getConfirmedPhotoPatch,
+  hasCompletePhotoSnapshot,
+  hasRequiredViewSnapshot,
   normalizeSnapshotResponse,
   patchPhotoInSnapshot
 } from '../state/frameSelectors';
@@ -34,6 +36,7 @@ import { getSelectedCategories, normalizeCategorySelection } from '../state/cate
 import {
   buildFieldPatch,
   buildWidgetVisibilityPatch,
+  hasRequestedStateFields,
   reconcileStatePatch
 } from '../state/actionPlans';
 
@@ -105,9 +108,15 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
       socket?.on('state-sync', observeSync);
       expiry.addEventListener('abort', stopObserving, { once: true });
       try {
-        const nextState = await submit(patch);
-        if (!nextState) return;
-        const confirmed = normalizeSnapshotResponse(nextState);
+        const nextState = await submit(patch, { signal: expiry });
+        if (expiry.aborted) throw expiry.reason;
+        const receipt = nextState?.state || nextState;
+        if (typeof receipt?.allowOpenAiFallback !== 'boolean'
+          || !hasCompletePhotoSnapshot(receipt) || !hasRequiredViewSnapshot(receipt)
+          || !hasRequestedStateFields(receipt,patch)) {
+          throw new Error('Settings response unavailable.');
+        }
+        const confirmed = normalizeSnapshotResponse(receipt);
         // ponytail: resolve a disagreement with the existing same-socket read, never replay the write.
         if (observationExpired || latestSync && reconcileStatePatch(latestSync,confirmed,patch) !== latestSync) {
           if (socket?.connected) socket.emit('request-state-sync');
@@ -116,6 +125,9 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
         }
         setState(current => current === observedSnapshot ? confirmed
           : reconcileStatePatch(current,confirmed,patch));
+      } catch (error) {
+        setSettingsSyncUncertain(true);
+        throw error;
       } finally {
         expiry.removeEventListener('abort', stopObserving);
         socket?.off('state-sync', observeSync);
@@ -268,7 +280,7 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
       return confirmed;
     },
     setScreensaverActive: applyStatePatch(buildFieldPatch('screensaverActive'),
-      patch => setScreensaverActive(patch.screensaverActive)),
+      (patch, options) => setScreensaverActive(patch.screensaverActive, options)),
     triggerNext: () => { void runAction(() => navigate(nextPhoto)); },
     triggerPrev: () => { void runAction(() => navigate(prevPhoto)); },
     changeScaleMode: (value, observedState) => saveLayoutPreference('scaleMode', value, observedState),
