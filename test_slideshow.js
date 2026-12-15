@@ -7524,6 +7524,9 @@ async function runMixedManualFeedCreation(browser) {
 }
 
 async function runLocalManualFeed(browser) {
+  const confirmCurrentMember = scope => scope.getByRole('checkbox',{
+    name:'Use the current saved-feed member or members, even if different from the earlier selection',exact:true
+  }).check();
   await withFixture(browser, async ({page,fixture}) => {
     fixture.state.searchKeywords.Fixture=['fixture'];
     fixture.collections.Other=[fixture.collections.Fixture.splice(1,1)[0]];
@@ -7647,7 +7650,11 @@ async function runLocalManualFeed(browser) {
       await gallery.getByRole('checkbox',{name:'Select b',exact:true}).check();
       await creator.getByRole('button',{name:'Review ordering selection in Local fixture feed',exact:true}).click();
       await creator.getByLabel('Move to position').fill('1');
-      await creator.getByRole('button',{name:'Save photo order'}).click();
+      const saveOrder = creator.getByRole('button',{name:'Save photo order'});
+      await expect(saveOrder).toBeDisabled();
+      await confirmCurrentMember(creator);
+      await expect(saveOrder).toBeEnabled();
+      await saveOrder.click();
       await expect(creator).toContainText('Moved the selected reference to position 1');
       const ordered=fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id);
       assert.notEqual(ordered[0].source_id,member.source_id);
@@ -7655,6 +7662,7 @@ async function runLocalManualFeed(browser) {
       assert.equal(JSON.stringify(fixture.readPersisted()),savedBeforeRemoval,'reordering must not edit source metadata');
       await creator.getByRole('button',{name:'Review removing selection from Local fixture feed',exact:true}).click();
       await expect(creator).toContainText('1 in this feed');
+      await confirmCurrentMember(creator);
       await creator.getByRole('button',{name:'Remove from this feed',exact:true}).click();
       await expect(creator).toContainText('Removed 1 photo reference');
       assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(feed.id).n,1);
@@ -7704,6 +7712,8 @@ async function runLocalManualFeed(browser) {
       await creator.getByLabel('Feed name').fill('Scoped local copy');
       await creator.getByRole('button',{name:'Preview manual feed'}).click();
       await expect(creator.getByRole('status').filter({hasText:'Scoped local copy: 1 selected'})).toBeVisible();
+      await expect(creator.getByRole('button',{name:'Save manual feed'})).toBeDisabled();
+      await confirmCurrentMember(creator);
       await creator.getByRole('button',{name:'Save manual feed'}).click();
       await expect(creator).toContainText('Scoped local copy saved with playback disabled');
       const copy=fixture.manualDb.prepare('SELECT id FROM manual_feeds WHERE name=?').get('Scoped local copy');
@@ -7769,6 +7779,7 @@ async function runLocalManualFeed(browser) {
       await creator.getByRole('button',{name:'Review ordering selection in Mixed journey',exact:true}).click();
       await expect(creator).toContainText('Selected photo: position 1 of 2.');
       await creator.getByLabel('Move to position').fill('2');
+      await confirmCurrentMember(creator);
       await creator.getByRole('button',{name:'Save photo order'}).click();
       await expect(creator).toContainText('Moved the selected reference to position 2');
       await creator.getByRole('button',{name:'Undo last photo move in Mixed journey'}).click();
@@ -7776,6 +7787,7 @@ async function runLocalManualFeed(browser) {
       assert.deepEqual(fixture.manualDb.prepare('SELECT source FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id).map(row=>row.source),['local','google']);
       await creator.getByRole('button',{name:'Review ordering selection in Mixed journey',exact:true}).click();
       await creator.getByLabel('Move to position').fill('2');
+      await confirmCurrentMember(creator);
       await creator.getByRole('button',{name:'Save photo order'}).click();
       await expect(creator).toContainText('Moved the selected reference to position 2');
       const previousRating=fixture.collections.Fixture[0].rating;
@@ -7786,6 +7798,7 @@ async function runLocalManualFeed(browser) {
       fixture.collections.Fixture[0].rating=previousRating;
       await creator.getByRole('button',{name:'Review ordering selection in Mixed journey',exact:true}).click();
       await creator.getByLabel('Move to position').fill('1');
+      await confirmCurrentMember(creator);
       let heldMove;
       await remote.route('**/api/admin/manual-feeds/*/members/move',route=>{heldMove=route;});
       await creator.getByRole('button',{name:'Save photo order'}).click();
@@ -7804,6 +7817,7 @@ async function runLocalManualFeed(browser) {
       await expect(creator.getByRole('button',{name:'Undo last photo move in Mixed journey'})).toHaveCount(0);
       await creator.getByRole('button',{name:'Review ordering selection in Mixed journey',exact:true}).click();
       await creator.getByLabel('Move to position').fill('2');
+      await confirmCurrentMember(creator);
       await creator.getByRole('button',{name:'Save photo order'}).click();
       await expect(creator).toContainText('Moved the selected reference to position 2');
       await gallery.getByRole('button',{name:'Back to photos'}).click();
@@ -7830,6 +7844,7 @@ async function runLocalManualFeed(browser) {
       await creator.getByRole('button',{name:'Review ordering selection in Mixed journey',exact:true}).click();
       await expect(creator).toContainText('Selected photo: position 1 of 2.');
       await creator.getByLabel('Move to position').fill('2');
+      await confirmCurrentMember(creator);
       await creator.getByRole('button',{name:'Save photo order'}).click();
       await expect(creator).toContainText('Moved the selected reference to position 2');
       await gallery.getByRole('button',{name:'Remove selection 1'}).click();
@@ -7905,11 +7920,12 @@ async function runLocalManualFeed(browser) {
         await gallery.getByRole('button',{name:'Back to photos'}).click();
         await gallery.getByRole('button',{name:'Review selection'}).click();
         await heldControl.continue();await remote.unroute('**/api/admin/manual-feeds/*/playback');
-        await expect(creator.getByRole('button',{name:'Review replacement of missing reference 1 in Replacement fixture'})).toBeEnabled();
+        await expect(creator.getByRole('button',{name:'Review missing references for Replacement fixture'})).toBeEnabled();
         assert.equal(prepareCalls,0,'leaving during the read must not start preparation');
         await expect(creator.getByRole('status').filter({hasText:'Selection changed. Review the replacement again.'})).toBeVisible();
         assert.equal(fixture.readPersisted().feeds.Fixture.find(row=>row.title==='b').localReferenceId,undefined);
         await remote.unroute('**/api/admin/manual-feeds/prepare-local-selection');
+        await creator.getByRole('button',{name:'Review missing references for Replacement fixture'}).click();
         let heldPreparation;
         await remote.route('**/api/admin/manual-feeds/prepare-local-selection',route=>{heldPreparation=route;});
         await creator.getByRole('button',{name:'Review replacement of missing reference 1 in Replacement fixture'}).click();
@@ -7919,6 +7935,7 @@ async function runLocalManualFeed(browser) {
         await heldPreparation.continue();await remote.unroute('**/api/admin/manual-feeds/prepare-local-selection');
         await expect(creator).toContainText('a photo reference may already have been saved');
         await expect(creator.getByRole('button',{name:'Replace reviewed reference'})).toHaveCount(0);
+        await creator.getByRole('button',{name:'Review missing references for Replacement fixture'}).click();
       }
       await creator.getByRole('button',{name:'Review replacement of missing reference 1 in Replacement fixture'}).click();
       await expect(creator).toContainText('Replace missing position 1 with b?');
@@ -7929,6 +7946,7 @@ async function runLocalManualFeed(browser) {
         await gallery.getByRole('button',{name:'Back to photos'}).click();
         await gallery.getByRole('checkbox',{name:'Select b',exact:true}).check();
         await gallery.getByRole('button',{name:'Review selection'}).click();
+        await creator.getByRole('button',{name:'Review missing references for Replacement fixture'}).click();
         await creator.getByRole('button',{name:'Review replacement of missing reference 1 in Replacement fixture'}).click();
         await expect(creator).toContainText('Replace missing position 1 with b?');
       }
