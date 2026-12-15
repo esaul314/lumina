@@ -29,10 +29,11 @@ const readFeedControl = async id => {
 };
 
 // ponytail: keep preview failure choices separate from the effectful preparation.
-const previewFailureMessage = (error, current, preparesLocal, duplicate) => {
+const previewFailureMessage = (error, current, preparesLocal, duplicate, mixed) => {
   if (error?.code === 'source-changed') return error.message;
   if (!current) return `Selection changed. Review it and preview again.${preparesLocal ? ' Some photo references may already have been saved.' : ''}`;
-  if (!duplicate && preparesLocal) return 'Local preparation or preview was not confirmed. Check the photos before retrying; some photo references may already have been saved.';
+  if (!duplicate && preparesLocal) return 'Local preparation or preview was not confirmed. Check the photos before retrying; some photo references may already have been saved.'
+    + (mixed ? ' If a local photo has duplicate rows, try selecting it alone and choosing Review matching local rows. After creating the feed, add eligible local-only and Google-only selections separately; check the resulting order.' : '');
   return 'Preview unavailable. Check the name and photo references, then retry.';
 };
 
@@ -886,7 +887,7 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
       setState({kind:'ready', payload:{...payload, expected:preview.revision}, key:preparedKey, epoch:preparedEpoch, draft,
         manualSources:scoped?.selection.manualSource ? [scoped.selection.manualSource] : multipleSources,sourceConfirmed:false});
     } catch (error) {
-      const message = previewFailureMessage(error, selectionCurrent(), preparesLocal, Boolean(draft));
+      const message = previewFailureMessage(error, selectionCurrent(), preparesLocal, Boolean(draft), mixedCreateEligible);
       setState(draft ? {...draft, message} : {kind:'error', message});
     } finally { localPreparation.current = null; busy.current = false; }
   };
