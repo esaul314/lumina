@@ -36,7 +36,8 @@ import {
 import { getSelectedCategories, normalizeCategorySelection } from '../state/categorySelection';
 import {
   buildFieldPatch,
-  buildWidgetVisibilityPatch
+  buildWidgetVisibilityPatch,
+  reconcileStatePatch
 } from '../state/actionPlans';
 
 const describePhotoEdit = (title, detail) => `${title || 'Selected photo'}: ${detail}`;
@@ -44,7 +45,7 @@ const describeCrop = ({ cropPercent, cropPositionY, title }) =>
   describePhotoEdit(title, cropPercent !== undefined ? `zoom ${cropPercent}%` : `vertical position ${cropPositionY}%`);
 const selectionPrecondition = expectedSelection => expectedSelection !== undefined ? { expectedSelection } : {};
 
-export function useLuminaActions(setState, socket, markPhotoPending) {
+export function useLuminaActions(setState, socket, markPhotoPending, observedSnapshot) {
   const [photoEditFailures, setPhotoEditFailures] = useState([]);
   const nextPhotoEditId = useRef(0);
   const refreshState = async () => {
@@ -103,9 +104,14 @@ export function useLuminaActions(setState, socket, markPhotoPending) {
   };
 
   const applyStatePatch = (buildPatch) => (value) => {
+    const patch = buildPatch(value);
     void runAction(async () => {
-      const nextState = await patchState(buildPatch(value));
-      applyStateResponse(nextState);
+      const nextState = await patchState(patch);
+      if (!nextState) return;
+      const confirmed = normalizeSnapshotResponse(nextState);
+      // A late receipt may update its requested fields, not an unrelated newer view.
+      setState(current => current === observedSnapshot ? confirmed
+        : reconcileStatePatch(current,confirmed,patch));
     });
   };
 
@@ -334,5 +340,5 @@ export function useLuminaActions(setState, socket, markPhotoPending) {
         return { success: false };
       }
     }
-  }), [setState, socket, markPhotoPending, photoEditFailures]);
+  }), [setState, socket, markPhotoPending, observedSnapshot, photoEditFailures]);
 }

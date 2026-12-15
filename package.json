@@ -1,6 +1,6 @@
 {
   "name": "lumina",
-  "version": "1.1.243",
+  "version": "1.1.244",
   "description": "Lumina Ambient Screensaver & Smart Display",
   "main": "server.js",
   "scripts": {
@@ -11,7 +11,7 @@
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "check:google-auth": "node --test --test-concurrency=1 --test-timeout=15000 server/routes.auth.test.js && eslint -c eslint.config.mjs --quiet server/routes.js server/services/googlePhotos.js server/routes.auth.test.js",
-    "test": "node run-tests.js && node test_sensor_adapters.js && node tools/typecheck-report.test.js && node --test server/manualFeedRoutes.test.js server/services/manualFeedService.test.js server/services/manualFeedStore.test.js server/domain/manualFeedIdentity.test.js server/config/collectionsCodec.occurrence.test.js server/config/env.test.js client/environmentHistory.test.js client/quickSettingSave.test.js client/imageFeedsStorage.test.js client/permanentGalleryThumbnail.test.js client/batchRecovery.test.js client/manualFeedSummary.test.js tools/candidate-evidence.test.js tools/runtime.test.js server/domain/permanentGallery.test.js server/domain/photoCuration.aba.test.js server/routes.auth.test.js server/services/crawler.test.js server/services/vision.test.js server/jobs/visionAnalysis.test.js server/accessBoundary.test.js server/app.test.js server/photoLogPrivacy.test.js server/runtime/lifecycle.test.js server/services/system.kiosk.test.js server/runtime/occurrencePublication.test.js server/domain/dispatch.test.js server/domain/googleSourceReview.test.js server/services/weather.test.js server/services/googlePhotos.media.test.js server/sockets.privacy.test.js server/services/photoComments.test.js server/services/photoComments.http.test.js tools/lint-config.test.js",
+    "test": "node run-tests.js && node test_sensor_adapters.js && node tools/typecheck-report.test.js && node --test server/manualFeedRoutes.test.js server/services/manualFeedService.test.js server/services/manualFeedStore.test.js server/domain/manualFeedIdentity.test.js server/config/collectionsCodec.occurrence.test.js server/config/env.test.js client/environmentHistory.test.js client/quickSettingSave.test.js client/actionPlans.test.js client/imageFeedsStorage.test.js client/permanentGalleryThumbnail.test.js client/batchRecovery.test.js client/manualFeedSummary.test.js tools/candidate-evidence.test.js tools/runtime.test.js server/domain/permanentGallery.test.js server/domain/photoCuration.aba.test.js server/routes.auth.test.js server/services/crawler.test.js server/services/vision.test.js server/jobs/visionAnalysis.test.js server/accessBoundary.test.js server/app.test.js server/photoLogPrivacy.test.js server/runtime/lifecycle.test.js server/services/system.kiosk.test.js server/runtime/occurrencePublication.test.js server/domain/dispatch.test.js server/domain/googleSourceReview.test.js server/services/weather.test.js server/services/googlePhotos.media.test.js server/sockets.privacy.test.js server/services/photoComments.test.js server/services/photoComments.http.test.js tools/lint-config.test.js",
     "typecheck:domain": "node tools/typecheck-domain.js",
     "test:manual-choice": "node tools/manual-feed-choice.browser.cjs",
     "test:integration": "LUMINA_TEST_CLOCK_LEAD_MS=100 LUMINA_TEST_ONLY_SPLIT_SYNC=1 npm run test:slideshow",
