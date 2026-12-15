@@ -7,6 +7,39 @@ echo "Starting Lumina Ambient Server..."
 # 1. Navigate to project root
 cd "$(dirname "$0")"
 
+# ponytail: the installed service already owns the launch configuration.
+if [[ -z "${LUMINA_MANUAL_FEEDS_DIR:-}" || -z "${LUMINA_WRITER_LOCK_FILE:-}" ]]; then
+  config_home="${XDG_CONFIG_HOME:-${HOME:+$HOME/.config}}"
+  service_dir=""
+  if command -v systemctl >/dev/null 2>&1; then
+    service_dir="$(systemctl --user show lumina.service -p WorkingDirectory --value 2>/dev/null)" || service_dir=""
+  fi
+  if [[ -z "$service_dir" ]] &&
+     { [[ -n "$config_home" && -e "$config_home/systemd/user/lumina.service" ]] ||
+       [[ -n "${HOME:-}" && -e "$HOME/.config/systemd/user/lumina.service" ]]; }; then
+    echo "Cannot determine the installed Lumina service; refusing an unmanaged launch." >&2
+    exit 1
+  fi
+  if [[ -n "$service_dir" && "$service_dir" == "$(pwd -P)" ]]; then
+    service_invocation=""
+    if [[ -n "${INVOCATION_ID:-}" ]]; then
+      if ! service_invocation="$(systemctl --user show lumina.service -p InvocationID --value 2>/dev/null)"; then
+        echo "Cannot determine the installed Lumina service invocation; refusing an unmanaged launch." >&2
+        exit 1
+      fi
+    fi
+    # If the service itself uses launch.sh, continue inside that service; do not start it recursively.
+    if [[ -z "$service_invocation" || "$service_invocation" != "${INVOCATION_ID:-}" ]]; then
+      if [[ -n "${LUMINA_MANUAL_FEEDS_DIR:-}" || -n "${LUMINA_WRITER_LOCK_FILE:-}" ]]; then
+        echo "Set both manual-feed owner settings for a direct launch, or neither to use the service." >&2
+        exit 1
+      fi
+      echo "Starting the installed Lumina user service."
+      exec systemctl --user start lumina.service
+    fi
+  fi
+fi
+
 NODE_BIN="${NODE_BIN:-$(command -v node)}"
 NODE_VERSION="$(<.nvmrc)"
 ACTUAL_NODE_VERSION="$("$NODE_BIN" --version)"

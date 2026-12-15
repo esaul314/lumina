@@ -195,8 +195,9 @@ an already-open admin page needs a normal refresh to load new code. Capture fres
 manual/active intent and restore only that intent through the existing API.
 The supported installer is
 `scripts/install-systemd-user-service.sh`; do not run it during read-only tests.
-`launch.sh` is a duplicate-refusing fallback for environments without the service,
-not a second supervisor. Source commits do not implicitly authorize publication.
+`launch.sh` delegates an ordinary unconfigured shell launch to the installed
+same-checkout service; otherwise it remains a duplicate-refusing fallback, not
+a second supervisor. Source commits do not implicitly authorize publication.
 
 ### 4. Running Regression Tests
 Use the existing regression entrypoint and [candidate verification policy](./CONVENTIONS.md#candidate-verification); reuse evidence for unchanged inputs rather than rerunning solely because a turn ends:

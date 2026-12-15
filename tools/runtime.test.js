@@ -22,7 +22,20 @@ const fixture = (t, version = 'v' + pin) => {
     return target;
   };
   const node = writeExecutable('node', 'if [ "$1" = "--version" ]; then printf "%s\\n" "$LUMINA_TEST_NODE_VERSION"; exit 0; fi\nexit 90');
-  writeExecutable('systemctl', 'printf "%s\\n" "$*" >> "$LUMINA_TEST_CTL_LOG"');
+  writeExecutable('systemctl', [
+    'case "$*" in',
+    '  "--user show lumina.service -p WorkingDirectory --value")',
+    '    [ "$LUMINA_TEST_SERVICE" = present ] || exit 1',
+    '    printf "%s\\n" "$LUMINA_TEST_WORKDIR"; exit 0 ;;',
+    '  "--user show lumina.service -p InvocationID --value")',
+    '    [ "$LUMINA_TEST_INVOCATION_FAIL" = 1 ] && exit 1',
+    '    printf "%s\\n" "$LUMINA_TEST_SERVICE_INVOCATION"; exit 0 ;;',
+    '  "--user start lumina.service")',
+    '    printf "%s\\n" "$*" >> "$LUMINA_TEST_CTL_LOG"',
+    '    exit "${LUMINA_TEST_START_STATUS:-0}" ;;',
+    'esac',
+    'printf "%s\\n" "$*" >> "$LUMINA_TEST_CTL_LOG"'
+  ].join('\n'));
   writeExecutable('ss', 'printf "LISTEN 0 0 127.0.0.1:5000 0.0.0.0:*\\n"');
   const controlLog = path.join(directory, 'systemctl.log');
   const config = path.join(directory, 'config');
@@ -30,10 +43,12 @@ const fixture = (t, version = 'v' + pin) => {
   const env = {
     ...process.env, HOME: directory, XDG_CONFIG_HOME: config,
     PATH: bin + ':/usr/bin:/bin', NODE_BIN: node,
-    LUMINA_TEST_NODE_VERSION: version, LUMINA_TEST_CTL_LOG: controlLog
+    LUMINA_TEST_NODE_VERSION: version, LUMINA_TEST_CTL_LOG: controlLog,
+    LUMINA_MANUAL_FEEDS_DIR: '', LUMINA_WRITER_LOCK_FILE: '', INVOCATION_ID: '',
+    LUMINA_TEST_SERVICE: 'missing', LUMINA_TEST_WORKDIR: root
   };
-  const run = script => spawnSync('bash', [path.join(root, script)], {
-    cwd: root, env, encoding: 'utf8', timeout: 5000
+  const run = (script, overrides = {}) => spawnSync('bash', [path.join(root, script)], {
+    cwd: root, env: { ...env, ...overrides }, encoding: 'utf8', timeout: 5000
   });
   return { directory, bin, node, unit, controlLog, run };
 };
@@ -84,6 +99,86 @@ test('manual launch retains its occupied-port duplicate guard', t => {
   assert.equal(result.status, 1);
   assert.match(result.stdout, /already listening on port 5000/);
   assert.equal(fs.existsSync(f.controlLog), false);
+});
+
+test('managed launcher handoff uses the same-checkout service and propagates failures', t => {
+  for (const expected of [0, 23]) {
+    const f = fixture(t, 'v0.0.0'); // Service owns its pinned Node, not the caller's PATH.
+    const result = f.run('launch.sh', { LUMINA_TEST_SERVICE: 'present', LUMINA_TEST_START_STATUS: String(expected) });
+    assert.equal(result.status, expected, result.stderr);
+    assert.equal(fs.readFileSync(f.controlLog, 'utf8'), '--user start lumina.service\n');
+  }
+});
+
+test('managed launcher handoff refuses an unavailable installed service', t => {
+  const f = fixture(t);
+  fs.mkdirSync(path.dirname(f.unit), { recursive: true });
+  fs.writeFileSync(f.unit, 'installed unit\n');
+  const result = f.run('launch.sh');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /cannot determine the installed Lumina service/i);
+  assert.equal(fs.existsSync(f.controlLog), false);
+});
+
+test('managed launcher handoff detects the default unit when XDG_CONFIG_HOME differs', t => {
+  const f = fixture(t);
+  const unit = path.join(f.directory, '.config/systemd/user/lumina.service');
+  fs.mkdirSync(path.dirname(unit), { recursive: true });
+  fs.writeFileSync(unit, 'installed unit\n');
+  const result = f.run('launch.sh');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /cannot determine the installed Lumina service/i);
+  assert.equal(fs.existsSync(f.controlLog), false);
+});
+
+test('managed launcher handoff tolerates an unset home without a known unit', t => {
+  const f = fixture(t);
+  const result = f.run('launch.sh', { HOME: '', XDG_CONFIG_HOME: '' });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /already listening on port 5000/);
+  assert.equal(fs.existsSync(f.controlLog), false);
+});
+
+test('managed launcher handoff fails closed if the service invocation cannot be checked', t => {
+  const f = fixture(t);
+  const result = f.run('launch.sh', { LUMINA_TEST_SERVICE: 'present', INVOCATION_ID: 'unknown', LUMINA_TEST_INVOCATION_FAIL: '1' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /cannot determine the installed Lumina service invocation/i);
+  assert.equal(fs.existsSync(f.controlLog), false);
+});
+
+test('managed launcher handoff refuses partial shell ownership settings', t => {
+  for (const overrides of [
+    { LUMINA_MANUAL_FEEDS_DIR: '/fixture/feeds' },
+    { LUMINA_WRITER_LOCK_FILE: '/fixture/lock' }
+  ]) {
+    const f = fixture(t);
+    const result = f.run('launch.sh', { LUMINA_TEST_SERVICE: 'present', ...overrides });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /set both manual-feed owner settings/i);
+    assert.equal(fs.existsSync(f.controlLog), false);
+  }
+});
+
+test('managed launcher handoff preserves configured, other-checkout and same-service starts', t => {
+  for (const overrides of [
+    { LUMINA_MANUAL_FEEDS_DIR: '/fixture/feeds', LUMINA_WRITER_LOCK_FILE: '/fixture/lock' },
+    { LUMINA_TEST_WORKDIR: '/fixture/other-checkout' },
+    { INVOCATION_ID: 'fixture-invocation', LUMINA_TEST_SERVICE_INVOCATION: 'fixture-invocation' }
+  ]) {
+    const f = fixture(t);
+    const result = f.run('launch.sh', { LUMINA_TEST_SERVICE: 'present', ...overrides });
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /already listening on port 5000/);
+    assert.equal(fs.existsSync(f.controlLog), false);
+  }
+});
+
+test('managed launcher handoff delegates from a different service invocation', t => {
+  const f = fixture(t, 'v0.0.0');
+  const result = f.run('launch.sh', { LUMINA_TEST_SERVICE: 'present', INVOCATION_ID: 'other', LUMINA_TEST_SERVICE_INVOCATION: 'lumina' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(f.controlLog, 'utf8'), '--user start lumina.service\n');
 });
 
 test('slideshow entrypoint builds in a private disposable directory and cleans failures', t => {
