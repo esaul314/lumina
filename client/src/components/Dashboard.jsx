@@ -97,7 +97,7 @@ function Dashboard({ state, socket, setClientState, connectionInfo, fallbackAvai
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const badgeSave = useBadgeSave();
   const locationSave = useBadgeSave('weatherLocation');
-  const actions = useLuminaActions(setClientState, socket);
+  const actions = useLuminaActions(setClientState, socket, undefined, state);
   const layoutSave = useLayoutSave(actions, state);
   const quickSettingSave = useQuickSettingSave(state);
   const quickSettingLabels = { theme: 'theme', slideshowInterval: 'slideshow speed', alignTimeOfDay: 'time alignment', alignWeather: 'weather alignment', nightPercentage: 'night photo ratio' };

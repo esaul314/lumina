@@ -26,7 +26,34 @@ const buildWidgetVisibilityPatch = (widgetName) => (visible) => ({
   widgets: { [widgetName]: visible }
 });
 
+// Keep a later receipt within the fields that request actually changed.
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const reconcileWidgets = (view, confirmed, requested) => {
+  if (!isRecord(view.widgets) || !isRecord(confirmed.widgets) || !isRecord(requested)) return view;
+  const keys = Object.keys(requested).filter(key => Object.hasOwn(confirmed.widgets,key)
+    && !Object.is(view.widgets[key],confirmed.widgets[key]));
+  return keys.length ? {...view,widgets:{...view.widgets,
+    ...Object.fromEntries(keys.map(key=>[key,confirmed.widgets[key]]))}} : view;
+};
+
+const reconcileFields = (current, confirmed, patch) => Object.entries(patch).reduce((view,[field,requested]) => {
+  if (!Object.hasOwn(confirmed,field)) return view;
+  if (field === 'widgets') return reconcileWidgets(view,confirmed,requested);
+  return Object.is(view[field],confirmed[field]) ? view : {...view,[field]:confirmed[field]};
+},current);
+
+/** @param {any} current @param {any} confirmed @param {StatePatch} patch */
+const reconcileStatePatch = (current, confirmed, patch) => {
+  if (!isRecord(current) || !isRecord(confirmed)) return current;
+  const view = reconcileFields(current,confirmed,patch);
+  if (!isRecord(view.config)) return view;
+  const mirrored = Object.fromEntries(Object.entries(patch).filter(([field]) => Object.hasOwn(view.config,field)));
+  const config = reconcileFields(view.config,confirmed,mirrored);
+  return config === view.config ? view : {...view,config};
+};
+
 export {
   buildFieldPatch,
-  buildWidgetVisibilityPatch
+  buildWidgetVisibilityPatch,
+  reconcileStatePatch
 };

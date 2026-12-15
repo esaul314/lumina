@@ -109,7 +109,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
   const remoteDimensionsCache = useRef({});
 
   // 1. Socket Actions Helper Hook
-  const actions = useLuminaActions(setClientState, socket, markPhotoPending);
+  const actions = useLuminaActions(setClientState, socket, markPhotoPending, state);
   const photoBlocked = photoPending || actions.photoEditFailures.some(failure => failure.selectionChanged);
 
   // 2. Active Photo Orientation & Secondary Split Pairing Sync Hook
