@@ -7781,14 +7781,14 @@ async function runMixedManualFeedCreation(browser) {
       await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
       await remote.getByRole('button',{name:'Gallery',exact:true}).click();
       const gallery=remote.locator('.permanent-gallery');
-      await gallery.getByLabel('Library').selectOption('google-cache');
+      await gallery.getByLabel('Library').selectOption('all-saved');
+      await expect(gallery).toContainText('Known rows from local pools and the retained Google cache');
+      await expect(gallery).toContainText('matching URLs do not prove identity');
       await gallery.getByRole('checkbox',{name:'Select Mixed Google',exact:true}).check();
-      await gallery.getByLabel('Library').selectOption('local:Fixture');
       await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
-      await gallery.getByLabel('Library').selectOption('google-cache');
       await gallery.getByRole('checkbox',{name:'Select Mixed Google Two',exact:true}).check();
-      await gallery.getByLabel('Library').selectOption('local:Fixture');
       await gallery.getByRole('checkbox',{name:'Select b',exact:true}).check();
+      await expect(gallery.getByText(/Selected from All saved sources/)).toHaveCount(0);
       await gallery.getByRole('button',{name:'Review selection'}).click();
       const creator=gallery.getByRole('region',{name:'Create manual feed'});
       await creator.getByLabel('Feed name').fill('Mixed selection fixture');
@@ -7976,6 +7976,17 @@ async function runMixedManualFeedCreation(browser) {
       assert.equal(target.playback_enabled,0);
       assert.match(finalLocal,/^[0-9a-f-]{36}$/);
       assert.deepEqual(googleRows,beforeGoogle);
+      // An empty observation does not imply that every source is empty or reachable.
+      const savedCollections=structuredClone(fixture.collections), savedGoogle=[...googleRows];
+      try {
+        for (const key of Object.keys(fixture.collections)) delete fixture.collections[key];
+        googleRows.splice(0);
+        await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+        await gallery.getByLabel('Library').selectOption('all-saved');
+        await expect(gallery).toContainText('No known saved rows are available in the sources Lumina could read.');
+      } finally {
+        Object.assign(fixture.collections,savedCollections);googleRows.push(...savedGoogle);
+      }
     } finally {await remote.close();}
   },[...landscapePhotos(),photo('d')],{manualFeeds:true,googlePhotos:googleRows});
   await withFixture(browser,async ({page,fixture})=>{
@@ -11068,7 +11079,7 @@ async function runScopedGallery(browser) {
       await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
       await remote.getByRole('button',{name:'Gallery',exact:true}).click();
       const gallery=remote.locator('.permanent-gallery'),scope=gallery.getByLabel('Library'),query=gallery.getByRole('searchbox',{name:'Search images',exact:true});
-      await expect(scope.locator('option')).toHaveCount(7);
+      await expect(scope.locator('option')).toHaveCount(8);
       await expect(scope.locator('option[value="slideshow"]')).toHaveText('Current slideshow · snapshot');
       await scope.selectOption('local:Google Photos');
       await expect(gallery.locator('p[role="status"]')).toContainText('1500 images');

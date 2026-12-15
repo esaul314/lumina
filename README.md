@@ -166,8 +166,11 @@ uncompressed. This does not change the access requirements above.
 ## Make it your own
 
 - **Image Feeds:** choose pools and sources, manage keywords and schedules, and
-  use Gallery to browse saved collections. Provider access and image availability
-  can change independently of saved metadata.
+  use Gallery to browse saved collections. The All saved sources view searches
+  known local-pool rows and retained Google-cache rows together; exact-URL
+  duplicates show the first row, not proof of photo identity. Missing sources
+  and unresolved feed references are not included. Provider access and image
+  availability can change independently of saved metadata.
 - **Google Photos:** configure your Google OAuth client and registered callback.
   `GOOGLE_REDIRECT_URI` must be the exact trusted callback ending in
   `/api/auth/google/callback`; HTTPS is required except for loopback
