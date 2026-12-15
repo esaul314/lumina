@@ -10475,6 +10475,8 @@ async function runGalleryBatchRating(browser) {
       await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
       await batch.locator('summary').click();
       await expect(batch).toContainText('There is no Undo for these changes.');
+      await expect(batch).toContainText('Reports use exact URLs, not durable photo identity.');
+      await expect(batch).toContainText('private links, titles and edit outcomes');
       await batch.getByLabel('Batch score').selectOption('9');
       await review();
       await expect(row('p1')).toContainText('Ready');
