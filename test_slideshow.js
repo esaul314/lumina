@@ -7700,6 +7700,27 @@ async function runMixedManualFeedCreation(browser) {
       assert.deepEqual(fixture.readPersisted().feeds.Fixture,before);
       assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,0);
 
+      // The fixture clock is paused, so trigger the requested source deadline explicitly.
+      await remote.evaluate(() => {
+        window.__sourceDeadlines=[]; window.__originalSourceTimeout=AbortSignal.timeout;
+        AbortSignal.timeout=milliseconds=>{
+          const controller=new AbortController();
+          window.__sourceDeadlines.push({milliseconds,controller}); return controller.signal;
+        };
+      });
+      held=undefined;
+      await remote.route('**/resolve-google-selection',holdGoogle);
+      await prepare.click();
+      await expect.poll(()=>Boolean(held)).toBe(true);
+      assert.equal(await remote.evaluate(()=>window.__sourceDeadlines.at(-1)?.milliseconds),15000);
+      await remote.evaluate(()=>window.__sourceDeadlines.at(-1).controller.abort());
+      await expect(creator.getByRole('alert')).toContainText('Local preparation or preview was not confirmed');
+      assert.equal(localPreparations,0,'a timed-out source resolution does not prepare a local reference');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,0);
+      await held.abort().catch(()=>{});
+      await remote.unroute('**/resolve-google-selection',holdGoogle);
+      await remote.evaluate(()=>{AbortSignal.timeout=window.__originalSourceTimeout;delete window.__originalSourceTimeout;delete window.__sourceDeadlines;});
+
       await prepare.click();
       await expect(creator.getByRole('alert')).toContainText('If a local photo has duplicate rows, try selecting it alone and choosing Review matching local rows');
       await expect(creator.getByRole('alert')).toContainText('add other eligible photos after reviewing the saved feed; check the resulting order');
@@ -7708,6 +7729,30 @@ async function runMixedManualFeedCreation(browser) {
       assert.deepEqual(fixture.readPersisted().feeds.Other,beforeOther);
       delete fixture.collections.Other;
       fixture.writePersistedFixture({feeds:fixture.collections});
+
+      await remote.evaluate(() => {
+        window.__sourceDeadlines=[]; window.__originalSourceTimeout=AbortSignal.timeout;
+        AbortSignal.timeout=milliseconds=>{
+          const controller=new AbortController();
+          window.__sourceDeadlines.push({milliseconds,controller}); return controller.signal;
+        };
+      });
+      let heldLocal, localCalls=0;
+      const holdLocal = async route => { localCalls++; heldLocal={route,response:await route.fetch()}; };
+      await remote.route('**/prepare-local-selection',holdLocal);
+      await prepare.click();
+      await expect.poll(()=>Boolean(heldLocal)).toBe(true);
+      assert.equal(await remote.evaluate(()=>window.__sourceDeadlines.at(-1)?.milliseconds),15000);
+      assert.ok(fixture.readPersisted().feeds.Fixture.find(row=>row.title==='a').localReferenceId,
+        'local preparation can commit before its acknowledgement is lost');
+      await remote.evaluate(()=>window.__sourceDeadlines.at(-1).controller.abort());
+      await expect(creator.getByRole('alert')).toContainText('some photo references may already have been saved');
+      assert.equal(localCalls,1,'no later local preparation is attempted after timeout');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,0);
+      await heldLocal.route.abort().catch(()=>{});
+      await remote.unroute('**/prepare-local-selection',holdLocal);
+      await remote.evaluate(()=>{AbortSignal.timeout=window.__originalSourceTimeout;delete window.__originalSourceTimeout;delete window.__sourceDeadlines;});
+
       // Drive the requested deadlines explicitly: the fixture clock is paused.
       await remote.evaluate(() => {
         window.__feedDeadlines = [];
@@ -7730,8 +7775,8 @@ async function runMixedManualFeedCreation(browser) {
       await remote.route('**/api/admin/manual-feeds/preview',holdPreview);
       await prepare.click();
       await expect.poll(()=>Boolean(heldPreview)).toBe(true);
-      assert.deepEqual(await remote.evaluate(()=>window.__feedDeadlines.map(item=>item.milliseconds)),[15000]);
-      await remote.evaluate(()=>window.__feedDeadlines[0].controller.abort());
+      assert.equal(await remote.evaluate(()=>window.__feedDeadlines.at(-1)?.milliseconds),15000);
+      await remote.evaluate(()=>window.__feedDeadlines.at(-1).controller.abort());
       await expect(creator.getByRole('alert')).toContainText('Local preparation or preview was not confirmed');
       assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,0);
       await heldPreview.route.abort().catch(()=>{});
@@ -7745,8 +7790,8 @@ async function runMixedManualFeedCreation(browser) {
       await expect.poll(()=>Boolean(heldSave)).toBe(true);
       assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,1,
         'the create can commit before its acknowledgement is lost');
-      assert.deepEqual(await remote.evaluate(()=>window.__feedDeadlines.map(item=>item.milliseconds)),[15000,15000,15000]);
-      await remote.evaluate(()=>window.__feedDeadlines[2].controller.abort());
+      assert.equal(await remote.evaluate(()=>window.__feedDeadlines.at(-1)?.milliseconds),15000);
+      await remote.evaluate(()=>window.__feedDeadlines.at(-1).controller.abort());
       await expect(creator.getByRole('alert')).toContainText('Save not confirmed');
       assert.equal(createBodies.length,1,'timeout must not replay creation');
       await heldSave.route.abort().catch(()=>{});
@@ -7822,7 +7867,46 @@ async function runMixedManualFeedCreation(browser) {
       assert.deepEqual(googleRows,beforeGoogle);
     } finally {await remote.close();}
   },[...landscapePhotos(),photo('d')],{manualFeeds:true,googlePhotos:googleRows});
-  console.log('PASS: mixed manual-feed preview, cancellation and disabled creation');
+  await withFixture(browser,async ({page,fixture})=>{
+    const remote=await page.context().newPage();
+    let held, resolutions=0;
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('google-cache');
+      await gallery.getByRole('checkbox',{name:'Select Mixed Google',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByLabel('Feed name').fill('Google deadline fixture');
+      await remote.evaluate(()=>{
+        window.__googleDeadlines=[];window.__originalGoogleTimeout=AbortSignal.timeout;
+        AbortSignal.timeout=milliseconds=>{
+          const controller=new AbortController();
+          window.__googleDeadlines.push({milliseconds,controller});return controller.signal;
+        };
+      });
+      const hold=route=>{resolutions++;held=route;};
+      await remote.route('**/resolve-google-selection',hold);
+      await creator.getByRole('button',{name:'Preview manual feed',exact:true}).click();
+      await expect.poll(()=>Boolean(held)).toBe(true);
+      assert.equal(await remote.evaluate(()=>window.__googleDeadlines.at(-1)?.milliseconds),15000);
+      await remote.evaluate(()=>window.__googleDeadlines.at(-1).controller.abort());
+      await expect(creator.getByRole('alert')).toContainText('Preview unavailable');
+      assert.equal(resolutions,1,'Google-only resolution is not replayed');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,0);
+      await held.abort().catch(()=>{});held=null;
+      await remote.unroute('**/resolve-google-selection',hold);
+      await remote.evaluate(()=>{AbortSignal.timeout=window.__originalGoogleTimeout;delete window.__originalGoogleTimeout;delete window.__googleDeadlines;});
+      await creator.getByRole('button',{name:'Preview manual feed',exact:true}).click();
+      await expect(creator.getByRole('status')).toContainText('1 selected');
+    } finally {
+      if (held) await held.abort().catch(()=>{});
+      await remote.close();
+    }
+  },landscapePhotos(),{manualFeeds:true,googlePhotos:googleRows});
+  console.log('PASS: mixed and Google-only manual-feed creation deadlines');
 }
 
 async function runLocalManualFeed(browser) {

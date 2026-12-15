@@ -41,6 +41,7 @@ const resolveSelection = async (items, signal) => {
   const observations = items.map(item => ({scope:item.observedScopeId, url:item.url}));
   const result = await request(endpoint + '/resolve-google-selection', {method:'POST',headers:{'Content-Type':'application/json'},
     signal,body:JSON.stringify({observations})});
+  if (signal?.aborted) throw signal.reason;
   if (result?.capability !== 'google-selection-v1' || !validMembers(result.members, observations.length)) {
     throw new Error('Selection unavailable.');
   }
@@ -50,6 +51,7 @@ const prepareLocalSelection = async (item, existingOnly = false, signal, occurre
   const result = await request(endpoint + '/prepare-local-selection', {method:'POST',
     headers:{'Content-Type':'application/json'},signal,body:JSON.stringify({scope:item.observedScopeId,url:item.url,
       ...(existingOnly ? {existingOnly:true} : {}),...(occurrence ? {occurrence} : {})})});
+  if (signal?.aborted) throw signal.reason;
   if (result?.capability !== 'local-selection-v1' || result.reference?.source !== 'local'
     || !validId(result.reference.id) || typeof result.sourceExpected !== 'string'
     || !/^[a-f0-9]{64}$/.test(result.sourceExpected)) throw new Error('Local preparation unconfirmed.');
@@ -901,8 +903,9 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
       else if (preparesLocal) {
         const controller = new AbortController();
         localPreparation.current = controller;
+        const deadline = () => AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
         const googleItems = items.filter(item => item.observedScopeId === 'google-cache');
-        const googleMembers = googleItems.length ? await resolveSelection(googleItems, controller.signal) : [];
+        const googleMembers = googleItems.length ? await resolveSelection(googleItems, deadline()) : [];
         const googleByUrl = new Map(googleItems.map((item,index) => [item.url, googleMembers[index]]));
         members = [];
         // ponytail: sequential preparation stops before assigning another reference to a stale selection.
@@ -911,12 +914,12 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
           if (item.observedScopeId === 'google-cache') {
             members.push(googleByUrl.get(item.url)); continue;
           }
-          const prepared=await prepareLocalSelection(item, false, controller.signal, chosenOccurrence);
+          const prepared=await prepareLocalSelection(item, false, deadline(), chosenOccurrence);
           if (choice) chosenSourceExpected=prepared.sourceExpected;
           members.push(prepared.reference);
         }
         if (controller.signal.aborted || !selectionCurrent()) throw new Error('Selection changed.');
-      } else members = scoped ? scoped.selection.members : await resolveSelection(items);
+      } else members = scoped ? scoped.selection.members : await resolveSelection(items, firstManual ? undefined : AbortSignal.timeout(15_000));
       const multipleSources=firstManual ? multipleManualSources(items,members) : [];
       const payload = { requestId: globalThis.crypto.randomUUID(), name: cleanName, members };
       const preview = await post('/preview', payload);
