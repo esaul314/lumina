@@ -70,6 +70,16 @@ const resolveCrawlResult = (observed, originalRows, current, updated) =>
 const tagCrawlCollections = updated => Object.fromEntries(Object.entries(updated)
   .map(([category, rows = []]) => [category, rows.map(row => ({...row, category}))]));
 
+/** Group only observed references; unrelated rows do not become identity claims.
+ * @param {Array<[string, CrawlPhoto[]]>} pools @param {Set<string>} ids */
+const groupCrawlReferences = (pools, ids) => Map.groupBy(
+  pools.flatMap(([pool, rows]) => rows.flatMap(row => {
+    const id = row?.localReferenceId;
+    return typeof id === 'string' && ids.has(id) ? [{id,pool,row}] : [];
+  })),
+  observation => observation.id
+);
+
 /** Refuse a crawl that drops, changes or ambiguously aliases a currently
  * referenced local occurrence. Only affected pools are compared; the reference
  * identity remains source-qualified and no row is reconstructed here.
@@ -78,37 +88,18 @@ const tagCrawlCollections = updated => Object.fromEntries(Object.entries(updated
 const preservesReferencedCrawlRows = (current, updated, referenceIds) => {
   if (!current || !updated || !Array.isArray(referenceIds)
     || referenceIds.some(id => typeof id !== 'string' || !id || id.trim() !== id)) return false;
-  const references = new Set(referenceIds), affected = new Map();
-  for (const [pool, output] of Object.entries(updated)) {
-    if (!Object.hasOwn(current, pool) || !Array.isArray(output) || !Array.isArray(current[pool])) return false;
-    for (const row of current[pool]) {
-      const id = row?.localReferenceId;
-      if (typeof id !== 'string' || !references.has(id)) continue;
-      if (affected.has(id)) return false;
-      affected.set(id, {pool,row});
-    }
-  }
-  const observed = new Set();
-  for (const rows of Object.values(current)) {
-    if (!Array.isArray(rows)) return false;
-    for (const row of rows) {
-      const id = row?.localReferenceId;
-      if (!affected.has(id)) continue;
-      if (observed.has(id)) return false;
-      observed.add(id);
-    }
-  }
-  const retained = new Map();
-  for (const [pool, rows] of Object.entries(updated)) {
-    for (const row of rows) {
-      const id = row?.localReferenceId;
-      if (!affected.has(id)) continue;
-      if (retained.has(id)) return false;
-      retained.set(id, {pool,row});
-    }
-  }
-  return [...affected].every(([id, value]) => retained.has(id)
-    && retained.get(id).pool === value.pool && isDeepStrictEqual(value.row, retained.get(id).row));
+  const changes = Object.entries(updated);
+  if (!Object.values(current).every(Array.isArray)
+    || !changes.every(([pool, rows]) => Object.hasOwn(current, pool) && Array.isArray(rows))) return false;
+  const affected = groupCrawlReferences(changes.map(([pool]) => [pool, current[pool]]), new Set(referenceIds));
+  const ids = new Set(affected.keys());
+  const present = groupCrawlReferences(Object.entries(current), ids);
+  const retained = groupCrawlReferences(changes, ids);
+  return [...affected].every(([id, rows]) => {
+    const next = retained.get(id);
+    return rows.length === 1 && present.get(id)?.length === 1 && next?.length === 1
+      && next[0].pool === rows[0].pool && isDeepStrictEqual(next[0].row, rows[0].row);
+  });
 };
 
 module.exports = { captureCrawlRows, rebaseCrawlMetadata, resolveCrawlResult, tagCrawlCollections, preservesReferencedCrawlRows };
