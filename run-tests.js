@@ -1242,7 +1242,7 @@ assertTest('Google Photos orphan cleanup documents its input and effect boundary
   assert.match(source, /@returns \{void\}/);
   assert.match(source, /if \(!fs\.existsSync\(MEDIA_DIR\) \|\| process\.env\.NODE_ENV === 'test'\)\s+\{\s+return;/);
   assert.match(source, /const files = fs\.readdirSync\(MEDIA_DIR\);\s+const activeIds = newItems\.map\(item => item\.id\);\s+const orphans = getOrphanedFiles\(files, activeIds\);/);
-  assert.match(source, /fs\.unlinkSync\(path\.join\(MEDIA_DIR, file\)\);[\s\S]*console\.warn\('Google Photos Service: Failed to clean up orphaned media files:'/);
+  assert.match(source, /fs\.unlinkSync\(path\.join\(MEDIA_DIR, file\)\);[\s\S]*console\.warn\('Google Photos Service: Failed to clean up orphaned media files\.'/);
 });
 
 assertAsyncTest('Google Photos URL refresh resolves synthetic media without network effects', async () => {
@@ -3469,8 +3469,7 @@ const googlePhotosRefreshChecks = [
       });
       await assert.rejects(fixture.refreshAccessToken(), matches);
       assert.deepStrictEqual(fixture.readTokens(), initialTokens);
-      assert.strictEqual(fixture.errors.length, 1);
-      assert.strictEqual(fixture.errors[0][0], 'Google Photos Service: Access token refresh failed:');
+      assert.deepStrictEqual(fixture.errors, [['Google Photos Service: Access token refresh failed.']]);
       assert.deepStrictEqual(fixture.writes, []);
     }));
   }),
@@ -3483,7 +3482,7 @@ const googlePhotosRefreshChecks = [
     });
     await assert.rejects(fixture.refreshAccessToken(), err => err === failure);
     assert.deepStrictEqual(fixture.readTokens(), { accessToken: 'new-access', refreshToken: 'fixture-refresh', expiry: 17 });
-    assert.deepStrictEqual(fixture.errors, [['Google Photos Service: Access token refresh failed:', failure.message]]);
+    assert.deepStrictEqual(fixture.errors, [['Google Photos Service: Access token refresh failed.']]);
     assert.deepStrictEqual(fixture.writes, []);
   }),
   assertAsyncTest('Google Photos mock refresh exposes first and second clock failures without logging', async () => {
@@ -4094,8 +4093,7 @@ const googlePhotosDownloadNoopCheck = assertAsyncTest('Google Photos pre-downloa
   const failure = new Error('Existence check failed');
   const failedFixture = createGooglePhotosServiceFixture({ exists: () => { throw failure; } });
   await assert.doesNotReject(failedFixture.download([{ id: 'unreadable' }]));
-  assert.strictEqual(failedFixture.warnings.length, 1);
-  assert.strictEqual(failedFixture.warnings[0][1], failure.message);
+  assert.deepStrictEqual(failedFixture.warnings, [['Google Photos Service: Failed to pre-download a media item.']]);
 });
 
 const googlePhotosDownloadOrderCheck = assertAsyncTest('Google Photos pre-download skips cached files and completes each write before the next fetch', async () => {
@@ -4167,10 +4165,9 @@ const googlePhotosDownloadFailureCheck = assertAsyncTest('Google Photos pre-down
   assert.strictEqual(fixture.writes.length, 1);
   assert.match(fixture.writes[0].file, /\.lumina-media-[a-f0-9-]+\.tmp$/);
   assert.deepStrictEqual(fixture.writes[0].bytes, Buffer.from('last'));
-  assert.deepStrictEqual(fixture.warnings.map(([, message]) => message), [
-    'Network unavailable', 'Body unavailable', 'Disk unavailable'
-  ]);
-  fixture.warnings.forEach(([label]) => assert.strictEqual(label, 'Google Photos Service: Failed to pre-download media item:'));
+  assert.deepStrictEqual(fixture.warnings, Array.from({length:3}, () => [
+    'Google Photos Service: Failed to pre-download a media item.'
+  ]));
 });
 
 assertTest('Google Photos refresh writer preserves unrelated rows and rejects uncertain targets', () => {

@@ -818,7 +818,7 @@ async function performAccessTokenRefresh() {
     
     return tokens.accessToken;
   } catch (err) {
-    console.error('Google Photos Service: Access token refresh failed:', err.message);
+    console.error('Google Photos Service: Access token refresh failed.');
     throw err;
   } finally {
     googleProviderRequests--;
@@ -2253,10 +2253,10 @@ const cleanOrphanedMediaFiles = (newItems) => {
     const orphans = getOrphanedFiles(files, activeIds);
     orphans.forEach(file => {
       fs.unlinkSync(path.join(MEDIA_DIR, file));
-      console.log(`Google Photos Service: Deleted orphaned local file: ${file}`);
+      console.log('Google Photos Service: Deleted an orphaned local file.');
     });
-  } catch (err) {
-    console.warn('Google Photos Service: Failed to clean up orphaned media files:', err.message);
+  } catch {
+    console.warn('Google Photos Service: Failed to clean up orphaned media files.');
   }
 };
 
@@ -2608,10 +2608,9 @@ const downloadSyncMediaItems = async (items, priorityIds = new Set(), { preserve
       const exclusive = preserveExisting || (observesSource && file.status === 'absent');
       if (exclusive) await writeNewLocalMediaFile(filePath, media.buffer, assertCurrent);
       else writeLocalMediaFile(filePath, media.buffer);
-    } catch (err) {
-      // Do not interpolate a rejected unknown id or let it terminate the batch.
-      console.warn('Google Photos Service: Failed to pre-download media item:', err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
-        ? err.message : typeof err === 'string' ? err : 'Unknown media failure');
+    } catch {
+      // Keep each failure private and continue with the next item.
+      console.warn('Google Photos Service: Failed to pre-download a media item.');
     }
   }
 };
