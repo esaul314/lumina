@@ -10868,14 +10868,49 @@ async function runGoogleGalleryCuration(browser) {
       await remote.keyboard.press('Escape');
 
       await gallery.getByRole('checkbox',{name:'Select Google fixture',exact:true}).check();
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await gallery.getByRole('checkbox',{name:'Select b',exact:true}).check();
+      fixture.curationExternal.push({...fixture.collections.Fixture[1]});
       await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
       const batch=gallery.locator('.gallery-batch-rating');
+      const batchRow=name=>batch.getByRole('listitem').filter({hasText:name+' ·'});
       await batch.locator('summary').click();
       await batch.getByLabel('Batch score').selectOption('9');
       await batch.getByRole('button',{name:'Review selected ratings'}).click();
-      await expect(batch).toContainText('Skipped · not safely editable');
-      await expect(batch.getByRole('button',{name:'Apply reviewed score'})).toBeDisabled();
+      await expect(batchRow('Google fixture')).toContainText('Ready · Google cache');
+      await expect(batchRow('a')).toContainText('Ready · 1 local copies');
+      await expect(batchRow('b')).toContainText('Skipped · not safely editable');
+      assert.equal(patches.length,2,'review never writes Google curation');
+      loseAck=true;
+      await batch.getByRole('button',{name:'Apply reviewed score'}).click();
+      await expect(batch.getByRole('status')).toContainText('Batch stopped or finished');
+      await expect(batchRow('Google fixture')).toContainText('Unconfirmed');
+      await expect(batchRow('a')).toContainText('Not attempted');
+      assert.equal(googleRows[0].rating,9,'the unconfirmed Google save may already have committed');
+      assert.equal(fixture.readPersisted().feeds.Fixture[0].rating,10,'an unconfirmed Google save stops the next local write');
+      await batch.getByRole('button',{name:'Review remaining items'}).click();
+      await expect(batchRow('Google fixture')).toContainText('earlier save unconfirmed');
+      await expect(batchRow('a')).toContainText('Ready');
+      await batch.getByRole('button',{name:'Apply reviewed score'}).click();
+      await expect(batchRow('a')).toContainText('Saved');
+      assert.equal(fixture.readPersisted().feeds.Fixture[0].rating,9,'a deliberate next pass can save the reviewed local item');
+      stalePlayback=false;
+      await batch.getByRole('button',{name:'Review remaining items'}).click();
+      await expect(batchRow('Google fixture')).toContainText('Matched when reviewed');
+      await expect(batchRow('Google fixture')).toContainText('earlier save unconfirmed');
+      assert.equal(patches.length,3,'re-review did not replay the Google write');
+      await batch.getByLabel('Batch score').selectOption('8');
+      await batch.getByRole('button',{name:'Review selected ratings'}).click();
+      await expect(batchRow('Google fixture')).toContainText('Ready · Google cache');
+      await batch.getByRole('button',{name:'Apply reviewed score'}).click();
+      await expect(batchRow('Google fixture')).toContainText('Saved');
+      await expect(batchRow('a')).toContainText('Saved');
+      assert.equal(googleRows[0].rating,8,'a confirmed Google batch save updates its fixture');
+      assert.equal(fixture.readPersisted().feeds.Fixture[0].rating,8,'the same batch saves the local item');
+      assert.equal(patches.length,4,'the second pass sends one deliberate Google write');
       await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      await gallery.getByLabel('Library').selectOption('google-cache');
 
       if (!await quick.isVisible()) await rating.click();
       await expect(quick.getByLabel('Score',{exact:true})).toBeEnabled();
@@ -10887,7 +10922,7 @@ async function runGoogleGalleryCuration(browser) {
       await quick.getByRole('button',{name:'Retry save'}).click();
       await expect(quick.getByRole('status')).toContainText('not confirmed');
       await expect(quick.getByRole('alert')).toContainText('Playback and saved Google metadata differ');
-      assert.deepEqual(patches[2],patches[3],'the retry keeps the original request');
+      assert.deepEqual(patches[4],patches[5],'the retry keeps the original request');
       await quick.getByRole('button',{name:'Review in inspector'}).click();
       if (!await editor.locator('details').first().evaluate(el=>el.open)) await editor.locator('summary').first().click();
       await expect(editor).toContainText('Observed after an unconfirmed save');
@@ -10906,10 +10941,10 @@ async function runGoogleGalleryCuration(browser) {
       await quick.getByRole('button',{name:'Save',exact:true}).click();
       await expect(quick.getByRole('status')).toContainText('conflict');
       assert.equal(googleRows[0].rating,5,'a stale draft must not overwrite the newer cache value');
-      assert.equal(patches.length,5,'batch review sent no Google write');
+      assert.equal(patches.length,7,'only the deliberate batch and individual attempts sent Google writes');
     } finally {await remote.close();}
   },landscapePhotos(),{manualFeeds:true,googlePhotos:googleRows});
-  console.log('PASS: individual Google cache curation, conflict and batch opt-out');
+  console.log('PASS: individual and reviewed batch Google cache curation');
 }
 
 async function runGalleryBatchRating(browser) {
