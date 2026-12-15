@@ -85,7 +85,7 @@ export default function BatchRating({items: selection, session, active, onUpdate
   const reviewRow = async (row, target) => {
     if (hasPendingWork(entriesRef.current, row.url)) return {...row,status:'protected'};
     try {
-      const observed = readCurationResult(await getPhotoCuration(row.url), row.url);
+      const observed = readCurationResult(await getPhotoCuration(row.url, {signal:AbortSignal.timeout(15_000)}), row.url);
       const editable = observed.editable && observed.count > 0 && observed.count <= LIMIT;
       if (!editable) return {...row,observed,status:'unsupported'};
       const matching = target && confirmsValue(observed,observed,target.field,target.value);
@@ -125,7 +125,7 @@ export default function BatchRating({items: selection, session, active, onUpdate
     const saveRow = async row => {
       if (hasPendingWork(entriesRef.current,row.url)) return {...row,status:'protected'};
       try {
-        const result=readCurationResult(await setPhotoCuration(row.url,patch,row.observed.expected),row.url);
+        const result=readCurationResult(await setPhotoCuration(row.url,patch,row.observed.expected,{signal:AbortSignal.timeout(15_000)}),row.url);
         touched=true;invalidate(row.url);
         if (!confirmsValue(result,row.observed,field,value)) throw new Error('Save not confirmed.');
         return {...row,status:'saved'};
