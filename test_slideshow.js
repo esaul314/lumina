@@ -60,13 +60,14 @@ function createFixtureCodec(directory, control = {}) {
   return module.exports;
 }
 
-async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, strictPhotoEdits = false, strictPoolDeletion = false, manualFeeds = false, googlePhotos = [], reviewFixture = null, observeActivePhoto = false, emptyPlayback = false, slideshowInterval = INTERVAL } = {}) {
+async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, strictPhotoEdits = false, strictPoolDeletion = false, manualFeeds = false, googlePhotos = [], reviewFixture = null, observeActivePhoto = false, emptyPlayback = false, compactSnapshots = false, slideshowInterval = INTERVAL } = {}) {
   const app = express();
   const recoveryControl = { hold:false, started:false, completed:0, release:null };
   const server = http.createServer(app);
   // Clock jumps must not simulate Socket.IO heartbeat failure.
   const io = new Server(server, { pingInterval: 1000000000, pingTimeout: 1000000000 });
   let holdBroadcastSync = false, holdTargetedSync = false, connectionCount = 0, pausedPair = null;
+  const rawSocketEmitters = new Map();
   const broadcast = io.emit.bind(io);
   io.emit = (event, ...args) => {
     if (event === 'state-sync' && holdBroadcastSync) return true;
@@ -79,6 +80,8 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
   io.on('connection', socket => {
     connectionCount++;
     const emit = socket.emit.bind(socket);
+    rawSocketEmitters.set(socket.id,emit);
+    socket.on('disconnect',()=>rawSocketEmitters.delete(socket.id));
     socket.emit = (event, ...args) => event === 'state-sync' && holdTargetedSync ? true : emit(event, ...args);
   });
   const state = {
@@ -90,6 +93,9 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     autoLocation: false, manualLocation: {}, screensaverActive, splitSeed: 1
   };
   const collections = { [category]: photos.map(row => ({ ...row })) };
+  const statePublisher = compactSnapshots ? require('./server/statePublisher.js').createStatePublisher({
+    io, readSnapshot:()=>require('./server/domain/snapshot.js').publicSnapshot(state)
+  }) : null;
   const commentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-browser-comments-'));
   const commentPath = path.join(commentDir, 'collections.json');
   fs.writeFileSync(commentPath, JSON.stringify({ feeds: collections }));
@@ -132,6 +138,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     googleProxy:Boolean(require('./server/services/googlePhotosCache.js').getGooglePhotoMediaItemId(url))});
   const dispatcher = createDomainDispatcher({
     state, collections, io,
+    ...(statePublisher ? {publishSnapshot:statePublisher.broadcast} : {}),
     ...(manualFeeds ? {getRuntimeContext:options=>({externalCollections:manualExternal(options)})} : {}),
     commitPhotoCuration: payload => fixtureCodec.commitPhotoCuration(curationOptions(payload.url),payload),
     onBrokenPhotoReport: url => { if (recoveryGenerations.has(url)) recoveryGenerations.set(url,require('node:crypto').randomBytes(32).toString('hex')); },
@@ -147,6 +154,20 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     persistEnvVars: entries => persistence.env.push(structuredClone(entries))
   });
   const timerFailure = { next: false, partialBroadcast: false };
+  if (statePublisher) {
+    const originalTo=io.to.bind(io);
+    io.to=(...args)=>{
+      const operator=originalTo(...args), emit=operator.emit.bind(operator);
+      operator.emit=(event,...values)=>{
+        const result=emit(event,...values);
+        if(event==='state-sync' && timerFailure.partialBroadcast){
+          timerFailure.partialBroadcast=false; throw new Error('fixture partial broadcast failure');
+        }
+        return result;
+      };
+      return operator;
+    };
+  }
   const originalEmit = io.emit.bind(io);
   io.emit = (event, ...args) => {
     const result = originalEmit(event, ...args);
@@ -287,6 +308,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     }
   }) : dispatch;
   routeModule.exports({ app, state, collections, io, port: 0, dispatchCommand: remoteDispatch,
+    ...(statePublisher ? {statePublisher,broadcastStateSync:dispatcher.broadcastStateSync} : {}),
     ...(reviewFixture ? {withManualReferenceInventory:reviewFixture.inventory,readPhotoCommentForReview:reviewFixture.comment,
       readPhotoCommentKeysForReview:reviewFixture.keys,readLocalGoogleIdsForReview:reviewFixture.localIds,readGoogleForReview:reviewFixture.google} : {}),
     ...(manualFeeds ? {getExternalCollections:()=>manualExternal(),
@@ -299,7 +321,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
       return require('./server/runtime/occurrencePublication.js').publishOccurrenceCuration({
         state,collections,context:{externalCollections:{external:curationExternal}},request,
         commit:payload=>fixtureCodec.commitOccurrenceCuration({...curationOptions(payload.url),savedExpected},payload),
-        emit:(event,payload)=>io.emit(event,payload),env:{rng:()=>0.5}
+        emit:(event,payload)=>event === 'state-sync' && statePublisher ? statePublisher.broadcast(payload) : io.emit(event,payload),env:{rng:()=>0.5}
       });
     },
     readPhotoCuration:(url,recovery = false) => fixtureCodec.readPhotoCuration({...curationOptions(url),url,recovery}).current,
@@ -353,7 +375,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     compileFunction(fs.readFileSync(socketsPath, 'utf8'), ['module', 'require', 'console'], {filename:socketsPath})(sockets,
       name => name === './services/system.js'
         ? {} : nativeRequire(name), {log(){},warn(){},error:(...args)=>errors.push(args)});
-    sockets.exports({io,state,collections,dispatchCommand:command=>{
+    sockets.exports({io,state,collections,...(statePublisher ? {statePublisher} : {}),dispatchCommand:command=>{
       if (command.type === 'set-active-photo') events.push({event:'set-active-photo',payload:{url:command.payload.url}});
       return dispatch(command);
     },broadcastStateSync:dispatcher.broadcastStateSync,getLocalIpAddresses:()=>[],port:0,
@@ -370,6 +392,28 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     get pausedAnnouncementPair() { return pausedPair; },
     resumeSecondAnnouncement: () => { const held = pausedPair; pausedPair = null; assert.ok(held?.resume); held.resume(); },
     get connectionCount() { return connectionCount; },
+    sendCompactMismatch: id => {
+      const {photosList, ...snapshot} = require('./server/domain/snapshot.js').publicSnapshot(state);
+      assert.ok(Array.isArray(photosList));
+      rawSocketEmitters.get(id)('state-sync',{...snapshot,theme:'INVALID-FIXTURE',photoListRevision:'invalid-fixture',photoListUnchanged:true});
+    },
+    sendInvalidCompact: (id,revision,kind) => {
+      const {photosList, ...snapshot}=require('./server/domain/snapshot.js').publicSnapshot(state);
+      assert.ok(Array.isArray(photosList));
+      const packet={...snapshot,theme:'INVALID-FIXTURE',photoListRevision:revision,photoListUnchanged:true};
+      if (kind==='missing-marker') delete packet.photoListUnchanged;
+      if (kind==='missing-frame-field') { packet.currentFrame={...packet.currentFrame}; delete packet.currentFrame.secondary; }
+      rawSocketEmitters.get(id)('state-sync',packet);
+    },
+    sendIncompleteFull: (id,missing='frame') => {
+      const packet={...require('./server/domain/snapshot.js').publicSnapshot(state),
+        theme:'INVALID-FIXTURE',fixtureInvalid:true,photoListRevision:'invalid-full'};
+      if (missing==='frame') { packet.currentFrame={...packet.currentFrame}; delete packet.currentFrame.secondary; }
+      else delete packet[missing];
+      rawSocketEmitters.get(id)('state-sync',packet);
+    },
+    sendUncorrelatedFull: id => statePublisher.send({emit:rawSocketEmitters.get(id)}),
+    sendPhotoHint: (id,photo) => rawSocketEmitters.get(id)('photo-update',photo),
     get reportedViewport() { return reportedViewport; },
     saveLegacy: () => writerModule.exports.saveCuratedCollections(collections, state), readPersisted: () => JSON.parse(fs.readFileSync(commentPath, 'utf8')),
     writePersistedFixture: value => fs.writeFileSync(commentPath, JSON.stringify(value)),
@@ -14817,6 +14861,175 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_QUICK_SETTINGS==='1'){await runQuickSettingRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_FEEDS==='1'){await runDashboardFeedThemeAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_FALLBACK==='1'){await runDashboardFallbackAccess(browser);return;}
+    if (process.env.LUMINA_TEST_ONLY_COMPACT_SCALE === '1') {
+      const photos=Array.from({length:6427},(_,index)=>({
+        ...photo(index===0 ? 'a' : String(index)),
+        url:index===0 ? '/fixtures/a.svg' : `/fixtures/${index}.svg?${'x'.repeat(112)}`,
+        title:'Synthetic title '.repeat(3),author:'Fixture author',source:'fixture'
+      }));
+      await withFixture(browser,async ({fixture,page})=>{
+        await page.evaluate(()=>{
+          window.__compactScale=[];
+          window.__socket.on('state-sync',(packet,request)=>window.__compactScale.push({
+            bytes:new TextEncoder().encode(JSON.stringify(packet)).byteLength,
+            compact:packet?.photoListUnchanged===true,
+            hasList:Array.isArray(packet?.photosList),request,
+            changed:packet?.photosList?.some(photo=>photo.url.includes('/fixtures/1.svg') && photo.rating===6)
+          }));
+          window.__socket.emit('request-state-sync',4242);
+        });
+        await expect.poll(()=>page.evaluate(()=>window.__compactScale.some(row=>row.request===4242 && row.hasList))).toBe(true);
+        fixture.broadcastStateSync();
+        await expect.poll(()=>page.evaluate(()=>window.__compactScale.some(row=>row.compact))).toBe(true);
+        const measured=await page.evaluate(()=>({
+          full:window.__compactScale.find(row=>row.request===4242).bytes,
+          compact:window.__compactScale.find(row=>row.compact).bytes,
+          rows:window.__state.photosList.length
+        }));
+        assert.equal(measured.rows,6427);
+        assert.ok(measured.full>2000000,`full fixture was only ${measured.full} bytes`);
+        assert.ok(measured.compact<100000,`compact fixture was ${measured.compact} bytes`);
+        await fixture.dispatch({type:'rate-photo',payload:{url:photos[1].url,rating:6}});
+        await expect.poll(()=>page.evaluate(()=>window.__compactScale.some(row=>row.hasList && row.changed))).toBe(true);
+        await expect.poll(()=>page.evaluate(url=>window.__state.photosList.find(photo=>photo.url===url)?.rating,photos[1].url)).toBe(6);
+        console.log('SYNTHETIC COMPACT SCALE:',JSON.stringify(measured));
+      },photos,{observeActivePhoto:true,compactSnapshots:true});
+      console.log('PASS: large compact snapshot preserves changed-list behavior');
+      return;
+    }
+    if (process.env.LUMINA_TEST_ONLY_COMPACT_SYNC === '1') {
+      await withFixture(browser, async ({fixture,page,shown}) => {
+        await page.evaluate(() => {
+          window.__compactReceived=[]; window.__compactRequests=[];
+          window.__socket.on('state-sync',(value,request)=>window.__compactReceived.push({
+            compact:value?.photoListUnchanged===true, hasList:Array.isArray(value?.photosList), request,
+            revision:value?.photoListRevision, invalid:value?.theme==='INVALID-FIXTURE' || value?.fixtureInvalid===true
+          }));
+          window.__socket.onAnyOutgoing((event,request)=>{
+            if(event==='request-state-sync')window.__compactRequests.push(request);
+          });
+        });
+        fixture.broadcastStateSync();
+        await expect.poll(() => page.evaluate(() => window.__compactReceived.some(row=>row.compact))).toBe(true);
+        assert.equal(await page.evaluate(() => window.__state.photosList.length),4);
+        await fixture.select('b'); await shown('b');
+        const before=await page.evaluate(() => window.__state.theme);
+        fixture.holdTargetedSync(true);
+        const tvSocket=await page.evaluate(() => window.__socket.id);
+        const revision=await page.evaluate(() => window.__compactReceived.find(row=>row.compact).revision);
+        fixture.sendInvalidCompact(tvSocket,revision,'missing-marker');
+        await expect.poll(() => page.evaluate(() => window.__compactReceived.some(row=>row.invalid))).toBe(true);
+        await expect(page.getByText('Confirming slideshow synchronization…')).toBeVisible();
+        assert.equal(await page.evaluate(() => window.__state.theme),before,'a markerless compact packet is not applied');
+        assert.equal(await page.evaluate(() => window.__state.photosList.length),4);
+        await new Promise(resolve=>setTimeout(resolve,50));
+        await page.clock.fastForward(1200);
+        await expect.poll(() => page.evaluate(() => window.__compactRequests.length)).toBe(1);
+        const request=await page.evaluate(() => window.__compactRequests[0]);
+        assert.ok(Number.isSafeInteger(request) && request > 0);
+        const observed=await page.evaluate(() => window.__compactReceived.length);
+        fixture.sendUncorrelatedFull(tvSocket);
+        await expect.poll(() => page.evaluate(n => window.__compactReceived.slice(n).some(row=>row.hasList && row.request===undefined),observed)).toBe(true);
+        fixture.sendInvalidCompact(tvSocket,revision,'missing-frame-field');
+        fixture.sendIncompleteFull(tvSocket);
+        fixture.sendIncompleteFull(tvSocket,'theme');
+        fixture.sendIncompleteFull(tvSocket,'widgets');
+        fixture.sendCompactMismatch(tvSocket);
+        await expect.poll(() => page.evaluate(() => window.__compactReceived.filter(row=>row.invalid).length)).toBe(6);
+        await page.clock.fastForward(1200);
+        assert.equal(await page.evaluate(() => window.__compactRequests.length),1,
+          'an unsolicited full and another mismatch do not restart the one-second retry');
+        assert.equal(await page.evaluate(() => window.__state.theme),before);
+        fixture.holdTargetedSync(false);
+        await page.clock.fastForward(27800);
+        await expect.poll(() => page.evaluate(() => window.__compactRequests.length)).toBe(2);
+        assert.deepEqual(await page.evaluate(() => window.__compactRequests),[request,request],
+          'one lost compact recovery reply triggers a rate-limited identical read');
+        await expect.poll(() => page.evaluate(value => window.__compactReceived.some(row=>row.hasList && row.request===value),request)).toBe(true);
+        await expect.poll(() => page.evaluate(() => window.__state.activePhoto?.url)).toBe('/fixtures/b.svg');
+        await page.clock.fastForward(31000);
+        assert.equal(await page.evaluate(() => window.__compactRequests.length),2,'successful recovery cancels later retries');
+        const remote=await page.context().newPage();
+        let releaseSettings=null, settingsWrites=0;
+        remote.on('request',request=>{
+          if(request.method()==='PATCH' && request.url().endsWith('/api/state'))settingsWrites++;
+        });
+        try {
+          await remote.goto(fixture.url+'/?mode=remote',{waitUntil:'domcontentloaded'});
+          await expect.poll(() => remote.evaluate(() => window.__state?.photosList?.length)).toBe(4);
+          await remote.evaluate(() => {
+            window.__compactRemote=[]; window.__compactSettingsRequests=0;
+            window.__socket.onAnyOutgoing(event=>{if(event==='request-state-sync')window.__compactSettingsRequests++;});
+            window.__socket.on('state-sync',value=>window.__compactRemote.push({
+              compact:value?.photoListUnchanged===true,hasList:Array.isArray(value?.photosList),
+              changed:value?.photosList?.some(photo=>photo.url==='/fixtures/c.svg' && photo.rating===6)
+            }));
+          });
+          fixture.broadcastStateSync();
+          await expect.poll(() => remote.evaluate(() => window.__compactRemote.some(row=>row.compact))).toBe(true);
+          await fixture.dispatch({type:'rate-photo',payload:{url:'/fixtures/c.svg',rating:6}});
+          await expect.poll(() => remote.evaluate(() => window.__compactRemote.some(row=>row.hasList && row.changed))).toBe(true);
+          await expect.poll(() => remote.evaluate(() => window.__state.photosList.find(photo=>photo.url==='/fixtures/c.svg')?.rating)).toBe(6);
+          await remote.getByRole('button',{name:'System',exact:true}).click();
+          await remote.route('**/api/state',async route=>{
+            if(route.request().method()!=='PATCH')return route.continue();
+            const response=await route.fetch();
+            await new Promise(resolve=>{releaseSettings=resolve;});
+            await route.fulfill({response});
+          });
+          await remote.getByRole('switch',{name:'Align with Time of Day',exact:true}).click();
+          await expect.poll(()=>Boolean(releaseSettings)).toBe(true);
+          fixture.state.alignTimeOfDay=false; fixture.broadcastStateSync();
+          await expect.poll(()=>remote.evaluate(()=>window.__state.alignTimeOfDay)).toBe(false);
+          releaseSettings(); releaseSettings=null;
+          await expect.poll(()=>remote.evaluate(()=>window.__compactSettingsRequests)).toBe(1);
+          assert.equal(settingsWrites,1,'a conflicting compact observation never replays the settings write');
+          assert.equal(await remote.evaluate(()=>window.__state.alignTimeOfDay),false);
+          const beforeRecoveryReads=await remote.evaluate(() => window.__compactSettingsRequests);
+          fixture.holdTargetedSync(true);
+          const remoteSocket=await remote.evaluate(() => window.__socket.id);
+          const frameBefore=await remote.evaluate(() => window.__state.currentFrame);
+          await remote.evaluate(() => { window.__compactHints=[]; window.__socket.on('photo-update',photo=>window.__compactHints.push(photo?.url)); });
+          fixture.sendCompactMismatch(remoteSocket);
+          const waiting=remote.getByText('Waiting for the current photo update.',{exact:false});
+          await expect(waiting).toBeVisible();
+          const consentStale=remote.getByText('Unavailable until connected and settings are refreshed.',{exact:false});
+          await expect(consentStale).toBeVisible();
+          fixture.sendUncorrelatedFull(remoteSocket);
+          await expect(consentStale).toHaveCount(0);
+          fixture.sendCompactMismatch(remoteSocket);
+          await expect(consentStale).toBeVisible();
+          assert.notEqual(await remote.evaluate(() => window.__state.theme),'INVALID-FIXTURE');
+          const hint=photo(frameBefore.primary.url==='/fixtures/a.svg' ? 'b' : 'a');
+          fixture.sendPhotoHint(remoteSocket,hint);
+          await expect.poll(()=>remote.evaluate(url=>window.__compactHints.includes(url),hint.url)).toBe(true);
+          await page.clock.fastForward(50);
+          assert.deepEqual(await remote.evaluate(() => window.__state.currentFrame),frameBefore,
+            'a photo hint during compact recovery must not mix a new primary with the retained frame');
+          await new Promise(resolve=>setTimeout(resolve,50));
+          await page.clock.fastForward(1200);
+          await expect.poll(()=>remote.evaluate(()=>window.__compactSettingsRequests)).toBe(beforeRecoveryReads+1);
+          await page.clock.fastForward(29000);
+          await expect.poll(()=>remote.evaluate(()=>window.__compactSettingsRequests)).toBe(beforeRecoveryReads+2);
+          await page.clock.fastForward(10000);
+          assert.equal(await remote.evaluate(()=>window.__compactSettingsRequests),beforeRecoveryReads+2,
+            'lost replies do not cause a rapid read loop');
+          fixture.holdTargetedSync(false);
+          await remote.getByRole('button',{name:'Retry photo update'}).click();
+          await expect(waiting).toHaveCount(0);
+          assert.equal(await remote.evaluate(() => window.__state.photosList.find(photo=>photo.url==='/fixtures/c.svg')?.rating),6);
+        } finally { if(releaseSettings)releaseSettings(); await remote.close(); }
+        const beforeTimer=fixture.count('next-photo');
+        await page.clock.fastForward(INTERVAL);
+        await expect.poll(() => fixture.count('next-photo')).toBe(beforeTimer+1);
+      }, landscapePhotos(), {observeActivePhoto:true,compactSnapshots:true});
+      console.log('PASS: compact state applies and recovers a mismatched list without replay');
+      for (const [name,run,photos] of cases.slice(0,3)) {
+        await withFixture(browser,run,photos,{observeActivePhoto:true,compactSnapshots:true});
+        console.log(`PASS: compact ${name}`);
+      }
+      return;
+    }
     if(process.env.LUMINA_TEST_ONLY_SPLIT_SYNC==='1'){await runSplitSyncCurrent(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SPLIT_CROP_SAVE==='1'){await runSplitCropSave(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_LAYOUT==='1'){await runDashboardLayoutSave(browser);return;}

@@ -37,3 +37,46 @@ test('photo lookup preserves frame and alias precedence, list order and fallback
   assert.strictEqual(findPhotoByUrl(null, 'synthetic:missing', fallback), fallback);
   assert.strictEqual(findPhotoByUrl(listOnly, '', fallback), fallback);
 });
+
+test('versioned snapshots reject malformed and incomplete compact updates', async () => {
+  const {decodeCompactSnapshot}=await import('./src/state/frameSelectors.js');
+  const frame={layout:'split',primary:{url:'a'},secondary:{url:'b'},crop:{},context:{}};
+  const base={photosList:[{url:'a'}],photoListRevision:'fixture-revision',theme:'original',currentFrame:frame};
+  const {cache}=decodeCompactSnapshot(null,base);
+  const compact={photoListRevision:'fixture-revision',photoListUnchanged:true,theme:'changed',currentFrame:frame};
+  const {photoListUnchanged:_,...missingMarker}=compact;
+  const {theme:__,...missingField}=compact;
+  const {secondary:___,...incompleteFrame}=frame;
+  for (const invalid of [missingMarker,{...compact,photoListUnchanged:false},missingField,
+    {...compact,currentFrame:incompleteFrame},{photosList:null,photoListRevision:'other'}]) {
+    assert.equal(decodeCompactSnapshot(cache,invalid).needsRefresh,true,'invalid versioned update must request a complete read');
+  }
+  assert.equal(decodeCompactSnapshot(cache,compact).needsRefresh,false,'the complete compact update remains accepted');
+  const incompleteFull={...base,photoListRevision:'new-revision'}; delete incompleteFull.theme;
+  assert.equal(decodeCompactSnapshot(cache,incompleteFull).needsRefresh,true,'a versioned full update must retain known view fields');
+  assert.equal(decodeCompactSnapshot(cache,{photosList:[{url:'legacy'}],theme:'legacy'}).needsRefresh,false,
+    'a full packet from an older server remains accepted');
+});
+
+test('compact snapshot reuses only the matching authoritative list', async () => {
+  const { decodeCompactSnapshot } = await import('./src/state/frameSelectors.js');
+  const list = [{url:'fixture:a',rating:7},{url:'fixture:a',rating:1}];
+  const full = {photosList:list,photoListRevision:'first',theme:'one'};
+  const first = decodeCompactSnapshot(null,full);
+  assert.deepEqual(first.snapshot,{photosList:list,theme:'one'});
+  assert.strictEqual(first.cache.photosList,list);
+  const compact = {photoListUnchanged:true,photoListRevision:'first',theme:'two'};
+  const updated = decodeCompactSnapshot(first.cache,compact);
+  assert.strictEqual(updated.snapshot.photosList,list);
+  assert.equal(updated.snapshot.theme,'two');
+  assert.equal(Object.hasOwn(updated.snapshot,'photoListUnchanged'),false);
+  assert.equal(Object.hasOwn(updated.snapshot,'photoListRevision'),false);
+  assert.deepEqual(decodeCompactSnapshot(first.cache,{...compact,photoListRevision:'different'}),
+    {cache:null,snapshot:null,needsRefresh:true});
+  assert.equal(decodeCompactSnapshot(null,compact).needsRefresh,true);
+  assert.equal(decodeCompactSnapshot(first.cache,{...compact,photosList:list}).needsRefresh,true);
+  assert.equal(decodeCompactSnapshot(first.cache,{photosList:list}).cache,null,'old servers omit the revision');
+  assert.equal(decodeCompactSnapshot(first.cache,{photosList:null,photoListRevision:'second'}).cache,null);
+  const replaced = decodeCompactSnapshot(first.cache,{photosList:[{url:'fixture:b'}],photoListRevision:'second'});
+  assert.equal(decodeCompactSnapshot(replaced.cache,compact).needsRefresh,true);
+});

@@ -112,6 +112,7 @@ module.exports = function configureSockets({
   port,
   dispatchCommand,
   broadcastStateSync,
+  statePublisher,
   getLatestJobs = null,
   resolveTvDisplayInfo = getHostDisplayInfo
 }) {
@@ -123,15 +124,18 @@ module.exports = function configureSockets({
       return broadcastStateSync();
     }
 
-    io.emit('state-sync', publicSnapshot(state));
+    if (statePublisher) statePublisher.broadcast(publicSnapshot(state));
+    else io.emit('state-sync', publicSnapshot(state));
   };
   io.on('connection', (socket) => {
     console.log('Device connected to Lumina network:', socket.id);
 
     // ponytail: the same public snapshot serves connect and a read-only recovery.
-    const sendSnapshot = request => socket.emit('state-sync', publicSnapshot(state),
-      ...(Number.isSafeInteger(request) && request > 0 ? [request] : []));
-    sendSnapshot();
+    const sendSnapshot = request => statePublisher ? statePublisher.send(socket, request)
+      : socket.emit('state-sync', publicSnapshot(state),
+        ...(Number.isSafeInteger(request) && request > 0 ? [request] : []));
+    if (statePublisher) statePublisher.connect(socket);
+    else sendSnapshot();
     socket.on('request-state-sync', sendSnapshot);
     socket.emit('ip-info', {
       localIps: getLocalIpAddresses(),

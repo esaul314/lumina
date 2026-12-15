@@ -5,6 +5,7 @@ import RemoteControl from './components/RemoteControl';
 import { useFallbackConsent } from './hooks/useFallbackConsent';
 import {
   applyPhotoUpdate,
+  decodeCompactSnapshot,
   getFramePhoto,
   normalizeSnapshotResponse
 } from './state/frameSelectors';
@@ -25,6 +26,18 @@ const mergeSocketConsent = (previous, next, firstSnapshot) => {
   };
 };
 
+// A versioned packet must be complete before its list becomes a transport baseline.
+const hasCompletePhotoSnapshot = value => Boolean(
+  parseConsentRevision(value?.fallbackConsentRevision) && Array.isArray(value?.photosList)
+  && typeof value.slideshowRevision === 'string' && value.slideshowRevision
+  && ['activePhoto', 'activeSecondPhoto'].every(key => Object.hasOwn(value, key))
+  && value.currentFrame && ['layout', 'primary', 'secondary', 'crop', 'context']
+    .every(key => Object.hasOwn(value.currentFrame, key))
+);
+
+const hasRequiredViewSnapshot = value => typeof value?.theme === 'string'
+  && value.widgets && typeof value.widgets === 'object' && !Array.isArray(value.widgets);
+
 // ponytail: crop and other same-photo metadata do not interrupt a preload.
 const photoHintChangesAuthority = (state, photo) => {
   const current = getFramePhoto(state);
@@ -38,15 +51,15 @@ const socketUrl = window.location.port === '5173'
   ? `${window.location.protocol}//${window.location.hostname}:5000`
   : window.location.origin;
 
-const socket = io(socketUrl, { autoConnect: false });
+const socket = io(socketUrl, { autoConnect: false, auth: { compactPhotoList: 1 } });
 window.__socket = socket;
 
 function App() {
   const [deviceMode, setDeviceMode] = useState(null); // 'tv' or 'remote'
   // Keep snapshot and consent freshness in one React update so a late socket
   // observation cannot make a retained newer consent value appear freshly read.
-  const [snapshot, setSnapshot] = useState({ value: null, fresh: false, epoch: null, conflict: false, photoPending: false, photoRequest: null });
-  const { value: state, fresh: freshSnapshot, photoPending, photoRequest } = snapshot;
+  const [snapshot, setSnapshot] = useState({ value: null, fresh: false, epoch: null, conflict: false, photoPending: false, photoRequest: null, compactRecovery: false });
+  const { value: state, fresh: freshSnapshot, photoPending, photoRequest, compactRecovery } = snapshot;
   const nextPhotoRequest = useRef(0);
   const setState = update => setSnapshot(previous => ({
     ...previous,
@@ -77,6 +90,7 @@ function App() {
   const [isKioskSession] = useState(() => new URLSearchParams(window.location.search).get('mode') === 'tv');
 
   useEffect(() => {
+    let wireCache = null;
     // 1. Determine Device Mode
     const params = new URLSearchParams(window.location.search);
     const modeParam = params.get('mode');
@@ -107,24 +121,34 @@ function App() {
     socket.on('connect_error', handleConnectError);
 
     socket.on('disconnect', () => {
+      wireCache = null;
       setFreshSnapshot(false);
       setConnected(false);
       console.log('Disconnected from Lumina Sync Server');
     });
 
     socket.on('state-sync', (syncedState, request) => {
-      const next = normalizeSnapshotResponse(syncedState);
+      const decoded = decodeCompactSnapshot(wireCache, syncedState);
+      const versioned = syncedState && typeof syncedState === 'object'
+        && (Object.hasOwn(syncedState, 'photoListRevision') || Object.hasOwn(syncedState, 'photoListUnchanged'));
+      if (decoded.needsRefresh || (versioned && (typeof decoded.snapshot?.allowOpenAiFallback !== 'boolean'
+        || !hasCompletePhotoSnapshot(decoded.snapshot) || !hasRequiredViewSnapshot(decoded.snapshot)))) {
+        wireCache = null;
+        const recoveryRequest = ++nextPhotoRequest.current;
+        setSnapshot(previous => previous.compactRecovery
+          ? (previous.fresh ? { ...previous, fresh: false } : previous)
+          : { ...previous, fresh: false, photoPending: true, photoRequest: recoveryRequest, compactRecovery: true });
+        return;
+      }
+      wireCache = decoded.cache;
+      const next = normalizeSnapshotResponse(decoded.snapshot);
       setSnapshot(previous => {
         if (!next || typeof next !== 'object' || typeof next.allowOpenAiFallback !== 'boolean' || previous.conflict) {
           return { ...previous, fresh: false };
         }
         const parsed = parseConsentRevision(next.fallbackConsentRevision);
         // A partial photo hint cannot be confirmed by an incomplete snapshot.
-        if (previous.photoPending && (!parsed || !Array.isArray(next.photosList)
-          || typeof next.slideshowRevision !== 'string' || !next.slideshowRevision
-          || !['activePhoto', 'activeSecondPhoto'].every(key => Object.hasOwn(syncedState ?? {}, key))
-          || !['layout', 'primary', 'secondary', 'crop', 'context']
-            .every(key => Object.hasOwn(syncedState?.currentFrame ?? {}, key)))) {
+        if (previous.photoPending && !hasCompletePhotoSnapshot(decoded.snapshot)) {
           return { ...previous, fresh: false };
         }
         if (!parsed) {
@@ -146,13 +170,14 @@ function App() {
           fresh: true,
           epoch: parsed.epoch,
           photoPending: awaitingRequest,
-          photoRequest: awaitingRequest ? previous.photoRequest : null
+          photoRequest: awaitingRequest ? previous.photoRequest : null,
+          compactRecovery: awaitingRequest && previous.compactRecovery
         };
       });
     });
 
     // ponytail: split-frame changes arrive together in the canonical state sync.
-    const handlePhotoUpdate = photo => setSnapshot(previous => ({
+    const handlePhotoUpdate = photo => setSnapshot(previous => previous.compactRecovery ? previous : ({
       ...previous, value: applyPhotoUpdate(previous.value, photo),
       photoPending: previous.photoPending || photoHintChangesAuthority(previous.value, photo)
     }));
@@ -180,11 +205,12 @@ function App() {
   // ponytail: request the existing socket snapshot without interrupting a Picker session.
   useEffect(() => {
     if (!photoPending || !connected || (deviceMode !== 'remote' && photoRequest == null)) return undefined;
-    const timer = setTimeout(() => {
-      if (socket.connected) socket.emit('request-state-sync', photoRequest);
-    }, 1000);
-    return () => clearTimeout(timer);
-  }, [deviceMode, photoPending, photoRequest, connected]);
+    // ponytail: a rate-limited read keeps an unattended TV recoverable without replaying actions.
+    const request = () => { if (socket.connected) socket.emit('request-state-sync', photoRequest); };
+    const first = setTimeout(request, 1000);
+    const retry = compactRecovery ? setInterval(request, 30000) : null;
+    return () => { clearTimeout(first); if (retry !== null) clearInterval(retry); };
+  }, [deviceMode, photoPending, photoRequest, connected, compactRecovery]);
 
   // Expose state for testing
   useEffect(() => {

@@ -129,6 +129,41 @@ export const normalizeSnapshotResponse = (response) => (
   normalizeSnapshot(/** @type {ClientSnapshot|null|undefined} */ (response?.state || response))
 );
 
+// Reuse only the last authoritative list carrying this exact server revision.
+export function decodeCompactSnapshot(cache, packet) {
+  const refresh = { cache: null, snapshot: null, needsRefresh: true };
+  if (!packet || typeof packet !== 'object' || Array.isArray(packet)) {
+    return cache ? refresh : { cache: null, snapshot: packet, needsRefresh: false };
+  }
+  const hasList = Array.isArray(packet.photosList);
+  const hasRevision = Object.hasOwn(packet, 'photoListRevision');
+  const hasMarker = Object.hasOwn(packet, 'photoListUnchanged');
+  const frame = packet.currentFrame;
+  // A versioned update must not silently remove fields from the last full observation.
+  if (cache && hasRevision && (cache.keys.some(key => !Object.hasOwn(packet, key))
+    || cache.frameKeys.some(key => !frame || typeof frame !== 'object' || !Object.hasOwn(frame, key)))) return refresh;
+  if (packet.photoListUnchanged === true) {
+    if (Object.hasOwn(packet, 'photosList') || !cache || packet.photoListRevision !== cache.revision) {
+      return refresh;
+    }
+    const snapshot = { ...packet, photosList: cache.photosList };
+    delete snapshot.photoListRevision;
+    delete snapshot.photoListUnchanged;
+    return { cache, snapshot, needsRefresh: false };
+  }
+  if (hasMarker || (hasRevision && (!hasList || typeof packet.photoListRevision !== 'string' || !packet.photoListRevision))
+    || (cache && !hasList)) return refresh;
+  const nextCache = hasList && hasRevision ? {
+    revision: packet.photoListRevision, photosList: packet.photosList,
+    keys: Object.keys(packet).filter(key => key !== 'photosList' && key !== 'photoListRevision'),
+    frameKeys: packet.currentFrame && typeof packet.currentFrame === 'object' ? Object.keys(packet.currentFrame) : []
+  } : null;
+  const snapshot = { ...packet };
+  delete snapshot.photoListRevision;
+  delete snapshot.photoListUnchanged;
+  return { cache: nextCache, snapshot, needsRefresh: false };
+}
+
 /**
  * Apply the primary photo-update without mutating the received snapshot.
  * Secondary photos are updated by the canonical state-sync snapshot.

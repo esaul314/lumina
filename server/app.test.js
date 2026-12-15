@@ -100,6 +100,7 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
     './domain/manualFeedIdentity.js': require('./domain/manualFeedIdentity.js'),
     './domain/googlePhotoProxy.js': require('./domain/googlePhotoProxy.js'),
     './domain/occurrenceCuration.js': require('./domain/occurrenceCuration.js'),
+    './statePublisher.js': require('./statePublisher.js'),
     './domain/snapshot.js': { syncLegacySnapshot: (...args) => effects.push(['snapshot', ...args]), publicSnapshot: require('./domain/snapshot.js').publicSnapshot },
     './runtime/writerOwnership.js': { acquireWriterOwnership: writerOwner },
     './runtime/occurrencePublication.js': require('./runtime/occurrencePublication.js'),
@@ -978,7 +979,7 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
     name => ['./services/googlePhotos.js', './services/system.js'].includes(name) ? {} : createRequire(socketsFile)(name), socketConsole);
   let connection;
   const listeners = new Map(), socketEvents = [];
-  sockets.exports({ ...h.captured.sockets, io: { on: (_event, callback) => { connection = callback; }, emit() {} },
+  sockets.exports({ ...h.captured.sockets, statePublisher: undefined, io: { on: (_event, callback) => { connection = callback; }, emit() {} },
     dispatchCommand: dispatcher.dispatchCommand, broadcastStateSync: dispatcher.broadcastStateSync });
   connection({ id: 'badge-fixture', on: (event, listener) => listeners.set(event, listener), emit: (...args) => socketEvents.push(args) });
   server = http.createServer(app);
@@ -1059,7 +1060,7 @@ test('retired Vision socket update is ignored while guarded REST model remains u
     sockets, name => name === './services/system.js' ? {} : require('node:module').createRequire(socketFile)(name), quiet);
   const server = http.createServer(), io = new Server(server);
   const dispatcher = require('./domain/dispatch.js').createDomainDispatcher(f.h.captured.domain);
-  sockets.exports({ ...f.h.captured.sockets, io, dispatchCommand: dispatcher.dispatchCommand,
+  sockets.exports({ ...f.h.captured.sockets, io, statePublisher: undefined, dispatchCommand: dispatcher.dispatchCommand,
     broadcastStateSync: dispatcher.broadcastStateSync });
   io.on('connection', socket => socket.on('fixture-barrier', ack => setImmediate(ack)));
   let client;
@@ -2849,8 +2850,13 @@ test('Socket.IO revoke and denied re-enable invalidate pending fallback transfer
     f.h.state.visionConfig = {apiUrl:`${base}/primary`,model:'fixture-vl',fallbackUrl:`${base}/fallback`,
       apiKey:'SYNTHETIC_PRIMARY',fallbackApiKey:'SYNTHETIC_FALLBACK', extra:'SYNTHETIC_UNKNOWN'};
     f.h.state.allowOpenAiFallback = true;
-    const dispatcher = require('./domain/dispatch.js').createDomainDispatcher({ ...f.h.captured.domain, io });
-    sockets.exports({...f.h.captured.sockets, io, dispatchCommand:dispatcher.dispatchCommand, broadcastStateSync:dispatcher.broadcastStateSync});
+    const publisher = require('./statePublisher.js').createStatePublisher({io,
+      readSnapshot:()=>require('./domain/snapshot.js').publicSnapshot(f.h.state)});
+    const dispatcher = require('./domain/dispatch.js').createDomainDispatcher({
+      ...f.h.captured.domain, io, publishSnapshot:publisher.broadcast
+    });
+    sockets.exports({...f.h.captured.sockets, io, statePublisher:publisher,
+      dispatchCommand:dispatcher.dispatchCommand, broadcastStateSync:dispatcher.broadcastStateSync});
     client = connect(`http://127.0.0.1:${transport.address().port}`, {transports:['websocket'],reconnection:false});
     const initial = await new Promise((resolve,reject) => { client.once('state-sync',resolve); client.once('connect_error',reject); });
     assert.doesNotMatch(JSON.stringify(initial), /SYNTHETIC_|127\.0\.0\.1/);
@@ -3025,7 +3031,7 @@ test('unauthenticated fallback enables fail closed across HTTP and socket transp
     const dispatcher = require('./domain/dispatch.js').createDomainDispatcher(f.h.captured.domain);
     {
       const server = http.createServer(), io = new Server(server); servers.push({server, io});
-      sockets.exports({ ...f.h.captured.sockets, io, dispatchCommand: dispatcher.dispatchCommand,
+      sockets.exports({ ...f.h.captured.sockets, io, statePublisher: undefined, dispatchCommand: dispatcher.dispatchCommand,
         broadcastStateSync: dispatcher.broadcastStateSync });
       io.on('connection', socket => socket.on('fixture-barrier', ack => setImmediate(ack)));
       await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -3858,7 +3864,8 @@ test('isolated app holder fences a second app through shutdown', { skip: !proces
   await new Promise(resolve => app.server.listen(0, resolve));
   const response = await fetch('http://127.0.0.1:' + app.server.address().port + '/api/admin/manual-feeds');
   assert.equal(response.status, 200);
-  assert.equal(fs.statSync(path.join(manualDir, 'manual-feeds.sqlite3')).mode & 0o077, 0);
+  assert.equal(fs.existsSync(path.join(manualDir, 'manual-feeds.sqlite3')), false,
+    'reading an absent feed catalog must not create a database');
   assert.throws(() => fixture().exports.createApplication(), /ownership unavailable/);
   assert.equal(reads, 1, 'second app must fail before reading its snapshot');
   const unguarded = appFixture('production', { snapshotLoader: () => {
