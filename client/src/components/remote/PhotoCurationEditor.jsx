@@ -171,7 +171,7 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
           {saving ? 'Saving…' : quickLabel}
         </button>
       </div>}
-      {saved?.editable && !unavailable && <small>{saved.owner === 'google' ? 'Saved in Lumina’s Google cache' : 'All matching local copies'} · 1 bans playback.</small>}
+      {saved?.editable && !unavailable && <small>{saved.owner === 'google' ? 'Saved in Lumina’s Google cache' : 'All matching local copies'} · 1 bans playback. A score alone does not prevent Lumina’s routine age and size cleanup; open the image and save it as Permanent to protect it.</small>}
       <div role="status" aria-live="polite" className="photo-comment-status">{unavailable && status === unavailable.reason ? '' : status}</div>
       {unavailable&&<p role="alert">{unavailable.reason || 'This photo is read-only in quick rating.'}</p>}
       {otherDraft&&<p role="alert">Other edits are retained in the inspector; review them before a quick save.</p>}
@@ -185,7 +185,7 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
       <div id={`${id}-fields`}>
         {saved?.owner === 'google'
           ? <p>Saving updates this retained Google cache item in Lumina—not Google Photos. A rating alone does not prevent normal cleanup.</p>
-          : compactDeck ? <p>Saving updates all local copies with this URL. Eligible Google photos save only in Lumina’s cache; other external or mixed sources are read-only.</p>
+          : compactDeck ? <p>Saving updates all local copies with this URL. Eligible Google photos save only in Lumina’s cache; other external or mixed sources are read-only. A rating alone does not prevent normal cleanup.</p>
             : <p>Saving updates all matching local copies, or one eligible retained Google cache item in Lumina—not Google Photos. Other external or mixed sources remain read-only. A rating alone does not prevent normal cleanup.</p>}
         {!compactDeck && <p>Up to 16 session drafts survive Gallery, Direct Control and Rating Deck navigation; reload clears them.</p>}
         {saved&&!saved.editable&&<p role="alert">{saved.reason}</p>}
