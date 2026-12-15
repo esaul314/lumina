@@ -54,6 +54,7 @@ function createApplication() {
     isTimeInSchedule
   } = require('./domain/selectors.js');
   const { syncLegacySnapshot, publicSnapshot } = require('./domain/snapshot.js');
+  const { createStatePublisher } = require('./statePublisher.js');
   const { createActiveFeedRuntime, splitCategorySelection } = require('./runtime/activeFeed.js');
   const { createPoolScheduleRuntime } = require('./runtime/poolSchedule.js');
   const { createEnvironmentRefreshRuntime } = require('./runtime/environmentRefresh.js');
@@ -188,6 +189,7 @@ function createApplication() {
     allowRequest: (req, done) => done(null, access.allows(req))
   });
   io.engine.use(access.middleware);
+  const statePublisher = createStatePublisher({ io, readSnapshot: () => publicSnapshot(screensaverState) });
 
   app.use(access.middleware);
   app.use(express.json());
@@ -647,7 +649,7 @@ function createApplication() {
   // Subprocess State Management helpers for Sockets
   function emitStateSync() {
     syncLegacySnapshot(screensaverState, curatedCollections, getRuntimeContext());
-    io.emit('state-sync', publicSnapshot(screensaverState));
+    statePublisher.broadcast(publicSnapshot(screensaverState));
   }
 
   const environmentRefreshRuntime = createEnvironmentRefreshRuntime({
@@ -682,7 +684,7 @@ function createApplication() {
     const flags = { screensaverActive: screensaverState.screensaverActive, browserRunning, manualOverride };
     Object.assign(screensaverState, flags);
     screensaverState.runtime = { ...screensaverState.runtime, ...flags };
-    io.emit('state-sync', publicSnapshot(screensaverState));
+    statePublisher.broadcast(publicSnapshot(screensaverState));
   }
 
   const kioskControlRuntime = createKioskControlRuntime({
@@ -860,6 +862,7 @@ function createApplication() {
     persistDisplayPreference: persistStrictSettings,
     persistEnvVars,
     io,
+    publishSnapshot: statePublisher.broadcast,
     getRuntimeContext,
     launchKioskBrowser: kioskControlRuntime.launchKioskBrowser,
     killKioskBrowser: kioskControlRuntime.killKioskBrowser,
@@ -977,7 +980,7 @@ function createApplication() {
       return publishOccurrenceCuration({state:screensaverState,collections:curatedCollections,
         context:getRuntimeContext({readOnly:true}),request,
         commit:payload => commitOccurrenceCuration({...curationContext(payload.url),savedExpected},payload),
-        emit:(event,payload) => io.emit(event,payload)});
+        emit:(event,payload) => event === 'state-sync' ? statePublisher.broadcast(payload) : io.emit(event,payload)});
     },
     readPhotoCuration: (/** @type {string} */ url, recovery = false, allowGoogle = false) =>
       allowGoogle && !recovery && googlePhotos.isGooglePhotoProxyUrl(url)
@@ -1014,7 +1017,8 @@ function createApplication() {
     io,
     port: PORT,
     dispatchCommand: dispatchRemoteCommand,
-    broadcastStateSync
+    broadcastStateSync,
+    statePublisher
   });
   require('./sockets.js')({
     io,
@@ -1023,6 +1027,7 @@ function createApplication() {
     port: PORT,
     dispatchCommand: dispatchRemoteCommand,
     broadcastStateSync,
+    statePublisher,
     getLatestJobs: () => [
     recrawlJobService.getLatestJob(),
     visionAnalysisJobService.getLatestJob()

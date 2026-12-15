@@ -61,6 +61,7 @@ const PHOTO_EDIT_COMMANDS = new Set(['rate-photo', 'set-photo-crop', 'set-photo-
  * @property {PayloadAdapter<ExternalPhotoMetadataPayload>} [persistExternalPhotoEdit]
  * @property {(entries: Record<string, unknown>) => unknown} persistEnvVars
  * @property {{emit: (event: 'photo-update' | 'state-sync', payload: import('./types').FeedPhoto | LegacyState | null) => unknown}} io
+ * @property {(snapshot: LegacyState) => unknown} [publishSnapshot]
  * @property {((options?: {readOnly?:boolean, requestedCategories?:unknown}) => RuntimeOverrides)} [getRuntimeContext]
  * @property {(() => unknown)} [launchKioskBrowser]
  * @property {(() => unknown)} [killKioskBrowser]
@@ -291,6 +292,7 @@ function createDomainDispatcher({
   getDisplayContext,
   persistEnvVars,
   io,
+  publishSnapshot = snapshot => io.emit('state-sync', snapshot),
   getRuntimeContext = () => ({}),
   launchKioskBrowser,
   killKioskBrowser,
@@ -322,7 +324,7 @@ function createDomainDispatcher({
 
   function broadcastStateSync(options) {
     refreshSnapshot(options);
-    io.emit('state-sync', publicSnapshot(state));
+    publishSnapshot(publicSnapshot(state));
   }
 
   /**
@@ -377,7 +379,7 @@ function createDomainDispatcher({
   });
   const emitEvents = createEventEmitter(eventHandlers);
   const emitCurationEvents = createEventEmitter(createEventHandlers({state,io,
-    broadcastStateSync: () => { io.emit('state-sync',publicSnapshot(state)); }}));
+    broadcastStateSync: () => { publishSnapshot(publicSnapshot(state)); }}));
 
   /**
    * Reduce -> apply snapshot -> await effects in order -> emit events, except
@@ -426,7 +428,7 @@ function createDomainDispatcher({
           ...(typeof manualOverride === 'boolean' ? { manualOverride } : {}) };
         Object.assign(state, flags);
         state.runtime = { ...normalizeRecord(state.runtime), ...flags };
-        io.emit('state-sync', publicSnapshot(state));
+        publishSnapshot(publicSnapshot(state));
       }
       return { displayIntent: true, effectResults: [{ effect, value }] };
     }

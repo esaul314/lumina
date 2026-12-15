@@ -292,6 +292,7 @@ module.exports = function configureRoutes({
   now = Date.now,
   dispatchCommand,
   broadcastStateSync,
+  statePublisher,
   readPhotoComment,
   readPhotoCommentForReview,
   readPhotoCommentKeysForReview,
@@ -332,7 +333,8 @@ module.exports = function configureRoutes({
       broadcastStateSync(options);
       return;
     }
-    io.emit('state-sync', publicSnapshot(state));
+    if (statePublisher) statePublisher.broadcast(publicSnapshot(state));
+    else io.emit('state-sync', publicSnapshot(state));
   };
   const requireDispatcher = (res, message = 'Dispatcher unavailable.') => {
     if (typeof dispatchCommand === 'function') {
@@ -1860,7 +1862,8 @@ module.exports = function configureRoutes({
       if (!socket?.connected) return createRouteFailure(409, 'Slideshow session or selection changed.');
       if (state.slideshowRevision !== expectedRevision) {
         // A failed broadcast can reach some clients before throwing; resync only this timer.
-        socket.emit('state-sync', publicSnapshot(state));
+        if (statePublisher) statePublisher.send(socket);
+        else socket.emit('state-sync', publicSnapshot(state));
         return createRouteFailure(409, 'Slideshow session or selection changed.');
       }
       // Consume before dispatch, including no-ops; publish the replacement so the timer can rearm.
