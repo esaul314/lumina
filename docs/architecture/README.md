@@ -269,6 +269,27 @@ cross-file transaction; independent or older writers remain outside the
 cooperating-writer boundary. No new service, registry or runtime layer is
 justified. The socket registration cleanup was delivered in 1.1.219.
 
+### Source-backed sweep through frontend 1.1.251
+
+This bounded comparison covered the current Google-cache curation, manual-feed,
+socket observation and batch-report boundaries. It is not a whole-repository
+audit or a real-provider/physical-display test.
+
+For eligible Google-cache curation, the command shell invokes the existing
+Google adapter through a callback supplied by composition. The adapter checks
+the current observation and updates the local cache before the shell applies
+runtime state. The current component view shows that dependency; it neither
+writes to Google Photos nor establishes a cross-process compare-and-swap.
+
+Batch recovery reports can remain in browser session storage or be explicitly
+downloaded as a user-controlled JSON file. The file can contain private image
+URLs, titles and edit outcomes. Opening a report does not replay edits; it is
+neither an automatic backup nor durable photo identity.
+
+The manual-feed store, requester-only socket snapshots and source owners remain
+within existing boundaries. Snapshot ordering and cross-file updates are not
+global transactions; independent writers remain outside these checks.
+
 ## Repeat the source-backed sweep
 
 Revisit the source, ownership, effects and failure paths against this record and
