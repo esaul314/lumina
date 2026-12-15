@@ -440,9 +440,9 @@ function createApplication() {
     };
     readManualProjection = selectedIds => {
       try {
-        // Preserve lazy creation: an empty configured directory is not a store.
-        if (!manualFeedStore && !fs.existsSync(path.join(manualDirectory, 'manual-feeds.sqlite3'))) return { collections: {} };
-        return getManualFeedOwner().playbackSnapshot(selectedIds);
+        // ponytail: playback observation must not initialize a store.
+        const current = getManualFeedOwner({ existingOnly: true });
+        return current ? current.playbackSnapshot(selectedIds) : { collections: {} };
       } catch {
         return { collections: {} };
       }
