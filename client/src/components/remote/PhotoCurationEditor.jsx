@@ -150,8 +150,11 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
       || entry?.occurrence?.dirty || entry?.occurrence?.uncertain || entry?.occurrence?.busy);
     const quickEditable=editable && !otherDraft, quickRetry=retryOriginal && !otherDraft;
     const ratingDraft=Boolean(entry && Object.hasOwn(entry.draft,'rating'));
+    const observation=entry?.latest ?? saved;
+    const unavailable=observation && !observation.editable ? observation : null;
+    const hideControls=Boolean(unavailable && !dirty);
     return <section className="gallery-quick-rating" aria-label="Quick photo rating">
-      <div className="gallery-quick-controls">
+      {!hideControls && <div className="gallery-quick-controls">
         <label htmlFor={`${id}-quick-rating`}>Score</label>
         <select id={`${id}-quick-rating`} value={value('rating')} disabled={!quickEditable||saving}
           onChange={event=>update({type:'edit',field:'rating',value:event.target.value})}>
@@ -160,12 +163,12 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
         <button type="button" className="remote-btn" disabled={busy||(!quickEditable&&!quickRetry)||!ratingDraft} onClick={save}>
           {quickRetry ? 'Retry save' : 'Save'}
         </button>
-      </div>
-      <small>All matching local copies · 1 bans playback.</small>
-      <div role="status" aria-live="polite" className="photo-comment-status">{status}</div>
-      {saved&&!saved.editable&&<p role="alert">{saved.reason}</p>}
+      </div>}
+      {saved?.editable && !unavailable && <small>All matching local copies · 1 bans playback.</small>}
+      <div role="status" aria-live="polite" className="photo-comment-status">{unavailable && status === unavailable.reason ? '' : status}</div>
+      {unavailable&&<p role="alert">{unavailable.reason || 'This photo is read-only in quick rating.'}</p>}
       {otherDraft&&<p role="alert">Other edits are retained in the inspector; review them before a quick save.</p>}
-      {(otherDraft||entry?.latest||entry?.uncertain||entry?.error||blocked)&&<button type="button" className="remote-btn" onClick={onReview}>Review in inspector</button>}
+      {(unavailable||otherDraft||entry?.latest||entry?.uncertain||entry?.error||blocked)&&<button type="button" className="remote-btn" onClick={onReview}>Review in inspector</button>}
     </section>;
   }
   return <section aria-label="Single-image curation">
