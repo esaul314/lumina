@@ -29,7 +29,7 @@ function createApplication() {
 
   // Modular config and service imports
   const { screensaverState, buildFeedConfigsFromKeywords } = require('./config/state.js');
-  const { defaultCuratedCollections, saveCuratedCollections } = require('./config/collections.js');
+  const { defaultCuratedCollections, saveCuratedCollections: writeCuratedCollections } = require('./config/collections.js');
   const { loadCollectionsSnapshot, createInitialCollectionsSnapshot, readPhotoCuration, isValidLocalReferenceTree, isSafeCrawlSnapshot, hasDuplicateCollectionUrls, commitPhotoCuration, commitOccurrenceCuration, prepareLocalReference, occurrenceRuntimeFeeds } = require('./config/collectionsCodec.js');
   const { publishOccurrenceCuration, readOccurrenceView } = require('./runtime/occurrencePublication.js');
   const {
@@ -228,9 +228,18 @@ function createApplication() {
     buildFeedConfigsFromKeywords
   });
   let curatedCollections = loadedCollectionsSnapshot.collections;
+  // ponytail: this lifetime cannot safely save a fallback snapshot over a repaired file.
+  const collectionLoadFailed = Object.prototype.hasOwnProperty.call(loadedCollectionsSnapshot, 'parseError');
+  const requireLoadedCollection = () => {
+    if (collectionLoadFailed) throw new Error('Saved collection did not load. Resolve the load problem and restart Lumina before editing.');
+  };
+  const saveCuratedCollections = (collections, state, options = {}) => {
+    requireLoadedCollection();
+    return writeCuratedCollections(collections, state, options);
+  };
 
-  if (loadedCollectionsSnapshot.parseError) {
-    console.error('Failed to parse curated_collections.json, falling back to normalized defaults.');
+  if (collectionLoadFailed) {
+    console.error('Saved collection failed to load. Local collection saves are blocked until the load problem is resolved and Lumina restarts.');
   } else if (!loadedCollectionsSnapshot.needsInitialFile) {
     console.log('Successfully loaded persisted curated collections from file!');
   }
@@ -354,6 +363,7 @@ function createApplication() {
           // full saved/runtime comparison; its public row list is bounded to 20.
           return view.editable;
         }, confirmLocalCollection: () => localCollectionMatchesDisk(), confirmLocalMissing: reference => {
+          if (collectionLoadFailed) return false;
           const options = {jsonPath,collections:curatedCollections,normalizeFeeds:normalizeLocalFeeds};
           const {snapshot} = readPhotoCuration({...options,url:'__local_missing_reference_check__'});
           const runtime = occurrenceRuntimeFeeds(options.collections,options.normalizeFeeds);
@@ -392,7 +402,7 @@ function createApplication() {
             try { google = { status: 'available', items: googlePhotos.getCachedMediaItemsForIdentity({ preserveMembership, includeSourceAliases }) }; }
             catch { /* unavailable is explicit to the resolver */ }
           }
-          return { local: { status: 'available', collections: curatedCollections }, google };
+          return { local: collectionLoadFailed ? { status: 'unavailable' } : { status: 'available', collections: curatedCollections }, google };
         } });
         owner.prepareLocalSelection = selection => {
           if (!selection || typeof selection.scope !== 'string' || !selection.scope.startsWith('local:')
@@ -716,6 +726,7 @@ function createApplication() {
     return {
       weather: serverWeatherData,
       ...kioskControlRuntime.getRuntimeContext(),
+      collectionLoadFailed,
       externalCollections: getExternalCollections(cacheOptions)
     };
   }
@@ -789,6 +800,7 @@ function createApplication() {
     [category, tagPhotosWithKeywords(rows, category === 'Cosmic Space')]));
   // ponytail: reuse the existing local-owner comparison for private Picker review.
   const localCollectionMatchesDisk = () => {
+    if (collectionLoadFailed) return false;
     const options = {jsonPath,collections:curatedCollections,normalizeFeeds:normalizeLocalFeeds};
     const {snapshot} = readPhotoCuration({...options,url:'__local_collection_check__'});
     const runtime = occurrenceRuntimeFeeds(options.collections,options.normalizeFeeds);
@@ -822,12 +834,15 @@ function createApplication() {
     observation.snapshot = JSON.stringify(row);
     observation.committed = {revision:payload.expected.revision, signature:JSON.stringify({expected:payload.expected, patch:payload.patch})};
   };
-  const curationContext = (url, {recovery = false, localReferenceOnly = false} = {}) => ({jsonPath, collections:curatedCollections, state:screensaverState, normalizeFeeds:normalizeLocalFeeds,
-    batchUndoEnabled:Boolean(lockPath), recovery, recoveryGeneration:recovery ? recoveryGeneration(url) : undefined,
-    // Recovery cannot treat an unreadable or deduplicated provider cache as proof of sole ownership.
-    externalCollections:localReferenceOnly ? {} : {'Google Photos':recovery ? googleOwnersForUrl(url,googlePhotos.getCachedMediaItemsForIdentity({includeSourceAliases:true}))
-      : googlePhotos.getCachedMediaItems({readOnly:true, includeUnavailable:true})},
-    googleProxy:!localReferenceOnly && googlePhotos.isGooglePhotoProxyUrl(url)});
+  const curationContext = (url, {recovery = false, localReferenceOnly = false} = {}) => {
+    requireLoadedCollection();
+    return {jsonPath, collections:curatedCollections, state:screensaverState, normalizeFeeds:normalizeLocalFeeds,
+      batchUndoEnabled:Boolean(lockPath), recovery, recoveryGeneration:recovery ? recoveryGeneration(url) : undefined,
+      // Recovery cannot treat an unreadable or deduplicated provider cache as proof of sole ownership.
+      externalCollections:localReferenceOnly ? {} : {'Google Photos':recovery ? googleOwnersForUrl(url,googlePhotos.getCachedMediaItemsForIdentity({includeSourceAliases:true}))
+        : googlePhotos.getCachedMediaItems({readOnly:true, includeUnavailable:true})},
+      googleProxy:!localReferenceOnly && googlePhotos.isGooglePhotoProxyUrl(url)};
+  };
   // Google edits remain local to the cache; URL aliases are possible owners, not identity proof.
   const readGooglePhotoCuration = url => {
     const local = readPhotoCuration({...curationContext(url,{localReferenceOnly:true}),url});
@@ -907,6 +922,7 @@ function createApplication() {
     onRecoveryCommitted: rememberRecoveryCommit,
     onBrokenPhotoReport: url => { recoveryGenerations.delete(url); },
     savePhotoComment: ({ url, comment, expected }) => {
+      requireLoadedCollection();
       const photo = getPhotoByUrl(curatedCollections, url, { 'Google Photos': googlePhotos.getCachedMediaItems({ readOnly: true, includeUnavailable: true }) });
       if (!photo) throw new Error('Photo identity no longer available.');
       return photoComments.write(photo, comment, expected);

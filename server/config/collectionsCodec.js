@@ -355,20 +355,9 @@ function createInitialCollectionsSnapshot(jsonPath, snapshot, fsImpl = fs) {
   writeCollectionsFile(jsonPath, serialized, fsImpl, { createOnly: true });
 }
 
-function loadCollectionsSnapshot({ jsonPath, defaultCollections, defaultState, buildFeedConfigsFromKeywords }) {
-  if (!fs.existsSync(jsonPath)) {
-    const snapshot = normalizePersistedSnapshot({}, {
-      defaultCollections,
-      defaultState,
-      buildFeedConfigsFromKeywords
-    });
-
-    // ponytail: construction is read-only; the bound owner publishes defaults.
-    return { ...snapshot, needsInitialFile: true };
-  }
-
+function loadCollectionsSnapshot({ jsonPath, defaultCollections, defaultState, buildFeedConfigsFromKeywords, fsImpl = fs }) {
   try {
-    const rawData = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+    const rawData = JSON.parse(fsImpl.readFileSync(jsonPath, 'utf8'));
     const snapshot = normalizePersistedSnapshot(rawData, {
       defaultCollections,
       defaultState,
@@ -377,14 +366,18 @@ function loadCollectionsSnapshot({ jsonPath, defaultCollections, defaultState, b
     // ponytail: normalize the runtime view without rewriting an existing file.
     return snapshot;
   } catch (error) {
-    return {
-      ...normalizePersistedSnapshot({}, {
-        defaultCollections,
-        defaultState,
-        buildFeedConfigsFromKeywords
-      }),
-      parseError: error
-    };
+    let missing = false;
+    if (error?.code === 'ENOENT') {
+      try { fsImpl.lstatSync(jsonPath); }
+      catch (statError) { missing = statError?.code === 'ENOENT'; }
+    }
+    const fallback = normalizePersistedSnapshot({}, {
+      defaultCollections,
+      defaultState,
+      buildFeedConfigsFromKeywords
+    });
+    // ponytail: only a genuinely absent file is eligible for first-run creation.
+    return missing ? { ...fallback, needsInitialFile: true } : { ...fallback, parseError: error };
   }
 }
 
