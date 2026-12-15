@@ -131,6 +131,14 @@ test('managed launcher handoff detects the default unit when XDG_CONFIG_HOME dif
   assert.equal(fs.existsSync(f.controlLog), false);
 });
 
+test('managed launcher handoff tolerates an unset home without a known unit', t => {
+  const f = fixture(t);
+  const result = f.run('launch.sh', { HOME: '', XDG_CONFIG_HOME: '' });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /already listening on port 5000/);
+  assert.equal(fs.existsSync(f.controlLog), false);
+});
+
 test('managed launcher handoff fails closed if the service invocation cannot be checked', t => {
   const f = fixture(t);
   const result = f.run('launch.sh', { LUMINA_TEST_SERVICE: 'present', INVOCATION_ID: 'unknown', LUMINA_TEST_INVOCATION_FAIL: '1' });

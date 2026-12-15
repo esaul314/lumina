@@ -9,12 +9,14 @@ cd "$(dirname "$0")"
 
 # ponytail: the installed service already owns the launch configuration.
 if [[ -z "${LUMINA_MANUAL_FEEDS_DIR:-}" || -z "${LUMINA_WRITER_LOCK_FILE:-}" ]]; then
-  unit_file="${XDG_CONFIG_HOME:-${HOME:-}/.config}/systemd/user/lumina.service"
+  config_home="${XDG_CONFIG_HOME:-${HOME:+$HOME/.config}}"
   service_dir=""
   if command -v systemctl >/dev/null 2>&1; then
     service_dir="$(systemctl --user show lumina.service -p WorkingDirectory --value 2>/dev/null)" || service_dir=""
   fi
-  if [[ -z "$service_dir" && ( -e "$unit_file" || -e "${HOME:-}/.config/systemd/user/lumina.service" ) ]]; then
+  if [[ -z "$service_dir" ]] &&
+     { [[ -n "$config_home" && -e "$config_home/systemd/user/lumina.service" ]] ||
+       [[ -n "${HOME:-}" && -e "$HOME/.config/systemd/user/lumina.service" ]]; }; then
     echo "Cannot determine the installed Lumina service; refusing an unmanaged launch." >&2
     exit 1
   fi
