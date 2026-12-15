@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatCacheSummary, formatReferenceSummary, readReferenceSummary } from './src/state/manualFeedSummary.js';
+import { formatCacheSummary, formatReferenceSummary, readReferenceSummary, encodeManualFeedRetry, decodeManualFeedRetry } from './src/state/manualFeedSummary.js';
 
 const base = {resolved:3,count:3,missing:0,ambiguous:0,unavailable:0,visibleCount:2,
   exclusionReasons:{rating:1},scheduledCount:1};
@@ -83,4 +83,33 @@ test('rejects malformed members, duplicate references and inconsistent visibilit
 test('keeps an invalid schedule separate from an invalid reference response', () => {
   [-1,2,'1'].forEach(scheduledCount =>
     assert.throws(() => readReferenceSummary({...referenceResponse(),scheduledCount}, 'feed'), /Schedule unavailable/));
+});
+
+test('a saved create retry retains only the bounded exact request', () => {
+  const payload={requestId:'75f2a975-826c-4cb2-8813-f30c94ff7031',name:'Fixture feed',
+    members:[{source:'google',id:'synthetic-google'},{source:'local',id:'synthetic-local'}],expected:'epoch:1:1.'+'a'.repeat(64)};
+  const before=structuredClone(payload), encoded=encodeManualFeedRetry(payload);
+  assert.deepEqual(decodeManualFeedRetry(encoded),payload);
+  assert.deepEqual(payload,before);
+  assert.equal(JSON.parse(encoded).version,1);
+});
+
+test('a saved create retry refuses malformed, oversized or ambiguous records', () => {
+  const good={requestId:'75f2a975-826c-4cb2-8813-f30c94ff7031',name:'Fixture feed',
+    members:[{source:'google',id:'synthetic-google'}],expected:'epoch:1:1'};
+  const invalid=[
+    {...good,requestId:'not-a-uuid'}, {...good,name:' '}, {...good,name:'bad\nname'},
+    {...good,expected:''}, {...good,extra:'unexpected'},
+    {...good,members:[{source:'local',id:'synthetic-local'}],expected:'epoch:1:1.abcdef'},
+    {...good,members:[]}, {...good,members:[good.members[0],good.members[0]]},
+    {...good,members:[{source:'google',id:'synthetic',url:'not allowed'}]},
+    {...good,members:[{source:'other',id:'synthetic'}]}
+  ];
+  invalid.forEach(payload=>assert.throws(()=>encodeManualFeedRetry(payload),/retry/i));
+  const badLocal={...good,members:[{source:'local',id:'synthetic-local'}],expected:'epoch:bad'};
+  ['not json',JSON.stringify({version:2,payload:good}),JSON.stringify({version:1,payload:good,extra:true}),
+    JSON.stringify({version:1,payload:badLocal}),'x'.repeat(262145)]
+    .forEach(value=>assert.throws(()=>decodeManualFeedRetry(value),/retry/i));
+  assert.equal(decodeManualFeedRetry(encodeManualFeedRetry({...good,expected:'a'.repeat(256)})).expected.length,256);
+  assert.throws(()=>encodeManualFeedRetry({...good,expected:'a'.repeat(257)}),/retry/i);
 });

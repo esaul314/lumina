@@ -9,6 +9,37 @@ export const validStoredReferences = members => Array.isArray(members) && member
     && reference.id.trim() === reference.id)
   && new Set(members.map(({reference}) => JSON.stringify([reference.source,reference.id]))).size === members.length;
 
+// Optional tab-local recovery contains references, not photo bytes or an automatic action.
+export const manualFeedRetryKey = 'lumina.manualFeedCreateRetry.v1';
+const MAX_MANUAL_FEED_RETRY_LENGTH = 262144;
+const exactKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value)
+  && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value,key));
+const validRetryPayload = payload => exactKeys(payload,['requestId','name','members','expected'])
+  && typeof payload.requestId === 'string'
+  && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(payload.requestId)
+  && typeof payload.name === 'string' && payload.name.length > 0 && payload.name.length <= 80
+  && payload.name === payload.name.normalize('NFKC').trim() && !/[\p{Cc}]/u.test(payload.name)
+  && typeof payload.expected === 'string' && payload.expected.length > 0 && payload.expected.length <= 256
+  && Array.isArray(payload.members) && payload.members.every(member => exactKeys(member,['source','id']))
+  && validStoredReferences(payload.members.map(reference => ({reference})))
+  && (!payload.members.some(member => member.source === 'local')
+    || (payload.expected.lastIndexOf('.') > 0 && /^[a-f0-9]{64}$/.test(payload.expected.slice(payload.expected.lastIndexOf('.') + 1))));
+
+export const encodeManualFeedRetry = payload => {
+  if (!validRetryPayload(payload)) throw new Error('Saved retry unavailable.');
+  const encoded = JSON.stringify({version:1,payload});
+  if (encoded.length > MAX_MANUAL_FEED_RETRY_LENGTH) throw new Error('Saved retry unavailable.');
+  return encoded;
+};
+export const decodeManualFeedRetry = encoded => {
+  try {
+    if (typeof encoded !== 'string' || encoded.length > MAX_MANUAL_FEED_RETRY_LENGTH) throw new Error();
+    const record = JSON.parse(encoded);
+    if (exactKeys(record,['version','payload']) && record.version === 1 && validRetryPayload(record.payload)) return record.payload;
+  } catch { /* Malformed or unavailable storage is not a request. */ }
+  throw new Error('Saved retry unavailable.');
+};
+
 const validExclusionReasons = (value, expected) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.entries(value).every(([key,count]) => Object.hasOwn(exclusionLabels,key) && Number.isSafeInteger(count) && count > 0)
   && Object.values(value).reduce((total,count) => total + count,0) === expected;

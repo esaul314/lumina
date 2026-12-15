@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { formatCacheSummary, formatReferenceSummary, readReferenceSummary, validStoredReferences } from '../../state/manualFeedSummary.js';
+import { formatCacheSummary, formatReferenceSummary, readReferenceSummary, validStoredReferences, manualFeedRetryKey, encodeManualFeedRetry, decodeManualFeedRetry } from '../../state/manualFeedSummary.js';
 
 const endpoint = '/api/admin/manual-feeds';
 const selectionKey = items => JSON.stringify(items.map(({ observedScopeId, url }) => [observedScopeId, url]));
@@ -750,6 +750,7 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
   const catalogRequest = useRef(0);
   const [name, setName] = useState('');
   const [state, setState] = useState({ kind: 'idle' });
+  const [retryNotice, setRetryNotice] = useState('');
   const key = selectionKey(items), currentKey = useRef(key), busy = useRef(false), localPreparation = useRef(null);
   const activeRef = useRef(active), selectionEpoch = useRef(0), localChoiceRef = useRef({choice:null});
   if (currentKey.current !== key || activeRef.current !== active) selectionEpoch.current++;
@@ -774,7 +775,13 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
   };
   useEffect(() => {
     const controller = new AbortController();
-    readCatalog(controller.signal).then(setCatalog).catch(() => {
+    readCatalog(controller.signal).then(next => {
+      setCatalog(next);
+      if (!next) {
+        try { if (sessionStorage.getItem(manualFeedRetryKey) !== null) setCatalogError(true); }
+        catch { /* No accessible tab record to clear. */ }
+      }
+    }).catch(() => {
       if (!controller.signal.aborted) setCatalogError(true);
     });
     return () => { controller.abort(); localPreparation.current?.abort(); };
@@ -794,9 +801,18 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
       if (request === catalogRequest.current) setCatalogRevision(++catalogRequest.current);
     }
   };
+  const clearSavedRetry = () => {
+    try {
+      sessionStorage.removeItem(manualFeedRetryKey);
+      if (sessionStorage.getItem(manualFeedRetryKey) !== null) throw new Error();
+      setRetryNotice('Saved retry cleared from this tab; an unconfirmed save may still have happened.');
+    } catch { setRetryNotice('Could not confirm the saved tab retry was cleared; a copy may remain.'); }
+  };
   if (!catalog) return catalogError ? <section className="gallery-manual-feed" aria-label="Create manual feed">
     <p role="alert">Manual feeds unavailable. Your selection is unchanged.</p>
     <button type="button" onClick={refresh}>Retry manual feeds</button>
+    <button type="button" onClick={clearSavedRetry}>Clear saved create retry</button>
+    {retryNotice && <p aria-live="polite">{retryNotice}</p>}
   </section> : null;
 
   const onObserved = (id, enabled) => setCatalog(current => current && ({ ...current,
@@ -946,6 +962,28 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
       setState(draft ? {...draft, message} : {kind:'error', message});
     } finally { localPreparation.current = null; busy.current = false; }
   };
+  const saveRetryInTab = () => {
+    if (state.kind !== 'uncertain') return;
+    try {
+      const encoded = encodeManualFeedRetry(state.payload), previous = sessionStorage.getItem(manualFeedRetryKey);
+      if (previous !== null && previous !== encoded && !window.confirm('Replace the different saved create retry in this tab?')) {
+        setRetryNotice('The existing saved retry was kept.'); return;
+      }
+      if (sessionStorage.getItem(manualFeedRetryKey) !== previous) throw new Error();
+      sessionStorage.setItem(manualFeedRetryKey,encoded);
+      if (sessionStorage.getItem(manualFeedRetryKey) !== encoded) throw new Error();
+      setRetryNotice('Unconfirmed create retry saved in this tab.');
+    } catch { setRetryNotice('Tab retry save not confirmed; a copy may exist. Keep this page open or check saved feeds.'); }
+  };
+  const openRetryFromTab = () => {
+    if (busy.current || ['checking-local-rows','choose-local-row','preparing','ready','saving','uncertain','duplicate'].includes(state.kind)) return;
+    try {
+      const payload = decodeManualFeedRetry(sessionStorage.getItem(manualFeedRetryKey));
+      setName(payload.name);
+      setState({kind:'uncertain',payload,key:null,epoch:null,draft:null});
+      setRetryNotice('Saved retry opened. No save was sent.');
+    } catch { setRetryNotice('Saved create retry is unavailable or invalid.'); }
+  };
   const save = async () => {
     if (busy.current || !['ready','uncertain'].includes(state.kind)) return;
     if (state.kind === 'ready' && state.key !== null && (!activeRef.current || currentKey.current !== state.key
@@ -1036,11 +1074,18 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
     </>}
     {state.kind === 'saving' && <p role="status">Saving…</p>}
     {state.kind === 'uncertain' && <>
-      <p role="alert">Save not confirmed. Retry this exact request; it may already be saved. Closing Gallery or reloading loses this retry state—check the feed list before creating another.</p>
-      {state.stale && <p role="alert">The preview is now stale. The earlier save may have succeeded and later been removed; the current feed list cannot prove what happened.</p>}
+      <p role="alert">Save not confirmed. The feed may already exist; retrying this exact request can create it if the first attempt did not. Without the optional tab record below, closing Gallery or reloading loses this retry state. Check saved feeds before creating another.</p>
+      {state.stale && <p role="alert">The preview is now stale. The earlier save may have succeeded and later been removed; the current feed list cannot prove what happened. A saved tab copy remains until cleared.</p>}
       <button type="button" onClick={save}>Retry exact save</button>
-      {state.stale && <button type="button" onClick={() => setState(state.draft ? {...state.draft, message:'Previous save remains unconfirmed. Review and preview again only if you choose.'} : {kind:'error', message:'Previous save remains unconfirmed. Review and preview again only if you choose.'})}>Discard retry and review again</button>}
+      {state.stale && <button type="button" onClick={() => setState(state.draft ? {...state.draft, message:'Previous save remains unconfirmed. Review and preview again only if you choose.'} : {kind:'error', message:'Previous save remains unconfirmed. Review and preview again only if you choose.'})}>Discard current retry and review again</button>}
     </>}
+    <details><summary>Optional saved create retry</summary>
+      <p>This tab record contains the feed name and photo reference identifiers, not image bytes. Same-origin scripts can read it. Lumina does not automatically clear it, but tab closure or browser behavior can remove it; browser restoration or a copied tab can retain a copy. Opening it never sends a save; retry only when you choose.</p>
+      <button type="button" disabled={state.kind !== 'uncertain'} onClick={saveRetryInTab}>Save unconfirmed retry in this tab</button>
+      <button type="button" disabled={locked || ['duplicate','choose-local-row'].includes(state.kind)} onClick={openRetryFromTab}>Open saved create retry</button>
+      <button type="button" onClick={clearSavedRetry}>Clear saved create retry</button>
+      {retryNotice && <p aria-live="polite">{retryNotice}</p>}
+    </details>
     {state.kind === 'error' && <p role="alert">{state.message}</p>}
     {state.kind === 'saved' && <p role="status">{state.name} saved with playback {state.playbackEnabled ? 'enabled' : 'disabled'}.</p>}
   </section>;

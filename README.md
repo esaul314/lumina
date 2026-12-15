@@ -59,6 +59,11 @@ rendered by Lumina. Your images, widgets, and layout will be your own.*
   Create a manual feed from up to 20 selected local-pool and retained Google
   photos together, in selection order. Preview before saving; playback starts
   disabled. Preparing local photos can save references even if you cancel.
+  After an unconfirmed create, you can explicitly save its exact retry in this
+  browser tab and reopen it after reload. The record contains the feed name and
+  source references and is readable by same-origin scripts; no image bytes are
+  stored. Opening it never sends a create; retry only deliberately and clear
+  the saved record when finished. Browser or tab behavior can remove or restore it.
   Existing feeds can also add up to 20 mixed local and retained Google photos
   in selection order, one at a time. Shared-URL local rows may need individual
   review and later addition. For one selected local image with a shared URL,
