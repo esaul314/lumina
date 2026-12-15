@@ -64,7 +64,9 @@ test('conditional Google curation keeps unrelated rows and rejects stale owners'
   assert.equal(observed.current.occurrences[0].savedScore,4);
   assert.doesNotMatch(JSON.stringify(observed.current),/private|googleBaseUrl/);
   const payload={url,capability:'curated-fields-v1',expected:observed.current.expected,patch:{rating:7,loved:true}};
+  const generation=require('../config/atomicFile.js').getMutationGeneration();
   const saved=f.commitCachedPhotoCuration(payload);
+  assert.notEqual(require('../config/atomicFile.js').getMutationGeneration(),generation,'Google-cache writes invalidate a local batch guard');
   assert.equal(saved.current.occurrences[0].savedScore,7);
   assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')),[{...original,rating:7,loved:true},...others]);
   const writes=f.io.filter(([op])=>op==='renameSync').length;

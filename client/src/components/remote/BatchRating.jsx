@@ -20,6 +20,7 @@ const currentValue = (observation, field) => {
   return ({null:'unrated', unchanged:'mixed or unknown', true:'permanent', false:'not permanent'})[value] ?? value;
 };
 const validValue = (field, value) => field === 'rating' ? validScore(value) : ['true','false'].includes(value);
+const patchForValue = (field, value) => field === 'rating' ? {rating:value === 'null' ? null : Number(value)} : {loved:value === 'true'};
 const confirmsOccurrence = (row, field, value) => {
   if (field === 'loved') return row.membership === value;
   return value === 'null' ? row.scoreState === 'unrated'
@@ -30,10 +31,11 @@ const confirmsValue = (current, expected, field, value) => current.editable && c
   && current.count > 0 && current.count <= LIMIT && current.occurrences.every(row => confirmsOccurrence(row,field,value));
 
 const phaseLabels = {
-  reviewing:'Reviewing saved curation…', applying:'Applying reviewed changes…',
+  reviewing:'Reviewing saved curation…', applying:'Applying reviewed changes…', undoing:'Restoring confirmed local edits…',
   done:'Batch stopped or finished. Review each result below.'
 };
 const batchMessage = (view, selectionChanged) => {
+  if (view.undoAttempted && view.phase === 'done') return 'Undo stopped or finished. Review each result below.';
   if (view.phase === 'stopped') return view.target
     ? 'Review stopped; earlier batch results remain. No changes were made by this review.'
     : 'Review stopped; no changes were made.';
@@ -47,6 +49,8 @@ const rowLabels = {
   matching:'Matched when reviewed · not retried', conflict:'Conflict · not saved',
   unconfirmed:'Unconfirmed · review before retrying'
 };
+const undoLabels = {restoring:'Restoring…', restored:'Restored', protected:'Not restored · draft or save in progress',
+  conflict:'Not restored · state changed or could not be confirmed', unconfirmed:'Restore unconfirmed · it may have applied', waiting:'Not restored · not attempted'};
 const readyRowLabel = (row, phase, field) => {
   if (phase === 'done') return 'Not attempted in this apply pass';
   const owner = row.observed.owner === 'google' ? 'Google cache' : `${row.observed.count} local copies`;
@@ -123,19 +127,28 @@ export default function BatchRating({items: selection, session, active, onUpdate
       || view.target && (view.target.field !== field || view.target.value !== value)) return;
     const key=view.key, target={field,value};
     let rows=view.rows.map(row=>({...row}));
-    const patch = field === 'rating' ? {rating: value === 'null' ? null : Number(value)} : {loved: value === 'true'};
+    const patch=patchForValue(field,value);
     if (!rows.some(row=>row.status==='ready')) return;
+    // Only a first, entirely local, uniformly reversible pass opts into the stronger contract.
+    const guarded=!recovered && !view.target && rows.every(row=>row.status==='ready' && !row.observed.owner
+      && row.observed.batchGuard && validValue(field,curationSavedValue(row.observed,field)))
+      && rows.some(row=>curationSavedValue(row.observed,field)!==value);
+    let generation=guarded ? rows.at(-1).observed.batchGuard.generation : undefined;
     busy.current=true;stop.current=false;update({phase:'applying',key,target,rows:[...rows]});
     let touched=false;
     const saveRow = async row => {
       if (hasPendingWork(entriesRef.current,row.url)) return {...row,status:'protected'};
       try {
-        const result=readCurationResult(await setPhotoCuration(row.url,patch,row.observed.expected,{signal:AbortSignal.timeout(15_000)}),row.url);
+        const expected=guarded ? {...row.observed.expected,generation} : row.observed.expected;
+        const options={signal:AbortSignal.timeout(15_000),...(guarded ? {capability:row.observed.batchGuard.capability} : {})};
+        const result=readCurationResult(await setPhotoCuration(row.url,patch,expected,options),row.url);
         touched=true;invalidate(row.url);
-        if (!confirmsValue(result,row.observed,field,value)) throw new Error('Save not confirmed.');
-        return {...row,status:'saved'};
+        if (!confirmsValue(result,row.observed,field,value) || guarded && !result.batchGuard) throw new Error('Save not confirmed.');
+        const previous=curationSavedValue(row.observed,field);
+        if (guarded) generation=result.batchGuard.generation;
+        return {...row,status:'saved',...(guarded && previous!==value ? {undoBefore:previous,undoExpected:result.expected} : {})};
       } catch (error) {
-        if (isConfirmedConflict(error,row.url)) return {...row,status:'conflict'};
+        if (isConfirmedConflict(error,row.url)) { if (guarded) stop.current=true; return {...row,status:'conflict'}; }
         touched=true;invalidate(row.url);stop.current=true;
         return {...row,status:'unconfirmed'};
       }
@@ -149,7 +162,45 @@ export default function BatchRating({items: selection, session, active, onUpdate
         rows = replaceRow(rows, index, await saveRow(row));
         update({phase:'applying',key,target,rows});
       }
-      update({phase:'done',key,target,rows:[...rows]});
+      const undo=guarded && !stop.current && !changed(key) && mounted.current && rows.every(row=>row.status==='saved')
+        && rows.some(row=>row.undoBefore !== undefined) ? {generation} : undefined;
+      update({phase:'done',key,target,rows:[...rows],...(undo ? {undo} : {})});
+      if (mounted.current && touched) onUpdated();
+    } finally { busy.current=false; }
+  };
+  const undoBatch = async () => {
+    if (busy.current || view?.phase !== 'done' || !view.undo || changed(view.key)
+      || view.target.field !== field || view.target.value !== value) return;
+    const original=view, {key,target}=view;
+    let rows=view.rows.map(row=>({...row})), generation=view.undo.generation, touched=false;
+    busy.current=true;stop.current=false;
+    const publish=phase=>update({...original,phase,rows:[...rows],undo:undefined,undoAttempted:true});
+    publish('undoing');
+    try {
+      for (let index=rows.length-1; index>=0; index--) {
+        const row=rows[index];
+        if (row.undoBefore === undefined) continue;
+        if (stop.current || changed(key) || !mounted.current) break;
+        if (hasPendingWork(entriesRef.current,row.url)) {
+          rows=replaceRow(rows,index,{...row,undoStatus:'protected'});stop.current=true;publish('undoing');break;
+        }
+        rows=replaceRow(rows,index,{...row,undoStatus:'restoring'});publish('undoing');
+        try {
+          const expected={...row.undoExpected,generation};
+          const result=readCurationResult(await setPhotoCuration(row.url,patchForValue(target.field,row.undoBefore),expected,
+            {signal:AbortSignal.timeout(15_000),capability:row.observed.batchGuard.capability}),row.url);
+          touched=true;invalidate(row.url);
+          if (!confirmsValue(result,row.observed,target.field,row.undoBefore) || !result.batchGuard) throw new Error('Restore not confirmed.');
+          generation=result.batchGuard.generation;
+          rows=replaceRow(rows,index,{...row,undoStatus:'restored'});
+        } catch (error) {
+          const conflict=isConfirmedConflict(error,row.url);
+          if (!conflict) { touched=true;invalidate(row.url); }
+          rows=replaceRow(rows,index,{...row,undoStatus:conflict ? 'conflict' : 'unconfirmed'});stop.current=true;
+        }
+        publish('undoing');
+      }
+      publish('done');
       if (mounted.current && touched) onUpdated();
     } finally { busy.current=false; }
   };
@@ -214,7 +265,7 @@ export default function BatchRating({items: selection, session, active, onUpdate
     try { sessionStorage.removeItem(recoveryKey); setStorageNotice('Recovery report cleared.'); }
     catch { setStorageNotice('Browser storage unavailable.'); }
   };
-  const running = view?.phase === 'reviewing' || view?.phase === 'applying';
+  const running = ['reviewing','applying','undoing'].includes(view?.phase);
   const ready = view?.phase === 'ready' && !changed(view.key)
     && (!view.target || view.target.field === field && view.target.value === value);
   const canReviewRemaining = ['done','stopped'].includes(view?.phase) && view.target && !changed(view.key) && view.target.field === field && view.target.value === value
@@ -223,7 +274,7 @@ export default function BatchRating({items: selection, session, active, onUpdate
   return <details className="gallery-batch-rating" onToggle={event => { if (!event.currentTarget.open) stopReview(); }}>
     <summary onClick={event => { if (event.currentTarget.parentElement.open) stopReview(); }}>Curate selected images</summary>
     <p>Review up to {LIMIT} selected images before applying one change. Each save updates matching local copies or one retained Google-cache photo in Lumina, not Google Photos. Mixed or unclear owners stay read-only. Score 1 bans playback; a score alone does not prevent normal cleanup. Removing permanent membership does not delete photos or ratings.</p>
-    <p>Changes are separate, not atomic. There is no Undo for these changes. Stop or leaving this review prevents further requests after the current one. An in-flight save may finish; closing Gallery discards the on-screen report. Re-review unconfirmed saves before retrying.</p>
+    <p>Changes are separate, not atomic. A fully confirmed local batch with known previous values may offer one session-only Undo; Google, mixed or uncertain batches cannot be undone here. Undo is also separate and stops on conflict or an unconfirmed result. Another save, even unrelated, can prevent Undo. Stop or leaving this review prevents further requests after the current one. An in-flight save may finish; closing Gallery discards the on-screen report. Re-review unconfirmed saves before retrying.</p>
     <p>Optional recovery stores image URLs and titles in this browser tab, readable by same-origin scripts. It can survive a reload, not necessarily closing the tab. The report is a snapshot and does not update automatically. Saving again asks before replacing it. Clear it on shared devices. A downloaded report also contains these private links, titles and edit outcomes; keep the file private. Reports use exact URLs, not durable photo identity. A changed source may show a different image; check the images before applying. Opening a report never saves changes.</p>
     <button type="button" disabled={running || Boolean(view?.target)} onClick={loadReport}>Load recovery report</button>
     <button type="button" disabled={running} onClick={clearReport}>Clear recovery report</button>
@@ -243,8 +294,10 @@ export default function BatchRating({items: selection, session, active, onUpdate
     {items.length > LIMIT && <p role="alert">Select at most {LIMIT} images for one review.</p>}
     {view && <>
       <p role="status">{batchMessage(view, changed(view.key))}</p>
-      <ol>{view.rows.map(row=><li key={row.url}>{row.title} · {batchRowLabel(row, view.phase, field)}</li>)}</ol>
-      {['applying','done','stopped'].includes(view.phase) && view.target && <>
+      <ol>{view.rows.map(row=><li key={row.url}>{row.title} · {batchRowLabel(row, view.phase, field)}{view.undoAttempted && row.undoBefore !== undefined ? ` · ${undoLabels[row.undoStatus ?? 'waiting']}` : ''}</li>)}</ol>
+      {view.undo && <button type="button" disabled={running || changed(view.key) || view.target.field !== field || view.target.value !== value} onClick={undoBatch}>Undo {view.rows.filter(row=>row.undoBefore !== undefined).length} confirmed local edits</button>}
+      {view.undoAttempted && <p>Previously saved or downloaded recovery reports describe the original batch, not this Undo.</p>}
+      {!view.undoAttempted && ['applying','done','stopped'].includes(view.phase) && view.target && <>
         <button type="button" onClick={saveReport}>Save recovery report</button>
         <button type="button" onClick={downloadReport}>Download report file</button>
       </>}

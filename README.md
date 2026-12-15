@@ -35,8 +35,13 @@ rendered by Lumina. Your images, widgets, and layout will be your own.*
   images, save favourites, adjust crops, manage feeds and schedules, and keep
   private notes. Eligible Google curation is stored in Lumina's cache, not
   Google Photos; other external or mixed owners and unresolved source reviews
-  remain read-only. Batch changes are separately guarded per image. An optional
-  recovery report can retain a snapshot of image URLs and titles in the browser
+  remain read-only. Batch changes are separately guarded per image. A fully
+  confirmed local batch with known previous values can offer one session-only
+  Undo; it is also non-atomic and stops on conflict or an unconfirmed response.
+  Another cooperating save, even unrelated, can prevent Undo. Google, mixed,
+  uncertain and unknown-previous-value batches do not offer this Undo; it does
+  not fence independent writers. An optional recovery report can retain a
+  snapshot of image URLs and titles in the browser
   tab across reloads; same-origin scripts can read it.
   It can be saved during a batch: an in-flight save is unconfirmed, and the
   snapshot does not update automatically. Saving again asks before replacing it.

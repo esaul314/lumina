@@ -3,7 +3,7 @@
 const fs = require('fs');
 const { parseTree } = require('jsonc-parser');
 if (typeof parseTree !== 'function') throw new Error('Collection JSON parser unavailable.');
-const { writeAtomicFile: writeCollectionsFile } = require('./atomicFile.js');
+const { writeAtomicFile: writeCollectionsFile, getMutationGeneration } = require('./atomicFile.js');
 const { normalizeKeywordEntries } = require('../utils/keywordSpecs.js');
 const { normalizeUnratedPlaybackWeight } = require('../utils/photoPolicy.js');
 const { normalizePhotoTimestamp } = require('../domain/photoTimestamps.js');
@@ -490,11 +490,11 @@ function stateWithFeedTimestamp(state = {}, lastFeedUpdated) {
 
 /** Narrow strict edit seam in the existing owner. No broad serializer, dedupe or provider write.
  * Synchronous current-file merge/rename finishes before dispatch applies memory.
- * @typedef {{jsonPath:string, url?:string, collections:Record<string,unknown>, state?:PersistedStateInput, externalCollections?:Record<string,unknown>, googleProxy?:boolean, recovery?:boolean, recoveryGeneration?:string, fsImpl?:typeof fs, savedExpected?:string, normalizeFeeds?:(feeds:CollectionSnapshot)=>CollectionSnapshot}} CurationFileOptions
+ * @typedef {{jsonPath:string, url?:string, batchUndoEnabled?:boolean, collections:Record<string,unknown>, state?:PersistedStateInput, externalCollections?:Record<string,unknown>, googleProxy?:boolean, recovery?:boolean, recoveryGeneration?:string, fsImpl?:typeof fs, savedExpected?:string, normalizeFeeds?:(feeds:CollectionSnapshot)=>CollectionSnapshot}} CurationFileOptions
  */
 /** @param {CurationFileOptions & {url:string}} options
  */
-function readPhotoCuration({jsonPath, url, collections, state, externalCollections = {}, googleProxy = false, recovery = false, recoveryGeneration = '', normalizeFeeds, fsImpl = fs}) {
+function readPhotoCuration({jsonPath, url, collections, state, externalCollections = {}, googleProxy = false, recovery = false, recoveryGeneration = '', batchUndoEnabled = false, normalizeFeeds, fsImpl = fs}) {
   const { projectPhotoCuration } = require('../domain/photoCuration.js');
   let snapshot, raw;
   try { raw = fsImpl.readFileSync(jsonPath); snapshot = JSON.parse(raw.toString('utf8')); }
@@ -512,7 +512,10 @@ function readPhotoCuration({jsonPath, url, collections, state, externalCollectio
     : recovery && (!broadSafe || !matchingRecoveryFeeds(collections, snapshot.feeds, normalizeFeeds))
       ? {...observed,editable:false,reason:'Runtime and saved collections differ. Resolve the existing writer before recovery.'}
       : observed;
-  return {snapshot, raw, current, recoverySafe};
+  const guarded = recovery || !batchUndoEnabled || !current.editable ? current : {...current, batchGuard:{
+    capability:require('../domain/photoCuration.js').GENERATION_CAPABILITY, generation:getMutationGeneration()
+  }};
+  return {snapshot, raw, current:guarded, recoverySafe};
 }
 // Broad saves reserialize managed fields, while opaque extensions retain their raw bytes.
 const safeJsonDocument = (raw, managedOnly = false) => {
@@ -580,6 +583,9 @@ function commitPhotoCuration(options, payload) {
   const context = {...options, recovery:payload.patch.isBroken === false};
   const {snapshot, raw, current, recoverySafe} = readPhotoCuration({...context, url:payload.url});
   if (context.recovery && payload.expected.generation !== current.expected.generation) return {...current,conflict:true};
+  if (payload.capability === require('../domain/photoCuration.js').GENERATION_CAPABILITY
+    && (!options.batchUndoEnabled || payload.expected.generation !== getMutationGeneration()
+      || payload.expected.revision !== current.expected.revision || payload.expected.owners !== current.expected.owners)) return {...current,conflict:true};
   const patchedRuntime = patchCuratedRows(options.collections,payload.url,payload.patch);
   const canReconcile = !context.recovery || matchingRecoveryFeeds(patchedRuntime,snapshot.feeds,options.normalizeFeeds)
     && preservesBroadSnapshot(snapshot,patchedRuntime,options.state);
@@ -604,7 +610,10 @@ function commitPhotoCuration(options, payload) {
     }
     throw new Error('Curation save not confirmed. Retry the identical edit before discarding its original observation.');
   }
-  return projectPhotoCuration({...context,url:payload.url, collections:patchCuratedRows(options.collections, payload.url, payload.patch), persisted:feeds});
+  const result = projectPhotoCuration({...context,url:payload.url, collections:patchCuratedRows(options.collections, payload.url, payload.patch), persisted:feeds});
+  return context.recovery || !options.batchUndoEnabled || !result.editable ? result : {...result, batchGuard:{
+    capability:require('../domain/photoCuration.js').GENERATION_CAPABILITY, generation:getMutationGeneration()
+  }};
 }
 
 /** Normalize only when every saved row retains its position. Missing default

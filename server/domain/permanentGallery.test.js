@@ -1280,3 +1280,17 @@ test('Gallery identifies known Unsplash Plus restrictions across exact-URL alias
   assert.deepEqual(playbackPhotos,playbackBefore);
   assert.deepEqual(collections,before);
 });
+
+
+test('curation decoder accepts only a recognized batch generation hint',async()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/permanentGallery.js'),'utf8');
+  const {readCurationResult}=await import('data:text/javascript,'+encodeURIComponent(source));
+  const {projectPhotoCuration}=require('./photoCuration.js');
+  const url='fixture:photo',collections={A:[{url,rating:7,loved:true}]};
+  const current=projectPhotoCuration({url,collections,persisted:collections});
+  const batchGuard={capability:'curated-fields-generation-v1',generation:'a'.repeat(64)};
+  assert.deepEqual(readCurationResult({...current,batchGuard},url).batchGuard,batchGuard);
+  for(const bad of [null,{}, {...batchGuard,generation:'bad'}, {...batchGuard,capability:'unknown'}])
+    assert.equal(readCurationResult({...current,batchGuard:bad},url).batchGuard,undefined,'invalid hints do not authorize undo or block ordinary reads');
+  assert.equal(readCurationResult(current,url).batchGuard,undefined,'older backends remain usable');
+});

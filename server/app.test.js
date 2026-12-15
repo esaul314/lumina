@@ -893,7 +893,7 @@ test('actual weather composition retains periodic cache, cold HTTP fails/retries
 
 // Badge contract: actual app adapters, REST/socket registration and codec, with
 // only task-owned paths. No daemon, private configuration or provider is opened.
-async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = false, oldDefault = false, oldWeight = false, disableConsentGuard = false, disabledMetadataGuard = false, sharedDir, socketConsole = quiet, googleIdentityReader = () => [], googleAdapter } = {}) {
+async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = false, oldDefault = false, oldWeight = false, disableConsentGuard = false, disabledMetadataGuard = false, sharedDir, socketConsole = quiet, googleIdentityReader = () => [], googleAdapter, admitBatch = false } = {}) {
   const os = require('node:os'), http = require('node:http');
   const { createRequire } = require('node:module');
   const dir = sharedDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-badge-'));
@@ -944,7 +944,7 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
     return defaults;
   };
   const reconstruct = () => {
-    const h = appFixture('test', { googleIdentityReader, googleAdapter, initialState: defaultState(), collectionWriter: writerModule.exports.saveCuratedCollections,
+    const h = appFixture('test', { googleIdentityReader, googleAdapter, extraEnv:admitBatch ? {LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'} : {}, initialState: defaultState(), collectionWriter: writerModule.exports.saveCuratedCollections,
       snapshotLoader: options => codec.loadCollectionsSnapshot({ ...options, jsonPath }),
       curationCodec:{readPhotoCuration:options=>codec.readPhotoCuration({...options,jsonPath}),
         commitOccurrenceCuration:(options,payload)=>codec.commitOccurrenceCuration({...options,jsonPath},payload),
@@ -2582,6 +2582,7 @@ test('assembled curation composition wires current read-only ownership, actual f
   const url='curated-fixture',read=()=>f.h.captured.routes.readPhotoCuration(url);
   const dispatcher=require('./domain/dispatch.js').createDomainDispatcher(f.h.captured.domain);
   const before=read();assert.equal(before.editable,true);assert.equal(before.occurrences[0].savedScore,6);
+  assert.equal(before.batchGuard,undefined,'unadmitted writers do not advertise batch undo');
   const payload={url,capability:'curated-fields-v1',expected:before.expected,patch:{rating:9,loved:true}};
   const saved=await dispatcher.dispatchCommand({type:'set-photo-curation',payload});
   assert.deepEqual(f.h.captured.googleReadOptions,{readOnly:true,includeUnavailable:true});
@@ -2593,6 +2594,23 @@ test('assembled curation composition wires current read-only ownership, actual f
 },{raw:{feeds:{A:[{url:'curated-fixture',rating:6,loved:false,title:'Existing',cropPercent:20}]}}}));
 
 
+
+test('assembled generation-aware local curation guards a batch against ABA',()=>withBadgeFixture(async f=>{
+  const url='curated-fixture', endpoint=f.baseUrl+'/api/admin/photo-curation';
+  const read=async()=>{const response=await fetch(endpoint+'?url='+encodeURIComponent(url));assert.equal(response.status,200);return response.json();};
+  const write=async(payload)=>{const response=await fetch(endpoint,{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});return {status:response.status,body:await response.json()};};
+  const first=await read();assert.match(first.batchGuard.generation,/^[a-f0-9]{64}$/);
+  const guarded=(view,rating,generation=view.batchGuard.generation)=>({url,patch:{rating},expected:{...view.expected,generation},capability:view.batchGuard.capability});
+  const saved=await write(guarded(first,8));assert.equal(saved.status,200);assert.equal(f.disk().feeds.A[0].rating,8);
+  const staleNoop=await write(guarded(first,8,saved.body.batchGuard.generation));
+  assert.equal(staleNoop.status,409,'a newer generation does not authorize an older row observation even when the target matches');
+  const legacy=async rating=>{const current=await read();return write({url,patch:{rating},expected:current.expected,capability:'curated-fields-v1'});};
+  assert.equal((await legacy(9)).status,200);assert.equal((await legacy(8)).status,200);
+  const stale=await write(guarded(saved.body,6));assert.equal(stale.status,409);
+  assert.equal(f.disk().feeds.A[0].rating,8,'stale undo did not overwrite the later edit');
+  const current=await read(),restored=await write(guarded(current,6));assert.equal(restored.status,200);
+  assert.equal(f.disk().feeds.A[0].rating,6);
+},{raw:{feeds:{A:[{url:'curated-fixture',rating:6,loved:false}]}},admitBatch:true}));
 
 test('assembled conditional Google curation commits before playback and rejects mixed owners', async t => {
   const os=require('node:os'), dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-google-curation-app-'));

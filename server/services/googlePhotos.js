@@ -191,6 +191,7 @@ function readCachedMediaItemsRaw() {
 function writeCachedMediaItems(items) {
   const serialized = JSON.stringify(items, null, 2);
   if (serialized === undefined) throw new TypeError('Cache value is not serializable');
+  require('../config/atomicFile.js').invalidateMutationGeneration();
   const temporaryPath = `${CACHE_PATH}.${randomUUID()}.tmp`;
   try {
     fs.writeFileSync(temporaryPath, serialized, { encoding: 'utf8', mode: 0o600, flag: 'wx' });

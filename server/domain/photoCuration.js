@@ -31,14 +31,18 @@ const curationPatchValid = patch => record(patch) && Object.keys(patch).length >
     : key === 'loved' ? typeof patch.loved === 'boolean' : key === 'isBroken' && patch.isBroken === false);
 /** @param {unknown} value */
 const token = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const GENERATION_CAPABILITY = 'curated-fields-generation-v1';
 /** @param {unknown} input @returns {CurationPayload|null} */
 const curationPatchRequest = input => record(input) && typeof input.url === 'string' && input.url.trim() && input.url.length <= 8192
-  && input.capability === 'curated-fields-v1' && curationPatchValid(input.patch)
+  && curationPatchValid(input.patch)
   && record(input.expected) && token(input.expected.revision) && token(input.expected.owners)
+  && (input.capability === 'curated-fields-v1' || input.capability === GENERATION_CAPABILITY
+    && token(input.expected.generation) && Object.keys(input.patch).length === 1
+    && ['rating','loved'].includes(Object.keys(input.patch)[0]))
   && (input.patch.isBroken !== false || token(input.expected.generation))
   && Object.keys(input.expected).every(key => ['revision','owners','generation'].includes(key))
   && Object.keys(input).every(key => ['url', 'patch', 'expected', 'capability'].includes(key))
-  ? {url:input.url, patch:{...input.patch}, expected:{revision:/** @type {string} */(input.expected.revision), owners:/** @type {string} */(input.expected.owners), ...(input.patch.isBroken === false ? {generation:/** @type {string} */(input.expected.generation)} : {})}, capability:input.capability} : null;
+  ? {url:input.url, patch:{...input.patch}, expected:{revision:/** @type {string} */(input.expected.revision), owners:/** @type {string} */(input.expected.owners), ...(input.patch.isBroken === false || input.capability === GENERATION_CAPABILITY ? {generation:/** @type {string} */(input.expected.generation)} : {})}, capability:input.capability} : null;
 
 /** Pure readiness and allowlisted confirmation; raw private/provider fields never leave this boundary.
  * @param {{url:string,collections:Record<string,unknown>,persisted:Record<string,unknown>,externalCollections?:Record<string,unknown>,googleProxy?:boolean,recovery?:boolean,recoveryGeneration?:string}} input */
@@ -81,7 +85,7 @@ const projectGooglePhotoCuration = (url, row) => {
  * @param {Record<string,unknown>} row @param {CurationPayload} payload
  */
 const decideGooglePhotoCuration = (current, row, payload) => {
-  if (!curationPatchRequest(payload) || Object.hasOwn(payload.patch,'isBroken')
+  if (payload.capability !== 'curated-fields-v1' || !curationPatchRequest(payload) || Object.hasOwn(payload.patch,'isBroken')
     || !current.editable || current.expected.owners !== payload.expected.owners) return 'conflict';
   if (Object.entries(payload.patch).every(([key,value]) => row[key] === value)) return 'confirmed';
   return current.expected.revision === payload.expected.revision ? 'write' : 'conflict';
@@ -104,4 +108,4 @@ const confirmCommittedPhotoCuration = (context, {url,expected,patch}) => {
     && confirmed.expected.owners === expected.owners ? confirmed : null;
 };
 
-module.exports = { savedScore, scoreState, membershipState, curationPatchRequest, projectPhotoCuration, decidePhotoCuration, projectGooglePhotoCuration, decideGooglePhotoCuration, patchCuratedRows, confirmCommittedPhotoCuration };
+module.exports = { GENERATION_CAPABILITY, savedScore, scoreState, membershipState, curationPatchRequest, projectPhotoCuration, decidePhotoCuration, projectGooglePhotoCuration, decideGooglePhotoCuration, patchCuratedRows, confirmCommittedPhotoCuration };
