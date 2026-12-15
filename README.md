@@ -55,9 +55,10 @@ rendered by Lumina. Your images, widgets, and layout will be your own.*
   Existing feeds can also add up to 20 mixed local and retained Google photos
   in selection order, one at a time. Shared-URL local rows may need individual
   review and later addition. For one selected local image with a shared URL,
-  manual-feed creation or addition can choose a currently observed row; it does
-  not merge scores or establish historical identity. Same-URL comments remain
-  shared. A fully confirmed local or mixed batch addition offers a one-use,
+  manual-feed creation, addition or missing-reference replacement can choose a
+  currently observed row; it does not merge scores or establish historical
+  identity. Same-URL comments remain shared. A fully confirmed local or mixed
+  batch addition offers a one-use,
   in-session Undo for only the last added feed reference; the photo and any
   prepared local reference remain. Feed or source changes can prevent Undo.
 - **Mix your sources.** Configure image pools using sources such as Reddit,
