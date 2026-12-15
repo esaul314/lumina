@@ -639,7 +639,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
               </label>
               <button type="button" className="gallery-rate-toggle" disabled={!readyPage}
                 ref={node=>{if(node)ratingButtons.current.set(photo.url,node);else ratingButtons.current.delete(photo.url);}}
-                aria-label={`${controlName('Rate',photo,index)} · ${photo.scoreState==='scored' ? `saved score ${photo.savedScore}` : photo.scoreState}${cue ? ` · ${cue}` : ''}`}
+                aria-label={`${controlName('Rating options for',photo,index)} · ${photo.scoreState==='scored' ? `saved score ${photo.savedScore}` : photo.scoreState}${cue ? ` · ${cue}` : ''}`}
                 aria-expanded={quickUrl===photo.url} aria-controls={quickUrl===photo.url ? `${quickId}-rating-${index}` : undefined}
                 onClick={()=>changeQuickUrl(quickUrlRef.current===photo.url?null:photo.url)}>
                 <span aria-hidden="true">★</span> {score}{cue&&<span aria-hidden="true"> · !</span>}

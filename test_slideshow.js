@@ -8702,7 +8702,7 @@ async function runGalleryManualFeeds(browser) {
       await remote.route('**/api/admin/manual-feeds/*/members/restore',route=>{ratingRestore=route;});
       await feed.getByRole('button',{name:'Undo last removal in Undo batch fixture'}).click();
       await expect.poll(()=>Boolean(ratingRestore)).toBe(true);
-      const quickRate=gallery.getByRole('button',{name:/^Rate Extra 20/});
+      const quickRate=gallery.getByRole('button',{name:/^Rating options for Extra 20/});
       await quickRate.click();await expect(quickRate).toHaveAttribute('aria-expanded','true');await quickRate.focus();
       const ratingRestoreSettled=remote.waitForResponse(response=>response.url().endsWith(`/api/admin/manual-feeds/${targetId}/members/restore`)
         && response.request().method()==='POST');
@@ -8990,8 +8990,8 @@ async function runGalleryDuplicateLabels(browser) {
       const second=gallery.getByRole('checkbox',{name:'Select SHARED VISTA · item 2 on this page',exact:true});
       const open=gallery.getByRole('button',{name:'Open SHARED VISTA · item 2 on this page',exact:true});
       await expect(first).toBeVisible();await expect(second).toBeVisible();
-      await expect(gallery.getByRole('button',{name:/^Rate Shared Vista · item 1 on this page/})).toBeVisible();
-      await expect(gallery.getByRole('button',{name:/^Rate SHARED VISTA · item 2 on this page/})).toBeVisible();
+      await expect(gallery.getByRole('button',{name:/^Rating options for Shared Vista · item 1 on this page/})).toBeVisible();
+      await expect(gallery.getByRole('button',{name:/^Rating options for SHARED VISTA · item 2 on this page/})).toBeVisible();
       await expect(gallery.getByRole('checkbox',{name:'Select Unique Vista',exact:true})).toBeVisible();
       await second.focus();await remote.keyboard.press('Space');await expect(second).toBeChecked();await expect(first).not.toBeChecked();
       await open.focus();await remote.keyboard.press('Enter');
@@ -10296,7 +10296,7 @@ async function runGalleryQuickRating(browser) {
       await gallery.getByLabel('Library').selectOption('local:Edits');
       const grid=gallery.getByRole('list',{name:'Gallery thumbnails'});
       const a=grid.getByRole('listitem').filter({hasText:'Rating A'});
-      const rateA=()=>a.getByRole('button',{name:/^Rate Rating A/});
+      const rateA=()=>a.getByRole('button',{name:/^Rating options for Rating A/});
       await expect(rateA()).toContainText('7');
       await rateA().focus();await remote.keyboard.press('Enter');
       const quick=a.getByRole('region',{name:'Quick photo rating'});
@@ -10425,7 +10425,7 @@ async function runGalleryQuickRating(browser) {
       await expect(editor.getByLabel('Permanent membership',{exact:true})).toBeEnabled();
       await editor.getByLabel('Permanent membership',{exact:true}).selectOption('false');
       await remote.keyboard.press('Escape');
-      const rateB=b.getByRole('button',{name:/^Rate Rating B/});await rateB.click();
+      const rateB=b.getByRole('button',{name:/^Rating options for Rating B/});await rateB.click();
       const quickB=b.getByRole('region',{name:'Quick photo rating'});
       await expect(quickB.getByRole('alert')).toContainText('Other edits are retained');
       await expect(quickB.getByRole('button',{name:'Save',exact:true})).toBeDisabled();
@@ -10438,7 +10438,7 @@ async function runGalleryQuickRating(browser) {
 
       await gallery.getByLabel('Library').selectOption('google-cache');
       const google=grid.getByRole('listitem').filter({hasText:'Private Google'});
-      await google.getByRole('button',{name:/^Rate Private Google/}).click();
+      await google.getByRole('button',{name:/^Rating options for Private Google/}).click();
       const googleQuick=google.getByRole('region',{name:'Quick photo rating'});
       await expect(googleQuick.getByRole('alert')).toContainText('Google proxy rows are read-only');
       await expect(googleQuick.getByLabel('Score',{exact:true})).toHaveCount(0);
