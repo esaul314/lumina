@@ -3090,6 +3090,11 @@ test('real app owns optional private manual feeds, origin boundary and shutdown'
   t.after(async () => { if (app) await app.stopServer(); fs.rmSync(directory, { recursive:true, force:true }); });
   const endpoint = () => 'http://127.0.0.1:' + app.server.address().port;
   assert.equal(fs.existsSync(path.join(directory,'manual-feeds.sqlite3')),false,'construction must not open a store');
+  const catalog = await fetch(endpoint()+'/api/admin/manual-feeds');
+  assert.equal(catalog.status,200);
+  const {feeds,complete}=await catalog.json();
+  assert.deepEqual({feeds,complete},{feeds:[],complete:true});
+  assert.equal(fs.existsSync(path.join(directory,'manual-feeds.sqlite3')),false,'catalog reads must not create a store');
   const previews = new Map();
   const post = async (suffix, body, origin = endpoint()) => {
     const send = (url, value) => fetch(endpoint()+'/api/admin/manual-feeds'+url, {
@@ -3263,6 +3268,19 @@ test('Google reads and metadata updates preserve identity evidence with or witho
     assert.throws(()=>h.captured.domain.persistExternalPhotoMetadata({url:ambiguousUrl,metadata:{width:640}}),SyntaxError);
     assert.equal(fs.readFileSync(cache,'utf8'),'{invalid fixture','unexpected failures are not hidden or repaired');
   });
+});
+
+test('manual feed catalog leaves an unrecognized store untouched', async t => {
+  const directory=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'lumina-catalog-read-'));
+  const file=path.join(directory,'manual-feeds.sqlite3');
+  fs.writeFileSync(file,'',{mode:0o600});
+  const app=appFixture('test',{realTransport:true,realApp:true,realPlayback:true,port:0,
+    extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}}).exports.createApplication();
+  t.after(async()=>{await app.stopServer();fs.rmSync(directory,{recursive:true,force:true});});
+  await new Promise(resolve=>app.server.listen(0,resolve));
+  const response=await fetch('http://127.0.0.1:'+app.server.address().port+'/api/admin/manual-feeds');
+  assert.equal(fs.statSync(file).size,0,'catalog reads must not initialize an unrecognized store');
+  assert.equal(response.status,503);
 });
 
 test('configured unavailable manual store fails closed; unconfigured app does not mount it', async t => {

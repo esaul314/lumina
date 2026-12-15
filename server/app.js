@@ -455,8 +455,10 @@ function createApplication() {
         return { scopes: [], photos: [], unavailable: true };
       }
     };
-    const service = Object.fromEntries(['list', 'read', 'preview', 'create', 'prepareLocalSelection', 'resolveGoogleSelection', 'resolveManualSelection', 'readPlaybackControl', 'setPlaybackControl', 'rename', 'append', 'restoreMembers', 'removeMembers', 'replaceMissing', 'moveMember', 'deleteFeed']
+    const service = Object.fromEntries(['read', 'preview', 'create', 'prepareLocalSelection', 'resolveGoogleSelection', 'resolveManualSelection', 'readPlaybackControl', 'setPlaybackControl', 'rename', 'append', 'restoreMembers', 'removeMembers', 'replaceMissing', 'moveMember', 'deleteFeed']
       .map(method => [method, (...args) => getManualFeedOwner()[method](...args)]));
+    // ponytail: listing is an observation, not store creation.
+    service.list = () => getManualFeedOwner({ existingOnly: true })?.list() ?? { feeds: [], complete: true };
     // ponytail: an observation must not initialize a previously unopened store.
     service.inspectCache = id => {
       if (!owner) throw Object.assign(new Error('Manual feed owner unavailable.'), {code:'owner-unavailable'});
