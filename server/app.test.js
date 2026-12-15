@@ -523,6 +523,23 @@ test('a real occupied loopback port refuses a second writer before starting back
   }
 });
 
+test('collection startup distinguishes unreadable files from a genuinely missing file', () => {
+  const {loadCollectionsSnapshot} = require('./config/collectionsCodec.js');
+  const denied = Object.assign(new Error('synthetic access failure'), {code:'EACCES'});
+  const absent = Object.assign(new Error('synthetic missing file'), {code:'ENOENT'});
+  const load = fsImpl => loadCollectionsSnapshot({jsonPath:'/synthetic/collection.json',
+    defaultCollections:{}, defaultState:{}, buildFeedConfigsFromKeywords:()=>({}), fsImpl});
+  const inaccessible = load({readFileSync(){throw denied;}});
+  assert.equal(inaccessible.parseError, denied);
+  assert.equal(inaccessible.needsInitialFile, undefined);
+  const missing = load({readFileSync(){throw absent;}, lstatSync(){throw absent;}});
+  assert.equal(missing.needsInitialFile, true);
+  assert.equal(missing.parseError, undefined);
+  const brokenLink = load({readFileSync(){throw absent;}, lstatSync(){return {};}});
+  assert.equal(brokenLink.parseError, absent);
+  assert.equal(brokenLink.needsInitialFile, undefined);
+});
+
 test('initial collections are created only by a bound owner and reload from disk', async t => {
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'lumina-start-initial-'));
   t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
@@ -894,7 +911,7 @@ test('actual weather composition retains periodic cache, cold HTTP fails/retries
 
 // Badge contract: actual app adapters, REST/socket registration and codec, with
 // only task-owned paths. No daemon, private configuration or provider is opened.
-async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = false, oldDefault = false, oldWeight = false, disableConsentGuard = false, disabledMetadataGuard = false, sharedDir, socketConsole = quiet, googleIdentityReader = () => [], googleAdapter, admitBatch = false } = {}) {
+async function withBadgeFixture(run, { raw, rawText, disabledWriter = false, oldCodec = false, oldDefault = false, oldWeight = false, disableConsentGuard = false, disabledMetadataGuard = false, sharedDir, socketConsole = quiet, googleIdentityReader = () => [], googleAdapter, admitBatch = false } = {}) {
   const os = require('node:os'), http = require('node:http');
   const { createRequire } = require('node:module');
   const dir = sharedDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-badge-'));
@@ -953,7 +970,8 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
     h.exports.createApplication();
     return h;
   };
-  if (raw !== undefined) fs.writeFileSync(jsonPath, JSON.stringify(raw));
+  if (rawText !== undefined) fs.writeFileSync(jsonPath, rawText);
+  else if (raw !== undefined) fs.writeFileSync(jsonPath, JSON.stringify(raw));
   else {
     // The fixture models an already-started owner; production creates this only after bind.
     const initial = codec.loadCollectionsSnapshot({jsonPath,defaultCollections:{A:photos(1)},
@@ -1034,6 +1052,32 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
     }
   }
 }
+
+test('startup collection failure protects a repaired file until a fresh app loads it',()=>withBadgeFixture(async f=>{
+  const {createDomainDispatcher}=require('./domain/dispatch.js');
+  const dispatcher=createDomainDispatcher(f.h.captured.domain);
+  dispatcher.refreshSnapshot();
+  const initial=await (await fetch(f.baseUrl+'/api/state')).json();
+  assert.equal(initial.collectionLoadFailed,true);
+  assert.equal(initial.runtime.collectionLoadFailed,true);
+  const repaired=JSON.stringify({feeds:{A:[{url:'fixture:recovered',rating:9,loved:true}]},
+    privatePhotoComments:{entries:{'fixture:recovered':'synthetic private note'}}});
+  fs.writeFileSync(f.jsonPath,repaired);
+  assert.throws(()=>f.h.captured.domain.persistCollections(f.h.captured.domain.collections,f.h.state),/restart/i);
+  assert.throws(()=>f.h.captured.domain.persistPhotoMetadata(f.h.captured.domain.collections,f.h.state),/restart/i);
+  assert.throws(()=>f.h.captured.routes.readOccurrenceCuration('fixture:recovered'),/restart/i);
+  assert.throws(()=>f.h.captured.domain.savePhotoComment({url:'fixture:recovered',comment:'new note',expected:'fixture'}),/restart/i);
+  assert.equal((await f.patch({scaleMode:'contain'})).status,500,'the strict REST path cannot report a saved setting');
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),repaired,'no fallback snapshot replaced the recovered file');
+  const healthy=f.reconstruct(), healthyDispatcher=createDomainDispatcher(healthy.captured.domain);
+  healthyDispatcher.refreshSnapshot();
+  assert.equal(healthy.state.collectionLoadFailed,false,'a new app lifetime can recover normally');
+  healthy.captured.domain.persistCollections(healthy.captured.domain.collections,healthy.state);
+  const saved=f.disk();
+  assert.equal(saved.feeds.A[0].url,'fixture:recovered');
+  assert.equal(saved.feeds.A[0].rating,9);
+  assert.equal(saved.privatePhotoComments.entries['fixture:recovered'],'synthetic private note');
+},{rawText:'{synthetic-invalid'}));
 
 for (const value of [undefined, false, true]) {
   test(`badge cold startup and fresh reconstruction preserve ${String(value)}`, () => withBadgeFixture(async f => {

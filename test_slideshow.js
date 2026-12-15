@@ -60,7 +60,7 @@ function createFixtureCodec(directory, control = {}) {
   return module.exports;
 }
 
-async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, strictPhotoEdits = false, strictPoolDeletion = false, manualFeeds = false, googlePhotos = [], reviewFixture = null, observeActivePhoto = false, emptyPlayback = false, compactSnapshots = false, batchUndoEnabled = false, slideshowInterval = INTERVAL } = {}) {
+async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, strictPhotoEdits = false, strictPoolDeletion = false, manualFeeds = false, googlePhotos = [], reviewFixture = null, observeActivePhoto = false, emptyPlayback = false, compactSnapshots = false, batchUndoEnabled = false, collectionLoadFailed = false, slideshowInterval = INTERVAL } = {}) {
   const app = express();
   const recoveryControl = { hold:false, started:false, completed:0, release:null };
   const server = http.createServer(app);
@@ -139,7 +139,8 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
   const dispatcher = createDomainDispatcher({
     state, collections, io,
     ...(statePublisher ? {publishSnapshot:statePublisher.broadcast} : {}),
-    ...(manualFeeds ? {getRuntimeContext:options=>({externalCollections:manualExternal(options)})} : {}),
+    ...(manualFeeds || collectionLoadFailed ? {getRuntimeContext:options=>({collectionLoadFailed,
+      ...(manualFeeds ? {externalCollections:manualExternal(options)} : {})})} : {}),
     commitPhotoCuration: payload => fixtureCodec.commitPhotoCuration(curationOptions(payload.url),payload),
     onBrokenPhotoReport: url => { if (recoveryGenerations.has(url)) recoveryGenerations.set(url,require('node:crypto').randomBytes(32).toString('hex')); },
     savePhotoComment: ({ url, comment, expected }) => commentStore.write({ url }, comment, expected),
@@ -15120,6 +15121,26 @@ async function runHttpRemoteStartup(browser) {
   } finally { await fixture.close(); }
 }
 
+async function runCollectionStartupWarning(browser) {
+  await withFixture(browser,async ({page,fixture})=>{
+    const remote=await page.context().newPage(),writes=[];
+    remote.on('request',request=>{if(new URL(request.url()).pathname.startsWith('/api/') && !['GET','HEAD'].includes(request.method()))writes.push(request.method());});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      const warning=remote.getByRole('alert').filter({hasText:'Saved local photo collection could not be loaded at startup'});
+      await expect(warning).toBeVisible();
+      await expect(warning).toContainText('Local collection saves are blocked');
+      await expect(warning).toContainText('problem is resolved and Lumina is restarted');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await expect(warning).toBeVisible();
+      await remote.reload();
+      await expect(warning).toBeVisible();
+      assert.deepEqual(writes,[],'the warning never initiates a write');
+    } finally {await remote.close();}
+  },landscapePhotos(),{collectionLoadFailed:true,observeActivePhoto:true});
+  console.log('PASS: startup collection failure remains visible in Remote');
+}
+
 async function runInitialRemoteConnectionRecovery(browser) {
   const fixture = await createFixture(landscapePhotos(), {observeActivePhoto:true});
   const context = await browser.newContext(), page = await context.newPage();
@@ -15288,6 +15309,7 @@ async function main() {
   try {
     if (process.env.LUMINA_TEST_ONLY_HTTP_REMOTE_STARTUP === '1') { await runHttpRemoteStartup(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_INITIAL_REMOTE_CONNECTION === '1') { await runInitialRemoteConnectionRecovery(browser); return; }
+    if (process.env.LUMINA_TEST_ONLY_COLLECTION_STARTUP_WARNING === '1') { await runCollectionStartupWarning(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_PHOTO_SYNC_RETRY === '1') { await runManualPhotoSyncRetry(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_PHOTO_EDIT_REFRESH === '1') {
       await runPhotoEditRefreshOrdering(browser);
@@ -15669,6 +15691,7 @@ async function main() {
     await runOfflineSlideshow(browser);
     await runMediaLogPrivacy(browser);
     await runInitialRemoteConnectionRecovery(browser);
+    await runCollectionStartupWarning(browser);
     await runPhotoBootstrapSafety(browser);
     for (const [name, run, options] of cursorCases) {
       await withFixture(browser, run, landscapePhotos(), options);

@@ -173,6 +173,11 @@ snapshot may be large. Large HTTP state responses negotiate Brotli or gzip when
 the client supports it; clients that decline compression receive the same JSON
 uncompressed. This does not change the access requirements above.
 
+If the saved local collection fails to load at startup, Remote warns that local
+photos and settings may be defaults. Lumina blocks local collection saves for that
+process: resolve the load problem and restart Lumina before editing. The separate
+Google cache and manual-feed store may still change.
+
 ## Make it your own
 
 - **Image Feeds:** choose pools and sources, manage keywords and schedules, and
