@@ -117,7 +117,8 @@ test('client read plan uses body-only private search and validates bounded respo
   assert(!privateRequest.path.includes('private'));assert.equal(JSON.parse(privateRequest.options.body).q,'private phrase');
   const empty = { page: 1, pageSize: 24, pages: 1, total: 0, photos: [] };
   assert.deepEqual(readPermanentGallery(empty), empty);
-  for (const patch of [{ page: 0 }, { total: -1 }, { pages: 2 }, { pageSize: 100 }, { total: 1 }, { photos: [null] }]) {
+  assert.equal(readPermanentGallery({...empty,manualFeedInventoryUnavailable:true}).manualFeedInventoryUnavailable,true);
+  for (const patch of [{ page: 0 }, { total: -1 }, { pages: 2 }, { pageSize: 100 }, { total: 1 }, { photos: [null] }, {manualFeedInventoryUnavailable:'yes'}]) {
     assert.throws(() => readPermanentGallery({ ...empty, ...patch }), /Invalid permanent/);
   }
 });
@@ -970,6 +971,16 @@ test('lexical search folds Latin accents without changing queries, sorting, priv
   assert.equal(JSON.stringify(collections), before);
   assert.deepEqual(projectPermanentGallery({ ...base, sort: 'title' }).photos.map(photo => photo.url),
     ['a', 'b', 'e', 'c', 'd'], 'sorting remains based on existing normalization');
+});
+
+test('unavailable manual inventory is reported without hiding local Gallery rows', () => {
+  const base={collections:{A:[{url:'local',title:'Local',loved:true}]},page:1,pageSize:24};
+  const absent=projectPermanentGallery({...base,manualGallery:{scopes:[],photos:[]}});
+  const unavailable=projectPermanentGallery({...base,manualGallery:{scopes:[],photos:[],unavailable:true}});
+  assert.equal(absent.manualFeedInventoryUnavailable,undefined);
+  assert.equal(unavailable.manualFeedInventoryUnavailable,true);
+  assert.equal(unavailable.status,'available');
+  assert.deepEqual(unavailable.photos.map(photo=>photo.url),['local']);
 });
 
 test('manual feed scope keeps source order without changing normal owner scopes', () => {

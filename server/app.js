@@ -323,10 +323,11 @@ function createApplication() {
     const { createManualFeedService } = require('./services/manualFeedService.js');
     const { createManualFeedRouter } = require('./manualFeedRoutes.js');
     let owner;
-    const getManualFeedOwner = () => {
+    const getManualFeedOwner = ({ existingOnly = false } = {}) => {
       if (lifecycle === 'stopped') throw new Error('Manual feeds unavailable.');
       if (owner) return owner;
-      const store = openPrivateManualFeedStore(manualDirectory);
+      const store = openPrivateManualFeedStore(manualDirectory, { existingOnly });
+      if (!store) return null;
       try {
         owner = createManualFeedService({ store, inspectCachedMedia: id => googlePhotos.inspectLocalMedia(id),
         confirmLocalReference: (reference, observation) => {
@@ -448,12 +449,10 @@ function createApplication() {
     };
     readManualGallery = scope => {
       try {
-        if (!manualFeedStore && !fs.existsSync(path.join(manualDirectory, 'manual-feeds.sqlite3'))) {
-          return { scopes: [], photos: [] };
-        }
-        return getManualFeedOwner().gallerySnapshot(scope);
+        const current = getManualFeedOwner({ existingOnly: true });
+        return current ? current.gallerySnapshot(scope) : { scopes: [], photos: [] };
       } catch {
-        return { scopes: [], photos: [] };
+        return { scopes: [], photos: [], unavailable: true };
       }
     };
     const service = Object.fromEntries(['list', 'read', 'preview', 'create', 'prepareLocalSelection', 'resolveGoogleSelection', 'resolveManualSelection', 'readPlaybackControl', 'setPlaybackControl', 'rename', 'append', 'restoreMembers', 'removeMembers', 'replaceMissing', 'moveMember', 'deleteFeed']

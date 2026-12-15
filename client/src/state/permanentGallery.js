@@ -57,6 +57,7 @@ export const readPermanentGallery = data => {
     || (data.scopes !== undefined && (!Array.isArray(data.scopes) || !data.scopes.every(item => isRecord(item)
       && typeof item.id === 'string' && typeof item.label === 'string' && ['available', 'unavailable', 'unknown'].includes(String(item.status)))))
     || (data.status !== undefined && !['available', 'unavailable', 'unknown'].includes(String(data.status)))
+    || (data.manualFeedInventoryUnavailable !== undefined && typeof data.manualFeedInventoryUnavailable !== 'boolean')
     || new Set(data.photos.map(photo => photo?.url)).size !== data.photos.length
     || !data.photos.every(isGalleryPhoto)) {
     throw new Error('Invalid permanent collection response.');
