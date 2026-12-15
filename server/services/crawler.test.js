@@ -756,6 +756,16 @@ test('crawl publication guard rejects a lost or ambiguous referenced local occur
   assert.equal(preservesReferencedCrawlRows(current,{A:[]},[]),true);
   assert.equal(preservesReferencedCrawlRows({...current,B:[{...row,url:'duplicate'}]},{A:[row]},['reference']),false);
   assert.equal(preservesReferencedCrawlRows(current,{A:[row,row]},['reference']),false);
+  assert.equal(preservesReferencedCrawlRows(current,{A:[],B:[current.B[0],row]},['reference']),false, 'moving a referenced row is refused');
+  assert.equal(preservesReferencedCrawlRows(current,{A:[row],B:[current.B[0],row]},['reference']),false, 'a new alias is refused');
+  assert.equal(preservesReferencedCrawlRows(current,{A:null},['reference']),false, 'malformed updated pools are refused');
+  assert.equal(preservesReferencedCrawlRows({...current,B:null},{A:[row]},['reference']),false, 'malformed other pools are refused');
+  assert.equal(preservesReferencedCrawlRows(current,{C:[]},['reference']),false, 'an unknown pool is refused');
+  assert.equal(preservesReferencedCrawlRows(current,{A:[row]},[' reference']),false, 'noncanonical IDs are refused');
+  const untouched={A:[row],B:[{url:'other',localReferenceId:'unaffected'}]};
+  const before=structuredClone(untouched);
+  assert.equal(preservesReferencedCrawlRows(untouched,{A:[{...row}]},['reference','unaffected']),true, 'unmodified pools remain outside the affected set');
+  assert.deepEqual(untouched,before,'reference observations do not mutate inputs');
 });
 
 test('lowered crawl target does not publish a shrink without growth; age expiry still runs', async () => {
