@@ -196,8 +196,8 @@ function createApplication() {
   const statePublisher = createStatePublisher({ io, readSnapshot: () => publicSnapshot(screensaverState) });
 
   app.use(access.middleware);
-  // ponytail: compress only large HTTP state responses, not socket or media traffic.
-  app.use('/api/state', (_req, res, next) => { res.vary('Accept-Encoding'); next(); },
+  // ponytail: compress large HTTP state and pool responses, not socket or media traffic.
+  app.use(['/api/state', '/api/pools'], (_req, res, next) => { res.vary('Accept-Encoding'); next(); },
     compression({
       level: 1, brotli: { params: { [BROTLI_PARAM_QUALITY]: 1 } }, threshold: 64 * 1024,
       filter: (req, res) => {
