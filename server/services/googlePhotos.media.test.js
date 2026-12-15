@@ -1771,61 +1771,91 @@ test('selected Gallery observation reaches strict Google owner and persists thro
   assert.equal(f.calls.length,0);
 });
 
-test('quiescent synthetic backup restores manual membership, Google metadata and local bytes together',async t=>{
+test('quiescent synthetic backup restores mixed membership, private notes and Google bytes',async t=>{
   const {DatabaseSync,backup}=require('node:sqlite'),{randomUUID}=require('node:crypto');
   const {initializeManualFeedStore}=require('./manualFeedStore.js');
   const {createManualFeedService}=require('./manualFeedService.js');
+  const {createPhotoCommentStore}=require('./photoComments.js');
+  const {buildGooglePhotoProxyUrl,mergeSyncedMediaItems}=require('./googlePhotosCache.js');
   const source=fixture(t),restored=fixture(t);
   const rows=[
     {id:'fixture_first',googleBaseUrl:'https://lh3.googleusercontent.com/fixture-first',rating:7,loved:true,cropPercent:35,mimeType:'image/jpeg'},
     {id:'fixture_second',googleBaseUrl:'https://lh3.googleusercontent.com/fixture-second',rating:4,loved:false,mimeType:'image/jpeg'}
   ];
+  const local={localReferenceId:randomUUID(),url:'https://images.example.test/local',title:'Fixture',rating:9,loved:true};
+  const collectionPath=owner=>path.join(owner.directory,'collections.json');
+  const googleUrl=buildGooglePhotoProxyUrl(rows[0].id),localNote='Private local fixture',googleNote='Private Google fixture';
   const originals=[Buffer.from('synthetic first bytes'),Buffer.from('synthetic second bytes')];
   fs.writeFileSync(source.cache,JSON.stringify(rows));
+  fs.writeFileSync(collectionPath(source),JSON.stringify({feeds:{Scenic:[local]}}));
   rows.forEach((row,index)=>fs.writeFileSync(path.join(source.media,row.id+'.jpg'),originals[index]));
+  const comments=createPhotoCommentStore({jsonPath:collectionPath(source)});
+  comments.write(local,localNote,'');comments.write({url:googleUrl},googleNote,'');
+  const observe=owner=>()=>({
+    local:{status:'available',collections:JSON.parse(fs.readFileSync(collectionPath(owner),'utf8')).feeds},
+    google:{status:'available',items:owner.getCachedMediaItemsForIdentity()}
+  });
   const live=new DatabaseSync(path.join(source.directory,'feeds.sqlite'));
   let recovered;
   try{
     live.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0');
     const store=initializeManualFeedStore(live);
-    const owner=createManualFeedService({store,observeOwners:()=>({
-      local:{status:'available',collections:{}},google:{status:'available',items:source.getCachedMediaItemsForIdentity()}
-    })});
-    const input={requestId:randomUUID(),name:'Recovery fixture',members:rows.map(({id})=>({source:'google',id}))};
+    const owner=createManualFeedService({store,observeOwners:observe(source),confirmLocalCollection:()=>true});
+    const members=[{source:'google',id:rows[0].id},{source:'local',id:local.localReferenceId},{source:'google',id:rows[1].id}];
+    const input={requestId:randomUUID(),name:'Recovery fixture',members};
     const created=owner.create({...input,expected:owner.preview(input).revision});
     owner.setPlaybackControl(created.id,true,owner.readPlaybackControl(created.id).revision);
     const snapshot=path.join(source.directory,'snapshot');fs.mkdirSync(snapshot,{mode:0o700});
     const savedDb=path.join(snapshot,'feeds.sqlite');fs.closeSync(fs.openSync(savedDb,'wx',0o600));
-    // No fixture writer runs while this metadata/media/SQLite snapshot is captured.
-    fs.copyFileSync(source.cache,path.join(snapshot,'google_photos_cache.json'));
+    // No fixture writer runs while these source files, media and SQLite are captured.
+    ['google_photos_cache.json','collections.json'].forEach(name=>fs.copyFileSync(path.join(source.directory,name),path.join(snapshot,name)));
     rows.forEach(row=>fs.copyFileSync(path.join(source.media,row.id+'.jpg'),path.join(snapshot,row.id+'.jpg')));
     await backup(live,savedDb);
     rows[0].rating=2;fs.writeFileSync(source.cache,JSON.stringify(rows));
+    comments.write(local,'Later local fixture',localNote);
     fs.writeFileSync(path.join(source.media,rows[0].id+'.jpg'),'later original bytes');
     const next={requestId:randomUUID(),name:'Later feed',members:[{source:'google',id:rows[1].id}]};
     const later=owner.create({...next,expected:owner.preview(next).revision});
 
-    fs.copyFileSync(path.join(snapshot,'google_photos_cache.json'),restored.cache);
+    ['google_photos_cache.json','collections.json'].forEach(name=>fs.copyFileSync(path.join(snapshot,name),path.join(restored.directory,name)));
     rows.forEach(row=>fs.copyFileSync(path.join(snapshot,row.id+'.jpg'),path.join(restored.media,row.id+'.jpg')));
     const restoredDb=path.join(restored.directory,'feeds.sqlite');fs.copyFileSync(savedDb,restoredDb);
     recovered=new DatabaseSync(restoredDb);
     const restoreStore=initializeManualFeedStore(recovered);
-    const restoreOwner=createManualFeedService({store:restoreStore,observeOwners:()=>({
-      local:{status:'available',collections:{}},google:{status:'available',items:restored.getCachedMediaItemsForIdentity()}
-    })});
+    const restoreOwner=createManualFeedService({store:restoreStore,observeOwners:observe(restored)});
+    const restoredComments=createPhotoCommentStore({jsonPath:collectionPath(restored)});
     assert.equal(recovered.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
     assert.equal(restoreStore.read(later.id),null);
     assert.equal(store.read(later.id).name,'Later feed');
+    assert.deepEqual(restoreStore.read(created.id).members,members);
+    const snapshotRows=JSON.parse(fs.readFileSync(restored.cache,'utf8'));
+    const fresh={...snapshotRows[0],googleBaseUrl:'https://lh3.googleusercontent.com/refreshed-fixture'};
+    fs.writeFileSync(restored.cache,JSON.stringify(mergeSyncedMediaItems([fresh],snapshotRows)));
     const projection=restoreOwner.playbackSnapshot([created.id]);
     const photos=projection.collections['manual:'+created.id];
     assert.equal(projection.availability['manual:'+created.id],'resolved');
-    assert.deepEqual(photos.map(row=>row.id),['fixture_first','fixture_second']);
-    assert.deepEqual(photos.map(row=>row.rating),[7,4]);
+    assert.deepEqual(photos.map(row=>row.localReferenceId??row.id),[rows[0].id,local.localReferenceId,rows[1].id]);
+    assert.deepEqual(photos.map(row=>row.rating),[7,9,4]);
+    assert.equal(photos[0].googleBaseUrl,fresh.googleBaseUrl);
     assert.equal(photos[0].loved,true);assert.equal(photos[0].cropPercent,35);
+    assert.equal(restoredComments.read(local).comment,localNote);
+    assert.equal(restoredComments.read({url:buildGooglePhotoProxyUrl(rows[0].id,{width:400})}).comment,googleNote);
+    const inspection=restoreOwner.read(created.id);
+    assert.deepEqual(inspection.members.map(member=>member.status),['resolved','resolved','resolved']);
+    assert(!JSON.stringify(inspection).includes(localNote) && !JSON.stringify(inspection).includes(googleNote));
     assert.deepEqual((await restored.fetchMediaItemBytes(rows[0].id)).buffer,originals[0]);
     assert.deepEqual((await restored.fetchMediaItemBytes(rows[1].id)).buffer,originals[1]);
+    // An identical URL without the assigned local reference is not the saved member.
+    const missing=JSON.parse(fs.readFileSync(collectionPath(restored),'utf8'));
+    delete missing.feeds.Scenic[0].localReferenceId;
+    fs.writeFileSync(collectionPath(restored),JSON.stringify(missing));
+    const unavailable=restoreOwner.playbackSnapshot([created.id]);
+    assert.equal(unavailable.availability['manual:'+created.id],'unavailable');
+    assert.deepEqual(unavailable.collections['manual:'+created.id],[]);
+    assert.equal(restoredComments.read(local).comment,localNote);
     assert.equal(restored.calls.length,0);assert.equal(source.calls.length,0);
     assert.equal(JSON.parse(fs.readFileSync(source.cache,'utf8'))[0].rating,2);
+    assert.equal(comments.read(local).comment,'Later local fixture');
     assert.equal(fs.readFileSync(path.join(source.media,rows[0].id+'.jpg'),'utf8'),'later original bytes');
   }finally{recovered?.close();live.close();}
 });
