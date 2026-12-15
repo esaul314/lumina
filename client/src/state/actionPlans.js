@@ -28,6 +28,9 @@ const buildWidgetVisibilityPatch = (widgetName) => (visible) => ({
 
 // Keep a later receipt within the fields that request actually changed.
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const sameLocation = (left, right) => isRecord(left) && isRecord(right)
+  && Object.keys(left).length === Object.keys(right).length
+  && Object.entries(left).every(([key, value]) => Object.hasOwn(right, key) && Object.is(value, right[key]));
 const reconcileWidgets = (view, confirmed, requested) => {
   if (!isRecord(view.widgets) || !isRecord(confirmed.widgets) || !isRecord(requested)) return view;
   const keys = Object.keys(requested).filter(key => Object.hasOwn(confirmed.widgets,key)
@@ -39,7 +42,9 @@ const reconcileWidgets = (view, confirmed, requested) => {
 const reconcileFields = (current, confirmed, patch) => Object.entries(patch).reduce((view,[field,requested]) => {
   if (!Object.hasOwn(confirmed,field)) return view;
   if (field === 'widgets') return reconcileWidgets(view,confirmed,requested);
-  return Object.is(view[field],confirmed[field]) ? view : {...view,[field]:confirmed[field]};
+  const unchanged = Object.is(view[field],confirmed[field])
+    || field === 'manualLocation' && sameLocation(view[field],confirmed[field]);
+  return unchanged ? view : {...view,[field]:confirmed[field]};
 },current);
 
 /** @param {any} current @param {any} confirmed @param {StatePatch} patch */

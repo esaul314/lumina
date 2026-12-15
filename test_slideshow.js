@@ -3863,12 +3863,19 @@ async function runVisionModelReceiptOrdering(browser) {
 async function runRemoteSettingsReceiptOrdering(browser) {
   await withFixture(browser, async ({page,fixture}) => {
     const remote=await page.context().newPage();
-    let release, held;
+    let release, held, writes=0;
     const pending=[];
+    remote.on('request',request=>{if(request.method()==='PATCH' && request.url().endsWith('/api/state')) writes++;});
     try {
       await remote.goto(fixture.url+'/?mode=remote');
       await remote.getByRole('button',{name:'System',exact:true}).click();
       await expect.poll(()=>remote.evaluate(()=>window.__socket.connected)).toBe(true);
+      const listenerCount=await remote.evaluate(()=>{
+        window.__settingsSnapshotRequests=0;window.__settingsSnapshotReplies=0;
+        window.__socket.onAnyOutgoing(event=>{if(event==='request-state-sync')window.__settingsSnapshotRequests++;});
+        window.__socket.on('state-sync',()=>window.__settingsSnapshotReplies++);
+        return window.__socket.listeners('state-sync').length;
+      });
       const align=remote.getByRole('switch',{name:'Align with Time of Day',exact:true});
       await remote.route('**/api/state',async route=>{
         if (route.request().method()!=='PATCH') return route.continue();
@@ -3881,16 +3888,109 @@ async function runRemoteSettingsReceiptOrdering(browser) {
       await expect.poll(()=>Boolean(release)).toBe(true);
       assert.equal(held.response.status(),200);
       assert.equal(held.body.activePhoto.url,'/fixtures/a.svg','the held receipt predates the newer photo');
+      assert.equal(held.body.alignTimeOfDay,true,'the held receipt predates the newer setting');
       fixture.state.activePhoto=photo('b');
+      fixture.state.alignTimeOfDay=false;
       fixture.broadcastStateSync();
       await expect.poll(()=>remote.evaluate(()=>window.__state?.activePhoto?.url)).toBe('/fixtures/b.svg');
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(false);
       const received=remote.waitForResponse(response=>response.url().endsWith('/api/state')
         && response.request().method()==='PATCH');
+      const repliesBefore=await remote.evaluate(()=>window.__settingsSnapshotReplies);
       release();release=null;await received;
-      await new Promise(resolve=>setTimeout(resolve,150));
+      await expect.poll(()=>remote.evaluate(()=>window.__settingsSnapshotRequests)).toBe(1);
+      await expect.poll(()=>remote.evaluate(()=>window.__settingsSnapshotReplies)).toBeGreaterThan(repliesBefore);
+      await expect.poll(()=>remote.evaluate(()=>window.__socket.listeners('state-sync').length)).toBe(listenerCount);
       assert.equal(await remote.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/b.svg',
         'a delayed settings response must not replace a newer photo');
+      assert.equal(await remote.evaluate(()=>window.__state?.alignTimeOfDay),false,
+        'a delayed settings response must not replace a newer socket setting');
+      // A disconnect after an observed disagreement is uncertain, not a reason to guess.
       await remote.unroute('**/api/state');
+      held=null;
+      await remote.route('**/api/state',async route=>{
+        if (route.request().method()!=='PATCH') return route.continue();
+        const response=await route.fetch();
+        held={response,body:await response.json()};
+        await new Promise(resolve=>{release=resolve;});
+        await route.fulfill({response});
+      });
+      await align.click();
+      await expect.poll(()=>Boolean(release)).toBe(true);
+      assert.equal(held.body.alignTimeOfDay,true);
+      fixture.state.alignTimeOfDay=false;
+      fixture.broadcastStateSync();
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(false);
+      await remote.evaluate(()=>window.__socket.disconnect());
+      await expect.poll(()=>remote.evaluate(()=>window.__socket.connected)).toBe(false);
+      release();release=null;
+      await expect(remote.getByRole('alert').filter({hasText:'latest value could not be confirmed'})).toBeVisible();
+      assert.equal(await remote.evaluate(()=>window.__state?.alignTimeOfDay),false,'uncertain offline receipt must not replace the observed value');
+      assert.equal(await remote.evaluate(()=>window.__settingsSnapshotRequests),1,'no read is queued while disconnected');
+      await expect.poll(()=>remote.evaluate(()=>window.__socket.listeners('state-sync').length)).toBe(listenerCount);
+      await remote.unroute('**/api/state');
+      await remote.evaluate(()=>window.__socket.connect());
+      await expect.poll(()=>remote.evaluate(()=>window.__socket.connected)).toBe(true);
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(false);
+      await remote.getByRole('button',{name:'Dismiss settings notice'}).click();
+      // A rejected sync and a photo hint are not an accepted newer settings snapshot.
+      fixture.state.alignTimeOfDay=false;
+      fixture.broadcastStateSync();
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(false);
+      fixture.state.alignTimeOfDay=true; // Simulate a server value the client missed.
+      held=null;
+      await remote.route('**/api/state',async route=>{
+        if (route.request().method()!=='PATCH') return route.continue();
+        const response=await route.fetch();
+        held={response,body:await response.json()};
+        await new Promise(resolve=>{release=resolve;});
+        await route.fulfill({response});
+      });
+      await align.click();
+      await expect.poll(()=>Boolean(release)).toBe(true);
+      assert.equal(held.body.alignTimeOfDay,true,'the no-op receipt confirms the server value');
+      fixture.emitJob('state-sync',{});
+      fixture.emitJob('photo-update',{...photo('b'),rating:9});
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.activePhoto?.rating)).toBe(9);
+      assert.equal(await remote.evaluate(()=>window.__state?.alignTimeOfDay),false);
+      release();release=null;
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(true);
+      await expect.poll(()=>remote.evaluate(()=>window.__socket.listeners('state-sync').length)).toBe(listenerCount);
+      assert.equal(await remote.evaluate(()=>window.__settingsSnapshotRequests),1,'ignored sync and photo hint need no extra read');
+      await remote.unroute('**/api/state');
+      // A normal matching receipt does not need another full snapshot.
+      fixture.state.alignTimeOfDay=false;
+      fixture.broadcastStateSync();
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(false);
+      await align.click();
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(true);
+      await expect.poll(()=>remote.evaluate(()=>window.__socket.listeners('state-sync').length)).toBe(listenerCount);
+      assert.equal(await remote.evaluate(()=>window.__settingsSnapshotRequests),1,'matching sync and receipt need no extra read');
+      // An earlier socket snapshot can itself arrive after a newer no-op receipt was built.
+      fixture.state.alignTimeOfDay=false;
+      fixture.broadcastStateSync();
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(false);
+      const older=await remote.evaluate(()=>({...window.__state,__fixtureSnapshotMarker:'older'}));
+      fixture.state.alignTimeOfDay=true;
+      held=null;
+      await remote.route('**/api/state',async route=>{
+        if (route.request().method()!=='PATCH') return route.continue();
+        const response=await route.fetch();
+        held={response,body:await response.json()};
+        await new Promise(resolve=>{release=resolve;});
+        await route.fulfill({response});
+      });
+      await align.click();
+      await expect.poll(()=>Boolean(release)).toBe(true);
+      assert.equal(held.body.alignTimeOfDay,true,'the later no-op response confirms the server value');
+      fixture.emitJob('state-sync',older);
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.__fixtureSnapshotMarker)).toBe('older');
+      release();release=null;
+      await expect.poll(()=>remote.evaluate(()=>window.__settingsSnapshotRequests)).toBe(2);
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(true);
+      await expect.poll(()=>remote.evaluate(()=>window.__socket.listeners('state-sync').length)).toBe(listenerCount);
+      await remote.unroute('**/api/state');
+      assert.equal(writes,5,'connected settings writes are not automatically replayed');
       await remote.evaluate(()=>window.__socket.disconnect());
       await expect.poll(()=>remote.evaluate(()=>window.__socket.connected)).toBe(false);
       await remote.route('**/api/state',async route=>{
@@ -3919,8 +4019,10 @@ async function runRemoteSettingsReceiptOrdering(browser) {
       assert.equal(await remote.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/b.svg',
         'overlapping disconnected settings receipts keep the current photo');
       assert.equal(pending.length,4,'settings saves are never automatically replayed');
+      assert.equal(writes,9,'each deliberate settings action sends exactly one write');
+      assert.equal(await remote.evaluate(()=>window.__settingsSnapshotRequests),2,'disconnected saves do not queue reads');
     } finally {release?.();pending.forEach(item=>item.release());await remote.close();}
-  },landscapePhotos(),{actualStateRoute:true});
+  },landscapePhotos(),{actualStateRoute:true,observeActivePhoto:true});
   console.log('PASS: Remote settings receipts preserve newer photos and independent disconnected saves');
 }
 

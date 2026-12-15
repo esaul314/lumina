@@ -34,3 +34,12 @@ test('keeps existing last-receipt behavior for the same requested setting', () =
   const second=reconcileStatePatch(first,{slideshowInterval:300000},{slideshowInterval:300000});
   assert.equal(second.slideshowInterval,300000);
 });
+
+test('treats equal manual location values as the same observation', () => {
+  const current={manualLocation:{lat:4,lon:5,city:'B'},
+    config:{manualLocation:{lat:4,lon:5,city:'B'}}};
+  const confirmed={manualLocation:{lat:4,lon:5,city:'B'}};
+  assert.strictEqual(reconcileStatePatch(current,confirmed,{manualLocation:confirmed.manualLocation}),current);
+  assert.notStrictEqual(reconcileStatePatch(current,{manualLocation:{lat:6,lon:5,city:'B'}},
+    {manualLocation:confirmed.manualLocation}),current);
+});
