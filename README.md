@@ -49,6 +49,10 @@ rendered by Lumina. Your images, widgets, and layout will be your own.*
   reports nonempty, missing/empty and unavailable Google cached files. Local
   references are reported separately as not checked. It does not download photos,
   validate image contents or establish provider connectivity.
+  Create a manual feed from up to 20 selected local-pool and retained Google
+  photos together, in selection order. Preview before saving; playback starts
+  disabled. Preparing local photos can save references even if you cancel.
+  Shared-URL local rows may need individual review and later addition.
   For one selected local image with a shared URL, manual-feed creation can
   review and choose a currently observed row; it does not merge scores or
   establish historical identity. Same-URL comments remain shared. A fully
