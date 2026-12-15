@@ -1079,6 +1079,11 @@ body {
   cursor: pointer;
 }
 
+.image-feed-category-select[aria-disabled="true"] {
+  opacity: 0.65;
+  cursor: wait;
+}
+
 .image-feed-category-select:hover,
 .image-feed-category-select:focus-visible {
   background: rgba(255, 255, 255, 0.055);

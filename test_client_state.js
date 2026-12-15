@@ -356,7 +356,6 @@ async function runClientStateTests({
   });
 
   const {
-    applyCategorySelection,
     applyFeedSourceConfigPatch,
     applyObservedFeedSource,
     getFeedSourceConfig,
@@ -471,44 +470,6 @@ async function runClientStateTests({
     });
     assert.strictEqual(normalizeSnapshotResponse(null), null);
     assert.strictEqual(normalizeSnapshotResponse(undefined), undefined);
-  });
-
-  assertTest('applyCategorySelection patches both top-level and nested playback selection state', () => {
-    const snapshot = {
-      currentCategory: 'Scenic Nature',
-      currentFrame: {
-        layout: 'single',
-        primary: { url: 'land-1' },
-        secondary: null,
-        crop: {
-          primaryPercent: 100,
-          primaryPositionY: 50,
-          secondaryPercent: 50,
-          secondaryPositionY: 50
-        },
-        context: {
-          category: 'Scenic Nature',
-          categories: ['Scenic Nature'],
-          photoCount: 1,
-          orientation: 'landscape',
-          splitEligible: false
-        }
-      },
-      playback: {
-        selectedCategories: ['Scenic Nature'],
-        activePhotoUrl: 'land-1',
-        splitSeed: 0,
-        lastDirection: 'next'
-      }
-    };
-
-    const nextSnapshot = applyCategorySelection(snapshot, 'Scenic Nature,Liminal Spaces');
-    assert.strictEqual(nextSnapshot.currentCategory, 'Scenic Nature,Liminal Spaces');
-    assert.deepStrictEqual(nextSnapshot.playback.selectedCategories, ['Scenic Nature', 'Liminal Spaces']);
-    assert.deepStrictEqual(nextSnapshot.currentFrame.context.categories, ['Scenic Nature', 'Liminal Spaces']);
-    assert.deepStrictEqual(snapshot.playback.selectedCategories, ['Scenic Nature']);
-    assert.deepStrictEqual(snapshot.currentFrame.context.categories, ['Scenic Nature']);
-    assert.strictEqual(applyCategorySelection(null, 'Scenic Nature'), null);
   });
 
   assertTest('source settlement clears only the admitted observation and matching latest request revision', () => {

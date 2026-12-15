@@ -21,8 +21,8 @@ export function patchState(body, { signal } = {}) {
 export const selectCategories = categories => postJson('/api/state/categories', { categories });
 
 // Explicit selection uses REST only, so a failure is never silently retried.
-export function selectManualCategories(categories, expectedCategories) {
-  return requestJson('/api/state/categories', { method: 'POST', body: { categories, expectedCategories }, requireJson: true });
+export function selectCategoriesGuarded(categories, expectedCategories, { signal } = {}) {
+  return requestJson('/api/state/categories', { method: 'POST', body: { categories, expectedCategories }, requireJson: true, signal });
 }
 
 export const setScreensaverActive = active => postJson('/api/state/screensaver', { active });

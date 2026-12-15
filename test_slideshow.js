@@ -5287,6 +5287,140 @@ async function runGooglePickerSetupUX(browser) {
   console.log('PASS: Google Picker setup validation, labels, pending lock and isolated authorization boundary');
 }
 
+async function runRemoteCategoryReceiptOrdering(browser) {
+  const fixture = await createFixture(landscapePhotos(), {observeActivePhoto:true});
+  fixture.collections.Other = [photo('other')];
+  fixture.state.searchKeywords = {Fixture:['fixture'], Other:['fixture']};
+  fixture.saveLegacy();
+  fixture.refreshSnapshot();
+  const context = await browser.newContext(), page = await context.newPage();
+  let release, held, mode = 'hold', closing = false;
+  const requests = [];
+  try {
+    await context.route('**/*', route => new URL(route.request().url()).origin === fixture.url
+      ? route.continue() : route.abort());
+    await page.route('**/api/pools', route => route.fulfill({json:[{name:'Fixture'},{name:'Other'}]}));
+    await page.route('**/api/state/categories', async route => {
+      requests.push(route.request().postDataJSON());
+      if (mode === 'fail') return route.fulfill({status:503,json:{error:'Fixture unavailable'}});
+      if (mode === 'conflict') {
+        fixture.state.currentCategory = 'Fixture';
+        fixture.refreshSnapshot();
+      }
+      const response = await route.fetch();
+      if (mode === 'conflict') assert.equal(response.status(),409);
+      if (mode !== 'hold') return route.fulfill({response});
+      held = {response, body:await response.json()};
+      await new Promise(resolve => { release = resolve; });
+      try { await route.fulfill({response}); } catch (error) { if (!closing && mode !== 'expired') throw error; }
+    });
+    await page.goto(fixture.url+'/?mode=remote');
+    await page.getByRole('button',{name:'Image Feeds',exact:true}).click();
+    const other = page.getByRole('button',{name:/^Other Feed/});
+    await other.focus(); await page.keyboard.press('Enter');
+    await expect.poll(()=>Boolean(release)).toBe(true);
+    await expect(other).toHaveAttribute('aria-disabled','true');
+    await expect(other).toBeFocused();
+    await other.evaluate(button=>button.click());
+    assert.equal(requests.length,1,'a pending selection is not submitted twice');
+    assert.deepEqual(requests[0],{categories:['Fixture','Other'],expectedCategories:['Fixture']});
+    assert.equal(held.response.status(),200);
+    const receipt = held.body.state || held.body;
+    assert.notEqual(receipt.activePhoto?.url, '/fixtures/b.svg', 'held receipt precedes the later photo');
+    fixture.state.activePhoto = photo('b');
+    fixture.state.alignTimeOfDay = true;
+    fixture.broadcastStateSync();
+    await expect.poll(()=>page.evaluate(()=>window.__state?.activePhoto?.url)).toBe('/fixtures/b.svg');
+    await expect.poll(()=>page.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(true);
+    const received = page.waitForResponse(response => response.url().endsWith('/api/state/categories')
+      && response.request().method() === 'POST');
+    release(); release = null; await received;
+    await expect(page.getByRole('status').filter({hasText:'Selection accepted'})).toBeVisible();
+    assert.equal(await page.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/b.svg',
+      'a delayed selection receipt must not replace a newer photo');
+    assert.equal(await page.evaluate(()=>window.__state?.alignTimeOfDay),true,
+      'a delayed selection receipt must not replace a newer setting');
+    assert.equal(requests.length,1,'the deliberate selection must not be replayed');
+    await expect(other).toHaveAttribute('aria-pressed','true');
+    mode = 'conflict';
+    await other.click();
+    await expect(page.getByRole('alert').filter({hasText:'Selection not confirmed'})).toBeVisible();
+    await expect(other).toHaveAttribute('aria-pressed','false');
+    assert.equal(requests.length,2,'a stale selection is refused without replay');
+    mode = 'fail';
+    const failed = page.waitForResponse(response => response.url().endsWith('/api/state/categories')
+      && response.request().method() === 'POST');
+    await other.click();
+    assert.equal((await failed).status(),503);
+    await expect(page.getByRole('alert').filter({hasText:'Selection not confirmed'})).toBeVisible();
+    assert.equal(requests.length,3,'a failed selection is not automatically retried');
+    await expect(other).toHaveAttribute('aria-pressed','false');
+    await page.evaluate(()=>window.__socket.disconnect());
+    await expect.poll(()=>page.evaluate(()=>window.__socket.connected)).toBe(false);
+    mode = 'normal';
+    await other.click();
+    await expect(page.getByRole('status').filter({hasText:'Reconnect or reload'})).toBeVisible();
+    await expect(other).toHaveAttribute('aria-pressed','true');
+    assert.equal(requests.length,4,'each click sends only one selection');
+    await page.evaluate(() => {
+      const original = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = ms => {
+        if (ms !== 15000) return original(ms);
+        window.__categoryDeadline = ms;
+        const controller = new AbortController();
+        window.__expireCategory = () => controller.abort();
+        return controller.signal;
+      };
+    });
+    mode = 'hold';
+    await other.click();
+    await expect.poll(()=>Boolean(release)).toBe(true);
+    assert.equal(await page.evaluate(()=>window.__categoryDeadline),15000);
+    assert.doesNotMatch(fixture.state.currentCategory,/Other/,'fixture commits before the acknowledgement is lost');
+    await page.evaluate(()=>window.__expireCategory());
+    await expect(page.getByRole('alert').filter({hasText:'Selection not confirmed'})).toBeVisible();
+    await expect(other).toHaveAttribute('aria-disabled','false');
+    mode = 'expired'; release(); release = null;
+    await page.waitForTimeout(100);
+    assert.equal(requests.length,5,'a timed-out selection is not automatically replayed');
+    await expect(page.getByRole('alert').filter({hasText:'Selection not confirmed'})).toBeVisible();
+  } finally {
+    closing = true; release?.();
+    await context.close(); await fixture.close();
+  }
+  console.log('PASS: Remote feed selection keeps newer snapshot after a delayed receipt');
+}
+
+async function runGuardedManualFeedSelection(browser) {
+  const google = {id:'guarded-google',url:'/api/google-photos/media/guarded-google?w=2560',title:'Fixture Google'};
+  const fixture = await createFixture(landscapePhotos(), {manualFeeds:true,googlePhotos:[google],observeActivePhoto:true});
+  const id='11111111-1111-4111-8111-111111111111', requestId='22222222-2222-4222-8222-222222222222';
+  fixture.manualDb.prepare('INSERT INTO manual_feeds (id,name,name_key,request_id,request_hash,playback_enabled) VALUES (?,?,?,?,?,1)')
+    .run(id,'Guarded fixture','guarded fixture',requestId,'synthetic');
+  fixture.manualDb.prepare('INSERT INTO manual_feed_members (feed_id,ordinal,source,source_id) VALUES (?,0,?,?)')
+    .run(id,'google',google.id);
+  const context = await browser.newContext(), page = await context.newPage(), requests = [];
+  try {
+    await context.route('**/*', route => new URL(route.request().url()).origin === fixture.url
+      ? route.continue() : route.abort());
+    page.on('request', request => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/state/categories') requests.push(request.postDataJSON());
+    });
+    await page.goto(fixture.url+'/?mode=remote');
+    await page.getByRole('button',{name:'Image Feeds',exact:true}).click();
+    await page.getByRole('button',{name:'Gallery',exact:true}).click();
+    const gallery=page.locator('.permanent-gallery');
+    await gallery.getByRole('button',{name:'Review selection'}).click();
+    const creator=gallery.getByRole('region',{name:'Create manual feed'});
+    await creator.getByText('Saved manual feeds',{exact:true}).click();
+    await creator.getByRole('button',{name:'Play only Guarded fixture',exact:true}).click();
+    await expect(creator).toContainText('Selected for this session.');
+    assert.equal(fixture.state.currentCategory,'manual:'+id);
+    assert.deepEqual(requests,[{categories:['manual:'+id],expectedCategories:['Fixture']}]);
+  } finally { await context.close(); await fixture.close(); }
+  console.log('PASS: existing manual-feed playback uses the guarded selection');
+}
+
 async function runScenicCategoryLayout(browser) {
   const names=['Scenic Nature','Cosmic Space','Abstract Art','Liminal Spaces','AI Creations','Classical Art','Japan','Night Mood','Buddhism','Montreal','Print','Japanese Night','Japanese Fashion'];
   await withFixture(browser,async({page,fixture})=>{
@@ -14313,6 +14447,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_WIDGET_ADJACENT==='1'){for(const [name,run,options] of weatherCases){await withFixture(browser,run,landscapePhotos(),options);console.log(`PASS: ${name}`);}for(const [name,run,photos] of blueLightCases){await withFixture(browser,run,photos);console.log(`PASS: ${name}`);}await runNewsMoodSettings(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_NEWS_MOOD==='1'){await runNewsMoodSettings(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GOOGLE_SETUP==='1'){await runGooglePickerSetupUX(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_CATEGORY_RECEIPT==='1'){await runRemoteCategoryReceiptOrdering(browser);await runGuardedManualFeedSelection(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SCENIC_CATEGORY_LAYOUT==='1'){await runScenicCategoryLayout(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SOURCE_COMPACT==='1'){await runCompactSourceEditors(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SOURCE_DUPLICATES==='1'){await runSourceDuplicateSafety(browser);return;}
