@@ -115,8 +115,8 @@ export function setPhotoOccurrence(body) {
   return requestJson('/api/admin/photo-occurrence', {method:'PATCH',body});
 }
 
-export function getPhotoCuration(url, {recovery = false, signal} = {}) {
-  return requestJson(`/api/admin/photo-curation?url=${encodeURIComponent(url)}${recovery ? '&recovery=true' : ''}`, {requireJson:true,signal});
+export function getPhotoCuration(url, {recovery = false, allowGoogle = false, signal} = {}) {
+  return requestJson(`/api/admin/photo-curation?url=${encodeURIComponent(url)}${recovery ? '&recovery=true' : ''}${allowGoogle ? '&allowGoogle=true' : ''}`, {requireJson:true,signal});
 }
 /** @param {string} url @param {{rating?:number|null,loved?:boolean,isBroken?:false}} patch @param {{revision:string,owners:string}} expected */
 export function setPhotoCuration(url, patch, expected, {signal} = {}) {

@@ -143,7 +143,7 @@ export const updateGallerySelection = (selection, action) => {
 // One bounded admin-session owner spans gallery and Direct Control, never browser storage.
 /** @typedef {{rating?:number|null,loved?:boolean}} CurationDraft */
 /** @typedef {{pool:string,position?:number,savedScore:number|null,scoreState:string,membership:string}} CurationOccurrence */
-/** @typedef {{url:string,capability:string,editable:boolean,legacyEditable?:boolean,reason:string,count:number,expected:{revision:string,owners:string,generation?:string},occurrences:CurationOccurrence[]}} CurationObservation */
+/** @typedef {{url:string,capability:string,editable:boolean,owner?:'google',legacyEditable?:boolean,reason:string,count:number,expected:{revision:string,owners:string,generation?:string},occurrences:CurationOccurrence[]}} CurationObservation */
 /** @typedef {{url:string,draft:CurationDraft,status:string,error:string,expanded:boolean,saved?:CurationObservation,latest?:CurationObservation,request?:unknown,saveRequest?:unknown,refreshPending?:boolean,settlement?:number,confirmation?:CurationObservation,uncertain?:boolean,occurrence?:{dirty?:boolean,busy?:boolean,uncertain?:boolean}}} CurationEntry */
 /** @typedef {{url:string,type:string,request?:unknown,result?:CurationObservation,field?:'rating'|'loved',value?:string,error?:string,keep?:boolean,expanded?:boolean}} CurationAction */
 export const CURATION_DRAFT_LIMIT = 16;
@@ -170,6 +170,8 @@ export const readCurationResult = (value, url) => {
   /** @param {unknown} token */
   const validToken = token => typeof token === 'string' && /^[a-f0-9]{64}$/.test(token);
   if (!isRecord(value) || value.url !== url || value.capability !== 'curated-fields-v1' || typeof value.editable !== 'boolean'
+    || (value.owner !== undefined && value.owner !== 'google')
+    || (value.owner === 'google' && (value.count !== 1 || value.legacyEditable === true || value.occurrences?.[0]?.pool !== 'Google Photos'))
     || (value.legacyEditable !== undefined && typeof value.legacyEditable !== 'boolean')
     || (value.legacyEditable === true && (value.editable !== false || value.count !== 0))
     || typeof value.reason !== 'string' || value.reason.length > 300 || typeof value.count !== 'number' || !Number.isSafeInteger(value.count) || value.count < 0
@@ -184,7 +186,7 @@ export const readCurationResult = (value, url) => {
     throw new Error('Curation server response is not safe for this image. Refresh after upgrade.');
   }
   const confirmed=/** @type {CurationObservation} */(value);
-  return {url,capability:confirmed.capability,editable:confirmed.editable,legacyEditable:confirmed.legacyEditable===true,reason:confirmed.reason,count:confirmed.count,
+  return {url,capability:confirmed.capability,editable:confirmed.editable,...(confirmed.owner ? {owner:confirmed.owner} : {}),legacyEditable:confirmed.legacyEditable===true,reason:confirmed.reason,count:confirmed.count,
     expected:{revision:confirmed.expected.revision,owners:confirmed.expected.owners,...(confirmed.expected.generation ? {generation:confirmed.expected.generation} : {})},occurrences:confirmed.occurrences.map(({pool,position,savedScore,scoreState,membership})=>({pool,position,savedScore,scoreState,membership}))};
 };
 /** @param {CurationObservation|undefined} observation @param {'rating'|'loved'} field */
@@ -241,7 +243,8 @@ export const updateCurationEntries = (entries, action) => {
     if (action.type === 'save-error') next = {...settled,confirmation:undefined,
       uncertain:true,error:action.error??'Curation request failed.'};
     else if (result?.url === entry.url) next = action.type === 'conflict'
-      ? {...settled,uncertain:false,confirmation:undefined,latest:result,error:'Curation changed elsewhere. Review latest; draft retained.'}
+      ? {...settled,uncertain:entry.uncertain===true,confirmation:undefined,latest:result,
+        error:entry.uncertain ? 'Earlier save remains unconfirmed. Review latest; draft retained.' : 'Curation changed elsewhere. Review latest; draft retained.'}
       : pending ? {...settled,uncertain:false,confirmation:result,latest:undefined,error:''}
         : {...settled,uncertain:false,confirmation:undefined,saved:result,draft:{},latest:undefined,error:''};
   }
