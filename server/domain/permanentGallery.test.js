@@ -416,6 +416,15 @@ test('curation session transitions are immutable, bounded, URL/request isolated 
   assert.equal(step(draft,{url:'other',type:'saved',request:saveRequest,result}),draft);
   assert.equal(step(draft,{url:'a',type:'saved',request:Symbol(),result}),draft);
   draft=step(draft,{url:'a',type:'conflict',request:saveRequest,result});assert.equal(draft[0].draft.rating,8);
+  assert.equal(draft[0].uncertain,false,'an initial conflict did not claim a prior uncertain save');
+  let uncertain=step(state,{url:'a',type:'edit',field:'rating',value:'8'});
+  uncertain=step(uncertain,{url:'a',type:'saving',request:saveRequest});
+  uncertain=step(uncertain,{url:'a',type:'save-error',request:saveRequest,error:'acknowledgement lost'});
+  const retry=Symbol();uncertain=step(uncertain,{url:'a',type:'saving',request:retry});
+  uncertain=step(uncertain,{url:'a',type:'conflict',request:retry,result});
+  assert.equal(uncertain[0].uncertain,true,'a retry conflict cannot erase the earlier unconfirmed save');
+  assert.equal(uncertain[0].draft.rating,8);assert.equal(uncertain[0].latest,result);
+  assert.match(uncertain[0].error,/Earlier save remains unconfirmed/);
   draft=step(draft,{url:'a',type:'reconcile',keep:true});assert.equal(draft[0].draft.rating,8);assert.equal(draft[0].latest,undefined);
   draft=step(draft,{url:'a',type:'cancel'});assert.deepEqual(draft[0].draft,{});
   for(let i=0;i<16;i++){

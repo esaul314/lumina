@@ -31,11 +31,12 @@ rendered by Lumina. Your images, widgets, and layout will be your own.*
   attribution, and, with a compatible Ecowitt gateway, indoor temperature,
   humidity, pressure, and a small history chart.
 - **Curate from the couch.** Use the responsive remote to browse the gallery,
-  rate supported local images right in the Gallery, exclude images, save
-  favourites, adjust crops, manage feeds and schedules, and keep private notes.
-  Gallery rating uses the existing local curation controls; provider-owned or
-  mixed-source images remain read-only. Batch changes are separately guarded per
-  image. An optional recovery report can retain a snapshot of image URLs and
+  rate supported local and retained Google-cache images in the Gallery, exclude
+  images, save favourites, adjust crops, manage feeds and schedules, and keep
+  private notes. Individual Google curation is stored in Lumina's cache, not
+  Google Photos; other external or mixed owners and unresolved source reviews
+  remain read-only. Batch changes remain local-only and are separately guarded
+  per image. An optional recovery report can retain a snapshot of image URLs and
   titles in the browser tab across reloads; same-origin scripts can read it.
   It can be saved during a batch: an in-flight save is unconfirmed, and the
   snapshot does not update automatically. Saving again asks before replacing it.
