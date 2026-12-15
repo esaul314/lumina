@@ -6877,6 +6877,51 @@ async function runMultiLocalCreate(browser) {
   console.log('PASS: multi-local creation, partial retry, selection/close stop and 20-photo bound');
 }
 
+async function runLazyRemote(browser) {
+  const assets=path.join(process.env.LUMINA_TEST_DIST,'assets');
+  const chunks=fs.readdirSync(assets).filter(name=>/^RemoteControl-.*\.js$/.test(name));
+  assert.equal(chunks.length,1,'the build has a separate Remote chunk');
+  const remoteChunk=chunks[0], styles=fs.readdirSync(assets).filter(name=>/^RemoteControl-.*\.css$/.test(name));
+  assert.equal(styles.length,1,'the build has separate Remote styles');
+  const remoteStyles=styles[0];
+  await withFixture(browser,async ({fixture})=>{
+    // Use the browser's normal clock; the slideshow fixture intentionally freezes its own page.
+    const context=await browser.newContext(), requests=[], errors=[];
+    try {
+      await context.route('**/*',route=>new URL(route.request().url()).origin===fixture.url ? route.continue() : route.abort());
+      const tv=await context.newPage();
+      tv.on('pageerror',error=>errors.push(error));
+      tv.on('request',request=>requests.push(new URL(request.url()).pathname));
+      await tv.goto(fixture.url+'/?mode=tv');
+      await expect.poll(()=>tv.evaluate(activeBackground)).toContain('/fixtures/a.svg');
+      const initial=[...new Set(requests.filter(name=>name.startsWith('/assets/') && name.endsWith('.js')))];
+      assert(initial.length>0,'the TV loaded its initial JavaScript');
+      assert(!initial.includes('/assets/'+remoteChunk),'TV does not request the Remote chunk');
+      assert(!requests.includes('/assets/'+remoteStyles),'TV does not request Remote styles');
+      const files=initial.map(name=>fs.readFileSync(path.join(assets,path.basename(name))));
+      const bytes=files.reduce((sum,data)=>sum+data.length,0);
+      const gzip=files.reduce((sum,data)=>sum+require('node:zlib').gzipSync(data).length,0);
+      console.log(`TV initial JavaScript: ${bytes} bytes, gzip estimate ${gzip} bytes`);
+      await tv.getByRole('button',{name:'Switch to Remote',exact:false}).click();
+      await expect(tv.getByRole('button',{name:'Image Feeds',exact:true})).toBeVisible();
+      assert(requests.includes('/assets/'+remoteChunk),'switching to Remote requests its chunk');
+      assert(requests.includes('/assets/'+remoteStyles),'switching to Remote requests its styles');
+      await tv.getByRole('button',{name:'Switch to TV View',exact:false}).click();
+      await expect.poll(()=>tv.evaluate(activeBackground)).toContain('/fixtures/a.svg');
+
+      const failed=await context.newPage();
+      failed.on('pageerror',error=>errors.push(error));
+      await failed.route(`**/assets/${remoteChunk}`,route=>route.abort());
+      await failed.goto(fixture.url+'/?mode=remote');
+      await expect(failed.getByRole('alert')).toContainText('Remote controls could not load');
+      await failed.getByRole('button',{name:'Switch to TV View',exact:false}).click();
+      await expect.poll(()=>failed.evaluate(activeBackground)).toContain('/fixtures/a.svg');
+      assert.deepEqual(errors,[]);
+    } finally {await context.close();}
+  });
+  console.log('PASS: TV defers Remote code; mode switch and failed Remote load');
+}
+
 async function runMixedManualFeedCreation(browser) {
   const googleRows=[
     {id:'mixed-google',url:'/api/google-photos/media/mixed-google?w=2560',title:'Mixed Google',loved:true},
@@ -13638,6 +13683,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_MULTI_LOCAL_APPEND==='1'){await runMultiLocalAppend(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MULTI_LOCAL_CREATE==='1'){await runMultiLocalCreate(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MIXED_MANUAL_CREATE==='1'){await runMixedManualFeedCreation(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_LAZY_REMOTE==='1'){await runLazyRemote(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_LOCAL_MANUAL_FEED==='1'){await runLocalManualFeed(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GOOGLE_MISSING_REPLACEMENT==='1'){await runGoogleMissingReplacement(browser);await runGoogleReplacementSourceGuards(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MISSING_GOOGLE_CLEANUP==='1'){await runMissingGoogleCleanup(browser);return;}
