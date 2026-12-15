@@ -10813,6 +10813,105 @@ async function runGalleryQuickRating(browser) {
   console.log('PASS: compact Gallery rating, duplicate ownership, uncertain retry, drafts, source boundary and narrow layout');
 }
 
+
+async function runGoogleGalleryCuration(browser) {
+  const url='/api/google-photos/media/GOOGLE_FIXTURE?w=2560&h=1440';
+  const googleRows=[{id:'GOOGLE_FIXTURE',url,source:'google_photos',title:'Google fixture',rating:4,loved:false}];
+  const {projectGooglePhotoCuration,decideGooglePhotoCuration}=require('./server/domain/photoCuration.js');
+  await withFixture(browser,async ({page,fixture})=>{
+    const remote=await page.context().newPage(), patches=[];
+    let loseAck=false, stalePlayback=false;
+    const current=()=>{
+      const view=projectGooglePhotoCuration(url,googleRows[0]);
+      return stalePlayback ? {...view,editable:false,reason:'Playback and saved Google metadata differ. Reload the active feed, then review again.'} : view;
+    };
+    try {
+      await remote.route('**/api/admin/photo-curation**',async route=>{
+        const request=route.request(), target=new URL(request.url());
+        if (request.method()==='GET' && target.searchParams.get('url')===url && target.searchParams.get('allowGoogle')==='true') {
+          return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(current())});
+        }
+        if (request.method()!=='PATCH' || request.postDataJSON()?.url!==url) return route.continue();
+        const payload=request.postDataJSON(), view=current();
+        patches.push(payload);
+        const decision=decideGooglePhotoCuration(view,googleRows[0],payload);
+        if (decision==='conflict') return route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({latest:{...view,conflict:true}})});
+        if (decision==='write') Object.assign(googleRows[0],payload.patch);
+        if (loseAck) {loseAck=false;stalePlayback=true;return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Unconfirmed fixture save"}'});}
+        return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(current())});
+      });
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('google-cache');
+      const grid=gallery.getByRole('list',{name:'Gallery thumbnails'});
+      const image=grid.getByRole('listitem').filter({hasText:'Google fixture'});
+      const rating=image.getByRole('button',{name:/^Rating options for Google fixture/});
+      await rating.click();
+      const quick=image.getByRole('region',{name:'Quick photo rating'});
+      await expect(quick.getByText('Saved in Lumina’s Google cache',{exact:false})).toBeVisible();
+      await quick.getByLabel('Score',{exact:true}).selectOption('8');
+      await quick.getByRole('button',{name:'Save',exact:true}).click();
+      await expect.poll(()=>googleRows[0].rating).toBe(8);
+      await expect(rating).toContainText('8');
+      await image.getByRole('button',{name:'Open Google fixture',exact:true}).click();
+      const dialog=remote.getByRole('dialog',{name:'Collection image inspector'});
+      const editor=dialog.getByRole('region',{name:'Single-image curation'});
+      await editor.locator('summary').first().click();
+      await expect(editor).toContainText('not Google Photos');
+      await expect(editor.getByText('Edit one observed local row')).toHaveCount(0);
+      await editor.getByLabel('Permanent membership',{exact:true}).selectOption('true');
+      await editor.getByRole('button',{name:'Save curation',exact:true}).click();
+      await expect.poll(()=>googleRows[0].loved).toBe(true);
+      await expect(editor.getByRole('status')).toHaveText('Curation saved locally');
+      await remote.keyboard.press('Escape');
+
+      await gallery.getByRole('checkbox',{name:'Select Google fixture',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+      const batch=gallery.locator('.gallery-batch-rating');
+      await batch.locator('summary').click();
+      await batch.getByLabel('Batch score').selectOption('9');
+      await batch.getByRole('button',{name:'Review selected ratings'}).click();
+      await expect(batch).toContainText('Skipped · not safely editable');
+      await expect(batch.getByRole('button',{name:'Apply reviewed score'})).toBeDisabled();
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+
+      if (!await quick.isVisible()) await rating.click();
+      await expect(quick.getByLabel('Score',{exact:true})).toBeEnabled();
+      await quick.getByLabel('Score',{exact:true}).selectOption('6');
+      loseAck=true;
+      await quick.getByRole('button',{name:'Save',exact:true}).click();
+      await expect(quick.getByRole('status')).toContainText('not confirmed');
+      assert.equal(googleRows[0].rating,6,'the unconfirmed fixture save committed');
+      await quick.getByRole('button',{name:'Retry save'}).click();
+      await expect(quick.getByRole('status')).toContainText('not confirmed');
+      await expect(quick.getByRole('alert')).toContainText('Playback and saved Google metadata differ');
+      assert.deepEqual(patches[2],patches[3],'the retry keeps the original request');
+      await quick.getByRole('button',{name:'Review in inspector'}).click();
+      if (!await editor.locator('details').first().evaluate(el=>el.open)) await editor.locator('summary').first().click();
+      await expect(editor).toContainText('Observed after an unconfirmed save');
+      await expect(editor).not.toContainText('Changed elsewhere. Latest saved curation');
+      await expect(editor.getByLabel('Saved score',{exact:true})).toHaveValue('6');
+      stalePlayback=false;
+      await editor.getByRole('button',{name:'Use latest curation'}).click();
+      await editor.getByRole('button',{name:'Reload saved curation'}).click();
+      await expect(editor.getByLabel('Saved score',{exact:true})).toBeEnabled();
+      await remote.keyboard.press('Escape');
+
+      if (!await quick.isVisible()) await rating.click();
+      await expect(quick.getByLabel('Score',{exact:true})).toBeEnabled();
+      await quick.getByLabel('Score',{exact:true}).selectOption('7');
+      googleRows[0].rating=5;
+      await quick.getByRole('button',{name:'Save',exact:true}).click();
+      await expect(quick.getByRole('status')).toContainText('conflict');
+      assert.equal(googleRows[0].rating,5,'a stale draft must not overwrite the newer cache value');
+      assert.equal(patches.length,5,'batch review sent no Google write');
+    } finally {await remote.close();}
+  },landscapePhotos(),{manualFeeds:true,googlePhotos:googleRows});
+  console.log('PASS: individual Google cache curation, conflict and batch opt-out');
+}
+
 async function runGalleryBatchRating(browser) {
   await withFixture(browser, async ({page, fixture}) => {
     const remote = await page.context().newPage();
@@ -12268,12 +12367,13 @@ async function runDirectQuickRating(browser) {
       await expect.poll(()=>fixture.readPersisted().feeds.Fixture.find(p=>p.url===left).cropPercent).toBe(65);
       const pairing=remote.getByRole('switch',{name:/^Allow Side-by-Side Pairing/});
       await pairing.click();await expect.poll(()=>fixture.readPersisted().feeds.Fixture.find(p=>p.url===left).preventPairing).toBe(true);assert.equal(fixture.state.activePhoto.url,left);
+      await expect(rating.getByRole('button',{name:/^Set rating 1 for /})).toBeEnabled();
       await action(left,{rating:1},()=>rating.getByRole('button',{name:/^Set rating 1 for /}).press('Enter'));
       await expect.poll(()=>fixture.state.photosList.some(p=>p.url===left)).toBe(false);
       assert.equal(fixture.commentStore.read({url:right}).comment,'Fixture quick note');assert.deepEqual(uiCurationReads,[],'Direct has no ownership/capability gate or escape menu');
       fs.writeFileSync(path.join(captureDirectory,'quick-rating.json'),JSON.stringify({patches,immediatelyVisible:true,legacyAndOrdinaryInputs:true,untouchedLegacyNotMigrated:true,selectedSideOnly:true,actualDiskHttpAndReconstruction:true,membershipKeyboard:true,commentsCropPairingAndBanPreserved:true,noConditionalUiOrReads:true},null,2));
     } finally {await remote.close();}
-  },portraitPhotos().filter(p=>!p.url.includes('broken')).map((p,i)=>({...p,rating:i?'7':4,loved:false})));
+  },portraitPhotos().filter(p=>!p.url.includes('broken')).map((p,i)=>({...p,rating:i?'7':4,loved:false})),{observeActivePhoto:true});
   console.log('PASS: Direct Control immediate ordinary rating and permanent membership, selected-side keyboard/legacy/disk reads and adjacent controls');
 }
 
@@ -13948,6 +14048,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_PENDING_CURATION==='1'){await runPendingCurationRefresh(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DIRECT_CURATION==='1'){await runDirectQuickRating(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_QUICK_RATING==='1'){await runGalleryQuickRating(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GOOGLE_GALLERY_CURATION==='1'){await runGoogleGalleryCuration(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BATCH_RATING==='1'){await runGalleryBatchRating(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_CURATION_EDIT==='1'){await runGalleryCurationEdit(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_COMMENTS==='1'){await runGalleryComments(browser);return;}
@@ -14094,6 +14195,7 @@ async function main() {
     await runWeatherReceiptRaces(browser);
     await runGalleryComments(browser);
     await runGalleryBatchRating(browser);
+    await runGoogleGalleryCuration(browser);
     await runGalleryCurationEdit(browser);
     await runDeckSelectionAndFailure(browser,'selection');
     await runDeckSelectionAndFailure(browser,'failure');

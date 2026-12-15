@@ -116,7 +116,7 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
     if (blocked) return;
     if (entry?.status==='saving'||entry?.saveRequest!==undefined) {update({type:'invalidate'});return;}
     let active=true;const request=Symbol('curation read');update({type:'read',request});
-    getPhotoCuration(url).then(value=>readCurationResult(value,url)).then(result=>{
+    getPhotoCuration(url,{allowGoogle:true}).then(value=>readCurationResult(value,url)).then(result=>{
       if (active) update({type:'loaded',request,result});
     }).catch(error=>{if(active) update({type:'read-error',request,error:error.message});});
     return ()=>{active=false;};
@@ -171,7 +171,7 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
           {saving ? 'Saving…' : quickLabel}
         </button>
       </div>}
-      {saved?.editable && !unavailable && <small>All matching local copies · 1 bans playback.</small>}
+      {saved?.editable && !unavailable && <small>{saved.owner === 'google' ? 'Saved in Lumina’s Google cache' : 'All matching local copies'} · 1 bans playback.</small>}
       <div role="status" aria-live="polite" className="photo-comment-status">{unavailable && status === unavailable.reason ? '' : status}</div>
       {unavailable&&<p role="alert">{unavailable.reason || 'This photo is read-only in quick rating.'}</p>}
       {otherDraft&&<p role="alert">Other edits are retained in the inspector; review them before a quick save.</p>}
@@ -183,9 +183,13 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
       onToggle={event=>update({type:'expanded',expanded:event.currentTarget.open})}>
       <summary aria-expanded={Boolean(entry?.expanded)} aria-controls={`${id}-fields`}>Edit score / permanent membership</summary>
       <div id={`${id}-fields`}>
-        {compactDeck ? <p>Saving updates all local copies with this URL. External or mixed sources are read-only.</p> : <p>Explicit saves affect all matching curated-local occurrences of this exact URL. External/Google or mixed rows are read-only. Up to 16 session drafts survive gallery, Direct Control and Rating Deck navigation, including closing the gallery; reload clears them.</p>}
+        {saved?.owner === 'google'
+          ? <p>Saving updates this retained Google cache item in Lumina—not Google Photos. A rating alone does not prevent normal cleanup.</p>
+          : compactDeck ? <p>Saving updates all local copies with this URL. Eligible Google photos save only in Lumina’s cache; other external or mixed sources are read-only.</p>
+            : <p>Saving updates all matching local copies, or one eligible retained Google cache item in Lumina—not Google Photos. Other external or mixed sources remain read-only. A rating alone does not prevent normal cleanup.</p>}
+        {!compactDeck && <p>Up to 16 session drafts survive Gallery, Direct Control and Rating Deck navigation; reload clears them.</p>}
         {saved&&!saved.editable&&<p role="alert">{saved.reason}</p>}
-        {saved&&!compactDeck&&<p>{saved.count} matching saved local occurrences · showing {saved.occurrences.length}. Row positions are observations and can change; saves affect all matching rows.</p>}
+        {saved&&!compactDeck&&<p>{saved.owner === 'google' ? 'One retained Google cache item.' : `${saved.count} matching saved local occurrences · showing ${saved.occurrences.length}. Row positions are observations and can change; saves affect all matching rows.`}</p>}
         <label htmlFor={`${id}-rating`}>Saved score</label>
         <select id={`${id}-rating`} value={value('rating')} disabled={!editable||saving}
           onChange={event=>update({type:'edit',field:'rating',value:event.target.value})}>
@@ -198,10 +202,10 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
         </select>
         {compactDeck ? <>
           <small>Score 1 bans playback and may advance the active image. Removing membership does not delete the photo.</small>
-          <details className="deck-curation-help"><summary>Save details{saved ? ` · ${saved.count} local copies` : ''}</summary>
-            <p>Up to 16 session drafts survive Gallery, Direct Control and Rating Deck navigation, including closing the gallery. Reloading the page clears them. Row positions are observations and can change; saves affect all matching rows.</p>
+          <details className="deck-curation-help"><summary>Save details{saved ? (saved.owner === 'google' ? ' · Google cache' : ` · ${saved.count} local copies`) : ''}</summary>
+            <p>Up to 16 session drafts survive Gallery, Direct Control and Rating Deck navigation, including closing the gallery. Reloading the page clears them. Local row positions are observations and can change.</p>
             <small>Unrating does not repair a broken image or change global playback weight. Provider facts and exclusions stay read-only.</small>
-            {saved&&<small>Showing {saved.occurrences.length} of {saved.count} matching saved local occurrences.</small>}
+            {saved&&<small>{saved.owner === 'google' ? 'One retained Google cache item.' : `Showing ${saved.occurrences.length} of ${saved.count} matching saved local occurrences.`}</small>}
             {saved&&<CurationOccurrences occurrences={saved.occurrences} />}
           </details>
         </> : <>
@@ -225,7 +229,7 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
       </div>
     </details>
     <div role="status" aria-live="polite" className="photo-comment-status">{status}</div>
-    {saved?.editable && <OccurrenceEditor url={url} entries={entries} setEntries={setEntries} onSaved={onSaved}
+    {saved?.editable && saved.owner !== 'google' && <OccurrenceEditor url={url} entries={entries} setEntries={setEntries} onSaved={onSaved}
       disabled={busy || dirty || Boolean(entry?.uncertain || entry?.latest)} />}
     {saved?.legacyEditable && curationReady(entry) && !entry.error && !entry.latest && legacyControls}
     {entry?.uncertain&&<small>Fields are locked. Save curation retries the same draft and precondition. You can also reload and review the latest curation before reconciling, or cancel; cancel cannot undo a save that may have succeeded.</small>}

@@ -892,7 +892,7 @@ test('actual weather composition retains periodic cache, cold HTTP fails/retries
 
 // Badge contract: actual app adapters, REST/socket registration and codec, with
 // only task-owned paths. No daemon, private configuration or provider is opened.
-async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = false, oldDefault = false, oldWeight = false, disableConsentGuard = false, disabledMetadataGuard = false, sharedDir, socketConsole = quiet, googleIdentityReader = () => [] } = {}) {
+async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = false, oldDefault = false, oldWeight = false, disableConsentGuard = false, disabledMetadataGuard = false, sharedDir, socketConsole = quiet, googleIdentityReader = () => [], googleAdapter } = {}) {
   const os = require('node:os'), http = require('node:http');
   const { createRequire } = require('node:module');
   const dir = sharedDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-badge-'));
@@ -943,7 +943,7 @@ async function withBadgeFixture(run, { raw, disabledWriter = false, oldCodec = f
     return defaults;
   };
   const reconstruct = () => {
-    const h = appFixture('test', { googleIdentityReader, initialState: defaultState(), collectionWriter: writerModule.exports.saveCuratedCollections,
+    const h = appFixture('test', { googleIdentityReader, googleAdapter, initialState: defaultState(), collectionWriter: writerModule.exports.saveCuratedCollections,
       snapshotLoader: options => codec.loadCollectionsSnapshot({ ...options, jsonPath }),
       curationCodec:{readPhotoCuration:options=>codec.readPhotoCuration({...options,jsonPath}),
         commitOccurrenceCuration:(options,payload)=>codec.commitOccurrenceCuration({...options,jsonPath},payload),
@@ -2591,6 +2591,85 @@ test('assembled curation composition wires current read-only ownership, actual f
   assert.equal(f.h.captured.domain.collections.A[0].rating,9);assert.equal(f.disk().feeds.A[0].rating,9);
 },{raw:{feeds:{A:[{url:'curated-fixture',rating:6,loved:false,title:'Existing',cropPercent:20}]}}}));
 
+
+
+test('assembled conditional Google curation commits before playback and rejects mixed owners', async t => {
+  const os=require('node:os'), dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-google-curation-app-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const cache=path.join(dir,'google-cache.json'), url='/api/google-photos/media/EDIT?w=2560&h=1440';
+  const rows=[{id:'EDIT',googleBaseUrl:'https://lh3.googleusercontent.com/edit',rating:4,loved:false},
+    {id:'NEXT',googleBaseUrl:'https://lh3.googleusercontent.com/next',rating:6,loved:false}];
+  fs.writeFileSync(cache,JSON.stringify(rows));
+  const file=path.join(__dirname,'services/googlePhotos.js'), nativeRequire=createRequire(file), module={exports:{}};
+  compileFunction(fs.readFileSync(file,'utf8'),['module','require','__dirname','process','fetch','console'],{filename:file})(
+    module,name=>name==='../config/env.js' ? {readEnvVar:()=>'',persistEnvVars:()=>assert.fail('no credential writes')} : nativeRequire(name),
+    path.dirname(file),{env:{NODE_ENV:'isolated-fixture',LUMINA_GOOGLE_PHOTOS_CACHE_PATH:cache}},
+    ()=>assert.fail('no provider requests'),quiet);
+  const googleAdapter=module.exports, commit=googleAdapter.commitCachedPhotoCuration;
+  let failCommit=false, failAfterCommit=false;
+  googleAdapter.commitCachedPhotoCuration=payload=>{
+    if (failCommit) throw new Error('Fixture cache write unavailable.');
+    const result=commit(payload);
+    if (failAfterCommit) {failAfterCommit=false;throw new Error('Fixture acknowledgement lost.');}
+    return result;
+  };
+  await withBadgeFixture(async f=>{
+    f.h.state.currentCategory='Google Photos';
+    const google=f.h.captured.domain.getRuntimeContext({readOnly:true}).externalCollections['Google Photos'];
+    f.h.state.photosList=google.map(row=>({...row}));
+    f.h.state.activePhoto=f.h.state.photosList[0];
+    const get=allow=>fetch(f.baseUrl+'/api/admin/photo-curation?url='+encodeURIComponent(url)+(allow?'&allowGoogle=true':''));
+    const save=(expected,patch)=>fetch(f.baseUrl+'/api/admin/photo-curation',{method:'PATCH',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({url,capability:'curated-fields-v1',expected,patch})});
+    assert.equal((await (await get(false)).json()).editable,false,'batch/default read remains unchanged');
+    const initial=await (await get(true)).json();
+    assert.equal(initial.owner,'google');assert.equal(initial.editable,true,initial.reason);
+    assert.doesNotMatch(JSON.stringify(initial),/googleusercontent|googleBaseUrl/);
+    f.h.state.photosList[0].source='other';
+    const unclear=await (await get(true)).json();
+    assert.equal(unclear.editable,false);assert.match(unclear.reason,/Playback ownership is unclear/);
+    f.h.state.photosList[0].source='google_photos';
+    const originalCache=fs.readFileSync(cache), originalPlayback=structuredClone(f.h.state.photosList);
+    failCommit=true;
+    assert.equal((await save(initial.expected,{rating:9})).status,500);
+    assert.deepEqual(fs.readFileSync(cache),originalCache);
+    assert.deepEqual(f.h.state.photosList,originalPlayback,'failed cache commit cannot publish playback');
+    failCommit=false;failAfterCommit=true;
+    assert.equal((await save(initial.expected,{rating:7,loved:true})).status,500);
+    assert.equal(JSON.parse(fs.readFileSync(cache,'utf8'))[0].rating,7,'the cache may commit before an acknowledgement fails');
+    assert.deepEqual(f.h.state.photosList,originalPlayback,'playback still has the earlier observation');
+    const bytes=fs.readFileSync(cache);
+    const uncertain=await save(initial.expected,{rating:7,loved:true});
+    assert.equal(uncertain.status,409,'a stale playback view cannot be falsely confirmed');
+    assert.match((await uncertain.json()).latest.reason,/Playback and saved Google metadata differ/);
+    assert.deepEqual(fs.readFileSync(cache),bytes);
+    const refreshed=f.h.captured.domain.getRuntimeContext({readOnly:true}).externalCollections['Google Photos'];
+    f.h.state.photosList=refreshed.map(row=>({...row}));
+    f.h.state.activePhoto=f.h.state.photosList[0];
+    const saved=await save(initial.expected,{rating:7,loved:true});
+    assert.equal(saved.status,200);assert.equal((await saved.json()).occurrences[0].savedScore,7);
+    assert.deepEqual(fs.readFileSync(cache),bytes,'identical retry after playback refresh does not rewrite');
+    assert.equal(f.h.state.photosList.find(row=>row.id==='EDIT').rating,7);
+    assert.equal(f.h.state.activePhoto.rating,7);
+    assert.equal((await save(initial.expected,{rating:3})).status,409);
+    assert.deepEqual(fs.readFileSync(cache),bytes);
+    const latest=await (await get(true)).json();
+    assert.equal((await save(latest.expected,{rating:1})).status,200);
+    assert.equal(JSON.parse(fs.readFileSync(cache,'utf8'))[0].rating,1);
+    assert.equal(f.h.state.activePhoto?.id,'NEXT','ban advances to the remaining eligible photo');
+    const beforeMixed=await (await get(true)).json();
+    assert.equal(beforeMixed.editable,true,beforeMixed.reason);
+
+    const local=f.disk();local.feeds.A.push({url:'https://lh3.googleusercontent.com/edit=w1200',rating:6});
+    fs.writeFileSync(f.jsonPath,JSON.stringify(local));
+    f.h.captured.domain.collections.A.push({url:'https://lh3.googleusercontent.com/edit=w1200',rating:6});
+    const mixed=await (await get(true)).json();
+    assert.equal(mixed.editable,false);assert.match(mixed.reason,/Mixed local and Google/);
+    const before=fs.readFileSync(cache);
+    assert.equal((await save(beforeMixed.expected,{rating:2})).status,409);
+    assert.deepEqual(fs.readFileSync(cache),before);
+  },{sharedDir:dir,raw:{feeds:{A:[{url:'local-fixture',rating:5}]}},googleAdapter});
+});
 
 test('assembled occurrence composition exposes and commits one observed local row',()=>withBadgeFixture(async f=>{
   const url='curated-fixture', routes=f.h.captured.routes;

@@ -53,6 +53,75 @@ function fixture(t,{envValues={},manualFeeds=false,nodeEnv='isolated-media-fixtu
   return {...moduleFixture.exports,directory,media,cache,calls,io,logs,warnings,errors,descriptors,timers};
 }
 
+
+test('conditional Google curation keeps unrelated rows and rejects stale owners', async t => {
+  const f=fixture(t), url='/api/google-photos/media/EDIT?w=2560&h=1440';
+  const original={id:'EDIT',googleBaseUrl:'https://lh3.googleusercontent.com/private',rating:4,loved:false,custom:{keep:'value'}};
+  const others=[42,'keep',[1,2],null,{id:'OTHER',googleBaseUrl:'https://lh3.googleusercontent.com/other'}];
+  fs.writeFileSync(f.cache,JSON.stringify([original,...others]));
+  const observed=f.observeCachedPhotoCuration(url);
+  assert.equal(observed.current.owner,'google');assert.equal(observed.current.editable,true);
+  assert.equal(observed.current.occurrences[0].savedScore,4);
+  assert.doesNotMatch(JSON.stringify(observed.current),/private|googleBaseUrl/);
+  const payload={url,capability:'curated-fields-v1',expected:observed.current.expected,patch:{rating:7,loved:true}};
+  const saved=f.commitCachedPhotoCuration(payload);
+  assert.equal(saved.current.occurrences[0].savedScore,7);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')),[{...original,rating:7,loved:true},...others]);
+  const writes=f.io.filter(([op])=>op==='renameSync').length;
+  assert.equal(f.commitCachedPhotoCuration(payload).current.occurrences[0].membership,'true');
+  assert.equal(f.io.filter(([op])=>op==='renameSync').length,writes,'identical retry does not rewrite');
+  const changed=[{...original,rating:4,googleBaseUrl:'https://lh3.googleusercontent.com/new'},...others];
+  fs.writeFileSync(f.cache,JSON.stringify(changed));
+  assert.equal(f.commitCachedPhotoCuration(payload).current.conflict,true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')),changed);
+  assert.equal(f.calls.length,0,'curation never contacts a provider');
+});
+
+test('conditional Google curation refuses ambiguous, pending or lossy cache evidence', t => {
+  const f=fixture(t), url='/api/google-photos/media/EDIT?w=2560&h=1440';
+  const row={id:'EDIT',googleBaseUrl:'https://lh3.googleusercontent.com/image',rating:4};
+  const unavailable=raw=>{
+    fs.writeFileSync(f.cache,raw);
+    assert.throws(()=>f.observeCachedPhotoCuration(url));
+    assert.equal(fs.readFileSync(f.cache,'utf8'),raw);
+  };
+  unavailable(JSON.stringify([row,{...row}]));
+  unavailable(JSON.stringify([row,{id:'OTHER',url:'/api/google-photos/media/EDIT'}]));
+  unavailable(JSON.stringify([row,{id:'OTHER',googleBaseUrl:row.googleBaseUrl}]));
+  unavailable('[{"id":"EDIT","rating":4},{"id":"OTHER","x":1e999}]');
+  unavailable('[{"id":"EDIT","rating":4,"rating":5}]');
+  const pending={...row,__luminaGoogleSourceUndoV1:{private:'receipt'}};
+  fs.writeFileSync(f.cache,JSON.stringify([pending]));
+  const observed=f.observeCachedPhotoCuration(url);
+  assert.equal(observed.current.editable,false);
+  assert.doesNotMatch(JSON.stringify(observed.current),/receipt/);
+  const result=f.commitCachedPhotoCuration({url,capability:'curated-fields-v1',expected:observed.current.expected,patch:{rating:7}});
+  assert.equal(result.current.conflict,true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')),[pending]);
+});
+
+test('conditional Google curation never writes in test mode', t => {
+  const f=fixture(t,{nodeEnv:'test'}), url='/api/google-photos/media/EDIT?w=2560&h=1440';
+  const raw=JSON.stringify([{id:'EDIT',googleBaseUrl:'https://lh3.googleusercontent.com/image',rating:4}]);
+  fs.writeFileSync(f.cache,raw);
+  const expected=f.observeCachedPhotoCuration(url).current.expected;
+  assert.throws(()=>f.commitCachedPhotoCuration({url,capability:'curated-fields-v1',expected,patch:{rating:7}}),/disabled in test mode/);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),raw);
+});
+
+test('conditional Google curation confirms a rename with a lost acknowledgement without rewriting', t => {
+  let renames=0;
+  const f=fixture(t,{ioEffects:{renameSync:perform=>{renames++;perform();throw new Error('injected acknowledgement failure');}}});
+  const url='/api/google-photos/media/EDIT?w=2560&h=1440';
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'EDIT',googleBaseUrl:'https://lh3.googleusercontent.com/image',rating:4}]));
+  const expected=f.observeCachedPhotoCuration(url).current.expected;
+  const payload={url,capability:'curated-fields-v1',expected,patch:{rating:8}};
+  assert.throws(()=>f.commitCachedPhotoCuration(payload),/not confirmed/);
+  assert.equal(JSON.parse(fs.readFileSync(f.cache,'utf8'))[0].rating,8);
+  assert.equal(f.commitCachedPhotoCuration(payload).current.occurrences[0].savedScore,8);
+  assert.equal(renames,1,'confirmation performs no second rename');
+});
+
 test('non-mock media lazy download preserves content type and caches bytes',async t=>{
   const payload=Buffer.from('mocked-png-bytes');
   const f=fixture(t,{fetchImpl:async url=>{
