@@ -232,11 +232,11 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
         },{});
         return {count:visible.length,reasons,scheduledCount:filterPhotosForTime(visible,new Date()).length};
       }, observeOwners:()=>({local:{status:'available',collections},google:{status:'available',items:googlePhotos}})});
-    service.prepareLocalSelection = ({scope,url,existingOnly}) => {
+    service.prepareLocalSelection = ({scope,url,existingOnly,occurrence}) => {
       const pool=scope.slice(6);
       const result=fixtureCodec.prepareLocalReference({...curationOptions(url),
         externalCollections:{'Google Photos':googlePhotos},externalSourcesComplete:true,existingOnly:existingOnly === true,
-        withLocalReferenceInventory:manualStore.withLocalReferenceInventory},{url,pool});
+        withLocalReferenceInventory:manualStore.withLocalReferenceInventory},{url,pool,...(occurrence ? {occurrence} : {})});
       if (!result) throw Object.assign(new Error('Selection unavailable.'),{code:'unresolved-members'});
       collections[pool]=result.collections[pool];
       const {resolveManualMembers}=require('./server/domain/manualFeedIdentity.js');
@@ -6875,6 +6875,99 @@ async function runMultiLocalCreate(browser) {
     } finally {await remote.close();}
   },Array.from({length:21},(_,i)=>photo(`limit-${i}`)),{manualFeeds:true});
   console.log('PASS: multi-local creation, partial retry, selection/close stop and 20-photo bound');
+}
+
+async function runChosenLocalAppend(browser) {
+  await withFixture(browser,async ({page,fixture})=>{
+    fixture.collections.Other=[{...fixture.collections.Fixture[0],title:'Other duplicate',rating:3}];
+    const saved={feeds:fixture.collections,settings:{preserved:true},
+      privatePhotoComments:{version:1,entries:{'url:/fixtures/a.svg':'synthetic note'}}};
+    fixture.writePersistedFixture(saved);
+    const remote=await page.context().newPage();
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select b',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByLabel('Feed name').fill('Chosen row fixture');
+      await creator.getByRole('button',{name:'Prepare local photo and preview'}).click();
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator).toContainText('Chosen row fixture saved with playback disabled');
+      const feed=fixture.manualDb.prepare('SELECT id,playback_enabled FROM manual_feeds WHERE name=?').get('Chosen row fixture');
+      let adds=0;
+      remote.on('request',request=>{if(request.method()==='POST' && new URL(request.url()).pathname===`/api/admin/manual-feeds/${feed.id}/members`) adds++;});
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await gallery.getByRole('checkbox',{name:'Select c',exact:true}).check();
+      await creator.getByText('Saved manual feeds',{exact:true}).click();
+      const review=creator.getByRole('button',{name:'Review adding selection to Chosen row fixture',exact:true});
+      const add=creator.getByRole('button',{name:'Add reviewed photos',exact:true});
+      await review.click();
+      await expect(creator).toContainText('1 new');
+      await creator.getByLabel('Feed name').fill('');
+      await creator.getByRole('button',{name:'Prepare local photo and preview',exact:true}).click();
+      await expect(creator.getByRole('alert')).toContainText('Enter a valid name');
+      await expect(add).toBeEnabled();
+      await creator.getByRole('button',{name:'Review matching local rows'}).click();
+      const choice=creator.getByLabel('Local row');
+      await expect(choice).toBeVisible();
+      await creator.getByRole('button',{name:'Cancel row review',exact:true}).click();
+      await expect(add).toBeDisabled();
+      await expect(creator.getByRole('alert')).toContainText('Row choice changed');
+      await creator.getByRole('button',{name:'Cancel add',exact:true}).click();
+      const before=fixture.readPersisted(), first=before.feeds.Fixture.find(row=>row.title==='b').localReferenceId;
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await creator.getByRole('button',{name:'Review matching local rows'}).click();
+      await choice.selectOption('0');
+      let held, preparations=0;
+      const holdControl=route=>{held=route;};
+      const countPreparation=route=>{preparations++;void route.continue().catch(()=>{});};
+      await remote.route('**/api/admin/manual-feeds/*/playback',holdControl);
+      await remote.route('**/prepare-local-selection',countPreparation);
+      await review.click();
+      await expect.poll(()=>Boolean(held)).toBe(true);
+      await choice.selectOption('');
+      await held.continue();
+      await expect(creator).toContainText('Selection changed. Review it again.');
+      assert.equal(preparations,0,'a stale choice must not start local preparation');
+      assert.equal(fixture.readPersisted().feeds.Fixture.find(row=>row.title==='a').localReferenceId,undefined);
+      await remote.unroute('**/api/admin/manual-feeds/*/playback',holdControl);
+      await choice.selectOption('0');
+      await review.click();
+      await expect(creator).toContainText('1 new');
+      await choice.selectOption('');
+      await expect(add).toBeDisabled();
+      await expect(creator.getByRole('alert')).toContainText('Row choice changed');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(feed.id).n,1);
+      assert.equal(adds,0,'a stale review must not append');
+      await creator.getByRole('button',{name:'Cancel add',exact:true}).click();
+      await creator.getByRole('button',{name:'Cancel row review',exact:true}).click();
+      await creator.getByRole('button',{name:'Review matching local rows'}).click();
+      await choice.selectOption('0');
+      await review.click();
+      await expect(creator).toContainText('1 new');
+      await add.click();
+      await expect(creator).toContainText('Added 1 photo reference');
+      assert.equal(adds,1);
+      await remote.unroute('**/prepare-local-selection',countPreparation);
+      const after=fixture.readPersisted(), chosen=after.feeds.Fixture.find(row=>row.title==='a').localReferenceId;
+      assert.match(chosen,/^[0-9a-f-]{36}$/);
+      assert.equal(feed.playback_enabled,0);
+      const members=fixture.manualDb.prepare('SELECT source,source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id);
+      assert.deepEqual(members.map(row=>[row.source,row.source_id]),[['local',first],['local',chosen]]);
+      assert.deepEqual(after.feeds.Other,before.feeds.Other);
+      assert.deepEqual(after.privatePhotoComments,before.privatePhotoComments);
+      assert.deepEqual(after.settings,before.settings);
+      const withoutChosenReference=rows=>rows.map(row=>row.title==='a'
+        ? Object.fromEntries(Object.entries(row).filter(([key])=>key!=='localReferenceId')) : row);
+      assert.deepEqual(withoutChosenReference(after.feeds.Fixture),withoutChosenReference(before.feeds.Fixture));
+    } finally {await remote.close();}
+  },landscapePhotos(),{manualFeeds:true});
+  console.log('PASS: chosen local row adds to saved feed; changed choice is refused');
 }
 
 async function runMixedManualFeedCreation(browser) {
@@ -13649,6 +13742,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_MULTI_LOCAL_APPEND==='1'){await runMultiLocalAppend(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MULTI_LOCAL_CREATE==='1'){await runMultiLocalCreate(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MIXED_MANUAL_CREATE==='1'){await runMixedManualFeedCreation(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_CHOSEN_LOCAL_APPEND==='1'){await runChosenLocalAppend(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_LOCAL_MANUAL_FEED==='1'){await runLocalManualFeed(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GOOGLE_MISSING_REPLACEMENT==='1'){await runGoogleMissingReplacement(browser);await runGoogleReplacementSourceGuards(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MISSING_GOOGLE_CLEANUP==='1'){await runMissingGoogleCleanup(browser);return;}
