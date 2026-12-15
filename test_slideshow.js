@@ -7708,11 +7708,55 @@ async function runMixedManualFeedCreation(browser) {
       assert.deepEqual(fixture.readPersisted().feeds.Other,beforeOther);
       delete fixture.collections.Other;
       fixture.writePersistedFixture({feeds:fixture.collections});
+      // Drive the requested deadlines explicitly: the fixture clock is paused.
+      await remote.evaluate(() => {
+        window.__feedDeadlines = [];
+        window.__originalFeedTimeout = AbortSignal.timeout;
+        AbortSignal.timeout = milliseconds => {
+          const controller = new AbortController();
+          window.__feedDeadlines.push({milliseconds,controller});
+          return controller.signal;
+        };
+      });
+      let heldPreview, heldSave;
+      const createBodies = [];
+      const holdPreview = async route => { heldPreview = {route,response:await route.fetch()}; };
+      const holdFirstCreate = async route => {
+        if (route.request().method() !== 'POST') return route.continue();
+        createBodies.push(route.request().postData());
+        if (createBodies.length === 1) heldSave = {route,response:await route.fetch()};
+        else await route.continue();
+      };
+      await remote.route('**/api/admin/manual-feeds/preview',holdPreview);
+      await prepare.click();
+      await expect.poll(()=>Boolean(heldPreview)).toBe(true);
+      assert.deepEqual(await remote.evaluate(()=>window.__feedDeadlines.map(item=>item.milliseconds)),[15000]);
+      await remote.evaluate(()=>window.__feedDeadlines[0].controller.abort());
+      await expect(creator.getByRole('alert')).toContainText('Local preparation or preview was not confirmed');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,0);
+      await heldPreview.route.abort().catch(()=>{});
+      await remote.unroute('**/api/admin/manual-feeds/preview',holdPreview);
+
       await prepare.click();
       await expect(creator.getByRole('status')).toContainText('4 selected');
       assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,0);
+      await remote.route('**/api/admin/manual-feeds',holdFirstCreate);
       await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect.poll(()=>Boolean(heldSave)).toBe(true);
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,1,
+        'the create can commit before its acknowledgement is lost');
+      assert.deepEqual(await remote.evaluate(()=>window.__feedDeadlines.map(item=>item.milliseconds)),[15000,15000,15000]);
+      await remote.evaluate(()=>window.__feedDeadlines[2].controller.abort());
+      await expect(creator.getByRole('alert')).toContainText('Save not confirmed');
+      assert.equal(createBodies.length,1,'timeout must not replay creation');
+      await heldSave.route.abort().catch(()=>{});
+      await creator.getByRole('button',{name:'Retry exact save'}).click();
       await expect(creator).toContainText('Mixed selection fixture saved with playback disabled');
+      assert.equal(createBodies.length,2);
+      assert.equal(createBodies[1],createBodies[0],'deliberate retry uses the identical request');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,1);
+      await remote.unroute('**/api/admin/manual-feeds',holdFirstCreate);
+      await remote.evaluate(()=>{AbortSignal.timeout=window.__originalFeedTimeout;delete window.__originalFeedTimeout;delete window.__feedDeadlines;});
       const feed=fixture.manualDb.prepare('SELECT id,playback_enabled FROM manual_feeds WHERE name=?').get('Mixed selection fixture');
       assert.equal(feed.playback_enabled,0);
       const after=fixture.readPersisted().feeds.Fixture;

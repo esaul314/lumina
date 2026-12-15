@@ -816,15 +816,19 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
   const preparesLocal = localCreateEligible || mixedCreateEligible;
   const createEligible = googleEligible || preparesLocal;
   const post = async (suffix, body) => {
+    const signal = AbortSignal.timeout(15_000);
     const response = await fetch(endpoint + suffix, { method: 'POST', cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
+      if (signal.aborted) throw signal.reason;
       const error = new Error('Request could not be confirmed.');
       if (response.status === 409 && ['name-conflict','unresolved-members','feed-limit','preview-conflict'].includes(body?.code)) error.code = body.code;
       throw error;
     }
-    return response.json();
+    const result = await response.json();
+    if (signal.aborted) throw signal.reason;
+    return result;
   };
   const duplicate = async id => {
     if (busy.current) return;
