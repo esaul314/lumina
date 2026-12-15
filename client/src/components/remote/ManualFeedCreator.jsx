@@ -28,6 +28,14 @@ const readFeedControl = async id => {
   return data;
 };
 
+// ponytail: keep preview failure choices separate from the effectful preparation.
+const previewFailureMessage = (error, current, preparesLocal, duplicate) => {
+  if (error?.code === 'source-changed') return error.message;
+  if (!current) return `Selection changed. Review it and preview again.${preparesLocal ? ' Some photo references may already have been saved.' : ''}`;
+  if (!duplicate && preparesLocal) return 'Local preparation or preview was not confirmed. Check the photos before retrying; some photo references may already have been saved.';
+  return 'Preview unavailable. Check the name and photo references, then retry.';
+};
+
 const resolveSelection = async (items, signal) => {
   const observations = items.map(item => ({scope:item.observedScopeId, url:item.url}));
   const result = await request(endpoint + '/resolve-google-selection', {method:'POST',headers:{'Content-Type':'application/json'},
@@ -838,7 +846,7 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
       else if (preparesLocal) {
         const controller = new AbortController();
         localPreparation.current = controller;
-        const googleItems = mixedCreateEligible ? items.filter(item => item.observedScopeId === 'google-cache') : [];
+        const googleItems = items.filter(item => item.observedScopeId === 'google-cache');
         const googleMembers = googleItems.length ? await resolveSelection(googleItems, controller.signal) : [];
         const googleByUrl = new Map(googleItems.map((item,index) => [item.url, googleMembers[index]]));
         members = [];
@@ -878,9 +886,7 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
       setState({kind:'ready', payload:{...payload, expected:preview.revision}, key:preparedKey, epoch:preparedEpoch, draft,
         manualSources:scoped?.selection.manualSource ? [scoped.selection.manualSource] : multipleSources,sourceConfirmed:false});
     } catch (error) {
-      const message = error?.code === 'source-changed' ? error.message
-        : !selectionCurrent()
-        ? `Selection changed. Review it and preview again.${preparesLocal ? ' Some photo references may already have been saved.' : ''}` : !draft && preparesLocal ? 'Local preparation or preview was not confirmed. Check the photos before retrying; some photo references may already have been saved.' : 'Preview unavailable. Check the name and photo references, then retry.';
+      const message = previewFailureMessage(error, selectionCurrent(), preparesLocal, Boolean(draft));
       setState(draft ? {...draft, message} : {kind:'error', message});
     } finally { localPreparation.current = null; busy.current = false; }
   };
