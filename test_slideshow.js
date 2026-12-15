@@ -6883,7 +6883,10 @@ async function runMixedManualFeedCreation(browser) {
     {id:'mixed-google-two',url:'/api/google-photos/media/mixed-google-two?w=2560',title:'Mixed Google Two'}
   ];
   await withFixture(browser,async ({page,fixture})=>{
+    fixture.collections.Other=[{...fixture.collections.Fixture[0],title:'Duplicate local row'}];
+    fixture.writePersistedFixture({feeds:fixture.collections});
     const before=structuredClone(fixture.readPersisted().feeds.Fixture);
+    const beforeOther=structuredClone(fixture.readPersisted().feeds.Other);
     const beforeGoogle=structuredClone(googleRows);
     const remote=await page.context().newPage();
     try {
@@ -6921,6 +6924,14 @@ async function runMixedManualFeedCreation(browser) {
       assert.deepEqual(fixture.readPersisted().feeds.Fixture,before);
       assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,0);
 
+      await prepare.click();
+      await expect(creator.getByRole('alert')).toContainText('If a local photo has duplicate rows, try selecting it alone and choosing Review matching local rows');
+      await expect(creator.getByRole('alert')).toContainText('add eligible local-only and Google-only selections separately; check the resulting order');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,0);
+      assert.deepEqual(fixture.readPersisted().feeds.Fixture,before);
+      assert.deepEqual(fixture.readPersisted().feeds.Other,beforeOther);
+      delete fixture.collections.Other;
+      fixture.writePersistedFixture({feeds:fixture.collections});
       await prepare.click();
       await expect(creator.getByRole('status')).toContainText('4 selected');
       assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,0);
