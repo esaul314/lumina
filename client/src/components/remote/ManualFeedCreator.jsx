@@ -13,6 +13,7 @@ const validId = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-
 const isManualScope = scope => typeof scope === 'string' && scope.startsWith('manual:')
   && validId(scope.slice('manual:'.length));
 const validSelectionScope = scope => scope === 'google-cache' || isManualScope(scope);
+const isLocalScope = scope => typeof scope === 'string' && scope.startsWith('local:') && scope.length > 6;
 const request = async (path, options = {}) => {
   const response = await fetch(path, { cache:'no-store', ...options });
   if (!response.ok) throw new Error('Request unconfirmed.');
@@ -27,10 +28,10 @@ const readFeedControl = async id => {
   return data;
 };
 
-const resolveSelection = async items => {
+const resolveSelection = async (items, signal) => {
   const observations = items.map(item => ({scope:item.observedScopeId, url:item.url}));
   const result = await request(endpoint + '/resolve-google-selection', {method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({observations})});
+    signal,body:JSON.stringify({observations})});
   if (result?.capability !== 'google-selection-v1' || !validMembers(result.members, observations.length)) {
     throw new Error('Selection unavailable.');
   }
@@ -746,12 +747,14 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
     feeds: current.feeds.filter(feed => feed.id !== id) }));
 
   const googleEligible = items.length > 0 && items.length <= 200 && items.every(item => validSelectionScope(item.observedScopeId));
-  const localEligible = items.length === 1 && typeof items[0].observedScopeId === 'string'
-    && items[0].observedScopeId.startsWith('local:') && items[0].observedScopeId.length > 6;
+  const localEligible = items.length === 1 && isLocalScope(items[0].observedScopeId);
   const eligible = googleEligible || localEligible;
-  const localCreateEligible = items.length > 0 && items.length <= 20 && items.every(item =>
-    typeof item.observedScopeId === 'string' && item.observedScopeId.startsWith('local:') && item.observedScopeId.length > 6);
-  const createEligible = googleEligible || localCreateEligible;
+  const localCreateEligible = items.length > 0 && items.length <= 20 && items.every(item => isLocalScope(item.observedScopeId));
+  const mixedCreateEligible = items.length <= 20 && items.some(item => isLocalScope(item.observedScopeId))
+    && items.some(item => item.observedScopeId === 'google-cache')
+    && items.every(item => isLocalScope(item.observedScopeId) || item.observedScopeId === 'google-cache');
+  const preparesLocal = localCreateEligible || mixedCreateEligible;
+  const createEligible = googleEligible || preparesLocal;
   const post = async (suffix, body) => {
     const response = await fetch(endpoint + suffix, { method: 'POST', cache: 'no-store',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -832,13 +835,19 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
       const multipleControl=firstManual ? await readFeedControl(firstManual.observedScopeId.slice('manual:'.length)) : null;
       let members, chosenSourceExpected;
       if (draft) members = draft.members;
-      else if (localCreateEligible) {
+      else if (preparesLocal) {
         const controller = new AbortController();
         localPreparation.current = controller;
+        const googleItems = mixedCreateEligible ? items.filter(item => item.observedScopeId === 'google-cache') : [];
+        const googleMembers = googleItems.length ? await resolveSelection(googleItems, controller.signal) : [];
+        const googleByUrl = new Map(googleItems.map((item,index) => [item.url, googleMembers[index]]));
         members = [];
         // ponytail: sequential preparation stops before assigning another reference to a stale selection.
         for (const item of items) {
           if (controller.signal.aborted || !selectionCurrent()) throw new Error('Selection changed.');
+          if (item.observedScopeId === 'google-cache') {
+            members.push(googleByUrl.get(item.url)); continue;
+          }
           const row=choice ? choice.view.occurrences[Number(choice.selected)] : null;
           const occurrence=row ? {index:row.index,expected:row.expected,savedExpected:row.savedExpected,rawExpected:choice.view.rawExpected} : undefined;
           const prepared=await prepareLocalSelection(item, false, controller.signal, occurrence);
@@ -871,7 +880,7 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
     } catch (error) {
       const message = error?.code === 'source-changed' ? error.message
         : !selectionCurrent()
-        ? `Selection changed. Review it and preview again.${localCreateEligible ? ' Some photo references may already have been saved.' : ''}` : !draft && localCreateEligible ? 'Local preparation or preview was not confirmed. Check the photos before retrying; some photo references may already have been saved.' : 'Preview unavailable. Check the name and photo references, then retry.';
+        ? `Selection changed. Review it and preview again.${preparesLocal ? ' Some photo references may already have been saved.' : ''}` : !draft && preparesLocal ? 'Local preparation or preview was not confirmed. Check the photos before retrying; some photo references may already have been saved.' : 'Preview unavailable. Check the name and photo references, then retry.';
       setState(draft ? {...draft, message} : {kind:'error', message});
     } finally { localPreparation.current = null; busy.current = false; }
   };
@@ -912,12 +921,12 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
   const locked = ['checking-local-rows','preparing','ready','saving','uncertain'].includes(state.kind);
   return <section className="gallery-manual-feed" aria-label="Create manual feed">
     <h4>Create a manual feed</h4>
-    <p>Select Google-cache photos or up to 20 local photos. Saving stores references, not photo files; new feeds start with playback disabled.</p>
+    <p>Select Google-cache photos, up to 20 local photos, or up to 20 mixed local and Google-cache photos. Saving stores references, not photo files; new feeds start with playback disabled.</p>
     <p>Current Lumina versions keep existing local-pool and Google-cache entries from normal age and size cleanup while any saved manual feed references them, including disabled feeds. Existing local Google cache files are also kept.</p>
     <p>Protected entries may exceed the size target. After the last reference is removed, a later cleanup may remove them. Missing entries and scores are not recovered, and the Google feed can still hide a retained entry.</p>
     <p>Permanent photos are protected from normal age and size retention. Neither protection prevents explicit removal or unavailable sources. If references or the local source cannot be checked safely, a crawl may stop; review saved feeds before retrying. After a rollback, refresh this page: an older backend may use earlier cleanup rules even if this page remains open. Google cache cleanup does not delete the original Google photo.</p>
     {localEligible && <p>Adding a local photo may add a persistent reference even if you discard the preview. Removing or reordering a reference does not assign one or delete the photo.</p>}
-    {localCreateEligible && !localEligible && <p>Preparing photos may assign persistent references; some references may already have been saved even if you discard or retry. Photos are not deleted.</p>}
+    {preparesLocal && !localEligible && <p>Preparing photos may assign persistent references; some references may already have been saved even if you discard or retry. Photos are not deleted.</p>}
     <details><summary>Saved manual feeds</summary>
       <button type="button" onClick={refresh}>Refresh saved feeds</button>
       {catalogError && <p role="alert">Feed list could not be refreshed; the previous list may be stale.</p>}
@@ -929,7 +938,7 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
           onDuplicate={duplicate} duplicateLocked={locked || state.kind === 'duplicate'} refresh={refresh} catalogRequest={catalogRequest} catalogRevision={catalogRevision} items={items} eligible={googleEligible} addEligible={eligible} localEligible={localEligible} batchEligible={localCreateEligible && !localEligible} active={active} currentKey={currentKey} selectionEpoch={selectionEpoch} />)}
       </ul>}
     </details>
-    {!createEligible && state.kind !== 'duplicate' && <p>Select Google photos from the retained cache or a saved manual feed, or up to 20 photos from local pools.</p>}
+    {!createEligible && state.kind !== 'duplicate' && <p>Select Google photos from the retained cache or a saved manual feed, up to 20 photos from local pools, or up to 20 mixed local and retained Google photos.</p>}
     <label>Feed name <input value={name} maxLength={80} disabled={locked} onChange={event => setName(event.target.value)} /></label>
     {state.kind === 'duplicate' && <>
       <p>Snapshot of {state.source}: {state.members.length} references in saved order. Later membership or order changes to the original feed will not update this copy. Photos and ratings remain shared; playback starts disabled.</p>
@@ -951,7 +960,7 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
       <button type="button" disabled={!active || state.key!==key || state.epoch!==selectionEpoch.current || state.selected===''} onClick={prepare}>Prepare chosen row and preview</button>
       <button type="button" onClick={()=>setState({kind:'idle'})}>Cancel row review</button>
     </>}
-    {!locked && state.kind !== 'choose-local-row' && <button type="button" disabled={state.kind !== 'duplicate' && !createEligible} onClick={prepare}>{localCreateEligible && state.kind !== 'duplicate' ? (localEligible ? 'Prepare local photo and preview' : 'Prepare local photos and preview') : 'Preview manual feed'}</button>}
+    {!locked && state.kind !== 'choose-local-row' && <button type="button" disabled={state.kind !== 'duplicate' && !createEligible} onClick={prepare}>{preparesLocal && state.kind !== 'duplicate' ? (localEligible ? 'Prepare local photo and preview' : 'Prepare local photos and preview') : 'Preview manual feed'}</button>}
     {state.kind === 'preparing' && <p role="status">Checking current selection…</p>}
     {state.kind === 'ready' && <>
       <p role="status">{state.payload.name}: {state.payload.members.length} {state.key === null ? 'references in snapshot' : 'selected'}. Image availability is not verified.</p>
