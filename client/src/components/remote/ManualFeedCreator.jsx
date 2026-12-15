@@ -146,7 +146,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
   }, []);
   const readControl = () => readFeedControl(feed.id);
   const localChoiceChanged = review => review.localChoice !== undefined && localChoiceRef.current !== review.localChoice;
-  const membershipStale = review => currentKey.current !== review.key
+  const selectionReviewStale = review => currentKey.current !== review.key
     || selectionEpoch.current !== review.selectionGeneration || localChoiceChanged(review);
   const checkReferences = async signal => readReferenceSummary(await request(path, {signal}), feed.id);
   const perform = async action => {
@@ -337,7 +337,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
   };
   const changeMembership = () => perform(async () => {
     if (!membershipReview || !(membershipReview.mode === 'add-batch' ? batchEligible : addEligible)
-      || membershipStale(membershipReview)) {
+      || selectionReviewStale(membershipReview)) {
       setStatus('Selection changed. Review it again.'); return;
     }
     if (membershipReview.mode === 'add-batch') { setLastUndo(null); await addSelectedBatch(membershipReview); return; }
@@ -347,7 +347,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     const {mode,revision,total} = membershipReview, moving = mode === 'move', adding = mode === 'add';
     const actionEpoch = reviewEpoch.current, actionKey = membershipReview.key;
     const currentAction = () => activeRef.current && reviewEpoch.current === actionEpoch
-      && currentKey.current === actionKey && !membershipStale(membershipReview);
+      && currentKey.current === actionKey && !selectionReviewStale(membershipReview);
     setLastUndo(null);
     const position = Number(membershipReview.position);
     if (moving && !validMovePosition(membershipReview)) {
@@ -507,32 +507,42 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     setReplacementReview(null);
     const local = entry.reference.source === 'local';
     if (!missingReview || items.length !== 1 || !(local ? localEligible : items[0].observedScopeId === 'google-cache') || !activeRef.current) return;
-    const key = selectionKey(items), actionEpoch = reviewEpoch.current;
+    const key = selectionKey(items), actionEpoch = reviewEpoch.current, selectionGeneration = selectionEpoch.current;
+    const choiceState = local ? localChoiceRef.current : undefined;
+    const choice = choiceState?.choice?.kind === 'choose-local-row' ? choiceState.choice : null;
+    const occurrence = choice ? chosenLocalOccurrence(choice, items[0], key, selectionGeneration) : null;
+    const selectionIsCurrent = () => activeRef.current && actionEpoch === reviewEpoch.current
+      && !selectionReviewStale({key, selectionGeneration, localChoice:choiceState});
+    const changeReason = () => localChoiceChanged({localChoice:choiceState}) ? 'Row choice changed.' : 'Selection changed.';
+    if (choiceState?.choice?.kind === 'checking-local-rows' || (choice && !occurrence)) {
+      setStatus('Choose a current local row before replacing.'); return;
+    }
     try {
       const control = await readControl(), current = await checkReferences();
       if (control.revision !== missingReview.revision || current.members[entry.position - 1]?.status !== 'missing'
         || referenceKey(current.members[entry.position - 1]?.reference ?? {}) !== referenceKey(entry.reference)) {
         throw new Error('Feed changed.');
       }
-      if (!activeRef.current || actionEpoch !== reviewEpoch.current || currentKey.current !== key) {
-        setStatus('Selection changed. Review the replacement again.'); return;
+      if (!selectionIsCurrent()) {
+        setStatus(changeReason() + ' Review the replacement again.'); return;
       }
-      const prepared = local ? await prepareLocalSelection(items[0]) : null;
+      const prepared = local ? await prepareLocalSelection(items[0], false, undefined, occurrence) : null;
       const replacement = prepared ? prepared.reference : (await resolveSelection(items))[0];
-      if (!activeRef.current || actionEpoch !== reviewEpoch.current || currentKey.current !== key) {
-        setStatus(local ? 'Selection changed. Review it again; a photo reference may already have been saved.'
-          : 'Selection changed. Review the replacement again.'); return;
+      if (!selectionIsCurrent()) {
+        setStatus(changeReason() + (local ? ' Review it again; a photo reference may already have been saved.'
+          : ' Review the replacement again.')); return;
       }
-      setReplacementReview({key,revision:control.revision,missing:entry.reference,position:entry.position,
-        total:current.count,replacement,title:items[0].title,...(local ? {sourceExpected:prepared.sourceExpected}
-          : {observation:{scope:items[0].observedScopeId,url:items[0].url}})});
+      setReplacementReview({key,selectionGeneration,localChoice:choiceState,revision:control.revision,missing:entry.reference,position:entry.position,
+        total:current.count,replacement,title:items[0].title,
+        ...(occurrence ? {localRow:{pool:items[0].observedScopeId.slice(6),position:occurrence.index + 1}} : {}),
+        ...(local ? {sourceExpected:prepared.sourceExpected} : {observation:{scope:items[0].observedScopeId,url:items[0].url}})});
     } catch {
       setStatus(local ? 'Replacement review not confirmed. A photo reference may already have been saved; refresh and review before trying again.'
         : 'Replacement review not confirmed. Refresh and review before trying again.');
     }
   });
   const replaceMissing = () => perform(async () => {
-    if (!replacementReview || !activeRef.current || currentKey.current !== replacementReview.key) {
+    if (!replacementReview || !activeRef.current || selectionReviewStale(replacementReview)) {
       setReplacementReview(null); setStatus('Selection changed. Review the replacement again.'); return;
     }
     const review = replacementReview;
@@ -634,9 +644,12 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       </li>)}</ul>
       <p>Choose one local photo or reselect one photo in the Google Photos retained cache to replace a missing reference from the same source. Manual-feed selections cannot be used as Google replacements; remove the existing selection, then select it again in the Google cache. Preparing a local photo may save a reference even if you leave. Replacement does not prove the photos are the same. If playing, playback may refresh.</p>
       {replacementReview && <div>
-        <p>Replace missing position {replacementReview.position} with {replacementReview.title}? Other references and original photos remain unchanged. There is no Undo for this replacement.</p>
-        {currentKey.current !== replacementReview.key && <p role="alert">Selection changed. Review again.</p>}
-        <button type="button" disabled={pending || currentKey.current !== replacementReview.key} onClick={replaceMissing}>Replace reviewed reference</button>
+        <p>Replace missing position {replacementReview.position} with {replacementReview.localRow
+          ? <>chosen local row {replacementReview.localRow.position} in {replacementReview.localRow.pool} (Gallery selection: {replacementReview.title})</>
+          : replacementReview.title}? Other references and original photos remain unchanged. There is no Undo for this replacement.</p>
+        {selectionReviewStale(replacementReview) && <p role="alert">{localChoiceChanged(replacementReview)
+          ? 'Row choice changed. Review the replacement again.' : 'Selection changed. Review again.'}</p>}
+        <button type="button" disabled={pending || selectionReviewStale(replacementReview)} onClick={replaceMissing}>Replace reviewed reference</button>
         <button type="button" disabled={pending} onClick={() => setReplacementReview(null)}>Cancel replacement</button>
       </div>}
       <p>{missingReview.selected.length} selected. Keep at least one reference in this feed. Remove local references one at a time. Original photos, ratings and comments stay unchanged. Removing missing references has no Undo.</p>
@@ -676,11 +689,11 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
           Removes only references from this feed; original photos, ratings and comments stay unchanged.</p>}
       {membershipReview.manualSources?.length > 0 && <ManualSourceReview sources={membershipReview.manualSources} checked={membershipReview.sourceConfirmed}
         onChange={sourceConfirmed=>setMembershipReview(current=>({...current,sourceConfirmed}))} />}
-      {membershipStale(membershipReview) && <p role="alert">{localChoiceChanged(membershipReview)
+      {selectionReviewStale(membershipReview) && <p role="alert">{localChoiceChanged(membershipReview)
         ? 'Row choice changed; cancel and review again.' : 'Selection changed; cancel and review again.'}</p>}
       {membershipReview.mode === 'remove' && membershipReview.total === 0 && <p role="alert">Keep at least one photo in this feed.</p>}
       <button type="button" disabled={pending || !(membershipReview.mode === 'add-batch' ? batchEligible : addEligible)
-        || membershipStale(membershipReview)
+        || selectionReviewStale(membershipReview)
         || (membershipReview.manualSources?.length > 0 && !membershipReview.sourceConfirmed)
         || (membershipReview.mode === 'add-batch' ? false : membershipReview.mode === 'move' ? !validMovePosition(membershipReview)
           : !membershipReview.members.length || membershipReview.total === 0)} onClick={changeMembership}>
@@ -995,7 +1008,7 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
           <option key={index} value={String(index)}>{row.pool} · row {row.index+1} · score {row.scoreState==='scored'?row.savedScore:row.scoreState} · membership {row.membership}</option>)}
       </select></label>
       {state.message && <p role="alert">{state.message}</p>}
-      <p>To add this row to a saved feed, choose it and open Saved manual feeds, then review the addition.</p>
+      <p>To use this row in a saved feed, choose it and open Saved manual feeds, then review the addition or missing-reference replacement.</p>
       <button type="button" disabled={!active || state.key!==key || state.epoch!==selectionEpoch.current || state.selected===''} onClick={prepare}>Prepare chosen row and preview</button>
       <button type="button" onClick={()=>setState({kind:'idle'})}>Cancel row review</button>
     </>}
