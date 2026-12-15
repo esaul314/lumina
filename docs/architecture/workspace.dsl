@@ -76,6 +76,7 @@ workspace "Lumina architecture" "Current and reference responsibility views; not
         dispatch -> core "Reduces and projects" "In-process call / reference"
         dispatch -> state "Applies snapshot" "In-process call / reference"
         dispatch -> persistence "Invokes concrete writers supplied by composition" "In-process call / reference"
+        dispatch -> adapters "Invokes injected Google-cache curation writer" "In-process call / reference"
         dispatch -> workflows "Invokes injected effect callbacks" "In-process call / reference"
         workflows -> core "Derives policy and selection" "In-process call / reference"
         workflows -> state "Updates feeds and runtime values" "In-process call / reference"
