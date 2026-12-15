@@ -1210,8 +1210,13 @@ test('generation-aware local curation rejects a cooperating ABA before undo', t 
   const stale=commitPhotoCuration({jsonPath,batchUndoEnabled:true,collections:eight},guarded(saved,{rating:7}));
   assert.equal(stale.conflict,true,'an intervening same-value ABA is not authorized');
   assert.deepEqual(fs.readFileSync(jsonPath),before);
-  const fresh=read(eight), restored=commitPhotoCuration({jsonPath,batchUndoEnabled:true,collections:eight},guarded(fresh,{rating:7}));
+  const fresh=read(eight), same=commitPhotoCuration({jsonPath,batchUndoEnabled:true,collections:eight},
+    {url,patch:{rating:8},expected:fresh.expected,capability:'curated-fields-v1'});
+  assert.deepEqual(fs.readFileSync(jsonPath),before,'a confirmed no-op does not rewrite the file');
+  assert.notEqual(same.batchGuard.generation,fresh.batchGuard.generation,'a later same-value decision invalidates Undo');
+  assert.equal(commitPhotoCuration({jsonPath,batchUndoEnabled:true,collections:eight},guarded(fresh,{rating:7})).conflict,true);
+  const latest=read(eight), restored=commitPhotoCuration({jsonPath,batchUndoEnabled:true,collections:eight},guarded(latest,{rating:7}));
   assert.equal(restored.occurrences[0].savedScore,7);
-  assert.notEqual(restored.batchGuard.generation,fresh.batchGuard.generation);
+  assert.notEqual(restored.batchGuard.generation,latest.batchGuard.generation);
   assert.deepEqual(JSON.parse(fs.readFileSync(jsonPath)).privatePhotoComments,{entries:{'fixture:photo':'private'}});
 });

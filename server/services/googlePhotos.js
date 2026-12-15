@@ -13,7 +13,8 @@ const { getPossibleGoogleProxyId, googleSourceKey } = require('../domain/googleP
 const { GOOGLE_SOURCE_UNDO, REMOVE_REVIEWED_SOURCE_ROW, hasGoogleSourceUndo, sameGoogleSourceObservation, validStoredGoogleSource, associateReviewedGoogleSource, undoReviewedGoogleSource, keepReviewedGoogleSource } = require('../domain/googleSourceReview.js');
 const { readBoundedRegularFile } = require('../utils/readBoundedRegularFile.js');
 const { parseTree } = require('jsonc-parser');
-const { projectGooglePhotoCuration, decideGooglePhotoCuration } = require('../domain/photoCuration.js');
+const { GENERATION_CAPABILITY, projectGooglePhotoCuration, decideGooglePhotoCuration } = require('../domain/photoCuration.js');
+const { getMutationGeneration, invalidateMutationGeneration } = require('../config/atomicFile.js');
 const {
   buildCachedMediaItem,
   buildGooglePhotoMetadataPatch,
@@ -191,7 +192,7 @@ function readCachedMediaItemsRaw() {
 function writeCachedMediaItems(items) {
   const serialized = JSON.stringify(items, null, 2);
   if (serialized === undefined) throw new TypeError('Cache value is not serializable');
-  require('../config/atomicFile.js').invalidateMutationGeneration();
+  invalidateMutationGeneration();
   const temporaryPath = `${CACHE_PATH}.${randomUUID()}.tmp`;
   try {
     fs.writeFileSync(temporaryPath, serialized, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
@@ -264,19 +265,29 @@ function observeCachedPhotoCuration(url) {
  * A retry can confirm matching current values, not which request wrote them.
  * Revalidation is point-in-time, not a fence against independent writers.
  */
-function commitCachedPhotoCuration(payload) {
+function commitCachedPhotoCuration(payload, {batchUndoEnabled = false} = {}) {
   if (process.env.NODE_ENV === 'test') throw new Error('Google curation persistence is disabled in test mode.');
   const observation = readCachedPhotoCuration(payload.url);
   const {items,index,row,raw,current,aliases} = observation;
+  const guarded = payload.capability === GENERATION_CAPABILITY;
+  const withGuard = view => batchUndoEnabled && view.editable
+    ? {...view,batchGuard:{capability:GENERATION_CAPABILITY,generation:getMutationGeneration()}} : view;
+  if (guarded && (!batchUndoEnabled || payload.expected?.generation !== getMutationGeneration())) {
+    return {current:{...current,conflict:true},aliases};
+  }
   const decision = decideGooglePhotoCuration(current,row,payload);
   if (decision === 'conflict') return {current:{...current,conflict:true},aliases};
-  if (decision === 'confirmed') return {current,aliases};
+  if (decision === 'confirmed') {
+    // A confirmed same-value save is still a newer curator decision.
+    invalidateMutationGeneration();
+    return {current:withGuard(current),aliases};
+  }
   const updated = {...row,...payload.patch};
   const latest = readBoundedRegularFile(CACHE_PATH, {fsImpl:fs,maxBytes:8 * 1024 * 1024});
   if (!raw.equals(latest)) throw new Error('Google curation changed; review again.');
   try { writeCachedMediaItems(items.map((value,position) => position === index ? updated : value)); }
   catch { throw new Error('Google curation save not confirmed. Review before retrying.'); }
-  return {current:projectGooglePhotoCuration(payload.url,updated),aliases};
+  return {current:withGuard(projectGooglePhotoCuration(payload.url,updated)),aliases};
 }
 
 /** Update the observed row without normalizing unrelated cache evidence.
@@ -336,6 +347,7 @@ function commitCachedMediaItemMetadata(mediaIdentifier, metadata = {}, { allowMi
   }
   // ponytail: only replace the observed row; other JSON values are not projections.
   if (merged.changed && persist) writeCachedMediaItems(items.map((row, i) => i === index ? merged.updatedItem : row));
+  else if (persist && !allowMissing) invalidateMutationGeneration();
   return merged.updatedItem;
 }
 

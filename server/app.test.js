@@ -97,6 +97,7 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
     './domain/crawlRebase.js': require('./domain/crawlRebase.js'),
     './domain/selectors.js': realPlayback ? require('./domain/selectors.js') : { selectSmartPhotoFromFeed: options => require('./domain/selectors.js').selectSmartPhotoFromFeed({ ...options, rng: () => 0.3 }), getPhotoByUrl: require('./domain/selectors.js').getPhotoByUrl, buildBalancedFeed: ({ collections: values }) => values.A },
     'node:util': require('node:util'), 'node:crypto': require('node:crypto'),
+    './domain/photoCuration.js': require('./domain/photoCuration.js'), './config/atomicFile.js': require('./config/atomicFile.js'),
     './domain/manualFeedIdentity.js': require('./domain/manualFeedIdentity.js'),
     './domain/googlePhotoProxy.js': require('./domain/googlePhotoProxy.js'),
     './domain/occurrenceCuration.js': require('./domain/occurrenceCuration.js'),
@@ -2626,9 +2627,9 @@ test('assembled conditional Google curation commits before playback and rejects 
     ()=>assert.fail('no provider requests'),quiet);
   const googleAdapter=module.exports, commit=googleAdapter.commitCachedPhotoCuration;
   let failCommit=false, failAfterCommit=false;
-  googleAdapter.commitCachedPhotoCuration=payload=>{
+  googleAdapter.commitCachedPhotoCuration=(payload,options)=>{
     if (failCommit) throw new Error('Fixture cache write unavailable.');
-    const result=commit(payload);
+    const result=commit(payload,options);
     if (failAfterCommit) {failAfterCommit=false;throw new Error('Fixture acknowledgement lost.');}
     return result;
   };
@@ -2638,8 +2639,8 @@ test('assembled conditional Google curation commits before playback and rejects 
     f.h.state.photosList=google.map(row=>({...row}));
     f.h.state.activePhoto=f.h.state.photosList[0];
     const get=allow=>fetch(f.baseUrl+'/api/admin/photo-curation?url='+encodeURIComponent(url)+(allow?'&allowGoogle=true':''));
-    const save=(expected,patch)=>fetch(f.baseUrl+'/api/admin/photo-curation',{method:'PATCH',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({url,capability:'curated-fields-v1',expected,patch})});
+    const save=(expected,patch,capability='curated-fields-v1')=>fetch(f.baseUrl+'/api/admin/photo-curation',{method:'PATCH',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({url,capability,expected,patch})});
     assert.equal((await (await get(false)).json()).editable,false,'batch/default read remains unchanged');
     const initial=await (await get(true)).json();
     assert.equal(initial.owner,'google');assert.equal(initial.editable,true,initial.reason);
@@ -2672,6 +2673,60 @@ test('assembled conditional Google curation commits before playback and rejects 
     assert.equal(f.h.state.activePhoto.rating,7);
     assert.equal((await save(initial.expected,{rating:3})).status,409);
     assert.deepEqual(fs.readFileSync(cache),bytes);
+    // One generation covers both existing owners; neither the forward pass nor Undo may accept a stale observation.
+    const capability='curated-fields-generation-v1', localUrl='local-fixture';
+    const localRead=()=>fetch(f.baseUrl+'/api/admin/photo-curation?url='+encodeURIComponent(localUrl)).then(r=>r.json());
+    const localWrite=(expected,rating,kind=capability)=>fetch(f.baseUrl+'/api/admin/photo-curation',{method:'PATCH',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({url:localUrl,capability:kind,expected,patch:{rating}})});
+    const localBefore=await localRead(), googleBefore=await (await get(true)).json();
+    assert.equal(localBefore.batchGuard.generation,googleBefore.batchGuard.generation);
+    const disabled=commit({url,capability,expected:{...googleBefore.expected,generation:googleBefore.batchGuard.generation},patch:{rating:6}});
+    assert.equal(disabled.current.conflict,true,'an unadmitted cache writer cannot use the guard');
+    let response=await localWrite({...localBefore.expected,generation:googleBefore.batchGuard.generation},8);
+    assert.equal(response.status,200);const localSaved=await response.json();
+    response=await save({...googleBefore.expected,generation:localSaved.batchGuard.generation},{rating:6},capability);
+    assert.equal(response.status,200);const googleSaved=await response.json();
+    assert.equal(JSON.parse(fs.readFileSync(cache,'utf8'))[0].rating,6);
+    assert.equal(f.disk().feeds.A[0].rating,8);
+    response=await save({...googleBefore.expected,generation:googleSaved.batchGuard.generation},{rating:6},capability);
+    assert.equal(response.status,409,'a matching value cannot confirm an older Google row observation');
+    response=await save({...googleSaved.expected,generation:googleSaved.batchGuard.generation},{rating:7},capability);
+    assert.equal(response.status,200);const googleRestored=await response.json();
+    response=await localWrite({...localSaved.expected,generation:googleRestored.batchGuard.generation},5);
+    assert.equal(response.status,200);assert.equal(f.disk().feeds.A[0].rating,5);
+    assert.equal(JSON.parse(fs.readFileSync(cache,'utf8'))[0].rating,7);
+
+    const staleGoogle=await (await get(true)).json();
+    for (const rating of [8,5]) { const observed=await localRead();assert.equal((await localWrite(observed.expected,rating,'curated-fields-v1')).status,200); }
+    const preservedCache=fs.readFileSync(cache);
+    response=await save({...staleGoogle.expected,generation:staleGoogle.batchGuard.generation},{rating:6},capability);
+    assert.equal(response.status,409,'a local ABA invalidates a Google undo');
+    assert.deepEqual(fs.readFileSync(cache),preservedCache);
+    const staleLocal=await localRead();
+    for (const rating of [8,7]) { const observed=await (await get(true)).json();assert.equal((await save(observed.expected,{rating})).status,200); }
+    response=await localWrite({...staleLocal.expected,generation:staleLocal.batchGuard.generation},4);
+    assert.equal(response.status,409,'a Google ABA invalidates a local undo');
+    assert.equal(f.disk().feeds.A[0].rating,5);
+
+    const beforeLocalReaffirm=await (await get(true)).json(), sameLocal=await localRead(), localBytes=fs.readFileSync(f.jsonPath);
+    response=await localWrite(sameLocal.expected,5,'curated-fields-v1');
+    assert.equal(response.status,200);assert.deepEqual(fs.readFileSync(f.jsonPath),localBytes);
+    response=await save({...beforeLocalReaffirm.expected,generation:beforeLocalReaffirm.batchGuard.generation},{rating:6},capability);
+    assert.equal(response.status,409,'a confirmed local no-op invalidates an earlier Google undo');
+    const beforeGoogleReaffirm=await localRead(), sameGoogle=await (await get(true)).json(), googleBytes=fs.readFileSync(cache);
+    response=await save(sameGoogle.expected,{rating:7});assert.equal(response.status,200);
+    const reaffirmed=await response.json();
+    assert.notEqual(reaffirmed.batchGuard.generation,sameGoogle.batchGuard.generation,'the no-op returns its new guard');
+    assert.deepEqual(fs.readFileSync(cache),googleBytes);
+    response=await localWrite({...beforeGoogleReaffirm.expected,generation:beforeGoogleReaffirm.batchGuard.generation},4);
+    assert.equal(response.status,409,'a confirmed Google no-op invalidates an earlier local undo');
+    assert.equal(f.disk().feeds.A[0].rating,5);
+    const beforeDirectReaffirm=await localRead();
+    googleAdapter.commitCachedMediaItemMetadata(url,{rating:7});
+    assert.deepEqual(fs.readFileSync(cache),googleBytes);
+    response=await localWrite({...beforeDirectReaffirm.expected,generation:beforeDirectReaffirm.batchGuard.generation},4);
+    assert.equal(response.status,409,'a same-value Direct Control edit also invalidates an earlier local undo');
+
     const latest=await (await get(true)).json();
     assert.equal((await save(latest.expected,{rating:1})).status,200);
     assert.equal(JSON.parse(fs.readFileSync(cache,'utf8'))[0].rating,1);
@@ -2687,6 +2742,18 @@ test('assembled conditional Google curation commits before playback and rejects 
     const before=fs.readFileSync(cache);
     assert.equal((await save(beforeMixed.expected,{rating:2})).status,409);
     assert.deepEqual(fs.readFileSync(cache),before);
+  },{sharedDir:dir,raw:{feeds:{A:[{url:'local-fixture',rating:5}]}},googleAdapter,admitBatch:true});
+  await withBadgeFixture(async f=>{
+    f.h.state.photosList=[];f.h.state.activePhoto=null;f.h.state.activeSecondPhoto=null;
+    const endpoint=f.baseUrl+'/api/admin/photo-curation';
+    const observed=await (await fetch(endpoint+'?url='+encodeURIComponent(url)+'&allowGoogle=true')).json();
+    assert.equal(observed.editable,true,observed.reason);
+    assert.equal(observed.batchGuard,undefined,'an unadmitted app does not advertise the guard');
+    const generation=require('./config/atomicFile.js').getMutationGeneration(), before=fs.readFileSync(cache);
+    const refused=await fetch(endpoint,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+      url,capability:'curated-fields-generation-v1',expected:{...observed.expected,generation},patch:{rating:6}
+    })});
+    assert.equal(refused.status,409);assert.deepEqual(fs.readFileSync(cache),before);
   },{sharedDir:dir,raw:{feeds:{A:[{url:'local-fixture',rating:5}]}},googleAdapter});
 });
 

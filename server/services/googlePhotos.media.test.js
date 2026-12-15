@@ -943,7 +943,12 @@ test('strict cache edits preserve raw unrelated rows and refuse ambiguous or cor
   fs.writeFileSync(f.cache,JSON.stringify(rows));
   f.commitCachedMediaItemMetadata('EDIT',{loved:true});
   assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')),[{...rows[0],loved:true},...rows.slice(1)]);
-  const before=fs.readFileSync(f.cache,'utf8');
+  const before=fs.readFileSync(f.cache,'utf8'), {getMutationGeneration}=require('../config/atomicFile.js');
+  const old=getMutationGeneration();f.commitCachedMediaItemMetadata('EDIT',{loved:true});
+  assert.notEqual(getMutationGeneration(),old,'a strict same-value edit invalidates an earlier Undo');
+  assert.equal(fs.readFileSync(f.cache,'utf8'),before,'the same-value edit does not rewrite the cache');
+  const after=getMutationGeneration();f.updateCachedMediaItemMetadata('EDIT',{loved:true});
+  assert.equal(getMutationGeneration(),after,'an automatic unchanged metadata observation does not invalidate Undo');
   assert.throws(()=>f.commitCachedMediaItemMetadata('OTHER',{loved:true}),/ambiguous/);
   assert.equal(fs.readFileSync(f.cache,'utf8'),before);
   fs.writeFileSync(f.cache,'{bad');
