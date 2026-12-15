@@ -7008,8 +7008,22 @@ async function runChosenLocalReplacement(browser) {
       await expect(creator).toContainText('Replacement review not confirmed');
       assert.equal(fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=?').get(feed.id).source_id,original);
 
+      let heldRows;
+      const holdRows=route=>{heldRows=route;};
+      await remote.route('**/api/admin/photo-occurrence?*',holdRows);
       await creator.getByRole('button',{name:'Review matching local rows'}).click();
+      await expect.poll(()=>Boolean(heldRows)).toBe(true);
+      await review.click();
+      await expect(creator).toContainText('Choose a current local row before replacing.');
+      await creator.getByRole('button',{name:'Cancel missing reference review'}).click();
+      await creator.getByRole('button',{name:'Review missing references for Missing chosen row'}).click();
+      await expect(creator).not.toContainText('Choose a current local row before replacing.');
+      await heldRows.continue();
+      await remote.unroute('**/api/admin/photo-occurrence?*',holdRows);
       const choice=creator.getByLabel('Local row');
+      await expect(choice).toBeVisible();
+      await review.click();
+      await expect(creator).toContainText('Choose a current local row before replacing.');
       const targetIndex=before.feeds.Fixture.findIndex(row=>row.title==='Second duplicate');
       const first=await choice.locator('option').filter({hasText:'Fixture · row 1 ·'}).getAttribute('value');
       const target=await choice.locator('option').filter({hasText:'Fixture · row '+(targetIndex+1)+' ·'}).getAttribute('value');

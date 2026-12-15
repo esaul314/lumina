@@ -103,6 +103,13 @@ const chosenLocalOccurrence = (choice, item, key, epoch) => {
   return {index:row.index,expected:row.expected,savedExpected:row.savedExpected,rawExpected:choice.view.rawExpected};
 };
 
+const projectLocalRowChoice = ({choiceState,item,key,epoch}) => {
+  const choice = choiceState?.choice;
+  const occurrence = choice?.kind === 'choose-local-row' ? chosenLocalOccurrence(choice,item,key,epoch) : null;
+  const needsChoice = choice?.kind === 'checking-local-rows' || (choice?.kind === 'choose-local-row' && !occurrence);
+  return {occurrence, needsChoice};
+};
+
 const validMovePosition = ({position,from,total}) => {
   const value = Number(position);
   return Number.isSafeInteger(value) && value >= 1 && value <= total && value !== from;
@@ -227,12 +234,10 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
   const reviewMembership = mode => perform(async () => {
     const key = selectionKey(items), actionEpoch = reviewEpoch.current, selectionGeneration=selectionEpoch.current;
     const choiceState = mode === 'add' && localEligible ? localChoiceRef.current : undefined;
-    const choice = choiceState?.choice?.kind === 'choose-local-row' ? choiceState.choice : null;
-    const occurrence = choice ? chosenLocalOccurrence(choice, items[0], key, selectionGeneration) : null;
+    const {occurrence, needsChoice} = projectLocalRowChoice({choiceState,item:items[0],key,epoch:selectionGeneration});
     const selectionIsCurrent = () => activeRef.current && reviewEpoch.current === actionEpoch
-      && currentKey.current === key && selectionEpoch.current===selectionGeneration
-      && (choiceState === undefined || localChoiceRef.current === choiceState);
-    if (choiceState?.choice?.kind === 'checking-local-rows' || (choice && !occurrence)) {
+      && !selectionReviewStale({key,selectionGeneration,localChoice:choiceState});
+    if (needsChoice) {
       setStatus('Choose a current local row before adding.'); return;
     }
     try {
@@ -509,12 +514,11 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     if (!missingReview || items.length !== 1 || !(local ? localEligible : items[0].observedScopeId === 'google-cache') || !activeRef.current) return;
     const key = selectionKey(items), actionEpoch = reviewEpoch.current, selectionGeneration = selectionEpoch.current;
     const choiceState = local ? localChoiceRef.current : undefined;
-    const choice = choiceState?.choice?.kind === 'choose-local-row' ? choiceState.choice : null;
-    const occurrence = choice ? chosenLocalOccurrence(choice, items[0], key, selectionGeneration) : null;
+    const {occurrence, needsChoice} = projectLocalRowChoice({choiceState,item:items[0],key,epoch:selectionGeneration});
     const selectionIsCurrent = () => activeRef.current && actionEpoch === reviewEpoch.current
       && !selectionReviewStale({key, selectionGeneration, localChoice:choiceState});
     const changeReason = () => localChoiceChanged({localChoice:choiceState}) ? 'Row choice changed.' : 'Selection changed.';
-    if (choiceState?.choice?.kind === 'checking-local-rows' || (choice && !occurrence)) {
+    if (needsChoice) {
       setStatus('Choose a current local row before replacing.'); return;
     }
     try {
