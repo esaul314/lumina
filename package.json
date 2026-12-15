@@ -1,6 +1,6 @@
 {
   "name": "lumina",
-  "version": "1.1.254",
+  "version": "1.1.255",
   "description": "Lumina Ambient Screensaver & Smart Display",
   "main": "server.js",
   "scripts": {
