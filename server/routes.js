@@ -1104,7 +1104,7 @@ module.exports = function configureRoutes({
     const result = projectPermanentGallery({ collections, commentKeys, privateCommentEntries, privateCrawlSearch:crawlSearch,
       googlePhotos: googlePhotos.getCachedMediaItems({ readOnly: true, includeUnavailable: true, preserveMembership: true }),
       manualGallery: typeof readManualGallery === 'function' ? readManualGallery(paging.scope) : undefined,
-      excludedKeywords: state.excludedKeywords, ...paging, ...(selection ? {page: 1, pageSize: 200} : {}) });
+      playbackPhotos: state.photosList, excludedKeywords: state.excludedKeywords, ...paging, ...(selection ? {page: 1, pageSize: 200} : {}) });
     if (selection && result.status !== 'available') return sendError(res, 409, 'Library unavailable for selection.');
     if (selection && result.matching > 200) return sendError(res, 409, 'More than 200 matches; narrow the query.');
     const response = commentSearch ? {...result, privateCommentSearch:true}

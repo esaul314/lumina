@@ -20,6 +20,23 @@ test('permanent projection ignores feed selection, retains exclusions, exact ded
   assert.equal(projectPermanentGallery({ collections: {}, page: 3, pageSize: 24 }).page, 1);
 });
 
+test('slideshow scope is a bounded snapshot without changing playback or source rows', () => {
+  const input={collections:{A:[{url:'stored',loved:true}]},playbackPhotos:[
+    {url:'playing',title:'Playing',category:'A',rating:5,privateNote:'PRIVATE'},
+    {url:'second',title:'Second',category:'B'},
+    {url:'playing',title:'Duplicate'}
+  ],scope:'slideshow',page:1,pageSize:1};
+  const before=structuredClone(input), first=projectPermanentGallery(input);
+  assert.equal(first.status,'available');assert.equal(first.total,2);assert.equal(first.photos.length,1);
+  assert.equal(first.photos[0].url,'playing');assert.equal(first.photos[0].pool,'Slideshow snapshot');
+  assert(first.scopes.some(scope=>scope.id==='slideshow' && scope.label.includes('snapshot')));
+  assert.equal(projectPermanentGallery({...input,page:2}).photos[0].url,'second');
+  assert.equal(projectPermanentGallery({...input,playbackPhotos:[]}).total,0);
+  assert.equal(projectPermanentGallery({...input,playbackPhotos:[{url:' '}]}).total,0);
+  assert.equal(projectPermanentGallery({...input,playbackPhotos:null}).status,'unavailable');
+  assert(!JSON.stringify(first).includes('PRIVATE'));assert.deepEqual(input,before);
+});
+
 test('Gallery shows only a pending-review flag, never the private source receipt', async () => {
   const { GOOGLE_SOURCE_UNDO }=require('./googleSourceReview.js');
   const pending={url:'/api/google-photos/media/fixture?w=2560&h=1440',source:'google_photos',loved:true,
@@ -60,7 +77,7 @@ test('actual gallery HTTP route reads Google explicitly read-only and never disp
     name => name === './services/googlePhotos.js' ? { getCachedMediaItems: options => {
       googleCalls.push(options); return [{ url: 'g', loved: true, googleBaseUrl: 'secret' }];
     } } : name === './services/weather.js' ? {} : nativeRequire(name));
-  const app = require('express')(), state = { currentCategory: 'Other', photosList: [], excludedKeywords: [] };
+  const app = require('express')(), state = { currentCategory: 'Other', photosList: [{url:'current',title:'Current',privateNote:'private'}], excludedKeywords: [] };
   const collections = { A: [{ url: 'a', title: 'Café', loved: true, rating: 1, comment: 'private', source: 'fixture_provider', isBroken: true }] };
   module.exports({ app, state, collections, getWeatherData: () => null, setWeatherData: () => assert.fail(),
     io: { emit: () => assert.fail('emit') }, port: 0, dispatchCommand: () => assert.fail('dispatch') });
@@ -74,6 +91,10 @@ test('actual gallery HTTP route reads Google explicitly read-only and never disp
     const body = await response.json(); assert.equal(body.total, 2);
     assert.ok(!JSON.stringify(body).includes('secret')); assert.ok(!JSON.stringify(body).includes('private'));
     assert.deepEqual(googleCalls, [{ readOnly: true, includeUnavailable: true, preserveMembership: true }]);
+    const slideshow = await fetch(origin + '/api/admin/permanent-gallery?scope=slideshow');
+    const current = await slideshow.json();
+    assert.equal(slideshow.status,200);assert.equal(current.total,1);assert.equal(current.photos[0].url,'current');
+    assert(!JSON.stringify(current).includes('private'));
     const scoped = await fetch(origin + '/api/admin/permanent-gallery?scope=local%3AA&q=a&sort=title-desc');
     assert.equal(scoped.status,200);assert.equal((await scoped.json()).matching,1);
     const accentResponse = await fetch(origin + '/api/admin/permanent-gallery?scope=local%3AA&q=cafe');
@@ -101,7 +122,7 @@ test('actual gallery HTTP route reads Google explicitly read-only and never disp
     const removed = await fetch(origin + '/api/admin/permanent-gallery?scope=local%3AA');
     assert.equal((await removed.json()).status,'unavailable');
     const invalid = await fetch(origin + '/api/admin/permanent-gallery?pageSize=2000'); assert.equal(invalid.status, 400);
-    assert.equal(googleCalls.length, 6); assert.deepEqual(state, JSON.parse(before).state);
+    assert.equal(googleCalls.length, 7); assert.deepEqual(state, JSON.parse(before).state);
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 });
 

@@ -52,9 +52,10 @@ const galleryPageRequest = query => {
 };
 
 /** Explicit owner keys avoid collisions; zero Google rows do not prove an empty cache.
- * @param {Record<string, unknown>} collections @param {unknown[]} googlePhotos @param {{id:string,label:string,status:string}[]} [manualScopes] */
-const galleryScopes = (collections, googlePhotos, manualScopes = []) => [
+ * @param {Record<string, unknown>} collections @param {unknown[]} googlePhotos @param {{id:string,label:string,status:string}[]} [manualScopes] @param {unknown} [playbackPhotos] */
+const galleryScopes = (collections, googlePhotos, manualScopes = [], playbackPhotos) => [
   { id: 'permanent', label: 'Permanent collection', status: 'available' },
+  ...(Array.isArray(playbackPhotos) ? [{ id: 'slideshow', label: 'Current slideshow · snapshot', status: 'available' }] : []),
   ...Object.entries(collections).map(([name, rows]) => ({
     id: 'local:' + name, label: name + ' · local pool', status: Array.isArray(rows) ? 'available' : 'unavailable'
   })),
@@ -74,22 +75,33 @@ const sourceClass = value => {
 /** @param {string} a @param {string} b */
 const lexical = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
+/** Resolve each Gallery scope to its existing source rows without changing them.
+ * @param {{scope:string,status:string,collections:Record<string,unknown>,googlePhotos:unknown[],playbackPhotos?:unknown,manualGallery:{scopes:{id:string,label:string,status:string}[],photos:unknown[],pool?:string,entries?:{pool:string,photo:unknown}[]}}} input */
+const galleryOwners = ({ scope, status, collections, googlePhotos, playbackPhotos, manualGallery }) => {
+  if (scope === 'permanent') return Object.entries(collections).concat([['Google Photos', googlePhotos]]);
+  if (scope === 'google-cache') return [['Google Photos', googlePhotos]];
+  if (scope === 'slideshow') return [['Slideshow snapshot', playbackPhotos]];
+  if (scope.startsWith('manual:') && status === 'available') {
+    return Array.isArray(manualGallery.entries) ? manualGallery.entries.map(({pool,photo}) => [pool,[photo]])
+      : [[manualGallery.pool || 'Google Photos', manualGallery.photos]];
+  }
+  if (scope.startsWith('local:') && Object.prototype.hasOwnProperty.call(collections, scope.slice(6))) {
+    return [[scope.slice(6), collections[scope.slice(6)]]];
+  }
+  return [];
+};
+
 /**
  * Shared scope/query projection; never playback filtering or durable identities.
- * @param {{collections: Record<string, unknown>, googlePhotos?: unknown[], manualGallery?: {scopes:{id:string,label:string,status:string}[],photos:unknown[],pool?:string,entries?:{pool:string,photo:unknown}[],unavailable?:boolean}, excludedKeywords?: unknown, page: number, pageSize: number, scope?: string, q?: string, sort?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, creationYear?: string, addedYear?: string, commentKeys?: Set<string>, privateCommentEntries?: Map<string,string>, privateCrawlSearch?: boolean}} input
+ * @param {{collections: Record<string, unknown>, googlePhotos?: unknown[], playbackPhotos?: unknown, manualGallery?: {scopes:{id:string,label:string,status:string}[],photos:unknown[],pool?:string,entries?:{pool:string,photo:unknown}[],unavailable?:boolean}, excludedKeywords?: unknown, page: number, pageSize: number, scope?: string, q?: string, sort?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, creationYear?: string, addedYear?: string, commentKeys?: Set<string>, privateCommentEntries?: Map<string,string>, privateCrawlSearch?: boolean}} input
  */
-const projectPermanentGallery = ({ collections, googlePhotos = [], manualGallery = { scopes: [], photos: [] }, excludedKeywords, page, pageSize,
+const projectPermanentGallery = ({ collections, googlePhotos = [], playbackPhotos, manualGallery = { scopes: [], photos: [] }, excludedKeywords, page, pageSize,
   scope = 'permanent', q = '', sort = 'stored', score = 'any', scoreMin = 'any', scoreMax = 'any', membership = 'any', orientation = 'any', source:sourceFilter = 'any', exclusion = 'all', commentPresence = 'any', creationYear = 'any', addedYear = 'any', commentKeys, privateCommentEntries, privateCrawlSearch = false }) => {
   if (commentPresence !== 'any' && !(commentKeys instanceof Set)) throw new Error('Comment presence unavailable.');
-  const scopes = galleryScopes(collections, googlePhotos, manualGallery.scopes);
+  const scopes = galleryScopes(collections, googlePhotos, manualGallery.scopes, playbackPhotos);
   const source = scopes.find(item => item.id === scope);
   const status = source?.status ?? 'unavailable';
-  const owners = scope === 'permanent' ? Object.entries(collections).concat([['Google Photos', googlePhotos]])
-    : scope === 'google-cache' ? [['Google Photos', googlePhotos]]
-      : scope.startsWith('manual:') && source?.status === 'available'
-        ? (Array.isArray(manualGallery.entries) ? manualGallery.entries.map(({pool,photo}) => [pool,[photo]])
-          : [[manualGallery.pool || 'Google Photos', manualGallery.photos]])
-        : scope.startsWith('local:') && Object.prototype.hasOwnProperty.call(collections, scope.slice(6)) ? [[scope.slice(6), collections[scope.slice(6)]]] : [];
+  const owners = galleryOwners({ scope, status, collections, googlePhotos, playbackPhotos, manualGallery });
   const seen = new Set();
   const rows = owners.flatMap(([pool, photos]) => Array.isArray(photos) ? photos
     .filter(photo => photo && typeof photo.url === 'string' && photo.url.trim()
