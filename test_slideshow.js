@@ -4067,6 +4067,8 @@ async function runRemoteScreenReceiptOrdering(browser) {
     await expect.poll(()=>page.evaluate(()=>window.__screenReads)).toBe(1);
     await expect.poll(()=>page.evaluate(()=>window.__state?.screensaverActive)).toBe(true);
     assert.equal(writes,2);
+    await expect(page.getByRole('alert').filter({hasText:'latest value could not be confirmed'})).toBeVisible();
+    await page.getByRole('button',{name:'Dismiss settings notice'}).click();
 
     // If the connection drops after that observation, retain it and explain uncertainty.
     await holdAction('STOP SCENIC');
@@ -4110,6 +4112,46 @@ async function runRemoteScreenReceiptOrdering(browser) {
     assert.equal(writes,5,'the timed-out screen command is not automatically replayed');
   } finally { closing = true; release?.(); await context.close(); await fixture.close(); }
   console.log('PASS: Remote screen receipts preserve newer state and report disagreement');
+}
+
+async function runLostSettingsSync(browser) {
+  await withFixture(browser, async ({page,fixture}) => {
+    const remote=await page.context().newPage();
+    let release, writes=0;
+    remote.on('request',request=>{if(request.method()==='PATCH' && request.url().endsWith('/api/state')) writes++;});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'System',exact:true}).click();
+      await expect.poll(()=>remote.evaluate(()=>window.__socket.connected)).toBe(true);
+      await remote.evaluate(()=>{
+        window.__lostSettingsReads=0;window.__lostSettingsReplies=0;
+        window.__socket.onAnyOutgoing(event=>{if(event==='request-state-sync') window.__lostSettingsReads++;});
+        window.__socket.on('state-sync',()=>window.__lostSettingsReplies++);
+      });
+      await remote.route('**/api/state',async route=>{
+        if(route.request().method()!=='PATCH') return route.continue();
+        const response=await route.fetch();
+        await new Promise(resolve=>{release=resolve;});
+        await route.fulfill({response}).catch(()=>{});
+      });
+      await remote.getByRole('switch',{name:'Align with Time of Day',exact:true}).click();
+      await expect.poll(()=>Boolean(release)).toBe(true);
+      fixture.state.alignTimeOfDay=false;
+      fixture.broadcastStateSync();
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(false);
+      const repliesBefore=await remote.evaluate(()=>window.__lostSettingsReplies);
+      fixture.holdTargetedSync(true);
+      release();release=null;
+      await expect.poll(()=>remote.evaluate(()=>window.__lostSettingsReads)).toBe(1);
+      await expect(remote.getByRole('alert').filter({hasText:'latest value could not be confirmed'})).toBeVisible();
+      assert.equal(await remote.evaluate(()=>window.__lostSettingsReplies),repliesBefore,'the requested snapshot reply is withheld');
+      assert.equal(await remote.evaluate(()=>window.__state?.alignTimeOfDay),false);
+      assert.equal(writes,1,'a missing snapshot must not replay the setting write');
+      await remote.getByRole('button',{name:'Dismiss settings notice'}).click();
+      await expect(remote.getByRole('alert').filter({hasText:'latest value could not be confirmed'})).toHaveCount(0);
+    } finally { release?.();fixture.holdTargetedSync(false);await remote.close(); }
+  },landscapePhotos(),{actualStateRoute:true,observeActivePhoto:true});
+  console.log('PASS: a lost settings refresh remains visibly unconfirmed without replay');
 }
 
 async function runRemoteSettingsReceiptOrdering(browser) {
@@ -4157,6 +4199,8 @@ async function runRemoteSettingsReceiptOrdering(browser) {
         'a delayed settings response must not replace a newer photo');
       assert.equal(await remote.evaluate(()=>window.__state?.alignTimeOfDay),false,
         'a delayed settings response must not replace a newer socket setting');
+      await expect(remote.getByRole('alert').filter({hasText:'latest value could not be confirmed'})).toBeVisible();
+      await remote.getByRole('button',{name:'Dismiss settings notice'}).click();
       // A disconnect after an observed disagreement is uncertain, not a reason to guess.
       await remote.unroute('**/api/state');
       held=null;
@@ -4241,6 +4285,8 @@ async function runRemoteSettingsReceiptOrdering(browser) {
       await expect.poll(()=>remote.evaluate(()=>window.__settingsSnapshotRequests)).toBe(2);
       await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(true);
       await expect.poll(()=>remote.evaluate(()=>window.__socket.listeners('state-sync').length)).toBe(listenerCount);
+      await expect(remote.getByRole('alert').filter({hasText:'latest value could not be confirmed'})).toBeVisible();
+      await remote.getByRole('button',{name:'Dismiss settings notice'}).click();
       await remote.unroute('**/api/state');
       assert.equal(writes,5,'connected settings writes are not automatically replayed');
       await remote.evaluate(()=>window.__socket.disconnect());
@@ -15356,6 +15402,7 @@ async function main() {
     }
     if(process.env.LUMINA_TEST_ONLY_SCREEN_RECEIPT==='1'){await runRemoteScreenReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_REMOTE_SETTINGS_RECEIPT==='1'){await runRemoteSettingsReceiptOrdering(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_LOST_SETTINGS_SYNC==='1'){await runLostSettingsSync(browser);await runRemoteSettingsReceiptOrdering(browser);await runRemoteScreenReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GENERAL_RANGE==='1'){await runGeneralRangeAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DECK_PHOTO_ACCESS==='1'){await runDeckPhotoControlAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MOOD_CHOICE==='1'){await runMoodChoiceAccessibility(browser);return;}
@@ -15443,7 +15490,7 @@ async function main() {
     }
     const otherFocused = ['OVERLAY','UNRATED','FEEDS','GALLERY','BLUE_LIGHT','TRENDS']
       .some(name => process.env[`LUMINA_TEST_ONLY_${name}`] === '1');
-    if (!otherFocused) { await runAdminNavigationAccessibility(browser); await runDirectNavigationSync(browser); await runDirectCommentPending(browser); await runDirectPhotoControlAccessibility(browser); await runMoodChoiceAccessibility(browser); await runDeckPhotoControlAccessibility(browser); await runRemoteSettingsReceiptOrdering(browser); await runGeneralRangeAccessibility(browser); }
+    if (!otherFocused) { await runAdminNavigationAccessibility(browser); await runDirectNavigationSync(browser); await runDirectCommentPending(browser); await runDirectPhotoControlAccessibility(browser); await runMoodChoiceAccessibility(browser); await runDeckPhotoControlAccessibility(browser); await runRemoteSettingsReceiptOrdering(browser); await runLostSettingsSync(browser); await runGeneralRangeAccessibility(browser); }
     if (!otherFocused || process.env.LUMINA_TEST_ONLY_FORECAST === '1') {
       for(const [name,run,options] of forecastCases){
         await withFixture(browser,run,landscapePhotos(),options());console.log(`PASS: ${name}`);
