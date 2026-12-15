@@ -36,7 +36,6 @@ import {
   getSelectedCategories,
   applyPoolObservation,
   readPoolCatalogue,
-  serializeCategorySelection,
   toggleCategorySelection
 } from '../state/feedMutations';
 import {
@@ -92,6 +91,8 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
   const recoverySession = useState(null), recoveryPending = useRef(false);
   const sourceSetupSession = useState({});
   const [activeTab, setActiveTab] = useState('controls'); // controls, settings, photos
+  const [categorySelection, setCategorySelection] = useState({ pending: false, message: '', error: false });
+  const categorySelectionInFlight = useRef(false);
   const [googleClientId, setGoogleClientId] = useState('');
   const [googleClientSecret, setGoogleClientSecret] = useState('');
   const [isSavedEnv, setIsSavedEnv] = useState(false);
@@ -509,10 +510,25 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
     actions.changeTheme(themeName);
   };
 
-  const handleCategoryChange = (categoryName) => {
-    actions.changeCategory(
-      serializeCategorySelection(toggleCategorySelection(categoryName, state))
-    );
+  const handleCategoryChange = async (categoryName) => {
+    if (categorySelectionInFlight.current) return;
+    const selection = toggleCategorySelection(categoryName, state);
+    if (JSON.stringify(selection) === JSON.stringify(getSelectedCategories(state))) return;
+    categorySelectionInFlight.current = true;
+    setCategorySelection({ pending: true, message: 'Updating feed selection…', error: false });
+    try {
+      await actions.selectCategoriesConfirmed(selection, state, { signal: AbortSignal.timeout(15_000) });
+      setCategorySelection({ pending: false, error: false, message: socket?.connected
+        ? 'Selection accepted. Check the highlighted feeds if live updates are delayed.'
+        : 'Selection accepted. Reconnect or reload to check the current selection.' });
+    } catch {
+      // ponytail: refresh the observation, never replay the selection.
+      if (socket?.connected) socket.emit('request-state-sync');
+      setCategorySelection({ pending: false, error: true,
+        message: 'Selection not confirmed; it may have changed. Check the current selection before trying again; reconnect or reload if live updates are unavailable.' });
+    } finally {
+      categorySelectionInFlight.current = false;
+    }
   };
 
   const forceScreensaverToggle = () => {
@@ -893,6 +909,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
           categories={categories}
           selectedCategories={selectedCategories}
           handleCategoryChange={handleCategoryChange}
+          categorySelection={categorySelection}
           handleDeleteCategory={handleDeleteCategory}
           poolDeletion={poolDeletion}
           handleCheckDeletedPool={handleCheckDeletedPool}

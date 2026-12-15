@@ -163,6 +163,7 @@ function ImageFeedsTab({
   categories,
   selectedCategories,
   handleCategoryChange,
+  categorySelection,
   handleDeleteCategory,
   poolDeletion,
   handleCheckDeletedPool,
@@ -493,7 +494,8 @@ function ImageFeedsTab({
         summary={`${categories.length} pools · ${selectedCategories?.length || 0} active`}
         {...panelProps}
       >
-        <div className="image-feed-category-list">
+        {categorySelection.message && <p role={categorySelection.error ? 'alert' : 'status'}>{categorySelection.message}</p>}
+        <div className="image-feed-category-list" aria-busy={categorySelection.pending}>
           {categories.map((cat) => {
             const isActive = isCategorySelected(selectedCategorySnapshot, cat);
             const usableImageCount = formatUsableImageCount(usablePhotoCounts[cat]);
@@ -504,6 +506,7 @@ function ImageFeedsTab({
                   type="button"
                   className="image-feed-category-select"
                   aria-pressed={isActive}
+                  aria-disabled={categorySelection.pending}
                   aria-label={`${cat} Feed${accessibleUsableImageCount ? `, ${accessibleUsableImageCount}` : ''}`}
                   onClick={() => handleCategoryChange(cat)}
                 >

@@ -51,43 +51,6 @@ const updateSnapshotSlice = (snapshot, key, updater = identity) => (
     : snapshot?.[key]
 );
 
-/**
- * Project a category selection into the canonical snapshot aliases.
- *
- * @param {ClientMutationSnapshot|null|undefined} snapshot
- * @param {unknown} selection
- * @returns {ClientMutationSnapshot|null|undefined}
- */
-export function applyCategorySelection(snapshot, selection) {
-  if (!snapshot) {
-    return snapshot;
-  }
-
-  const categories = normalizeCategorySelection(
-    selection && typeof selection === 'object' && !Array.isArray(selection)
-      ? getSelectedCategories(selection)
-      : selection
-  );
-  const currentCategory = categories.join(',');
-
-  return normalizeSnapshot({
-    ...snapshot,
-    currentCategory,
-    playback: updateSnapshotSlice(snapshot, 'playback', () => ({
-      selectedCategories: categories
-    })),
-    currentFrame: snapshot.currentFrame
-      ? {
-          ...snapshot.currentFrame,
-          context: {
-            ...snapshot.currentFrame.context,
-            categories
-          }
-        }
-      : snapshot.currentFrame
-  });
-}
-
 export {
   getSelectedCategories,
   isCategorySelected,

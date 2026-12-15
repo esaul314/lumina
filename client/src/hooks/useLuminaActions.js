@@ -13,8 +13,7 @@ import {
   prevPhoto,
   saveTumblrApiKey,
   saveUseApiToken,
-  selectCategories,
-  selectManualCategories,
+  selectCategoriesGuarded,
   setScreensaverActive,
   startRecrawlJob,
   startVisionAnalysisJob
@@ -25,13 +24,11 @@ import {
   patchPhotoInSnapshot
 } from '../state/frameSelectors';
 import {
-  applyCategorySelection,
   applyObservedFeedSource,
   applyPoolObservation,
   readPoolObservation,
   readFeedSourceReceipt,
-  readFeedSourceSnapshot,
-  serializeCategorySelection
+  readFeedSourceSnapshot
 } from '../state/feedMutations';
 import { getSelectedCategories, normalizeCategorySelection } from '../state/categorySelection';
 import {
@@ -49,10 +46,6 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
   const [photoEditFailures, setPhotoEditFailures] = useState([]);
   const [settingsSyncUncertain, setSettingsSyncUncertain] = useState(false);
   const nextPhotoEditId = useRef(0);
-  const refreshState = async () => {
-    const snapshot = await getStateSnapshot();
-    setState(normalizeSnapshotResponse(snapshot));
-  };
   const requestPhotoState = onPending => {
     const request = onPending?.();
     if (socket?.connected) socket.emit('request-state-sync', request);
@@ -246,25 +239,11 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
       buildWidgetVisibilityPatch(widgetName)
     )(visible),
     changeTheme: patchStateField('theme'),
-    changeCategory: (categoriesStr) => {
-      const categories = serializeCategorySelection(categoriesStr);
-      if (!categories) {
-        return;
-      }
-
-      void runAction(async () => {
-        applySnapshotPatch((current) => applyCategorySelection(current, categories));
-        const nextState = await selectCategories(categories);
-        if (nextState) {
-          applyStateResponse(nextState);
-        }
-      }, refreshState);
-    },
     // Explicit REST-only selection: do not fall back to an unacknowledged socket.
-    selectCategoriesConfirmed: async (categories, observedState) => {
+    selectCategoriesConfirmed: async (categories, observedState, { signal } = {}) => {
       const expected = normalizeCategorySelection(categories);
       if (!expected.length) throw new Error('A category is required.');
-      const response = await selectManualCategories(expected, getSelectedCategories(observedState));
+      const response = await selectCategoriesGuarded(expected, getSelectedCategories(observedState), { signal });
       const snapshot = normalizeSnapshotResponse(response);
       const actual = getSelectedCategories(snapshot);
       if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error('Selection not confirmed.');
