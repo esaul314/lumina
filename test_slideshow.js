@@ -10571,17 +10571,31 @@ async function runGalleryQuickRating(browser) {
       await expect(quick.getByRole('alert')).toContainText('Mixed local/external ownership is read-only');
       await expect(quick.getByRole('button',{name:'Retry save'})).toBeEnabled();
       fixture.curationExternal.pop();
-      let heldRetry;
+      let heldRetry;const retryRequests=[];
       await remote.route('**/api/admin/photo-curation', route => {
-        if (route.request().method() === 'PATCH') heldRetry=route;
-        else return route.continue();
+        if (route.request().method() !== 'PATCH') return route.continue();
+        retryRequests.push(route.request().postData());
+        if (retryRequests.length === 1) {heldRetry=route;return;}
+        return route.continue();
       });
-      await quick.getByRole('button',{name:'Retry save'}).click();
+      const retryButton=quick.getByRole('button',{name:'Retry save'});
+      await retryButton.focus();await expect(retryButton).toBeFocused();
+      // Two activations in one task exercise the immediate in-flight guard.
+      await retryButton.evaluate(button=>{button.click();button.click();});
       await expect.poll(()=>Boolean(heldRetry)).toBe(true);
       await expect(quick.getByLabel('Score',{exact:true})).toBeVisible();
-      await expect(quick.getByRole('button',{name:'Save',exact:true})).toBeDisabled();
-      await heldRetry.continue();await remote.unroute('**/api/admin/photo-curation');
+      const savingButton=quick.getByRole('button',{name:'Saving…'});
+      await expect(savingButton).toBeDisabled();await expect(savingButton).toBeFocused();
+      await remote.keyboard.press('Enter');await new Promise(resolve=>setTimeout(resolve,50));
+      assert.equal(retryRequests.length,1,'repeated activation must not send another save');
+      await heldRetry.fulfill({status:503,contentType:'application/json',body:'{"error":"Synthetic retry failure"}'});
+      await expect(quick.getByRole('status')).toHaveText('Curation not confirmed');
+      await expect(retryButton).toBeFocused();await expect(retryButton).toBeEnabled();
+      await remote.keyboard.press('Enter');
       await expect(quick.getByRole('status')).toHaveText('Curation saved locally');
+      await expect(rateA()).toBeFocused();
+      assert.equal(retryRequests.length,2);assert.equal(retryRequests[1],retryRequests[0],'deliberate retry keeps the original request');
+      await remote.unroute('**/api/admin/photo-curation');
       await expect(rateA()).toContainText('8');
       await expect(score).toBeEnabled();await score.selectOption('1');await quick.getByRole('button',{name:'Save',exact:true}).click();
       await expect.poll(()=>fixture.readPersisted().feeds.Edits[0].rating).toBe(1);

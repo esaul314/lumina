@@ -1,5 +1,5 @@
 import PhotoRatingControl from './PhotoRatingControl';
-import { useLayoutEffect, useId, useState } from 'react';
+import { useLayoutEffect, useId, useRef, useState } from 'react';
 import { getPhotoCuration, setPhotoCuration, getPhotoOccurrences, setPhotoOccurrence } from '../../api/luminaClient.js';
 import { canRetainCuration, curationSavedValue, findCurationEntry, readCurationResult, updateCurationEntries, CURATION_DRAFT_LIMIT, curationBusy, curationReady, canReconcileCuration, canCancelCuration } from '../../state/permanentGallery.js';
 
@@ -108,6 +108,7 @@ export function LegacyExternalCuration({photo, actions}) {
 
 export default function PhotoCurationEditor({url, session, onSaved = () => {}, refreshKey, legacyControls, compactDeck = false, quickGallery = false, onReview = () => {}}) {
   const id=useId(), [retry,setRetry]=useState(0), [entries,setEntries]=session;
+  const quickSaving=useRef(false);
   const entry=findCurationEntry(entries,url), blocked=!canRetainCuration(entries,url);
   const update=action=>setEntries(current=>updateCurationEntries(current,{url,...action}));
   // Lock a revisited draft before paint; a passive read effect exposes stale enabled controls.
@@ -124,9 +125,11 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
   const editable=saved?.editable && curationReady(entry) && !entry?.latest && !entry?.uncertain && !entry?.occurrence?.dirty && !entry?.occurrence?.uncertain && !entry?.occurrence?.busy;
   const retryOriginal=entry?.uncertain && curationReady(entry) && saved?.editable && dirty;
   const save=async()=>{
-    if(busy||(!editable&&!retryOriginal)||!dirty)return;
-    const request=Symbol('curation save');update({type:'saving',request});
+    if((quickGallery&&quickSaving.current)||busy||(!editable&&!retryOriginal)||!dirty)return;
+    if(quickGallery)quickSaving.current=true;
+    const request=Symbol('curation save');
     try {
+      update({type:'saving',request});
       const result=readCurationResult(await setPhotoCuration(url,entry.draft,saved.expected),url);
       if (!result.editable) throw new Error('Curation was not confirmed editable. Reload latest.');
       update({type:'saved',request,result});onSaved(url);
@@ -136,6 +139,8 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
         catch { /* Invalid conflicts never authorize another save. */ }
       }
       update({type:'save-error',request,error:error.message});
+    } finally {
+      if(quickGallery)quickSaving.current=false;
     }
   };
   const reload=()=>{if(!busy&&!blocked)setRetry(n=>n+1);};
@@ -150,6 +155,8 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
       || entry?.occurrence?.dirty || entry?.occurrence?.uncertain || entry?.occurrence?.busy);
     const quickEditable=editable && !otherDraft, quickRetry=retryOriginal && !otherDraft;
     const ratingDraft=Boolean(entry && Object.hasOwn(entry.draft,'rating'));
+    const quickDisabled=busy||(!quickEditable&&!quickRetry)||!ratingDraft;
+    const quickLabel=quickRetry ? 'Retry save' : 'Save';
     const observation=entry?.latest ?? saved;
     const unavailable=observation && !observation.editable ? observation : null;
     const hideControls=Boolean(unavailable && !dirty);
@@ -160,8 +167,8 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
           onChange={event=>update({type:'edit',field:'rating',value:event.target.value})}>
           <ScoreOptions unchanged="Mixed / unknown" />
         </select>
-        <button type="button" className="remote-btn" disabled={busy||(!quickEditable&&!quickRetry)||!ratingDraft} onClick={save}>
-          {quickRetry ? 'Retry save' : 'Save'}
+        <button type="button" className="remote-btn" disabled={quickDisabled&&!saving} aria-disabled={quickDisabled} onClick={save}>
+          {saving ? 'Saving…' : quickLabel}
         </button>
       </div>}
       {saved?.editable && !unavailable && <small>All matching local copies · 1 bans playback.</small>}
