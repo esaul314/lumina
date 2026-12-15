@@ -3860,6 +3860,100 @@ async function runVisionModelReceiptOrdering(browser) {
   console.log('PASS: delayed Vision model receipts preserve newer socket observations');
 }
 
+async function runRemoteExclusionReceiptOrdering(browser) {
+  const fixture = await createFixture(landscapePhotos(), {actualStateRoute:true,observeActivePhoto:true});
+  const context = await browser.newContext(), page = await context.newPage();
+  let release, receipt, writes = 0, closing = false;
+  try {
+    await context.route('**/*', route => new URL(route.request().url()).origin === fixture.url
+      ? route.continue() : route.abort());
+    await page.route('**/api/state', async route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      writes++;
+      const response = await route.fetch();
+      receipt = await response.json();
+      await new Promise(resolve => { release = resolve; });
+      try { await route.fulfill({response}); } catch (error) { if (!closing) throw error; }
+    });
+    await page.goto(fixture.url+'/?mode=remote');
+    await expect.poll(()=>page.evaluate(()=>window.__socket.connected)).toBe(true);
+    await page.evaluate(()=>{
+      window.__exclusionRequests=[];window.__exclusionReplies=[];
+      window.__socket.onAnyOutgoing((event,request)=>{
+        if(event==='request-state-sync') window.__exclusionRequests.push(request);
+      });
+      window.__socket.on('state-sync',(_snapshot,request)=>{
+        if(Number.isSafeInteger(request)) window.__exclusionReplies.push(request);
+      });
+    });
+    await page.getByRole('button',{name:'System',exact:true}).click();
+    const input=page.getByPlaceholder('Add exclusion keyword...');
+    const card=page.locator('.remote-card').filter({has:input});
+    const startSave=async keyword=>{
+      await input.fill(keyword);
+      await card.getByRole('button',{name:'Add',exact:true}).click();
+      await expect.poll(()=>Boolean(release)).toBe(true);
+    };
+    const deliver=async()=>{
+      const received=page.waitForResponse(response=>response.url().endsWith('/api/state')
+        && response.request().method()==='PATCH');
+      release();release=null;await received;
+      await expect(input).toHaveValue('');
+    };
+
+    await startSave('fixture-filter');
+    assert.deepEqual(receipt.excludedKeywords,['fixture-filter']);
+    assert.notEqual(receipt.activePhoto?.url,'/fixtures/b.svg');
+    fixture.state.activePhoto=photo('b');
+    fixture.state.alignWeather=true;
+    fixture.broadcastStateSync();
+    await expect.poll(()=>page.evaluate(()=>window.__state?.activePhoto?.url)).toBe('/fixtures/b.svg');
+    await expect.poll(()=>page.evaluate(()=>window.__state?.alignWeather)).toBe(true);
+    // A lost targeted reply pauses photo edits; the existing explicit retry can recover it.
+    fixture.holdTargetedSync(true);
+    await deliver();
+    await expect.poll(()=>page.evaluate(()=>window.__exclusionRequests.length)).toBe(1);
+    await expect(page.getByText('Waiting for the current photo update.',{exact:false})).toBeVisible();
+    assert.equal(await page.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/b.svg',
+      'a delayed exclusion receipt must not replace a newer photo');
+    assert.equal(await page.evaluate(()=>window.__state?.alignWeather),true,
+      'a delayed exclusion receipt must not replace a newer setting');
+    fixture.holdTargetedSync(false);
+    await page.getByRole('button',{name:'Retry photo update'}).click();
+    await expect.poll(()=>page.evaluate(()=>window.__exclusionRequests.length)).toBe(2);
+    await expect.poll(()=>page.evaluate(()=>window.__exclusionReplies.includes(window.__exclusionRequests[1]))).toBe(true);
+    await expect(page.getByText('Waiting for the current photo update.',{exact:false})).toHaveCount(0);
+    assert.deepEqual(await page.evaluate(()=>window.__state?.excludedKeywords),['fixture-filter']);
+    assert.equal(await page.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/b.svg');
+
+    // An intervening observation followed by a disconnect wins over the older receipt.
+    await startSave('second-filter');
+    assert.deepEqual(receipt.excludedKeywords,['fixture-filter','second-filter']);
+    fixture.state.activePhoto=photo('c');
+    fixture.state.alignWeather=false;
+    fixture.state.excludedKeywords=['newer-filter'];
+    fixture.broadcastStateSync();
+    await expect.poll(()=>page.evaluate(()=>window.__state?.activePhoto?.url)).toBe('/fixtures/c.svg');
+    await expect.poll(()=>page.evaluate(()=>window.__state?.excludedKeywords)).toEqual(['newer-filter']);
+    await page.evaluate(()=>window.__socket.disconnect());
+    await expect.poll(()=>page.evaluate(()=>window.__socket.connected)).toBe(false);
+    await deliver();
+    await expect(page.getByRole('alert').filter({hasText:'latest value could not be confirmed'})).toBeVisible();
+    assert.equal(await page.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/c.svg');
+    assert.deepEqual(await page.evaluate(()=>window.__state?.excludedKeywords),['newer-filter']);
+    assert.equal(await page.evaluate(()=>window.__exclusionRequests.length),2,'no read is queued offline');
+
+    // A later ordinary disconnected success can still apply its coherent receipt.
+    await startSave('offline-filter');
+    assert.deepEqual(receipt.excludedKeywords,['newer-filter','offline-filter']);
+    await deliver();
+    await expect.poll(()=>page.evaluate(()=>window.__state?.excludedKeywords)).toEqual(['newer-filter','offline-filter']);
+    assert.equal(await page.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/c.svg');
+    assert.equal(writes,3,'exclusion writes must not be replayed');
+  } finally { closing=true; release?.(); await context.close(); await fixture.close(); }
+  console.log('PASS: Remote exclusion receipts preserve newer playback state');
+}
+
 async function runRemoteScreenReceiptOrdering(browser) {
   const fixture = await createFixture(landscapePhotos(), {observeActivePhoto:true});
   const context = await browser.newContext(), page = await context.newPage();
@@ -14541,6 +14635,12 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_VISION_TIMEOUT==='1'){await runVisionModelSaveTimeout(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_VISION_RECEIPT==='1'){await runVisionModelReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_VISION_SETTINGS==='1'){await runVisionSettingsAccessibility(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_EXCLUSION_RECEIPT==='1'){
+      await runRemoteExclusionReceiptOrdering(browser);
+      const [name,run]=unratedPlaybackCases.find(([label])=>label.startsWith('global exclusion save shows an unconfirmed outcome'));
+      await withFixture(browser,run,landscapePhotos(),{observeActivePhoto:true});
+      console.log(`PASS: ${name}`);return;
+    }
     if(process.env.LUMINA_TEST_ONLY_SCREEN_RECEIPT==='1'){await runRemoteScreenReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_REMOTE_SETTINGS_RECEIPT==='1'){await runRemoteSettingsReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GENERAL_RANGE==='1'){await runGeneralRangeAccessibility(browser);return;}
