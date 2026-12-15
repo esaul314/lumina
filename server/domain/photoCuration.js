@@ -64,6 +64,29 @@ const decidePhotoCuration = (current, persisted, {url, expected, patch}) => {
   if (persistedMatches) return 'confirmed';
   return current.expected.revision === expected.revision ? 'write' : 'conflict';
 };
+/** A retained Google cache row is its own local owner; hashes are observations,
+ * not proof of account identity or a cross-process revision.
+ * @param {string} url @param {Record<string,unknown>} row
+ */
+const projectGooglePhotoCuration = (url, row) => {
+  const source = Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'rating' && key !== 'loved'));
+  return {url, capability:'curated-fields-v1', owner:'google', editable:true, reason:'', count:1,
+    expected:{revision:fingerprint([url,row]), owners:fingerprint([url,source])},
+    occurrences:[{pool:'Google Photos',savedScore:savedScore(row.rating),
+      scoreState:scoreState(row.rating),membership:membershipState(row.loved)}]};
+};
+
+/** Confirm only current values; an identical result is not proof of who wrote it.
+ * @param {ReturnType<typeof projectGooglePhotoCuration>} current
+ * @param {Record<string,unknown>} row @param {CurationPayload} payload
+ */
+const decideGooglePhotoCuration = (current, row, payload) => {
+  if (!curationPatchRequest(payload) || Object.hasOwn(payload.patch,'isBroken')
+    || !current.editable || current.expected.owners !== payload.expected.owners) return 'conflict';
+  if (Object.entries(payload.patch).every(([key,value]) => row[key] === value)) return 'confirmed';
+  return current.expected.revision === payload.expected.revision ? 'write' : 'conflict';
+};
+
 /** @param {Record<string,unknown>} collections @param {string} url @param {CurationPatch} patch */
 const patchCuratedRows = (collections, url, patch) => Object.fromEntries(Object.entries(collections)
   .map(([pool, rows]) => [pool, Array.isArray(rows) ? rows.map(row => row?.url === url ? {...row, ...patch} : row) : rows]));
@@ -81,4 +104,4 @@ const confirmCommittedPhotoCuration = (context, {url,expected,patch}) => {
     && confirmed.expected.owners === expected.owners ? confirmed : null;
 };
 
-module.exports = { savedScore, scoreState, membershipState, curationPatchRequest, projectPhotoCuration, decidePhotoCuration, patchCuratedRows, confirmCommittedPhotoCuration };
+module.exports = { savedScore, scoreState, membershipState, curationPatchRequest, projectPhotoCuration, decidePhotoCuration, projectGooglePhotoCuration, decideGooglePhotoCuration, patchCuratedRows, confirmCommittedPhotoCuration };

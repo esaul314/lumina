@@ -9,9 +9,11 @@ const { isDeepStrictEqual } = require('node:util');
 const { readEnvVar, persistEnvVars } = require('../config/env.js');
 const { applyPoolPolicy } = require('../domain/poolRetention.js');
 const { isManualReference } = require('../domain/manualFeedIdentity.js');
-const { getPossibleGoogleProxyId } = require('../domain/googlePhotoProxy.js');
+const { getPossibleGoogleProxyId, googleSourceKey } = require('../domain/googlePhotoProxy.js');
 const { GOOGLE_SOURCE_UNDO, REMOVE_REVIEWED_SOURCE_ROW, hasGoogleSourceUndo, sameGoogleSourceObservation, validStoredGoogleSource, associateReviewedGoogleSource, undoReviewedGoogleSource, keepReviewedGoogleSource } = require('../domain/googleSourceReview.js');
 const { readBoundedRegularFile } = require('../utils/readBoundedRegularFile.js');
+const { parseTree } = require('jsonc-parser');
+const { projectGooglePhotoCuration, decideGooglePhotoCuration } = require('../domain/photoCuration.js');
 const {
   buildCachedMediaItem,
   buildGooglePhotoMetadataPatch,
@@ -200,6 +202,80 @@ function writeCachedMediaItems(items) {
     }
     throw error;
   }
+}
+
+// Reject JSON that a whole-cache serialization would change semantically.
+const safeCurationCache = text => {
+  const errors = [], root = parseTree(text, errors, {disallowComments:true,allowTrailingComma:false});
+  const safe = node => {
+    if (node.type === 'number') return text.slice(node.offset,node.offset + node.length) === JSON.stringify(node.value);
+    if (node.type === 'array') return (node.children || []).every(safe);
+    if (node.type !== 'object') return true;
+    const keys = new Set();
+    return (node.children || []).every(property => {
+      const [key,value] = property.children || [];
+      if (!key || !value || typeof key.value !== 'string' || keys.has(key.value)) return false;
+      keys.add(key.value); return safe(value);
+    });
+  };
+  return errors.length === 0 && root?.type === 'array' && safe(root);
+};
+
+// ponytail: use one synchronous cache observation for identity and curation.
+function readCachedPhotoCuration(url) {
+  const id = requireLocalMediaId(getGooglePhotoMediaItemId(url));
+  const raw = readBoundedRegularFile(CACHE_PATH, {fsImpl:fs,maxBytes:8 * 1024 * 1024});
+  const text = new TextDecoder('utf-8',{fatal:true}).decode(raw);
+  if (!safeCurationCache(text)) throw new Error('Google curation cache unavailable.');
+  const items = JSON.parse(text);
+  if (items.length > 40000 || ambiguousManualIds(items).has(id)) throw new Error('Google curation cache unavailable.');
+  const records = items.filter(row => row && typeof row === 'object' && !Array.isArray(row));
+  if (records.some(row => Object.hasOwn(row,'id') && typeof row.id !== 'string')) throw new Error('Google curation cache unavailable.');
+  const identified = records.filter(row => typeof row.id === 'string' && row.id.trim());
+  const projected = projectCachedIdentityRows(identified,{includeSourceAliases:true});
+  const index = items.findIndex(row => row?.id === id);
+  if (index < 0 || !validStoredGoogleSource(items[index]) || ambiguousManualIds(projected).has(id)) {
+    throw new Error('Google curation cache unavailable.');
+  }
+  const aliasesFor = row => [row.url,row.googleBaseUrl,row.baseUrl,row.mediaFile?.baseUrl]
+    .filter(value => value !== undefined && value !== null && value !== '');
+  const sourceKeys = new Set(aliasesFor(items[index]).map(googleSourceKey).filter(Boolean));
+  if (records.some(row => row !== items[index] && aliasesFor(row).some(alias =>
+    getPossibleGoogleProxyId(alias) === id || sourceKeys.has(googleSourceKey(alias))))) {
+    throw new Error('Google curation cache unavailable.');
+  }
+  const item = projected.find(row => row.id === id);
+  if (!item) throw new Error('Google curation cache unavailable.');
+  const row = items[index], observed = projectGooglePhotoCuration(url,row);
+  const current = hasGoogleSourceUndo(row)
+    ? {...observed,editable:false,reason:'Resolve the pending Google source review before editing.'}
+    : observed;
+  return {items,index,row,aliases:item.identitySourceUrls,raw,current};
+}
+
+/** Read an individual retained cache observation without provider access. */
+function observeCachedPhotoCuration(url) {
+  const {current,aliases,row} = readCachedPhotoCuration(url);
+  return {current,aliases,playback:{rating:row.rating === undefined ? null : row.rating,loved:row.loved === true}};
+}
+
+/** Commit one observed Google cache row before playback publication.
+ * A retry can confirm matching current values, not which request wrote them.
+ * Revalidation is point-in-time, not a fence against independent writers.
+ */
+function commitCachedPhotoCuration(payload) {
+  if (process.env.NODE_ENV === 'test') throw new Error('Google curation persistence is disabled in test mode.');
+  const observation = readCachedPhotoCuration(payload.url);
+  const {items,index,row,raw,current,aliases} = observation;
+  const decision = decideGooglePhotoCuration(current,row,payload);
+  if (decision === 'conflict') return {current:{...current,conflict:true},aliases};
+  if (decision === 'confirmed') return {current,aliases};
+  const updated = {...row,...payload.patch};
+  const latest = readBoundedRegularFile(CACHE_PATH, {fsImpl:fs,maxBytes:8 * 1024 * 1024});
+  if (!raw.equals(latest)) throw new Error('Google curation changed; review again.');
+  try { writeCachedMediaItems(items.map((value,position) => position === index ? updated : value)); }
+  catch { throw new Error('Google curation save not confirmed. Review before retrying.'); }
+  return {current:projectGooglePhotoCuration(payload.url,updated),aliases};
 }
 
 /** Update the observed row without normalizing unrelated cache evidence.
@@ -2708,6 +2784,8 @@ function isAuthenticated() {
 }
 
 module.exports = {
+  observeCachedPhotoCuration,
+  commitCachedPhotoCuration,
   applyCachedMediaItemMetadataToState,
   buildGooglePhotoMetadataPatch,
   saveGoogleCredentials,
