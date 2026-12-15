@@ -7291,6 +7291,107 @@ async function runGalleryMatchingSelection(browser) {
   console.log('PASS: bounded matching preview, explicit confirmation, old server, stale response and overflow');
 }
 
+async function runManualBatchDeadlines(browser) {
+  const fixture = await createFixture(landscapePhotos(), {manualFeeds:true});
+  const context = await browser.newContext();
+  try {
+    await context.route('**/*', route => new URL(route.request().url()).origin === fixture.url
+      ? route.continue() : route.abort());
+    fixture.collections.Fixture.push(photo('d'));
+    fixture.writePersistedFixture({feeds:fixture.collections});
+    const remote = await context.newPage();
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery = remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator = gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByLabel('Feed name').fill('Deadline target');
+      await creator.getByRole('button',{name:'Prepare local photo and preview',exact:true}).click();
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator).toContainText('Deadline target saved with playback disabled');
+      const feed = fixture.manualDb.prepare('SELECT id FROM manual_feeds WHERE name=?').get('Deadline target');
+      await gallery.getByRole('button',{name:'Clear selection',exact:true}).click();
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      for (const name of ['b','c','d']) await gallery.getByRole('checkbox',{name:'Select '+name,exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await creator.getByText('Saved manual feeds').click();
+      const review = creator.getByRole('button',{name:'Review adding selection to Deadline target',exact:true});
+      const add = creator.getByRole('button',{name:'Add reviewed photos',exact:true});
+      const results = creator.getByRole('list',{name:'Batch results'});
+      await review.click();
+      await remote.evaluate(() => {
+        window.__batchDeadlineOriginal = AbortSignal.timeout;
+        window.__batchDeadlines = [];
+        AbortSignal.timeout = milliseconds => {
+          const controller = new AbortController();
+          window.__batchDeadlines.push({milliseconds,controller});
+          return controller.signal;
+        };
+      });
+      const expireLatest = async () => {
+        assert.equal(await remote.evaluate(() => window.__batchDeadlines.at(-1)?.milliseconds), 15000);
+        await remote.evaluate(() => window.__batchDeadlines.at(-1).controller.abort());
+      };
+      let heldControl;
+      const holdControl = route => { heldControl = route; };
+      await remote.route('**/api/admin/manual-feeds/*/playback',holdControl);
+      await add.click(); await expect.poll(() => Boolean(heldControl)).toBe(true);
+      await expireLatest();
+      await expect(creator).toContainText('0 confirmed added');
+      await expect(results.locator('li').nth(0)).toContainText('Not attempted');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(feed.id).n,1);
+      await heldControl.abort().catch(()=>{});
+      await remote.unroute('**/api/admin/manual-feeds/*/playback',holdControl);
+
+      await expect(review).toBeEnabled(); await review.click();
+      await remote.evaluate(() => { window.__batchDeadlines = []; });
+      let heldPrepare, preparations = 0;
+      const holdPrepare = async route => { preparations++; await route.fetch(); heldPrepare = route; };
+      await remote.route('**/prepare-local-selection',holdPrepare);
+      await add.click(); await expect.poll(() => Boolean(heldPrepare)).toBe(true);
+      assert.ok(fixture.readPersisted().feeds.Fixture.find(row=>row.title==='b').localReferenceId,
+        'a local reference can be saved before its acknowledgment');
+      await expireLatest();
+      await expect(creator).toContainText('0 confirmed added');
+      await expect(results.locator('li').nth(0)).toContainText('reference may have been saved');
+      await expect(results.locator('li').nth(1)).toContainText('Not attempted');
+      assert.equal(preparations,1,'timeout does not start another preparation');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(feed.id).n,1);
+      await heldPrepare.abort().catch(()=>{});
+      await remote.unroute('**/prepare-local-selection',holdPrepare);
+
+      await expect(review).toBeEnabled(); await review.click();
+      await remote.evaluate(() => { window.__batchDeadlines = []; });
+      let heldAppend, appends = 0;
+      const holdSecondAppend = async route => {
+        appends++;
+        if (appends === 2) { await route.fetch(); heldAppend = route; }
+        else await route.continue();
+      };
+      await remote.route('**/api/admin/manual-feeds/*/members',holdSecondAppend);
+      await add.click(); await expect.poll(() => Boolean(heldAppend)).toBe(true);
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(feed.id).n,3,
+        'the second append committed before its acknowledgment');
+      await expireLatest();
+      await expect(creator).toContainText('1 confirmed added');
+      await expect(creator).toContainText('The current photo may have been added');
+      await expect(results.locator('li').nth(0)).toContainText('Added');
+      await expect(results.locator('li').nth(1)).toContainText('Unconfirmed');
+      await expect(results.locator('li').nth(2)).toContainText('Not attempted');
+      assert.equal(appends,2,'no later append or automatic retry after an unconfirmed result');
+      assert.equal(fixture.readPersisted().feeds.Fixture.find(row=>row.title==='d').localReferenceId,undefined);
+      await heldAppend.abort().catch(()=>{});
+      await remote.unroute('**/api/admin/manual-feeds/*/members',holdSecondAppend);
+      await remote.evaluate(() => { AbortSignal.timeout = window.__batchDeadlineOriginal; delete window.__batchDeadlines; delete window.__batchDeadlineOriginal; });
+    } finally { await remote.close(); }
+  } finally { await context.close(); await fixture.close(); }
+  console.log('PASS: bounded manual-feed batch reads, preparation and unconfirmed append');
+}
+
 async function runMultiLocalAppend(browser) {
   const longTitle='Long-local-photo-'+('x'.repeat(120));
   await withFixture(browser,async({page,fixture})=>{
@@ -15720,6 +15821,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SOURCE==='1'){await runGallerySourceFilter(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SOURCE_ENTRY==='1'){await runGallerySourceEntry(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_MATCHING_SELECTION==='1'){await runGalleryMatchingSelection(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_MANUAL_BATCH_DEADLINE==='1'){await runManualBatchDeadlines(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MULTI_LOCAL_APPEND==='1'){await runMultiLocalAppend(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MULTI_LOCAL_CREATE==='1'){await runMultiLocalCreate(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MANUAL_CREATE_RETRY==='1'){await runManualCreateRetryRecovery(browser);return;}

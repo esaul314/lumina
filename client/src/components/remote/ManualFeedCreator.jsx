@@ -20,8 +20,9 @@ const request = async (path, options = {}) => {
   return response.json();
 };
 
-const readFeedControl = async id => {
-  const data = await request(`${endpoint}/${encodeURIComponent(id)}/playback`);
+const readFeedControl = async (id, signal) => {
+  const data = await request(`${endpoint}/${encodeURIComponent(id)}/playback`, {signal});
+  if (signal?.aborted) throw signal.reason;
   if (data?.capability !== 'manual-feed-playback-v1' || data.id !== id
     || typeof data.enabled !== 'boolean' || typeof data.revision !== 'string'
     || !data.revision || data.revision.length > 128) throw new Error('Control unavailable.');
@@ -153,7 +154,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     mounted.current = true;
     return () => { mounted.current = false; batchAbort.current?.abort(); referenceAbort.current?.abort(); };
   }, []);
-  const readControl = () => readFeedControl(feed.id);
+  const readControl = signal => readFeedControl(feed.id, signal);
   const localChoiceChanged = review => review.localChoice !== undefined && localChoiceRef.current !== review.localChoice;
   const selectionReviewStale = review => currentKey.current !== review.key
     || selectionEpoch.current !== review.selectionGeneration || localChoiceChanged(review);
@@ -292,6 +293,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
   });
   const addSelectedBatch = async review => {
     const controller = new AbortController(), present = new Set(review.present);
+    const deadline = () => AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
     batchAbort.current = controller;
     let added = 0, skipped = 0, total = review.total, revision = review.revision, stopped = false;
     // ponytail: the stage also identifies an add whose result is unconfirmed.
@@ -307,20 +309,23 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     const stale = () => controller.signal.aborted || !activeRef.current || currentKey.current !== review.key
       || selectionEpoch.current !== review.selectionGeneration;
     try {
-      if ((await readControl()).revision !== revision) throw new Error('Feed changed.');
+      if ((await readControl(deadline())).revision !== revision) throw new Error('Feed changed.');
       // ponytail: existing one-photo guards avoid a long transaction and never replay an uncertain add.
       for (const [index,item] of review.items.entries()) {
         if (stale() || total >= 200) { stopped = true; break; }
         currentIndex = index; stage = 'preparing';
+        const sourceSignal = deadline();
         const prepared = isLocalScope(item.observedScopeId)
-          ? await prepareLocalSelection(item, false, controller.signal)
-          : {reference:(await resolveSelection([item], controller.signal))[0]};
+          ? await prepareLocalSelection(item, false, sourceSignal)
+          : {reference:(await resolveSelection([item], sourceSignal))[0]};
         if (stale()) { mark(index,notAdded(index)); stage = 'idle'; stopped = true; break; }
         const key = referenceKey(prepared.reference);
         if (present.has(key)) { skipped++; mark(index,'already'); stage = 'idle'; continue; }
         stage = 'adding';
-        const result = await request(path + '/members', {method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
+        const appendSignal = deadline();
+        const result = await request(path + '/members', {method:'POST',headers:{'Content-Type':'application/json'},signal:appendSignal,
           body:JSON.stringify({members:[prepared.reference],expectedRevision:revision,sourceExpected:prepared.sourceExpected})});
+        if (appendSignal.aborted) throw appendSignal.reason;
         if (result?.capability !== 'manual-feed-append-v1' || result.id !== feed.id || result.added !== 1
           || result.total !== total + 1 || typeof result.revision !== 'string' || !result.revision || result.revision.length > 128) {
           throw new Error('Add unconfirmed.');
@@ -329,7 +334,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         lastAddition = {kind:'batch-add',members:[prepared.reference],total,revision,sourceExpected:prepared.sourceExpected};
       }
       if (stale()) stopped = true;
-      if (!stopped && (await readControl()).revision !== revision) throw new Error('Feed changed.');
+      if (!stopped && (await readControl(deadline())).revision !== revision) throw new Error('Feed changed.');
       if (stale()) stopped = true;
       if (!stopped && lastAddition) setLastUndo(lastAddition);
       setStatus(stopped ? `${added} confirmed added, ${skipped} already in this feed. Remaining photos, if any, were not attempted. Refresh and review again; references may have been saved.`
