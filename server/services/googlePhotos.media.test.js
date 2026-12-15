@@ -121,6 +121,61 @@ test('successful background download does not log its media identifier',async t=
   assert.doesNotMatch(JSON.stringify(f.logs),/PRIVATE_FIXTURE_MEDIA_ID/);
 });
 
+test('cleanup and failed-download diagnostics omit private media details',async t=>{
+  const id='PRIVATE_MEDIA_ID',detail='PRIVATE_PROVIDER_DETAIL',privateValues=/PRIVATE_MEDIA_ID|PRIVATE_PROVIDER_DETAIL/;
+  const diagnostics=f=>JSON.stringify([...f.logs,...f.warnings,...f.errors]);
+  await t.test('successful cleanup hides the deleted filename',t=>{
+    const f=fixture(t),orphan=path.join(f.media,id+'.jpg'),kept=path.join(f.media,'kept.jpg');
+    fs.writeFileSync(orphan,bytes);fs.writeFileSync(kept,bytes);
+    f.cleanOrphanedMediaFiles([{id:'kept'}]);
+    assert.equal(fs.existsSync(orphan),false);assert.deepEqual(fs.readFileSync(kept),bytes);
+    assert.match(diagnostics(f),/deleted/i);assert.doesNotMatch(diagnostics(f),privateValues);
+  });
+  await t.test('cleanup failure hides paths and remains best-effort',t=>{
+    [new Error(id+' '+detail),null,undefined].forEach(failure=>{
+      const f=fixture(t,{ioEffects:{unlinkSync:()=>{throw failure;}}});
+      const orphan=path.join(f.media,id+'.jpg');fs.writeFileSync(orphan,bytes);
+      assert.doesNotThrow(()=>f.cleanOrphanedMediaFiles([]));assert.equal(fs.existsSync(orphan),true);
+      assert.match(diagnostics(f),/failed/i);assert.doesNotMatch(diagnostics(f),privateValues);
+    });
+  });
+  await t.test('token refresh failure hides provider details and allows a later item',async t=>{
+    let refreshes=0;
+    const f=fixture(t,{tokensState:{accessToken:'expired',refreshToken:'fixture-refresh',expiry:0},
+      fetchImpl:async url=>{
+        if(String(url)==='https://oauth2.googleapis.com/token') {
+          if(++refreshes===1)throw new Error(id+' '+detail);
+          return {ok:true,json:async()=>({access_token:'fixture-new-access',expires_in:3600})};
+        }
+        return {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes};
+      }});
+    await f.downloadSyncMediaItems([{id,googleBaseUrl:'https://lh3.googleusercontent.com/first'},
+      {id:'later',googleBaseUrl:'https://lh3.googleusercontent.com/second'}]);
+    assert.equal(refreshes,2);assert.deepEqual(fs.readFileSync(path.join(f.media,'later.jpg')),bytes);
+    assert.match(diagnostics(f),/refresh failed/i);assert.doesNotMatch(diagnostics(f),privateValues);
+  });
+  await t.test('token refresh rethrows nullish failures unchanged',async t=>{
+    const serviceSource=source.replace('module.exports = {','module.exports = { refreshAccessToken,');
+    assert.notEqual(serviceSource,source);
+    await Promise.all([null,undefined].map(async failure=>{
+      const f=fixture(t,{serviceSource,tokensState:{refreshToken:'fixture-refresh',expiry:0},
+        fetchImpl:async()=>{throw failure;}});
+      await assert.rejects(f.refreshAccessToken(),error=>error===failure);
+      assert.match(diagnostics(f),/refresh failed/i);assert.doesNotMatch(diagnostics(f),privateValues);
+    }));
+  });
+  await t.test('failed download hides provider details and continues',async t=>{
+    const f=fixture(t,{fetchImpl:async url=>{
+      if(String(url).includes('/first='))throw new Error(id+' '+detail);
+      return {ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes};
+    }});
+    await f.downloadSyncMediaItems([{id,googleBaseUrl:'https://lh3.googleusercontent.com/first'},
+      {id:'later',googleBaseUrl:'https://lh3.googleusercontent.com/second'}]);
+    assert.deepEqual(fs.readFileSync(path.join(f.media,'later.jpg')),bytes);assert.equal(f.calls.length,2);
+    assert.match(diagnostics(f),/failed/i);assert.doesNotMatch(diagnostics(f),privateValues);
+  });
+});
+
 test('invalid downloader item does not escape cache or block a later valid item',async t=>{
   const f=fixture(t);
   await f.downloadSyncMediaItems([{id:'../outside-created',googleBaseUrl:'https://lh3.googleusercontent.com/bad'},{id:'valid_1-A',googleBaseUrl:'https://lh3.googleusercontent.com/good'}]);
