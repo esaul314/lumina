@@ -84,7 +84,7 @@ function formatTvPreviewMetaLabel(displayInfo, viewport) {
   return displayName;
 }
 
-function RemoteControl({ state, socket, setClientState, connectionInfo, fallbackAvailable, fallbackConsent, photoPending = false, photoRequest = null, connected = false, markPhotoPending }) {
+function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapshot, connectionInfo, fallbackAvailable, fallbackConsent, photoPending = false, photoRequest = null, connected = false, markPhotoPending }) {
   // One bounded private session survives panel/inspector unmounts, never browser storage.
   const commentSession = useState([]);
   const curationSession = useState([]);
@@ -109,8 +109,13 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
   const remoteOrientationCache = useRef({});
   const remoteDimensionsCache = useRef({});
 
+  // Ignore a late offline photo observation after Remote has been left.
+  const remoteMounted = useRef(false);
+  useEffect(() => { remoteMounted.current = true; return () => { remoteMounted.current = false; }; }, []);
+
   // 1. Socket Actions Helper Hook
-  const actions = useLuminaActions(setClientState, socket, markPhotoPending, state);
+  const actions = useLuminaActions(setClientState, socket, markPhotoPending, state,
+    (expected, snapshot) => { if (remoteMounted.current) applyOfflinePhotoSnapshot(expected, snapshot); });
   const photoBlocked = photoPending || actions.photoEditFailures.some(failure => failure.selectionChanged);
 
   // 2. Active Photo Orientation & Secondary Split Pairing Sync Hook

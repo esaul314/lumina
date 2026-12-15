@@ -62,6 +62,15 @@ function App() {
     const next = typeof update === 'function' ? update(previous) : update;
     return mergeSocketConsent(previous, next, false);
   });
+  // A delayed offline photo read cannot replace a newer view or release another pending request.
+  const applyOfflinePhotoSnapshot = (expected, next) => {
+    const request = ++nextPhotoRequest.current;
+    setSnapshot(previous => {
+      if (previous.photoPending) return previous;
+      if (previous.value !== expected) return { ...previous, photoPending: true, photoRequest: request };
+      return { ...previous, value: mergeSocketConsent(previous.value, next, false) };
+    });
+  };
   const [connectionInfo, setConnectionInfo] = useState({ localIps: [], port: 5000 });
   const [connected, setConnected] = useState(false);
   const [connectionFailed, setConnectionFailed] = useState(false);
@@ -277,6 +286,7 @@ function App() {
           state={state}
           socket={socket}
           setClientState={setClientState}
+          applyOfflinePhotoSnapshot={applyOfflinePhotoSnapshot}
           photoPending={photoPending}
           photoRequest={photoRequest}
           connected={connected}

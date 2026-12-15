@@ -42,7 +42,7 @@ const describeCrop = ({ cropPercent, cropPositionY, title }) =>
   describePhotoEdit(title, cropPercent !== undefined ? `zoom ${cropPercent}%` : `vertical position ${cropPositionY}%`);
 const selectionPrecondition = expectedSelection => expectedSelection !== undefined ? { expectedSelection } : {};
 
-export function useLuminaActions(setState, socket, markPhotoPending, observedSnapshot) {
+export function useLuminaActions(setState, socket, markPhotoPending, observedSnapshot, applyOfflinePhotoSnapshot) {
   const [photoEditFailures, setPhotoEditFailures] = useState([]);
   const [settingsSyncUncertain, setSettingsSyncUncertain] = useState(false);
   const nextPhotoEditId = useRef(0);
@@ -59,7 +59,9 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
       if (signal.aborted) throw signal.reason;
       // If the socket reconnected during the read, its current snapshot wins.
       if (socket?.connected) return requestPhotoState(onPending);
-      setState(normalizeSnapshotResponse(snapshot));
+      const confirmed = normalizeSnapshotResponse(snapshot);
+      if (applyOfflinePhotoSnapshot) applyOfflinePhotoSnapshot(observedSnapshot, confirmed);
+      else setState(confirmed);
     } catch {
       // The photo action was acknowledged; retry the observation, not the write.
       requestPhotoState(onPending);
@@ -335,5 +337,5 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
         return { success: false };
       }
     }
-  }), [setState, socket, markPhotoPending, observedSnapshot, photoEditFailures, settingsSyncUncertain]);
+  }), [setState, socket, markPhotoPending, observedSnapshot, applyOfflinePhotoSnapshot, photoEditFailures, settingsSyncUncertain]);
 }
