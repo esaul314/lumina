@@ -256,13 +256,14 @@ export function findPhotoByUrl(state, url, fallback = null) {
   }
 
   const frame = getCurrentFrame(state);
+  const matchesUrl = (photo) => photo?.url === url;
+  // ponytail: check current aliases before copying the larger fallback list.
   return [
     frame.primary,
     frame.secondary,
     state?.activePhoto,
-    state?.activeSecondPhoto,
-    ...(state?.photosList || [])
-  ].find((photo) => photo?.url === url) || fallback;
+    state?.activeSecondPhoto
+  ].find(matchesUrl) || [...(state?.photosList || [])].find(matchesUrl) || fallback;
 }
 
 /**
