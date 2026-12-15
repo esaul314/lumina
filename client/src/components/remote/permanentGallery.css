@@ -1,7 +1,7 @@
 .permanent-gallery { padding: 16px; margin-bottom: 16px; border: 1px solid var(--glass-border); border-radius: 20px; background: rgba(12,18,25,0.6); }
 .permanent-gallery button { min-height: 44px; min-width: 44px; padding: 8px 12px; white-space: normal; overflow-wrap: normal; border: 1px solid rgba(255,255,255,0.16); border-radius: 12px; background: rgba(255,255,255,0.05); color: inherit; font: inherit; cursor: pointer; }
-.permanent-gallery button:hover:not(:disabled) { background: rgba(255,255,255,0.12); }
-.permanent-gallery button:disabled { opacity: 0.45; cursor: default; }
+.permanent-gallery button:hover:not(:disabled):not([aria-disabled="true"]) { background: rgba(255,255,255,0.12); }
+.permanent-gallery button:disabled, .gallery-quick-controls button[aria-disabled="true"] { opacity: 0.45; cursor: default; }
 .permanent-gallery-toggle { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; }
 .permanent-gallery-toggle strong { font-size: 1.1rem; }
 .permanent-gallery-toggle > span { font-size: .85rem; color: #cbd5e1; }
