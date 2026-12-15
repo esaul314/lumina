@@ -107,8 +107,12 @@ npm --prefix client run build
 Open [the TV view](http://localhost:5000/?mode=tv) or
 [the remote view](http://localhost:5000/?mode=remote) **on the same machine**.
 The default port is `5000`; if you change it in `config.json`, use that port
-instead. The launcher checks the Node version and refuses to start when the
-default port 5000 is already occupied.
+instead. For an installed `lumina.service` that owns this checkout, an ordinary direct
+launch asks that service to start, preserving its configuration. Without that
+service, the fallback launcher checks the Node version and refuses to start when
+the default port 5000 is already occupied. A caller that explicitly supplies both
+manual-feed ownership settings uses the fallback directly; for a managed
+checkout, supplying only one is refused rather than silently ignoring it.
 
 Edit `config.json` for non-secret local settings such as location and sensor
 configuration. Put provider credentials in `.env`; both files are ignored by
