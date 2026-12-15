@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getPhotoCuration, setPhotoCuration } from '../../api/luminaClient.js';
 import { decodeRecoveryReport, encodeRecoveryReport, MAX_RECOVERY_REPORT_LENGTH, recoveryKey, reportOutcome } from '../../state/batchRecovery.js';
 import { curationBusy, curationSavedValue, findCurationEntry, readCurationResult } from '../../state/permanentGallery.js';
@@ -75,7 +75,9 @@ export default function BatchRating({items: selection, session, active, onUpdate
   const viewRef = useRef(null), entriesRef = useRef(entries), itemsRef = useRef(items), mounted = useRef(true), stop = useRef(false), busy = useRef(false), fileRead = useRef(0);
   entriesRef.current = entries; itemsRef.current = items;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; stop.current = true; }; }, []);
-  useEffect(() => { if (!active) stop.current = true; }, [active]);
+  useLayoutEffect(() => {
+    if (!active) { stop.current = true; fileRead.current++; }
+  }, [active]);
   const update = value => { if (mounted.current) { viewRef.current = value; setView(value); } };
   const changed = key => selectionKey(itemsRef.current) !== key;
   const invalidate = url => setEntries(current => current.map(entry => entry.url === url
@@ -222,13 +224,13 @@ export default function BatchRating({items: selection, session, active, onUpdate
     <label>Open recovery report file <input type="file" accept=".json,application/json" disabled={running || Boolean(view?.target)} onChange={openReportFile} /></label>
     {recovered && <><p>Recovery mode: reviewing {recovered.length} images from the saved report, not the current Gallery selection. Return to the current selection to start a different batch.</p><button type="button" disabled={running} onClick={()=>{setRecovered(null);update(null);}}>Return to current selection</button></>}
     {storageNotice && <p role="alert">{storageNotice}</p>}
-    <label>Field <select aria-label="Batch field" value={field} disabled={running || Boolean(recovered)} onChange={event=>{setField(event.target.value);update(null);}}>
+    <label>Field <select aria-label="Batch field" value={field} disabled={running || Boolean(recovered)} onChange={event=>{fileRead.current++;setField(event.target.value);update(null);}}>
       <option value="rating">Score</option><option value="loved">Permanent membership</option>
     </select></label>
-    {field === 'rating' ? <label>New score <select aria-label="Batch score" value={score} disabled={running || Boolean(recovered)} onChange={event=>setScore(event.target.value)}>
+    {field === 'rating' ? <label>New score <select aria-label="Batch score" value={score} disabled={running || Boolean(recovered)} onChange={event=>{fileRead.current++;setScore(event.target.value);}}>
       <option value="">Choose a score</option><option value="null">Unrated</option>
       {Array.from({length:10},(_,index)=><option key={index+1} value={String(index+1)}>{index+1}{index===0?' · ban':''}</option>)}
-    </select></label> : <label>Permanent membership <select aria-label="Batch membership" value={membership} disabled={running || Boolean(recovered)} onChange={event=>setMembership(event.target.value)}>
+    </select></label> : <label>Permanent membership <select aria-label="Batch membership" value={membership} disabled={running || Boolean(recovered)} onChange={event=>{fileRead.current++;setMembership(event.target.value);}}>
       <option value="">Choose membership</option><option value="true">Permanent</option><option value="false">Not permanent</option>
     </select></label>}
     <button type="button" disabled={running || Boolean(recovered) || !items.length || items.length > LIMIT} onClick={()=>review()}>{field === 'rating' ? 'Review selected ratings' : 'Review selected membership'}</button>

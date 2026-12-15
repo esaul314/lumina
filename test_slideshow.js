@@ -10622,6 +10622,26 @@ async function runGalleryBatchRating(browser) {
         await expect(fileBatch.getByRole('alert')).toContainText('review changed');
         await expect(fileBatch.getByLabel('Batch score')).toHaveValue('2');
         assert.equal(fileWrites,0,'a delayed file cannot replay or replace another review');
+        await fileBatch.getByRole('button',{name:'Return to current selection'}).click();
+        await reopened.evaluate(()=>{window.__releaseReportFile=null;});
+        await reportFile.setInputFiles({name:'delayed-score.json',mimeType:'application/json',buffer:downloaded});
+        await expect.poll(()=>reopened.evaluate(()=>typeof window.__releaseReportFile)).toBe('function');
+        await fileBatch.getByLabel('Batch score').selectOption('4');
+        await reopened.evaluate(()=>window.__releaseReportFile());
+        await new Promise(resolve=>setTimeout(resolve,40));
+        await expect(fileBatch.getByLabel('Batch score')).toHaveValue('4');
+        await expect(fileBatch.getByText(/Recovery mode:/)).toHaveCount(0);
+        await reopened.evaluate(()=>{window.__releaseReportFile=null;});
+        await reportFile.setInputFiles({name:'delayed-leave.json',mimeType:'application/json',buffer:downloaded});
+        await expect.poll(()=>reopened.evaluate(()=>typeof window.__releaseReportFile)).toBe('function');
+        await fileGallery.getByRole('button',{name:'Back to photos'}).click();
+        await expect(fileGallery.locator('#gallery-selection-review')).toBeHidden();
+        await reopened.evaluate(()=>window.__releaseReportFile());
+        await new Promise(resolve=>setTimeout(resolve,40));
+        await fileGallery.getByRole('button',{name:'Review selection',exact:true}).click();
+        if (!await fileBatch.evaluate(element=>element.open)) await fileBatch.locator('summary').click();
+        await expect(fileBatch.getByText(/Recovery mode:/)).toHaveCount(0);
+        assert.equal(fileWrites,0,'changing a score or leaving review never applies a delayed file');
       } finally { await reopened.close(); await download.delete(); }
       const retryWrites=[];
       await remote.route('**/api/admin/photo-curation',route=>{
