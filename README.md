@@ -159,7 +159,9 @@ If Remote cannot establish live updates at startup but HTTP still works, choose
 controls can still send changes you explicitly make. Lumina continues trying to
 reconnect; it does not repeat those changes. TV View requires live synchronization.
 If the server identity changes, save any drafts and reload Remote. The initial
-snapshot may be large.
+snapshot may be large. Large HTTP state responses negotiate Brotli or gzip when
+the client supports it; clients that decline compression receive the same JSON
+uncompressed. This does not change the access requirements above.
 
 ## Make it your own
 

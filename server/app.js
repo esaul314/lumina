@@ -15,6 +15,8 @@ function createApplication() {
   // All writers and backup must use the same stable inode.
   if (lockPath) require('./runtime/writerOwnership.js').acquireWriterOwnership(lockPath);
   const express = require('express');
+  const compression = require('compression');
+  const { BROTLI_PARAM_QUALITY } = require('node:zlib').constants;
   const http = require('http');
   const { Server } = require('socket.io');
   const { createAccessBoundary } = require('./accessBoundary.js');
@@ -192,6 +194,16 @@ function createApplication() {
   const statePublisher = createStatePublisher({ io, readSnapshot: () => publicSnapshot(screensaverState) });
 
   app.use(access.middleware);
+  // ponytail: compress only large HTTP state responses, not socket or media traffic.
+  app.use('/api/state', (_req, res, next) => { res.vary('Accept-Encoding'); next(); },
+    compression({
+      level: 1, brotli: { params: { [BROTLI_PARAM_QUALITY]: 1 } }, threshold: 64 * 1024,
+      filter: (req, res) => {
+        // The encoded GET length is unknown when HEAD sends its headers.
+        if (req.method === 'HEAD') res.removeHeader('Content-Length');
+        return compression.filter(req, res);
+      }
+    }));
   app.use(express.json());
   // Private search terms may appear in JSON parser diagnostics; never forward them.
   app.use((error, req, res, next) => {
