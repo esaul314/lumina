@@ -10468,6 +10468,7 @@ async function runCurationGallery(browser) {
       rating:i<60?4:i<80?null:i<90?'4':1,loved:i<70?true:i<90?false:'true',
       isBroken:i%2===0,comment:'PRIVATE_CURATION_SENTINEL'
     }));
+    fixture.collections.Restricted=[{url:fixture.collections.Curation[1].url,source:'unsplash',premium:true,title:'Restricted alias',category:'Restricted'}];
     const before=structuredClone(fixture.collections);
     const remote=await page.context().newPage();
     try {
@@ -10482,7 +10483,13 @@ async function runCurationGallery(browser) {
       await expect(gallery.locator('.gallery-filters')).not.toHaveAttribute('open','');
       await scope.selectOption('local:Curation');await expect(gallery.locator('p[role="status"]')).toContainText('100 images');
       const disclosure=gallery.locator('.gallery-filters summary');await disclosure.focus();await remote.keyboard.press('Enter');
-      await expect(score).toBeVisible();await score.selectOption('4');await membership.selectOption('true');await exclusion.selectOption('broken');
+      await expect(score).toBeVisible();
+      await exclusion.selectOption('unsplash-plus');
+      await expect(gallery.locator('p[role="status"]')).toContainText('100 images · 1 matching');
+      await expect(gallery.locator('.permanent-gallery-grid li')).toContainText('Unsplash Plus restriction');
+      await expect(gallery.getByRole('button',{name:'Open Candidate 001',exact:true})).toBeVisible();
+      await exclusion.selectOption('all');await expect(gallery.locator('p[role="status"]')).toContainText('100 matching');
+      await score.selectOption('4');await membership.selectOption('true');await exclusion.selectOption('broken');
       await expect(gallery.locator('p[role="status"]')).toContainText('100 images · 30 matching');
       await gallery.getByRole('button',{name:'Next page',exact:true}).click();
       await expect(gallery.locator('p[role="status"]')).toContainText('Page 2 of 2');
