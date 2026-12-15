@@ -3417,6 +3417,14 @@ test('startup restores a saved manual ID without substituting a local pool when 
   assert.deepEqual(app.screensaverState.photosList,[]);assert.equal(app.screensaverState.activePhoto,null);
   assert.equal(fs.existsSync(path.join(directory,'manual-feeds.sqlite3')),false,'missing store is not silently recreated');
   await app.stopServer();
+  const unrecognized=path.join(directory,'manual-feeds.sqlite3');
+  fs.writeFileSync(unrecognized,'',{mode:0o600});
+  app=build();
+  try {
+    assert.equal(app.screensaverState.currentCategory,category);
+    assert.deepEqual(app.screensaverState.photosList,[]);assert.equal(app.screensaverState.activePhoto,null);
+  } finally { await app.stopServer(); }
+  assert.equal(fs.statSync(unrecognized).size,0,'playback must not initialize an unrecognized store');
 });
 
 
