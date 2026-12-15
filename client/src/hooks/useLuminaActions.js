@@ -79,12 +79,6 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
     setState((current) => patchPhotoInSnapshot(current, url, patch));
   };
 
-  const applyStateResponse = (nextState) => {
-    if (nextState) {
-      setState(normalizeSnapshotResponse(nextState));
-    }
-  };
-
   const runAction = async (action, fallback = null) => {
     try {
       return await action();
@@ -311,7 +305,12 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
       if (JSON.stringify(nextState?.excludedKeywords) !== JSON.stringify(keywords)) {
         throw new Error('Exclusions not confirmed');
       }
-      applyStateResponse(nextState);
+      // ponytail: exclusions can change playback; observe it instead of applying an older whole receipt.
+      if (socket?.connected) requestPhotoState(markPhotoPending);
+      else {
+        setState(current => current === observedSnapshot ? normalizeSnapshotResponse(nextState) : current);
+        setSettingsSyncUncertain(true);
+      }
       return nextState;
     },
     triggerRecrawl: () => runAction(() => startRecrawlJob({})),
