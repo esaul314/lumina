@@ -71,7 +71,7 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
   const activeFeed = { getActiveCategories: () => ['A'], refreshActiveFeedIfIncluded: categories => effects.push(['refresh', categories]) };
   const fakeJob = { getLatestJob: () => null };
   const dependencies = {
-    express: Object.assign(() => app, { json: realApp ? express.json : noop, static: realApp ? () => (_req, _res, next) => next() : noop }), fs: fixtureFs, http: { createServer: () => server },
+    express: Object.assign(() => app, { json: realApp ? express.json : noop, static: realApp ? () => (_req, _res, next) => next() : noop }), compression: require('compression'), 'node:zlib': require('node:zlib'), fs: fixtureFs, http: { createServer: () => server },
     'socket.io': { Server: function (_server, options) { if (realTransport) io = new (require('socket.io').Server)(server, options); return io; } }, './accessBoundary.js': require('./accessBoundary.js'), path, os: { networkInterfaces: () => ({}) },
     './config/configLoader.js': { port: port ?? (realTransport ? 0 : undefined), sensorHistory: { enabled: historyEnabled }, ecowitt: initialEcowitt }, './config/env.js': { readEnvVar: () => '', persistEnvVars: entries => effects.push(['persist-env', entries]) },
     './jobs/recrawl.js': recrawlModule ?? { createRecrawlJobService: capture('recrawl', fakeJob), executeRecrawlPass: capture('recrawlPass', Promise.resolve()) },
@@ -5161,4 +5161,103 @@ test('Picker review local owner returns proxy IDs only while saved and runtime c
   fs.writeFileSync(jsonPath,JSON.stringify({feeds:{A:[{url:'/different'}]}}));const changed=fs.readFileSync(jsonPath);
   assert.throws(()=>h.captured.routes.readLocalGoogleIdsForReview(),/Local review owner unavailable/);
   assert.deepEqual(fs.readFileSync(jsonPath),changed);
+});
+
+
+test('HTTP state negotiates gzip without changing state or commands', async () => {
+  const http = require('node:http'), { gunzipSync, brotliDecompressSync } = require('node:zlib');
+  const routeFile = path.join(__dirname, 'routes.js'), nativeRequire = createRequire(routeFile), routeModule = { exports: {} };
+  compileFunction(fs.readFileSync(routeFile, 'utf8'), ['module', 'require'], { filename: routeFile })(
+    routeModule, name => name === './services/googlePhotos.js' ? { getCachedMediaItems: () => [] }
+      : name === './services/weather.js' ? {} : nativeRequire(name)
+  );
+  const commands = [];
+  const h = appFixture('test', {
+    realEnvironment: true, realApp: true, realTransport: true, port: 0, routeAdapter: routeModule.exports,
+    manualDispatch: command => {
+      commands.push(command);
+      if (command.type === 'select-categories') h.state.currentCategory = command.payload.categories;
+      else if (command.type === 'set-screensaver-active') h.state.screensaverActive = command.payload.active;
+      else Object.assign(h.state, command.payload);
+      return { displayIntent: true };
+    }
+  });
+  const application = h.exports.createApplication();
+  h.state.photosList = photos(3000);
+  await new Promise(resolve => application.server.listen(0, resolve));
+  const port = application.server.address().port;
+  const origin = `http://127.0.0.1:${port}`;
+  const request = (route, { method = 'GET', headers = {}, body } = {}) => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: route, method,
+      headers: { ...headers, ...(body ? { Origin: origin, 'Content-Type': 'application/json' } : {}) } }, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, bytes: Buffer.concat(chunks) }));
+    });
+    req.on('error', reject);
+    req.end(body ? JSON.stringify(body) : undefined);
+  });
+  try {
+    const plain = await request('/api/state');
+    const encoded = await request('/api/state', { headers: { 'Accept-Encoding': 'gzip' } });
+    assert.equal(plain.status, 200);
+    assert.equal(plain.headers['content-encoding'], undefined);
+    assert.equal(encoded.status, 200);
+    assert.equal(encoded.headers['content-encoding'], 'gzip');
+    assert.match(encoded.headers.vary || '', /accept-encoding/i);
+    assert.deepEqual(JSON.parse(gunzipSync(encoded.bytes)), JSON.parse(plain.bytes));
+    assert.ok(encoded.bytes.length < plain.bytes.length / 2);
+    const brotli = await request('/api/state', { headers: { 'Accept-Encoding': 'br' } });
+    assert.equal(brotli.headers['content-encoding'], 'br');
+    assert.deepEqual(JSON.parse(brotliDecompressSync(brotli.bytes)), JSON.parse(plain.bytes));
+    const cached = await request('/api/state', { headers: { 'Accept-Encoding': 'gzip', 'If-None-Match': plain.headers.etag } });
+    assert.equal(cached.status, 304); assert.equal(cached.bytes.length, 0);
+    assert.match(cached.headers.vary || '', /accept-encoding/i);
+
+    const refused = await request('/api/state', { headers: { 'Accept-Encoding': 'gzip;q=0, identity;q=1' } });
+    assert.equal(refused.headers['content-encoding'], undefined);
+    assert.deepEqual(JSON.parse(refused.bytes), JSON.parse(plain.bytes));
+    for (const encoding of ['gzip', 'br']) {
+      const head = await request('/api/state', { method: 'HEAD', headers: { 'Accept-Encoding': encoding } });
+      assert.equal(head.status, 200); assert.equal(head.bytes.length, 0);
+      assert.equal(head.headers['content-length'], undefined, 'HEAD must not claim the uncompressed length');
+    }
+    const unrelated = await request('/api/config', { headers: { 'Accept-Encoding': 'gzip' } });
+    assert.ok(unrelated.bytes.length > 64 * 1024, 'unrelated response must exceed the compression threshold');
+    assert.equal(unrelated.headers['content-encoding'], undefined);
+    const invalid = await request('/api/state', { method: 'PATCH', body: { nightPercentage: -1 },
+      headers: { 'Accept-Encoding': 'gzip' } });
+    assert.equal(invalid.status, 400); assert.equal(invalid.headers['content-encoding'], undefined);
+    const patched = await request('/api/state', { method: 'PATCH', body: { theme: 'dark' },
+      headers: { 'Accept-Encoding': 'gzip' } });
+    assert.equal(patched.status, 200); assert.equal(patched.headers['content-encoding'], 'gzip');
+    assert.equal(JSON.parse(gunzipSync(patched.bytes)).theme, 'dark');
+    assert.equal(commands.length, 1, 'no HTTP request is replayed');
+    const categories = await request('/api/state/categories', { method: 'POST', body: { categories: ['A'] },
+      headers: { 'Accept-Encoding': 'gzip' } });
+    assert.equal(categories.status, 200); assert.equal(categories.headers['content-encoding'], 'gzip');
+    assert.equal(JSON.parse(gunzipSync(categories.bytes)).state.currentCategory, 'A');
+    const screen = await request('/api/state/screensaver', { method: 'POST', body: { active: true },
+      headers: { 'Accept-Encoding': 'br' } });
+    assert.equal(screen.status, 200); assert.equal(screen.headers['content-encoding'], 'br');
+    assert.equal(JSON.parse(brotliDecompressSync(screen.bytes)).state.screensaverActive, true);
+    assert.deepEqual(commands.map(command => command.type), ['patch-state', 'select-categories', 'set-screensaver-active']);
+
+    const { chromium } = require('@playwright/test');
+    const browser = await chromium.launch({ executablePath: process.env.LUMINA_CHROMIUM_PATH || '/usr/bin/chromium-browser',
+      headless: true, args: ['--no-sandbox'] });
+    try {
+      const page = await browser.newPage();
+      await page.goto(origin + '/api/state');
+      const observed = await page.evaluate(async () => {
+        const response = await fetch('/api/state');
+        const data = await response.json();
+        return { encoding: response.headers.get('content-encoding'), photos: data.photosList.length, theme: data.theme };
+      });
+      assert.deepEqual(observed, { encoding: 'br', photos: 3000, theme: 'dark' });
+    } finally { await browser.close(); }
+  } finally {
+    application.server.closeAllConnections();
+    await new Promise(resolve => application.server.close(resolve));
+  }
 });
