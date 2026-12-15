@@ -50,11 +50,12 @@ const reconcileFields = (current, confirmed, patch) => Object.entries(patch).red
 /** @param {any} current @param {any} confirmed @param {StatePatch} patch */
 const reconcileStatePatch = (current, confirmed, patch) => {
   if (!isRecord(current) || !isRecord(confirmed)) return current;
-  const view = reconcileFields(current,confirmed,patch);
-  if (!isRecord(view.config)) return view;
-  const mirrored = Object.fromEntries(Object.entries(patch).filter(([field]) => Object.hasOwn(view.config,field)));
-  const config = reconcileFields(view.config,confirmed,mirrored);
-  return config === view.config ? view : {...view,config};
+  return ['config','runtime'].reduce((view,key) => {
+    if (!isRecord(view[key])) return view;
+    const mirrored = Object.fromEntries(Object.entries(patch).filter(([field]) => Object.hasOwn(view[key],field)));
+    const next = reconcileFields(view[key],confirmed,mirrored);
+    return next === view[key] ? view : {...view,[key]:next};
+  },reconcileFields(current,confirmed,patch));
 };
 
 export {

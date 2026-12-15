@@ -43,3 +43,16 @@ test('treats equal manual location values as the same observation', () => {
   assert.notStrictEqual(reconcileStatePatch(current,{manualLocation:{lat:6,lon:5,city:'B'}},
     {manualLocation:confirmed.manualLocation}),current);
 });
+
+test('reconciles screen intent and its runtime mirror without replacing unrelated observations', () => {
+  const current={screensaverActive:false,activePhoto:{url:'new'},runtime:{
+    screensaverActive:false,manualOverride:false,browserRunning:false,weather:'new'}};
+  const confirmed={screensaverActive:true,activePhoto:{url:'old'},runtime:{
+    screensaverActive:true,manualOverride:true,browserRunning:true,weather:'old'}};
+  const result=reconcileStatePatch(current,confirmed,{screensaverActive:true});
+  assert.deepEqual(result,{...current,screensaverActive:true,
+    runtime:{...current.runtime,screensaverActive:true}});
+  assert.equal(current.runtime.screensaverActive,false);
+  assert.deepEqual(reconcileStatePatch({runtime:{}},confirmed,{screensaverActive:true}),
+    {screensaverActive:true,runtime:{}});
+});

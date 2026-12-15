@@ -3860,6 +3860,99 @@ async function runVisionModelReceiptOrdering(browser) {
   console.log('PASS: delayed Vision model receipts preserve newer socket observations');
 }
 
+async function runRemoteScreenReceiptOrdering(browser) {
+  const fixture = await createFixture(landscapePhotos(), {observeActivePhoto:true});
+  const context = await browser.newContext(), page = await context.newPage();
+  const {publicSnapshot} = require('./server/domain/snapshot.js');
+  let release, receipt, writes = 0, closing = false;
+  try {
+    await context.route('**/*', route => new URL(route.request().url()).origin === fixture.url
+      ? route.continue() : route.abort());
+    await page.route('**/api/state/screensaver', async route => {
+      writes++;
+      fixture.state.screensaverActive = route.request().postDataJSON().active;
+      fixture.refreshSnapshot();
+      receipt = {screensaverActive:fixture.state.screensaverActive,state:publicSnapshot(fixture.state)};
+      await new Promise(resolve => { release = resolve; });
+      try { await route.fulfill({status:200,json:receipt}); } catch (error) { if (!closing) throw error; }
+    });
+    await page.goto(fixture.url+'/?mode=remote');
+    await expect.poll(()=>page.evaluate(()=>window.__socket.connected)).toBe(true);
+    const listenerCount = await page.evaluate(() => {
+      window.__screenReads = 0;
+      window.__screenSyncs = 0;
+      window.__socket.onAnyOutgoing(event => { if (event === 'request-state-sync') window.__screenReads++; });
+      window.__socket.on('state-sync', () => { window.__screenSyncs++; });
+      return window.__socket.listeners('state-sync').length;
+    });
+    const holdAction = async name => {
+      await page.getByRole('button',{name}).click();
+      await expect.poll(()=>Boolean(release)).toBe(true);
+      await expect.poll(()=>page.evaluate(()=>window.__socket.listeners('state-sync').length)).toBe(listenerCount+1);
+    };
+    const deliver = async () => {
+      const received = page.waitForResponse(response=>response.url().endsWith('/api/state/screensaver')
+        && response.request().method()==='POST');
+      release(); release = null; await received;
+      await expect.poll(()=>page.evaluate(()=>window.__socket.listeners('state-sync').length)).toBe(listenerCount);
+    };
+    const broadcast = async () => {
+      const before = await page.evaluate(()=>window.__screenSyncs);
+      fixture.broadcastStateSync();
+      await expect.poll(()=>page.evaluate(()=>window.__screenSyncs)).toBeGreaterThan(before);
+    };
+
+    await holdAction('START SCENIC');
+    assert.equal(receipt.screensaverActive,true);
+    assert.notEqual(receipt.state.activePhoto?.url,'/fixtures/b.svg');
+    fixture.state.activePhoto = photo('b');
+    fixture.state.alignTimeOfDay = true;
+    await broadcast();
+    await expect.poll(()=>page.evaluate(()=>window.__state?.activePhoto?.url)).toBe('/fixtures/b.svg');
+    await expect.poll(()=>page.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(true);
+    await deliver();
+    await page.waitForTimeout(100);
+    assert.equal(await page.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/b.svg',
+      'a delayed screen receipt must not replace a newer photo');
+    assert.equal(await page.evaluate(()=>window.__state?.alignTimeOfDay),true,
+      'a delayed screen receipt must not replace a newer setting');
+    assert.equal(await page.evaluate(()=>window.__state?.screensaverActive),true);
+    assert.equal(await page.evaluate(()=>window.__state?.runtime?.screensaverActive),true);
+    assert.equal(await page.evaluate(()=>window.__screenReads),0,'a matching observation needs no extra read');
+
+    // A conflicting observation is reconciled with a fresh read, not a repeated Stop.
+    await holdAction('STOP SCENIC');
+    assert.equal(receipt.screensaverActive,false);
+    fixture.state.screensaverActive = true;
+    await broadcast();
+    await deliver();
+    await expect.poll(()=>page.evaluate(()=>window.__screenReads)).toBe(1);
+    await expect.poll(()=>page.evaluate(()=>window.__state?.screensaverActive)).toBe(true);
+    assert.equal(writes,2);
+
+    // If the connection drops after that observation, retain it and explain uncertainty.
+    await holdAction('STOP SCENIC');
+    fixture.state.screensaverActive = true;
+    await broadcast();
+    await page.evaluate(()=>window.__socket.disconnect());
+    await expect.poll(()=>page.evaluate(()=>window.__socket.connected)).toBe(false);
+    await deliver();
+    await expect(page.getByRole('alert').filter({hasText:'latest value could not be confirmed'})).toBeVisible();
+    assert.equal(await page.evaluate(()=>window.__state?.screensaverActive),true);
+    assert.equal(await page.evaluate(()=>window.__screenReads),1,'no read is queued while disconnected');
+
+    // An ordinary disconnected receipt still updates its requested flag and mirror.
+    await holdAction('STOP SCENIC');
+    assert.equal(receipt.screensaverActive,false);
+    await deliver();
+    await expect.poll(()=>page.evaluate(()=>window.__state?.screensaverActive)).toBe(false);
+    assert.equal(await page.evaluate(()=>window.__state?.runtime?.screensaverActive),false);
+    assert.equal(await page.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/b.svg');
+    assert.equal(writes,4,'screen intent must not be replayed');
+  } finally { closing = true; release?.(); await context.close(); await fixture.close(); }
+  console.log('PASS: Remote screen receipts preserve newer state and report disagreement');
+}
+
 async function runRemoteSettingsReceiptOrdering(browser) {
   await withFixture(browser, async ({page,fixture}) => {
     const remote=await page.context().newPage();
@@ -14448,6 +14541,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_VISION_TIMEOUT==='1'){await runVisionModelSaveTimeout(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_VISION_RECEIPT==='1'){await runVisionModelReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_VISION_SETTINGS==='1'){await runVisionSettingsAccessibility(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_SCREEN_RECEIPT==='1'){await runRemoteScreenReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_REMOTE_SETTINGS_RECEIPT==='1'){await runRemoteSettingsReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GENERAL_RANGE==='1'){await runGeneralRangeAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DECK_PHOTO_ACCESS==='1'){await runDeckPhotoControlAccessibility(browser);return;}

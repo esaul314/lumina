@@ -97,7 +97,7 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
     }
   };
 
-  const applyStatePatch = (buildPatch) => (value) => {
+  const applyStatePatch = (buildPatch, submit = patchState) => (value) => {
     const patch = buildPatch(value);
     void runAction(async () => {
       let latestSync = null, observationExpired = false;
@@ -109,7 +109,7 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
       socket?.on('state-sync', observeSync);
       expiry.addEventListener('abort', stopObserving, { once: true });
       try {
-        const nextState = await patchState(patch);
+        const nextState = await submit(patch);
         if (!nextState) return;
         const confirmed = normalizeSnapshotResponse(nextState);
         // ponytail: resolve a disagreement with the existing same-socket read, never replay the write.
@@ -271,12 +271,8 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
       if (!confirmed) throw new Error('Policy acknowledgement unavailable.');
       return confirmed;
     },
-    setScreensaverActive: (active) => {
-      void runAction(async () => {
-        const nextState = await setScreensaverActive(active);
-        applyStateResponse(nextState);
-      });
-    },
+    setScreensaverActive: applyStatePatch(buildFieldPatch('screensaverActive'),
+      patch => setScreensaverActive(patch.screensaverActive)),
     triggerNext: () => { void runAction(() => navigate(nextPhoto)); },
     triggerPrev: () => { void runAction(() => navigate(prevPhoto)); },
     changeScaleMode: (value, observedState) => saveLayoutPreference('scaleMode', value, observedState),
