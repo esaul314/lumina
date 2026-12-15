@@ -809,7 +809,7 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
           onClick={() => { if (socket.connected) socket.emit('request-state-sync', photoRequest); }}>Retry photo update</button>
       </div>}
       {actions.settingsSyncUncertain && <div role="alert">
-        <p>A change may have been applied, but its latest value could not be confirmed. Check settings or the screen before trying again; reconnect or reload if needed. Lumina did not retry it automatically. This notice is lost when you leave Remote.</p>
+        <p>A change may have been applied, or state observations disagreed; the latest value could not be confirmed at the time. Check settings or the screen before trying again; reconnect or reload if needed. Lumina did not retry it automatically. This notice is lost when you leave Remote.</p>
         <button type="button" className="remote-btn" onClick={actions.dismissSettingsSyncUncertain}>Dismiss settings notice</button>
       </div>}
       {actions.photoEditFailures.map(failure => <div key={failure.id} role="alert">

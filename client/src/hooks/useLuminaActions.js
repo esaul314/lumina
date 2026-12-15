@@ -119,8 +119,9 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
         const confirmed = normalizeSnapshotResponse(receipt);
         // ponytail: resolve a disagreement with the existing same-socket read, never replay the write.
         if (observationExpired || latestSync && reconcileStatePatch(latestSync,confirmed,patch) !== latestSync) {
+          // A requested snapshot may be lost; keep the uncertainty visible until dismissed.
+          setSettingsSyncUncertain(true);
           if (socket?.connected) socket.emit('request-state-sync');
-          else setSettingsSyncUncertain(true);
           return;
         }
         setState(current => current === observedSnapshot ? confirmed
