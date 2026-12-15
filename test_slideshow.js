@@ -11836,6 +11836,8 @@ async function runGalleryQuickRating(browser) {
       const searchInput=searchForm.getByRole('searchbox',{name:'Search images'});
       const searchButton=searchForm.getByRole('button',{name:'Search images'});
       await expect(score).toBeEnabled();
+      await expect(quick).toContainText('A score alone does not prevent Lumina’s routine age and size cleanup');
+      await expect(quick).toContainText('save it as Permanent');
       for (const width of [320,375,1280]) {
         await remote.setViewportSize({width,height:850});
         assert.equal(await gallery.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true,'quick rating fits Gallery');
@@ -13611,7 +13613,8 @@ async function runRatingDeckCuration(browser) {
         && window.__state.photosList.length === 3
         && !Object.hasOwn(window.__state.photosList[0], 'id')
         && !Object.hasOwn(window.__state.photosList[0], 'queryKeyword'))).toBe(true);
-      await done();await expand();await score.selectOption('8');await member.selectOption('false');await save();await done();
+      await done();await expand();await expect(editor).toContainText('A rating alone does not prevent normal cleanup.');
+      await score.selectOption('8');await member.selectOption('false');await save();await done();
       assert.equal(fixture.readPersisted().feeds.Fixture[0].rating,8);assert.equal(fixture.readReconstructed().Fixture[0].loved,false);
       assert.equal(fixture.commentStore.read(first).comment,'Fixture retained private note');
       await expand();await score.selectOption('7');
