@@ -14640,6 +14640,228 @@ async function runImageFeedsBlockedStorage(browser) {
   console.log('PASS: Image Feeds remains usable when localStorage access throws');
 }
 
+async function runHttpRemoteStartup(browser) {
+  const fixture=await createFixture(landscapePhotos(),{observeActivePhoto:true,actualStateRoute:true,emptyPlayback:true});
+  try {
+    const context=await browser.newContext(),page=await context.newPage();
+    const writes=[],errors=[];
+    let blockSocket=true,readMode='failure',stateReads=0,releaseHeld=null;
+    page.on('pageerror',error=>errors.push(error.message));
+    context.on('request',request=>{
+      const url=new URL(request.url());
+      if (url.pathname.startsWith('/api/') && !['GET','HEAD'].includes(request.method())) writes.push(url.pathname);
+    });
+    try {
+      await context.route('**/*',route=>{
+        const url=new URL(route.request().url());
+        if (url.origin!==fixture.url) return route.abort();
+        if (url.pathname.startsWith('/socket.io/') && blockSocket) return route.abort();
+        if (url.pathname==='/api/state' && route.request().method()==='GET') {
+          stateReads++;
+          if (readMode==='failure') return route.fulfill({status:503,contentType:'application/json',body:'{}'});
+          if (readMode==='invalid') return route.fulfill({status:200,contentType:'application/json',body:'{}'});
+          if (readMode==='heldFailure') return new Promise(resolve=>{
+            releaseHeld=()=>resolve(route.fulfill({status:503,contentType:'application/json',body:'{}'}));
+          });
+        }
+        return route.continue();
+      });
+      await page.addInitScript(()=>{
+        Object.defineProperty(window,'__socket',{configurable:true,set(socket){
+          Object.defineProperty(window,'__socket',{configurable:true,value:socket});
+          window.__outgoingTvEvents=[];
+          const emit=socket.emit.bind(socket);
+          socket.emit=(event,...args)=>{
+            if (['report-tv-viewport','report-photo-metadata'].includes(event)) window.__outgoingTvEvents.push(event);
+            return emit(event,...args);
+          };
+          socket.io.reconnectionDelay(60000);socket.io.reconnectionDelayMax(60000);
+        }});
+      });
+      await page.goto(fixture.url+'/?mode=remote');
+      await expect(page.getByRole('alert')).toContainText('Live connection unavailable');
+      assert.equal(stateReads,0,'normal startup must not automatically fetch another large state');
+      const open=page.getByRole('button',{name:'Open without live updates',exact:true});
+      await expect(open).toBeVisible({timeout:2500});
+      await open.focus();await page.keyboard.press('Enter');
+      const readError=page.getByText('Could not load a current snapshot. Check the connection and try again.',{exact:true});
+      await expect(readError).toBeVisible();await expect(open).toBeFocused();
+      await expect(open).toHaveAttribute('aria-disabled','false');
+      readMode='invalid';await page.keyboard.press('Enter');
+      await expect.poll(()=>stateReads).toBe(2);await expect(readError).toBeVisible();
+      await expect(open).toHaveAttribute('aria-disabled','false');
+      assert.deepEqual(writes,[],'opening attempts do not write settings or photos');
+      readMode='heldFailure';await page.keyboard.press('Enter');
+      await expect.poll(()=>stateReads).toBe(3);await expect.poll(()=>Boolean(releaseHeld)).toBe(true);
+      fixture.holdTargetedSync(true);fixture.holdBroadcastSync(true);blockSocket=false;
+      await page.getByRole('button',{name:'Retry connection',exact:true}).click();
+      await expect.poll(()=>page.evaluate(()=>window.__socket.connected)).toBe(true);
+      await expect(open).toBeVisible();
+      releaseHeld();releaseHeld=null;
+      await expect(readError).toBeVisible();await expect(open).toHaveAttribute('aria-disabled','false');
+      readMode='success';await open.click();
+      await expect.poll(()=>stateReads).toBe(4);
+      await expect(page.getByRole('button',{name:'Direct Control',exact:true})).toBeVisible();
+      await expect(page.getByText('Live updates unavailable. The HTTP snapshot may become stale.',{exact:false})).toBeVisible();
+      await expect(page.getByText('WAITING FOR LIVE UPDATES...',{exact:true})).toBeVisible();
+      const reconnect=page.getByRole('button',{name:'Retry live connection',exact:true});
+      await expect(reconnect).toBeFocused();
+      await expect(page.getByRole('button',{name:'🖥️ Switch to TV View',exact:true})).toBeDisabled();
+      const queued=await page.evaluate(()=>window.__socket.sendBuffer.map(packet=>packet.data?.[0]));
+      assert(!queued.some(name=>['report-tv-viewport','report-photo-metadata'].includes(name)),'TV work is not queued');
+      assert.deepEqual(await page.evaluate(()=>window.__outgoingTvEvents),[],'TV work was not emitted while connected');
+      assert.equal(stateReads,4);assert.deepEqual(writes,[],'empty playback did not automatically bootstrap photos');
+      await page.getByRole('button',{name:'System',exact:true}).click();
+      await expect(page.getByText('Unavailable until connected and settings are refreshed.',{exact:false})).toBeVisible();
+      await page.getByRole('switch',{name:'Align with Time of Day',exact:true}).click();
+      await expect.poll(()=>page.evaluate(()=>window.__state.alignTimeOfDay)).toBe(true);
+      assert.deepEqual(writes,['/api/state'],'only the explicitly chosen setting is written');
+      fixture.holdTargetedSync(false);fixture.holdBroadcastSync(false);await reconnect.click();
+      await expect.poll(()=>page.evaluate(()=>window.__socket.connected)).toBe(true);
+      await expect(page.getByText('Live updates unavailable. The HTTP snapshot may become stale.',{exact:false})).toHaveCount(0);
+      assert.deepEqual(writes,['/api/state'],'reconnection does not replay the setting');
+      assert.deepEqual(errors,[]);
+    } finally { releaseHeld?.();fixture.holdTargetedSync(false);fixture.holdBroadcastSync(false);await context.close(); }
+
+    // An HTTP epoch and a different socket epoch cannot be ordered reliably.
+    const epochContext=await browser.newContext(),epochPage=await epochContext.newPage();
+    let blockEpochSocket=true;
+    try {
+      fixture.holdTargetedSync(true);
+      await epochContext.route('**/*',route=>{
+        const url=new URL(route.request().url());
+        if (url.origin!==fixture.url) return route.abort();
+        if (url.pathname.startsWith('/socket.io/') && blockEpochSocket) return route.abort();
+        return route.continue();
+      });
+      await epochPage.addInitScript(()=>{
+        Object.defineProperty(window,'__socket',{configurable:true,set(socket){
+          Object.defineProperty(window,'__socket',{configurable:true,value:socket});
+          socket.io.reconnectionDelay(60000);socket.io.reconnectionDelayMax(60000);
+        }});
+      });
+      await epochPage.goto(fixture.url+'/?mode=remote');
+      await expect(epochPage.getByRole('alert')).toContainText('Live connection unavailable');
+      await epochPage.getByRole('button',{name:'Open without live updates',exact:true}).click();
+      await expect(epochPage.getByRole('button',{name:'Direct Control',exact:true})).toBeVisible();
+      const before=await epochPage.evaluate(()=>window.__state.allowOpenAiFallback);
+      blockEpochSocket=false;
+      await epochPage.getByRole('button',{name:'Retry live connection',exact:true}).click();
+      await expect.poll(()=>epochPage.evaluate(()=>window.__socket.connected)).toBe(true);
+      await epochPage.evaluate(()=>{
+        const fake={...window.__state,allowOpenAiFallback:!window.__state.allowOpenAiFallback,
+          fallbackConsentRevision:'00000000-0000-0000-0000-000000000000:1'};
+        window.__socket.listeners('state-sync').forEach(listener=>listener(fake));
+      });
+      await expect(epochPage.getByText('Server identity changed. Reload Remote; unsaved edits may be lost.',{exact:true})).toBeVisible();
+      assert.equal(await epochPage.evaluate(()=>window.__state.allowOpenAiFallback),before,'different epochs do not establish fresh consent');
+      await expect(epochPage.getByRole('button',{name:'🖥️ Switch to TV View',exact:true})).toBeDisabled();
+      await epochPage.evaluate(()=>{window.__socket.disconnect();window.__socket.connect();});
+      await expect.poll(()=>epochPage.evaluate(()=>window.__socket.connected)).toBe(true);
+      await epochPage.evaluate(()=>{
+        const sameEpoch={...window.__state};
+        window.__socket.listeners('state-sync').forEach(listener=>listener(sameEpoch));
+      });
+      await epochPage.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      await expect(epochPage.getByText('Server identity changed. Reload Remote; unsaved edits may be lost.',{exact:true})).toBeVisible();
+      await expect(epochPage.getByRole('button',{name:'🖥️ Switch to TV View',exact:true})).toBeDisabled();
+      await epochPage.getByRole('button',{name:'System',exact:true}).click();
+      await expect(epochPage.getByText('Unavailable until connected and settings are refreshed.',{exact:false})).toBeVisible();
+      fixture.holdTargetedSync(false);
+      await epochPage.getByRole('button',{name:'Reload Remote',exact:true}).click();
+      await expect(epochPage.getByRole('button',{name:'Direct Control',exact:true})).toBeVisible();
+      await expect(epochPage.getByText('Server identity changed. Reload Remote; unsaved edits may be lost.',{exact:true})).toHaveCount(0);
+    } finally { fixture.holdTargetedSync(false);await epochContext.close(); }
+
+    // A first successful handshake without a usable snapshot eventually offers the same fallback.
+    const waitingContext=await browser.newContext(),waiting=await waitingContext.newPage();
+    let waitingReads=0;
+    try {
+      fixture.holdTargetedSync(true);
+      await waitingContext.route('**/*',route=>{
+        const url=new URL(route.request().url());
+        if (url.origin!==fixture.url) return route.abort();
+        if (url.pathname==='/api/state' && route.request().method()==='GET') waitingReads++;
+        return route.continue();
+      });
+      await waiting.addInitScript(()=>{
+        const original=window.setTimeout.bind(window);
+        window.setTimeout=(callback,delay,...args)=>{
+          if (delay===15000 && typeof callback==='function') {
+            window.__startupWaitMs=delay;window.__startupWaitCount=(window.__startupWaitCount || 0)+1;
+            window.__finishStartupWait=()=>callback(...args);
+          }
+          return original(callback,delay,...args);
+        };
+      });
+      await waiting.goto(fixture.url+'/?mode=remote');
+      await expect.poll(()=>waiting.evaluate(()=>window.__socket?.connected)).toBe(true);
+      await expect.poll(()=>waiting.evaluate(()=>window.__startupWaitMs)).toBe(15000);
+      assert.equal(waitingReads,0,'waiting for the live state does not fetch a duplicate snapshot');
+      await expect(waiting.getByRole('button',{name:'Open without live updates',exact:true})).toHaveCount(0);
+      await waiting.evaluate(()=>{window.__socket.disconnect();window.__socket.connect();});
+      await expect.poll(()=>waiting.evaluate(()=>window.__socket.connected)).toBe(true);
+      await waiting.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      assert.equal(await waiting.evaluate(()=>window.__startupWaitCount),1,'reconnect does not restart the wait');
+      await waiting.evaluate(()=>window.__finishStartupWait());
+      const openWaiting=waiting.getByRole('button',{name:'Open without live updates',exact:true});
+      await expect(openWaiting).toBeVisible();
+      await waiting.evaluate(()=>{window.__socket.disconnect();window.__socket.connect();});
+      await expect.poll(()=>waiting.evaluate(()=>window.__socket.connected)).toBe(true);
+      await expect(openWaiting).toBeVisible();await openWaiting.click();
+      await expect(waiting.getByRole('button',{name:'Direct Control',exact:true})).toBeVisible();
+      assert.equal(waitingReads,1,'only the deliberate fallback reads state');
+    } finally { fixture.holdTargetedSync(false);await waitingContext.close(); }
+
+    const snapshot=JSON.parse(JSON.stringify(require('./server/domain/snapshot.js').publicSnapshot(fixture.state)));
+    const raceContext=await browser.newContext(),race=await raceContext.newPage();
+    let blockRaceSocket=true;
+    try {
+      await raceContext.route('**/*',route=>{
+        const url=new URL(route.request().url());
+        if (url.origin!==fixture.url) return route.abort();
+        if (url.pathname.startsWith('/socket.io/') && blockRaceSocket) return route.abort();
+        return route.continue();
+      });
+      await race.addInitScript(({saved})=>{
+        const original=window.fetch.bind(window);
+        window.fetch=(input,options={})=>{
+          if (new URL(input,location.href).pathname==='/api/state' && (options.method ?? 'GET')==='GET') {
+            window.__httpBootstrapStarted=true;
+            window.__httpBootstrapReads=(window.__httpBootstrapReads || 0)+1;
+            options.signal?.addEventListener('abort',()=>{window.__httpBootstrapAborted=true;});
+            return new Promise(resolve=>{window.__releaseHttpBootstrap=()=>resolve({ok:true,status:200,
+              headers:{get:()=> 'application/json'},json:async()=>{window.__httpBootstrapConsumed=true;return saved;}});});
+          }
+          return original(input,options);
+        };
+        Object.defineProperty(window,'__socket',{configurable:true,set(socket){
+          Object.defineProperty(window,'__socket',{configurable:true,value:socket});
+          socket.io.reconnectionDelay(60000);socket.io.reconnectionDelayMax(60000);
+        }});
+      },{saved:snapshot});
+      await race.goto(fixture.url+'/?mode=remote');
+      await expect(race.getByRole('alert')).toContainText('Live connection unavailable');
+      const openRace=race.getByRole('button',{name:'Open without live updates',exact:true});
+      await openRace.click();
+      await expect.poll(()=>race.evaluate(()=>window.__httpBootstrapStarted===true)).toBe(true);
+      await expect(openRace).toHaveAttribute('aria-disabled','true');
+      await expect(openRace).toBeFocused();await race.keyboard.press('Enter');
+      assert.equal(await race.evaluate(()=>window.__httpBootstrapReads),1,'pending read ignores repeated activation');
+      await fixture.dispatch({type:'patch-state',payload:{theme:'Cosmic Night'}});
+      blockRaceSocket=false;
+      await race.getByRole('button',{name:'Retry connection',exact:true}).click();
+      await expect.poll(()=>race.evaluate(()=>window.__state?.theme)).toBe('Cosmic Night');
+      await expect.poll(()=>race.evaluate(()=>window.__httpBootstrapAborted===true)).toBe(true);
+      await race.evaluate(()=>window.__releaseHttpBootstrap());
+      await expect.poll(()=>race.evaluate(()=>window.__httpBootstrapConsumed===true)).toBe(true);
+      await race.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      assert.equal(await race.evaluate(()=>window.__state.theme),'Cosmic Night','a late HTTP reply cannot replace the accepted socket snapshot');
+    } finally { await raceContext.close(); }
+    console.log('PASS: explicit HTTP Remote startup and socket-race recovery');
+  } finally { await fixture.close(); }
+}
+
 async function runInitialRemoteConnectionRecovery(browser) {
   const fixture = await createFixture(landscapePhotos(), {observeActivePhoto:true});
   const context = await browser.newContext(), page = await context.newPage();
@@ -14806,6 +15028,7 @@ async function main() {
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if (process.env.LUMINA_TEST_ONLY_HTTP_REMOTE_STARTUP === '1') { await runHttpRemoteStartup(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_INITIAL_REMOTE_CONNECTION === '1') { await runInitialRemoteConnectionRecovery(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_PHOTO_SYNC_RETRY === '1') { await runManualPhotoSyncRetry(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_PHOTO_EDIT_REFRESH === '1') {

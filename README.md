@@ -154,6 +154,13 @@ all-images-failed email using `alertEmail`; that alert was
 retired for safety and has no current replacement. Do not rely on the old
 setting for display-failure notifications.
 
+If Remote cannot establish live updates at startup but HTTP still works, choose
+**Open without live updates** to load a snapshot. The view can become stale and
+controls can still send changes you explicitly make. Lumina continues trying to
+reconnect; it does not repeat those changes. TV View requires live synchronization.
+If the server identity changes, save any drafts and reload Remote. The initial
+snapshot may be large.
+
 ## Make it your own
 
 - **Image Feeds:** choose pools and sources, manage keywords and schedules, and
