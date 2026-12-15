@@ -6877,6 +6877,70 @@ async function runMultiLocalCreate(browser) {
   console.log('PASS: multi-local creation, partial retry, selection/close stop and 20-photo bound');
 }
 
+async function runMixedManualFeedCreation(browser) {
+  const googleRows=[
+    {id:'mixed-google',url:'/api/google-photos/media/mixed-google?w=2560',title:'Mixed Google',loved:true},
+    {id:'mixed-google-two',url:'/api/google-photos/media/mixed-google-two?w=2560',title:'Mixed Google Two'}
+  ];
+  await withFixture(browser,async ({page,fixture})=>{
+    const before=structuredClone(fixture.readPersisted().feeds.Fixture);
+    const beforeGoogle=structuredClone(googleRows);
+    const remote=await page.context().newPage();
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('google-cache');
+      await gallery.getByRole('checkbox',{name:'Select Mixed Google',exact:true}).check();
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await gallery.getByLabel('Library').selectOption('google-cache');
+      await gallery.getByRole('checkbox',{name:'Select Mixed Google Two',exact:true}).check();
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select b',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByLabel('Feed name').fill('Mixed selection fixture');
+      const prepare=creator.getByRole('button',{name:'Prepare local photos and preview',exact:true});
+      await expect(creator).toContainText('references may already have been saved');
+
+      let held, localPreparations=0;
+      const holdGoogle=route=>{held=route;};
+      const countLocal=route=>{localPreparations++;void route.continue().catch(()=>{});};
+      await remote.route('**/resolve-google-selection',holdGoogle);
+      await remote.route('**/prepare-local-selection',countLocal);
+      await prepare.click();
+      await expect.poll(()=>Boolean(held)).toBe(true);
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      await held.continue().catch(()=>{});
+      await remote.unroute('**/resolve-google-selection',holdGoogle);
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await expect(prepare).toBeEnabled();
+      assert.equal(localPreparations,0,'leaving during Google resolution does not prepare local references');
+      assert.deepEqual(fixture.readPersisted().feeds.Fixture,before);
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,0);
+
+      await prepare.click();
+      await expect(creator.getByRole('status')).toContainText('4 selected');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,0);
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator).toContainText('Mixed selection fixture saved with playback disabled');
+      const feed=fixture.manualDb.prepare('SELECT id,playback_enabled FROM manual_feeds WHERE name=?').get('Mixed selection fixture');
+      assert.equal(feed.playback_enabled,0);
+      const after=fixture.readPersisted().feeds.Fixture;
+      const localIds=['a','b'].map(title=>after.find(row=>row.title===title).localReferenceId);
+      localIds.forEach(id=>assert.match(id,/^[0-9a-f-]{36}$/));
+      const members=fixture.manualDb.prepare('SELECT source,source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id);
+      assert.deepEqual(members.map(row=>[row.source,row.source_id]),[['google','mixed-google'],['local',localIds[0]],['google','mixed-google-two'],['local',localIds[1]]]);
+      assert.deepEqual(after.map(({localReferenceId,...row})=>row),before.map(({localReferenceId,...row})=>row));
+      assert.deepEqual(googleRows,beforeGoogle);
+      await remote.unroute('**/prepare-local-selection',countLocal);
+    } finally {await remote.close();}
+  },landscapePhotos(),{manualFeeds:true,googlePhotos:googleRows});
+  console.log('PASS: mixed manual-feed preview, cancellation and disabled creation');
+}
+
 async function runLocalManualFeed(browser) {
   await withFixture(browser, async ({page,fixture}) => {
     fixture.state.searchKeywords.Fixture=['fixture'];
@@ -13573,6 +13637,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_GALLERY_MATCHING_SELECTION==='1'){await runGalleryMatchingSelection(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MULTI_LOCAL_APPEND==='1'){await runMultiLocalAppend(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MULTI_LOCAL_CREATE==='1'){await runMultiLocalCreate(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_MIXED_MANUAL_CREATE==='1'){await runMixedManualFeedCreation(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_LOCAL_MANUAL_FEED==='1'){await runLocalManualFeed(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GOOGLE_MISSING_REPLACEMENT==='1'){await runGoogleMissingReplacement(browser);await runGoogleReplacementSourceGuards(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MISSING_GOOGLE_CLEANUP==='1'){await runMissingGoogleCleanup(browser);return;}
