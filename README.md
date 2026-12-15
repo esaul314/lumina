@@ -53,7 +53,7 @@ rendered by Lumina. Your images, widgets, and layout will be your own.*
   photos together, in selection order. Preview before saving; playback starts
   disabled. Preparing local photos can save references even if you cancel.
   Shared-URL local rows may need individual review and later addition.
-  For one selected local image with a shared URL, manual-feed creation can
+  For one selected local image with a shared URL, manual-feed creation or addition can
   review and choose a currently observed row; it does not merge scores or
   establish historical identity. Same-URL comments remain shared. A fully
   confirmed multi-photo local addition offers a one-use, in-session Undo for

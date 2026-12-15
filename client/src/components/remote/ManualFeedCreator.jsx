@@ -94,12 +94,21 @@ const undoActionLabel = ({kind}) => ({
   rename:'rename', add:'addition', remove:'removal', move:'photo move', 'batch-add':'photo added from batch'
 })[kind];
 
+// ponytail: a row choice is an observation, not a new photo identity.
+const chosenLocalOccurrence = (choice, item, key, epoch) => {
+  if (!choice || choice.key !== key || choice.epoch !== epoch || choice.selected === ''
+    || typeof item?.observedScopeId !== 'string') return null;
+  const row = choice.view.occurrences[Number(choice.selected)];
+  if (!row || row.pool !== item.observedScopeId.slice(6)) return null;
+  return {index:row.index,expected:row.expected,savedExpected:row.savedExpected,rawExpected:choice.view.rawExpected};
+};
+
 const validMovePosition = ({position,from,total}) => {
   const value = Number(position);
   return Number.isSafeInteger(value) && value >= 1 && value <= total && value !== from;
 };
 
-function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, onObserved, onRenamed, onDeleted, onDuplicate, duplicateLocked, refresh, catalogRequest, catalogRevision, items, eligible, addEligible, localEligible, batchEligible, active, currentKey, selectionEpoch }) {
+function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, onObserved, onRenamed, onDeleted, onDuplicate, duplicateLocked, refresh, catalogRequest, catalogRevision, items, eligible, addEligible, localEligible, batchEligible, active, currentKey, selectionEpoch, localChoiceRef }) {
   const [status, setStatus] = useState('');
   const [showCacheCheck, setShowCacheCheck] = useState(false);
   const [referenceIssues, setReferenceIssues] = useState(null);
@@ -136,6 +145,9 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     return () => { mounted.current = false; batchAbort.current?.abort(); referenceAbort.current?.abort(); };
   }, []);
   const readControl = () => readFeedControl(feed.id);
+  const localChoiceChanged = review => review.localChoice !== undefined && localChoiceRef.current !== review.localChoice;
+  const membershipStale = review => currentKey.current !== review.key
+    || selectionEpoch.current !== review.selectionGeneration || localChoiceChanged(review);
   const checkReferences = async signal => readReferenceSummary(await request(path, {signal}), feed.id);
   const perform = async action => {
     if (busy.current) return;
@@ -214,8 +226,15 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
   });
   const reviewMembership = mode => perform(async () => {
     const key = selectionKey(items), actionEpoch = reviewEpoch.current, selectionGeneration=selectionEpoch.current;
+    const choiceState = mode === 'add' && localEligible ? localChoiceRef.current : undefined;
+    const choice = choiceState?.choice?.kind === 'choose-local-row' ? choiceState.choice : null;
+    const occurrence = choice ? chosenLocalOccurrence(choice, items[0], key, selectionGeneration) : null;
     const selectionIsCurrent = () => activeRef.current && reviewEpoch.current === actionEpoch
-      && currentKey.current === key && selectionEpoch.current===selectionGeneration;
+      && currentKey.current === key && selectionEpoch.current===selectionGeneration
+      && (choiceState === undefined || localChoiceRef.current === choiceState);
+    if (choiceState?.choice?.kind === 'checking-local-rows' || (choice && !occurrence)) {
+      setStatus('Choose a current local row before adding.'); return;
+    }
     try {
       const control = await readControl(), current = await request(path);
       if (current?.capability !== 'manual-feeds-v1' || current.id !== feed.id || !validStoredReferences(current.members)) {
@@ -232,7 +251,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       if (!selectionIsCurrent()) { setStatus('Selection changed. Review it again.'); return; }
       const scoped = items.length === 1 && isManualScope(items[0].observedScopeId) ? await resolveScopedSelection(items[0]) : null;
       if (!selectionIsCurrent()) { setStatus('Selection changed. Review it again.'); return; }
-      const prepared = localEligible ? await prepareLocalSelection(items[0],mode !== 'add') : scoped?.sourceExpected ? scoped : null;
+      const prepared = localEligible ? await prepareLocalSelection(items[0],mode !== 'add',undefined,occurrence) : scoped?.sourceExpected ? scoped : null;
       const selectedMembers = scoped ? scoped.members : prepared ? [prepared.reference] : await resolveSelection(items);
       const manualSources=scoped?.manualSource ? [scoped.manualSource] : items.length>1 ? multipleManualSources(items,selectedMembers) : [];
       if (!selectionIsCurrent()) {
@@ -257,7 +276,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       if (mode === 'remove' && removedEntries.length !== members.length) throw new Error('Feed selection changed.');
       setMembershipReview({mode, key, selectionGeneration, revision:control.revision, members, removedEntries,
         other:selectedMembers.length - members.length, total, sourceExpected:prepared?.sourceExpected,
-        manualSources,sourceConfirmed:false});
+        localChoice:choiceState,manualSources,sourceConfirmed:false});
     } catch { setStatus(localEligible && mode === 'add'
       ? 'Local preparation or review was not confirmed. Its reference may already have been saved; refresh and review before trying again.'
       : localEligible && (mode === 'remove' || mode === 'move')
@@ -314,7 +333,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
   };
   const changeMembership = () => perform(async () => {
     if (!membershipReview || !(membershipReview.mode === 'add-local-batch' ? batchEligible : addEligible)
-      || currentKey.current !== membershipReview.key || selectionEpoch.current !== membershipReview.selectionGeneration) {
+      || membershipStale(membershipReview)) {
       setStatus('Selection changed. Review it again.'); return;
     }
     if (membershipReview.mode === 'add-local-batch') { setLastUndo(null); await addLocalBatch(membershipReview); return; }
@@ -323,8 +342,8 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     }
     const {mode,revision,total} = membershipReview, moving = mode === 'move', adding = mode === 'add';
     const actionEpoch = reviewEpoch.current, actionKey = membershipReview.key;
-    const currentAction = () => activeRef.current && reviewEpoch.current === actionEpoch && currentKey.current === actionKey
-      && selectionEpoch.current === membershipReview.selectionGeneration;
+    const currentAction = () => activeRef.current && reviewEpoch.current === actionEpoch
+      && currentKey.current === actionKey && !membershipStale(membershipReview);
     setLastUndo(null);
     const position = Number(membershipReview.position);
     if (moving && !validMovePosition(membershipReview)) {
@@ -574,6 +593,13 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     catch (error) { setStatus(error?.status === 409 ? 'Selection changed elsewhere. Reload this page and review before trying again.'
       : 'Selection not confirmed. Check current playback before trying again; it may have changed.'); }
   });
+  const choiceState = localChoiceRef.current.choice;
+  const localChoice = choiceState?.kind === 'choose-local-row' ? choiceState : null;
+  const choosingLocal = choiceState !== null;
+  const chosenForAdd = localEligible && localChoice
+    ? chosenLocalOccurrence(localChoice,items[0],selectionKey(items),selectionEpoch.current) : null;
+  const addLabel = !localEligible ? 'Review adding selected'
+    : localChoice ? 'Prepare chosen row and review addition' : 'Prepare local photo and review addition';
   return <li>
     <p>{feed.name} · {feed.memberCount} references · {feed.playbackEnabled ? 'playback enabled' : 'playback disabled'}</p>
     <button type="button" disabled={pending} aria-label={`${feed.playbackEnabled ? 'Disable' : 'Enable'} playback for ${feed.name}`}
@@ -646,10 +672,11 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
           Removes only references from this feed; original photos, ratings and comments stay unchanged.</p>}
       {membershipReview.manualSources?.length > 0 && <ManualSourceReview sources={membershipReview.manualSources} checked={membershipReview.sourceConfirmed}
         onChange={sourceConfirmed=>setMembershipReview(current=>({...current,sourceConfirmed}))} />}
-      {(currentKey.current !== membershipReview.key || selectionEpoch.current !== membershipReview.selectionGeneration) && <p role="alert">Selection changed; cancel and review again.</p>}
+      {membershipStale(membershipReview) && <p role="alert">{localChoiceChanged(membershipReview)
+        ? 'Row choice changed; cancel and review again.' : 'Selection changed; cancel and review again.'}</p>}
       {membershipReview.mode === 'remove' && membershipReview.total === 0 && <p role="alert">Keep at least one photo in this feed.</p>}
-      <button type="button" disabled={pending || !(membershipReview.mode === 'add-local-batch' ? batchEligible : addEligible) || currentKey.current !== membershipReview.key
-        || selectionEpoch.current !== membershipReview.selectionGeneration
+      <button type="button" disabled={pending || !(membershipReview.mode === 'add-local-batch' ? batchEligible : addEligible)
+        || membershipStale(membershipReview)
         || (membershipReview.manualSources?.length > 0 && !membershipReview.sourceConfirmed)
         || (membershipReview.mode === 'add-local-batch' ? false : membershipReview.mode === 'move' ? !validMovePosition(membershipReview)
           : !membershipReview.members.length || membershipReview.total === 0)} onClick={changeMembership}>
@@ -659,8 +686,8 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         {membershipReview.mode === 'move' ? 'Cancel order' : ['add','add-local-batch'].includes(membershipReview.mode) ? 'Cancel add' : 'Cancel remove'}
       </button>
     </div> : <>
-      <button type="button" disabled={pending || !(addEligible || batchEligible)} onClick={() => reviewMembership('add')}
-        aria-label={`Review adding selection to ${feed.name}`}>{localEligible ? 'Prepare local photo and review addition' : 'Review adding selected'}</button>
+      <button type="button" disabled={pending || !(addEligible || batchEligible) || (localEligible && choosingLocal && !chosenForAdd)}
+        onClick={() => reviewMembership('add')} aria-label={`Review adding selection to ${feed.name}`}>{addLabel}</button>
       <button type="button" disabled={pending || !addEligible} onClick={() => reviewMembership('remove')}
         aria-label={`Review removing selection from ${feed.name}`}>Review removing selected</button>
       <button type="button" disabled={pending || !addEligible || items.length !== 1} onClick={() => reviewMembership('move')}
@@ -700,9 +727,11 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
   const [name, setName] = useState('');
   const [state, setState] = useState({ kind: 'idle' });
   const key = selectionKey(items), currentKey = useRef(key), busy = useRef(false), localPreparation = useRef(null);
-  const activeRef = useRef(active), selectionEpoch = useRef(0);
+  const activeRef = useRef(active), selectionEpoch = useRef(0), localChoiceRef = useRef({choice:null});
   if (currentKey.current !== key || activeRef.current !== active) selectionEpoch.current++;
   currentKey.current = key; activeRef.current = active;
+  const chooser = ['checking-local-rows','choose-local-row'].includes(state.kind) ? state : null;
+  if (localChoiceRef.current.choice !== chooser) localChoiceRef.current = {choice:chooser};
   useEffect(() => {
     localPreparation.current?.abort();
     setState(current => ['checking-local-rows','choose-local-row'].includes(current.kind)
@@ -817,9 +846,8 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
     const draft = state.kind === 'duplicate' ? state : null;
     const choice = state.kind === 'choose-local-row' ? state : null;
     if (busy.current || (!draft && !createEligible)) return;
-    if (choice && (!localEligible || !activeRef.current || choice.key!==key || choice.epoch!==selectionEpoch.current
-      || choice.selected==='' || !choice.view.occurrences[Number(choice.selected)]
-      || choice.view.occurrences[Number(choice.selected)].pool!==items[0].observedScopeId.slice(6))) {
+    const chosenOccurrence = chosenLocalOccurrence(choice, items[0], key, selectionEpoch.current);
+    if (choice && (!localEligible || !activeRef.current || !chosenOccurrence)) {
       setState({kind:'error',message:'Selection changed. Review the local rows again.'}); return;
     }
     const cleanName = name.normalize('NFKC').trim();
@@ -857,9 +885,7 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
           if (item.observedScopeId === 'google-cache') {
             members.push(googleByUrl.get(item.url)); continue;
           }
-          const row=choice ? choice.view.occurrences[Number(choice.selected)] : null;
-          const occurrence=row ? {index:row.index,expected:row.expected,savedExpected:row.savedExpected,rawExpected:choice.view.rawExpected} : undefined;
-          const prepared=await prepareLocalSelection(item, false, controller.signal, occurrence);
+          const prepared=await prepareLocalSelection(item, false, controller.signal, chosenOccurrence);
           if (choice) chosenSourceExpected=prepared.sourceExpected;
           members.push(prepared.reference);
         }
@@ -942,7 +968,7 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
         {catalog.feeds.map(feed => <ManualFeedControl key={feed.id} feed={feed}
           selected={selectedCategories.includes(`manual:${feed.id}`)} onPlay={onPlayManual} onStop={onStopManual}
           fallbackCategory={selectedCategories.length <= 1 ? fallbackCategory : null} onObserved={onObserved} onRenamed={onRenamed} onDeleted={onDeleted}
-          onDuplicate={duplicate} duplicateLocked={locked || state.kind === 'duplicate'} refresh={refresh} catalogRequest={catalogRequest} catalogRevision={catalogRevision} items={items} eligible={googleEligible} addEligible={eligible} localEligible={localEligible} batchEligible={localCreateEligible && !localEligible} active={active} currentKey={currentKey} selectionEpoch={selectionEpoch} />)}
+          onDuplicate={duplicate} duplicateLocked={locked || state.kind === 'duplicate'} refresh={refresh} catalogRequest={catalogRequest} catalogRevision={catalogRevision} items={items} eligible={googleEligible} addEligible={eligible} localEligible={localEligible} batchEligible={localCreateEligible && !localEligible} active={active} currentKey={currentKey} selectionEpoch={selectionEpoch} localChoiceRef={localChoiceRef} />)}
       </ul>}
     </details>
     {!createEligible && state.kind !== 'duplicate' && <p>Select Google photos from the retained cache or a saved manual feed, up to 20 photos from local pools, or up to 20 mixed local and retained Google photos.</p>}
@@ -964,6 +990,7 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
           <option key={index} value={String(index)}>{row.pool} · row {row.index+1} · score {row.scoreState==='scored'?row.savedScore:row.scoreState} · membership {row.membership}</option>)}
       </select></label>
       {state.message && <p role="alert">{state.message}</p>}
+      <p>To add this row to a saved feed, choose it and open Saved manual feeds, then review the addition.</p>
       <button type="button" disabled={!active || state.key!==key || state.epoch!==selectionEpoch.current || state.selected===''} onClick={prepare}>Prepare chosen row and preview</button>
       <button type="button" onClick={()=>setState({kind:'idle'})}>Cancel row review</button>
     </>}
