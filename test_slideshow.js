@@ -7811,6 +7811,137 @@ async function runChosenLocalReplacement(browser) {
   console.log('PASS: chosen local row replaces a missing member; changed choice is refused');
 }
 
+async function runManualCreateRetryRecovery(browser) {
+  const google={id:'retry-google',url:'/api/google-photos/media/retry-google?w=2560',title:'Retry Google',loved:true};
+  const fixture=await createFixture(landscapePhotos(),{manualFeeds:true,googlePhotos:[google],observeActivePhoto:true});
+  const context=await browser.newContext({viewport:{width:375,height:800}}), page=await context.newPage();
+  const bodies=[]; let held=null;
+  const createRoute=async route=>{
+    if (route.request().method() !== 'POST') return route.continue();
+    bodies.push(route.request().postData());
+    const response=await route.fetch();
+    if (bodies.length===1) return route.fulfill({status:503,contentType:'application/json',body:'{"error":"synthetic lost acknowledgement"}'});
+    if (bodies.length===2) { held={route,response}; return; }
+    return route.fulfill({response});
+  };
+  const openGallery=async()=>{
+    await page.getByRole('button',{name:'Image Feeds',exact:true}).click();
+    await page.getByRole('button',{name:'Gallery',exact:true}).click();
+  };
+  try {
+    await context.route('**/*',route=>new URL(route.request().url()).origin===fixture.url ? route.continue() : route.abort());
+    await page.route('**/api/admin/manual-feeds',createRoute);
+    await page.goto(fixture.url+'/?mode=remote');
+    await openGallery();
+    const gallery=page.locator('.permanent-gallery');
+    await gallery.getByLabel('Library').selectOption('google-cache');
+    await gallery.getByRole('checkbox',{name:'Select Retry Google',exact:true}).check();
+    await gallery.getByRole('button',{name:'Review selection'}).click();
+    const creator=gallery.getByRole('region',{name:'Create manual feed'});
+    await creator.getByLabel('Feed name').fill('Retry fixture');
+    await creator.getByRole('button',{name:'Preview manual feed',exact:true}).click();
+    await expect(creator.getByRole('status')).toContainText('1 selected');
+    await creator.getByRole('button',{name:'Save manual feed'}).click();
+    await expect(creator.getByRole('alert')).toContainText('Save not confirmed');
+    assert.equal(bodies.length,1);
+    assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,1);
+
+    await creator.getByText('Optional saved create retry',{exact:true}).click();
+    await page.evaluate(() => {
+      window.__retryOriginalSet=Storage.prototype.setItem;
+      Storage.prototype.setItem=function(key,value) {
+        if (key==='lumina.manualFeedCreateRetry.v1') throw new Error('synthetic storage unavailable');
+        return window.__retryOriginalSet.call(this,key,value);
+      };
+    });
+    await creator.getByRole('button',{name:'Save unconfirmed retry in this tab'}).click();
+    await expect(creator).toContainText('Tab retry save not confirmed; a copy may exist');
+    assert.equal(await page.evaluate(()=>sessionStorage.getItem('lumina.manualFeedCreateRetry.v1')),null);
+    await page.evaluate(()=>{
+      Storage.prototype.setItem=window.__retryOriginalSet;
+      window.__retryOriginalGet=Storage.prototype.getItem;
+      window.__retryAfterSet=false;
+      Storage.prototype.setItem=function(key,value) {
+        const result=window.__retryOriginalSet.call(this,key,value);
+        if (key==='lumina.manualFeedCreateRetry.v1') window.__retryAfterSet=true;
+        return result;
+      };
+      Storage.prototype.getItem=function(key) {
+        if (key==='lumina.manualFeedCreateRetry.v1' && window.__retryAfterSet) {
+          window.__retryAfterSet=false; throw new Error('synthetic readback failure');
+        }
+        return window.__retryOriginalGet.call(this,key);
+      };
+    });
+    await creator.getByRole('button',{name:'Save unconfirmed retry in this tab'}).click();
+    await expect(creator).toContainText('Tab retry save not confirmed; a copy may exist');
+    await page.evaluate(()=>{
+      Storage.prototype.setItem=window.__retryOriginalSet; Storage.prototype.getItem=window.__retryOriginalGet;
+      delete window.__retryOriginalSet; delete window.__retryOriginalGet; delete window.__retryAfterSet;
+    });
+    assert.notEqual(await page.evaluate(()=>sessionStorage.getItem('lumina.manualFeedCreateRetry.v1')),null,
+      'a failed readback can follow a successful storage write');
+    await creator.getByRole('button',{name:'Save unconfirmed retry in this tab'}).click();
+    await expect(creator).toContainText('Unconfirmed create retry saved in this tab');
+    const saved=await page.evaluate(()=>sessionStorage.getItem('lumina.manualFeedCreateRetry.v1'));
+    assert.deepEqual(JSON.parse(saved).payload,JSON.parse(bodies[0]));
+    assert.equal(bodies.length,1,'saving the tab record sends no create');
+
+    await page.reload();
+    await openGallery();
+    await gallery.getByRole('button',{name:'Review selection'}).click();
+    await creator.getByText('Optional saved create retry',{exact:true}).click();
+    const malformed=JSON.parse(saved);
+    malformed.payload.members=[{source:'local',id:'synthetic-local'}];
+    malformed.payload.expected='epoch:bad';
+    await page.evaluate(value=>sessionStorage.setItem('lumina.manualFeedCreateRetry.v1',value),JSON.stringify(malformed));
+    await creator.getByRole('button',{name:'Open saved create retry'}).click();
+    await expect(creator).toContainText('Saved create retry is unavailable or invalid');
+    assert.equal(bodies.length,1,'a malformed local preview sends no create');
+    await page.evaluate(value=>sessionStorage.setItem('lumina.manualFeedCreateRetry.v1',value),saved);
+    await creator.getByRole('button',{name:'Open saved create retry'}).click();
+    await expect(creator).toContainText('Saved retry opened. No save was sent.');
+    assert.equal(bodies.length,1,'opening a saved retry never sends a create');
+
+    await creator.getByRole('button',{name:'Retry exact save'}).click();
+    await expect.poll(()=>Boolean(held),{timeout:15000}).toBe(true);
+    await gallery.getByRole('button',{name:'Gallery',exact:true}).click();
+    const reply=page.waitForResponse(response=>response.url().endsWith('/api/admin/manual-feeds')
+      && response.request().method()==='POST');
+    await held.route.fulfill({response:held.response}); held=null;
+    await reply;
+    assert.equal(await page.evaluate(()=>sessionStorage.getItem('lumina.manualFeedCreateRetry.v1')),saved,
+      'closing Gallery during a retry does not clear the saved record');
+    await gallery.getByRole('button',{name:'Gallery',exact:true}).click();
+    await gallery.getByRole('button',{name:'Review selection'}).click();
+    await creator.getByText('Optional saved create retry',{exact:true}).click();
+    await creator.getByRole('button',{name:'Open saved create retry'}).click();
+    await creator.getByRole('button',{name:'Retry exact save'}).click();
+    await expect(creator).toContainText('Retry fixture saved with playback disabled');
+    assert.equal(bodies.length,3);
+    assert.equal(bodies[1],bodies[0]); assert.equal(bodies[2],bodies[0]);
+    assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,1);
+    assert.equal(await page.evaluate(()=>sessionStorage.getItem('lumina.manualFeedCreateRetry.v1')),saved);
+    await creator.getByRole('button',{name:'Clear saved create retry'}).click();
+    assert.equal(await page.evaluate(()=>sessionStorage.getItem('lumina.manualFeedCreateRetry.v1')),null);
+
+    await page.unroute('**/api/admin/manual-feeds',createRoute);
+    await page.evaluate(value=>sessionStorage.setItem('lumina.manualFeedCreateRetry.v1',value),saved);
+    await page.route('**/api/admin/manual-feeds',route=>route.request().method()==='GET'
+      ? route.fulfill({status:404,body:'unavailable'}) : route.continue());
+    await page.reload();
+    await openGallery();
+    await gallery.getByRole('button',{name:'Review selection'}).click();
+    await expect(creator).toContainText('Manual feeds unavailable');
+    await creator.getByRole('button',{name:'Clear saved create retry'}).click();
+    assert.equal(await page.evaluate(()=>sessionStorage.getItem('lumina.manualFeedCreateRetry.v1')),null);
+  } finally {
+    if (held) await held.route.abort().catch(()=>{});
+    await context.close(); await fixture.close();
+  }
+  console.log('PASS: manual-feed create retry survives a deliberate tab save and reload');
+}
+
 async function runMixedManualFeedCreation(browser) {
   const googleRows=[
     {id:'mixed-google',url:'/api/google-photos/media/mixed-google?w=2560',title:'Mixed Google',loved:true},
@@ -9746,7 +9877,7 @@ async function runGalleryManualFeeds(browser) {
       await creator.getByRole('button',{name:'Retry exact save'}).click();
       await expect(creator.getByText('The preview is now stale.',{exact:false})).toBeVisible();
       await expect(creator.getByText('The preview is now stale.',{exact:false})).toContainText('cannot prove');
-      await creator.getByRole('button',{name:'Discard retry and review again'}).click();
+      await creator.getByRole('button',{name:'Discard current retry and review again'}).click();
       await expect(creator.getByRole('alert')).toContainText('Previous save remains unconfirmed');
       await remote.unroute('**/api/admin/manual-feeds');
     } finally {await remote.close();}
@@ -15591,6 +15722,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_GALLERY_MATCHING_SELECTION==='1'){await runGalleryMatchingSelection(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MULTI_LOCAL_APPEND==='1'){await runMultiLocalAppend(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MULTI_LOCAL_CREATE==='1'){await runMultiLocalCreate(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_MANUAL_CREATE_RETRY==='1'){await runManualCreateRetryRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MIXED_MANUAL_CREATE==='1'){await runMixedManualFeedCreation(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_CHOSEN_LOCAL_APPEND==='1'){await runChosenLocalAppend(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_CHOSEN_LOCAL_REPLACEMENT==='1'){await runChosenLocalReplacement(browser);return;}
