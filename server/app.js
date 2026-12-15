@@ -45,6 +45,8 @@ function createApplication() {
     row, ...((row.identitySourceUrls || []).some(alias => sameGoogleSource(url,alias)) ? [{url}] : [])
   ]);
   const { createDomainDispatcher } = require('./domain/dispatch.js');
+  const { GENERATION_CAPABILITY } = require('./domain/photoCuration.js');
+  const { getMutationGeneration } = require('./config/atomicFile.js');
   const { applyPoolPolicy } = require('./domain/poolRetention.js');
   const { preservesReferencedCrawlRows } = require('./domain/crawlRebase.js');
   const {
@@ -854,7 +856,7 @@ function createApplication() {
         return {...current,editable:false,reason:'Playback source is unavailable. Refresh and review again.'};
       }
     }
-    return current;
+    return lockPath && current.editable ? {...current,batchGuard:{capability:GENERATION_CAPABILITY,generation:getMutationGeneration()}} : current;
   };
   const { dispatchCommand, broadcastStateSync, refreshSnapshot } = createDomainDispatcher({
     state: screensaverState,
@@ -891,7 +893,7 @@ function createApplication() {
         && typeof googlePhotos.commitCachedPhotoCuration === 'function') {
         const current = readGooglePhotoCuration(payload.url);
         if (!current.editable) return {...current,conflict:true};
-        return googlePhotos.commitCachedPhotoCuration(payload).current;
+        return googlePhotos.commitCachedPhotoCuration(payload,{batchUndoEnabled:Boolean(lockPath)}).current;
       }
       const context = curationContext(payload.url, {recovery});
       const observation = recoveryGenerations.get(payload.url);

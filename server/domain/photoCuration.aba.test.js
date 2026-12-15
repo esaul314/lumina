@@ -43,11 +43,14 @@ test('generation-aware curation is opt-in and requires one supported field',()=>
   assert.deepEqual(legacy.expected,current.expected,'normal edits retain their existing payload');
 });
 
-test('generation-aware local capability is refused by the Google owner',()=>{
+test('generation-aware Google decisions require the original row even for matching values',()=>{
   const {projectGooglePhotoCuration,decideGooglePhotoCuration}=require('./photoCuration.js');
   const url='fixture:google',row={id:'fixture',rating:7,loved:true},current=projectGooglePhotoCuration(url,row);
   const request={url,patch:{rating:7},expected:{...current.expected,generation:'a'.repeat(64)},capability:'curated-fields-generation-v1'};
-  assert.equal(decideGooglePhotoCuration(current,row,request),'conflict','even a matching no-op cannot bypass the unsupported guard');
+  assert.equal(decideGooglePhotoCuration(current,row,request),'confirmed');
+  const changed={...row,rating:8},latest=projectGooglePhotoCuration(url,changed);
+  assert.equal(decideGooglePhotoCuration(latest,changed,{...request,patch:{rating:8}}),'conflict',
+    'a matching value does not confirm an older guarded observation');
 });
 
 test('generation-aware writer invalidates on an uncertain attempt and resets per process',()=>{

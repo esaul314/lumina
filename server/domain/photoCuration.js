@@ -85,8 +85,9 @@ const projectGooglePhotoCuration = (url, row) => {
  * @param {Record<string,unknown>} row @param {CurationPayload} payload
  */
 const decideGooglePhotoCuration = (current, row, payload) => {
-  if (payload.capability !== 'curated-fields-v1' || !curationPatchRequest(payload) || Object.hasOwn(payload.patch,'isBroken')
-    || !current.editable || current.expected.owners !== payload.expected.owners) return 'conflict';
+  if (!curationPatchRequest(payload) || Object.hasOwn(payload.patch,'isBroken')
+    || !current.editable || current.expected.owners !== payload.expected.owners
+    || payload.capability === GENERATION_CAPABILITY && current.expected.revision !== payload.expected.revision) return 'conflict';
   if (Object.entries(payload.patch).every(([key,value]) => row[key] === value)) return 'confirmed';
   return current.expected.revision === payload.expected.revision ? 'write' : 'conflict';
 };

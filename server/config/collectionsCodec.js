@@ -3,7 +3,7 @@
 const fs = require('fs');
 const { parseTree } = require('jsonc-parser');
 if (typeof parseTree !== 'function') throw new Error('Collection JSON parser unavailable.');
-const { writeAtomicFile: writeCollectionsFile, getMutationGeneration } = require('./atomicFile.js');
+const { writeAtomicFile: writeCollectionsFile, getMutationGeneration, invalidateMutationGeneration } = require('./atomicFile.js');
 const { normalizeKeywordEntries } = require('../utils/keywordSpecs.js');
 const { normalizeUnratedPlaybackWeight } = require('../utils/photoPolicy.js');
 const { normalizePhotoTimestamp } = require('../domain/photoTimestamps.js');
@@ -593,7 +593,11 @@ function commitPhotoCuration(options, payload) {
   if (recovered) return recovered; // Disk already committed; reconcile the planned memory without rewriting it.
   const decision = decidePhotoCuration(current, snapshot.feeds, payload);
   if (decision === 'conflict') return {...current, conflict:true};
-  if (decision === 'confirmed') return current;
+  if (decision === 'confirmed') {
+    // A confirmed same-value save is still a newer curator decision.
+    invalidateMutationGeneration();
+    return current.batchGuard ? {...current,batchGuard:{...current.batchGuard,generation:getMutationGeneration()}} : current;
+  }
   const feeds = patchCuratedRows(snapshot.feeds, payload.url, payload.patch);
   try { writeCollectionsFile(options.jsonPath, serializeWithOpaqueExtensions(raw, snapshot, {...snapshot, feeds}) + '\n', options.fsImpl ?? fs); }
   catch {
