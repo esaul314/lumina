@@ -42,6 +42,40 @@ active Picker session or poll; if no valid snapshot arrives, the pending status
 remains visible. Finish active work before reloading. This does not establish
 ordering between REST and socket snapshots.
 
+## Compact active-list transport
+
+The live socket negotiates compact snapshots per connection. An updated client
+receives a complete active list initially and after reconnect; an older client
+continues to receive complete snapshots. Unchanged lists may be omitted from
+later broadcasts only when the client has the matching process-local list revision.
+The revision compares the serialized public list, including ordering and metadata;
+it is not a durable photo identity or a cross-process revision. The publisher
+keeps that serialized list in memory while compact clients are connected.
+
+A rejected versioned packet—for example, a mismatched revision or missing
+required photo or view fields—starts a complete read on the same connection and
+pauses guarded current-photo edits. During this recovery,
+Remote keeps its last accepted photo preview and its explicit retry control;
+other navigation remains available. The TV uses its existing synchronization
+overlay until a valid correlated snapshot arrives. While connected and pending,
+this recovery sends one read-only request after one second and retries at most
+once per 30 seconds; it never repeats a photo action. A successful reply,
+disconnect or unmount cancels the retry. A changed list, an uncertain split
+broadcast, and initial or explicit recovery reads use complete snapshots.
+Legacy clients still incur full-list traffic. HTTP state reads and mutation
+receipts continue to contain the complete list; this change only affects negotiated
+socket broadcasts.
+
+For the synthetic TV/Remote and timer-failure journey, run
+`LUMINA_TEST_ONLY_COMPACT_SYNC=1 npm run test:slideshow` on the declared Node
+runtime. For the 6,427-item synthetic browser check, use
+`LUMINA_TEST_ONLY_COMPACT_SCALE=1 npm run test:slideshow`; its reported sizes are
+serialized fixture JSON, not live network bytes.
+`node --test server/sockets.privacy.test.js client/frameSelectors.test.js`
+checks the publisher and pure decoder. These fixtures do not establish actual
+network traffic, physical-TV performance, independent-writer safety or a durable
+photo identity; compare the full and compact emissions in the relevant environment.
+
 ## Google cache observation
 
 Feed projection and existing-local-media lookup read the Google cache without
