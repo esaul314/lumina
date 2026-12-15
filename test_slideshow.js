@@ -3860,6 +3860,70 @@ async function runVisionModelReceiptOrdering(browser) {
   console.log('PASS: delayed Vision model receipts preserve newer socket observations');
 }
 
+async function runRemoteSettingsReceiptOrdering(browser) {
+  await withFixture(browser, async ({page,fixture}) => {
+    const remote=await page.context().newPage();
+    let release, held;
+    const pending=[];
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'System',exact:true}).click();
+      await expect.poll(()=>remote.evaluate(()=>window.__socket.connected)).toBe(true);
+      const align=remote.getByRole('switch',{name:'Align with Time of Day',exact:true});
+      await remote.route('**/api/state',async route=>{
+        if (route.request().method()!=='PATCH') return route.continue();
+        const response=await route.fetch();
+        held={response,body:await response.json()};
+        await new Promise(resolve=>{release=resolve;});
+        await route.fulfill({response});
+      });
+      await align.click();
+      await expect.poll(()=>Boolean(release)).toBe(true);
+      assert.equal(held.response.status(),200);
+      assert.equal(held.body.activePhoto.url,'/fixtures/a.svg','the held receipt predates the newer photo');
+      fixture.state.activePhoto=photo('b');
+      fixture.broadcastStateSync();
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.activePhoto?.url)).toBe('/fixtures/b.svg');
+      const received=remote.waitForResponse(response=>response.url().endsWith('/api/state')
+        && response.request().method()==='PATCH');
+      release();release=null;await received;
+      await new Promise(resolve=>setTimeout(resolve,150));
+      assert.equal(await remote.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/b.svg',
+        'a delayed settings response must not replace a newer photo');
+      await remote.unroute('**/api/state');
+      await remote.evaluate(()=>window.__socket.disconnect());
+      await expect.poll(()=>remote.evaluate(()=>window.__socket.connected)).toBe(false);
+      await remote.route('**/api/state',async route=>{
+        if (route.request().method()!=='PATCH') return route.continue();
+        const response=await route.fetch();
+        await new Promise(resolve=>pending.push({release:resolve,patch:route.request().postDataJSON()}));
+        await route.fulfill({response}).catch(()=>{});
+      });
+      await align.click();await expect.poll(()=>pending.length).toBe(1);
+      await remote.getByRole('switch',{name:'News & weather mood',exact:true}).click();
+      await expect.poll(()=>pending.length).toBe(2);
+      assert.deepEqual(pending.map(item=>item.patch),[{alignTimeOfDay:false},{alignWeather:true}]);
+      pending[0].release();
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(false);
+      pending[1].release();
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.alignWeather)).toBe(true);
+      await remote.getByRole('button',{name:'1m',exact:true}).click();
+      await expect.poll(()=>pending.length).toBe(3);
+      await remote.getByRole('button',{name:'5m',exact:true}).click();
+      await expect.poll(()=>pending.length).toBe(4);
+      assert.deepEqual(pending.slice(2).map(item=>item.patch),[{slideshowInterval:60000},{slideshowInterval:300000}]);
+      pending[2].release();
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.slideshowInterval)).toBe(60000);
+      pending[3].release();
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.slideshowInterval)).toBe(300000);
+      assert.equal(await remote.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/b.svg',
+        'overlapping disconnected settings receipts keep the current photo');
+      assert.equal(pending.length,4,'settings saves are never automatically replayed');
+    } finally {release?.();pending.forEach(item=>item.release());await remote.close();}
+  },landscapePhotos(),{actualStateRoute:true});
+  console.log('PASS: Remote settings receipts preserve newer photos and independent disconnected saves');
+}
+
 async function runGeneralRangeAccessibility(browser) {
   await withFixture(browser, async ({page,fixture}) => {
     fixture.state.alignTimeOfDay=true;
@@ -14037,6 +14101,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_VISION_TIMEOUT==='1'){await runVisionModelSaveTimeout(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_VISION_RECEIPT==='1'){await runVisionModelReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_VISION_SETTINGS==='1'){await runVisionSettingsAccessibility(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_REMOTE_SETTINGS_RECEIPT==='1'){await runRemoteSettingsReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GENERAL_RANGE==='1'){await runGeneralRangeAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DECK_PHOTO_ACCESS==='1'){await runDeckPhotoControlAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MOOD_CHOICE==='1'){await runMoodChoiceAccessibility(browser);return;}
@@ -14123,7 +14188,7 @@ async function main() {
     }
     const otherFocused = ['OVERLAY','UNRATED','FEEDS','GALLERY','BLUE_LIGHT','TRENDS']
       .some(name => process.env[`LUMINA_TEST_ONLY_${name}`] === '1');
-    if (!otherFocused) { await runAdminNavigationAccessibility(browser); await runDirectNavigationSync(browser); await runDirectCommentPending(browser); await runDirectPhotoControlAccessibility(browser); await runMoodChoiceAccessibility(browser); await runDeckPhotoControlAccessibility(browser); await runGeneralRangeAccessibility(browser); }
+    if (!otherFocused) { await runAdminNavigationAccessibility(browser); await runDirectNavigationSync(browser); await runDirectCommentPending(browser); await runDirectPhotoControlAccessibility(browser); await runMoodChoiceAccessibility(browser); await runDeckPhotoControlAccessibility(browser); await runRemoteSettingsReceiptOrdering(browser); await runGeneralRangeAccessibility(browser); }
     if (!otherFocused || process.env.LUMINA_TEST_ONLY_FORECAST === '1') {
       for(const [name,run,options] of forecastCases){
         await withFixture(browser,run,landscapePhotos(),options());console.log(`PASS: ${name}`);
