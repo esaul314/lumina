@@ -39,9 +39,12 @@ rendered by Lumina. Your images, widgets, and layout will be your own.*
   titles in the browser tab across reloads; same-origin scripts can read it.
   It can be saved during a batch: an in-flight save is unconfirmed, and the
   snapshot does not update automatically. Saving again asks before replacing it.
-  Clear it on shared devices. Restoring a report never applies changes: remaining
-  items must be re-reviewed against current state before an explicit save. The
-  report is not a durable image identity or a guarantee across tab closure.
+  You can also download and reopen a report file after closing the tab. The file
+  contains private image links and titles; keep it private and remove it from
+  shared devices when finished. Opening a report never applies changes: remaining
+  items need fresh review before an explicit save, and earlier reported successes
+  are historical, not rechecked. A report is not durable image identity or an
+  automatically updated backup.
   After checking a saved manual feed's references, an optional cache check
   reports nonempty, missing/empty and unavailable Google cached files. Local
   references are reported separately as not checked. It does not download photos,

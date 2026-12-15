@@ -1,5 +1,6 @@
-// A report is an opt-in same-tab hint, not an identity or write authorization.
+// A report is an opt-in recovery hint, not an identity or write authorization.
 export const recoveryKey = 'lumina.batchRecovery.v1';
+export const MAX_RECOVERY_REPORT_LENGTH = 65536;
 const keys = (value, expected) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).length === expected.length && expected.every(key => Object.hasOwn(value, key));
 const text = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max;
@@ -28,11 +29,11 @@ export const encodeRecoveryReport = view => {
   const report=makeRecoveryReport(view);
   if (!valid(report)) throw new Error('Report cannot be saved.');
   const encoded=JSON.stringify(report);
-  if (encoded.length > 65536) throw new Error('Report is too large.');
+  if (encoded.length > MAX_RECOVERY_REPORT_LENGTH) throw new Error('Report is too large.');
   return encoded;
 };
 export const decodeRecoveryReport = encoded => {
-  if (typeof encoded !== 'string' || encoded.length > 65536) throw new Error('Invalid recovery report.');
+  if (typeof encoded !== 'string' || encoded.length > MAX_RECOVERY_REPORT_LENGTH) throw new Error('Invalid recovery report.');
   const report=JSON.parse(encoded);
   if (!valid(report)) throw new Error('Invalid recovery report.');
   return report.version === 1 ? {version:2,target:report.target,rows:report.rows.map(({url,title,saved})=>({url,title,outcome:saved ? 'saved' : 'review'}))} : report;
