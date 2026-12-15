@@ -804,7 +804,7 @@ function RemoteControl({ state, socket, setClientState, connectionInfo, fallback
           onClick={() => { if (socket.connected) socket.emit('request-state-sync', photoRequest); }}>Retry photo update</button>
       </div>}
       {actions.settingsSyncUncertain && <div role="alert">
-        <p>A setting was saved, but its latest value could not be confirmed after disconnection. Reconnect or reload to review it; no write was repeated. This notice is lost when you leave Remote.</p>
+        <p>A change was acknowledged, but its latest value could not be confirmed after disconnection. Reconnect or reload to review it; no write was repeated. This notice is lost when you leave Remote.</p>
         <button type="button" className="remote-btn" onClick={actions.dismissSettingsSyncUncertain}>Dismiss settings notice</button>
       </div>}
       {actions.photoEditFailures.map(failure => <div key={failure.id} role="alert">
