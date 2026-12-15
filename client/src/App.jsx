@@ -1,6 +1,7 @@
-import { lazy, Suspense, useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { io } from 'socket.io-client';
 import Dashboard from './components/Dashboard';
+import RemoteControl from './components/RemoteControl';
 import { useFallbackConsent } from './hooks/useFallbackConsent';
 import {
   applyPhotoUpdate,
@@ -9,10 +10,6 @@ import {
 } from './state/frameSelectors';
 
 import { parseConsentRevision, compareConsentRevisions } from './state/consentRevision.js';
-
-const RemoteControl = lazy(() => import('./components/RemoteControl').catch(() => ({
-  default: () => <p role="alert">Remote controls could not load. Refresh this page to try again.</p>
-})));
 
 const mergeSocketConsent = (previous, next, firstSnapshot) => {
   if (!previous || !next) return next;
@@ -263,20 +260,18 @@ function App() {
         {modeSwitcher}
       </header>
       {deviceMode === 'remote' ? (
-        <Suspense fallback={<p role="status">Loading remote controls…</p>}>
-          <RemoteControl
-            state={state}
-            socket={socket}
-            setClientState={setClientState}
-            photoPending={photoPending}
-            photoRequest={photoRequest}
-            connected={connected}
-            markPhotoPending={markPhotoPending}
-            fallbackAvailable={fallbackAvailable}
-            fallbackConsent={fallbackConsent}
-            connectionInfo={connectionInfo}
-          />
-        </Suspense>
+        <RemoteControl
+          state={state}
+          socket={socket}
+          setClientState={setClientState}
+          photoPending={photoPending}
+          photoRequest={photoRequest}
+          connected={connected}
+          markPhotoPending={markPhotoPending}
+          fallbackAvailable={fallbackAvailable}
+          fallbackConsent={fallbackConsent}
+          connectionInfo={connectionInfo}
+        />
       ) : (
         <Dashboard 
           state={state}
