@@ -38,7 +38,7 @@ const curationPatchRequest = input => record(input) && typeof input.url === 'str
   && record(input.expected) && token(input.expected.revision) && token(input.expected.owners)
   && (input.capability === 'curated-fields-v1' || input.capability === GENERATION_CAPABILITY
     && token(input.expected.generation) && Object.keys(input.patch).length === 1
-    && (Object.hasOwn(input.patch,'rating') || Object.hasOwn(input.patch,'loved')))
+    && ['rating','loved'].includes(Object.keys(input.patch)[0]))
   && (input.patch.isBroken !== false || token(input.expected.generation))
   && Object.keys(input.expected).every(key => ['revision','owners','generation'].includes(key))
   && Object.keys(input).every(key => ['url', 'patch', 'expected', 'capability'].includes(key))

@@ -584,7 +584,8 @@ function commitPhotoCuration(options, payload) {
   const {snapshot, raw, current, recoverySafe} = readPhotoCuration({...context, url:payload.url});
   if (context.recovery && payload.expected.generation !== current.expected.generation) return {...current,conflict:true};
   if (payload.capability === require('../domain/photoCuration.js').GENERATION_CAPABILITY
-    && (!options.batchUndoEnabled || payload.expected.generation !== getMutationGeneration())) return {...current,conflict:true};
+    && (!options.batchUndoEnabled || payload.expected.generation !== getMutationGeneration()
+      || payload.expected.revision !== current.expected.revision || payload.expected.owners !== current.expected.owners)) return {...current,conflict:true};
   const patchedRuntime = patchCuratedRows(options.collections,payload.url,payload.patch);
   const canReconcile = !context.recovery || matchingRecoveryFeeds(patchedRuntime,snapshot.feeds,options.normalizeFeeds)
     && preservesBroadSnapshot(snapshot,patchedRuntime,options.state);

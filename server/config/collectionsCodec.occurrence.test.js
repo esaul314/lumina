@@ -1200,6 +1200,8 @@ test('generation-aware local curation rejects a cooperating ABA before undo', t 
   const eight=patchCuratedRows(feeds,url,{rating:8});
   assert.equal(saved.occurrences[0].savedScore,8);
   assert.notEqual(saved.batchGuard.generation,initial.batchGuard.generation);
+  const staleNoop=commitPhotoCuration({jsonPath,batchUndoEnabled:true,collections:eight},guarded(initial,{rating:8},saved.batchGuard.generation));
+  assert.equal(staleNoop.conflict,true,'a newer generation cannot authorize a stale row observation merely because the desired value already matches');
   const beforeNine=read(eight);
   commitPhotoCuration({jsonPath,batchUndoEnabled:true,collections:eight},{url,patch:{rating:9},expected:beforeNine.expected,capability:'curated-fields-v1'});
   const nine=patchCuratedRows(eight,url,{rating:9}),beforeEight=read(nine);

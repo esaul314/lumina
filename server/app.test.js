@@ -2602,6 +2602,8 @@ test('assembled generation-aware local curation guards a batch against ABA',()=>
   const first=await read();assert.match(first.batchGuard.generation,/^[a-f0-9]{64}$/);
   const guarded=(view,rating,generation=view.batchGuard.generation)=>({url,patch:{rating},expected:{...view.expected,generation},capability:view.batchGuard.capability});
   const saved=await write(guarded(first,8));assert.equal(saved.status,200);assert.equal(f.disk().feeds.A[0].rating,8);
+  const staleNoop=await write(guarded(first,8,saved.body.batchGuard.generation));
+  assert.equal(staleNoop.status,409,'a newer generation does not authorize an older row observation even when the target matches');
   const legacy=async rating=>{const current=await read();return write({url,patch:{rating},expected:current.expected,capability:'curated-fields-v1'});};
   assert.equal((await legacy(9)).status,200);assert.equal((await legacy(8)).status,200);
   const stale=await write(guarded(saved.body,6));assert.equal(stale.status,409);
