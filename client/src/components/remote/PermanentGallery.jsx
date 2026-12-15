@@ -457,6 +457,10 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
   const hasYearDraft = draftYear !== (request.creationYear === 'any' ? '' : request.creationYear);
   const filterCount = appliedQuery.filter(([label])=>label!=='Search').length;
   const resultScope = page?.scopes?.find(scope=>scope.id===page.scope)?.label ?? page?.scope;
+  const inventoryUnavailable = page?.manualFeedInventoryUnavailable === true;
+  const inventoryMessage = 'Saved-feed list is unavailable. Other libraries remain usable. Open More options and choose Refresh collection to try again.';
+  const manualScopeMessage = inventoryUnavailable ? inventoryMessage
+    : 'Saved feed unavailable. A source reference may be missing, ambiguous or temporarily unavailable; this does not mean the original photo was deleted. If the feed is still listed, open Review selection, then Saved manual feeds, and choose Check references.';
   const clearSelection = () => {
     (reviewOpen ? reviewHeading : reviewButton).current?.focus();
     setSelection(previous => updateGallerySelection(previous, { type: 'clear' }));
@@ -486,6 +490,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
         }} />Search recorded crawl queries</label>
       </form>
     </div>
+    {!busy && inventoryUnavailable && !page.scope.startsWith('manual:') && <p role="alert">{inventoryMessage}</p>}
     <div className="gallery-toolbar">
       <details className="gallery-filters">
         <summary>Sort &amp; filters{filterCount > 0 && ` (${filterCount})`}</summary>
@@ -599,7 +604,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
       <button onClick={() => loadGallery({ expand: undefined })}>Retry collection</button></div>}
     {page && <>
       {page.status === 'unavailable' ? !busy && <p role="alert">{page.scope.startsWith('manual:')
-        ? 'Saved feed unavailable. A source reference may be missing, ambiguous or temporarily unavailable; this does not mean the original photo was deleted. If the feed is still listed, open Review selection, then Saved manual feeds, and choose Check references.'
+        ? manualScopeMessage
         : 'Collection unavailable. It may have been renamed, deleted or contain invalid data. Choose another library or retry.'}</p>
         : page.status === 'unknown' ? !busy && <p>Google cache availability unknown. No retained rows are known; this does not establish an empty or connected provider.</p>
         : (page.matching ?? page.total) === 0 ? !busy && <p>{page.total ? 'No images match this search.' : request.scope === 'permanent' ? 'No permanent images yet. Include an image in the Permanent collection to see it here.' : 'This stored collection is empty.'}</p> : <>

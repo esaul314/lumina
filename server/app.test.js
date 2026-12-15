@@ -4032,6 +4032,10 @@ test('application observes manual reference inventory without creating an absent
   assert.throws(()=>inventory(()=>Promise.reject(new Error('private'))),/synchronous/);
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(fs.existsSync(file),false,'read-only absence does not initialize SQLite');
+  assert.deepEqual(h.captured.routes.readManualGallery('permanent'),{scopes:[],photos:[]});
+  fs.chmodSync(directory,0o755);
+  try { assert.deepEqual(h.captured.routes.readManualGallery('permanent'),{scopes:[],photos:[],unavailable:true}); }
+  finally { fs.chmodSync(directory,0o700); }
   const store=openPrivateManualFeedStore(directory);
   const created=store.create({requestId:randomUUID(),name:'Fixture',members:[{source:'google',id:'SAVED'}]},()=>true);
   store.close();
@@ -4039,8 +4043,13 @@ test('application observes manual reference inventory without creating an absent
   const observed=inventory((_value,reader)=>({list:reader.list(),feed:reader.read(created.id)}));
   assert.equal(observed.list.complete,true);assert.equal(observed.list.feeds.length,1);
   assert.deepEqual(observed.feed.members,[{source:'google',id:'SAVED'}]);assert.equal(observed.feed.playbackEnabled,false);
+  const healthy=appFixture('test',{extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}});
+  const healthyApp=healthy.exports.createApplication();
+  try { assert.equal(healthy.captured.routes.readManualGallery('permanent').scopes.length,1); }
+  finally { await healthyApp.stopServer(); }
   fs.unlinkSync(file);fs.writeFileSync(file,'',{mode:0o600});
   assert.throws(()=>inventory(value=>value),/Unsupported/);
+  assert.deepEqual(h.captured.routes.readManualGallery('permanent'),{scopes:[],photos:[],unavailable:true});
   assert.equal(fs.statSync(file).size,0,'unowned empty database is not initialized');
 });
 

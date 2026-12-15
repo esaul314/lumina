@@ -6205,6 +6205,10 @@ const galleryCases = [
     await remote.route('**/api/admin/permanent-gallery?*', async route => {
       if (mode === 'error') return route.fulfill({ status: 503, json: { error: 'Fixture unavailable' } });
       if (mode === 'malformed') return route.fulfill({ json: {} });
+      if (mode === 'inventory') {
+        const response=await route.fetch(), data=await response.json();
+        return route.fulfill({response,json:{...data,manualFeedInventoryUnavailable:true}});
+      }
       if (mode === 'delay') { delayed = route; return; }
       return route.continue();
     });
@@ -6226,6 +6230,14 @@ const galleryCases = [
     const counts = gallery.getByLabel('Temporary selection counts');
     const thumbnails = gallery.getByRole('list', {name:'Gallery thumbnails'});
     await thumbnails.getByRole('checkbox').first().check();
+    await expect(counts).toContainText('1 selected');
+    await gallery.getByText('More options',{exact:true}).click();
+    const refresh=gallery.getByRole('button',{name:'Refresh collection',exact:true});
+    mode='inventory';await refresh.click();
+    await expect(gallery.getByRole('alert')).toContainText('Saved-feed list is unavailable');
+    await expect(thumbnails.getByRole('checkbox').first()).toBeEnabled();
+    await expect(counts).toContainText('1 selected');
+    mode='ready';await refresh.click();await expect(gallery.getByRole('alert')).toHaveCount(0);
     await expect(counts).toContainText('1 selected');
     mode = 'delay'; delayed = null;
     await gallery.getByRole('button', {name:'Next page', exact:true}).click();
