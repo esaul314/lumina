@@ -14058,6 +14058,57 @@ async function runImageFeedsBlockedStorage(browser) {
   console.log('PASS: Image Feeds remains usable when localStorage access throws');
 }
 
+async function runInitialRemoteConnectionRecovery(browser) {
+  const fixture = await createFixture(landscapePhotos(), {observeActivePhoto:true});
+  const context = await browser.newContext(), page = await context.newPage();
+  const writes = [], errors = [];
+  let blockSocket = true, blockedAttempts = 0;
+  page.on('pageerror', error => errors.push(error.message));
+  context.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith('/api/') && !['GET','HEAD'].includes(request.method())) writes.push(url.pathname);
+  });
+  try {
+    await context.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== fixture.url) return route.abort();
+      if (url.pathname.startsWith('/socket.io/') && blockSocket) {
+        blockedAttempts++;
+        return route.abort();
+      }
+      return route.continue();
+    });
+    // Make automatic retry too distant to be mistaken for the deliberate click.
+    await page.addInitScript(() => {
+      Object.defineProperty(window, '__socket', {configurable:true, set(socket) {
+        Object.defineProperty(window, '__socket', {configurable:true, value:socket});
+        socket.io.reconnectionDelay(60000);
+        socket.io.reconnectionDelayMax(60000);
+      }});
+    });
+    await page.goto(fixture.url+'/?mode=remote');
+    assert.equal((await context.request.get(fixture.url+'/api/state')).status(),200,'HTTP remains available');
+    await expect.poll(()=>blockedAttempts).toBeGreaterThan(0);
+    await expect(page.getByRole('alert')).toContainText('Live connection unavailable');
+    const retry=page.getByRole('button',{name:'Retry connection',exact:true});
+    await expect(retry).toBeVisible();
+    await retry.focus();
+    await expect(retry).toBeFocused();
+    const beforeRetry=blockedAttempts;
+    await page.keyboard.press('Enter');
+    await expect.poll(()=>blockedAttempts).toBeGreaterThan(beforeRetry);
+    await expect(retry).toBeFocused();
+    blockSocket=false;
+    await page.keyboard.press('Enter');
+    await expect.poll(()=>page.evaluate(()=>window.__socket.connected)).toBe(true);
+    await expect(page.getByRole('button',{name:'Direct Control',exact:true})).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    assert.deepEqual(writes,[],'reconnecting must not write settings or photos');
+    assert.deepEqual(errors,[]);
+  } finally { await context.close(); await fixture.close(); }
+  console.log('PASS: initial Remote connection failure offers a deliberate retry');
+}
+
 async function runPhotoBootstrapSafety(browser) {
   const first = {url:'/fixtures/race-a.svg',title:'Race A',category:'Fixture',rating:8};
   const second = {url:'/fixtures/race-b.svg',title:'Race B',category:'Other',rating:8};
@@ -14173,6 +14224,7 @@ async function main() {
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if (process.env.LUMINA_TEST_ONLY_INITIAL_REMOTE_CONNECTION === '1') { await runInitialRemoteConnectionRecovery(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_PHOTO_SYNC_RETRY === '1') { await runManualPhotoSyncRetry(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_PHOTO_EDIT_REFRESH === '1') {
       await runPhotoEditRefreshOrdering(browser);
@@ -14374,6 +14426,7 @@ async function main() {
     console.log(`${cases.length} slideshow browser regressions passed.`);
     await runOfflineSlideshow(browser);
     await runMediaLogPrivacy(browser);
+    await runInitialRemoteConnectionRecovery(browser);
     await runPhotoBootstrapSafety(browser);
     for (const [name, run, options] of cursorCases) {
       await withFixture(browser, run, landscapePhotos(), options);
