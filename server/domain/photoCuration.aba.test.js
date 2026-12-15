@@ -28,3 +28,38 @@ test('different fingerprint with the requested current value confirms without re
   assert.notEqual(observation(current).expected.revision,before.expected.revision);
   assert.equal(decidePhotoCuration(observation(current),current,request),'confirmed');
 });
+
+test('generation-aware curation is opt-in and requires one supported field',()=>{
+  const {curationPatchRequest}=require('./photoCuration.js');
+  const current=observation(collections(7,true));
+  const generation='a'.repeat(64);
+  const request={url:'fixture:photo',patch:{rating:8},expected:{...current.expected,generation},capability:'curated-fields-generation-v1'};
+  assert.deepEqual(curationPatchRequest(request),request);
+  assert.equal(curationPatchRequest({...request,expected:current.expected}),null);
+  assert.equal(curationPatchRequest({...request,expected:{...current.expected,generation:'bad'}}),null);
+  assert.equal(curationPatchRequest({...request,patch:{rating:8,loved:false}}),null);
+  assert.equal(curationPatchRequest({...request,patch:{isBroken:false}}),null);
+  const legacy=curationPatchRequest({...request,capability:'curated-fields-v1'});
+  assert.deepEqual(legacy.expected,current.expected,'normal edits retain their existing payload');
+});
+
+test('generation-aware local capability is refused by the Google owner',()=>{
+  const {projectGooglePhotoCuration,decideGooglePhotoCuration}=require('./photoCuration.js');
+  const url='fixture:google',row={id:'fixture',rating:7,loved:true},current=projectGooglePhotoCuration(url,row);
+  const request={url,patch:{rating:7},expected:{...current.expected,generation:'a'.repeat(64)},capability:'curated-fields-generation-v1'};
+  assert.equal(decideGooglePhotoCuration(current,row,request),'conflict','even a matching no-op cannot bypass the unsupported guard');
+});
+
+test('generation-aware writer invalidates on an uncertain attempt and resets per process',()=>{
+  const {spawnSync}=require('node:child_process');
+  const {writeAtomicFile,getMutationGeneration}=require('../config/atomicFile.js');
+  const previous=getMutationGeneration();
+  const failing={writeFileSync(){throw new Error('synthetic failure');},rmSync(){}};
+  assert.throws(()=>writeAtomicFile('/fixture/not-written','{}',failing),/synthetic failure/);
+  assert.notEqual(getMutationGeneration(),previous);
+  const target=require.resolve('../config/atomicFile.js');
+  const child=spawnSync(process.execPath,['-e',`process.stdout.write(require(${JSON.stringify(target)}).getMutationGeneration())`],{encoding:'utf8',timeout:5000});
+  assert.equal(child.status,0,child.stderr);
+  assert.match(child.stdout,/^[a-f0-9]{64}$/);
+  assert.notEqual(child.stdout,getMutationGeneration(),'a new process cannot reuse the old session token');
+});

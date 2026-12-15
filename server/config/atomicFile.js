@@ -1,7 +1,12 @@
 // @ts-check
 
 const fs = require('fs');
-const { randomUUID } = require('node:crypto');
+const { randomBytes, randomUUID } = require('node:crypto');
+
+// A process-local write generation is an observation, not an inter-process lock.
+let mutationGeneration = randomBytes(32).toString('hex');
+const getMutationGeneration = () => mutationGeneration;
+const invalidateMutationGeneration = () => { mutationGeneration = randomBytes(32).toString('hex'); };
 
 /** Publish only after the complete temporary write succeeds. Exclusive
  * creation uses a hard link so another creator's target is never replaced.
@@ -11,6 +16,7 @@ const { randomUUID } = require('node:crypto');
  * @param {{createOnly?: boolean, mode?: number}} [options]
  */
 function writeAtomicFile(jsonPath, serialized, fsImpl = fs, { createOnly = false, mode = 0o600 } = {}) {
+  invalidateMutationGeneration();
   const temporaryPath = `${jsonPath}.${randomUUID()}.tmp`;
   let ownsStage = false;
   let published = false;
@@ -41,4 +47,4 @@ function writeAtomicFile(jsonPath, serialized, fsImpl = fs, { createOnly = false
   }
 }
 
-module.exports = { writeAtomicFile };
+module.exports = { writeAtomicFile, getMutationGeneration, invalidateMutationGeneration };

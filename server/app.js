@@ -821,7 +821,7 @@ function createApplication() {
     observation.committed = {revision:payload.expected.revision, signature:JSON.stringify({expected:payload.expected, patch:payload.patch})};
   };
   const curationContext = (url, {recovery = false, localReferenceOnly = false} = {}) => ({jsonPath, collections:curatedCollections, state:screensaverState, normalizeFeeds:normalizeLocalFeeds,
-    recovery, recoveryGeneration:recovery ? recoveryGeneration(url) : undefined,
+    batchUndoEnabled:Boolean(lockPath), recovery, recoveryGeneration:recovery ? recoveryGeneration(url) : undefined,
     // Recovery cannot treat an unreadable or deduplicated provider cache as proof of sole ownership.
     externalCollections:localReferenceOnly ? {} : {'Google Photos':recovery ? googleOwnersForUrl(url,googlePhotos.getCachedMediaItemsForIdentity({includeSourceAliases:true}))
       : googlePhotos.getCachedMediaItems({readOnly:true, includeUnavailable:true})},

@@ -1177,3 +1177,39 @@ test('crawl snapshot safety rejects lossy managed data and preserves opaque exte
   assert(written.includes(opaque),'the actual broad writer retains exact opaque extension bytes');
   assert.equal(JSON.parse(written).feeds.A[0].rating,8);
 });
+
+test('generation-aware local curation rejects a cooperating ABA before undo', t => {
+  const previous=process.env.NODE_ENV; delete process.env.NODE_ENV;
+  t.after(()=>{if(previous===undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV=previous;});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-batch-generation-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json'), url='fixture:photo';
+  const feeds={Fixture:[{url,rating:7,loved:true}]};
+  fs.writeFileSync(jsonPath,JSON.stringify({feeds,privatePhotoComments:{entries:{'fixture:photo':'private'}}}));
+  const {readPhotoCuration,commitPhotoCuration}=require('./collectionsCodec.js');
+  const {patchCuratedRows}=require('../domain/photoCuration.js');
+  const read=collections=>readPhotoCuration({jsonPath,url,collections,batchUndoEnabled:true}).current;
+  const guarded=(observation,patch,generation=observation.batchGuard.generation)=>({url,patch,
+    capability:'curated-fields-generation-v1',expected:{...observation.expected,generation}});
+  const initial=read(feeds);
+  assert.match(initial.batchGuard.generation,/^[a-f0-9]{64}$/);
+  assert.equal(readPhotoCuration({jsonPath,url,collections:feeds}).current.batchGuard,undefined);
+  assert.equal(commitPhotoCuration({jsonPath,collections:feeds},guarded(initial,{rating:8})).conflict,true,
+    'the capability is refused when the application has not admitted its writer');
+  const saved=commitPhotoCuration({jsonPath,batchUndoEnabled:true,collections:feeds},guarded(initial,{rating:8}));
+  const eight=patchCuratedRows(feeds,url,{rating:8});
+  assert.equal(saved.occurrences[0].savedScore,8);
+  assert.notEqual(saved.batchGuard.generation,initial.batchGuard.generation);
+  const beforeNine=read(eight);
+  commitPhotoCuration({jsonPath,batchUndoEnabled:true,collections:eight},{url,patch:{rating:9},expected:beforeNine.expected,capability:'curated-fields-v1'});
+  const nine=patchCuratedRows(eight,url,{rating:9}),beforeEight=read(nine);
+  commitPhotoCuration({jsonPath,batchUndoEnabled:true,collections:nine},{url,patch:{rating:8},expected:beforeEight.expected,capability:'curated-fields-v1'});
+  const before=fs.readFileSync(jsonPath);
+  const stale=commitPhotoCuration({jsonPath,batchUndoEnabled:true,collections:eight},guarded(saved,{rating:7}));
+  assert.equal(stale.conflict,true,'an intervening same-value ABA is not authorized');
+  assert.deepEqual(fs.readFileSync(jsonPath),before);
+  const fresh=read(eight), restored=commitPhotoCuration({jsonPath,batchUndoEnabled:true,collections:eight},guarded(fresh,{rating:7}));
+  assert.equal(restored.occurrences[0].savedScore,7);
+  assert.notEqual(restored.batchGuard.generation,fresh.batchGuard.generation);
+  assert.deepEqual(JSON.parse(fs.readFileSync(jsonPath)).privatePhotoComments,{entries:{'fixture:photo':'private'}});
+});
