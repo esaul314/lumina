@@ -8,6 +8,8 @@ import {
   applyPhotoUpdate,
   decodeCompactSnapshot,
   getFramePhoto,
+  hasCompletePhotoSnapshot,
+  hasRequiredViewSnapshot,
   normalizeSnapshotResponse
 } from './state/frameSelectors';
 
@@ -26,18 +28,6 @@ const mergeSocketConsent = (previous, next, firstSnapshot) => {
     config: next.config ? { ...next.config, allowOpenAiFallback: previous.allowOpenAiFallback } : next.config
   };
 };
-
-// A versioned packet must be complete before its list becomes a transport baseline.
-const hasCompletePhotoSnapshot = value => Boolean(
-  parseConsentRevision(value?.fallbackConsentRevision) && Array.isArray(value?.photosList)
-  && typeof value.slideshowRevision === 'string' && value.slideshowRevision
-  && ['activePhoto', 'activeSecondPhoto'].every(key => Object.hasOwn(value, key))
-  && value.currentFrame && ['layout', 'primary', 'secondary', 'crop', 'context']
-    .every(key => Object.hasOwn(value.currentFrame, key))
-);
-
-const hasRequiredViewSnapshot = value => typeof value?.theme === 'string'
-  && value.widgets && typeof value.widgets === 'object' && !Array.isArray(value.widgets);
 
 // ponytail: crop and other same-photo metadata do not interrupt a preload.
 const photoHintChangesAuthority = (state, photo) => {

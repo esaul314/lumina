@@ -45,3 +45,22 @@ test('an observed acknowledgement is retired without losing unmatched fields', a
   assert.deepEqual(observeQuickSettings(confirmed, { theme: 'Cosmic Night', slideshowInterval: 120000 }), { slideshowInterval: 60000 });
   assert.deepEqual(observeQuickSettings(confirmed, confirmed), {});
 });
+
+
+test('settings and screen requests pass their deadline to fetch without replay', async t => {
+  const previousWindow = globalThis.window;
+  globalThis.window = { location: { port:'5000', origin:'http://localhost:5000' } };
+  t.after(() => { if (previousWindow === undefined) delete globalThis.window; else globalThis.window = previousWindow; });
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({url, options});
+    return { ok:true, json:async () => ({}) };
+  });
+  const { patchState, setScreensaverActive } = await import('./src/api/luminaClient.js');
+  const { signal } = new AbortController();
+  await patchState({alignTimeOfDay:true}, {signal});
+  await setScreensaverActive(true, {signal});
+  assert.deepEqual(calls.map(({url,options}) => [new URL(url).pathname,options.method]),
+    [['/api/state','PATCH'],['/api/state/screensaver','POST']]);
+  assert.ok(calls.every(({options}) => options.signal === signal));
+});

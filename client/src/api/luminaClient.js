@@ -25,7 +25,8 @@ export function selectCategoriesGuarded(categories, expectedCategories, { signal
   return requestJson('/api/state/categories', { method: 'POST', body: { categories, expectedCategories }, requireJson: true, signal });
 }
 
-export const setScreensaverActive = active => postJson('/api/state/screensaver', { active });
+/** @param {boolean} active @param {{signal?: AbortSignal}} [options] */
+export const setScreensaverActive = (active, options) => postJson('/api/state/screensaver', { active }, options);
 
 export function patchPhoto(body, { signal } = {}) {
   return requestJson('/api/photos', {

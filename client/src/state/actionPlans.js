@@ -28,6 +28,11 @@ const buildWidgetVisibilityPatch = (widgetName) => (visible) => ({
 
 // Keep a later receipt within the fields that request actually changed.
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+// A receipt must contain the fields this request attempted to change.
+/** @param {any} snapshot @param {StatePatch} patch */
+const hasRequestedStateFields = (snapshot, patch) => isRecord(snapshot) && Object.entries(patch).every(([field,requested]) =>
+  Object.hasOwn(snapshot,field) && (field !== 'widgets' || isRecord(requested) && isRecord(snapshot.widgets)
+    && Object.keys(requested).every(key => Object.hasOwn(snapshot.widgets,key))));
 const sameLocation = (left, right) => isRecord(left) && isRecord(right)
   && Object.keys(left).length === Object.keys(right).length
   && Object.entries(left).every(([key, value]) => Object.hasOwn(right, key) && Object.is(value, right[key]));
@@ -61,5 +66,6 @@ const reconcileStatePatch = (current, confirmed, patch) => {
 export {
   buildFieldPatch,
   buildWidgetVisibilityPatch,
+  hasRequestedStateFields,
   reconcileStatePatch
 };
