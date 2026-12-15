@@ -28,8 +28,8 @@ export const permanentGalleryRequest = (page, context = {}) => {
 const isRecord = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 /** @param {unknown} value @returns {value is number} */
 const positive = value => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-/** @typedef {{url: string, title: string, pool: string, author?: string|null, addedAt?: string, capturedAt?: string, orientation?: string, savedScore?: number|null, scoreState?: string, membership?: string, exclusions: string[]}} GalleryPhoto */
-/** @typedef {GalleryPhoto & {observedScope: string, observedScopeId?: string}} GalleryObservation */
+/** @typedef {{url: string, title: string, pool: string, author?: string|null, addedAt?: string, capturedAt?: string, orientation?: string, savedScore?: number|null, scoreState?: string, membership?: string, sourceScopeId?: string, exclusions: string[]}} GalleryPhoto */
+/** @typedef {GalleryPhoto & {observedScope: string, observedScopeId?: string, observedViewScopeId?: string}} GalleryObservation */
 /** @typedef {{items: ReadonlyArray<GalleryObservation>, notice: string}} GallerySelection */
 /** @param {unknown} photo @returns {photo is GalleryPhoto} */
 const isGalleryPhoto = photo => isRecord(photo) && typeof photo.url === 'string' && Boolean(photo.url.trim())
@@ -39,11 +39,18 @@ const isGalleryPhoto = photo => isRecord(photo) && typeof photo.url === 'string'
   && (photo.capturedAt === undefined || typeof photo.capturedAt === 'string')
   && (photo.orientation === undefined || photo.orientation === 'portrait' || photo.orientation === 'landscape')
   && (photo.sourceReviewPending === undefined || typeof photo.sourceReviewPending === 'boolean')
+  && (photo.sourceScopeId === undefined || typeof photo.sourceScopeId === 'string')
   && (photo.savedScore === undefined || photo.savedScore === null || (typeof photo.savedScore === 'number'
     && Number.isInteger(photo.savedScore) && photo.savedScore >= 1 && photo.savedScore <= 10))
   && (photo.scoreState === undefined || typeof photo.scoreState === 'string' && ['scored', 'unrated', 'unknown'].includes(photo.scoreState))
   && (photo.membership === undefined || typeof photo.membership === 'string' && ['true', 'false', 'unknown'].includes(photo.membership))
   && Array.isArray(photo.exclusions) && photo.exclusions.every(label => typeof label === 'string');
+
+// A combined-view selection must retain the actual source, not the combined scope.
+const hasSourceScope = photo => isGalleryPhoto(photo) && (
+  photo.sourceScopeId === 'local:' + photo.pool
+  || (photo.sourceScopeId === 'google-cache' && photo.pool === 'Google Photos')
+);
 
 /** @param {unknown} data */
 export const readPermanentGallery = data => {
@@ -82,6 +89,7 @@ export const readGalleryQuery = (data, request) => {
   ];
   const mismatch = checks.find(([keys]) => keys.some(key => data[key] !== request[key]));
   if (mismatch) throw new Error(mismatch[1]);
+  if (request.scope === 'all-saved' && !data.photos.every(hasSourceScope)) throw new Error('Gallery source observation is unavailable.');
   if (!Array.isArray(data.addedYears) || !data.addedYears.every(year => typeof year === 'string' && /^[0-9]{4}$/.test(year))
     || new Set(data.addedYears).size !== data.addedYears.length) throw new Error('Lumina acquisition-year options are unavailable on this server.');
   const q = typeof request.q === 'string' ? request.q.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim() : '';
@@ -104,6 +112,7 @@ export const readGallerySelectionPreview = (data, expected) => {
     || typeof data.matching !== 'number' || !Number.isSafeInteger(data.matching) || data.matching < 0 || data.matching > 200
     || typeof data.total !== 'number' || !Number.isSafeInteger(data.total) || data.total < data.matching
     || !Array.isArray(data.photos) || data.photos.length !== data.matching || !data.photos.every(isGalleryPhoto)
+    || (expected.scope === 'all-saved' && !data.photos.every(hasSourceScope))
     || new Set(data.photos.map(photo => photo.url)).size !== data.photos.length
     || Object.entries(expected).some(([key,value]) => data[key] !== value)) {
     throw new Error('Complete selection preview is unavailable or no longer matches this query.');
@@ -125,11 +134,15 @@ export const updateGallerySelection = (selection, action) => {
   if (action.type === 'remove') return {
     items: selection.items.filter(photo => photo.url !== action.url), notice: 'Observation removed from temporary selection.'
   };
-  if (!action.photos.every(isGalleryPhoto)) return { ...selection, notice: 'Cannot select an invalid observed page. Selection unchanged.' };
+  if (!action.photos.every(isGalleryPhoto) || (action.scopeId === 'all-saved' && !action.photos.every(hasSourceScope))) {
+    return { ...selection, notice: 'Cannot select an invalid observed page. Selection unchanged.' };
+  }
   const seen = new Set(selection.items.map(photo => photo.url));
   const additions = action.photos.filter(photo => seen.has(photo.url) ? false : (seen.add(photo.url), true))
-    .map(({ url, title, pool, author, savedScore, scoreState, membership, exclusions }) => ({
-      url, title, pool, author, savedScore, scoreState, membership, exclusions: [...exclusions], observedScope: action.scope, ...(action.scopeId ? { observedScopeId: action.scopeId } : {})
+    .map(({ url, title, pool, author, savedScore, scoreState, membership, exclusions, sourceScopeId }) => ({
+      url, title, pool, author, savedScore, scoreState, membership, exclusions: [...exclusions], observedScope: action.scope,
+      ...(action.scopeId ? {observedScopeId:action.scopeId === 'all-saved' ? sourceScopeId : action.scopeId} : {}),
+      ...(action.scopeId === 'all-saved' ? {observedViewScopeId:action.scopeId} : {})
     }));
   if (selection.items.length + additions.length > GALLERY_SELECTION_LIMIT) return {
     ...selection, notice: `Cannot add ${additions.length} images: limit ${GALLERY_SELECTION_LIMIT}. Selection unchanged.`

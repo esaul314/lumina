@@ -189,6 +189,7 @@ const emptyGalleryMessage = (total, scope) => {
   if (total) return 'No images match this search.';
   if (scope === 'permanent') return 'No permanent images yet. Include an image in the Permanent collection to see it here.';
   if (scope === 'slideshow') return 'No image links in this slideshow snapshot.';
+  if (scope === 'all-saved') return 'No known saved rows are available in the sources Lumina could read.';
   return 'This stored collection is empty.';
 };
 
@@ -411,7 +412,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
   const onPageCount = readyPage ? page.photos.filter(photo => selectedByUrl.has(photo.url)).length : null;
   const otherScopeOnPage = readyPage && page.photos.some(photo => {
     const selectedObservation = selectedByUrl.get(photo.url);
-    return selectedObservation && selectedObservation.observedScopeId !== page.scope;
+    return selectedObservation && (selectedObservation.observedViewScopeId ?? selectedObservation.observedScopeId) !== page.scope;
   });
   const observedScope = page?.scopes?.find(scope => scope.id === request.scope)?.label ?? request.scope;
   const addObserved = photos => {
@@ -497,6 +498,9 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
       </form>
     </div>
     {!busy && inventoryUnavailable && !page.scope.startsWith('manual:') && <p role="alert">{inventoryMessage}</p>}
+    {!busy && page?.scope === 'all-saved' && <p>Known rows from local pools and the retained Google cache.
+      Missing or unavailable sources and unresolved feed references are not included. Exact-URL duplicates show
+      the first row, with local pools first; matching URLs do not prove identity.</p>}
     <div className="gallery-toolbar">
       <details className="gallery-filters">
         <summary>Sort &amp; filters{filterCount > 0 && ` (${filterCount})`}</summary>
@@ -620,8 +624,9 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
             const entry=findCurationEntry(curationSession[0],photo.url);
             const cue=quickRatingCue(entry), score=quickRatingScore(photo);
             const selectedObservation=selectedByUrl.get(photo.url);
-            const selectionFromElsewhere=readyPage && selectedObservation && selectedObservation.observedScopeId !== page.scope;
-            const pendingSource = page.scope === 'google-cache' && photo.sourceReviewPending === true;
+            const selectionFromElsewhere=readyPage && selectedObservation && (selectedObservation.observedViewScopeId ?? selectedObservation.observedScopeId) !== page.scope;
+            const pendingSource = photo.sourceReviewPending === true && (page.scope === 'google-cache'
+              || (page.scope === 'all-saved' && photo.sourceScopeId === 'google-cache'));
             return <li key={photo.url}>
             <button ref={node => { thumbnails.current[index] = node; }} onClick={() => openImage(index)}
               disabled={busy} aria-label={controlName('Open',photo,index)} aria-expanded={selected === index}

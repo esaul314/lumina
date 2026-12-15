@@ -57,6 +57,7 @@ const galleryPageRequest = query => {
  * @param {Record<string, unknown>} collections @param {unknown[]} googlePhotos @param {{id:string,label:string,status:string}[]} [manualScopes] @param {unknown} [playbackPhotos] */
 const galleryScopes = (collections, googlePhotos, manualScopes = [], playbackPhotos) => [
   { id: 'permanent', label: 'Permanent collection', status: 'available' },
+  { id: 'all-saved', label: 'All saved sources · known rows', status: 'available' },
   ...(Array.isArray(playbackPhotos) ? [{ id: 'slideshow', label: 'Current slideshow · snapshot', status: 'available' }] : []),
   ...Object.entries(collections).map(([name, rows]) => ({
     id: 'local:' + name, label: name + ' · local pool', status: Array.isArray(rows) ? 'available' : 'unavailable'
@@ -81,6 +82,10 @@ const lexical = (a, b) => a < b ? -1 : a > b ? 1 : 0;
  * @param {{scope:string,status:string,collections:Record<string,unknown>,googlePhotos:unknown[],playbackPhotos?:unknown,manualGallery:{scopes:{id:string,label:string,status:string}[],photos:unknown[],pool?:string,entries?:{pool:string,photo:unknown}[]}}} input */
 const galleryOwners = ({ scope, status, collections, googlePhotos, playbackPhotos, manualGallery }) => {
   if (scope === 'permanent') return Object.entries(collections).concat([['Google Photos', googlePhotos]]);
+  if (scope === 'all-saved') return [
+    ...Object.entries(collections).map(([pool,photos]) => [pool,photos,'local:' + pool]),
+    ['Google Photos',googlePhotos,'google-cache']
+  ];
   if (scope === 'google-cache') return [['Google Photos', googlePhotos]];
   if (scope === 'slideshow') return [['Slideshow snapshot', playbackPhotos]];
   if (scope.startsWith('manual:') && status === 'available') {
@@ -109,16 +114,18 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], playbackPhoto
     .flatMap(rows => Array.isArray(rows) ? rows : [])
     .filter(isDisallowedUnsplashPhoto).map(photo => photo.url));
   const seen = new Set();
-  const rows = owners.flatMap(([pool, photos]) => Array.isArray(photos) ? photos
+  const rows = owners.flatMap(([pool, photos, sourceScopeId]) => Array.isArray(photos) ? photos
     .filter(photo => photo && typeof photo.url === 'string' && photo.url.trim()
       && (scope !== 'permanent' || photo.loved === true))
     .filter(photo => seen.has(photo.url) ? false : (seen.add(photo.url), true))
     .map(photo => ({
       url: photo.url, title: savedText(photo.title) ?? 'Untitled image', pool: String(pool),
+      ...(sourceScopeId ? {sourceScopeId} : {}),
       author: savedText(photo.author), savedScore: savedScore(photo.rating), scoreState: scoreState(photo.rating), membership: membershipState(photo.loved), sortTitle: savedText(photo.title),
       searchSource: savedText(photo.source), searchCrawl: privateCrawlSearch ? savedText(photo.queryKeyword) : null, recordedAddedAt: normalizeReliablePhotoAddedAt(photo.addedAt), rawCaptureTime: photo.createTime,
       sourceClass: sourceClass(photo.source),
-      ...(pool === 'Google Photos' && hasGoogleSourceUndo(photo) ? {sourceReviewPending:true} : {}),
+      ...((sourceScopeId ? sourceScopeId === 'google-cache' : pool === 'Google Photos')
+        && hasGoogleSourceUndo(photo) ? {sourceReviewPending:true} : {}),
       ...(photo.orientation === 'portrait' || photo.orientation === 'landscape' ? { orientation: photo.orientation } : {}),
       exclusions: [photo.rating === 1 && 'Banned rating', photo.isBroken && 'Marked broken',
         matchesExcludedKeywords(excludedKeywords, photo) && 'Excluded keyword',

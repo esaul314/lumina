@@ -162,6 +162,52 @@ test('saved attribution is optional read-only text, never private comments or fa
 });
 
 
+test('combined saved Gallery keeps source-qualified selections and honest first-URL observations', async () => {
+  const collections = {
+    A: [{url:'local',title:'Local Snow',rating:7,loved:false,comment:'PRIVATE_LOCAL'},
+      {url:'shared',title:'First owner',rating:3,loved:false}],
+    'Google Photos': [{url:'named-pool',title:'Local named pool',rating:null}],
+    Broken: null
+  };
+  const googlePhotos = [
+    {url:'google',title:'Google Snow',rating:8,source:'google_photos',googleBaseUrl:'PRIVATE_GOOGLE'},
+    {url:'shared',title:'Later Google owner',rating:10}
+  ];
+  const input={collections,googlePhotos,scope:'all-saved',page:1,pageSize:24};
+  const before=structuredClone(input), result=projectPermanentGallery(input);
+  assert.equal(result.status,'available');
+  assert.equal(result.total,4);
+  assert.deepEqual(result.photos.map(({url,sourceScopeId})=>[url,sourceScopeId]),[
+    ['local','local:A'],['shared','local:A'],['named-pool','local:Google Photos'],['google','google-cache']
+  ]);
+  assert.equal(result.photos.find(photo=>photo.url==='shared').savedScore,3);
+  assert.deepEqual(projectPermanentGallery({...input,q:'snow'}).photos.map(photo=>photo.url),['local','google']);
+  assert.deepEqual(projectPermanentGallery({...input,score:'8'}).photos.map(photo=>photo.url),['google']);
+  assert.deepEqual(projectPermanentGallery({...input,pageSize:2,page:2}).photos.map(photo=>photo.url),['named-pool','google']);
+  assert.equal(projectPermanentGallery({...input,googlePhotos:[]}).total,3);
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE/);
+  assert.deepEqual(input,before);
+
+  const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/permanentGallery.js'),'utf8');
+  const {readPermanentGallery,readGalleryQuery,readGallerySelectionPreview,emptyGallerySelection,updateGallerySelection}=
+    await import('data:text/javascript,'+encodeURIComponent(source));
+  const request={...galleryPageRequest({scope:'all-saved'}),page:1};
+  assert.equal(readGalleryQuery(readPermanentGallery(result),request),result);
+  const preview={...result,capability:'bounded-gallery-observation-v1',pageSize:200};
+  assert.equal(readGallerySelectionPreview(preview,{scope:'all-saved'}),preview);
+  const selected=updateGallerySelection(emptyGallerySelection(),{
+    type:'add',photos:[result.photos[0],result.photos[3]],scope:'All saved sources',scopeId:'all-saved'
+  });
+  assert.deepEqual(selected.items.map(({observedScopeId,observedViewScopeId})=>[observedScopeId,observedViewScopeId]),[
+    ['local:A','all-saved'],['google-cache','all-saved']
+  ]);
+  const invalid={...result.photos[0],sourceScopeId:'local:Different'};
+  assert.throws(()=>readGalleryQuery({...result,photos:[invalid,...result.photos.slice(1)]},request),/source/i);
+  assert.throws(()=>readGallerySelectionPreview({...preview,photos:[invalid,...result.photos.slice(1)]},{scope:'all-saved'}),/unavailable/i);
+  const unchanged=updateGallerySelection(selected,{type:'add',photos:[invalid],scope:'All',scopeId:'all-saved'});
+  assert.deepEqual(unchanged.items,selected.items);
+});
+
 test('scope catalogue separates collisions, empty, malformed, deleted and unknown cache without inference', () => {
   const collections = JSON.parse('{"Google Photos":[{"url":"local","title":"Local","loved":false}],"permanent":[],"__proto__":[],"Bad":null}');
   const base = {collections, googlePhotos:[{url:'cached',title:'Cache'}],page:1,pageSize:24};
