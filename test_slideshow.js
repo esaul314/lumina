@@ -5019,6 +5019,77 @@ async function runDirectNavigationSync(browser) {
     }
   }, landscapePhotos().filter(item => !item.url.includes('broken')), {observeActivePhoto:true,actualStateRoute:true});
 
+  // A delayed disconnected photo read must not overwrite a newer settings receipt.
+  await withFixture(browser, async ({page, fixture}) => {
+    const remote = await page.context().newPage();
+    let heldRead, nextCalls = 0;
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await expect.poll(() => remote.evaluate(() => window.__state?.activePhoto?.url)).toBe('/fixtures/a.svg');
+      await remote.evaluate(() => {
+        window.__socket.disconnect();
+        window.__offlinePhotoSyncRequests = 0;
+        window.__socket.onAnyOutgoing(event => {
+          if (event === 'request-state-sync') window.__offlinePhotoSyncRequests++;
+        });
+      });
+      await expect.poll(() => remote.evaluate(() => window.__socket.connected)).toBe(false);
+      await remote.route('**/api/state', async route => {
+        if (route.request().method() !== 'GET') return route.continue();
+        heldRead = { route, response: await route.fetch() };
+      });
+      await remote.route('**/api/photos/next', route => { nextCalls++; return route.continue(); });
+      await remote.getByRole('button', {name:'Next', exact:true}).click();
+      await expect.poll(() => Boolean(heldRead)).toBe(true);
+      const older = await heldRead.response.json();
+      assert.equal(older.alignTimeOfDay, false);
+      await remote.getByRole('button', {name:'System', exact:true}).click();
+      await remote.getByRole('switch', {name:'Align with Time of Day'}).click();
+      await expect.poll(() => remote.evaluate(() => window.__state?.alignTimeOfDay)).toBe(true);
+      await heldRead.route.fulfill({response:heldRead.response}); heldRead = null;
+
+      const pending = remote.getByText('Waiting for the current photo update.', {exact:false});
+      await expect(pending).toBeVisible({timeout:2500});
+      assert.equal(await remote.evaluate(() => window.__state.alignTimeOfDay), true,
+        'the older photo read must not replace the later settings receipt');
+      assert.equal(await remote.evaluate(() => window.__offlinePhotoSyncRequests), 0,
+        'the disconnected client must not queue a socket read');
+      assert.equal(nextCalls, 1, 'the photo action must not be replayed');
+
+      await remote.unroute('**/api/state');
+      await remote.evaluate(() => window.__socket.connect());
+      await expect.poll(() => remote.evaluate(() => window.__socket.connected)).toBe(true);
+      await remote.getByRole('button', {name:'Retry photo update'}).click();
+      await expect(pending).toHaveCount(0);
+      assert.equal(await remote.evaluate(() => window.__state.alignTimeOfDay), true);
+      assert.equal(nextCalls, 1, 'recovery observes rather than replaying Next');
+
+      // A response owned by an unmounted Remote must not pause the TV.
+      await remote.getByRole('button', {name:'Direct Control', exact:true}).click();
+      await remote.evaluate(() => window.__socket.disconnect());
+      await expect.poll(() => remote.evaluate(() => window.__socket.connected)).toBe(false);
+      await remote.route('**/api/state', async route => {
+        if (route.request().method() !== 'GET') return route.continue();
+        heldRead = { route, response: await route.fetch() };
+      });
+      await remote.getByRole('button', {name:'Next', exact:true}).click();
+      await expect.poll(() => Boolean(heldRead)).toBe(true);
+      assert.equal((await heldRead.response.json()).alignTimeOfDay, true);
+      await remote.getByRole('button', {name:'System', exact:true}).click();
+      await remote.getByRole('switch', {name:'Align with Time of Day'}).click();
+      await expect.poll(() => remote.evaluate(() => window.__state?.alignTimeOfDay)).toBe(false);
+      await remote.getByRole('button', {name:'🖥️ Switch to TV View'}).click();
+      await heldRead.route.fulfill({response:heldRead.response}); heldRead = null;
+      await remote.waitForTimeout(150);
+      assert.equal(await remote.evaluate(() => window.__state.alignTimeOfDay), false);
+      await expect(remote.getByText('Confirming slideshow synchronization…')).toHaveCount(0);
+      assert.equal(nextCalls, 2, 'leaving Remote must not replay either photo action');
+    } finally {
+      if (heldRead) await heldRead.route.abort().catch(() => {});
+      await remote.close();
+    }
+  }, landscapePhotos().filter(item => !item.url.includes('broken')), {observeActivePhoto:true,actualStateRoute:true});
+
   await withFixture(browser, async ({page, fixture}) => {
     const remote = await page.context().newPage();
     let heldRead, photoWrites = 0;
