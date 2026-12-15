@@ -290,6 +290,33 @@ The manual-feed store, requester-only socket snapshots and source owners remain
 within existing boundaries. Snapshot ordering and cross-file updates are not
 global transactions; independent writers remain outside these checks.
 
+### Source-backed sweep through frontend 1.1.269
+
+The existing transport boundary includes a state publisher composed in the
+application and used by the socket adapter. It caches a serialized photo list
+and revision in memory for negotiated compact broadcasts; updated clients reuse
+a matching list and request a full snapshot when needed. These caches are not
+durable photo identity or a new source of truth. Initial, changed-list and
+recovery snapshots remain full. HTTP compression is scoped to state and pool
+routes, not media or socket traffic.
+
+The existing atomic-file owner has a process-local mutation generation for
+eligible batch-curation guards, including Google-cache edits. It is not a
+durable revision, cross-process transaction or fence for independent writers.
+Manual-feed batch-add Undo separately uses feed revisions and original local-source
+observations; later preparation can invalidate an earlier guard. A startup
+collection-load failure blocks that process's local collection saves; Google
+cache and manual-feed owners remain separate.
+
+An optional manual-feed create retry may be stored in the current browser tab.
+It contains the feed name and source references and is readable by same-origin
+scripts; opening it sends no write. It is not a backup or proof of identity.
+The existing batch report and download privacy limits still apply.
+
+These changes fit the existing components and relationships; no new service,
+database or diagram is implied. This source comparison is not a real-provider,
+independent-writer, physical-display or restore test.
+
 ## Repeat the source-backed sweep
 
 Revisit the source, ownership, effects and failure paths against this record and
