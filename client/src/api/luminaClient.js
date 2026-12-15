@@ -120,7 +120,7 @@ export function getPhotoCuration(url, {recovery = false, allowGoogle = false, si
   return requestJson(`/api/admin/photo-curation?url=${encodeURIComponent(url)}${recovery ? '&recovery=true' : ''}${allowGoogle ? '&allowGoogle=true' : ''}`, {requireJson:true,signal});
 }
 /** @param {string} url @param {{rating?:number|null,loved?:boolean,isBroken?:false}} patch @param {{revision:string,owners:string}} expected */
-export function setPhotoCuration(url, patch, expected, {signal} = {}) {
+export function setPhotoCuration(url, patch, expected, {signal, capability = 'curated-fields-v1'} = {}) {
   // No legacy/socket fallback: a decoded request echo is not a durable confirmation.
-  return requestJson('/api/admin/photo-curation', {method:'PATCH',body:{url,patch,expected,capability:'curated-fields-v1'},signal});
+  return requestJson('/api/admin/photo-curation', {method:'PATCH',body:{url,patch,expected,capability},signal});
 }

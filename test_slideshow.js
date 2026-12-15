@@ -60,7 +60,7 @@ function createFixtureCodec(directory, control = {}) {
   return module.exports;
 }
 
-async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, strictPhotoEdits = false, strictPoolDeletion = false, manualFeeds = false, googlePhotos = [], reviewFixture = null, observeActivePhoto = false, emptyPlayback = false, compactSnapshots = false, slideshowInterval = INTERVAL } = {}) {
+async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, strictPhotoEdits = false, strictPoolDeletion = false, manualFeeds = false, googlePhotos = [], reviewFixture = null, observeActivePhoto = false, emptyPlayback = false, compactSnapshots = false, batchUndoEnabled = false, slideshowInterval = INTERVAL } = {}) {
   const app = express();
   const recoveryControl = { hold:false, started:false, completed:0, release:null };
   const server = http.createServer(app);
@@ -134,7 +134,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     if (!recoveryGenerations.has(url)) recoveryGenerations.set(url,require('node:crypto').randomBytes(32).toString('hex'));
     return recoveryGenerations.get(url);
   };
-  const curationOptions = url => ({jsonPath:commentPath,collections,state,recoveryGeneration:recoveryGeneration(url),externalCollections:{external:curationExternal},
+  const curationOptions = url => ({jsonPath:commentPath,collections,state,batchUndoEnabled,recoveryGeneration:recoveryGeneration(url),externalCollections:{external:curationExternal},
     googleProxy:Boolean(require('./server/services/googlePhotosCache.js').getGooglePhotoMediaItemId(url))});
   const dispatcher = createDomainDispatcher({
     state, collections, io,
@@ -11847,6 +11847,84 @@ async function runGoogleGalleryCuration(browser) {
   console.log('PASS: individual and reviewed batch Google cache curation');
 }
 
+async function runGalleryBatchUndo(browser) {
+  const photos=portraitPhotos().slice(0,2).map((row,index)=>({...row,rating:index ? 6 : 4,loved:false}));
+  await withFixture(browser, async ({page,fixture}) => {
+    const remote=await page.context().newPage(),gallery=remote.locator('.permanent-gallery'),batch=gallery.locator('.gallery-batch-rating');
+    const row=name=>batch.getByRole('listitem').filter({hasText:name+' ·'}),writes=[];
+    remote.on('request',request=>{if(request.method()==='PATCH' && new URL(request.url()).pathname==='/api/admin/photo-curation')writes.push(request.postDataJSON());});
+    const score=()=>fixture.readPersisted().feeds.Fixture.map(item=>item.rating);
+    const review=async value=>{await batch.getByLabel('Batch score').selectOption(String(value));await batch.getByRole('button',{name:'Review selected ratings'}).click();await expect(batch.getByRole('status')).toContainText('Review the results');};
+    const apply=async()=>{await batch.getByRole('button',{name:'Apply reviewed score'}).click();await expect(batch.getByRole('status')).toContainText('Batch stopped or finished');};
+    const undo=()=>batch.getByRole('button',{name:'Undo 2 confirmed local edits'});
+    try {
+      await remote.setViewportSize({width:375,height:850});await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      for(const name of ['p1','p2'])await gallery.getByRole('checkbox',{name:'Select '+name,exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection',exact:true}).click();await batch.locator('summary').click();
+      await review(5);await apply();assert.deepEqual(score(),[5,5]);await expect(undo()).toBeEnabled();
+      await undo().click();await expect(batch.getByRole('status')).toContainText('Undo stopped or finished');
+      await expect(row('p1')).toContainText('Restored');await expect(row('p2')).toContainText('Restored');assert.deepEqual(score(),[4,6]);
+      assert.equal(writes.length,4);assert(writes.every(item=>item.capability==='curated-fields-generation-v1'));
+      assert.equal(new Set(writes.map(item=>item.expected.generation)).size,4,'every deliberate write uses the next generation');
+      assert.equal(await batch.getByRole('button',{name:/Undo .* confirmed local edits/}).count(),0,'undo is one-use');
+      await review(8);await apply();assert.deepEqual(score(),[8,8]);await expect(undo()).toBeEnabled();
+      const url=fixture.collections.Fixture[0].url,endpoint=fixture.url+'/api/admin/photo-curation';
+      const legacy=async rating=>{const observed=await (await page.request.get(endpoint+'?url='+encodeURIComponent(url))).json();
+        const response=await page.request.patch(endpoint,{data:{url,patch:{rating},expected:observed.expected,capability:'curated-fields-v1'}});assert.equal(response.status(),200);};
+      await legacy(9);await legacy(8);const beforeConflict=writes.length;
+      await undo().click();await expect(batch.getByRole('status')).toContainText('Undo stopped or finished');
+      await expect(row('p2')).toContainText('Not restored · state changed or could not be confirmed');await expect(row('p1')).toContainText('Not restored · not attempted');
+      assert.deepEqual(score(),[8,8]);assert.equal(writes.length,beforeConflict+1,'a conflict stops later undo writes');
+      await review(7);await apply();assert.deepEqual(score(),[7,7]);await expect(undo()).toBeEnabled();
+      let lost=0;await remote.route('**/api/admin/photo-curation',async route=>{
+        if(route.request().method()!=='PATCH')return route.continue();lost++;await route.fetch();
+        return route.fulfill({status:503,contentType:'application/json',body:'{"error":"unconfirmed"}'});
+      });
+      await undo().click();await expect(batch.getByRole('status')).toContainText('Undo stopped or finished');
+      await expect(row('p2')).toContainText('Restore unconfirmed');await expect(row('p1')).toContainText('Not restored · not attempted');
+      assert.equal(lost,1,'an unconfirmed undo is never replayed and stops later writes');assert.deepEqual(score(),[7,8]);
+      await remote.unroute('**/api/admin/photo-curation');
+      await review(9);await apply();assert.deepEqual(score(),[9,9]);await expect(undo()).toBeEnabled();
+      let release,held=0;await remote.route('**/api/admin/photo-curation',async route=>{
+        if(route.request().method()!=='PATCH')return route.continue();held++;const response=await route.fetch();
+        await new Promise(resolve=>{release=resolve;});return route.fulfill({response});
+      });
+      await undo().click();await expect.poll(()=>typeof release).toBe('function');
+      await batch.getByRole('button',{name:'Stop after current request'}).click();release();
+      await expect(batch.getByRole('status')).toContainText('Undo stopped or finished');
+      await expect(row('p1')).toContainText('Not restored · not attempted');await expect(row('p2')).toContainText('Restored');
+      assert.equal(held,1,'Stop prevents the next undo request');assert.deepEqual(score(),[9,8]);
+      await remote.unroute('**/api/admin/photo-curation');
+      await review(6);let releaseFirst,initialWrites=0;
+      await remote.route('**/api/admin/photo-curation',async route=>{
+        if(route.request().method()!=='PATCH')return route.continue();
+        initialWrites++;if(initialWrites!==1)return route.continue();
+        const response=await route.fetch();await new Promise(resolve=>{releaseFirst=resolve;});return route.fulfill({response});
+      });
+      await batch.getByRole('button',{name:'Apply reviewed score'}).click();await expect.poll(()=>typeof releaseFirst).toBe('function');
+      await legacy(4);await legacy(6);releaseFirst();
+      await expect(batch.getByRole('status')).toContainText('Batch stopped or finished');
+      await expect(row('p1')).toContainText('Saved');await expect(row('p2')).toContainText('Conflict');
+      assert.equal(initialWrites,2,'an intervening ABA stops the original guarded batch');
+      assert.deepEqual(score(),[6,8]);assert.equal(await batch.getByRole('button',{name:/Undo .* confirmed local edits/}).count(),0);
+      await remote.unroute('**/api/admin/photo-curation');
+      await batch.getByLabel('Batch score').selectOption('5');let releaseSecond,reads=0;
+      await remote.route('**/api/admin/photo-curation?*',async route=>{
+        reads++;if(reads===2)await new Promise(resolve=>{releaseSecond=resolve;});return route.continue();
+      });
+      await batch.getByRole('button',{name:'Review selected ratings'}).click();await expect.poll(()=>typeof releaseSecond).toBe('function');
+      await legacy(5);releaseSecond();await expect(batch.getByRole('status')).toContainText('Review the results');
+      await remote.unroute('**/api/admin/photo-curation?*');await apply();
+      await expect(row('p1')).toContainText('Conflict');await expect(row('p2')).toContainText('Not attempted');
+      assert.deepEqual(score(),[5,8],'a pre-batch edit already matching the target was not attributed to this batch');
+      assert.equal(await batch.getByRole('button',{name:/Undo .* confirmed local edits/}).count(),0);
+    } finally {await remote.close();}
+  },photos,{batchUndoEnabled:true});
+  console.log('PASS: guarded session-only local batch undo');
+}
+
 async function runGalleryBatchRating(browser) {
   await withFixture(browser, async ({page, fixture}) => {
     const remote = await page.context().newPage();
@@ -11868,7 +11946,7 @@ async function runGalleryBatchRating(browser) {
       fixture.curationExternal.push({...fixture.collections.Fixture[2]});
       await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
       await batch.locator('summary').click();
-      await expect(batch).toContainText('There is no Undo for these changes.');
+      await expect(batch).toContainText('Google, mixed or uncertain batches cannot be undone here.');
       await expect(batch).toContainText('Reports use exact URLs, not durable photo identity.');
       await expect(batch).toContainText('private links, titles and edit outcomes');
       await batch.getByLabel('Batch score').selectOption('9');
@@ -15451,6 +15529,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_DIRECT_CURATION==='1'){await runDirectQuickRating(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_QUICK_RATING==='1'){await runGalleryQuickRating(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GOOGLE_GALLERY_CURATION==='1'){await runGoogleGalleryCuration(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_BATCH_UNDO==='1'){await runGalleryBatchUndo(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BATCH_RATING==='1'){await runGalleryBatchRating(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_CURATION_EDIT==='1'){await runGalleryCurationEdit(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_COMMENTS==='1'){await runGalleryComments(browser);return;}
@@ -15597,6 +15676,7 @@ async function main() {
     await runWeatherPanelContinuity(browser);
     await runWeatherReceiptRaces(browser);
     await runGalleryComments(browser);
+    await runGalleryBatchUndo(browser);
     await runGalleryBatchRating(browser);
     await runGoogleGalleryCuration(browser);
     await runGalleryCurationEdit(browser);

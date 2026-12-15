@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {decodeRecoveryReport,encodeRecoveryReport,reportOutcome} from './src/state/batchRecovery.js';
-const view = {target:{field:'rating',value:'7'},rows:[{url:'https://example.test/a',title:'A',status:'saved',observed:{expected:{revision:'private-token'},comment:'private-comment'}},{url:'https://example.test/b',title:'B',status:'unconfirmed'}]};
+const view = {target:{field:'rating',value:'7'},undo:{generation:'private-root-generation'},rows:[{url:'https://example.test/a',title:'A',status:'saved',undoBefore:'4',undoExpected:{generation:'private-undo-generation'},observed:{expected:{revision:'private-token'},batchGuard:{generation:'private-row-generation'},comment:'private-comment'}},{url:'https://example.test/b',title:'B',status:'unconfirmed'}]};
 test('recovery retains only explicit historical hints, never write tokens',()=>{
   const encoded=encodeRecoveryReport(view), result=decodeRecoveryReport(encoded);
   assert.deepEqual(result.rows.map(row=>row.outcome),['saved','unconfirmed']);
-  assert.doesNotMatch(encoded,/private-token|private-comment|expected|revision/);
+  assert.doesNotMatch(encoded,/private-token|private-comment|private-root-generation|private-undo-generation|private-row-generation|expected|revision|generation|batchGuard|undoBefore/);
 });
 test('an in-flight save remains unconfirmed while later items need review',()=>{
   const rows=[{url:'a',title:'A',status:'saved'}, {url:'b',title:'B',status:'saving'}, {url:'c',title:'C',status:'ready'}];

@@ -156,7 +156,7 @@ export const updateGallerySelection = (selection, action) => {
 // One bounded admin-session owner spans gallery and Direct Control, never browser storage.
 /** @typedef {{rating?:number|null,loved?:boolean}} CurationDraft */
 /** @typedef {{pool:string,position?:number,savedScore:number|null,scoreState:string,membership:string}} CurationOccurrence */
-/** @typedef {{url:string,capability:string,editable:boolean,owner?:'google',legacyEditable?:boolean,reason:string,count:number,expected:{revision:string,owners:string,generation?:string},occurrences:CurationOccurrence[]}} CurationObservation */
+/** @typedef {{url:string,capability:string,editable:boolean,owner?:'google',legacyEditable?:boolean,reason:string,count:number,expected:{revision:string,owners:string,generation?:string},batchGuard?:{capability:string,generation:string},occurrences:CurationOccurrence[]}} CurationObservation */
 /** @typedef {{url:string,draft:CurationDraft,status:string,error:string,expanded:boolean,saved?:CurationObservation,latest?:CurationObservation,request?:unknown,saveRequest?:unknown,refreshPending?:boolean,settlement?:number,confirmation?:CurationObservation,uncertain?:boolean,occurrence?:{dirty?:boolean,busy?:boolean,uncertain?:boolean}}} CurationEntry */
 /** @typedef {{url:string,type:string,request?:unknown,result?:CurationObservation,field?:'rating'|'loved',value?:string,error?:string,keep?:boolean,expanded?:boolean}} CurationAction */
 export const CURATION_DRAFT_LIMIT = 16;
@@ -199,8 +199,10 @@ export const readCurationResult = (value, url) => {
     throw new Error('Curation server response is not safe for this image. Refresh after upgrade.');
   }
   const confirmed=/** @type {CurationObservation} */(value);
+  const batchGuard=isRecord(value.batchGuard) && value.batchGuard.capability === 'curated-fields-generation-v1'
+    && validToken(value.batchGuard.generation) ? {capability:value.batchGuard.capability,generation:value.batchGuard.generation} : undefined;
   return {url,capability:confirmed.capability,editable:confirmed.editable,...(confirmed.owner ? {owner:confirmed.owner} : {}),legacyEditable:confirmed.legacyEditable===true,reason:confirmed.reason,count:confirmed.count,
-    expected:{revision:confirmed.expected.revision,owners:confirmed.expected.owners,...(confirmed.expected.generation ? {generation:confirmed.expected.generation} : {})},occurrences:confirmed.occurrences.map(({pool,position,savedScore,scoreState,membership})=>({pool,position,savedScore,scoreState,membership}))};
+    expected:{revision:confirmed.expected.revision,owners:confirmed.expected.owners,...(confirmed.expected.generation ? {generation:confirmed.expected.generation} : {})},...(batchGuard ? {batchGuard} : {}),occurrences:confirmed.occurrences.map(({pool,position,savedScore,scoreState,membership})=>({pool,position,savedScore,scoreState,membership}))};
 };
 /** @param {CurationObservation|undefined} observation @param {'rating'|'loved'} field */
 export const curationSavedValue = (observation, field) => {
