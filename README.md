@@ -69,10 +69,13 @@ rendered by Lumina. Your images, widgets, and layout will be your own.*
   review and later addition. For one selected local image with a shared URL,
   manual-feed creation, addition or missing-reference replacement can choose a
   currently observed row; it does not merge scores or establish historical
-  identity. Same-URL comments remain shared. A fully confirmed local or mixed
-  batch addition offers a one-use,
-  in-session Undo for only the last added feed reference; the photo and any
-  prepared local reference remain. Feed or source changes can prevent Undo.
+  identity. Same-URL comments remain shared. After a fully confirmed local or
+  mixed batch addition, Undo removes one added feed reference at a time. Earlier
+  local additions can be undone only while their original source observations
+  still match; later preparations can prevent it. Each removal is separate and
+  may be unconfirmed, with no automatic replay. Original photos and prepared
+  local references remain. Leaving review, changing selection, or a feed or
+  source change stops Undo.
 - **Mix your sources.** Configure image pools using sources such as Reddit,
   Tumblr, Unsplash, Wallhaven, Picsum, Bing, NASA APOD, and museum collections,
   or select images with Google Photos Picker. Availability, provider policies,

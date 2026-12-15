@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { formatCacheSummary, formatReferenceSummary, readReferenceSummary, validStoredReferences, manualFeedRetryKey, encodeManualFeedRetry, decodeManualFeedRetry } from '../../state/manualFeedSummary.js';
+import { formatCacheSummary, formatReferenceSummary, readReferenceSummary, validStoredReferences, manualFeedRetryKey, encodeManualFeedRetry, decodeManualFeedRetry, nextBatchAdditionUndo } from '../../state/manualFeedSummary.js';
 
 const endpoint = '/api/admin/manual-feeds';
 const selectionKey = items => JSON.stringify(items.map(({ observedScopeId, url }) => [observedScopeId, url]));
@@ -331,7 +331,8 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
           throw new Error('Add unconfirmed.');
         }
         stage = 'idle'; added++; total = result.total; revision = result.revision; present.add(key); mark(index,'added');
-        lastAddition = {kind:'batch-add',members:[prepared.reference],total,revision,sourceExpected:prepared.sourceExpected};
+        lastAddition = {kind:'batch-add',members:[prepared.reference],sourceExpected:prepared.sourceExpected,rowIndex:index,total,revision,
+          reviewKey:review.key,selectionGeneration:review.selectionGeneration,previous:lastAddition};
       }
       if (stale()) stopped = true;
       if (!stopped && (await readControl(deadline())).revision !== revision) throw new Error('Feed changed.');
@@ -408,13 +409,21 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
   });
   const undoLast = () => perform(async () => {
     if (!lastUndo || !activeRef.current) return;
-    const undo = lastUndo, actionEpoch = reviewEpoch.current, actionKey = currentKey.current;
-    const currentAction = () => activeRef.current && reviewEpoch.current === actionEpoch && currentKey.current === actionKey;
+    const undo = lastUndo, actionEpoch = reviewEpoch.current, actionKey = currentKey.current, actionSelection = selectionEpoch.current;
+    if (undo.kind === 'batch-add' && (undo.reviewKey !== actionKey || undo.selectionGeneration !== actionSelection)) {
+      setLastUndo(null); setStatus('Selection changed. Review the saved feed before continuing.'); return;
+    }
+    const currentAction = () => mounted.current && activeRef.current && reviewEpoch.current === actionEpoch
+      && currentKey.current === actionKey && selectionEpoch.current === actionSelection;
     const undoStatus = (message, galleryRequested) => setStatus(currentAction()
       ? `${message}${galleryRequested ? '' : ' Gallery may be out of date; refresh saved feeds when ready.'}`
       : 'An earlier Undo finished. Review the saved feed; Gallery may be out of date.');
     // ponytail: consume once; a lost response is uncertain, never replay it.
     setLastUndo(null);
+    const controller = undo.kind === 'batch-add' ? new AbortController() : null;
+    if (controller) batchAbort.current = controller;
+    const deadline = () => AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
+    let removalAttempted = false;
     try {
       if (undo.kind === 'rename') {
         const result = await request(path, {method:'PATCH',headers:{'Content-Type':'application/json'},
@@ -425,13 +434,22 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         const galleryRequested = await refresh({shouldNotify:currentAction});
         undoStatus('Previous feed name restored. Photos and playback setting are unchanged.',galleryRequested);
       } else if (undo.kind === 'add' || undo.kind === 'batch-add') {
-        const result = await request(path + '/members/remove', {method:'POST',headers:{'Content-Type':'application/json'},
+        // ponytail: preserve each original source observation; never refresh away an intervening change.
+        const sourceExpected = undo.sourceExpected;
+        const signal = controller ? deadline() : undefined;
+        removalAttempted = true;
+        const result = await request(path + '/members/remove', {method:'POST',headers:{'Content-Type':'application/json'},signal,
           body:JSON.stringify({members:undo.members,expectedRevision:undo.revision,
-            ...(undo.sourceExpected ? {sourceExpected:undo.sourceExpected} : {})})});
+            ...(sourceExpected ? {sourceExpected} : {})})});
+        if (signal?.aborted) throw signal.reason;
         if (result?.capability !== 'manual-feed-remove-v1' || result.id !== feed.id
           || result.removed !== undo.members.length || result.total !== undo.total - undo.members.length
           || typeof result.revision !== 'string' || !result.revision) throw new Error('Undo unconfirmed.');
         const galleryRequested = await refresh({shouldNotify:currentAction});
+        if (undo.kind === 'batch-add' && currentAction()) {
+          setBatchResult(current => current && current.map((row,index) => index === undo.rowIndex ? {...row,status:'undone'} : row));
+          setLastUndo(nextBatchAdditionUndo(undo,result));
+        }
         const message = undo.kind === 'batch-add'
           ? 'Last photo added from the batch was removed from this feed. Original photos are unchanged; any prepared local reference remains.'
           : 'Feed addition undone. Original photos are unchanged; any prepared local reference remains.';
@@ -457,9 +475,15 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         undoStatus('Previous photo order restored. Original photos are unchanged.',galleryRequested);
       }
     } catch {
+      if (undo.kind === 'batch-add' && removalAttempted && currentAction()) {
+        setBatchResult(current => current && current.map((row,index) => index === undo.rowIndex ? {...row,status:'undo-unconfirmed'} : row));
+      }
       setStatus(currentAction()
-        ? 'Undo not confirmed. Refresh the feed and review its name, order and members before trying again.'
-        : 'An earlier Undo was not confirmed and may have succeeded. The saved-feed list may be out of date; refresh and review its members before trying again.');
+        ? `Undo not confirmed.${removalAttempted ? ' The photo may already have been removed.' : ''} Refresh the feed and review its name, order and members before trying again.`
+        : removalAttempted ? 'An earlier Undo was not confirmed and may have succeeded. The saved-feed list may be out of date; refresh and review its members before trying again.'
+          : 'Undo stopped before removing a photo. Review the saved feed before trying again.');
+    } finally {
+      if (controller && batchAbort.current === controller) batchAbort.current = null;
     }
   });
   const reviewMissing = () => perform(async () => {
@@ -726,19 +750,20 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       aria-label={`Stop using ${feed.name}`}>Stop using{fallbackCategory ? ` · switch to ${fallbackCategory} if needed` : ''}</button>
       : <button type="button" disabled={pending || !feed.playbackEnabled || typeof onPlay !== 'function'} onClick={play}
         aria-label={`Play only ${feed.name}`}>Play only this feed</button>}
-    {lastUndo && active && <div>
+    {lastUndo && active && (lastUndo.kind !== 'batch-add' || (lastUndo.reviewKey === currentKey.current
+      && lastUndo.selectionGeneration === selectionEpoch.current)) && <div>
       <button type="button" disabled={pending} onClick={undoLast}
         aria-label={`Undo last ${undoActionLabel(lastUndo)} in ${feed.name}`}>
         Undo last {undoActionLabel(lastUndo)}</button>
-      <small>Available until you leave this review. Feed or source changes can prevent undo; playback may refresh.</small>
+      <small>Available until you leave this review. Feed or source changes can prevent undo; playback may refresh.{lastUndo.kind === 'batch-add' && lastUndo.previous ? ' Earlier additions can be undone one at a time. For local photos, the source must still match its state when each was added; preparing later photos can prevent this.' : ''}</small>
     </div>}
     {status && <p role="status">{status}</p>}
     {batchResult && <section aria-label="Batch result report">
       <p>Observed results for this session; refresh the feed before retrying. Closing Gallery or reloading clears this report.</p>
       <ol className="local-batch-results" aria-label="Batch results">{batchResult.map((row,index) => <li key={index}>
         {index + 1}. {row.title} · {row.scope} — {({
-          'not-attempted':'Not attempted', already:'Already in feed when reviewed', added:'Added',
-          unconfirmed:'Unconfirmed · may have been added',
+          'not-attempted':'Not attempted', already:'Already in feed when reviewed', added:'Added', undone:'Removed by Undo',
+          unconfirmed:'Unconfirmed · may have been added', 'undo-unconfirmed':'Undo unconfirmed · may have been removed',
           'preparation-unconfirmed':'Not added · photo reference may have been saved',
           'source-unconfirmed':'Not added · source could not be confirmed'
         })[row.status]}

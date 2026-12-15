@@ -7537,6 +7537,9 @@ async function runMultiLocalAppend(browser) {
     } finally {await remote.close();}
   },landscapePhotos(),{manualFeeds:true});
   await withFixture(browser,async({page,fixture})=>{
+    fixture.collections.Fixture.find(row=>row.title==='b').localReferenceId='11111111-1111-4111-8111-111111111111';
+    fixture.collections.Fixture.find(row=>row.title==='c').localReferenceId='22222222-2222-4222-8222-222222222222';
+    fixture.writePersistedFixture({feeds:fixture.collections});
     const remote=await page.context().newPage();
     try {
       await remote.goto(fixture.url+'/?mode=remote');
@@ -7563,24 +7566,73 @@ async function runMultiLocalAppend(browser) {
       const members=()=>fixture.manualDb.prepare('SELECT source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id).map(row=>row.source_id);
       const before=members(),source=JSON.stringify(fixture.readPersisted());
       assert.equal(before.length,3);
+      await expect(control).toContainText('Earlier additions can be undone one at a time');
       await control.getByRole('button',{name:'Undo last photo added from batch in Batch undo fixture'}).click();
       await expect(control.getByRole('status')).toContainText('Last photo added from the batch was removed');
       assert.deepEqual(members(),before.slice(0,2),'only the final new member is undone');
       assert.equal(JSON.stringify(fixture.readPersisted()),source,'source photos and prepared references remain unchanged');
+      await expect(control.getByRole('list',{name:'Batch results'}).locator('li').nth(2)).toContainText('Removed by Undo');
+      await control.getByRole('button',{name:'Undo last photo added from batch in Batch undo fixture'}).click();
+      await expect(control.getByRole('status')).toContainText('Last photo added from the batch was removed');
+      assert.deepEqual(members(),before.slice(0,1),'the earlier confirmed addition can be undone separately');
+      await expect(control.getByRole('list',{name:'Batch results'}).locator('li').nth(1)).toContainText('Removed by Undo');
+      assert.equal(JSON.stringify(fixture.readPersisted()),source,'both undos leave source photos and prepared references untouched');
+      await expect(control.getByRole('button',{name:'Undo last photo added from batch in Batch undo fixture'})).toHaveCount(0);
       await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
       await gallery.getByRole('checkbox',{name:'Select d',exact:true}).check();
       await gallery.getByRole('button',{name:'Review selection'}).click();
       await review.click();await control.getByRole('button',{name:'Add reviewed photos'}).click();
-      await expect(control.getByRole('status')).toContainText('2 added, 2 already');
-      const after=members(),lastPhoto=fixture.collections.Fixture.find(row=>row.title==='d'),oldRating=lastPhoto.rating;
+      await expect(control.getByRole('status')).toContainText('3 added, 1 already');
+      const after=members(); let removalsBeforeChange=0;
+      const countRemoval=request=>{if(request.method()==='POST' && new URL(request.url()).pathname.endsWith('/members/remove')) removalsBeforeChange++;};
+      remote.on('request',countRemoval);
+      await gallery.getByRole('button',{name:'Remove selection 2',exact:true}).click();
+      await expect(control.getByRole('button',{name:'Undo last photo added from batch in Batch undo fixture'})).toHaveCount(0);
+      assert.deepEqual(members(),after,'changing selection leaves the feed unchanged');
+      assert.equal(removalsBeforeChange,0,'changing the selection sends no removal');
+      remote.off('request',countRemoval);
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      for(const name of ['e','f']) await gallery.getByRole('checkbox',{name:'Select '+name,exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await review.click();await control.getByRole('button',{name:'Add reviewed photos'}).click();
+      await expect(control.getByRole('status')).toContainText('2 added, 3 already');
+      const afterSource=members(),lastPhoto=fixture.collections.Fixture.find(row=>row.title==='f'),oldRating=lastPhoto.rating;
       lastPhoto.rating=oldRating === 7 ? 6 : 7;
       await control.getByRole('button',{name:'Undo last photo added from batch in Batch undo fixture'}).click();
       await expect(control.getByRole('status')).toContainText('Undo not confirmed');
-      assert.deepEqual(members(),after,'a changed source prevents the undo');
+      assert.deepEqual(members(),afterSource,'a changed source prevents the undo');
       lastPhoto.rating=oldRating;
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      for(const name of ['g','h']) await gallery.getByRole('checkbox',{name:'Select '+name,exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await review.click();await control.getByRole('button',{name:'Add reviewed photos'}).click();
+      await expect(control.getByRole('status')).toContainText('2 added, 5 already');
+      const beforeConservative=members();
+      await control.getByRole('button',{name:'Undo last photo added from batch in Batch undo fixture'}).click();
+      await expect(control.getByRole('status')).toContainText('Last photo added from the batch was removed');
+      assert.deepEqual(members(),beforeConservative.slice(0,-1),'the last newly prepared photo can be undone');
+      await control.getByRole('button',{name:'Undo last photo added from batch in Batch undo fixture'}).click();
+      await expect(control.getByRole('status')).toContainText('Undo not confirmed');
+      assert.deepEqual(members(),beforeConservative.slice(0,-1),'a later preparation invalidates the earlier source guard');
+      await expect(control.getByRole('button',{name:'Undo last photo added from batch in Batch undo fixture'})).toHaveCount(0);
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      for(const name of ['i','j']) await gallery.getByRole('checkbox',{name:'Select '+name,exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await review.click();await control.getByRole('button',{name:'Add reviewed photos'}).click();
+      await expect(control.getByRole('status')).toContainText('3 added, 6 already');
+      const beforeLost=members(); let removals=0;
+      const loseUndo=async route=>{removals++;await route.fetch();await route.fulfill({status:503,body:'lost acknowledgement'});};
+      await remote.route('**/api/admin/manual-feeds/*/members/remove',loseUndo);
+      await control.getByRole('button',{name:'Undo last photo added from batch in Batch undo fixture'}).click();
+      await expect(control.getByRole('status')).toContainText('Undo not confirmed. The photo may already have been removed.');
+      await expect(control.getByRole('list',{name:'Batch results'}).locator('li').last()).toContainText('Undo unconfirmed');
+      await expect(control.getByRole('button',{name:'Undo last photo added from batch in Batch undo fixture'})).toHaveCount(0);
+      assert.equal(removals,1,'an unconfirmed undo is not replayed');
+      assert.deepEqual(members(),beforeLost.slice(0,-1),'the unconfirmed removal may already have committed');
+      await remote.unroute('**/api/admin/manual-feeds/*/members/remove',loseUndo);
     } finally {await remote.close();}
-  },[...landscapePhotos(),photo('d')],{manualFeeds:true});
-  console.log('PASS: local batch addition skips existing, stops on stale/close, reports uncertain commit without replay');
+  },[...landscapePhotos(),photo('d'),photo('e'),photo('f'),photo('g'),photo('h'),photo('i'),photo('j')],{manualFeeds:true});
+  console.log('PASS: local batch additions and successive guarded undo stop on stale source, selection change or uncertain acknowledgement');
 }
 
 async function runMultiLocalCreate(browser) {
