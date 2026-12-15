@@ -5372,6 +5372,35 @@ test('HTTP state negotiates gzip without changing state or commands', async () =
     assert.equal(JSON.parse(brotliDecompressSync(screen.bytes)).state.screensaverActive, true);
     assert.deepEqual(commands.map(command => command.type), ['patch-state', 'select-categories', 'set-screensaver-active']);
 
+    // Pool edits also return the large state; exercise the real route with fixture data.
+    application.curatedCollections.A = photos(3000);
+    const plainPhotos = await request('/api/pools/A/photos');
+    const gzipPhotos = await request('/api/pools/A/photos', { headers: { 'Accept-Encoding': 'gzip' } });
+    assert.equal(plainPhotos.status, 200);
+    assert.ok(plainPhotos.bytes.length > 64 * 1024);
+    assert.equal(plainPhotos.headers['content-encoding'], undefined);
+    assert.equal(gzipPhotos.headers['content-encoding'], 'gzip');
+    assert.match(gzipPhotos.headers.vary || '', /accept-encoding/i);
+    assert.deepEqual(JSON.parse(gunzipSync(gzipPhotos.bytes)), JSON.parse(plainPhotos.bytes));
+    const brPhotos = await request('/api/pools/A/photos', { headers: { 'Accept-Encoding': 'br' } });
+    assert.equal(brPhotos.headers['content-encoding'], 'br');
+    assert.deepEqual(JSON.parse(brotliDecompressSync(brPhotos.bytes)), JSON.parse(plainPhotos.bytes));
+    const noEncoding = await request('/api/pools/A/photos', { headers: { 'Accept-Encoding': 'gzip;q=0, identity;q=1' } });
+    assert.equal(noEncoding.headers['content-encoding'], undefined);
+    assert.deepEqual(JSON.parse(noEncoding.bytes), JSON.parse(plainPhotos.bytes));
+    const headPool = await request('/api/pools/A/photos', { method: 'HEAD', headers: { 'Accept-Encoding': 'gzip' } });
+    assert.equal(headPool.status, 200); assert.equal(headPool.bytes.length, 0);
+    assert.equal(headPool.headers['content-length'], undefined);
+
+    const beforePoolCommands = commands.length, body = { policy: { maxPhotos: 500 } };
+    const plainPool = await request('/api/pools/A', { method: 'PATCH', body });
+    const gzipPool = await request('/api/pools/A', { method: 'PATCH', body, headers: { 'Accept-Encoding': 'gzip' } });
+    assert.equal(plainPool.status, 200); assert.equal(gzipPool.status, 200);
+    assert.equal(plainPool.headers['content-encoding'], undefined);
+    assert.equal(gzipPool.headers['content-encoding'], 'gzip');
+    assert.deepEqual(JSON.parse(gunzipSync(gzipPool.bytes)), JSON.parse(plainPool.bytes));
+    assert.deepEqual(commands.slice(beforePoolCommands).map(command => command.type), ['set-pool-policy', 'set-pool-policy']);
+
     const { chromium } = require('@playwright/test');
     const browser = await chromium.launch({ executablePath: process.env.LUMINA_CHROMIUM_PATH || '/usr/bin/chromium-browser',
       headless: true, args: ['--no-sandbox'] });
