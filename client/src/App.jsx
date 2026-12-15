@@ -64,6 +64,7 @@ function App() {
   });
   const [connectionInfo, setConnectionInfo] = useState({ localIps: [], port: 5000 });
   const [connected, setConnected] = useState(false);
+  const [connectionFailed, setConnectionFailed] = useState(false);
   const [isKioskSession] = useState(() => new URLSearchParams(window.location.search).get('mode') === 'tv');
 
   useEffect(() => {
@@ -89,8 +90,12 @@ function App() {
     socket.on('connect', () => {
       setSnapshot(previous => ({ ...previous, fresh: false, epoch: null, conflict: false }));
       setConnected(true);
+      setConnectionFailed(false);
       console.log('Connected to Lumina Sync Server');
     });
+
+    const handleConnectError = () => setConnectionFailed(true);
+    socket.on('connect_error', handleConnectError);
 
     socket.on('disconnect', () => {
       setFreshSnapshot(false);
@@ -155,6 +160,7 @@ function App() {
 
     return () => {
       socket.off('connect');
+      socket.off('connect_error', handleConnectError);
       socket.off('disconnect');
       socket.off('state-sync');
       socket.off('photo-update', handlePhotoUpdate);
@@ -201,6 +207,12 @@ function App() {
 
   // Show a premium glassmorphic loader while initial state syncing happens
   if (!state) {
+    const canRetry = deviceMode === 'remote' && connectionFailed;
+    const retryConnection = () => {
+      if (socket.connected) return;
+      socket.disconnect();
+      socket.connect();
+    };
     return (
       <div style={{
         height: '100vh',
@@ -221,9 +233,10 @@ function App() {
           borderTopColor: '#8b5cf6',
           animation: 'spin 1s linear infinite'
         }} />
-        <p style={{ fontFamily: 'Outfit', fontWeight: 300, letterSpacing: '0.05em', color: 'rgba(255,255,255,0.6)' }}>
-          Connecting to Lumina Ambient Network...
+        <p role={canRetry ? 'alert' : undefined} style={{ fontFamily: 'Outfit', fontWeight: 300, letterSpacing: '0.05em', color: 'rgba(255,255,255,0.6)', textAlign: 'center', padding: '0 24px' }}>
+          {canRetry ? 'Live connection unavailable. Lumina will keep trying; check the network or try again.' : 'Connecting to Lumina Ambient Network...'}
         </p>
+        {canRetry && <button type="button" className="remote-btn" style={{flex:'none',minHeight:44}} onClick={retryConnection}>Retry connection</button>}
         <style>{`
           @keyframes spin {
             to { transform: rotate(360deg); }
