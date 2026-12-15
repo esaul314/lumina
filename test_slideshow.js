@@ -4087,6 +4087,27 @@ async function runRemoteScreenReceiptOrdering(browser) {
     assert.equal(await page.evaluate(()=>window.__state?.runtime?.screensaverActive),false);
     assert.equal(await page.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/b.svg');
     assert.equal(writes,4,'screen intent must not be replayed');
+
+    // A screen command may have committed even if its acknowledgement times out.
+    await page.getByRole('button',{name:'Dismiss settings notice'}).click();
+    await page.evaluate(() => {
+      const original = AbortSignal.timeout;
+      window.__captureScreenDeadline = true;
+      AbortSignal.timeout = ms => {
+        if (ms === 15_000 && window.__captureScreenDeadline) {
+          window.__captureScreenDeadline = false;
+          window.__screenDeadline = new AbortController();
+          return window.__screenDeadline.signal;
+        }
+        return original.call(AbortSignal, ms);
+      };
+    });
+    await holdAction('START SCENIC');
+    assert.equal(receipt.screensaverActive,true,'the held command has reached the fixture');
+    await page.evaluate(()=>window.__screenDeadline.abort());
+    await expect(page.getByRole('alert').filter({hasText:'latest value could not be confirmed'})).toBeVisible();
+    await expect.poll(()=>page.evaluate(()=>window.__socket.listeners('state-sync').length)).toBe(listenerCount);
+    assert.equal(writes,5,'the timed-out screen command is not automatically replayed');
   } finally { closing = true; release?.(); await context.close(); await fixture.close(); }
   console.log('PASS: Remote screen receipts preserve newer state and report disagreement');
 }
@@ -4094,7 +4115,7 @@ async function runRemoteScreenReceiptOrdering(browser) {
 async function runRemoteSettingsReceiptOrdering(browser) {
   await withFixture(browser, async ({page,fixture}) => {
     const remote=await page.context().newPage();
-    let release, held, writes=0;
+    let release, held, timeoutRelease, writes=0;
     const pending=[];
     remote.on('request',request=>{if(request.method()==='PATCH' && request.url().endsWith('/api/state')) writes++;});
     try {
@@ -4252,7 +4273,53 @@ async function runRemoteSettingsReceiptOrdering(browser) {
       assert.equal(pending.length,4,'settings saves are never automatically replayed');
       assert.equal(writes,9,'each deliberate settings action sends exactly one write');
       assert.equal(await remote.evaluate(()=>window.__settingsSnapshotRequests),2,'disconnected saves do not queue reads');
-    } finally {release?.();pending.forEach(item=>item.release());await remote.close();}
+
+      // A saved setting can outlive a lost acknowledgement; the deadline never replays it.
+      await remote.unroute('**/api/state');
+      await remote.evaluate(() => {
+        const original = AbortSignal.timeout;
+        window.__captureSettingsDeadline = true;
+        AbortSignal.timeout = ms => {
+          if (ms === 15_000 && window.__captureSettingsDeadline) {
+            window.__captureSettingsDeadline = false;
+            window.__settingsDeadline = new AbortController();
+            return window.__settingsDeadline.signal;
+          }
+          return original.call(AbortSignal, ms);
+        };
+      });
+      await remote.route('**/api/state',async route=>{
+        if (route.request().method() !== 'PATCH') return route.continue();
+        const response = await route.fetch();
+        await new Promise(resolve=>{timeoutRelease=resolve;});
+        await route.fulfill({response}).catch(()=>{});
+      });
+      await align.click();
+      await expect.poll(()=>Boolean(timeoutRelease)).toBe(true);
+      assert.equal(fixture.state.alignTimeOfDay,true,'the held request has already changed the fixture');
+      await remote.evaluate(()=>window.__settingsDeadline.abort());
+      await expect(remote.getByRole('alert').filter({hasText:'latest value could not be confirmed'})).toBeVisible({timeout:2000});
+      assert.equal(writes,10,'the timed-out setting is not automatically replayed');
+      timeoutRelease();timeoutRelease=null;
+      await remote.unroute('**/api/state');
+      await remote.getByRole('button',{name:'Dismiss settings notice'}).click();
+
+      // A 200 with an unreadable or incomplete body is not a usable acknowledgement.
+      const previousTheme = await remote.evaluate(()=>window.__state?.theme);
+      const previousAlignment = await remote.evaluate(()=>window.__state?.alignTimeOfDay);
+      const {alignTimeOfDay: _missing, ...partialReceipt} = held.body;
+      const invalidBodies = ['{','{}',JSON.stringify(partialReceipt)];
+      await remote.route('**/api/state',route => route.request().method() === 'PATCH'
+        ? route.fulfill({status:200,contentType:'application/json',body:invalidBodies.shift()}) : route.continue());
+      for (let attempt=0; attempt<3; attempt++) {
+        await align.click();
+        await expect(remote.getByRole('alert').filter({hasText:'latest value could not be confirmed'})).toBeVisible();
+        assert.equal(await remote.evaluate(()=>window.__state?.theme),previousTheme,'invalid response must not replace the view');
+        assert.equal(await remote.evaluate(()=>window.__state?.alignTimeOfDay),previousAlignment,'invalid response must not drop the setting');
+        await remote.getByRole('button',{name:'Dismiss settings notice'}).click();
+      }
+      assert.equal(writes,13,'invalid acknowledgements do not trigger retries');
+    } finally {release?.();timeoutRelease?.();pending.forEach(item=>item.release());await remote.close();}
   },landscapePhotos(),{actualStateRoute:true,observeActivePhoto:true});
   console.log('PASS: Remote settings receipts preserve newer photos and independent disconnected saves');
 }
