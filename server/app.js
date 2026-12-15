@@ -37,7 +37,7 @@ function createApplication() {
     saveActiveCategories
   } = require('./config/activeCategories.js');
   const { createPhotoCommentStore } = require('./services/photoComments.js');
-  const { sameGoogleSource, getRootRelativeGoogleProxyId, getPossibleGoogleProxyId } = require('./domain/googlePhotoProxy.js');
+  const { sameGoogleSource, googleSourceKey, getGooglePhotoMediaItemId, getRootRelativeGoogleProxyId, getPossibleGoogleProxyId } = require('./domain/googlePhotoProxy.js');
   // ponytail: the same strict alias observation protects recovery and local preparation.
   const googleOwnersForUrl = (url, rows) => rows.flatMap(row => [
     row, ...((row.identitySourceUrls || []).some(alias => sameGoogleSource(url,alias)) ? [{url}] : [])
@@ -812,6 +812,36 @@ function createApplication() {
     externalCollections:localReferenceOnly ? {} : {'Google Photos':recovery ? googleOwnersForUrl(url,googlePhotos.getCachedMediaItemsForIdentity({includeSourceAliases:true}))
       : googlePhotos.getCachedMediaItems({readOnly:true, includeUnavailable:true})},
     googleProxy:!localReferenceOnly && googlePhotos.isGooglePhotoProxyUrl(url)});
+  // Google edits remain local to the cache; URL aliases are possible owners, not identity proof.
+  const readGooglePhotoCuration = url => {
+    const local = readPhotoCuration({...curationContext(url,{localReferenceOnly:true}),url});
+    const {current,aliases,playback:cachedPlayback} = googlePhotos.observeCachedPhotoCuration(url);
+    const id = getGooglePhotoMediaItemId(url);
+    const sourceKeys = new Set([url,...aliases].map(googleSourceKey).filter(Boolean));
+    const sameSource = photo => typeof photo?.url === 'string'
+      && (getPossibleGoogleProxyId(photo.url) === id || sourceKeys.has(googleSourceKey(photo.url)));
+    const localLists = [...Object.values(local.snapshot.feeds),...Object.values(curatedCollections)];
+    const mixed = localLists.some(rows => !Array.isArray(rows) || rows.some(sameSource));
+    if (mixed) return {...current,editable:false,reason:'Mixed local and Google ownership is read-only.'};
+    if (!Array.isArray(screensaverState.photosList)) {
+      return {...current,editable:false,reason:'Playback state is unavailable. Refresh and review again.'};
+    }
+    const playback = [screensaverState.activePhoto,screensaverState.activeSecondPhoto,...screensaverState.photosList].filter(sameSource);
+    const matches = photo => photo.url === url && photo.id === id && photo.source === 'google_photos';
+    if (playback.some(photo => !matches(photo))) {
+      return {...current,editable:false,reason:'Playback ownership is unclear. Refresh and review again.'};
+    }
+    if (playback.some(photo => photo.rating !== cachedPlayback.rating || photo.loved !== cachedPlayback.loved)) {
+      return {...current,editable:false,reason:'Playback and saved Google metadata differ. Reload the active feed, then review again.'};
+    }
+    if (playback.length) {
+      const external = getRuntimeContext({readOnly:true}).externalCollections;
+      if (!Object.values(external).flat().some(matches)) {
+        return {...current,editable:false,reason:'Playback source is unavailable. Refresh and review again.'};
+      }
+    }
+    return current;
+  };
   const { dispatchCommand, broadcastStateSync, refreshSnapshot } = createDomainDispatcher({
     state: screensaverState,
     collections: curatedCollections,
@@ -841,6 +871,13 @@ function createApplication() {
     runCrawler,
     commitPhotoCuration: payload => {
       const recovery = payload.patch.isBroken === false;
+      if (googlePhotos.isGooglePhotoProxyUrl(payload.url) && !recovery
+        && typeof googlePhotos.observeCachedPhotoCuration === 'function'
+        && typeof googlePhotos.commitCachedPhotoCuration === 'function') {
+        const current = readGooglePhotoCuration(payload.url);
+        if (!current.editable) return {...current,conflict:true};
+        return googlePhotos.commitCachedPhotoCuration(payload).current;
+      }
       const context = curationContext(payload.url, {recovery});
       const observation = recoveryGenerations.get(payload.url);
       const signature = JSON.stringify({expected:payload.expected, patch:payload.patch});
@@ -942,7 +979,10 @@ function createApplication() {
         commit:payload => commitOccurrenceCuration({...curationContext(payload.url),savedExpected},payload),
         emit:(event,payload) => io.emit(event,payload)});
     },
-    readPhotoCuration: (/** @type {string} */ url, recovery = false) => readPhotoCuration({...curationContext(url, {recovery}), url}).current,
+    readPhotoCuration: (/** @type {string} */ url, recovery = false, allowGoogle = false) =>
+      allowGoogle && !recovery && googlePhotos.isGooglePhotoProxyUrl(url)
+        && typeof googlePhotos.observeCachedPhotoCuration === 'function'
+        ? readGooglePhotoCuration(url) : readPhotoCuration({...curationContext(url, {recovery}), url}).current,
     getWeatherData,
     setWeatherData,
     getEnvironmentData: async () => {

@@ -1732,7 +1732,7 @@ module.exports = function configureRoutes({
     const url = req.query.url;
     if (typeof url !== 'string' || !url.trim() || url.length > 8192) return sendError(res, 400, 'A bounded exact photo URL is required.');
     if (typeof readPhotoCuration !== 'function') return sendError(res, 503, 'Curation reader unavailable.');
-    return res.json(readPhotoCuration(url, req.query.recovery === 'true'));
+    return res.json(readPhotoCuration(url, req.query.recovery === 'true', req.query.allowGoogle === 'true'));
   })));
   app.patch('/api/admin/photo-curation', privateCommentRoute(createAsyncRoute(async (/** @type {any} */ req, /** @type {any} */ res) => {
     if (!req.body || !Object.hasOwn(req.body,'expected')) return sendError(res,428,'Reload curation before saving; a last-read precondition is required.');
