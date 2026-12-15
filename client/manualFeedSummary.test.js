@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatCacheSummary, formatReferenceSummary, readReferenceSummary, encodeManualFeedRetry, decodeManualFeedRetry } from './src/state/manualFeedSummary.js';
+import { formatCacheSummary, formatReferenceSummary, readReferenceSummary, encodeManualFeedRetry, decodeManualFeedRetry, nextBatchAdditionUndo } from './src/state/manualFeedSummary.js';
 
 const base = {resolved:3,count:3,missing:0,ambiguous:0,unavailable:0,visibleCount:2,
   exclusionReasons:{rating:1},scheduledCount:1};
@@ -112,4 +112,14 @@ test('a saved create retry refuses malformed, oversized or ambiguous records', (
     .forEach(value=>assert.throws(()=>decodeManualFeedRetry(value),/retry/i));
   assert.equal(decodeManualFeedRetry(encodeManualFeedRetry({...good,expected:'a'.repeat(256)})).expected.length,256);
   assert.throws(()=>encodeManualFeedRetry({...good,expected:'a'.repeat(257)}),/retry/i);
+});
+
+
+test('batch undo retains each original source guard and updates only feed revision and total', () => {
+  const first = {kind:'batch-add',members:[{source:'local',id:'local-1'}],sourceExpected:'original',previous:null};
+  const last = {kind:'batch-add',members:[{source:'google',id:'g1'}],previous:first,revision:'old',total:3};
+  const before=structuredClone(last);
+  assert.deepEqual(nextBatchAdditionUndo(last,{revision:'new',total:2}),{...first,revision:'new',total:2});
+  assert.equal(nextBatchAdditionUndo(first,{revision:'new',total:1}),null);
+  assert.deepEqual(last,before);
 });

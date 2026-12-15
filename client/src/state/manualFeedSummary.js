@@ -9,6 +9,10 @@ export const validStoredReferences = members => Array.isArray(members) && member
     && reference.id.trim() === reference.id)
   && new Set(members.map(({reference}) => JSON.stringify([reference.source,reference.id]))).size === members.length;
 
+// A batch undo chain contains only confirmed additions from this review.
+export const nextBatchAdditionUndo = (undo, {revision,total}) => undo.previous
+  ? {...undo.previous,revision,total} : null;
+
 // Optional tab-local recovery contains references, not photo bytes or an automatic action.
 export const manualFeedRetryKey = 'lumina.manualFeedCreateRetry.v1';
 const MAX_MANUAL_FEED_RETRY_LENGTH = 262144;
