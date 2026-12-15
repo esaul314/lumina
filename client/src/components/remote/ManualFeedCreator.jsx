@@ -33,7 +33,7 @@ const previewFailureMessage = (error, current, preparesLocal, duplicate, mixed) 
   if (error?.code === 'source-changed') return error.message;
   if (!current) return `Selection changed. Review it and preview again.${preparesLocal ? ' Some photo references may already have been saved.' : ''}`;
   if (!duplicate && preparesLocal) return 'Local preparation or preview was not confirmed. Check the photos before retrying; some photo references may already have been saved.'
-    + (mixed ? ' If a local photo has duplicate rows, try selecting it alone and choosing Review matching local rows. After creating the feed, add eligible local-only and Google-only selections separately; check the resulting order.' : '');
+    + (mixed ? ' If a local photo has duplicate rows, try selecting it alone and choosing Review matching local rows. Then add other eligible photos after reviewing the saved feed; check the resulting order.' : '');
   return 'Preview unavailable. Check the name and photo references, then retry.';
 };
 
@@ -243,7 +243,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       if (mode === 'add' && batchEligible) {
         if (!selectionIsCurrent()) { setStatus('Selection changed. Review it again.'); return; }
         if (current.members.length >= 200) { setStatus('This feed has reached the 200-photo limit.'); return; }
-        setMembershipReview({mode:'add-local-batch',key,selectionGeneration,revision:control.revision,total:current.members.length,
+        setMembershipReview({mode:'add-batch',key,selectionGeneration,revision:control.revision,total:current.members.length,
           items:items.map(({observedScopeId,observedScope,title,url}) => ({observedScopeId,observedScope,title,url})),
           present:current.members.map(({reference}) => referenceKey(reference))});
         return;
@@ -283,17 +283,19 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         ? 'Could not review this local photo. It must already have a saved reference; refresh and try again.'
         : 'Could not review this selection. Refresh the feed and try again.'); }
   });
-  const addLocalBatch = async review => {
+  const addSelectedBatch = async review => {
     const controller = new AbortController(), present = new Set(review.present);
     batchAbort.current = controller;
     let added = 0, skipped = 0, total = review.total, revision = review.revision, stopped = false;
     // ponytail: the stage also identifies an add whose result is unconfirmed.
     let currentIndex = -1, stage = 'idle', lastAddition = null;
-    const rows = review.items.map(({title,observedScope}) => ({
+    const rows = review.items.map(({title,observedScope,observedScopeId}) => ({
       title:typeof title === 'string' && title.trim() ? title : 'Untitled photo',
-      scope:typeof observedScope === 'string' && observedScope.trim() ? observedScope : 'Local pool', status:'not-attempted'
+      scope:typeof observedScope === 'string' && observedScope.trim() ? observedScope
+        : observedScopeId === 'google-cache' ? 'Google Photos' : 'Local pool', status:'not-attempted'
     }));
     const mark = (index, status) => { rows[index] = {...rows[index],status}; setBatchResult([...rows]); };
+    const notAdded = index => isLocalScope(review.items[index]?.observedScopeId) ? 'preparation-unconfirmed' : 'source-unconfirmed';
     setBatchResult([...rows]);
     const stale = () => controller.signal.aborted || !activeRef.current || currentKey.current !== review.key
       || selectionEpoch.current !== review.selectionGeneration;
@@ -303,8 +305,10 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       for (const [index,item] of review.items.entries()) {
         if (stale() || total >= 200) { stopped = true; break; }
         currentIndex = index; stage = 'preparing';
-        const prepared = await prepareLocalSelection(item, false, controller.signal);
-        if (stale()) { mark(index,'preparation-unconfirmed'); stage = 'idle'; stopped = true; break; }
+        const prepared = isLocalScope(item.observedScopeId)
+          ? await prepareLocalSelection(item, false, controller.signal)
+          : {reference:(await resolveSelection([item], controller.signal))[0]};
+        if (stale()) { mark(index,notAdded(index)); stage = 'idle'; stopped = true; break; }
         const key = referenceKey(prepared.reference);
         if (present.has(key)) { skipped++; mark(index,'already'); stage = 'idle'; continue; }
         stage = 'adding';
@@ -325,18 +329,18 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         : `${added} added, ${skipped} already in this feed. Original photos are unchanged.`);
     } catch {
       if (stage === 'adding') mark(currentIndex,'unconfirmed');
-      else if (stage === 'preparing') mark(currentIndex,'preparation-unconfirmed');
+      else if (stage === 'preparing') mark(currentIndex,notAdded(currentIndex));
       setStatus(`${added} confirmed added, ${skipped} already in this feed. ${stage === 'adding' ? 'The current photo may have been added. ' : ''}Remaining photos, if any, were not attempted. Refresh and review again; references may have been saved.`);
     } finally {
       batchAbort.current = null; setMembershipReview(null); void refresh();
     }
   };
   const changeMembership = () => perform(async () => {
-    if (!membershipReview || !(membershipReview.mode === 'add-local-batch' ? batchEligible : addEligible)
+    if (!membershipReview || !(membershipReview.mode === 'add-batch' ? batchEligible : addEligible)
       || membershipStale(membershipReview)) {
       setStatus('Selection changed. Review it again.'); return;
     }
-    if (membershipReview.mode === 'add-local-batch') { setLastUndo(null); await addLocalBatch(membershipReview); return; }
+    if (membershipReview.mode === 'add-batch') { setLastUndo(null); await addSelectedBatch(membershipReview); return; }
     if (membershipReview.manualSources?.length && !membershipReview.sourceConfirmed) {
       setStatus('Confirm the current saved-feed member before continuing.'); return;
     }
@@ -664,8 +668,8 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         <label>Move to position <input type="number" min="1" max={membershipReview.total} value={membershipReview.position}
           disabled={pending} onChange={event => setMembershipReview({...membershipReview,position:event.target.value})} /></label>
         <p>Previous/Next use stored order for visible photos; smart playback remains weighted. Saving may change the current photo.</p>
-      </> : membershipReview.mode === 'add-local-batch'
-        ? <p>{membershipReview.items.length} selected local photos will be processed one at a time; existing members are skipped. Earlier additions and photo references can remain if a later step fails or you leave. If the feed is playing, playback may update after each addition. Closing Gallery loses this progress report; check the feed before retrying.</p>
+      </> : membershipReview.mode === 'add-batch'
+        ? <p>{membershipReview.items.length} selected photos will be processed one at a time; existing members are skipped. Earlier additions and prepared local references can remain if a later step fails or you leave. If the feed is playing, playback may update after each addition. Closing Gallery loses this progress report; check the feed before retrying.</p>
       : membershipReview.mode === 'add'
         ? <p>{membershipReview.members.length} new · {membershipReview.other} already in this feed. Photo files are not checked. References with the same URL appear once in Gallery and playback.</p>
         : <p>{membershipReview.members.length} in this feed · {membershipReview.other} not in this feed.
@@ -675,15 +679,15 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       {membershipStale(membershipReview) && <p role="alert">{localChoiceChanged(membershipReview)
         ? 'Row choice changed; cancel and review again.' : 'Selection changed; cancel and review again.'}</p>}
       {membershipReview.mode === 'remove' && membershipReview.total === 0 && <p role="alert">Keep at least one photo in this feed.</p>}
-      <button type="button" disabled={pending || !(membershipReview.mode === 'add-local-batch' ? batchEligible : addEligible)
+      <button type="button" disabled={pending || !(membershipReview.mode === 'add-batch' ? batchEligible : addEligible)
         || membershipStale(membershipReview)
         || (membershipReview.manualSources?.length > 0 && !membershipReview.sourceConfirmed)
-        || (membershipReview.mode === 'add-local-batch' ? false : membershipReview.mode === 'move' ? !validMovePosition(membershipReview)
+        || (membershipReview.mode === 'add-batch' ? false : membershipReview.mode === 'move' ? !validMovePosition(membershipReview)
           : !membershipReview.members.length || membershipReview.total === 0)} onClick={changeMembership}>
-        {membershipReview.mode === 'move' ? 'Save photo order' : ['add','add-local-batch'].includes(membershipReview.mode) ? 'Add reviewed photos' : 'Remove from this feed'}
+        {membershipReview.mode === 'move' ? 'Save photo order' : ['add','add-batch'].includes(membershipReview.mode) ? 'Add reviewed photos' : 'Remove from this feed'}
       </button>
       <button type="button" disabled={pending} onClick={() => setMembershipReview(null)}>
-        {membershipReview.mode === 'move' ? 'Cancel order' : ['add','add-local-batch'].includes(membershipReview.mode) ? 'Cancel add' : 'Cancel remove'}
+        {membershipReview.mode === 'move' ? 'Cancel order' : ['add','add-batch'].includes(membershipReview.mode) ? 'Cancel add' : 'Cancel remove'}
       </button>
     </div> : <>
       <button type="button" disabled={pending || !(addEligible || batchEligible) || (localEligible && choosingLocal && !chosenForAdd)}
@@ -705,13 +709,14 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       <small>Available until you leave this review. Feed or source changes can prevent undo; playback may refresh.</small>
     </div>}
     {status && <p role="status">{status}</p>}
-    {batchResult && <section aria-label="Local batch result report">
+    {batchResult && <section aria-label="Batch result report">
       <p>Observed results for this session; refresh the feed before retrying. Closing Gallery or reloading clears this report.</p>
-      <ol className="local-batch-results" aria-label="Local batch results">{batchResult.map((row,index) => <li key={index}>
+      <ol className="local-batch-results" aria-label="Batch results">{batchResult.map((row,index) => <li key={index}>
         {index + 1}. {row.title} · {row.scope} — {({
           'not-attempted':'Not attempted', already:'Already in feed when reviewed', added:'Added',
           unconfirmed:'Unconfirmed · may have been added',
-          'preparation-unconfirmed':'Not added · photo reference may have been saved'
+          'preparation-unconfirmed':'Not added · photo reference may have been saved',
+          'source-unconfirmed':'Not added · source could not be confirmed'
         })[row.status]}
       </li>)}</ol>
     </section>}
@@ -968,7 +973,7 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
         {catalog.feeds.map(feed => <ManualFeedControl key={feed.id} feed={feed}
           selected={selectedCategories.includes(`manual:${feed.id}`)} onPlay={onPlayManual} onStop={onStopManual}
           fallbackCategory={selectedCategories.length <= 1 ? fallbackCategory : null} onObserved={onObserved} onRenamed={onRenamed} onDeleted={onDeleted}
-          onDuplicate={duplicate} duplicateLocked={locked || state.kind === 'duplicate'} refresh={refresh} catalogRequest={catalogRequest} catalogRevision={catalogRevision} items={items} eligible={googleEligible} addEligible={eligible} localEligible={localEligible} batchEligible={localCreateEligible && !localEligible} active={active} currentKey={currentKey} selectionEpoch={selectionEpoch} localChoiceRef={localChoiceRef} />)}
+          onDuplicate={duplicate} duplicateLocked={locked || state.kind === 'duplicate'} refresh={refresh} catalogRequest={catalogRequest} catalogRevision={catalogRevision} items={items} eligible={googleEligible} addEligible={eligible} localEligible={localEligible} batchEligible={preparesLocal && !localEligible} active={active} currentKey={currentKey} selectionEpoch={selectionEpoch} localChoiceRef={localChoiceRef} />)}
       </ul>}
     </details>
     {!createEligible && state.kind !== 'duplicate' && <p>Select Google photos from the retained cache or a saved manual feed, up to 20 photos from local pools, or up to 20 mixed local and retained Google photos.</p>}

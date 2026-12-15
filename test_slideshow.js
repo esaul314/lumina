@@ -6606,13 +6606,13 @@ async function runMultiLocalAppend(browser) {
       await expect(review).toBeEnabled();
       const beforeReview=JSON.stringify(fixture.readPersisted());
       await review.click();
-      await expect(creator).toContainText('2 selected local photos');
+      await expect(creator).toContainText('2 selected photos');
       await expect(creator).toContainText('one at a time');
       assert.equal(JSON.stringify(fixture.readPersisted()),beforeReview,'review does not assign references');
       await creator.getByRole('button',{name:'Add reviewed photos',exact:true}).click();
       await expect(creator).toContainText('1 added, 1 already in this feed');
       await expect(creator.getByRole('button',{name:'Undo last photo added from batch in Local batch target'})).toBeVisible();
-      const results=creator.getByRole('list',{name:'Local batch results'});
+      const results=creator.getByRole('list',{name:'Batch results'});
       await expect(results.locator('li')).toHaveCount(2);
       await expect(results.locator('li').nth(0)).toContainText('1. a ·');
       await expect(results.locator('li').nth(0)).toContainText('Already in feed');
@@ -7019,7 +7019,7 @@ async function runMixedManualFeedCreation(browser) {
 
       await prepare.click();
       await expect(creator.getByRole('alert')).toContainText('If a local photo has duplicate rows, try selecting it alone and choosing Review matching local rows');
-      await expect(creator.getByRole('alert')).toContainText('add eligible local-only and Google-only selections separately; check the resulting order');
+      await expect(creator.getByRole('alert')).toContainText('add other eligible photos after reviewing the saved feed; check the resulting order');
       assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,0);
       assert.deepEqual(fixture.readPersisted().feeds.Fixture,before);
       assert.deepEqual(fixture.readPersisted().feeds.Other,beforeOther);
@@ -7040,8 +7040,61 @@ async function runMixedManualFeedCreation(browser) {
       assert.deepEqual(after.map(({localReferenceId,...row})=>row),before.map(({localReferenceId,...row})=>row));
       assert.deepEqual(googleRows,beforeGoogle);
       await remote.unroute('**/prepare-local-selection',countLocal);
+
+      await gallery.getByRole('button',{name:'Clear selection',exact:true}).click();
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      await gallery.getByRole('checkbox',{name:'Select c',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await creator.getByLabel('Feed name').fill('Mixed append target');
+      await creator.getByRole('button',{name:'Prepare local photo and preview',exact:true}).click();
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator).toContainText('Mixed append target saved with playback disabled');
+      const target=fixture.manualDb.prepare('SELECT id,playback_enabled FROM manual_feeds WHERE name=?').get('Mixed append target');
+      const initialLocal=fixture.readPersisted().feeds.Fixture.find(row=>row.title==='c').localReferenceId;
+      await gallery.getByRole('button',{name:'Clear selection',exact:true}).click();
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      await gallery.getByLabel('Library').selectOption('google-cache');
+      await gallery.getByRole('checkbox',{name:'Select Mixed Google',exact:true}).check();
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await gallery.getByLabel('Library').selectOption('google-cache');
+      await gallery.getByRole('checkbox',{name:'Select Mixed Google Two',exact:true}).check();
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select d',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const summary=creator.getByText('Saved manual feeds',{exact:true});
+      if (!await summary.locator('..').evaluate(element=>element.open)) await summary.click();
+      const control=creator.getByRole('listitem').filter({hasText:'Mixed append target'});
+      const review=control.getByRole('button',{name:'Review adding selection to Mixed append target'});
+      const add=control.getByRole('button',{name:'Add reviewed photos'});
+      const results=control.getByRole('list',{name:'Batch results'});
+      let resolved=0,appends=0;
+      const failSecond=route=>++resolved===2 ? route.fulfill({status:503,body:'synthetic source unavailable'}) : route.continue();
+      remote.on('request',request=>{if(request.method()==='POST' && new URL(request.url()).pathname===`/api/admin/manual-feeds/${target.id}/members`) appends++;});
+      await remote.route('**/resolve-google-selection',failSecond);
+      await review.click();
+      await expect(control).toContainText('4 selected photos');
+      await add.click();
+      await expect(control.getByRole('status')).toContainText('2 confirmed added');
+      await expect(results.locator('li').nth(2)).toContainText('source could not be confirmed');
+      await expect(results.locator('li').nth(3)).toContainText('Not attempted');
+      assert.equal(appends,2,'no later add or automatic replay follows a failed source resolution');
+      assert.equal(fixture.readPersisted().feeds.Fixture.find(row=>row.title==='d').localReferenceId,undefined);
+      await remote.unroute('**/resolve-google-selection',failSecond);
+      await review.click();
+      await add.click();
+      await expect(control.getByRole('status')).toContainText('2 added, 2 already in this feed');
+      assert.equal(appends,4,'only the two remaining members are appended after deliberate review');
+      const finalLocal=fixture.readPersisted().feeds.Fixture.find(row=>row.title==='d').localReferenceId;
+      const targetMembers=fixture.manualDb.prepare('SELECT source,source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(target.id);
+      assert.deepEqual(targetMembers.map(row=>[row.source,row.source_id]),[
+        ['local',initialLocal],['google','mixed-google'],['local',localIds[0]],['google','mixed-google-two'],['local',finalLocal]
+      ]);
+      assert.equal(target.playback_enabled,0);
+      assert.match(finalLocal,/^[0-9a-f-]{36}$/);
+      assert.deepEqual(googleRows,beforeGoogle);
     } finally {await remote.close();}
-  },landscapePhotos(),{manualFeeds:true,googlePhotos:googleRows});
+  },[...landscapePhotos(),photo('d')],{manualFeeds:true,googlePhotos:googleRows});
   console.log('PASS: mixed manual-feed preview, cancellation and disabled creation');
 }
 

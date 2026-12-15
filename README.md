@@ -52,13 +52,14 @@ rendered by Lumina. Your images, widgets, and layout will be your own.*
   Create a manual feed from up to 20 selected local-pool and retained Google
   photos together, in selection order. Preview before saving; playback starts
   disabled. Preparing local photos can save references even if you cancel.
-  Shared-URL local rows may need individual review and later addition.
-  For one selected local image with a shared URL, manual-feed creation or addition can
-  review and choose a currently observed row; it does not merge scores or
-  establish historical identity. Same-URL comments remain shared. A fully
-  confirmed multi-photo local addition offers a one-use, in-session Undo for
-  only the last added feed reference; the photo and prepared source reference
-  remain. Feed or source changes can prevent Undo.
+  Existing feeds can also add up to 20 mixed local and retained Google photos
+  in selection order, one at a time. Shared-URL local rows may need individual
+  review and later addition. For one selected local image with a shared URL,
+  manual-feed creation or addition can choose a currently observed row; it does
+  not merge scores or establish historical identity. Same-URL comments remain
+  shared. A fully confirmed local or mixed batch addition offers a one-use,
+  in-session Undo for only the last added feed reference; the photo and any
+  prepared local reference remain. Feed or source changes can prevent Undo.
 - **Mix your sources.** Configure image pools using sources such as Reddit,
   Tumblr, Unsplash, Wallhaven, Picsum, Bing, NASA APOD, and museum collections,
   or select images with Google Photos Picker. Availability, provider policies,
