@@ -1464,7 +1464,7 @@ async function refreshMediaItemUrl(mediaItemId, renderOptions = {}) {
 
     return buildGooglePhotoContentUrl(item.baseUrl, renderOptions);
   } catch (err) {
-    console.error(`Google Photos Service: Failed to refresh URL for item ${mediaItemId}:`, err.message);
+    console.error('Google Photos Service: Failed to refresh media URL.');
     throw err;
   }
 }
@@ -1484,8 +1484,8 @@ async function refreshMediaItemUrl(mediaItemId, renderOptions = {}) {
  * Empty files remain cache misses after a warning; read failures warn and
  * continue to the authenticated fetch path. Cache lookup, path construction,
  * and existence-check failures instead reject before authentication, outside
- * the local-file catch. Failures in its catch's warning handler also reject,
- * including a nullish caught value failing at err.message. Prior effects are
+ * the local-file catch. Nullish read failures also follow the fetch fallback;
+ * failures in its catch's warning handler still reject. Prior effects are
  * not rolled back. Invalid ids and unsafe targets reject before cache or
  * network effects; unsafe-path failures never fall through to remote retrieval.
  * Descriptor access rejects links/nonregular/multiply-linked files and rechecks
@@ -1578,10 +1578,10 @@ async function fetchMediaItemBytes(mediaItemIdInput, renderOptions = {}) {
           contentType: cachedItem?.mimeType || 'image/jpeg'
         };
       }
-      console.warn(`Google Photos Service: Local cached file for item ${mediaItemId} is empty, re-fetching.`);
+      console.warn('Google Photos Service: Local cached file is empty; fetching again.');
     } catch (err) {
       if (mediaErrorCode(err) === 'UNSAFE_GOOGLE_MEDIA_PATH') throw err;
-      console.warn(`Google Photos Service: Failed to read local cached file for item ${mediaItemId}, falling back to fetch:`, err.message);
+      console.warn('Google Photos Service: Failed to read local cached file; falling back to fetch.');
     }
   }
 
@@ -1645,7 +1645,7 @@ async function fetchMediaItemBytes(mediaItemIdInput, renderOptions = {}) {
     } catch (err) {
       assertSourceUnchanged(refreshSource);
       if (mediaErrorCode(err) === 'GOOGLE_PICKER_IDENTITY_UNCERTAIN') throw err;
-      console.warn(`Google Photos Service: Failed to refresh cached picker item ${mediaItemId}:`, err.message);
+      console.warn('Google Photos Service: Failed to refresh cached Picker item.');
     }
     expectedSource = refreshSource;
   }

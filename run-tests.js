@@ -1204,7 +1204,6 @@ assertTest('Google Photos URL refresh documents render inputs and the authentica
   assert.match(source, /if \(!res\.ok\)\s+\{\s+throw new Error\(`Failed to retrieve media item/);
   assert.match(source, /if \(!item\.baseUrl\)\s+\{\s+throw new Error\('Google Photos Service: API returned media item without baseUrl'\);/);
   assert.match(source, /return buildGooglePhotoContentUrl\(item\.baseUrl, renderOptions\);/);
-  assert.match(source, /console\.error\(`Google Photos Service: Failed to refresh URL for item \$\{mediaItemId\}:`, err\.message\);\s+throw err;/);
 });
 
 assertTest('Google Photos media-byte fetch documents its result and effect boundary', () => {
@@ -1218,7 +1217,6 @@ assertTest('Google Photos media-byte fetch documents its result and effect bound
   assert.match(source, /@param \{GooglePhotoRenderOptions\} \[renderOptions=\{\}\]/);
   assert.match(source, /@returns \{Promise<GooglePhotoMediaBytes>\}/);
   assert.match(source, /non-empty local file is returned immediately[\s\S]*empty file is a cache miss and fetched again/);
-  assert.match(source, /Local cached file for item \$\{mediaItemId\} is empty, re-fetching/);
   assert.doesNotMatch(source, /fs\.unlinkSync\(localFilePath\);/);
   assert.match(source, /deduplicated content-URL candidates[\s\S]*one final\s+\* refresh only while original fallback remains allowed, and one retry/);
   assert.match(source, /Authentication, requests, file access, persistence, and logging remain in\s+\* this effectful service boundary/);
@@ -1478,7 +1476,7 @@ assertAsyncTest('Google Photos local-byte misses and handled file failures conti
     }[mode];
     assert.deepStrictEqual(events, ['exists', ...localEffects, 'authenticate', 'authenticate', 'fetch']);
     assert.strictEqual(fixture.writes.length, 0, 'noncanonical renders are transient');
-    if (mode === 'read failure') assert.strictEqual(fixture.warnings.at(-1)[1], failure.message);
+    if (mode === 'read failure') assert.deepStrictEqual(fixture.warnings.at(-1), ['Google Photos Service: Failed to read local cached file; falling back to fetch.']);
   }));
 });
 
@@ -1515,15 +1513,16 @@ assertAsyncTest('Google Photos local-byte cache, path, and existence failures re
   }));
 });
 
-assertAsyncTest('Google Photos local-byte nullish read failures reject in the warning handler', async () => {
+assertAsyncTest('Google Photos local-byte nullish read failures warn before authentication', async () => {
   await Promise.all([null, undefined].map(async failure => {
     const fixture = createGooglePhotosServiceFixture({
       exists: () => true,
       read: () => { throw failure; },
       unlink: () => assert.fail('read failure must not unlink')
     });
-    await assert.rejects(fixture.fetchBytes('local'), error => error.name === 'TypeError');
-    assert.deepStrictEqual([fixture.warnings, fixture.errors, fixture.writes], [[], [], []]);
+    await assert.rejects(fixture.fetchBytes('local'), /Not authenticated/);
+    assert.deepStrictEqual(fixture.warnings, [['Google Photos Service: Failed to read local cached file; falling back to fetch.']]);
+    assert.deepStrictEqual([fixture.errors, fixture.writes], [[], []]);
   }));
 });
 
@@ -1548,7 +1547,7 @@ assertAsyncTest('Google Photos local-byte warning failures preserve catch and re
   });
   await assert.rejects(fixture.fetchBytes('local'), /Not authenticated/);
   assert.strictEqual(attempts, 2);
-  assert.strictEqual(fixture.warnings[0][1], failure.message);
+  assert.deepStrictEqual(fixture.warnings[0], ['Google Photos Service: Failed to read local cached file; falling back to fetch.']);
 });
 
 assertTest('Google Photos candidate preparation documents ordering, exact uniqueness, and failure boundaries', () => {
@@ -1685,7 +1684,7 @@ assertAsyncTest('Google Photos candidate preparation handles Picker listing and 
     });
     await fixture.fetchBytes('photo');
     assert.deepStrictEqual(events, ['picker', ...(mode === 'persistence' ? ['persist'] : []), 'warn', 'content']);
-    assert.strictEqual(fixture.warnings[0][1], mode === 'listing' ? 'Google Picker media listing failed.' : failure.message);
+    assert.deepStrictEqual(fixture.warnings[0], ['Google Photos Service: Failed to refresh cached Picker item.']);
     assert.strictEqual(fixture.errors.length, mode === 'listing' ? 1 : 0);
   }));
 });

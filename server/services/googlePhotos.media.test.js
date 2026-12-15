@@ -255,6 +255,53 @@ async function proxyServer(t,f,{routeSource,googleRedirectUri='http://127.0.0.1:
     });request.once('error',reject);
   });
 }
+test('media-refresh diagnostics omit private IDs and exception details',async t=>{
+  const id='PRIVATE_MEDIA_FIXTURE',session='PRIVATE_SESSION_FIXTURE',detail='PRIVATE_DETAIL_FIXTURE';
+  const failure=new Error(detail), response={ok:true,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes};
+  const diagnostics=f=>JSON.stringify([...f.logs,...f.warnings,...f.errors]);
+  const privateValues=new RegExp([id,session,detail].join('|'));
+  const seed=(f,extra={})=>fs.writeFileSync(f.cache,JSON.stringify([{
+    id,googleBaseUrl:'https://lh3.googleusercontent.com/fixture',googleBaseUrlFetchedAt:Date.now(),mimeType:'image/jpeg',...extra
+  }]));
+  await t.test('provider failure retains the original rejection',async t=>{
+    const f=fixture(t,{fetchImpl:async()=>{throw failure;}});
+    await assert.rejects(f.refreshMediaItemUrl(id),error=>error===failure);
+    assert.match(diagnostics(f),/refresh/i);assert.doesNotMatch(diagnostics(f),privateValues);
+    await Promise.all([null,undefined].map(async value=>{
+      const missing=fixture(t,{fetchImpl:async()=>{throw value;}});
+      await assert.rejects(missing.refreshMediaItemUrl(id),error=>error===value);
+      assert.doesNotMatch(diagnostics(missing),privateValues);
+    }));
+  });
+  await t.test('empty local file still falls back to content',async t=>{
+    const f=fixture(t,{fetchImpl:async()=>response});seed(f);
+    fs.writeFileSync(path.join(f.media,id+'.jpg'),'');
+    assert.deepEqual((await f.fetchMediaItemBytes(id)).buffer,bytes);
+    assert.match(diagnostics(f),/empty/i);assert.doesNotMatch(diagnostics(f),privateValues);
+  });
+  await t.test('local read failure still falls back to content',async t=>{
+    await Promise.all([failure,null,undefined].map(async value=>{
+      const f=fixture(t,{fetchImpl:async()=>response,ioEffects:{readFileSync:(perform,file)=>{
+        if(typeof file==='number')throw value;
+        return perform();
+      }}});
+      seed(f);fs.writeFileSync(path.join(f.media,id+'.jpg'),'local bytes');
+      assert.deepEqual((await f.fetchMediaItemBytes(id)).buffer,bytes);
+      assert.match(diagnostics(f),/read/i);assert.doesNotMatch(diagnostics(f),privateValues);
+    }));
+  });
+  await t.test('failed Picker refresh still tries the existing source',async t=>{
+    const f=fixture(t,{fetchImpl:async url=>{
+      if(String(url).startsWith('https://photospicker.googleapis.com/'))throw failure;
+      return response;
+    }});
+    seed(f,{googlePickerSessionId:session,googleBaseUrlFetchedAt:1});
+    assert.deepEqual((await f.fetchMediaItemBytes(id)).buffer,bytes);
+    assert.equal(f.calls.length,2);
+    assert.match(diagnostics(f),/refresh/i);assert.doesNotMatch(diagnostics(f),privateValues);
+  });
+});
+
 test('photo feed GET leaves the Google cache untouched while returning the same visible rows',async t=>{
   const f=fixture(t);
   const rows=[{id:'STALE',rating:9,loved:true},{id:'MOCK_visible',url:'legacy',rating:8}];
