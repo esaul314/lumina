@@ -3343,62 +3343,90 @@ test('manual deletion preserves a feed selected for restart during a temporary c
   assert.equal(response.status, 200, 'missing restart file permits deletion');
 });
 
-test('restored manual feed and source metadata reconstruct the saved playback selection', async t => {
+test('restored mixed manual feed reconstructs playback without substituting missing sources', async t => {
   const os = require('node:os'), { randomUUID } = require('node:crypto');
   const { DatabaseSync, backup } = require('node:sqlite');
   const { openPrivateManualFeedStore } = require('./services/manualFeedStore.js');
   const { createManualFeedService } = require('./services/manualFeedService.js');
   const { loadActiveCategories } = require('./config/activeCategories.js');
+  const { loadCollectionsSnapshot } = require('./config/collectionsCodec.js');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-app-restore-'));
   const live = path.join(root, 'live'), restored = path.join(root, 'restored');
   fs.mkdirSync(live, { mode: 0o700 }); fs.mkdirSync(restored, { mode: 0o700 });
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let app;
+  t.after(async () => { await app?.stopServer(); fs.rmSync(root, { recursive: true, force: true }); });
   const photo = (id, rating) => ({ id, url: `/api/google-photos/media/${id}?w=2560`, rating });
-  const liveMetadata = path.join(live, 'google.json'), restoredMetadata = path.join(restored, 'google.json');
-  const liveSelection = path.join(live, 'selection.json'), restoredSelection = path.join(restored, 'selection.json');
+  const files = name => ({ live:path.join(live,name), restored:path.join(restored,name) });
+  const metadata = files('google.json'), selection = files('selection.json'), collections = files('collections.json');
   const rows = [photo('fixture-one', 8), photo('fixture-two', 6)];
-  fs.writeFileSync(liveMetadata, JSON.stringify(rows), { mode: 0o600 });
+  const local = { localReferenceId:randomUUID(), url:'https://images.example.test/local', title:'Local fixture', rating:9 };
+  const localSnapshot = { feeds:{ A:[local] } };
+  fs.writeFileSync(metadata.live, JSON.stringify(rows), { mode: 0o600 });
+  fs.writeFileSync(collections.live, JSON.stringify(localSnapshot), { mode: 0o600 });
   const store = openPrivateManualFeedStore(live);
   t.after(() => store.close());
-  const service = createManualFeedService({ store, observeOwners: () => ({
-    local: { status: 'available', collections: { A: [] } },
-    google: { status: 'available', items: JSON.parse(fs.readFileSync(liveMetadata, 'utf8')) }
+  const service = createManualFeedService({ store, confirmLocalCollection:()=>true, observeOwners: () => ({
+    local: { status:'available', collections:JSON.parse(fs.readFileSync(collections.live, 'utf8')).feeds },
+    google: { status:'available', items:JSON.parse(fs.readFileSync(metadata.live, 'utf8')) }
   }) });
-  const input = { requestId: randomUUID(), name: 'Restore fixture',
-    members: rows.map(({ id }) => ({ source: 'google', id })) };
+  const members = [{source:'google',id:rows[0].id}, {source:'local',id:local.localReferenceId}, {source:'google',id:rows[1].id}];
+  const input = { requestId:randomUUID(), name:'Restore fixture', members };
   const feed = service.create({...input, expected:service.preview(input).revision});
   service.setPlaybackControl(feed.id, true, service.readPlaybackControl(feed.id).revision);
   const category = `manual:${feed.id}`;
-  fs.writeFileSync(liveSelection, JSON.stringify({ categories: [category] }), { mode: 0o600 });
+  fs.writeFileSync(selection.live, JSON.stringify({ categories:[category] }), { mode: 0o600 });
   store.close();
 
   // Snapshot only after this fixture's writer has stopped; do not copy a live WAL.
-  fs.copyFileSync(liveMetadata, restoredMetadata); fs.copyFileSync(liveSelection, restoredSelection);
+  [metadata,selection,collections].forEach(({live:source,restored:target})=>fs.copyFileSync(source,target));
   const source = new DatabaseSync(path.join(live, 'manual-feeds.sqlite3'), { readOnly: true });
   try {
     const target = path.join(restored, 'manual-feeds.sqlite3');
     fs.closeSync(fs.openSync(target, 'wx', 0o600));
     await backup(source, target);
   } finally { source.close(); }
-  fs.writeFileSync(liveMetadata, JSON.stringify([photo('later', 2)]));
+  fs.writeFileSync(metadata.live, JSON.stringify([photo('later', 2)]));
+  fs.writeFileSync(collections.live, JSON.stringify({feeds:{A:[{...local,rating:1}]}}));
 
-  const build = () => appFixture('production', { realPlayback: true,
-    extraEnv: { LUMINA_MANUAL_FEEDS_DIR: restored, LUMINA_WRITER_LOCK_FILE: '/fixture/owner.lock' },
-    activeCategoriesLoader: options => loadActiveCategories({ ...options, path: restoredSelection }),
-    googleIdentityReader: () => JSON.parse(fs.readFileSync(restoredMetadata, 'utf8'))
+  const build = () => appFixture('production', { realPlayback:true, realTransport:true, realApp:true, port:0,
+    extraEnv:{ LUMINA_MANUAL_FEEDS_DIR:restored, LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock' },
+    snapshotLoader:options=>loadCollectionsSnapshot({...options,jsonPath:collections.restored}),
+    activeCategoriesLoader:options=>loadActiveCategories({...options,path:selection.restored}),
+    googleIdentityReader:()=>JSON.parse(fs.readFileSync(metadata.restored, 'utf8'))
   }).exports.createApplication();
-  let app = build();
-  assert.equal(app.screensaverState.currentCategory, category);
-  assert.deepEqual(app.screensaverState.photosList.map(({ id, rating }) => ({ id, rating })), rows.map(({ id, rating }) => ({ id, rating })));
-  assert.equal(app.screensaverState.activePhoto.id, 'fixture-one');
+  const inspect = async expected => {
+    app = build();
+    await new Promise(resolve=>app.server.listen(0,resolve));
+    assert.equal(app.screensaverState.currentCategory, category);
+    const root = `http://127.0.0.1:${app.server.address().port}`;
+    const response = await fetch(`${root}/api/admin/manual-feeds/${feed.id}`, {headers:{Origin:root}});
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).members.map(({status})=>status), expected);
+    return app.screensaverState;
+  };
+  let state = await inspect(['resolved','resolved','resolved']);
+  assert.deepEqual(state.photosList.map(row=>({key:row.localReferenceId??row.id,rating:row.rating})), [
+    {key:rows[0].id,rating:8}, {key:local.localReferenceId,rating:9}, {key:rows[1].id,rating:6}
+  ]);
+  assert.equal(state.activePhoto.id, 'fixture-one');
   await app.stopServer();
-  assert.equal(JSON.parse(fs.readFileSync(liveMetadata, 'utf8'))[0].id, 'later');
+  assert.equal(JSON.parse(fs.readFileSync(metadata.live, 'utf8'))[0].id, 'later');
+  assert.equal(JSON.parse(fs.readFileSync(collections.live, 'utf8')).feeds.A[0].rating, 1);
 
-  fs.writeFileSync(restoredMetadata, JSON.stringify([photo('unrelated', 9)]));
-  app = build();
-  assert.equal(app.screensaverState.currentCategory, category);
-  assert.deepEqual(app.screensaverState.photosList, []);
-  assert.equal(app.screensaverState.activePhoto, null, 'mismatched source cannot substitute an image');
+  // The same URL without its restored reference must not stand in for that member.
+  const missing = structuredClone(localSnapshot);delete missing.feeds.A[0].localReferenceId;
+  fs.writeFileSync(collections.restored, JSON.stringify(missing));
+  state = await inspect(['resolved','missing','resolved']);
+  assert.deepEqual(state.photosList, []);
+  assert.equal(state.activePhoto, null, 'missing local reference cannot substitute its old URL');
+  await app.stopServer();
+
+  fs.writeFileSync(collections.restored, JSON.stringify(localSnapshot));
+  const unrelated = {...photo('unrelated', 9), url:rows[0].url};
+  fs.writeFileSync(metadata.restored, JSON.stringify([unrelated]));
+  state = await inspect(['missing','resolved','missing']);
+  assert.deepEqual(state.photosList, []);
+  assert.equal(state.activePhoto, null, 'mismatched Google source cannot substitute an image');
   await app.stopServer();
 });
 
