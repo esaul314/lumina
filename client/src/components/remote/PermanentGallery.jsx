@@ -185,6 +185,12 @@ const exclusionOptions = [['all','Any exclusion state'],['any','Any known exclus
 const quickRatingCue = entry => entry?.uncertain ? 'unconfirmed'
   : entry?.latest ? 'conflict' : entry && Object.keys(entry.draft).length ? 'unsaved' : '';
 const quickRatingScore = photo => photo.scoreState === 'scored' ? String(photo.savedScore) : 'Rate';
+const emptyGalleryMessage = (total, scope) => {
+  if (total) return 'No images match this search.';
+  if (scope === 'permanent') return 'No permanent images yet. Include an image in the Permanent collection to see it here.';
+  if (scope === 'slideshow') return 'No image links in this slideshow snapshot.';
+  return 'This stored collection is empty.';
+};
 
 function GalleryBrowser({ commentSession, curationSession, recoverySession, recoveryPending, scopeRequest, selectedCategories, onPlayManual, onStopManual, fallbackCategory }) {
   const [request, setRequest] = useState({ page: 1, focus: Boolean(scopeRequest), scope: scopeRequest?.scope ?? 'permanent', ...defaultQuery, ...(scopeRequest?.source ? {source:scopeRequest.source} : {}) });
@@ -590,6 +596,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
       {otherScopeOnPage && <small>Matching URLs may have been selected in a different library; check the cards below.</small>}
       {selection.notice && <div role="status" className="gallery-selection-notice">{selection.notice}</div>}
     </section>
+    {readyPage && page.scope === 'slideshow' && <p>This slideshow list is a snapshot and may change between reads. To add images to a saved feed, select them in their source library.</p>}
     <div className="gallery-results-heading">
       <h3 ref={heading} tabIndex={-1} aria-label="Gallery results">Photos</h3>
       {page && !unavailable && <p role={busy ? undefined : 'status'}>{busy && `Previous results · ${resultScope} · `}{page.total} images · {page.matching ?? page.total} matching · Page {page.page} of {page.pages}</p>}
@@ -607,7 +614,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
         ? manualScopeMessage
         : 'Collection unavailable. It may have been renamed, deleted or contain invalid data. Choose another library or retry.'}</p>
         : page.status === 'unknown' ? !busy && <p>Google cache availability unknown. No retained rows are known; this does not establish an empty or connected provider.</p>
-        : (page.matching ?? page.total) === 0 ? !busy && <p>{page.total ? 'No images match this search.' : request.scope === 'permanent' ? 'No permanent images yet. Include an image in the Permanent collection to see it here.' : 'This stored collection is empty.'}</p> : <>
+        : (page.matching ?? page.total) === 0 ? !busy && <p>{emptyGalleryMessage(page.total, request.scope)}</p> : <>
         <ul className="permanent-gallery-grid" aria-label="Gallery thumbnails">
           {page.photos.map((photo, index) => {
             const entry=findCurationEntry(curationSession[0],photo.url);

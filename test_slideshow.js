@@ -9749,6 +9749,7 @@ async function runScopedGallery(browser) {
     remote.on('request', request => {
       if (new URL(request.url()).pathname.startsWith('/api/') && !['GET', 'HEAD'].includes(request.method())) apiWrites.push(request.method());
     });
+    await remote.route('**/api/admin/manual-feeds', route => route.fulfill({json:{capability:'manual-feeds-v1',feeds:[],complete:true}}));
     try {
       await remote.setViewportSize({ width: 320, height: 900 });
       await remote.goto(fixture.url + '/?mode=remote');
@@ -9762,6 +9763,24 @@ async function runScopedGallery(browser) {
       await expect(gallery.getByRole('checkbox', { name: 'Select a' })).toBeVisible();
       await expect(gallery.getByRole('heading', { name: 'Gallery results' })).toBeFocused();
       await gallery.getByRole('checkbox', { name: 'Select a' }).check();
+      await scope.selectOption('slideshow');
+      await expect(gallery).toContainText('This slideshow list is a snapshot');
+      await expect(gallery.locator('.gallery-results-heading')).toContainText('4 images · 4 matching');
+      await expect(gallery.getByRole('checkbox', { name: 'Select a' })).toBeChecked();
+      await expect(gallery.getByText(/Selected from Fixture/)).toBeVisible();
+      await gallery.getByRole('checkbox', { name: 'Select b', exact: true }).check();
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('2 selected');
+      await gallery.getByRole('button', {name:'Review selection',exact:true}).click();
+      await expect(gallery.getByRole('button', {name:'Preview manual feed',exact:true})).toBeDisabled();
+      await gallery.getByRole('button', {name:'Back to photos',exact:true}).click();
+      await gallery.getByRole('checkbox', { name: 'Select b', exact: true }).uncheck();
+      const playback = fixture.state.photosList;
+      try {
+        fixture.state.photosList = [{url:' '}];
+        await openGalleryOptions(gallery);
+        await gallery.getByRole('button', {name:'Refresh collection',exact:true}).click();
+        await expect(gallery).toContainText('No image links in this slideshow snapshot.');
+      } finally { fixture.state.photosList = playback; }
       await remote.getByRole('button', { name: 'Browse Empty & More gallery', exact: true }).click();
       await expect(scope).toHaveValue('local:Empty & More');
       await expect(gallery).toContainText('This stored collection is empty');
@@ -9867,7 +9886,8 @@ async function runScopedGallery(browser) {
       await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
       await remote.getByRole('button',{name:'Gallery',exact:true}).click();
       const gallery=remote.locator('.permanent-gallery'),scope=gallery.getByLabel('Library'),query=gallery.getByRole('searchbox',{name:'Search images',exact:true});
-      await expect(scope.locator('option')).toHaveCount(6);
+      await expect(scope.locator('option')).toHaveCount(7);
+      await expect(scope.locator('option[value="slideshow"]')).toHaveText('Current slideshow · snapshot');
       await scope.selectOption('local:Google Photos');
       await expect(gallery.locator('p[role="status"]')).toContainText('1500 images');
       await expect(gallery.locator('li')).toHaveCount(24);
