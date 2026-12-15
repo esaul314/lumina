@@ -10552,6 +10552,75 @@ async function runGalleryBatchRating(browser) {
       await batch.getByRole('button',{name:'Save recovery report'}).click();
       const stored=await remote.evaluate(()=>sessionStorage.getItem('lumina.batchRecovery.v1'));
       assert.ok(stored && !stored.includes('expected') && !stored.includes('revision'), 'recovery report excludes write tokens');
+      const downloadEvent=remote.waitForEvent('download');
+      await batch.getByRole('button',{name:'Download report file'}).click();
+      const download=await downloadEvent, downloaded=fs.readFileSync(await download.path());
+      assert.equal(download.suggestedFilename(),'lumina-batch-recovery.json');
+      assert.deepEqual(JSON.parse(downloaded.toString()),JSON.parse(stored),'download is the same point-in-time report');
+      const reopened=await page.context().newPage();
+      try {
+        let fileWrites=0;
+        reopened.on('request',request=>{if(request.method()==='PATCH' && new URL(request.url()).pathname==='/api/admin/photo-curation') fileWrites++;});
+        await reopened.goto(fixture.url+'/?mode=remote');
+        await reopened.getByRole('button',{name:'Image Feeds',exact:true}).click();
+        await reopened.getByRole('button',{name:'Gallery',exact:true}).click();
+        const fileGallery=reopened.locator('.permanent-gallery'), fileBatch=fileGallery.locator('.gallery-batch-rating');
+        await fileGallery.getByLabel('Library').selectOption('local:Fixture');
+        await fileGallery.getByRole('checkbox',{name:'Select p1',exact:true}).check();
+        await fileGallery.getByRole('button',{name:'Review selection',exact:true}).click();
+        await fileBatch.locator('summary').click();
+        assert.equal(await reopened.evaluate(()=>sessionStorage.getItem('lumina.batchRecovery.v1')),null,'new tab has no saved report');
+        const reportFile=fileBatch.getByLabel('Open recovery report file');
+        await fileBatch.getByLabel('Batch score').selectOption('2');
+        await fileBatch.getByRole('button',{name:'Review selected ratings'}).click();
+        await expect(fileBatch.getByRole('listitem').filter({hasText:'p1 ·'})).toContainText('Ready');
+        await reportFile.setInputFiles({name:'invalid.json',mimeType:'application/json',buffer:Buffer.from('{invalid')});
+        await expect(fileBatch.getByRole('alert')).toContainText('unavailable or invalid');
+        await reopened.evaluate(report=>sessionStorage.setItem('lumina.batchRecovery.v1',report),stored);
+        reopened.once('dialog',dialog=>dialog.dismiss());
+        await fileBatch.getByRole('button',{name:'Load recovery report'}).click();
+        await expect(fileBatch.getByRole('alert')).toContainText('Current review kept');
+        reopened.once('dialog',dialog=>dialog.dismiss());
+        await reportFile.setInputFiles({name:'recovery.json',mimeType:'application/json',buffer:downloaded});
+        await expect(fileBatch.getByRole('alert')).toContainText('Current review kept');
+        await expect(fileBatch.getByRole('listitem').filter({hasText:'p1 ·'})).toContainText('Ready');
+        reopened.once('dialog',dialog=>dialog.accept());
+        await reportFile.setInputFiles({name:'recovery.json',mimeType:'application/json',buffer:downloaded});
+        await expect(fileBatch.getByText(/Recovery mode: reviewing 3 images/)).toBeVisible();
+        await expect(fileBatch.getByRole('listitem').filter({hasText:'p1 ·'})).toContainText('Previously reported saved');
+        await expect(fileBatch.getByRole('listitem').filter({hasText:'p2 ·'})).toContainText('Previous save unconfirmed');
+        await expect(fileBatch.getByRole('button',{name:'Review remaining items'})).toBeEnabled();
+        assert.equal(fileWrites,0,'opening a file never replays edits');
+        await fileBatch.getByRole('button',{name:'Return to current selection'}).click();
+        const newer={...JSON.parse(stored),target:{field:'rating',value:'3'}};
+        await reopened.evaluate(({first,second})=>{
+          window.__reportReads=[];
+          File.prototype.text=function(){const name=this.name;return new Promise(resolve=>{
+            window.__reportReads.push(()=>resolve(name==='first.json' ? first : second));
+          });};
+        },{first:downloaded.toString(),second:JSON.stringify(newer)});
+        await reportFile.setInputFiles({name:'first.json',mimeType:'application/json',buffer:downloaded});
+        await reportFile.setInputFiles({name:'second.json',mimeType:'application/json',buffer:downloaded});
+        await expect.poll(()=>reopened.evaluate(()=>window.__reportReads.length)).toBe(2);
+        await reopened.evaluate(()=>window.__reportReads[0]());
+        await expect(fileBatch.getByText(/Recovery mode:/)).toHaveCount(0);
+        await reopened.evaluate(()=>window.__reportReads[1]());
+        await expect(fileBatch.getByLabel('Batch score')).toHaveValue('3');
+        await fileBatch.getByRole('button',{name:'Return to current selection'}).click();
+        await reopened.evaluate(text=>{
+          File.prototype.text=function(){return new Promise(resolve=>{window.__releaseReportFile=()=>resolve(text);});};
+        },downloaded.toString());
+        await reportFile.setInputFiles({name:'delayed.json',mimeType:'application/json',buffer:downloaded});
+        await expect.poll(()=>reopened.evaluate(()=>typeof window.__releaseReportFile)).toBe('function');
+        const alternate={...JSON.parse(stored),target:{field:'rating',value:'2'}};
+        await reopened.evaluate(report=>sessionStorage.setItem('lumina.batchRecovery.v1',JSON.stringify(report)),alternate);
+        await fileBatch.getByRole('button',{name:'Load recovery report'}).click();
+        await expect(fileBatch.getByLabel('Batch score')).toHaveValue('2');
+        await reopened.evaluate(()=>window.__releaseReportFile());
+        await expect(fileBatch.getByRole('alert')).toContainText('review changed');
+        await expect(fileBatch.getByLabel('Batch score')).toHaveValue('2');
+        assert.equal(fileWrites,0,'a delayed file cannot replay or replace another review');
+      } finally { await reopened.close(); await download.delete(); }
       const retryWrites=[];
       await remote.route('**/api/admin/photo-curation',route=>{
         if(route.request().method()==='PATCH') retryWrites.push(route.request().postDataJSON().url);

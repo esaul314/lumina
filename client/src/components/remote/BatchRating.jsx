@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { getPhotoCuration, setPhotoCuration } from '../../api/luminaClient.js';
-import { decodeRecoveryReport, encodeRecoveryReport, recoveryKey, reportOutcome } from '../../state/batchRecovery.js';
+import { decodeRecoveryReport, encodeRecoveryReport, MAX_RECOVERY_REPORT_LENGTH, recoveryKey, reportOutcome } from '../../state/batchRecovery.js';
 import { curationBusy, curationSavedValue, findCurationEntry, readCurationResult } from '../../state/permanentGallery.js';
 
 const LIMIT = 20;
@@ -72,7 +72,7 @@ export default function BatchRating({items: selection, session, active, onUpdate
   const [membership, setMembership] = useState('');
   const value = field === 'rating' ? score : membership;
   const [view, setView] = useState(null);
-  const viewRef = useRef(null), entriesRef = useRef(entries), itemsRef = useRef(items), mounted = useRef(true), stop = useRef(false), busy = useRef(false);
+  const viewRef = useRef(null), entriesRef = useRef(entries), itemsRef = useRef(items), mounted = useRef(true), stop = useRef(false), busy = useRef(false), fileRead = useRef(0);
   entriesRef.current = entries; itemsRef.current = items;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; stop.current = true; }; }, []);
   useEffect(() => { if (!active) stop.current = true; }, [active]);
@@ -158,16 +158,50 @@ export default function BatchRating({items: selection, session, active, onUpdate
       setStorageNotice(existing === null ? 'Recovery report saved in this browser tab.' : 'Recovery report replaced in this browser tab.');
     } catch (error) { setStorageNotice(error.message || 'Browser storage unavailable.'); }
   };
+  const openReport = encoded => {
+    const report=decodeRecoveryReport(encoded), previous=viewRef.current;
+    if (busy.current || previous?.target) return;
+    if (previous && !window.confirm('Replace the current review? Its reviewed results will be discarded; opening a report does not edit photos.')) {
+      setStorageNotice('Current review kept.'); return;
+    }
+    if (busy.current || viewRef.current !== previous) {
+      setStorageNotice('The review changed; the report was not opened.'); return;
+    }
+    const rows=report.rows.map(({url,title,outcome})=>({url,title,status:outcome === 'saved' ? 'reported' : 'needs-review',previousOutcome:outcome}));
+    setRecovered(rows.map(({url,title})=>({url,title})));
+    setField(report.target.field);
+    if (report.target.field === 'rating') setScore(report.target.value); else setMembership(report.target.value);
+    update({phase:'stopped',key:selectionKey(rows),target:report.target,rows});
+    setStorageNotice('Report loaded. Re-review remaining items before applying; earlier results are historical.');
+  };
   const loadReport = () => {
+    try { openReport(sessionStorage.getItem(recoveryKey)); }
+    catch { setStorageNotice('Recovery report unavailable or invalid.'); }
+  };
+  const openReportFile = async event => {
+    const file=event.currentTarget.files?.[0], previous=viewRef.current;
+    event.currentTarget.value='';
+    if (!file || busy.current || previous?.target) return;
+    const request=++fileRead.current;
     try {
-      const report=decodeRecoveryReport(sessionStorage.getItem(recoveryKey));
-      const rows=report.rows.map(({url,title,outcome})=>({url,title,status:outcome === 'saved' ? 'reported' : 'needs-review',previousOutcome:outcome}));
-      setRecovered(rows.map(({url,title})=>({url,title})));
-      setField(report.target.field);
-      if (report.target.field === 'rating') setScore(report.target.value); else setMembership(report.target.value);
-      update({phase:'stopped',key:selectionKey(rows),target:report.target,rows});
-      setStorageNotice('Report loaded. Re-review remaining items before applying; earlier results are historical.');
-    } catch { setStorageNotice('Recovery report unavailable or invalid.'); }
+      // UTF-8 files can use more bytes than the decoder's UTF-16 length bound.
+      if (file.size > MAX_RECOVERY_REPORT_LENGTH * 4) throw new Error('Report is too large.');
+      const encoded=await file.text();
+      if (!mounted.current || request !== fileRead.current) return;
+      if (busy.current || viewRef.current !== previous) {
+        setStorageNotice('The review changed; the report file was not opened.'); return;
+      }
+      openReport(encoded);
+    } catch { if (mounted.current && request === fileRead.current) setStorageNotice('Recovery report unavailable or invalid.'); }
+  };
+  const downloadReport = () => {
+    let objectUrl;
+    try {
+      objectUrl=URL.createObjectURL(new Blob([encodeRecoveryReport(viewRef.current)],{type:'application/json'}));
+      Object.assign(document.createElement('a'),{href:objectUrl,download:'lumina-batch-recovery.json'}).click();
+      setStorageNotice('Download requested. Keep the report file private.');
+    } catch { setStorageNotice('Recovery report could not be downloaded.'); }
+    finally { if (objectUrl) setTimeout(()=>URL.revokeObjectURL(objectUrl),1000); }
   };
   const clearReport = () => {
     try { sessionStorage.removeItem(recoveryKey); setStorageNotice('Recovery report cleared.'); }
@@ -182,9 +216,10 @@ export default function BatchRating({items: selection, session, active, onUpdate
     <summary onClick={event => { if (event.currentTarget.parentElement.open) stop.current = true; }}>Curate selected local images</summary>
     <p>Review up to {LIMIT} selected images before applying one change. Each save updates every matching local copy; Google and mixed owners stay read-only. Score 1 bans playback. Removing permanent membership does not delete photos or ratings.</p>
     <p>Changes are separate, not atomic. There is no Undo for these changes. Stop or leaving this review prevents further requests after the current one. An in-flight save may finish; closing Gallery discards this report. Re-review unconfirmed saves before retrying.</p>
-    <p>Optional recovery stores image URLs and titles in this browser tab, readable by same-origin scripts. It can survive a reload, not necessarily closing the tab. The report is a snapshot and does not update automatically. Saving again asks before replacing it. Clear it on shared devices. Loading never saves changes.</p>
+    <p>Optional recovery stores image URLs and titles in this browser tab, readable by same-origin scripts. It can survive a reload, not necessarily closing the tab. The report is a snapshot and does not update automatically. Saving again asks before replacing it. Clear it on shared devices. A downloaded report also contains these private links and titles; keep the file private. Opening a report never saves changes.</p>
     <button type="button" disabled={running || Boolean(view?.target)} onClick={loadReport}>Load recovery report</button>
     <button type="button" disabled={running} onClick={clearReport}>Clear recovery report</button>
+    <label>Open recovery report file <input type="file" accept=".json,application/json" disabled={running || Boolean(view?.target)} onChange={openReportFile} /></label>
     {recovered && <><p>Recovery mode: reviewing {recovered.length} images from the saved report, not the current Gallery selection. Return to the current selection to start a different batch.</p><button type="button" disabled={running} onClick={()=>{setRecovered(null);update(null);}}>Return to current selection</button></>}
     {storageNotice && <p role="alert">{storageNotice}</p>}
     <label>Field <select aria-label="Batch field" value={field} disabled={running || Boolean(recovered)} onChange={event=>{setField(event.target.value);update(null);}}>
@@ -201,7 +236,10 @@ export default function BatchRating({items: selection, session, active, onUpdate
     {view && <>
       <p role="status">{batchMessage(view, changed(view.key))}</p>
       <ol>{view.rows.map(row=><li key={row.url}>{row.title} · {batchRowLabel(row, view.phase, field)}</li>)}</ol>
-      {['applying','done','stopped'].includes(view.phase) && view.target && <button type="button" onClick={saveReport}>Save recovery report</button>}
+      {['applying','done','stopped'].includes(view.phase) && view.target && <>
+        <button type="button" onClick={saveReport}>Save recovery report</button>
+        <button type="button" onClick={downloadReport}>Download report file</button>
+      </>}
       {canReviewRemaining && <button type="button" onClick={()=>review(true)}>Review remaining items</button>}
       {running ? <button type="button" onClick={()=>{stop.current=true;}}>Stop after current request</button>
         : <button type="button" disabled={!ready || !validValue(field,value) || !view.rows.some(row=>row.status==='ready')} onClick={apply}>{field === 'rating' ? 'Apply reviewed score' : 'Apply reviewed membership'}</button>}
