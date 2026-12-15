@@ -241,6 +241,34 @@ justify another layer. Their admission and I/O boundaries should be simplified
 when a concrete duplicate can be removed without hiding ownership or failure
 semantics. A later change removed unreachable socket acknowledgement code; existing socket and consent tests covered that cleanup.
 
+### Source-backed sweep through 1.1.221
+
+This bounded comparison through release 1.1.221 covered Gallery, Picker review,
+requester snapshot recovery, manual-feed, private-comment and batch-report boundaries; it
+is not a full repository audit or a real-provider/physical-display test.
+
+The reviewed Google Picker is opened in the browser after server admission, and
+authorization also navigates the browser to Google. The container view now
+shows that existing direct browser-to-Google relationship; the daemon still owns
+authenticated source operations and its cache/media. In unconfigured manual-feed
+mode reviewed batch publication requires explicit acknowledgement that dormant
+feed references cannot be checked; this is not proof of account ownership.
+
+Gallery projects the current in-memory slideshow list through the existing
+bounded read route. A list snapshot is neither durable source identity nor a
+promise of playback. Requester-only socket snapshots reuse the existing public
+projection and request marker; they do not add a second state owner or guarantee
+global ordering. Private comments remain in the existing collections JSON.
+Optional batch recovery reports live in browser session storage and may contain
+image URLs and titles. Loading a report never replays edits; remaining or
+unconfirmed items require re-review, while reported saves are historical.
+
+These uses fit the existing transport-to-core/state and persistence edges.
+SQLite feed admission, JSON/cache replacement and runtime state are not one
+cross-file transaction; independent or older writers remain outside the
+cooperating-writer boundary. No new service, registry or runtime layer is
+justified. The socket registration cleanup was delivered in 1.1.219.
+
 ## Repeat the source-backed sweep
 
 Revisit the source, ownership, effects and failure paths against this record and
@@ -259,24 +287,27 @@ Update current and target views when a bridge slice is accepted. Routine leaf
 features that do not change a boundary need no new diagram or history entry.
 Keep this README as the rationale/source map; the companion owns task ordering.
 
-Validated with official Structurizr CLI 2025.11.09 (Java model 5.0.2), existing
-Java 25 and Graphviz 15.1.1. The release asset's published SHA-256 was verified;
-tool staging was disposable, not added to application dependencies. CLI export is
-local; no source/model is submitted to a diagram hosting service.
+Validated with the current official Structurizr 2026.09.19 WAR, PlantUML
+1.2026.10, Java 25 and Graphviz 15.1.1. The former standalone Structurizr CLI
+repository is archived. Use locally obtained, trusted tool releases; rendering
+is local and does not submit the model to a diagram hosting service.
 
-From the repository root, using an already available Structurizr CLI and Graphviz:
+From the repository root, set `STRUCTURIZR_WAR`, `PLANTUML_JAR` and a
+disposable `ARCH_OUTPUT` directory, then run:
 
 ```sh
-structurizr.sh validate -workspace docs/architecture/workspace.dsl
-structurizr.sh export -workspace docs/architecture/workspace.dsl -format dot -output "$ARCH_OUTPUT"
-# For each generated structurizr-<view>.dot:
-dot -Tsvg "$ARCH_OUTPUT/structurizr-context.dot" -o docs/architecture/diagrams/context.svg
+java -jar "$STRUCTURIZR_WAR" validate -workspace docs/architecture/workspace.dsl
+java -jar "$STRUCTURIZR_WAR" export -workspace docs/architecture/workspace.dsl -format plantuml -output "$ARCH_OUTPUT"
+for view in context containers current-components target-components; do
+  java -jar "$PLANTUML_JAR" -tsvg "$ARCH_OUTPUT/structurizr-$view.puml"
+  cp "$ARCH_OUTPUT/structurizr-$view.svg" "docs/architecture/diagrams/$view.svg"
+done
 ```
 
-ARCH_OUTPUT is a disposable directory, not another source checkout. Repeat the
-last command for containers, current-components and target-components. The DSL
-has no remote includes, plugins, scripts or hosted themes. Rendered exports are
-read-only derivatives. Parser validity does not replace source-map review.
+`ARCH_OUTPUT` is disposable, not another source checkout. The DSL and generated
+PlantUML have no remote includes, plugins, scripts or hosted themes. Rendered
+exports are read-only derivatives. Parser validity does not replace source-map
+review.
 
 
 ## Qualified bridge boundary

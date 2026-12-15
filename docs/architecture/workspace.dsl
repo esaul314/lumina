@@ -9,9 +9,11 @@ workspace "Lumina architecture" "Current and reference responsibility views; not
         vision = softwareSystem "Optional vision endpoint" "Configured enrichment; may be unavailable."
         google = softwareSystem "Google Photos" "Optional authenticated collection and signed media."
         lumina = softwareSystem "Lumina" "Ambient display and exemplar functional/declarative application." {
+            tags "Boundary owner"
             !docs .
             web = container "Web UI" "One bundle with TV and remote roles; browser-local transient effects." "React / Chromium or remote browser"
             daemon = container "Daemon" "One native service; current and target components below are alternative views." "Node.js / Express / Socket.IO" {
+                tags "Boundary owner"
                 boot = component "Explicit composition and lifecycle" "server/app.js; one lazy default facade; explicit idempotent start and unconditional retryable terminal disposal; native service owns restart." "CommonJS" "Current"
                 transport = component "REST and socket adapters" "server/routes.js; server/sockets.js. Commands plus source-specific endpoints." "Express / Socket.IO" "Current"
                 dispatch = component "Command/effect shell" "dispatch.js plus snapshot apply/replace/sync helpers; mutates state, runs ordered effects and writers." "JavaScript" "Current"
@@ -46,6 +48,7 @@ workspace "Lumina architecture" "Current and reference responsibility views; not
         user -> web "Uses TV or remote role" "Browser interaction"
         web -> daemon "REST mutations/queries; Socket.IO live events" "HTTP / WebSocket"
         web -> images "Loads media" "HTTP(S)"
+        web -> google "Opens authorization and Picker" "Browser navigation / HTTPS"
         daemon -> json "Read / merge / replace; single-writer boundary" "Filesystem"
         daemon -> googleCache "Read and update source cache and local media" "Filesystem"
         daemon -> history "Record and query telemetry" "node:sqlite"
@@ -139,6 +142,10 @@ workspace "Lumina architecture" "Current and reference responsibility views; not
             }
             element "Person" {
                 shape Person
+            }
+            element "Boundary owner" {
+                background #e8f1f8
+                color #263746
             }
             element "Store" {
                 shape Cylinder
