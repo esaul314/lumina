@@ -10345,8 +10345,21 @@ async function runGalleryQuickRating(browser) {
       await expect(quick.getByRole('status')).toHaveText('Curation not confirmed');
       assert.equal(fixture.readPersisted().feeds.Edits[0].rating,8,'save may have committed despite lost response');
       await rateA().click();await expect(rateA()).toHaveAttribute('aria-label',/unconfirmed/);
-      await rateA().click();await expect(quick.getByRole('button',{name:'Retry save'})).toBeEnabled();
+      fixture.curationExternal.push({url:first.url});
+      await rateA().click();
+      await expect(quick.getByRole('alert')).toContainText('Mixed local/external ownership is read-only');
+      await expect(quick.getByRole('button',{name:'Retry save'})).toBeEnabled();
+      fixture.curationExternal.pop();
+      let heldRetry;
+      await remote.route('**/api/admin/photo-curation', route => {
+        if (route.request().method() === 'PATCH') heldRetry=route;
+        else return route.continue();
+      });
       await quick.getByRole('button',{name:'Retry save'}).click();
+      await expect.poll(()=>Boolean(heldRetry)).toBe(true);
+      await expect(quick.getByLabel('Score',{exact:true})).toBeVisible();
+      await expect(quick.getByRole('button',{name:'Save',exact:true})).toBeDisabled();
+      await heldRetry.continue();await remote.unroute('**/api/admin/photo-curation');
       await expect(quick.getByRole('status')).toHaveText('Curation saved locally');
       await expect(rateA()).toContainText('8');
       await expect(score).toBeEnabled();await score.selectOption('1');await quick.getByRole('button',{name:'Save',exact:true}).click();
@@ -10389,6 +10402,21 @@ async function runGalleryQuickRating(browser) {
       await remote.keyboard.press('Escape');
       assert.equal(fixture.readPersisted().feeds.Edits[0].rating,5,'conflicting quick draft did not overwrite newer rating');
 
+      await rateA().click();await expect(score).toBeEnabled();await score.selectOption('6');
+      await rateA().click();fixture.curationExternal.push({url:first.url});
+      await rateA().click();
+      await expect(quick.getByRole('status')).toContainText('conflict');
+      await expect(quick.getByRole('alert')).toContainText('Mixed local/external ownership is read-only');
+      await expect(quick.getByLabel('Score',{exact:true})).toBeDisabled();
+      await expect(quick.getByLabel('Score',{exact:true})).toHaveValue('6');
+      await expect(quick.getByText('All matching local copies', {exact:false})).toHaveCount(0);
+      await quick.getByRole('button',{name:'Review in inspector'}).click();
+      if (!await conflictEditor.locator('details').first().evaluate(el=>el.open)) await conflictEditor.locator('summary').first().click();
+      await expect(conflictEditor.getByLabel('Saved score',{exact:true})).toHaveValue('6');
+      await conflictEditor.getByRole('button',{name:'Cancel curation edits'}).click();
+      await remote.keyboard.press('Escape');fixture.curationExternal.pop();
+      assert.equal(fixture.readPersisted().feeds.Edits[0].rating,5,'read-only conflict did not save the retained draft');
+
       const b=grid.getByRole('listitem').filter({hasText:'Rating B'});
       await b.getByRole('button',{name:'Open Rating B',exact:true}).click();
       const dialog=remote.getByRole('dialog',{name:'Collection image inspector'});
@@ -10412,8 +10440,13 @@ async function runGalleryQuickRating(browser) {
       const google=grid.getByRole('listitem').filter({hasText:'Private Google'});
       await google.getByRole('button',{name:/^Rate Private Google/}).click();
       const googleQuick=google.getByRole('region',{name:'Quick photo rating'});
-      await expect(googleQuick.getByRole('alert')).toBeVisible();
-      await expect(googleQuick.getByLabel('Score',{exact:true})).toBeDisabled();
+      await expect(googleQuick.getByRole('alert')).toContainText('Google proxy rows are read-only');
+      await expect(googleQuick.getByLabel('Score',{exact:true})).toHaveCount(0);
+      await expect(googleQuick.getByRole('button',{name:'Save',exact:true})).toHaveCount(0);
+      await expect(googleQuick.getByText('All matching local copies', {exact:false})).toHaveCount(0);
+      await expect(googleQuick.locator('.photo-comment-status')).toBeEmpty();
+      await googleQuick.getByRole('button',{name:'Review in inspector'}).click();
+      await expect(remote.getByRole('dialog',{name:'Collection image inspector'})).toBeVisible();
       assert.equal(googleRows[0].rating,undefined,'unsupported source was not edited');
     } finally {await remote.close();}
   },landscapePhotos(),{manualFeeds:true,googlePhotos:googleRows});
