@@ -1171,7 +1171,7 @@ function Dashboard({ state, socket, setClientState, connectionInfo, fallbackAvai
             {isSettingsOpen ? <X size={20} /> : <Settings size={20} />}
           </button>
 
-          <div className={`desktop-settings-drawer ${isSettingsOpen ? 'open' : ''}`} inert={isSettingsOpen ? undefined : ''}>
+          <div className={`desktop-settings-drawer ${isSettingsOpen ? 'open' : ''}`} inert={!isSettingsOpen}>
             <div className="desktop-settings-header">
               <span className="desktop-settings-title">Lumina Settings</span>
               <button className="desktop-settings-close" aria-label="Close Quick Settings" onClick={() => { setIsSettingsOpen(false); settingsTriggerRef.current?.focus(); }}>

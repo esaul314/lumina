@@ -12077,10 +12077,12 @@ async function runDashboardFallbackAccess(browser) {
     const drawer = page.locator('.desktop-settings-drawer');
     const hiddenControl = drawer.locator('button[role=switch][aria-label="Allow Vision Fallback"]');
     await expect(drawer).toHaveAttribute('inert', '');
+    await expect(drawer).toHaveJSProperty('inert', true);
     await hiddenControl.focus();
     assert.equal(await hiddenControl.evaluate(el => document.activeElement === el), false);
     await page.locator('.desktop-settings-btn').evaluate(button => button.click());
     await expect(drawer).not.toHaveAttribute('inert', '');
+    await expect(drawer).toHaveJSProperty('inert', false);
     const control = page.getByRole('switch', { name: 'Allow Vision Fallback' });
     await expect(control).toHaveAttribute('aria-checked', 'false');
     await expect(control).toHaveAccessibleDescription(/Fallback enabling is unavailable.*photos may otherwise be sent/i);
