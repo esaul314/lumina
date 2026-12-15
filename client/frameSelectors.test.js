@@ -80,3 +80,18 @@ test('compact snapshot reuses only the matching authoritative list', async () =>
   const replaced = decodeCompactSnapshot(first.cache,{photosList:[{url:'fixture:b'}],photoListRevision:'second'});
   assert.equal(decodeCompactSnapshot(replaced.cache,compact).needsRefresh,true);
 });
+
+
+test('full state validation rejects incomplete photo and view snapshots', async () => {
+  const { hasCompletePhotoSnapshot, hasRequiredViewSnapshot } = await import('./src/state/frameSelectors.js');
+  const valid = { theme:'Zen Retreat', widgets:{}, photosList:[], slideshowRevision:'fixture',
+    fallbackConsentRevision:'00000000-0000-0000-0000-000000000000:1', activePhoto:null, activeSecondPhoto:null,
+    currentFrame:{layout:'single',primary:null,secondary:null,crop:{},context:{}} };
+  assert.equal(hasCompletePhotoSnapshot(valid),true);
+  assert.equal(Boolean(hasRequiredViewSnapshot(valid)),true);
+  for (const invalid of [null,{}, {...valid,photosList:null}, {...valid,fallbackConsentRevision:'bad'},
+    {...valid,currentFrame:{layout:'single'}}]) assert.equal(hasCompletePhotoSnapshot(invalid),false);
+  for (const invalid of [null,{}, {...valid,theme:null}, {...valid,widgets:[]}]) {
+    assert.equal(Boolean(hasRequiredViewSnapshot(invalid)),false);
+  }
+});

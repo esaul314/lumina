@@ -4,6 +4,20 @@ import {
   getSelectedCategories,
   serializeCategorySelection
 } from './categorySelection.js';
+import { parseConsentRevision } from './consentRevision.js';
+
+// A full state must be usable before it can replace the current view.
+/** @param {any} value */
+export const hasCompletePhotoSnapshot = value => Boolean(
+  parseConsentRevision(value?.fallbackConsentRevision) && Array.isArray(value?.photosList)
+  && typeof value.slideshowRevision === 'string' && value.slideshowRevision
+  && ['activePhoto', 'activeSecondPhoto'].every(key => Object.hasOwn(value, key))
+  && value.currentFrame && ['layout', 'primary', 'secondary', 'crop', 'context']
+    .every(key => Object.hasOwn(value.currentFrame, key))
+);
+/** @param {any} value */
+export const hasRequiredViewSnapshot = value => typeof value?.theme === 'string'
+  && value.widgets && typeof value.widgets === 'object' && !Array.isArray(value.widgets);
 
 /**
  * @typedef {object} ClientPhoto
