@@ -398,7 +398,8 @@ async function runClientRenderingTests({ logSuite, assertTest, importClientModul
   assertTest('feed mutations expose checked pure snapshot contracts', () => {
     assert.match(feedMutationsSource, /^\/\/ @ts-check/);
     assert.match(feedMutationsSource, /@typedef \{Record<string, unknown> & \{/);
-    assert.match(feedMutationsSource, /@param \{unknown\} selection/);
+    assert.match(feedMutationsSource, /@param \{unknown\} category/);
+    assert.match(feedMutationsSource, /@param \{unknown\} source/);
     assert.match(feedMutationsSource, /@param \{unknown\} configPatch/);
     assert.match(feedMutationsSource, /@returns \{ClientMutationSnapshot\|null\|undefined\}/);
   });
