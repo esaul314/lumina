@@ -5936,7 +5936,7 @@ async function runGooglePickerSetupUX(browser) {
       await expect(remote.getByRole('alert').filter({hasText:'A sync was not confirmed'})).toContainText('Some changes may already be saved');
       await expect(remote.locator('.image-feeds-google')).not.toContainText('PRIVATE fixture detail');
       await expect(remote.locator('.image-feeds-google')).toContainText('When available, it applies the configured retention policy');
-      await expect(remote.locator('.image-feeds-google')).toContainText('To recover a photo already saved in Lumina, choose photos with review above.');
+      await expect(remote.locator('.image-feeds-google')).toContainText('To recover photos already saved in Lumina, choose photos with review above.');
       await expect(remote.locator('.image-feeds-google')).toContainText('choose Keep new source to attempt a download');
       fixture.emitJob('google-photos-import-result',{ok:false,reviewRequired:true,message:'PRIVATE fixture detail'});
       await expect(remote.getByRole('alert').filter({hasText:'existing history and need review'})).toContainText('Check the Gallery');
@@ -6439,7 +6439,7 @@ async function runFeedSourceSetup(browser) {
 const pickerReviewFixture = (() => {
   const crypto=require('node:crypto'), digest=value=>crypto.createHash('sha256').update(value).digest('hex');
   const items=['NEW_FIXTURE','EXIST_A','EXIST_B','MISSING_FIXTURE','ROWLESS_FIXTURE','LOCAL_COLLISION'].map(id=>({id,type:'PHOTO',mediaFile:{baseUrl:`https://lh3.googleusercontent.com/${id}`,mimeType:'image/jpeg'}}));
-  const calls={batch:0,finished:0,associations:[],downloads:0,uncertain:false,hold:false,started:false,release:null,holdPreview:false,previewStarted:false,releasePreview:null,selection:null};
+  const calls={batch:0,finished:0,associations:[],downloads:0,uncertain:false,uncertainExisting:false,failPreview:false,hold:false,started:false,release:null,holdPreview:false,previewStarted:false,releasePreview:null,selection:null};
   const preview=async color=>require('sharp')({create:{width:512,height:256,channels:3,background:color}}).jpeg().toBuffer();
   const service={
     async withPickerReviewItems(_session,options){if(calls.hold){calls.started=true;await new Promise(resolve=>{calls.release=resolve;});}try{return options.observeSelected(items);}finally{calls.finished++;}},
@@ -6450,20 +6450,22 @@ const pickerReviewFixture = (() => {
     },
     async downloadSyncMediaItems(){calls.downloads++;},
     async getPickerReviewPreview(_session,index,options){
+      if(calls.failPreview)throw new Error('synthetic preview unavailable');
       if(calls.holdPreview){calls.previewStarted=true;await new Promise(resolve=>{calls.releasePreview=resolve;});}
-      const selected=calls.selection ? calls.selection.map(id=>items.find(item=>item.id===id)) : items;
+      const selected=calls.selection ? calls.selection.map(id=>items.find(item=>item.id===id)
+        ?? (id==='MISSING_2' ? {id,type:'PHOTO',mediaFile:{baseUrl:`https://lh3.googleusercontent.com/${id}`,mimeType:'image/jpeg'}} : null)) : items;
       const item=selected[index],image=await preview('#4488cc');
       options.observeSelected({id:item.id,providerDigest:digest(JSON.stringify(item)),previewDigest:digest(image)},item,image);
       return {index,total:selected.length,preview:image};
     },
     async fetchLocalReviewThumbnail(_id,options){const image=await preview('#cc8844');options.observeInput(digest(image));return image;},
-    associateReviewedExistingMediaItem(item,_session,_epoch,_row,observedDigest){calls.associations.push({id:item.id,observedDigest});return {id:item.id};}
+    associateReviewedExistingMediaItem(item,_session,_epoch,_row,observedDigest){calls.associations.push({id:item.id,observedDigest});if(calls.uncertainExisting)throw new Error('synthetic uncertain association');return {id:item.id};}
   };
   const inventory=callback=>callback({status:'available',complete:true,localIds:[],googleIds:['EXIST_A','EXIST_B','MISSING_FIXTURE','ROWLESS_FIXTURE']},{
     list:()=>({complete:true,feeds:[{id:'fixture-feed'}]}),
     read:()=>({id:'fixture-feed',name:'Family fixture',playbackEnabled:false,members:[{source:'google',id:'EXIST_A'},{source:'google',id:'EXIST_B'},{source:'google',id:'MISSING_FIXTURE'},{source:'google',id:'ROWLESS_FIXTURE'}]})});
   const comment=photo=>{const id=decodeURIComponent(photo.url.split('/').pop());return {key:`google:${id}`,comment:id==='EXIST_A'?'PRIVATE_NOTE':'',precondition:'exact-comment-v1'};};
-  const google=id=>({cache:['ROWLESS_FIXTURE','NEW_FIXTURE'].includes(id)?null:{id,url:`/api/google-photos/media/${id}?w=2560&h=1440`},media:['MISSING_FIXTURE','NEW_FIXTURE'].includes(id)?{status:'absent'}:{status:'nonempty',stamp:['1','2','3','4','5']}});
+  const google=id=>({cache:['ROWLESS_FIXTURE','NEW_FIXTURE'].includes(id)?null:{id,url:`/api/google-photos/media/${id}?w=2560&h=1440`},media:['MISSING_FIXTURE','MISSING_2','NEW_FIXTURE'].includes(id)?{status:'absent'}:{status:'nonempty',stamp:['1','2','3','4','5']}});
   return {service,inventory,comment,google,keys:()=>new Set(['google:EXIST_A']),localIds:()=>new Set(['LOCAL_COLLISION']),calls};
 })();
 
@@ -6617,7 +6619,7 @@ const galleryCases = [
       await expect(popup.getByRole('heading',{name:'Fixture Picker'})).toBeVisible();await popup.close();
       await expect(review).toContainText('a matching reference could point to a selected photo');
       const finish=review.getByRole('button',{name:'Add new photos and review existing'});
-      await expect(review.getByRole('button',{name:'Check one photo for recovery'})).toBeDisabled();
+      await expect(review.getByRole('button',{name:'Review selected photos for recovery'})).toBeDisabled();
       await expect(finish).toBeDisabled();
       await review.getByLabel('I understand old manual-feed references cannot be checked.').check();
       await expect(finish).toBeEnabled();await finish.click();
@@ -6635,7 +6637,7 @@ const galleryCases = [
       await review.getByRole('button',{name:'Close review'}).click();
     } finally {await remote.close();await page.context().unroute('https://photos.google.com/picker/fixture/autoclose');}
   }, undefined, {reviewFixture:unconfiguredPickerReviewFixture, observeActivePhoto:true}],
-  ['one-photo Google recovery checks without adding unfamiliar images', async ({page,fixture}) => {
+  ['Google recovery reviews selections without adding unfamiliar images', async ({page,fixture}) => {
     const remote=await page.context().newPage(),control=pickerReviewFixture.calls;
     const before={batch:control.batch,downloads:control.downloads,associations:control.associations.length};
     await page.context().route('https://photos.google.com/picker/fixture/autoclose',route=>route.fulfill({status:200,contentType:'text/html',body:'<h1>Fixture Picker</h1>'}));
@@ -6648,31 +6650,72 @@ const galleryCases = [
         control.selection=ids;
         const [popup]=await Promise.all([remote.waitForEvent('popup'),review.getByRole('button',{name:'Choose photos with review'}).click()]);
         await expect(popup.getByRole('heading',{name:'Fixture Picker'})).toBeVisible();await popup.close();
-        await review.getByRole('button',{name:'Check one photo for recovery'}).click();
+        await review.getByRole('button',{name:'Review selected photos for recovery'}).click();
       };
-      await start(['NEW_FIXTURE']);
-      await expect(review).toContainText('No photo was added or changed.');
-      await expect(review.getByRole('button',{name:'Associate missing image source'})).toHaveCount(0);
-      await review.getByRole('button',{name:'Close review'}).click();
+      const close=()=>review.getByRole('button',{name:'Close review'}).click();
       await start(['EXIST_A']);
-      await expect(review).toContainText('No photo was added or changed.');
+      await expect(review).toContainText('This selection was not added or changed.');
       await expect(review.getByRole('button',{name:'Associate with existing photo'})).toHaveCount(0);
-      await review.getByRole('button',{name:'Close review'}).click();
-      await start(['MISSING_FIXTURE','EXIST_A']);
-      await expect(review.getByRole('status')).toContainText('Select exactly one photo in Google. Nothing was added');
-      await expect(review.getByRole('button',{name:'Associate missing image source'})).toHaveCount(0);
-      await review.getByRole('button',{name:'Close review'}).click();
+      await close();
+
+      control.failPreview=true;await start(['NEW_FIXTURE','MISSING_FIXTURE']);
+      await expect(review.getByRole('status')).toContainText('selection count is unavailable');
+      await expect(review.getByRole('button',{name:'Skip this selection'})).toHaveCount(0);
+      control.failPreview=false;await review.getByRole('button',{name:'Review selection 1'}).click();
+      await expect(review).toContainText('This selection was not added or changed.');await close();
+
+      await start(['NEW_FIXTURE','MISSING_FIXTURE','MISSING_2']);
+      await expect(review).toContainText('This selection was not added or changed.');
+      await expect(review).toContainText('Selections may be repeated or missed');
       assert.deepEqual({batch:control.batch,downloads:control.downloads,associations:control.associations.length},before);
-      await start(['MISSING_FIXTURE']);
-      const associate=review.getByRole('button',{name:'Associate missing image source'});
-      await expect(associate).toBeDisabled();
-      await review.getByLabel('I understand the old image cannot be compared.').check();await associate.click();
+      await review.getByRole('button',{name:'Skip this selection'}).click();
+      await review.getByRole('button',{name:'Review selection 2'}).click();
+      let associate=review.getByRole('button',{name:'Associate missing image source'});
+      await expect(associate).toBeDisabled();await review.getByLabel('I understand the old image cannot be compared.').check();await associate.click();
       await expect(review.getByRole('status')).toContainText('Source associated');
-      assert.equal(control.batch,before.batch);assert.equal(control.downloads,before.downloads);
       assert.equal(control.associations.length,before.associations+1);
+      await review.getByRole('button',{name:'Review selection 3'}).click();
+      associate=review.getByRole('button',{name:'Associate missing image source'});
+      await expect(associate).toBeDisabled();await review.getByLabel('I understand the old image cannot be compared.').check();await associate.click();
+      await expect(review).toContainText('no more selection positions');
+      assert.deepEqual(control.associations.slice(-2),[{id:'MISSING_FIXTURE',observedDigest:'absent'},{id:'MISSING_2',observedDigest:'absent'}]);
+      assert.equal(control.batch,before.batch);assert.equal(control.downloads,before.downloads);await close();
+
+      await start(['NEW_FIXTURE','MISSING_FIXTURE']);await review.getByRole('button',{name:'Skip this selection'}).click();
+      control.selection=['NEW_FIXTURE','MISSING_FIXTURE','MISSING_2'];
+      await review.getByRole('button',{name:'Review selection 2'}).click();
+      await expect(review.getByRole('status')).toContainText('selection count changed');
+      await expect(review.getByRole('button',{name:'Associate missing image source'})).toHaveCount(0);
+      assert.equal(control.associations.length,before.associations+2);await close();
+
+      await start(['MISSING_FIXTURE','MISSING_2']);control.selection=['MISSING_2','MISSING_FIXTURE'];
+      await review.getByLabel('I understand the old image cannot be compared.').check();
+      await review.getByRole('button',{name:'Associate missing image source'}).click();
+      await expect(review.getByRole('status')).toContainText('comparison changed');
+      assert.equal(control.associations.length,before.associations+2);await close();
+
+      await start(['NEW_FIXTURE','MISSING_FIXTURE']);await review.getByRole('button',{name:'Skip this selection'}).click();
+      control.selection=['NEW_FIXTURE'];await review.getByRole('button',{name:'Review selection 2'}).click();
+      await expect(review.getByRole('status')).toContainText('selection may have changed');
+      assert.equal(control.associations.length,before.associations+2);await close();
+
+      await start(['MISSING_FIXTURE','MISSING_2']);control.selection=['MISSING_FIXTURE','MISSING_2','NEW_FIXTURE'];
+      await review.getByLabel('I understand the old image cannot be compared.').check();
+      await review.getByRole('button',{name:'Associate missing image source'}).click();
+      await expect(review.getByRole('status')).toContainText('Source associated');
       assert.deepEqual(control.associations.at(-1),{id:'MISSING_FIXTURE',observedDigest:'absent'});
-      await review.getByRole('button',{name:'Close review'}).click();
-    } finally {control.selection=null;control.batch=before.batch;control.downloads=before.downloads;control.associations.length=before.associations;
+      await review.getByRole('button',{name:'Review selection 2'}).click();
+      await expect(review.getByRole('status')).toContainText('selection count changed');
+      assert.equal(control.associations.length,before.associations+3);await close();
+
+      control.uncertainExisting=true;await start(['MISSING_FIXTURE','MISSING_2']);
+      await review.getByLabel('I understand the old image cannot be compared.').check();
+      await review.getByRole('button',{name:'Associate missing image source'}).click();
+      await expect(review.getByRole('alert')).toContainText('may have completed');
+      await expect(review.getByRole('button',{name:'Review selection 2'})).toHaveCount(0);
+      assert.equal(control.associations.length,before.associations+4);
+      assert.equal(control.batch,before.batch);assert.equal(control.downloads,before.downloads);await close();
+    } finally {control.selection=null;control.failPreview=false;control.uncertainExisting=false;control.batch=before.batch;control.downloads=before.downloads;control.associations.length=before.associations;
       await remote.close();await page.context().unroute('https://photos.google.com/picker/fixture/autoclose');}
   }, undefined, {reviewFixture:pickerReviewFixture, observeActivePhoto:true}],
   ['private Picker review adds new items and explicitly compares overlaps', async ({page,fixture}) => {
@@ -15988,7 +16031,7 @@ async function main() {
       await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);return;
     }
     if (process.env.LUMINA_TEST_ONLY_GOOGLE_RECOVER_ONE === '1') {
-      const [name,run,photos,options]=galleryCases.find(([label])=>label==='one-photo Google recovery checks without adding unfamiliar images');
+      const [name,run,photos,options]=galleryCases.find(([label])=>label==='Google recovery reviews selections without adding unfamiliar images');
       await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);return;
     }
     if (process.env.LUMINA_TEST_ONLY_GOOGLE_SOURCE_DECISION === '1') {
