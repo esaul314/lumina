@@ -47,6 +47,7 @@ async function withAuthServer(run, {
   reviewPending = () => ({pending:false}), reviewResolve = id => ({id}), reviewLocalIds = () => new Set(),
   reviewBatch = async (_session,options) => options.observeSelected([fixtureReviewItem]),
   reviewBatchAppend = items => ({rows:items,reviewIndexes:[],nonPhotos:0}), reviewKeys = () => new Set(),
+  reviewRecoveryIds = () => new Set(), reviewFileStatus = () => 'unavailable',
   now = () => Date.now(), externalCollections, externalReader, broadcastImpl, googleRows = () => [], collections = {}, currentCategory = 'Scenic Nature', isManualCategory, captureCategories = false, stateOverrides = {}
 } = {}) {
   const calls = { auth: [], exchanges: [], picker: 0, sandboxSyncs: 0, syncOptions: [], importEvents: [], recoveries: [], recoveryOptions: [], recoveryEvents: [], googleReads: [], deletedSessions: [], reviewDeletes: [], reviewAssociations: [], pendingReads: [], pendingResolutions: [], reviewBatchAppends: [], reviewBatches: [], reviewDownloads: [], reviewPreviews: [], reviewComments: [], reviewGoogle: [] };
@@ -58,6 +59,8 @@ async function withAuthServer(run, {
     observeGoogleReviewOwners(id) { return reviewGoogle(id); },
     resolvePendingSourceReview(id,epoch,revision,choice) { calls.pendingResolutions.push({id,epoch,revision,choice}); return reviewResolve(id,epoch,revision,choice); },
     getCachedMediaItems: options => { calls.googleReads.push(options); return googleRows(options); },
+    getRecoveryReviewCacheIds: () => reviewRecoveryIds(),
+    inspectLocalMedia: id => reviewFileStatus(id),
     getGoogleAuthUrl(redirectUri, state) {
       calls.auth.push({ redirectUri, state });
       if (authUrlImpl) return authUrlImpl(redirectUri, state);
@@ -104,6 +107,8 @@ async function withAuthServer(run, {
       start: requestId => new Promise(resolve => invoke('google-photos-recovery-start',requestId,resolve)),
       startReview: requestId => new Promise(resolve => invoke('google-photos-review-start',requestId,resolve)),
       previewReview: (requestId,index) => new Promise(resolve => invoke('google-photos-review-preview',requestId,index,resolve)),
+      scanRecovery: requestId => new Promise(resolve => invoke('google-photos-review-find-missing',requestId,resolve)),
+      previewRecoveryMatch: (requestId,index) => new Promise(resolve => invoke('google-photos-review-preview-match',requestId,index,resolve)),
       confirmExisting: (requestId,index,missing=false) => new Promise(resolve => invoke('google-photos-review-confirm-existing',requestId,index,missing,resolve)),
       confirmNewBatch: (requestId,options) => new Promise(resolve => options === undefined
         ? invoke('google-photos-review-confirm-new-batch',requestId,resolve)
@@ -1498,6 +1503,44 @@ const withReviewAuthServer = (run,options={}) => withAuthServer(run,{
   referenceInventory:fixtureReferenceInventory,...options
 });
 // Synthetic private preview: the client never supplies a session ID or URL.
+test('private Picker missing-match scan is read-only and binds selection positions', () => {
+  const make=(id,type='PHOTO')=>({id,type,mediaFile:{baseUrl:'https://lh3.googleusercontent.com/fixture',mimeType:'image/jpeg'}});
+  const selected=[make('NEW'),make('MATCH'),make('PRESENT'),make('UNCHECKED'),make('VIDEO','VIDEO')];
+  const saved=new Set(['MATCH','PRESENT','UNCHECKED','VIDEO']);
+  return withReviewAuthServer(async f=>{
+    const a=f.connect(),b=f.connect(),id=recoveryRequest;
+    assert.equal((await a.startReview(id)).ok,true);
+    assert.equal((await b.scanRecovery(id)).ok,false,'another socket cannot inspect the selection');
+    const scan=await a.scanRecovery(id);
+    assert.deepEqual(scan,{ok:true,total:5,indexes:[1],unchecked:1});
+    assert.doesNotMatch(JSON.stringify(scan),/MATCH|PRESENT|UNCHECKED|PRIVATE/);
+    assert.equal(f.calls.reviewBatchAppends.length,0);assert.equal(f.calls.reviewAssociations.length,0);assert.equal(f.calls.reviewDownloads.length,0);
+    assert.equal((await a.previewRecoveryMatch(id,1)).ok,true);
+    [selected[0],selected[1]]=[selected[1],selected[0]];
+    assert.equal((await a.previewRecoveryMatch(id,1)).ok,false,'a same-count reorder cannot change the matched photo');
+    assert.equal(f.calls.reviewAssociations.length,0);
+    assert.equal((await a.previewReview(id,0)).ok,true,'ordinary review remains usable after the scan');
+    await a.cancelReview(id);
+  },{
+    reviewBatch:async (_session,options)=>options.observeSelected(selected),
+    reviewRecoveryIds:()=>saved,
+    reviewFileStatus:id=>id==='MATCH'?'missing':id==='PRESENT'?'nonempty':'unavailable',
+    reviewPreview:async (_session,index)=>({index,total:selected.length,preview:Buffer.from('synthetic-image'),item:selected[index]}),
+    reviewReceipt:result=>({...fixtureReviewReceipt(result.preview,result.item),id:result.item.id}),
+    reviewGoogle:id=>({cache:{id},media:{status:'absent'}})
+  });
+});
+
+test('a failed recovery scan keeps ordinary review available without leaking its cause', () => withReviewAuthServer(async f => {
+  const a=f.connect(), id=recoveryRequest;
+  assert.equal((await a.startReview(id)).ok,true);
+  const result=await a.scanRecovery(id);
+  assert.deepEqual(result,{ok:false,message:'Recovery scan unavailable. Review all selections or try again.'});
+  assert.equal((await a.previewReview(id,0)).ok,true);
+  assert.equal(f.calls.reviewAssociations.length,0);assert.equal(f.calls.reviewDownloads.length,0);
+  await a.cancelReview(id);
+}, {reviewRecoveryIds:()=>{throw new Error('PRIVATE_SCAN_FAILURE');}}));
+
 test('private Picker review delivers only projected bytes to its initiating socket', () => withReviewAuthServer(async f => {
   const a = f.connect(), b = f.connect(), id = recoveryRequest;
   const started = await a.startReview(id);

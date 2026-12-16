@@ -1221,6 +1221,7 @@ module.exports = function configureRoutes({
       review = null;
       current.selection = null;
       current.overlaps = null;
+      current.recoveryScan = null;
       clearTimeout(current.timer);
       current.controller.abort();
       discardReviewSession(current);
@@ -1274,11 +1275,51 @@ module.exports = function configureRoutes({
       }
     });
 
-    socket.on('google-photos-review-preview', async (requestId, index, acknowledge) => {
+    // Filter only as a navigation hint; preview and association recheck every owner.
+    socket.on('google-photos-review-find-missing', async (requestId, acknowledge) => {
       if (typeof acknowledge !== 'function') return;
       const current = review;
       if (!current || current.requestId !== requestId || !reviewIsCurrent(current)
-        || !current.sessionId || current.busy || !Number.isInteger(index) || index < 0 || index >= 2000) {
+        || !current.sessionId || current.busy || typeof withManualReferenceInventory !== 'function'
+        || typeof googlePhotos.getRecoveryReviewCacheIds !== 'function' || typeof googlePhotos.inspectLocalMedia !== 'function') {
+        if (current && !reviewIsCurrent(current)) clearReview(current);
+        acknowledge({ok:false,message:'Recovery scan unavailable.'}); return;
+      }
+      current.busy = true;
+      current.selection = null;
+      current.recoveryScan = null;
+      let response = null;
+      try {
+        const observed = await googlePhotos.withPickerReviewItems(current.sessionId,{
+          signal:current.controller.signal,
+          observeSelected:items => {
+            if (!reviewIsCurrent(current) || !Array.isArray(items) || items.length > 2000) throw new Error('Review unavailable');
+            const known = googlePhotos.getRecoveryReviewCacheIds();
+            if (!(known instanceof Set)) throw new Error('Review unavailable');
+            return {total:items.length,candidates:items.flatMap((item,index) => item?.type === 'PHOTO' && known.has(item.id)
+              ? [{index,id:item.id,url:item.id}] : [])};
+          }
+        });
+        if (!reviewIsCurrent(current)) { if (review === current) clearReview(current); return; }
+        const statuses = await observeGoogleLocalFiles(observed.candidates,{get destroyed(){return !reviewIsCurrent(current);}});
+        if (!statuses || !reviewIsCurrent(current)) { if (review === current) clearReview(current); return; }
+        const matches = observed.candidates.filter(item => statuses.get(item.url) === 'missing');
+        const unchecked = observed.candidates.filter(item => statuses.get(item.url) === 'unavailable').length;
+        current.recoveryScan = {total:observed.total,ids:new Map(matches.map(item => [item.index,item.id]))};
+        response = {ok:true,total:observed.total,indexes:matches.map(item => item.index),unchecked};
+      } catch {
+        if (reviewIsCurrent(current)) response = {ok:false,message:'Recovery scan unavailable. Review all selections or try again.'};
+        else if (review === current) clearReview(current);
+      } finally { current.busy = false; }
+      if (response && reviewIsCurrent(current)) acknowledge(response);
+    });
+
+    const previewReview = async (requestId, index, acknowledge, matchesOnly = false) => {
+      if (typeof acknowledge !== 'function') return;
+      const current = review;
+      if (!current || current.requestId !== requestId || !reviewIsCurrent(current)
+        || !current.sessionId || current.busy || !Number.isInteger(index) || index < 0 || index >= 2000
+        || (matchesOnly && !current.recoveryScan?.ids.has(index))) {
         if (current && !reviewIsCurrent(current)) clearReview(current);
         acknowledge({ok:false,message:'Review is unavailable or has expired.'}); return;
       }
@@ -1291,6 +1332,7 @@ module.exports = function configureRoutes({
           observeSelected: (picked, item) => {
             if (!reviewIsCurrent(current) || selection || typeof readPhotoCommentForReview !== 'function'
               || !picked || typeof picked.id !== 'string' || (current.overlaps && current.overlaps.get(index) !== picked.id)
+              || (matchesOnly && current.recoveryScan?.ids.get(index) !== picked.id)
               || !/^[a-f0-9]{64}$/.test(picked.providerDigest)
               || !/^[a-f0-9]{64}$/.test(picked.previewDigest)) throw new Error('Review unavailable');
             receipt = picked;
@@ -1300,7 +1342,8 @@ module.exports = function configureRoutes({
         });
         if (!reviewIsCurrent(current)) { if (review === current) clearReview(current); return; }
         if (!selection || !receipt || !result || result.index !== index || !Number.isInteger(result.total) || result.total < 1 || result.total > 2000
-          || index >= result.total || !Buffer.isBuffer(result.preview) || !result.preview.length || result.preview.length > 2 * 1024 * 1024
+          || index >= result.total || (matchesOnly && result.total !== current.recoveryScan?.total)
+          || !Buffer.isBuffer(result.preview) || !result.preview.length || result.preview.length > 2 * 1024 * 1024
           || createHash('sha256').update(result.preview).digest('hex') !== receipt.previewDigest) {
           throw new Error('Invalid preview');
         }
@@ -1342,7 +1385,9 @@ module.exports = function configureRoutes({
         else if (review === current) clearReview(current);
       } finally { current.busy = false; }
       if (response && reviewIsCurrent(current)) acknowledge(response);
-    });
+    };
+    socket.on('google-photos-review-preview', (requestId,index,acknowledge) => previewReview(requestId,index,acknowledge));
+    socket.on('google-photos-review-preview-match', (requestId,index,acknowledge) => previewReview(requestId,index,acknowledge,true));
 
     // Existing photos require an explicit comparison; new photos use the batch path.
     socket.on('google-photos-review-confirm-existing', async (requestId, index, missingConfirmed, acknowledge) => {
