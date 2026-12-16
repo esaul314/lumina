@@ -192,11 +192,12 @@ test('pure exact compare and actual two stores preserve concurrent data, require
 test('pure bounded comment drafts retain navigation, isolate stale completions and never evict protected entries', async () => {
   const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/photoComments.js'),'utf8');
   const {updateCommentEntries:reduce,findCommentEntry:find,canRetainComment,readCommentConflict,readCommentResult,COMMENT_DRAFT_LIMIT}=await import('data:text/javascript,'+encodeURIComponent(source));
-  const token=Symbol(),result={key:'url:a',comment:''};
+  const token=Symbol(),generation='a'.repeat(64),result={key:'url:a',comment:'',generation};
   assert.throws(()=>readCommentResult(result),/support safe saves/);
+  assert.throws(()=>readCommentResult({key:'url:a',comment:'',precondition:'exact-comment-v1'}),/support safe saves/);
   assert.deepEqual(readCommentResult({...result,precondition:'exact-comment-v1'}),result);
   const latest={...result,comment:'Remote',precondition:'exact-comment-v1'};
-  assert.deepEqual(readCommentConflict({status:409,payload:{latest}},'url:a'),{key:'url:a',comment:'Remote'});
+  assert.deepEqual(readCommentConflict({status:409,payload:{latest}},'url:a'),{key:'url:a',comment:'Remote',generation});
   assert.equal(readCommentConflict({status:409,payload:{latest}},'url:other'),null);
   assert.equal(readCommentConflict({status:409,payload:{latest:{...latest,precondition:'invalid'}}},'url:a'),null);
   assert.equal(readCommentConflict({status:500,payload:{latest}},'url:a'),null);
@@ -314,4 +315,53 @@ test('bounded review reader permits only an initially missing file under a real 
   assert.throws(()=>readBoundedRegularFile(path.join(dir,'missing-parent','file'),{maxBytes:100,allowMissing:true}),{code:'ENOENT'});
   const link=path.join(dir,'linked-parent');fs.symlinkSync(dir,link,'dir');
   assert.throws(()=>readBoundedRegularFile(path.join(link,'file'),{maxBytes:100,allowMissing:true}),/unavailable/);
+}));
+
+test('guarded comment saves reject stale change-and-change-back without writing', () => fixture(({jsonPath,store}) => {
+  const other=createPhotoCommentStore({jsonPath});
+  store.write(photo,'A','');
+  const stale=store.read(photo);
+  assert.match(stale.generation,/^[a-f0-9]{64}$/);
+  let latest=other.read(photo);
+  assert.equal(other.write(photo,'B',latest.comment,latest.generation).comment,'B');
+  latest=other.read(photo);
+  assert.equal(other.write(photo,'A',latest.comment,latest.generation).comment,'A');
+  const before=fs.readFileSync(jsonPath);
+  const result=store.write(photo,'Stale draft',stale.comment,stale.generation);
+  assert.equal(result.conflict,true);
+  assert.equal(result.comment,'A');
+  assert.deepEqual(fs.readFileSync(jsonPath),before);
+  const matching=store.write(photo,'A',stale.comment,stale.generation);
+  assert.equal(matching.conflict,undefined,'an already matching value needs no write');
+  assert.deepEqual(fs.readFileSync(jsonPath),before);
+}));
+
+
+test('dirty comment draft does not silently rebase after the same text is re-observed', async () => {
+  const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/photoComments.js'),'utf8');
+  const {updateCommentEntries:step,findCommentEntry:find}=await import('data:text/javascript,'+encodeURIComponent(source));
+  const first='a'.repeat(64),later='b'.repeat(64),token=Symbol();
+  let entries=step([],{type:'read',url:'a',request:token});
+  entries=step(entries,{type:'loaded',url:'a',request:token,result:{key:'url:a',comment:'A',generation:first}});
+  entries=step(entries,{type:'edit',url:'a',draft:'Draft'});
+  entries=step(entries,{type:'read',url:'a',request:token});
+  entries=step(entries,{type:'loaded',url:'a',request:token,result:{key:'url:a',comment:'A',generation:later}});
+  assert.equal(find(entries,'a').draft,'Draft');assert.equal(find(entries,'a').latest,'A');
+  assert.equal(find(entries,'a').generation,first,'the stale guard is not silently replaced');
+  entries=step(entries,{type:'reconcile',url:'a',draft:'keep'});
+  assert.equal(find(entries,'a').draft,'Draft');assert.equal(find(entries,'a').generation,later);
+});
+
+test('confirmed same-value and unrelated writes conservatively invalidate a guarded draft', () => fixture(({jsonPath,store}) => {
+  store.write(photo,'A','');const stale=store.read(photo);
+  const reaffirmed=store.write(photo,'A','A',stale.generation);
+  assert.notEqual(reaffirmed.generation,stale.generation);
+  const after=fs.readFileSync(jsonPath);
+  assert.equal(store.write(photo,'Draft','A',stale.generation).conflict,true);
+  assert.deepEqual(fs.readFileSync(jsonPath),after);
+  const latest=store.read(photo);
+  require('../config/atomicFile.js').writeAtomicFile(path.join(path.dirname(jsonPath),'unrelated.json'),'{}');
+  assert.equal(store.write(photo,'Draft','A',latest.generation).conflict,true);
+  assert.deepEqual(fs.readFileSync(jsonPath),after);
+  assert.equal(Object.hasOwn(store.readForReview(photo),'generation'),false);
 }));

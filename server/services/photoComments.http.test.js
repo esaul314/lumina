@@ -58,10 +58,10 @@ async function withHttp(run, { missingWriter = false, missingReader = false, fai
     },
     ...(!missingCurationWriter ? {commitPhotoCuration:payload => curationCommit(curationOptions(payload.url),payload)} : {}),
     persistEnvVars() { throw new Error('Must not persist secrets'); },
-    ...(!missingWriter ? { savePhotoComment: ({ url, comment, expected }) => {
+    ...(!missingWriter ? { savePhotoComment: ({ url, comment, expected, generation }) => {
       if (failWrite) throw new Error('Injected persistence failure');
       saved.push({ url, comment });
-      return store.write({ url }, comment, expected);
+      return store.write({ url }, comment, expected, generation);
     } } : {})
   });
   const app = require('express')(); app.use(require('express').json());
@@ -76,7 +76,10 @@ async function withHttp(run, { missingWriter = false, missingReader = false, fai
     const origin = `http://127.0.0.1:${server.address().port}`;
     const request = async (method, body = {}, url = '/api/admin/photo-comment') => {
       if (url === '/api/photos/next-smart' && body.expectedRevision && !Object.hasOwn(body, 'socketId')) body = {...body, socketId: 'timer-socket'};
-      if (method === 'PATCH' && url === '/api/admin/photo-comment' && !Object.hasOwn(body, 'expected')) body = { ...body, expected: store.read({url:body.url || 'fixture-unknown'}).comment };
+      if (method === 'PUT' && url === '/api/admin/photo-comment') {
+        if (!Object.hasOwn(body, 'expected')) body={...body,expected:store.read({url:body.url || 'fixture-unknown'}).comment};
+        if (!Object.hasOwn(body, 'generation')) body={...body,generation:require('../config/atomicFile.js').getMutationGeneration()};
+      }
       const response = await fetch(origin + (method === 'GET' ? url + '?url=' + encodeURIComponent(body.url ?? '') : url), {
         method, ...(method !== 'GET' ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {})
       });
@@ -103,7 +106,7 @@ test('strict comment command decoder allows clear, trims text, rejects malformed
 test('REST create/read/edit/clear awaits durable effect, never changes ratings/captions or broadcasts comments', () => withHttp(async f => {
   assert.equal((await f.request('GET', { url: a.url })).body.comment, '');
   for (const comment of ['Private note', 'Edited note', '']) {
-    const result = await f.request('PATCH', { url: a.url, comment, rating: 1 });
+    const result = await f.request('PUT', { url: a.url, comment, rating: 1 });
     assert.equal(result.status, 200);
     assert.equal(result.body.comment, comment);
     assert.equal((await f.request('GET', { url: a.url })).body.comment, comment);
@@ -117,7 +120,7 @@ test('REST create/read/edit/clear awaits durable effect, never changes ratings/c
 
 test('Google and duplicate-pool photos share comments without injecting them into normal API/state/photo responses', () => withHttp(async f => {
   for (const url of [a.url, g.url]) {
-    assert.equal((await f.request('PATCH', { url, comment: 'PRIVATE-SENTINEL' })).status, 200);
+    assert.equal((await f.request('PUT', { url, comment: 'PRIVATE-SENTINEL' })).status, 200);
     assert.equal((await f.request('GET', { url })).body.comment, 'PRIVATE-SENTINEL');
   }
   const snapshot = f.dispatcher.refreshSnapshot();
@@ -131,23 +134,23 @@ test('Google and duplicate-pool photos share comments without injecting them int
 }));
 
 test('invalid or unknown photo requests refuse before any persistence', () => withHttp(async f => {
-  for (const method of ['GET', 'PATCH']) {
+  for (const method of ['GET', 'PUT']) {
     assert.equal((await f.request(method, { url: '', comment: 'Note' })).status, 400);
     assert.equal((await f.request(method, { url: 'https://missing.example.test', comment: 'Note' })).status, 404);
   }
   for (const comment of [null, {}, 'x'.repeat(2001)]) {
-    assert.equal((await f.request('PATCH', { url: a.url, comment })).status, 400);
+    assert.equal((await f.request('PUT', { url: a.url, comment })).status, 400);
   }
   assert.deepEqual(f.saved, []);
 }));
 
 test('missing comment capabilities report unavailable instead of false save/read success', async () => {
-  await withHttp(async f => assert.equal((await f.request('PATCH', { url: a.url, comment: 'Note' })).status, 503), { missingWriter: true });
+  await withHttp(async f => assert.equal((await f.request('PUT', { url: a.url, comment: 'Note' })).status, 503), { missingWriter: true });
   await withHttp(async f => assert.equal((await f.request('GET', { url: a.url })).status, 503), { missingReader: true });
 });
 
 test('persistence rejection returns failure and preserves private text and normal state', () => withHttp(async f => {
-  const result = await f.request('PATCH', { url: a.url, comment: 'Rejected' });
+  const result = await f.request('PUT', { url: a.url, comment: 'Rejected' });
   assert.equal(result.status, 500);
   assert.ok(!result.body.success);
   assert.equal(f.store.read(a).comment, '');
@@ -163,7 +166,7 @@ test('assembled comments survive real crawl/save, Google refresh and HTTP applic
   let privateBefore;
   try {
     await withHttp(async f => {
-      for (const url of [a.url, g.url]) assert.equal((await f.request('PATCH', { url, comment: 'PRIVATE_INTEGRATED' })).status, 200);
+      for (const url of [a.url, g.url]) assert.equal((await f.request('PUT', { url, comment: 'PRIVATE_INTEGRATED' })).status, 200);
       const observed=await f.request('GET',{url:a.url},'/api/admin/photo-curation');
       assert.equal((await f.request('PATCH',{url:a.url,capability:'curated-fields-v1',expected:observed.body.expected,patch:{rating:9,loved:true}},'/api/admin/photo-curation')).status,200);
       // Closed credential adapter; real crawler with an offline provider response.
@@ -212,7 +215,7 @@ test('assembled comments survive real crawl/save, Google refresh and HTTP applic
       assert.equal(f.store.read(a).comment, 'PRIVATE_INTEGRATED');
       f.collections.A.push({ ...a, url: a.url + '?new-identity=1' });
       assert.equal((await f.request('GET', { url: a.url + '?new-identity=1' })).body.comment, '');
-      assert.equal((await f.request('PATCH', { url: googleRows[0].url, comment: '' })).status, 200);
+      assert.equal((await f.request('PUT', { url: googleRows[0].url, comment: '' })).status, 200);
     }, { snapshotPath, googleRows }); // same durable path, reconstructed real HTTP app
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
@@ -234,7 +237,7 @@ test('explicit rating reset survives real HTTP, durable reconstruction and Googl
   const snapshotPath = path.join(dir, 'collections.json'), googleRows = [structuredClone(g)];
   try {
     await withHttp(async f => {
-      await f.request('PATCH', { url: a.url, comment: 'PRIVATE_RATING_NOTE' });
+      await f.request('PUT', { url: a.url, comment: 'PRIVATE_RATING_NOTE' });
       for (const url of [a.url, g.url]) {
         for (const rating of [4, null]) {
           const result = await f.request('PATCH', { url, rating }, '/api/photos');
@@ -263,31 +266,31 @@ test('explicit rating reset survives real HTTP, durable reconstruction and Googl
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('PATCH requires an exact last-read value, including identical requests; two stale clients cannot overwrite', () => withHttp(async f => {
+test('PUT requires an exact last-read value, including identical requests; two stale clients cannot overwrite', () => withHttp(async f => {
   const observed = await f.request('GET', {url:a.url});assert.equal(observed.cache,'no-store');
   const first = observed.body;
   const second = (await f.request('GET', {url:a.url})).body;
   const original = fs.readFileSync(f.jsonPath,'utf8');
   for (const expected of [undefined,null,12,' untrimmed ']) {
-    const result = await f.request('PATCH',{url:a.url,comment:'First',expected});
+    const result = await f.request('PUT',{url:a.url,comment:'First',expected});
     assert.equal(result.status,expected===undefined?428:400);assert.equal(fs.readFileSync(f.jsonPath,'utf8'),original);
   }
-  assert.equal((await f.request('PATCH',{url:a.url,comment:'First',expected:first.comment})).status,200);
+  assert.equal((await f.request('PUT',{url:a.url,comment:'First',expected:first.comment})).status,200);
   const bytes = fs.readFileSync(f.jsonPath,'utf8');
-  const conflict = await f.request('PATCH',{url:a.url,comment:'Second',expected:second.comment});
-  assert.equal(conflict.status,409);assert.equal(conflict.cache,'no-store');assert.deepEqual(conflict.body.latest,{key:first.key,comment:'First',precondition:'exact-comment-v1'});
+  const conflict = await f.request('PUT',{url:a.url,comment:'Second',expected:second.comment});
+  assert.equal(conflict.status,409);assert.equal(conflict.cache,'no-store');assert.match(conflict.body.latest.generation,/^[a-f0-9]{64}$/);assert.deepEqual(conflict.body.latest,{key:first.key,comment:'First',precondition:'exact-comment-v1',generation:conflict.body.latest.generation});
   assert.equal(fs.readFileSync(f.jsonPath,'utf8'),bytes,'conflict has no write');
-  assert.equal((await f.request('PATCH',{url:a.url,comment:'First',expected:second.comment})).status,200,'lost success acknowledgement can retry identically');
+  assert.equal((await f.request('PUT',{url:a.url,comment:'First',expected:second.comment})).status,200,'lost success acknowledgement can retry identically');
   assert.equal(fs.readFileSync(f.jsonPath,'utf8'),bytes,'identical retry needs no rewrite');
-  assert.equal((await f.request('PATCH',{url:a.url,comment:'Second',expected:conflict.body.latest.comment})).status,200);
-  assert.equal((await f.request('PATCH',{url:a.url,comment:'',expected:'First'})).status,409,'stale clear cannot erase newer text');
-  assert.equal((await f.request('PATCH',{url:a.url,comment:'',expected:'Second'})).status,200);
+  assert.equal((await f.request('PUT',{url:a.url,comment:'Second',expected:conflict.body.latest.comment})).status,200);
+  assert.equal((await f.request('PUT',{url:a.url,comment:'',expected:'First'})).status,409,'stale clear cannot erase newer text');
+  assert.equal((await f.request('PUT',{url:a.url,comment:'',expected:'Second'})).status,200);
   assert.deepEqual(f.events,[]);assert.equal(f.collections.A[0].rating,7);
 }));
 
 test('comment-only lookups request retained read-only Google rows, including unavailable media', () => withHttp(async f => {
   assert.equal((await f.request('GET',{url:g.url})).status,200);
-  assert.equal((await f.request('PATCH',{url:g.url,comment:'Private',expected:''})).status,200);
+  assert.equal((await f.request('PUT',{url:g.url,comment:'Private',expected:''})).status,200);
   assert(f.cacheReads.length>=2);assert(f.cacheReads.every(options=>options?.readOnly===true&&options.includeUnavailable===true));
   for(const route of ['/api/state','/api/admin/permanent-gallery','/api/admin/permanent-gallery?scope=google-cache']) {
     const text=await (await fetch(f.origin+route)).text();assert(!text.includes('Private'),'private comment never joins a list/shared projection');
@@ -299,8 +302,8 @@ test('disabled store comparison negative control is caught by actual HTTP stale-
   compileFunction(fs.readFileSync(filename,'utf8'),['require','module','exports'],{filename})(name=>name==='../domain/photoComments.js'
     ? {...native(name),comparePhotoComment:()=> 'write'}:native(name),module,module.exports);
   const oracle=async f=>{
-    assert.equal((await f.request('PATCH',{url:a.url,comment:'Newer',expected:''})).status,200);
-    assert.equal((await f.request('PATCH',{url:a.url,comment:'Stale',expected:''})).status,409);
+    assert.equal((await f.request('PUT',{url:a.url,comment:'Newer',expected:''})).status,200);
+    assert.equal((await f.request('PUT',{url:a.url,comment:'Stale',expected:''})).status,409);
   };
   await withHttp(oracle);
   await assert.rejects(withHttp(oracle,{storeFactory:module.exports.createPhotoCommentStore}),/200 !== 409/);
@@ -309,7 +312,7 @@ test('disabled store comparison negative control is caught by actual HTTP stale-
 test('actual unreadable private file rejects HTTP read/write without reconstructing or leaking a false empty comment', () => withHttp(async f => {
   const valid=fs.readFileSync(f.jsonPath,'utf8');fs.writeFileSync(f.jsonPath,'{');
   assert.equal((await f.request('GET',{url:a.url})).status,500);
-  assert.equal((await f.request('PATCH',{url:a.url,comment:'Must not replace',expected:''})).status,500);
+  assert.equal((await f.request('PUT',{url:a.url,comment:'Must not replace',expected:''})).status,500);
   assert.equal(fs.readFileSync(f.jsonPath,'utf8'),'{');
   fs.writeFileSync(f.jsonPath,valid);assert.equal((await f.request('GET',{url:a.url})).body.comment,'');
 }));
@@ -335,7 +338,7 @@ test('curation strict HTTP CAS updates all exact local occurrences and preserves
   assert.equal(stale.status,409);assert.equal(stale.body.latest.occurrences[0].savedScore,9);
   assert.equal(f.collections.A[0].rating,9);assert.equal(JSON.parse(fs.readFileSync(f.jsonPath)).feeds.A[0].rating,9);
   assert.ok(!JSON.stringify(saved.body).includes('Retain private')); assert.ok(!JSON.stringify(f.events).includes('Retain private'));
-  assert.equal((await f.request('PATCH',{url:a.url,comment:'Private after curation'})).status,200);
+  assert.equal((await f.request('PUT',{url:a.url,comment:'Private after curation'})).status,200);
   assert.equal(JSON.parse(fs.readFileSync(f.jsonPath)).feeds.A[0].rating,9);
   const cold=loadCollectionsSnapshot({jsonPath:f.jsonPath,defaultCollections:{},defaultState:{},buildFeedConfigsFromKeywords:()=>({})});
   assert.equal(cold.collections.A[0].rating,9);assert.ok(Object.values(cold.collections).flat().filter(p=>p.url===a.url).every(p=>p.loved===true));
@@ -956,3 +959,25 @@ test('current-photo curation refuses changed and returned selections', () => wit
     assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), saved);
   }
 }, { persistRatings: true, uniqueInitial: true }));
+
+
+test('guarded comment HTTP refuses change-and-change-back and rejects legacy writes', () => withHttp(async f => {
+  const get=async()=> (await f.request('GET',{url:a.url})).body;
+  const send=async(method,body)=>{
+    const response=await fetch(f.origin+'/api/admin/photo-comment',{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    return {status:response.status,body:await response.json()};
+  };
+  const write=(observed,comment)=>send('PUT',{url:a.url,comment,expected:observed.comment,generation:observed.generation});
+  let latest=await get();assert.equal((await write(latest,'A')).status,200);
+  const stale=await get();latest=await get();assert.equal((await write(latest,'B')).status,200);
+  latest=await get();assert.equal((await write(latest,'A')).status,200);
+  const before=fs.readFileSync(f.jsonPath);
+  const conflict=await write(stale,'Stale draft');assert.equal(conflict.status,409);
+  assert.equal(conflict.body.latest.comment,'A');assert.match(conflict.body.latest.generation,/^[a-f0-9]{64}$/);
+  assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+  assert.equal((await send('PATCH',{url:a.url,comment:'old client',expected:'A'})).status,409);
+  assert.equal((await send('PUT',{url:a.url,comment:'missing guard',expected:'A'})).status,428);
+  assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+  assert.equal((await write(stale,'A')).status,200,'identical uncertain retry does not write');
+  assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+}));

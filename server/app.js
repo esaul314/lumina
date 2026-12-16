@@ -941,11 +941,12 @@ function createApplication() {
     },
     onRecoveryCommitted: rememberRecoveryCommit,
     onBrokenPhotoReport: url => { recoveryGenerations.delete(url); },
-    savePhotoComment: ({ url, comment, expected }) => {
+    savePhotoComment: ({ url, comment, expected, generation }) => {
       requireLoadedCollection();
+      if (typeof generation !== 'string' || !/^[a-f0-9]{64}$/.test(generation)) throw new Error('Reload the comment before saving.');
       const photo = getPhotoByUrl(curatedCollections, url, { 'Google Photos': googlePhotos.getCachedMediaItems({ readOnly: true, includeUnavailable: true }) });
       if (!photo) throw new Error('Photo identity no longer available.');
-      return photoComments.write(photo, comment, expected);
+      return photoComments.write(photo, comment, expected, generation);
     },
     startRecrawlJob: (payload) => recrawlJobService?.submit(payload),
     startVisionAnalysisJob: (payload) => visionAnalysisJobService?.submit(payload),

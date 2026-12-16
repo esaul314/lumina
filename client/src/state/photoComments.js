@@ -1,7 +1,7 @@
 // @ts-check
 // Pure session projections; RemoteControl owns the only in-memory draft list.
 export const COMMENT_DRAFT_LIMIT = 32;
-/** @typedef {{url:string,key?:string,saved?:string,draft:string,status:string,error:string,expanded:boolean,request?:unknown,saveRequest?:unknown,latest?:string}} CommentEntry */
+/** @typedef {{url:string,key?:string,saved?:string,draft:string,status:string,error:string,expanded:boolean,request?:unknown,saveRequest?:unknown,latest?:string,generation?:string,latestGeneration?:string}} CommentEntry */
 /** @param {ReadonlyArray<CommentEntry>} entries @param {string} url */
 export const findCommentEntry = (entries, url) => entries.find(entry => entry.url === url);
 /** @param {CommentEntry} entry */
@@ -10,13 +10,13 @@ const protectedEntry = entry => entry.status === 'saving' || entry.latest !== un
 /** @param {ReadonlyArray<CommentEntry>} entries @param {string} url */
 export const canRetainComment = (entries, url) => Boolean(findCommentEntry(entries, url))
   || entries.length < COMMENT_DRAFT_LIMIT || entries.some(entry => !protectedEntry(entry));
-/** @param {unknown} value @returns {{key:string,comment:string}} */
+/** @param {unknown} value @returns {{key:string,comment:string,generation:string}} */
 export const readCommentResult = value => {
-  const row = /** @type {{key?:unknown,comment?:unknown,precondition?:unknown}} */ (value);
-  if (!row || row.precondition !== 'exact-comment-v1') throw new Error('Comment server does not support safe saves. Reload after upgrade.');
+  const row = /** @type {{key?:unknown,comment?:unknown,precondition?:unknown,generation?:unknown}} */ (value);
+  if (!row || row.precondition !== 'exact-comment-v1' || typeof row.generation !== 'string' || !/^[a-f0-9]{64}$/.test(row.generation)) throw new Error('Comment server does not support safe saves. Reload after upgrade.');
   if (typeof row.key !== 'string' || !row.key || row.key.length > 8200 || typeof row.comment !== 'string'
     || row.comment.length > 2000 || row.comment.trim() !== row.comment) throw new Error('Invalid comment response.');
-  return {key:row.key,comment:row.comment};
+  return {key:row.key,comment:row.comment,generation:row.generation};
 };
 /** @param {{status?:number,payload?:{latest?:unknown}}} error @param {string|undefined} key */
 export const readCommentConflict = (error, key) => {
@@ -29,7 +29,7 @@ export const readCommentConflict = (error, key) => {
   }
 };
 
-/** @typedef {{url:string,type:string,request?:unknown,result?:{key:string,comment:string},draft?:string,error?:string,expanded?:boolean}} CommentAction */
+/** @typedef {{url:string,type:string,request?:unknown,result?:{key:string,comment:string,generation:string},draft?:string,error?:string,expanded?:boolean}} CommentAction */
 /** @param {CommentEntry} entry @param {CommentAction} action @param {'request'|'saveRequest'} field */
 const matchesRequest = (entry, action, field) =>
   entry[field] !== undefined && entry[field] === action.request;
@@ -42,11 +42,12 @@ const resolveRead = (entry, action) => {
     return { ...entry, status: 'error', error: 'Comment identity changed. Reload before saving.' };
   }
   const dirty = entry.saved !== undefined && entry.draft !== entry.saved;
+  const changed = result.comment !== entry.saved || result.generation !== entry.generation;
   return {
     ...entry, key: result.key, request: undefined, status: 'ready', error: '',
     ...(dirty
-      ? { latest: result.comment === entry.saved ? undefined : result.comment }
-      : { saved: result.comment, draft: result.comment, latest: undefined })
+      ? { latest: changed ? result.comment : undefined, latestGeneration: changed ? result.generation : undefined }
+      : { saved: result.comment, draft: result.comment, generation: result.generation, latest: undefined, latestGeneration: undefined })
   };
 };
 
@@ -59,8 +60,8 @@ const resolveSave = (entry, action) => {
   const { result } = action;
   if (!result || result.key !== entry.key) return entry;
   return action.type === 'conflict'
-    ? { ...entry, status: 'ready', saveRequest: undefined, latest: result.comment, error: 'Comment changed elsewhere. Review the latest saved text.' }
-    : { ...entry, status: 'ready', saveRequest: undefined, saved: result.comment, latest: undefined, error: '',
+    ? { ...entry, status: 'ready', saveRequest: undefined, latest: result.comment, latestGeneration: result.generation, error: 'Saved state changed since review. Review the latest comment.' }
+    : { ...entry, status: 'ready', saveRequest: undefined, saved: result.comment, generation: result.generation, latest: undefined, latestGeneration: undefined, error: '',
       draft: entry.draft === action.draft ? result.comment : entry.draft };
 };
 
@@ -76,9 +77,9 @@ const commentTransitions = {
     ? { ...entry, draft: action.draft } : entry,
   expanded: (entry, action) => ({ ...entry, expanded: action.expanded === true }),
   cancel: entry => ({ ...entry, draft: entry.saved ?? '', status: 'loading', request: undefined, error: '' }),
-  reconcile: (entry, action) => entry.latest === undefined ? entry : {
-    ...entry, saved: entry.latest, draft: action.draft === 'keep' ? entry.draft : entry.latest,
-    latest: undefined, error: ''
+  reconcile: (entry, action) => entry.latest === undefined || !entry.latestGeneration ? entry : {
+    ...entry, saved: entry.latest, generation: entry.latestGeneration, draft: action.draft === 'keep' ? entry.draft : entry.latest,
+    latest: undefined, latestGeneration: undefined, error: ''
   },
   saving: (entry, action) => ({ ...entry, status: 'saving', saveRequest: action.request, error: '' }),
   saved: resolveSave,

@@ -143,7 +143,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
       ...(manualFeeds ? {externalCollections:manualExternal(options)} : {})})} : {}),
     commitPhotoCuration: payload => fixtureCodec.commitPhotoCuration(curationOptions(payload.url),payload),
     onBrokenPhotoReport: url => { if (recoveryGenerations.has(url)) recoveryGenerations.set(url,require('node:crypto').randomBytes(32).toString('hex')); },
-    savePhotoComment: ({ url, comment, expected }) => commentStore.write({ url }, comment, expected),
+    savePhotoComment: ({ url, comment, expected, generation }) => commentStore.write({ url }, comment, expected, generation),
     persistCollections: persistFixtureCollections,
     ...(strictPoolDeletion ? { commitPoolDeletion: (savedCollections, savedState, previousCollections) => persistFixtureCollections(savedCollections, savedState, { throwOnError: true, rejectDuplicateUrls: true, previousCollections }) } : {}),
     ...(strictPhotoEdits ? {
@@ -2007,7 +2007,7 @@ const commentCases = [
     await expect(text).toHaveValue('Left draft');
     let release;
     await remote.route('**/api/admin/photo-comment', async route => {
-      if (route.request().method() !== 'PATCH') return route.continue();
+      if (route.request().method() !== 'PUT') return route.continue();
       await new Promise(resolve => { release = resolve; });
       await route.continue();
     });
@@ -4882,7 +4882,7 @@ async function runDirectCommentPending(browser) {
     const remote = await page.context().newPage();
     let writes = 0, releaseAck;
     remote.on('request', request => {
-      if (new URL(request.url()).pathname === '/api/admin/photo-comment' && request.method() === 'PATCH') writes++;
+      if (new URL(request.url()).pathname === '/api/admin/photo-comment' && request.method() === 'PUT') writes++;
     });
     try {
       await remote.goto(fixture.url + '/?mode=remote');
@@ -4943,7 +4943,7 @@ async function runDirectCommentPending(browser) {
       assert.equal(writes, 2, 'the retained Direct draft saves only after synchronization');
 
       await remote.route('**/api/admin/photo-comment', async route => {
-        if (route.request().method() !== 'PATCH') return route.continue();
+        if (route.request().method() !== 'PUT') return route.continue();
         const response = await route.fetch();
         await new Promise(resolve => { releaseAck = resolve; });
         await route.fulfill({ response });
@@ -12375,9 +12375,21 @@ async function runGalleryComments(browser) {
       await save();await expect(editor.getByLabel('Latest saved comment')).toHaveText('Other client again');
       await editor.getByRole('button',{name:'Keep my draft against latest',exact:true}).click();await expect(text).toHaveValue('My deliberate reconciliation');assert.equal(fixture.commentStore.read(first).comment,'Other client again','reconcile never auto-saves');
       await save();await expect(editor.getByRole('status')).toHaveText('Comment saved');assert.equal(fixture.commentStore.read(first).comment,'My deliberate reconciliation');
+      await text.fill('Draft retained after ABA');
+      let observed=fixture.commentStore.read(first);
+      fixture.commentStore.write(first,'Intervening note',observed.comment,observed.generation);
+      observed=fixture.commentStore.read(first);
+      fixture.commentStore.write(first,'My deliberate reconciliation',observed.comment,observed.generation);
+      await save();await expect(editor.getByRole('status')).toHaveText('Comment conflict · draft retained');
+      await expect(text).toHaveValue('Draft retained after ABA');
+      await expect(editor.getByLabel('Latest saved comment')).toHaveText('My deliberate reconciliation');
+      assert.equal(fixture.commentStore.read(first).comment,'My deliberate reconciliation');
+      await editor.getByRole('button',{name:'Keep my draft against latest',exact:true}).click();
+      await save();await expect(editor.getByRole('status')).toHaveText('Comment saved');
+      assert.equal(fixture.commentStore.read(first).comment,'Draft retained after ABA');
       let lost=true;
       await remote.route('**/api/admin/photo-comment',async route=>{
-        if(route.request().method()!=='PATCH'||!lost)return route.continue();lost=false;await route.fetch();
+        if(route.request().method()!=='PUT'||!lost)return route.continue();lost=false;await route.fetch();
         return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Acknowledgement unavailable"}'});
       });
       await text.fill('Succeeded with lost acknowledgement');await save();await expect(editor.getByRole('status')).toHaveText('Comment save not confirmed');await expect(text).toHaveValue('Succeeded with lost acknowledgement');assert.equal(fixture.commentStore.read(first).comment,'Succeeded with lost acknowledgement');
@@ -12388,7 +12400,7 @@ async function runGalleryComments(browser) {
       await editor.getByRole('button',{name:'Cancel edits',exact:true}).click();await expect(editor.getByRole('status')).toHaveText('Refreshing comment…');await expect(editor.getByRole('button',{name:'Save comment',exact:true})).toBeDisabled();
       await expect.poll(()=>Boolean(reloadLatest)).toBe(true);await reloadLatest.continue();await expect(text).toHaveValue('Committed despite a second lost acknowledgement');await expect(editor.getByRole('status')).toHaveText('Comment saved');
       await remote.unroute('**/api/admin/photo-comment?*');await remote.unroute('**/api/admin/photo-comment');
-      let releaseAck;await remote.route('**/api/admin/photo-comment',async route=>{if(route.request().method()!=='PATCH')return route.continue();const response=await route.fetch();await new Promise(resolve=>{releaseAck=resolve;});await route.fulfill({response});});
+      let releaseAck;await remote.route('**/api/admin/photo-comment',async route=>{if(route.request().method()!=='PUT')return route.continue();const response=await route.fetch();await new Promise(resolve=>{releaseAck=resolve;});await route.fulfill({response});});
       await text.fill('Ack bound to original image');await save();await expect(text).toBeDisabled();await next(2);await expand();await expect(text).toHaveValue('Second retained draft');await text.fill('Second newer draft');
       await expect.poll(()=>typeof releaseAck).toBe('function');releaseAck();await expect.poll(()=>fixture.commentStore.read(first).comment).toBe('Ack bound to original image');await expect(text).toHaveValue('Second newer draft');await remote.unroute('**/api/admin/photo-comment');
       let held;await remote.route('**/api/admin/photo-comment?*',route=>{if(new URL(route.request().url()).searchParams.get('url')===fixture.collections.Notes[2].url)held=route;else return route.continue();});

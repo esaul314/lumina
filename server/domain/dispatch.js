@@ -75,7 +75,7 @@ const PHOTO_EDIT_COMMANDS = new Set(['rate-photo', 'set-photo-crop', 'set-photo-
  * @property {PayloadAdapter<CategoryEffectPayload>} [refreshActiveFeed]
  * @property {PayloadAdapter<CategoryEffectPayload>} [runCrawler]
  * @property {(payload: {url:string,patch:{rating?:number|null,loved?:boolean,isBroken?:false},expected:{revision:string,owners:string,generation?:string},capability:string}) => unknown} [commitPhotoCuration]
- * @property {PayloadAdapter<{url: string, comment: string, expected: string}>} [savePhotoComment]
+ * @property {PayloadAdapter<{url: string, comment: string, expected: string, generation?: string}>} [savePhotoComment]
  * @property {PayloadAdapter<CategoryEffectPayload>} [startRecrawlJob]
  * @property {PayloadAdapter<CategoryEffectPayload>} [startVisionAnalysisJob]
  * @property {(() => unknown)} [triggerWeatherUpdate]
