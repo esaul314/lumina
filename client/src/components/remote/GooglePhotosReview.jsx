@@ -25,6 +25,12 @@ const validBatch = value => value?.ok === true && Number.isInteger(value.addedCo
   && ['pending','not-started','unavailable'].includes(value.localStatus)
   && ['announced','not-selected','not-needed','unavailable'].includes(value.feedStatus);
 
+const validRecoveryScan = value => value?.ok === true && Number.isInteger(value.total) && value.total >= 0 && value.total <= 2000
+  && Number.isInteger(value.unchecked) && value.unchecked >= 0 && Array.isArray(value.indexes)
+  && value.indexes.length + value.unchecked <= value.total
+  && value.indexes.every((index,position) => Number.isInteger(index) && index >= 0 && index < value.total
+    && (position === 0 || value.indexes[position-1] < index));
+
 export default function GooglePhotosReview({ socket }) {
   const [view,setView] = useState({phase:'idle'}), current = useRef(null);
   useEffect(() => {
@@ -98,7 +104,8 @@ export default function GooglePhotosReview({ socket }) {
     const owner=current.current;
     if (!owner || owner.inFlight || !Number.isInteger(index)) return;
     setView(old=>({...old,phase:'loading-preview',notice:null}));
-    const result=await send(owner,'google-photos-review-preview',[index],REVIEW_ACTION_TIMEOUT_MS);
+    const event=recoveryOnly && view.recoveryFiltered ? 'google-photos-review-preview-match' : 'google-photos-review-preview';
+    const result=await send(owner,event,[index],REVIEW_ACTION_TIMEOUT_MS);
     if (!result) return;
     const selected=imageBytes(result.preview), old=imageBytes(result.legacy?.preview), legacy=result.legacy;
     const validTotal=Number.isInteger(result.total) && result.total >= 1 && result.total <= 2000 && index < result.total;
@@ -137,8 +144,24 @@ export default function GooglePhotosReview({ socket }) {
   const checkRecovery = () => {
     const owner=current.current;
     if (!owner || owner.inFlight || view.manualFeedInventory === 'unconfigured') return;
-    setView(previous=>({...previous,mode:'recovery',recoveryTotal:undefined,remaining:[0]}));
+    setView(previous=>({...previous,mode:'recovery',recoveryFiltered:false,recoveryTotal:undefined,remaining:[0]}));
     void preview(0,true);
+  };
+  const findRecoveryMatches = async () => {
+    const owner=current.current;
+    if (!owner || owner.inFlight || view.manualFeedInventory === 'unconfigured') return;
+    setView(previous=>({...previous,phase:'scanning',notice:null}));
+    const result=await send(owner,'google-photos-review-find-missing',[],REVIEW_ACTION_TIMEOUT_MS);
+    if (!result) return;
+    if (!validRecoveryScan(result)) {
+      setView(previous=>({...previous,phase:'selecting',notice:'Possible matches could not be checked. Try again or review all selections.'})); return;
+    }
+    const unchecked=result.unchecked ? ` ${result.unchecked} saved ${result.unchecked === 1 ? 'file could' : 'files could'} not be checked.` : '';
+    if (!result.indexes.length) {
+      setView(previous=>({...previous,phase:'selecting',notice:`No possible missing-file matches were found.${unchecked} You can review all selections.`})); return;
+    }
+    setView(previous=>({...previous,phase:'list',mode:'recovery',recoveryFiltered:true,recoveryTotal:result.total,
+      remaining:result.indexes,notice:`Found ${result.indexes.length} possible missing-file ${result.indexes.length === 1 ? 'match' : 'matches'}.${unchecked} Review each before deciding.`}));
   };
   const skip = notice => {
     const owner=current.current;if (!owner) return;
@@ -157,7 +180,7 @@ export default function GooglePhotosReview({ socket }) {
     if (!result.ok) { owner.urls.forEach(url=>URL.revokeObjectURL(url));owner.urls=[]; setView(previous=>({...previous,phase:'list',comparison:null,notice:'The comparison changed. Review it again before saving.'})); return; }
     skip('Source associated. In Gallery, choose Google Photos · retained cache, clear other filters, then sort by Pending source decisions first to keep or undo.');
   };
-  const busy = ['opening','saving-new','loading-preview','saving-existing'].includes(view.phase);
+  const busy = ['opening','saving-new','scanning','loading-preview','saving-existing'].includes(view.phase);
   return <section aria-label="Review Google Photos selection">
     <h4>Review a Google Photos selection</h4>
     <p>New photos can be added together. Existing photos, notes and feed references require a separate decision. A preview does not prove photo or account identity.</p>
@@ -165,13 +188,15 @@ export default function GooglePhotosReview({ socket }) {
     <p>If you leave or disconnect while saving, the result may be unconfirmed. Check Gallery before starting again.</p>
     {view.notice && <p role="status">{view.notice}</p>}
     {view.phase === 'idle' && <button type="button" onClick={start}>Choose photos with review</button>}
-    {busy && <p role="status">{view.phase === 'opening' ? 'Opening Google Photos…' : view.phase === 'loading-preview' ? 'Loading comparison…' : 'Saving selection…'}</p>}
+    {busy && <p role="status">{view.phase === 'opening' ? 'Opening Google Photos…' : view.phase === 'scanning' ? 'Checking selected photos…' : view.phase === 'loading-preview' ? 'Loading comparison…' : 'Saving selection…'}</p>}
     {view.phase === 'selecting' && <>
       {view.manualFeedInventory === 'unconfigured' && <>
         <p>Manual feeds are not configured, so Lumina cannot check old manual-feed references. If an old feed store is reattached later, a matching reference could point to a selected photo.</p>
         <label><input type="checkbox" checked={view.acknowledgeUnknownManualFeeds === true} onChange={event=>setView(previous=>({...previous,acknowledgeUnknownManualFeeds:event.target.checked}))} /> I understand old manual-feed references cannot be checked.</label>
       </>}
       <p>For missing saved photos, select photos in Google. Review each separately; this check does not add new photos. The review session lasts up to five minutes. If the selection changes, close and start a new review; changes are not always detected.</p>
+      <p>Find possible missing-file matches first, or review every selection. Matching uses saved IDs and local-file checks; it does not prove identity or change photos. Some matches may be ineligible.</p>
+      <button type="button" disabled={view.manualFeedInventory === 'unconfigured'} onClick={findRecoveryMatches}>Find possible missing matches</button>
       <button type="button" disabled={view.manualFeedInventory === 'unconfigured'} onClick={checkRecovery}>Review selected photos for recovery</button>
       {view.manualFeedInventory === 'unconfigured' && <p>This check requires an available saved-feed inventory.</p>}
       <button type="button" disabled={view.manualFeedInventory === 'unconfigured' && !view.acknowledgeUnknownManualFeeds} onClick={saveNew}>Add new photos and review existing</button>
@@ -183,7 +208,7 @@ export default function GooglePhotosReview({ socket }) {
       {view.manualFeedInventory === 'unconfigured' && view.remaining.length > 0 && <p>Existing overlaps need a separate decision; old manual-feed references remain unchecked.</p>}
       {view.remaining.length ? <>{view.mode === 'recovery' && view.recoveryTotal === undefined
         ? <p>Selection count is not yet confirmed.</p>
-        : view.mode === 'recovery' ? <p>{view.remaining.length} original selection {view.remaining.length === 1 ? 'position remains' : 'positions remain'}.</p>
+        : view.mode === 'recovery' ? <p>{view.remaining.length} {view.recoveryFiltered ? 'possible match' : 'original selection position'}{view.remaining.length === 1 ? ' remains' : 's remain'}.</p>
           : <p>{view.remaining.length} {view.remaining.length === 1 ? 'selection needs' : 'selections need'} review.</p>}
         <button type="button" onClick={()=>preview()}>Review selection {view.remaining[0]+1}</button>
         {(view.mode !== 'recovery' || view.recoveryTotal !== undefined) && <button type="button" onClick={() => skip('This selection was skipped; no change was made for it.')}>Skip this selection</button>}</>
