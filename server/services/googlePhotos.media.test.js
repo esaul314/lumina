@@ -1504,6 +1504,110 @@ test('Google sync observes a reference added during the held Picker request',asy
   assert.equal(f.calls.length,0);
 });
 
+for (const manualFeeds of [false,true]) {
+  test(`cache index custody preserves unindexed files through consecutive syncs (manual feeds=${manualFeeds})`,async t=>{
+    const f=fixture(t,{manualFeeds}),orphan=path.join(f.media,'ORPHAN.jpg');
+    fs.unlinkSync(f.cache);fs.writeFileSync(orphan,bytes);
+    let downloads=0;
+    const options={withReferenceInventory:emptyReferenceInventory,
+      ...(manualFeeds?{readReviewProtectedIds:()=>new Set()}:{}),
+      listMediaItems:async()=>({mediaItems:[{id:'NEW',baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}]}),
+      downloadMediaItems:async()=>{downloads++;}};
+    await f.syncGoogleAlbum('fixture-session',options);
+    assert.equal(fs.existsSync(orphan),true,'an unindexed local image must not be deleted');
+    assert.deepEqual(fs.readFileSync(orphan),bytes);
+    assert.ok(JSON.parse(fs.readFileSync(f.cache,'utf8')).some(row=>row.id==='NEW'));
+    await f.syncGoogleAlbum('fixture-session',{...options,listMediaItems:async()=>({mediaItems:[]})});
+    assert.deepEqual(fs.readFileSync(orphan),bytes,'a newly created partial index must not authorize later deletion');
+    assert.equal(downloads,2);assert.equal(f.calls.length,0);
+  });
+}
+
+test('cache index custody refuses malformed legacy cache before writing or cleanup',async t=>{
+  for (const bad of [Buffer.from('{malformed'),Buffer.from('{}'),Buffer.from('["\xff"]','binary')]) {
+    const f=fixture(t),orphan=path.join(f.media,'ORPHAN.jpg');
+    fs.writeFileSync(f.cache,bad);fs.writeFileSync(orphan,bytes);
+    let downloads=0;
+    await assert.rejects(f.syncGoogleAlbum('fixture-session',{
+      listMediaItems:async()=>({mediaItems:[]}),downloadMediaItems:async()=>{downloads++;}
+    }));
+    assert.deepEqual(fs.readFileSync(f.cache),bad);
+    assert.deepEqual(fs.readFileSync(orphan),bytes);
+    assert.equal(downloads,0);assert.equal(f.calls.length,0);
+  }
+});
+
+test('cache index custody preserves unindexed bytes after reviewed partial-index creation',async t=>{
+  const f=fixture(t,{manualFeeds:true}),orphan=path.join(f.media,'ORPHAN.jpg');
+  fs.unlinkSync(f.cache);fs.writeFileSync(orphan,bytes);
+  const item={id:'NEW',type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+  const result=f.appendReviewedNewMediaItems([item],'fixture-session',f.getGoogleAuthorizationEpoch(),new Set());
+  assert.equal(result.rows.length,1);
+  await f.syncGoogleAlbum('fixture-session',{withReferenceInventory:emptyReferenceInventory,readReviewProtectedIds:()=>new Set(),
+    listMediaItems:async()=>({mediaItems:[]}),downloadMediaItems:async()=>{}});
+  assert.deepEqual(fs.readFileSync(orphan),bytes);assert.equal(f.calls.length,0);
+});
+
+for (const manualFeeds of [false,true]) {
+  test(`cache index custody permits normal first import (manual feeds=${manualFeeds})`,async t=>{
+    const f=fixture(t,{manualFeeds});fs.unlinkSync(f.cache);let downloads=0;
+    await f.syncGoogleAlbum('fixture-session',{withReferenceInventory:emptyReferenceInventory,
+      ...(manualFeeds?{readReviewProtectedIds:()=>new Set()}:{}),
+      listMediaItems:async()=>({mediaItems:[{id:'NEW',baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}]}),
+      downloadMediaItems:async()=>{downloads++;}});
+    assert.ok(JSON.parse(fs.readFileSync(f.cache,'utf8')).some(row=>row.id==='NEW'));
+    assert.equal(downloads,1);assert.equal(f.calls.length,0);
+  });
+}
+
+for (const manualFeeds of [false,true]) {
+  test(`cache index custody cleans an indexed expired item but keeps an unindexed file (manual feeds=${manualFeeds})`,async t=>{
+    const f=fixture(t,{manualFeeds}),old=path.join(f.media,'OLD.jpg'),orphan=path.join(f.media,'ORPHAN.jpg');
+    fs.writeFileSync(f.cache,JSON.stringify([{id:'OLD',googleBaseUrl:'https://lh3.googleusercontent.com/old',addedAt:'2020-01-01T00:00:00.000Z'}]));
+    fs.writeFileSync(old,bytes);fs.writeFileSync(orphan,bytes);
+    await f.syncGoogleAlbum('fixture-session',{withReferenceInventory:emptyReferenceInventory,
+      now:new Date('2026-12-16T00:00:00.000Z'),poolPolicy:{retentionDays:30},
+      listMediaItems:async()=>({mediaItems:[]}),downloadMediaItems:async()=>{}});
+    assert.equal(fs.existsSync(old),false,'a known indexed row removed by policy may still be cleaned');
+    assert.deepEqual(fs.readFileSync(orphan),bytes,'an unindexed image is not authorized for cleanup');
+    assert.equal(f.calls.length,0);
+  });
+}
+
+test('cache index custody treats unreadable cache as unavailable',async t=>{
+  const denied=Object.assign(new Error('fixture access denied'),{code:'EACCES'});
+  const f=fixture(t,{onOpen:file=>{if(file.endsWith('google_photos_cache.json'))throw denied;}});
+  const before=Buffer.from('[]');fs.writeFileSync(f.cache,before);fs.writeFileSync(path.join(f.media,'ORPHAN.jpg'),bytes);
+  let downloads=0;
+  await assert.rejects(f.syncGoogleAlbum('fixture-session',{listMediaItems:async()=>({mediaItems:[]}),
+    downloadMediaItems:async()=>{downloads++;}}));
+  assert.deepEqual(fs.readFileSync(f.cache),before);
+  assert.deepEqual(fs.readFileSync(path.join(f.media,'ORPHAN.jpg')),bytes);assert.equal(downloads,0);
+});
+
+test('cache index custody accepts a valid index larger than the review bound',async t=>{
+  const f=fixture(t);fs.writeFileSync(f.cache,'['+' '.repeat(8*1024*1024)+']');
+  await f.syncGoogleAlbum('fixture-session',{listMediaItems:async()=>({mediaItems:[]}),downloadMediaItems:async()=>{}});
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')),[]);assert.equal(f.calls.length,0);
+});
+
+test('cache index custody refuses cleanup with a malformed retained inventory',t=>{
+  const f=fixture(t),orphan=path.join(f.media,'ORPHAN.jpg');
+  fs.writeFileSync(orphan,bytes);
+  for(const invalid of [null,{id:42},{id:''}]) {
+    assert.doesNotThrow(()=>f.cleanOrphanedMediaFiles([invalid],new Set(['ORPHAN'])));
+    assert.deepEqual(fs.readFileSync(orphan),bytes);
+  }
+  assert.equal(f.calls.length,0);
+});
+
+test('cache index custody refuses a symlinked cache without touching its target',async t=>{
+  const f=fixture(t),outside=path.join(f.directory,'other-cache.json'),orphan=path.join(f.media,'ORPHAN.jpg');
+  fs.unlinkSync(f.cache);fs.writeFileSync(outside,'[]');fs.symlinkSync(outside,f.cache);fs.writeFileSync(orphan,bytes);
+  await assert.rejects(f.syncGoogleAlbum('fixture-session',{listMediaItems:async()=>({mediaItems:[]}),downloadMediaItems:async()=>{}}));
+  assert.equal(fs.readFileSync(outside,'utf8'),'[]');assert.deepEqual(fs.readFileSync(orphan),bytes);assert.equal(f.calls.length,0);
+});
+
 test('Google sync preserves a referenced dangling local file without inventing a row',async t=>{
   const {DatabaseSync}=require('node:sqlite'),{randomUUID}=require('node:crypto');
   const {initializeManualFeedStore}=require('./manualFeedStore.js');
@@ -1515,7 +1619,7 @@ test('Google sync preserves a referenced dangling local file without inventing a
   await f.syncGoogleAlbum('fixture-session',{withReferenceInventory:store.withReferenceInventory,
     listMediaItems:async()=>({mediaItems:[]}),downloadMediaItems:async()=>{}});
   assert.equal(fs.existsSync(path.join(f.media,'MISSING.jpg')),true);
-  assert.equal(fs.existsSync(path.join(f.media,'UNREFERENCED.jpg')),false);
+  assert.equal(fs.existsSync(path.join(f.media,'UNREFERENCED.jpg')),true,'unindexed media is preserved for deliberate recovery');
   assert.equal(JSON.parse(fs.readFileSync(f.cache,'utf8')).some(item=>item.id==='MISSING'),false);
   assert.equal(f.calls.length,0);
 });
@@ -1596,12 +1700,13 @@ test('manual-feed sync refuses a padded-ID collision and preserves corrupt cache
 });
 
 
-for (const mode of ['retain','unavailable','overlap']) {
-  test(`actual Picker route, Google cache and SQLite ${mode==='retain'?'retain referenced data':mode==='unavailable'?'refuse unavailable inventory':'defer existing overlap'}`,async t=>{
+for (const mode of ['retain','unavailable','overlap','missing-index','invalid-index']) {
+  test(`actual Picker route, Google cache and SQLite ${mode==='retain'?'retain referenced data':mode==='unavailable'?'refuse unavailable inventory':mode==='overlap'?'defer existing overlap':mode==='missing-index'?'preserve unindexed files':'reject invalid cache'}`,async t=>{
     const admitted=mode!=='unavailable';
     const {DatabaseSync}=require('node:sqlite'),{randomUUID}=require('node:crypto');
     const {initializeManualFeedStore}=require('./manualFeedStore.js');
-    const f=fixture(t,{manualFeeds:true,fetchImpl:async(url,options={})=>{
+    const f=fixture(t,{manualFeeds:true,envValues:{GOOGLE_CLIENT_ID:'fixture-client',GOOGLE_CLIENT_SECRET:'fixture-secret'},
+      tokensState:{accessToken:'fixture-access',refreshToken:'fixture-refresh',expiry:Number.MAX_SAFE_INTEGER},fetchImpl:async(url,options={})=>{
       if(url==='https://photospicker.googleapis.com/v1/sessions' && options.method==='POST')
         return {ok:true,json:async()=>({id:'fixture-session',pickerUri:'https://photos.google.com/picker/fixture'})};
       if(url==='https://photospicker.googleapis.com/v1/sessions/fixture-session')
@@ -1616,7 +1721,8 @@ for (const mode of ['retain','unavailable','overlap']) {
     const ids=['TARGET',...Array.from({length:12},(_,i)=>'PHOTO_'+i)];
     const before=JSON.stringify(ids.map(id=>({id,googleBaseUrl:'https://lh3.googleusercontent.com/'+id,
       addedAt:'2026-12-01T00:00:00Z',rating:8,loved:false})));
-    fs.writeFileSync(f.cache,before);ids.forEach(id=>fs.writeFileSync(path.join(f.media,id+'.jpg'),bytes));
+    fs.writeFileSync(f.cache,mode==='invalid-index'?'{bad':before);ids.forEach(id=>fs.writeFileSync(path.join(f.media,id+'.jpg'),bytes));
+    if(mode==='missing-index')fs.unlinkSync(f.cache);
     const routeFile=path.join(__dirname,'../routes.js'), routeModule={exports:{}}, nativeRequire=createRequire(routeFile);
     compileFunction(fs.readFileSync(routeFile,'utf8'),['module','require'],{filename:routeFile})(routeModule,
       name=>name==='./services/googlePhotos.js'?f:name==='./services/weather.js'?{}:nativeRequire(name));
@@ -1632,8 +1738,14 @@ for (const mode of ['retain','unavailable','overlap']) {
     try {
       const response=await fetch('http://127.0.0.1:'+server.address().port+'/api/auth/google/picker',{method:'POST',redirect:'manual'});
       assert.equal(response.status,303);assert.equal(typeof tick,'function');await tick();
-      assert.deepEqual(events,[mode==='overlap'?{ok:false,reviewRequired:true}:{ok:admitted}]);
-      if(mode==='retain'){
+      assert.deepEqual(events,[mode==='overlap'?{ok:false,reviewRequired:true}:{ok:admitted&&mode!=='invalid-index'}]);
+      if(mode==='missing-index'){
+        assert.deepEqual(JSON.parse(fs.readFileSync(f.cache,'utf8')),[]);
+        ids.forEach(id=>assert.deepEqual(fs.readFileSync(path.join(f.media,id+'.jpg')),bytes));
+      } else if(mode==='invalid-index'){
+        assert.equal(fs.readFileSync(f.cache,'utf8'),'{bad');
+        ids.forEach(id=>assert.deepEqual(fs.readFileSync(path.join(f.media,id+'.jpg')),bytes));
+      } else if(mode==='retain'){
         const saved=JSON.parse(fs.readFileSync(f.cache,'utf8'));
         assert.equal(saved.find(item=>item.id==='TARGET').rating,8);
         assert.equal(saved.find(item=>item.id==='TARGET').loved,false);
@@ -4083,17 +4195,18 @@ for (const mode of ['rowless empty','existing row absent file']) {
   });
 }
 
-test('quick import preserves unreferenced alias bytes while removing unrelated orphan',async t=>{
+test('quick import preserves unreferenced alias and unindexed bytes',async t=>{
   const f=fixture(t,{manualFeeds:true}),id='OWNER_A',alias='ALIAS_B';
   const rows=[{id,url:`/api/google-photos/media/${alias}`,googleBaseUrl:'https://lh3.googleusercontent.com/old',addedAt:'2026-12-10T00:00:00.000Z'},
     ...Array.from({length:12},(_,i)=>({id:`OTHER_${i}`,googleBaseUrl:`https://lh3.googleusercontent.com/other-${i}`,addedAt:'2026-12-11T00:00:00.000Z'}))];
-  fs.writeFileSync(f.cache,JSON.stringify(rows));for(const name of [id,alias,'ORPHAN'])fs.writeFileSync(path.join(f.media,name+'.jpg'),name);
+  fs.writeFileSync(f.cache,JSON.stringify(rows));for(const name of [id,alias,'ORPHAN','OTHER_0'])fs.writeFileSync(path.join(f.media,name+'.jpg'),name);
   await f.syncGoogleAlbum('fixture-session',{withReferenceInventory:emptyReferenceInventory,readReviewProtectedIds:()=>new Set(),
     poolPolicy:{maxPhotos:12,retentionDays:30},now:new Date('2026-12-12T00:00:00.000Z'),
     listMediaItems:async()=>({mediaItems:[{id:'FRESH',baseUrl:'https://lh3.googleusercontent.com/fresh',mimeType:'image/jpeg'}]}),downloadMediaItems:async()=>{}});
   assert.ok(JSON.parse(fs.readFileSync(f.cache,'utf8')).some(row=>row.id===id));
   assert.equal(fs.readFileSync(path.join(f.media,id+'.jpg'),'utf8'),id);assert.equal(fs.readFileSync(path.join(f.media,alias+'.jpg'),'utf8'),alias);
-  assert.equal(fs.existsSync(path.join(f.media,'ORPHAN.jpg')),false,'unrelated orphan cleanup ran');
+  assert.equal(fs.existsSync(path.join(f.media,'ORPHAN.jpg')),true,'unindexed bytes remain available for recovery');
+  assert.equal(fs.existsSync(path.join(f.media,'OTHER_0.jpg')),false,'indexed media removed by retention remains eligible for cleanup');
 });
 
 

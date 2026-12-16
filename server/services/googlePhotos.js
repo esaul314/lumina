@@ -986,6 +986,26 @@ const withPickerReferenceInventory = (withInventory, publish) => {
   return result;
 };
 
+/** Read the real sync index without treating malformed data as an empty library.
+ * The size bound follows the observed file, so this does not impose a new
+ * fixed limit on existing installations. Array elements remain unvalidated;
+ * the observation is not a cross-process lock.
+ */
+const readPickerSyncCache = () => {
+  let maxBytes = 8 * 1024 * 1024;
+  try {
+    const observed = fs.lstatSync(CACHE_PATH);
+    if (!Number.isSafeInteger(observed.size) || observed.size < 0) throw new Error('Photo cache unavailable.');
+    maxBytes = Math.max(maxBytes,observed.size);
+  } catch (error) {
+    if (mediaErrorCode(error) !== 'ENOENT') throw error;
+  }
+  const bytes = readBoundedRegularFile(CACHE_PATH,{fsImpl:fs,maxBytes,allowMissing:true});
+  const rows = bytes === null ? [] : JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes));
+  if (!Array.isArray(rows)) throw new Error('Invalid photo cache');
+  return rows;
+};
+
 /**
  * Append/upsert selected Picker images, then apply policy to the union.
  *
@@ -1008,6 +1028,14 @@ const withPickerReferenceInventory = (withInventory, publish) => {
  * protected IDs also survive retention/cleanup. The manual-feed owner must provide
  * its current synchronous inventory after the Picker await; no uncooperative writer
  * is fenced. Injected cache owners retain their own contracts.
+ *
+ * Default sync reads a stable regular cache index before any cache write. A
+ * missing index is an empty observation; invalid UTF-8, JSON or top-level shape
+ * rejects instead of silently replacing it. The legacy reader can still normalize
+ * individual rows; this is not a universal raw-metadata preservation guarantee.
+ * Automatic cleanup removes only canonical JPGs whose IDs were present in the
+ * pre-sync projected cache and dropped from the retained set. Files already
+ * unindexed are preserved, so they may occupy disk until deliberately managed.
  *
  * Return built incoming rows in order, including rows removed by policy; legacy
  * mode can also return duplicate IDs. This is NOT the retained union. In legacy
@@ -1056,8 +1084,8 @@ async function syncGoogleAlbum(sessionId, {
     const { mediaItems } = await listMediaItems(sessionId);
     assertPickerOwner(ownerEpoch);
 
-    const manualSync = Boolean(process.env.LUMINA_MANUAL_FEEDS_DIR)
-      && readCache === getCachedMediaItems && writeCache === writeCachedMediaItems;
+    const defaultCache = readCache === getCachedMediaItems && writeCache === writeCachedMediaItems;
+    const manualSync = Boolean(process.env.LUMINA_MANUAL_FEEDS_DIR) && defaultCache;
     const selected = manualSync && Array.isArray(mediaItems) ? mediaItems.filter(item => {
       const mime = getPickerItemMimeType(item);
       return !mime || mime.startsWith('image');
@@ -1074,9 +1102,7 @@ async function syncGoogleAlbum(sessionId, {
         throw new Error('Manual feed reference inventory unavailable.');
       }
       const referencedIds = new Set(manualSync ? inventory.googleIds : []);
-      const rawItems = manualSync
-        ? (fs.existsSync(CACHE_PATH) ? JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8')) : [])
-        : null;
+      const rawItems = defaultCache ? readPickerSyncCache() : [];
       let protectedIds = referencedIds;
       if (readReviewProtectedIds !== undefined) {
         if (!manualSync || typeof readReviewProtectedIds !== 'function') throw new Error('Review owner unavailable.');
@@ -1125,7 +1151,11 @@ async function syncGoogleAlbum(sessionId, {
       if (!partition || partition.preserved.length === 0) {
         const filesToKeep = protectedIds.size
           ? [...cachedItemsToKeep, ...[...protectedIds].map(id => ({id}))] : cachedItemsToKeep;
-        cleanMediaFiles(filesToKeep);
+        if (defaultCache && cleanMediaFiles === cleanOrphanedMediaFiles) {
+          // ponytail: only rows observed before this sync can authorize local cleanup.
+          const indexedIds = new Set(cachedItems.map(item => item.id).filter(isLocalMediaId));
+          cleanOrphanedMediaFiles(filesToKeep,indexedIds);
+        } else cleanMediaFiles(filesToKeep);
       }
       downloadMediaItems(partition ? retained : cachedItemsToKeep, new Set(syncedItems.map((item) => item.id))).catch(() => {
         console.error('Google Photos Service: Background download failed.');
@@ -1853,12 +1883,15 @@ const getOrphanedFiles = (allFiles, activeIds) => {
   return allFiles.filter(file => orphans.has(path.parse(file).name));
 };
 
+/** @param {unknown} value @returns {value is string} */
+const isLocalMediaId = value => typeof value === 'string' && !!value && !/[^A-Za-z0-9_-]/.test(value);
+
 /** Pure unknown-to-ID boundary; never run input coercion hooks.
  * @param {unknown} value
  * @returns {string}
  */
 const requireLocalMediaId = (value) => {
-  if (typeof value !== 'string' || !value || /[^A-Za-z0-9_-]/.test(value)) {
+  if (!isLocalMediaId(value)) {
     throw new TypeError('Invalid Google Photos media id');
   }
   return value;
@@ -2326,10 +2359,15 @@ const writeNewLocalMediaFile = async (filePath, buffer, assertCurrent) => {
  * Listing, projection, and unlink failures
  * are caught and warned; cleanup is best-effort and does not propagate them.
  *
- * @param {Array<{id: string}>} newItems Media items whose ids remain cached.
+ * With an indexed-ID set, only canonical JPGs observed in that pre-sync index
+ * may be removed; already-unindexed files are retained for deliberate recovery.
+ * An omitted set preserves the explicit caller's previous cleanup contract.
+ * An invalid retained-item inventory refuses cleanup rather than dropping files.
+ * @param {ReadonlyArray<unknown>} newItems Media items whose ids remain cached.
+ * @param {Set<string>} [indexedIds] Prior sync-owner IDs eligible for cleanup.
  * @returns {void}
  */
-const cleanOrphanedMediaFiles = (newItems) => {
+const cleanOrphanedMediaFiles = (newItems, indexedIds) => {
   // ponytail: skip the stale inventory, rather than queue or replay it.
   if (activeExclusiveMediaWrites > 0) return;
   if (!fs.existsSync(MEDIA_DIR) || process.env.NODE_ENV === 'test') {
@@ -2338,9 +2376,17 @@ const cleanOrphanedMediaFiles = (newItems) => {
   try {
     assertLocalMediaDirectory();
     const files = fs.readdirSync(MEDIA_DIR);
-    const activeIds = newItems.map(item => item.id);
+    const activeIds = newItems.map(item => {
+      if (!item || typeof item !== 'object' || !('id' in item)) throw new Error('Invalid retained media inventory.');
+      const id = item.id;
+      if (typeof id !== 'string' || !id) throw new Error('Invalid retained media inventory.');
+      return id;
+    });
     const orphans = getOrphanedFiles(files, activeIds);
-    orphans.forEach(file => {
+    const eligible = indexedIds instanceof Set
+      ? orphans.filter(file => file.endsWith('.jpg') && indexedIds.has(file.slice(0,-4)))
+      : orphans;
+    eligible.forEach(file => {
       fs.unlinkSync(path.join(MEDIA_DIR, file));
       console.log('Google Photos Service: Deleted an orphaned local file.');
     });
