@@ -6512,7 +6512,10 @@ const galleryCases = [
       await missingReview.getByRole('button',{name:'Review source decision'}).click();
       await expect(missingReview).toContainText('old local image is missing');
       await missingReview.getByRole('button',{name:'Keep new source'}).click();
-      await expect(missingReview.getByRole('status')).toContainText('Download is pending');
+      await expect(missingReview.getByRole('status')).toContainText('A download was requested, but its result is not confirmed.');
+      await expect(missingReview.getByRole('status')).toContainText('Retry image or Refresh Gallery to try loading it again');
+      await expect(missingReview.getByRole('status')).toContainText('background download is set to preserve existing files');
+      await expect(missingReview.getByRole('button',{name:'Refresh Gallery'})).toBeVisible();
       assert.deepEqual(requests,['undo','keep','undo','keep','keep']);
       pending=true;missing=false;created=true;undoAvailable=false;await missingReview.getByRole('button',{name:'Refresh Gallery'}).click();
       const rowlessReview=gallery.getByRole('region',{name:'Google source decision'});
@@ -15670,6 +15673,10 @@ async function main() {
     }
     if (process.env.LUMINA_TEST_ONLY_GOOGLE_RECOVER_ONE === '1') {
       const [name,run,photos,options]=galleryCases.find(([label])=>label==='one-photo Google recovery checks without adding unfamiliar images');
+      await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);return;
+    }
+    if (process.env.LUMINA_TEST_ONLY_GOOGLE_SOURCE_DECISION === '1') {
+      const [name,run,photos,options]=galleryCases.find(([label])=>label==='pending Google source decision requires explicit fresh review and no automatic replay');
       await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);return;
     }
     if (process.env.LUMINA_TEST_ONLY_GOOGLE_REVIEW === '1') {

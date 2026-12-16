@@ -142,7 +142,7 @@ function PendingGoogleSourceDecision({ photo, onRefresh }) {
     {phase === 'unavailable' && <p role="alert">The source decision cannot be checked safely right now; the photo is unchanged.</p>}
     {['changed','uncertain','unavailable'].includes(phase) && <button type="button" onClick={() => run()}>Check current status</button>}
     {phase === 'none' && <p role="status">No pending decision is currently recorded. If a save was unconfirmed, check the photo before making further changes.</p>}
-    {phase === 'done' && <p role="status">{view.localStatus === 'pending' ? 'Source decision saved. Download is pending; an existing file will not be replaced.'
+    {phase === 'done' && <p role="status">{view.localStatus === 'pending' ? 'Source decision saved. A download was requested, but its result is not confirmed. If the image remains unavailable, choose Retry image or Refresh Gallery to try loading it again. The background download is set to preserve existing files.'
       : view.localStatus === 'unavailable' ? 'Source decision saved, but the download could not be started.' : 'Source decision saved. The local image was not changed.'}
       {view.feedStatus === 'unavailable' && ' The active-feed update was not confirmed; reload or reselect it.'}</p>}
     {['none','done'].includes(phase) && <button type="button" onClick={onRefresh}>Refresh Gallery</button>}
