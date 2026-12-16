@@ -24,6 +24,8 @@ import { appendUniqueKeywords, parseFeedParameterInput, splitKeywordInput, prepa
 import { getPoolLifecycleRows } from '../../state/poolLifecycleView';
 import {
   buildUsablePhotoCounts,
+  buildStoredPhotoCounts,
+  isPoolAtTarget,
   formatAccessibleUsableImageCount,
   formatUsableImageCount
 } from '../../state/poolCounts.js';
@@ -300,7 +302,7 @@ function ImageFeedsTab({
   const [policyDrafts, setPolicyDrafts] = useState({});
   const [policySaves, setPolicySaves] = useState({});
   const policyRequestsRef = useRef({});
-  const [usablePhotoCounts, setUsablePhotoCounts] = useState({});
+  const [{ usable: usablePhotoCounts, stored: storedPhotoCounts }, setPoolPhotoCounts] = useState({ usable: {}, stored: {} });
   const policyDraftsRef = useRef({});
   const [localCrop, setLocalCrop] = useState(50);
   const cropTimeoutRef = useRef(null);
@@ -391,14 +393,14 @@ function ImageFeedsTab({
 
   useEffect(() => {
     let cancelled = false;
-    setUsablePhotoCounts({});
+    setPoolPhotoCounts({ usable: {}, stored: {} });
 
     getPools()
       .then((pools) => {
-        if (!cancelled) setUsablePhotoCounts(buildUsablePhotoCounts(pools));
+        if (!cancelled) setPoolPhotoCounts({ usable: buildUsablePhotoCounts(pools), stored: buildStoredPhotoCounts(pools) });
       })
       .catch(() => {
-        if (!cancelled) setUsablePhotoCounts({});
+        if (!cancelled) setPoolPhotoCounts({ usable: {}, stored: {} });
       });
 
     return () => {
@@ -568,10 +570,12 @@ function ImageFeedsTab({
         <section className="pool-lifecycle-section" aria-labelledby="pool-lifecycle-title">
           <span id="pool-lifecycle-title" className="remote-section-title">Pool Lifecycle</span>
           <p style={{ color: 'rgba(255,255,255,0.55)', fontSize: '0.78rem', margin: '4px 0 12px' }}>
-            Saving a policy does not clean up stored photos. Age rules run on later crawls; crawl size is a target, not a current limit. Existing oversized pools may stay oversized. Loved photos are protected and can exceed the target. Missing or invalid acquisition dates skip age expiry only, not size capping.
+            Saving a policy does not clean up stored photos. Age rules run on later crawls; crawl size is a target, not a current limit. Existing oversized pools may stay oversized. Loved photos are protected and can exceed the target. Missing or invalid acquisition dates skip age expiry only, not size capping. At-target notices use the last pool count and a reported target; either can be stale or unavailable.
           </p>
           <div className="pool-lifecycle-grid">
           {lifecycleRows.map(({ category, policy, summary }) => {
+            const reportedTarget = poolPolicy(category).maxPhotos;
+            const atTarget = category !== 'Google Photos' && isPoolAtTarget(storedPhotoCounts[category], reportedTarget);
             return (
               <details className="pool-lifecycle-card" key={category}>
                 <summary className="pool-lifecycle-summary-row">
@@ -581,6 +585,7 @@ function ImageFeedsTab({
                       <span>{summary.retention}</span>
                       <span>{summary.maximum}</span>
                       <span className={policy.schedule?.enabled ? 'is-scheduled' : ''}>{summary.schedule}</span>
+                      {atTarget && <span>Last count at or above reported target</span>}
                     </span>
                   </span>
                   <span className="pool-lifecycle-summary-action">
@@ -593,6 +598,7 @@ function ImageFeedsTab({
                       ? 'Google Photos applies age and size rules when syncing and in its visible feed. Current Lumina versions keep existing cache entries and files referenced by manual feeds from automatic sync cleanup; the size target can be exceeded. A retained entry may still be hidden from the Google feed. Older backends or a rollback may not provide this protection; refresh after changing versions.'
                       : 'Crawls retain up to 12 initial curated entries and loved photos. Current Lumina versions also keep local rows referenced by manual feeds from automatic cleanup; unsafe source or reference checks can stop a crawl. Size capping is published only when a crawl grows the pool; lowering this target alone does not shrink it. Older backends or a rollback may not provide reference protection; refresh after changing versions.'}
                   </p>
+                  {atTarget && <p className="pool-lifecycle-help">The last pool check reported {storedPhotoCounts[category]} entries; the latest reported target is {reportedTarget}. A future crawl may find new images without adding them. Counts and targets can change; review the target and retention rules before changing them.</p>}
                   <div className="pool-lifecycle-limits">
                     <label className="pool-lifecycle-field">Age threshold
                       <span className="pool-lifecycle-input-wrap">
