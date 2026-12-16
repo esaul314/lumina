@@ -2,12 +2,24 @@
 // Pure read plan and response boundary; no slideshow command/fallback transport.
 
 // ponytail: recognize exact public display forms, never change the saved identity.
+/** @param {string} url */
+const wallhavenImageMatch = url => {
+  const match = /^https:\/\/w\.wallhaven\.cc\/full\/([a-z0-9]{2})\/wallhaven-([a-z0-9]{6})\.(?:jpg|png)(?![\s\S])/.exec(url);
+  return match && match[2].startsWith(match[1]) ? match : null;
+};
+
+/** A provider page is a review clue, not a claim of photo identity. @param {string} url @returns {string|null} */
+export const galleryWallhavenPageUrl = url => {
+  const match = wallhavenImageMatch(url);
+  return match ? `https://wallhaven.cc/w/${match[2]}` : null;
+};
+
 /** @param {string} url @returns {string} */
 export const galleryThumbnailUrl = url => {
   const google = /^\/api\/google-photos\/media\/([A-Za-z0-9_-]+)\?w=2560&h=1440(?![\s\S])/.exec(url);
   if (google) return `/api/google-photos/thumbnail/${google[1]}`;
-  const wallhaven = /^https:\/\/w\.wallhaven\.cc\/full\/([a-z0-9]{2})\/wallhaven-([a-z0-9]{6})\.(?:jpg|png)(?![\s\S])/.exec(url);
-  if (wallhaven && wallhaven[2].startsWith(wallhaven[1])) {
+  const wallhaven = wallhavenImageMatch(url);
+  if (wallhaven) {
     return `https://th.wallhaven.cc/lg/${wallhaven[1]}/${wallhaven[2]}.jpg`;
   }
   return /^https:\/\/images\.unsplash\.com\/photo-[a-zA-Z0-9-]+\?q=80&w=2560&auto=format&fit=crop(?![\s\S])/.test(url)

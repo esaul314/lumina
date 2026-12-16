@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { galleryThumbnailUrl, emptyGallerySelection, updateGallerySelection, readGalleryQuery, permanentGalleryRequest } from './src/state/permanentGallery.js';
+import { galleryThumbnailUrl, galleryWallhavenPageUrl, emptyGallerySelection, updateGallerySelection, readGalleryQuery, permanentGalleryRequest } from './src/state/permanentGallery.js';
 
 test('thumbnail projection changes only the known Unsplash display variant', () => {
   const base = 'https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?q=80&w=2560&auto=format&fit=crop';
@@ -25,6 +25,23 @@ test('Wallhaven projection uses only matching full-path IDs and preserves ambigu
       original.replace('https:', 'http:'), original.replace('abcdef', 'abcde'),
       original.replace('abcdef', 'ABCDEF'), original.replace(extension, 'gif')
     ]) assert.equal(galleryThumbnailUrl(unchanged), unchanged, unchanged);
+  }
+});
+
+
+test('Wallhaven page clue accepts only the existing exact public image form', () => {
+  for (const extension of ['jpg', 'png']) {
+    const original=`https://w.wallhaven.cc/full/ab/wallhaven-abcdef.${extension}`;
+    assert.equal(galleryWallhavenPageUrl(original),'https://wallhaven.cc/w/abcdef');
+    for (const other of [original+'?token=secret',original+'#x',original+'\n',
+      original.replace('/full/ab/','/full/cd/'),original.replace('w.wallhaven.cc','w.wallhaven.cc.evil.example'),
+      original.replace('https:','http:'),original.replace('abcdef','ABCDEF'),
+      original.replace('abcdef','abcde'),original.replace(extension,'gif')]) {
+      assert.equal(galleryWallhavenPageUrl(other),null,other);
+    }
+  }
+  for (const other of ['/fixtures/photo.svg','https://images.unsplash.com/photo-fixture','javascript:alert(1)','']) {
+    assert.equal(galleryWallhavenPageUrl(other),null,other);
   }
 });
 
