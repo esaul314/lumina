@@ -255,8 +255,9 @@ Quick import is a separate option requiring a configured manual-feed owner. It
 applies the pool retention policy and may clean files for indexed rows removed
 by that policy; existing history may instead require review. Files that were
 already outside the observed cache index are preserved and may occupy disk until
-deliberately managed. This does not reconstruct missing metadata. A malformed,
-unreadable or unsafe cache index stops the default sync before it is replaced.
+deliberately managed. This does not reconstruct missing metadata. An unreadable
+or unsafe cache index, invalid UTF-8/JSON, or a non-array top level stops the
+default sync before replacement. Individual legacy rows are not fully validated.
 
 Manual feeds are opt-in and require a private feed directory and shared writer
 lock. To enable them on a fresh installation, create private state and feed
