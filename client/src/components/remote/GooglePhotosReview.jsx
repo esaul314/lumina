@@ -120,7 +120,7 @@ export default function GooglePhotosReview({ socket }) {
       if (previous) owner.urls.push(previous);
       setView(value=>({...value,...(recoveryOnly && value.recoveryTotal === undefined
         ? {recoveryTotal:result.total,remaining:Array.from({length:result.total},(_,i)=>i)} : {}),
-      phase:'review',missingAcknowledged:false,comparison:{index,incoming,previous,
+      phase:'review',missingAcknowledged:recoveryOnly && value.missingAcknowledged === true,comparison:{index,incoming,previous,
         canAssociate:!recoveryOnly && legacy.localConflict !== true && legacy.comparisonReady && legacy.media === 'nonempty' && Boolean(previous),
         canRecover:legacy.localConflict !== true && legacy.recoveryReady === true && legacy.media === 'absent' && !previous
           && (!recoveryOnly || (legacy.cache === 'present' && legacy.feedInventory === 'available')),
@@ -206,7 +206,8 @@ export default function GooglePhotosReview({ socket }) {
       {view.comparison.canAssociate && <button type="button" onClick={associate}>Associate with existing photo</button>}
       {view.comparison.canRecover && <div>
         <p>No previous local image is available to compare. Lumina cannot verify that this is the same photo or account. Associating records a pending source decision; no download starts until you choose Keep in Gallery.</p>
-        <label><input type="checkbox" checked={view.missingAcknowledged === true} onChange={event=>setView(previous=>({...previous,missingAcknowledged:event.target.checked}))} /> I understand the old image cannot be compared.</label>
+        <label><input type="checkbox" checked={view.missingAcknowledged === true} onChange={event=>setView(previous=>({...previous,missingAcknowledged:event.target.checked}))} /> {view.mode === 'recovery' ? 'I understand missing original images cannot be compared during this review.' : 'I understand the old image cannot be compared.'}</label>
+        {view.mode === 'recovery' && <p>This acknowledgment lasts until this review closes. Each photo still needs its own association decision.</p>}
         <button type="button" disabled={!view.missingAcknowledged} onClick={associate}>Associate missing image source</button>
       </div>}
       <button type="button" onClick={() => skip('This selection was skipped; no change was made for it.')}>Skip this selection</button>
