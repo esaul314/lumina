@@ -7,7 +7,9 @@ const { writeAtomicFile: writeCollectionsFile, getMutationGeneration, invalidate
 const { normalizeKeywordEntries } = require('../utils/keywordSpecs.js');
 const { normalizeUnratedPlaybackWeight } = require('../utils/photoPolicy.js');
 const { normalizePhotoTimestamp } = require('../domain/photoTimestamps.js');
+const { readPhotoComments } = require('../domain/photoComments.js');
 const { normalizePoolPolicy } = require('../domain/poolRetention.js');
+const { readBoundedRegularFile } = require('../utils/readBoundedRegularFile.js');
 
 /** Persisted photo metadata stays open to source-specific fields. */
 /** @typedef {Record<string, unknown>} PersistedPhoto */
@@ -898,7 +900,46 @@ function prepareLocalReference(options, selection) {
   });
 }
 
+/** Read only the saved local pools, preserving source spelling and excluding
+ * unrelated settings. Separate private notes require an explicit choice.
+ * This is a partial export, not a complete backup or an import contract.
+ * @param {{jsonPath:string,includePrivateComments:boolean,fsImpl?:typeof fs}} options
+ * @returns {string}
+ */
+function exportLocalPoolMetadata({jsonPath,includePrivateComments,fsImpl=fs}) {
+  try {
+    if (typeof includePrivateComments !== 'boolean') throw new Error('Invalid choice.');
+    const bytes = readBoundedRegularFile(jsonPath,{fsImpl,maxBytes:8 * 1024 * 1024});
+    if (bytes === null) throw new Error('Missing collection.');
+    const text = new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+    /** @type {import('jsonc-parser').ParseError[]} */ const errors=[];
+    const root = parseTree(text,errors,{disallowComments:true,allowTrailingComma:false});
+    if (errors.length || root?.type !== 'object' || !Array.isArray(root.children)) throw new Error('Invalid collection.');
+    const properties = root.children.filter(item => item.type === 'property' && item.children?.length === 2);
+    if (properties.length !== root.children.length) throw new Error('Invalid collection.');
+    /** @param {string} key */
+    const matching = key => properties.filter(item => item.children?.[0]?.value === key);
+    const feeds = matching('feeds'), notes = matching('privatePhotoComments');
+    const feedValue = feeds[0]?.children?.[1], noteValue = notes[0]?.children?.[1];
+    if (feeds.length !== 1 || feedValue?.type !== 'object' || (includePrivateComments && notes.length > 1)) throw new Error('Ambiguous collection.');
+    /** @param {import('jsonc-parser').Node} node */
+    const source = node => text.slice(node.offset,node.offset+node.length);
+    if (includePrivateComments && noteValue) {
+      /** @param {import('jsonc-parser').Node} node @returns {boolean} */
+      const hasDuplicateKeys = node => {
+        const children=node.children ?? [];
+        const keys=node.type === 'object' ? children.map(property => property.children?.[0]?.value) : [];
+        return new Set(keys).size !== keys.length || children.some(hasDuplicateKeys);
+      };
+      if (hasDuplicateKeys(noteValue)) throw new Error('Ambiguous private notes.');
+      readPhotoComments(JSON.parse(source(noteValue)));
+    }
+    return `{"format":"lumina-local-pools-v1","feeds":${source(feedValue)}${includePrivateComments && noteValue ? `,"privatePhotoComments":${source(noteValue)}` : ''}}\n`;
+  } catch { throw new Error('Local pool export unavailable.'); }
+}
+
 module.exports = {
+  exportLocalPoolMetadata,
   readPhotoCuration,
   isValidLocalReferenceTree,
   isSafeCrawlSnapshot,

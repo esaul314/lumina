@@ -326,6 +326,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
       });
     },
     readPhotoCuration:(url,recovery = false) => fixtureCodec.readPhotoCuration({...curationOptions(url),url,recovery}).current,
+    readLocalPoolExport: includePrivateComments => require('./server/config/collectionsCodec.js').exportLocalPoolMetadata({jsonPath:commentPath,includePrivateComments}),
     readPhotoComment: row => commentStore.read(row), readPhotoCommentKeys: () => commentStore.keys(), readPhotoCommentEntries: () => commentStore.entries(), getWeatherData: () => weather, setWeatherData() {},
     getEnvironmentData: () => {
       if (!environmentControl) return { enabled: false };
@@ -12865,6 +12866,48 @@ async function runGalleryBatchUndo(browser) {
   console.log('PASS: guarded session-only local and mixed batch undo');
 }
 
+async function runLocalPoolMetadataExport(browser) {
+  await withFixture(browser, async ({page,fixture}) => {
+    const snapshot=fixture.readPersisted();
+    snapshot.visionConfig={apiKey:'FAKE_SECRET'};
+    snapshot.privatePhotoComments={version:1,entries:{'url:/fixtures/a.svg':'PRIVATE_NOTE'}};
+    fixture.writePersistedFixture(snapshot);
+    const before=fixture.readPersisted(), remote=await page.context().newPage(), downloads=[];
+    let requests=0;
+    remote.on('request',request=>{if(new URL(request.url()).pathname==='/api/admin/local-pools/export')requests++;});
+    try {
+      await remote.setViewportSize({width:375,height:850});
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Focus Curated Scenic Categories',exact:true}).click();
+      const panel=remote.locator('.local-pool-export');
+      await panel.locator('summary').click();
+      await expect(panel).toContainText('not a complete backup');
+      const include=panel.getByLabel('Include separate private photo notes');
+      await expect(include).not.toBeChecked();assert.equal(requests,0,'opening controls does not export');
+      let event=remote.waitForEvent('download');
+      await panel.getByRole('button',{name:'Download local pool metadata'}).click();
+      let file=await event;downloads.push(file);
+      assert.equal(file.suggestedFilename(),'lumina-local-pools.json');
+      let text=fs.readFileSync(await file.path(),'utf8');
+      assert.equal(JSON.parse(text).format,'lumina-local-pools-v1');
+      assert.equal(JSON.parse(text).feeds.Fixture[0].rating,10);
+      assert.doesNotMatch(text,/FAKE_SECRET|PRIVATE_NOTE|visionConfig|privatePhotoComments/);
+      await include.check();
+      event=remote.waitForEvent('download');
+      await panel.getByRole('button',{name:'Download local pool metadata'}).click();
+      file=await event;downloads.push(file);text=fs.readFileSync(await file.path(),'utf8');
+      assert.match(text,/PRIVATE_NOTE/);assert.doesNotMatch(text,/FAKE_SECRET|visionConfig/);
+      assert.equal(requests,2);assert.deepEqual(fixture.readPersisted(),before,'downloads do not change the saved fixture');
+      await remote.route('**/api/admin/local-pools/export',route=>route.fulfill({status:503,contentType:'application/json',body:'{}'}));
+      await panel.getByRole('button',{name:'Download local pool metadata'}).click();
+      await expect(panel.getByRole('status')).toContainText('Download was not confirmed');
+      assert.deepEqual(fixture.readPersisted(),before);
+      console.log('PASS: explicit local-pool export omits unrelated credential settings and makes notes opt-in');
+    } finally { for(const file of downloads) await file.delete(); await remote.close(); }
+  });
+}
+
 async function runGalleryBatchRecoveryOwnership(browser) {
   await withFixture(browser, async ({page,fixture}) => {
     const remote=await page.context().newPage();
@@ -16554,6 +16597,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_GALLERY_QUICK_RATING==='1'){await runGalleryQuickRating(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GOOGLE_GALLERY_CURATION==='1'){await runGoogleGalleryCuration(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BATCH_UNDO==='1'){await runGalleryBatchUndo(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_LOCAL_POOL_EXPORT==='1'){await runLocalPoolMetadataExport(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_BATCH_REPORT_OWNERS==='1'){await runGalleryBatchRecoveryOwnership(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BATCH_RATING==='1'){await runGalleryBatchRating(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_CURATION_EDIT==='1'){await runGalleryCurationEdit(browser);return;}
@@ -16703,6 +16747,7 @@ async function main() {
     await runWeatherReceiptRaces(browser);
     await runGalleryComments(browser);
     await runGalleryBatchUndo(browser);
+    await runLocalPoolMetadataExport(browser);
     await runGalleryBatchRecoveryOwnership(browser);
     await runGalleryBatchRating(browser);
     await runGoogleGalleryCuration(browser);

@@ -30,7 +30,7 @@ function createApplication() {
   // Modular config and service imports
   const { screensaverState, buildFeedConfigsFromKeywords } = require('./config/state.js');
   const { defaultCuratedCollections, saveCuratedCollections: writeCuratedCollections } = require('./config/collections.js');
-  const { loadCollectionsSnapshot, createInitialCollectionsSnapshot, readPhotoCuration, isValidLocalReferenceTree, isSafeCrawlSnapshot, hasDuplicateCollectionUrls, commitPhotoCuration, commitOccurrenceCuration, prepareLocalReference, occurrenceRuntimeFeeds } = require('./config/collectionsCodec.js');
+  const { loadCollectionsSnapshot, createInitialCollectionsSnapshot, readPhotoCuration, isValidLocalReferenceTree, isSafeCrawlSnapshot, hasDuplicateCollectionUrls, commitPhotoCuration, commitOccurrenceCuration, prepareLocalReference, occurrenceRuntimeFeeds, exportLocalPoolMetadata } = require('./config/collectionsCodec.js');
   const { publishOccurrenceCuration, readOccurrenceView } = require('./runtime/occurrencePublication.js');
   const {
     createActiveCategoryDispatcher,
@@ -1012,6 +1012,7 @@ function createApplication() {
     state: screensaverState,
     collections: curatedCollections,
     ...(process.env.LUMINA_MANUAL_FEEDS_DIR ? { getExternalCollections, isManualCategory, readManualGallery, withManualReferenceInventory } : {}),
+    readLocalPoolExport: (/** @type {boolean} */ includePrivateComments) => exportLocalPoolMetadata({jsonPath,includePrivateComments}),
     readPhotoComment: (photo) => photoComments.read(photo),
     readPhotoCommentForReview: (photo) => photoComments.readForReview(photo),
     readPhotoCommentKeysForReview: () => photoComments.reviewKeys(),

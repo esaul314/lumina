@@ -55,6 +55,12 @@ rendered by Lumina. Your images, widgets, and layout will be your own.*
   lack an earlier observation and cannot be compared. Pool positions can change
   without the image changing, and matching observations do not prove identity.
   A report is not durable image identity or an automatically updated backup.
+  An explicit local-pool metadata download includes saved pool entries, ratings
+  and any custom row metadata; separate private photo notes are optional. It
+  excludes unrelated settings, image files, the Google cache and manual-feed
+  membership. Image links or custom fields may still contain private information
+  or secrets. Keep the file secure. It is limited to an 8 MiB saved collection,
+  is not a complete backup and has no in-app import yet.
   After checking a saved manual feed's references, an optional cache check
   reports nonempty, missing/empty and unavailable Google cached files. Local
   references are reported separately as not checked. It does not download photos,

@@ -48,7 +48,7 @@ async function withAuthServer(run, {
   reviewBatch = async (_session,options) => options.observeSelected([fixtureReviewItem]),
   reviewBatchAppend = items => ({rows:items,reviewIndexes:[],nonPhotos:0}), reviewKeys = () => new Set(),
   reviewRecoveryIds = () => new Set(), reviewFileStatus = () => 'unavailable',
-  now = () => Date.now(), externalCollections, externalReader, broadcastImpl, googleRows = () => [], collections = {}, currentCategory = 'Scenic Nature', isManualCategory, captureCategories = false, stateOverrides = {}
+  now = () => Date.now(), externalCollections, externalReader, broadcastImpl, googleRows = () => [], collections = {}, currentCategory = 'Scenic Nature', isManualCategory, captureCategories = false, stateOverrides = {}, readLocalPoolExport
 } = {}) {
   const calls = { auth: [], exchanges: [], picker: 0, sandboxSyncs: 0, syncOptions: [], importEvents: [], recoveries: [], recoveryOptions: [], recoveryEvents: [], googleReads: [], deletedSessions: [], reviewDeletes: [], reviewAssociations: [], pendingReads: [], pendingResolutions: [], reviewBatchAppends: [], reviewBatches: [], reviewDownloads: [], reviewPreviews: [], reviewComments: [], reviewGoogle: [] };
   let authEpoch = 0;
@@ -151,6 +151,7 @@ async function withAuthServer(run, {
       ...(broadcastImpl ? {broadcastStateSync:broadcastImpl} : {}),
       ...(isManualCategory ? {isManualCategory} : {}),
       ...(referenceInventory ? {withManualReferenceInventory:referenceInventory} : {}),
+      ...(readLocalPoolExport ? {readLocalPoolExport} : {}),
       readPhotoCommentForReview: photo => { calls.reviewComments.push(photo); return reviewComment(photo); },
       readPhotoCommentKeysForReview: () => reviewKeys(),
       readLocalGoogleIdsForReview: () => reviewLocalIds(),
@@ -2407,4 +2408,32 @@ test('review start refuses an already unavailable configured owner before provid
     },{referenceInventory:inventory,reviewLocalIds:()=>{if(mode==='local')throw new Error('PRIVATE');return new Set();},
       reviewKeys:()=>mode==='notes'?null:new Set()});
   }
+});
+
+test('local pool export is private, explicit, bounded to its owner and no-store', async t => {
+  const {exportLocalPoolMetadata}=require('./config/collectionsCodec.js');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-export-route-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json');
+  const raw='{"feeds":{"A":[{"url":"fixture:photo","rating":7}]},"visionConfig":{"apiKey":"FAKE_SECRET"},"privatePhotoComments":{"version":1,"entries":{"url:fixture":"PRIVATE_NOTE"}}}';
+  fs.writeFileSync(jsonPath,raw);let reads=0, fail=false;
+  const readLocalPoolExport=includePrivateComments=>{reads++;if(fail)throw new Error('PRIVATE_FAILURE');return exportLocalPoolMetadata({jsonPath,includePrivateComments});};
+  await withAuthServer(async ({request,origin})=>{
+    const headers={Origin:origin,'Content-Type':'application/json','Sec-Fetch-Site':'same-origin'};
+    const target='/api/admin/local-pools/export';
+    const denied=await request(target,{'Content-Type':'application/json'},'POST',{includePrivateComments:false});
+    assert.equal(denied.status,403);assert.equal(reads,0,'metadata-free request is denied');
+    const invalid=await request(target,headers,'POST',{includePrivateComments:'yes'});
+    assert.equal(invalid.status,400);assert.equal(reads,0);
+    const ordinary=await request(target,headers,'POST',{includePrivateComments:false});
+    assert.equal(ordinary.status,200);assert.equal(ordinary.headers['x-lumina-export'],'local-pools-v1');
+    assert.match(ordinary.headers['content-disposition'],/attachment/);assert.equal(ordinary.headers['cache-control'],'no-store');
+    assert.doesNotMatch(ordinary.body,/FAKE_SECRET|PRIVATE_NOTE|visionConfig/);
+    assert.equal(JSON.parse(ordinary.body).feeds.A[0].rating,7);
+    const withNotes=await request(target,headers,'POST',{includePrivateComments:true});
+    assert.equal(withNotes.status,200);assert.match(withNotes.body,/PRIVATE_NOTE/);assert.doesNotMatch(withNotes.body,/FAKE_SECRET/);
+    fail=true;const unavailable=await request(target,headers,'POST',{includePrivateComments:false});
+    assert.equal(unavailable.status,503);assert.equal(unavailable.headers['x-lumina-export'],undefined);
+    assert.doesNotMatch(unavailable.body,/PRIVATE_FAILURE/);assert.equal(fs.readFileSync(jsonPath,'utf8'),raw);
+  },{realAccessBoundary:true,readLocalPoolExport});
 });
