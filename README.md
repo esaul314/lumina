@@ -55,6 +55,8 @@ rendered by Lumina. Your images, widgets, and layout will be your own.*
   lack an earlier observation and cannot be compared. Pool positions can change
   without the image changing, and matching observations do not prove identity.
   A report is not durable image identity or an automatically updated backup.
+  For recognized Wallhaven image links, the inspector offers a provider-page
+  link as a review clue; the page may be unavailable or show different content.
   An explicit local-pool metadata download includes saved pool entries, ratings
   and any custom row metadata; separate private photo notes are optional. It
   excludes unrelated settings, image files, the Google cache and manual-feed
