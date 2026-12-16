@@ -1,30 +1,36 @@
 // @ts-check
 
-/** @typedef {{name?: unknown, usablePhotosCount?: unknown}|null|undefined} PoolResponse */
+/** @typedef {{name?: unknown, usablePhotosCount?: unknown, photosCount?: unknown}|null|undefined} PoolResponse */
 
-/**
- * Keep only valid usable-photo counts from the `/api/pools` response.
- *
+/** Project valid counts from the existing pool response.
  * @param {unknown} response
+ * @param {'usablePhotosCount'|'photosCount'} field
  * @returns {Record<string, number>}
  */
-export const buildUsablePhotoCounts = (response) => {
+const buildPhotoCounts = (response, field) => {
   if (!Array.isArray(response)) return {};
-
   return Object.fromEntries(response.flatMap((/** @type {PoolResponse} */ pool) => {
-    if (
-      !pool
-      || typeof pool.name !== 'string'
-      || typeof pool.usablePhotosCount !== 'number'
-      || !Number.isInteger(pool.usablePhotosCount)
-      || pool.usablePhotosCount < 0
-    ) {
-      return [];
-    }
-
-    return [[pool.name, pool.usablePhotosCount]];
+    const count = pool?.[field];
+    return pool && typeof pool.name === 'string' && typeof count === 'number'
+      && Number.isInteger(count) && count >= 0 ? [[pool.name, count]] : [];
   }));
 };
+
+/** @param {unknown} response */
+export const buildUsablePhotoCounts = (response) => buildPhotoCounts(response, 'usablePhotosCount');
+/** @param {unknown} response */
+export const buildStoredPhotoCounts = (response) => buildPhotoCounts(response, 'photosCount');
+
+/** The target is the latest server observation, not an unsaved editor draft.
+ * @param {unknown} count
+ * @param {unknown} target
+ * @returns {boolean}
+ */
+export const isPoolAtTarget = (count, target) => (
+  typeof count === 'number' && Number.isSafeInteger(count) && count >= 0
+  && typeof target === 'number' && Number.isSafeInteger(target) && target >= 12 && target <= 10000
+  && count >= target
+);
 
 /**
  * @param {unknown} count
