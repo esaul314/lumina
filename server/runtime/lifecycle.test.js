@@ -457,6 +457,48 @@ const displayDispatcher = (state, kiosk, idle) => require('../domain/dispatch.js
 const displayFixture = () => ({ currentCategory: 'A', photosList: [], widgets: {}, poolPolicies: {},
   searchKeywords: { A: [] }, feedConfigs: {}, excludedKeywords: [], screensaverActive: false, inactivityTimeout: 1000 });
 
+for (const failure of ['launch throw', 'child exit']) {
+  test(`automatic kiosk ${failure} reports inactive after unexpected failure`, async () => {
+    const state = displayFixture(), events = []; let kiosk, onExit, attempts = 0, probeFails = false;
+    kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0, isServerListening: () => true,
+      setCpuGovernor: async () => {}, emitStateSync: () => events.push(['kiosk', state.screensaverActive, kiosk.isBrowserRunning()]),
+      launchChromiumKiosk: (_port, _mode, exit) => {
+        attempts++; if (failure === 'launch throw' && attempts === 1) throw new Error('synthetic launch failure');
+        onExit = exit; return { kill() { exit(); return true; } };
+      } });
+    const idle = createIdleDaemonRuntime({ state, log: quiet, getRuntimeContext: kiosk.getRuntimeContext,
+      getIdleTime: async () => { if (probeFails) throw new Error('synthetic idle probe failure'); return 2000; },
+      isAudioPlaying: async () => false, isSessionInhibited: async () => false,
+      launchKioskBrowser: kiosk.launchKioskBrowser, killKioskBrowser: kiosk.killKioskBrowser,
+      broadcastStateSync: () => events.push(['idle', state.screensaverActive, kiosk.isBrowserRunning()]) });
+    await idle.tick(); await idle.tick(); await idle.tick(); await flush();
+    if (failure === 'child exit') { assert.equal(state.screensaverActive, true); onExit(); await flush(); }
+    assert.equal(kiosk.isBrowserRunning(), false);
+    assert.equal(kiosk.isManualOverride(), false);
+    assert.equal(state.screensaverActive, false, 'a failed automatic kiosk must not remain visibly active');
+    assert.deepEqual(events, [['idle', true, true], ['kiosk', false, false]]);
+    probeFails = true; assert.equal(await idle.tick(), null);
+    assert.equal(state.screensaverActive, false, 'a later failed observation cannot leave the old active state');
+    assert.equal(attempts, 1, 'failure handling does not replay a launch');
+    probeFails = false;
+    assert.equal((await idle.tick()).action, 'launch', 'the existing idle policy may try again'); await flush();
+    assert.equal(attempts, 2); assert.equal(state.screensaverActive, true); assert.equal(kiosk.isBrowserRunning(), true);
+    await kiosk.killKioskBrowser(true);
+  });
+}
+
+test('manual kiosk launch failure still clears the active flag and override', async () => {
+  const state = displayFixture(), events = []; let kiosk, attempts = 0;
+  kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0, isServerListening: () => true,
+    setCpuGovernor: async () => {}, emitStateSync: () => events.push(state.screensaverActive),
+    launchChromiumKiosk: () => { attempts++; throw new Error('synthetic launch failure'); } });
+  const dispatcher = displayDispatcher(state, kiosk, { notifyActivity() {} });
+  await dispatcher.dispatchCommand({ type: 'set-screensaver-active', payload: { active: true } });
+  await flush();
+  assert.equal(state.screensaverActive, false); assert.equal(kiosk.isBrowserRunning(), false);
+  assert.equal(kiosk.isManualOverride(), false); assert.deepEqual(events, [false]); assert.equal(attempts, 1);
+});
+
 test('an explicit off while already inactive cancels a pending idle launch', async () => {
   const blocked = deferred(), state = displayFixture(); let idle, reads = 0, launches = 0;
   const kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0,

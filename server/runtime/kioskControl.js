@@ -105,7 +105,11 @@ function createKioskControlRuntime({
   const handleUnexpectedExit = () => {
     kioskProcess = null;
     setBrowserRunning(false);
-    resetManualOverrideOnUnexpectedExit();
+    if (!resetManualOverrideOnUnexpectedExit() && state.screensaverActive) {
+      // ponytail: report the failed display; the existing idle policy owns any retry.
+      state.screensaverActive = false;
+      emitStateSafely();
+    }
     restoreCpuPolicy();
     consecutiveFailures += 1;
     if (consecutiveFailures >= MAX_RAPID_FAILURES) {
