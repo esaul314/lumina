@@ -203,12 +203,15 @@ Google cache and manual-feed store may still change.
   (normally 5000); the current boundary does not support IPv6 loopback, other
   127/8 aliases or browser sign-in on HTTP port 80. After authorization, return
   to Image Feeds to choose photos with review; Quick import is a separate action.
-  For an eligible previously saved photo whose local image is missing, select
-  one photo in the reviewed selection flow and choose **Check one photo for recovery**.
-  Checking does not add new photos. If you accept that the old image cannot be
-  compared,
-  associate its source, then review the pending decision in Gallery and choose
-  Keep new source to attempt a download. This does not prove account or photo identity.
+  For previously saved photos whose local images are missing, select photos in
+  the reviewed selection flow and choose **Review selected photos for recovery**.
+  Checking does not add new photos. Review each selection separately; if you
+  accept that the old image cannot be compared, associate its source. Then review
+  each pending decision in Gallery and choose Keep new source to attempt a download.
+  The session lasts up to five minutes. Selection order or count can change,
+  so items may be repeated or missed; not every change is detected before an
+  association. Close and start a new review if you change the selection. This
+  does not prove account or photo identity.
   The separate new-selection option does not apply retention or remove files.
   Picker sessions and cached image availability have their own limits. A normal
   sync can report success before its background downloads finish, so that result
