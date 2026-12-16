@@ -17,7 +17,11 @@ test('direct selection changes invalidate revision, metadata updates do not', ()
   assert.notEqual(state.slideshowRevision, second);
 });
 
-test('collection metadata updates keep the active selection revision stable', () => {
+test('collection metadata updates keep the active selection revision stable', t => {
+  const previousMode = process.env.NODE_ENV;
+  t.after(() => { if (previousMode === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = previousMode; });
+  // ponytail: this in-memory test must never persist its fixture as the collection.
+  process.env.NODE_ENV = 'test';
   const { markPhotoBroken } = require('./collections');
   const photo = { url: 'collection-photo' };
   const collections = { A: [photo] };
