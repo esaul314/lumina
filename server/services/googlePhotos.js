@@ -159,12 +159,12 @@ function buildGooglePhotoContentUrl(baseUrl, { width = DEFAULT_RENDER_WIDTH, hei
  * Any valid JSON value is returned, including non-array objects, scalars, and
  * null; row validation and normalization belong to the consuming boundary.
  * Missing files return a fresh empty array without reading or warning. Read
- * and parse failures warn with err.message before returning a fresh empty
- * array. This fallback does not repair, overwrite, or delete the cache.
+ * and parse failures emit a fixed warning before returning a fresh empty array.
+ * This fallback does not repair, overwrite, or delete the cache.
  *
  * The existence check is outside the catch. Its failures propagate unchanged,
- * as do failures in the warning handler (including nullish thrown values whose
- * message cannot be read). No authentication, network, or clock work occurs.
+ * as do failures in the warning handler. No authentication, network, or clock
+ * work occurs.
  *
  * @returns {unknown} Parsed JSON, or a fresh empty array on a handled failure.
  * @throws {unknown} Existence-check or warning-handler failure.
@@ -176,8 +176,9 @@ function readCachedMediaItemsRaw() {
 
   try {
     return JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8'));
-  } catch (err) {
-    console.warn('Google Photos Service: Failed to read media cache JSON:', err.message);
+  } catch {
+    // ponytail: parser and filesystem errors can contain private cache text.
+    console.warn('Google Photos Service: Failed to read media cache JSON.');
     return [];
   }
 }

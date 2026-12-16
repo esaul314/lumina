@@ -4223,3 +4223,23 @@ test('existing source change during media no-replace staging preserves newer own
   release();await rejected;assert.equal(checks,1,'the pre-mutation source check ran');
   assert.equal(fs.readFileSync(f.cache,'utf8'),newer);assert.equal(fs.existsSync(path.join(f.media,id+'.jpg')),false);
 });
+
+test('cache read warning excludes malformed cache text and private read errors', t => {
+  for (const mode of ['malformed', 'read-error', 'null-error', 'undefined-error']) {
+    let rejectRead = false;
+    const f = fixture(t, { ioEffects: { readFileSync: (perform, file) => {
+      if (rejectRead && file === f.cache) throw mode === 'null-error' ? null
+        : mode === 'undefined-error' ? undefined : new Error('PRIVATE_FIXTURE_READ_ERROR');
+      return perform();
+    } } });
+    const raw = mode === 'malformed' ? '{"url": PRIVATE_FIXTURE_SIGNED_URL}' : '[]';
+    fs.writeFileSync(f.cache, raw);
+    rejectRead = mode !== 'malformed';
+    assert.deepEqual(f.getCachedMediaItems({ readOnly: true }), []);
+    assert.match(JSON.stringify(f.warnings), /Failed to read media cache JSON/);
+    assert.doesNotMatch(JSON.stringify(f.warnings), /PRIVATE_FI/);
+    assert.equal(fs.readFileSync(f.cache, 'utf8'), raw);
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.io.some(([operation]) => operation === 'writeFileSync' || operation === 'renameSync'), false);
+  }
+});
