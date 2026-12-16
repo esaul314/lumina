@@ -6470,8 +6470,12 @@ const pickerReviewFixture = (() => {
   const items=['NEW_FIXTURE','EXIST_A','EXIST_B','MISSING_FIXTURE','ROWLESS_FIXTURE','LOCAL_COLLISION'].map(id=>({id,type:'PHOTO',...(id==='MISSING_FIXTURE'?{createTime:'2020-01-03T00:00:00Z'}:{}),mediaFile:{baseUrl:`https://lh3.googleusercontent.com/${id}`,mimeType:'image/jpeg'}}));
   const calls={batch:0,finished:0,associations:[],downloads:0,uncertain:false,uncertainExisting:false,failPreview:false,hold:false,started:false,release:null,holdPreview:false,previewStarted:false,releasePreview:null,selection:null};
   const preview=async color=>require('sharp')({create:{width:512,height:256,channels:3,background:color}}).jpeg().toBuffer();
+  const selectedItems=()=>calls.selection ? calls.selection.map(id=>items.find(item=>item.id===id)
+    ?? (id==='MISSING_2' ? {id,type:'PHOTO',mediaFile:{baseUrl:`https://lh3.googleusercontent.com/${id}`,mimeType:'image/jpeg'}} : null)) : items;
   const service={
-    async withPickerReviewItems(_session,options){if(calls.hold){calls.started=true;await new Promise(resolve=>{calls.release=resolve;});}try{return options.observeSelected(items);}finally{calls.finished++;}},
+    getRecoveryReviewCacheIds:()=>new Set(['EXIST_A','EXIST_B','MISSING_FIXTURE','MISSING_2','LOCAL_COLLISION']),
+    inspectLocalMedia:id=>['MISSING_FIXTURE','MISSING_2'].includes(id)?'missing':'nonempty',
+    async withPickerReviewItems(_session,options){if(calls.hold){calls.started=true;await new Promise(resolve=>{calls.release=resolve;});}try{return options.observeSelected(selectedItems());}finally{calls.finished++;}},
     appendReviewedNewMediaItems(_items,_session,_epoch,protectedIds){
       calls.batch++;assert(protectedIds.has('EXIST_A'));assert(protectedIds.has('EXIST_B'));assert(protectedIds.has('MISSING_FIXTURE'));assert(protectedIds.has('ROWLESS_FIXTURE'));assert(protectedIds.has('LOCAL_COLLISION'));
       if(calls.uncertain)throw new Error('synthetic uncertain publication');
@@ -6481,8 +6485,7 @@ const pickerReviewFixture = (() => {
     async getPickerReviewPreview(_session,index,options){
       if(calls.failPreview)throw new Error('synthetic preview unavailable');
       if(calls.holdPreview){calls.previewStarted=true;await new Promise(resolve=>{calls.releasePreview=resolve;});}
-      const selected=calls.selection ? calls.selection.map(id=>items.find(item=>item.id===id)
-        ?? (id==='MISSING_2' ? {id,type:'PHOTO',mediaFile:{baseUrl:`https://lh3.googleusercontent.com/${id}`,mimeType:'image/jpeg'}} : null)) : items;
+      const selected=selectedItems();
       const item=selected[index],image=await preview('#4488cc');
       options.observeSelected({id:item.id,providerDigest:digest(JSON.stringify(item)),previewDigest:digest(image)},item,image);
       return {index,total:selected.length,preview:image};
@@ -6711,20 +6714,38 @@ const galleryCases = [
   }, undefined, {reviewFixture:unconfiguredPickerReviewFixture, observeActivePhoto:true}],
   ['Google recovery reviews selections without adding unfamiliar images', async ({page,fixture}) => {
     const remote=await page.context().newPage(),control=pickerReviewFixture.calls;
-    const before={batch:control.batch,downloads:control.downloads,associations:control.associations.length};
+    const before={batch:control.batch,downloads:control.downloads,associations:control.associations.length}, beforeFinished=control.finished;
     await page.context().route('https://photos.google.com/picker/fixture/autoclose',route=>route.fulfill({status:200,contentType:'text/html',body:'<h1>Fixture Picker</h1>'}));
     try {
       await remote.setViewportSize({width:320,height:720});await remote.goto(fixture.url+'/?mode=remote');
       await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
       await remote.getByRole('button',{name:'Focus Google Photos Picker',exact:true}).click();
       const review=remote.getByRole('region',{name:'Review Google Photos selection'});
-      const start=async ids=>{
+      const open=async ids=>{
         control.selection=ids;
         const [popup]=await Promise.all([remote.waitForEvent('popup'),review.getByRole('button',{name:'Choose photos with review'}).click()]);
         await expect(popup.getByRole('heading',{name:'Fixture Picker'})).toBeVisible();await popup.close();
-        await review.getByRole('button',{name:'Review selected photos for recovery'}).click();
       };
+      const start=async ids=>{await open(ids);await review.getByRole('button',{name:'Review selected photos for recovery'}).click();};
       const close=()=>review.getByRole('button',{name:'Close review'}).click();
+
+      await open(['NEW_FIXTURE','MISSING_FIXTURE','EXIST_A','MISSING_2']);
+      await review.getByRole('button',{name:'Find possible missing matches'}).click();
+      await expect(review.getByRole('status')).toContainText('Found 2 possible missing-file matches');
+      assert.deepEqual({batch:control.batch,downloads:control.downloads,associations:control.associations.length},before);
+      await review.getByRole('button',{name:'Review selection 2'}).click();
+      await expect(review.getByRole('button',{name:'Associate missing image source'})).toBeDisabled();
+      await review.getByRole('button',{name:'Skip this selection'}).click();
+      control.selection=['NEW_FIXTURE','MISSING_FIXTURE','MISSING_2','EXIST_A'];
+      await review.getByRole('button',{name:'Review selection 4'}).click();
+      await expect(review.getByRole('status')).toContainText('comparison is unavailable');
+      assert.deepEqual({batch:control.batch,downloads:control.downloads,associations:control.associations.length},before);await close();
+
+      await open(['NEW_FIXTURE']);await review.getByRole('button',{name:'Find possible missing matches'}).click();
+      await expect(review.getByRole('status')).toContainText('No possible missing-file matches were found');
+      await review.getByRole('button',{name:'Review selected photos for recovery'}).click();
+      await expect(review).toContainText('This selection was not added or changed.');await close();
+
       await start(['EXIST_A']);
       await expect(review).toContainText('This selection was not added or changed.');
       await expect(review.getByRole('button',{name:'Associate with existing photo'})).toHaveCount(0);
@@ -6795,7 +6816,7 @@ const galleryCases = [
       await expect(review.getByRole('button',{name:'Review selection 2'})).toHaveCount(0);
       assert.equal(control.associations.length,before.associations+4);
       assert.equal(control.batch,before.batch);assert.equal(control.downloads,before.downloads);await close();
-    } finally {control.selection=null;control.failPreview=false;control.uncertainExisting=false;control.batch=before.batch;control.downloads=before.downloads;control.associations.length=before.associations;
+    } finally {control.selection=null;control.failPreview=false;control.uncertainExisting=false;control.batch=before.batch;control.downloads=before.downloads;control.finished=beforeFinished;control.associations.length=before.associations;
       await remote.close();await page.context().unroute('https://photos.google.com/picker/fixture/autoclose');}
   }, undefined, {reviewFixture:pickerReviewFixture, observeActivePhoto:true}],
   ['private Picker review adds new items and explicitly compares overlaps', async ({page,fixture}) => {

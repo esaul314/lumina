@@ -204,8 +204,11 @@ Google cache and manual-feed store may still change.
   127/8 aliases or browser sign-in on HTTP port 80. After authorization, return
   to Image Feeds to choose photos with review; Quick import is a separate action.
   For previously saved photos whose local images are missing, select photos in
-  the reviewed selection flow and choose **Review selected photos for recovery**.
-  Checking does not add new photos. Acknowledge once per review that missing
+  the reviewed selection flow. **Find possible missing matches** narrows the
+  selected photos using saved IDs and local-file checks; it is only a hint and
+  may include ineligible photos or miss items that could not be checked. You can
+  instead choose **Review selected photos for recovery** to review every selection.
+  Neither check adds new photos. Acknowledge once per review that missing
   original images cannot be compared, then choose separately whether to associate
   each source. Where available, saved and selected Google creation dates are shown
   as clues, not proof of identity or account. Review each pending decision in
