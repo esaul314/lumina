@@ -145,6 +145,20 @@ test('Google refresh rejects malformed success without poisoning the in-memory g
   });
 });
 
+test('recovery review reads bounded cache IDs without repair or provider access', t=>{
+  const f=fixture(t);
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'KNOWN',googleBaseUrl:'https://lh3.googleusercontent.com/fixture'},
+    {id:'KNOWN',googleBaseUrl:'https://lh3.googleusercontent.com/duplicate'}]));
+  assert.deepEqual([...f.getRecoveryReviewCacheIds()],['KNOWN']);
+  fs.writeFileSync(f.cache,'{malformed');
+  assert.throws(()=>f.getRecoveryReviewCacheIds());
+  fs.writeFileSync(f.cache,JSON.stringify([{id:'KNOWN'},{id:null}]));
+  assert.throws(()=>f.getRecoveryReviewCacheIds());
+  fs.unlinkSync(f.cache);assert.throws(()=>f.getRecoveryReviewCacheIds());
+  assert.equal(f.calls.length,0);
+  assert.equal(f.io.filter(([op])=>['writeFileSync','renameSync','unlinkSync'].includes(op)).length,0);
+});
+
 test('non-mock media lazy download preserves content type and caches bytes',async t=>{
   const payload=Buffer.from('mocked-png-bytes');
   const f=fixture(t,{fetchImpl:async url=>{
