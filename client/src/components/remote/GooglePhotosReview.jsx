@@ -92,28 +92,35 @@ export default function GooglePhotosReview({ socket }) {
     setView(previous=>({...previous,phase:'list',remaining:[...result.reviewIndexes],addedCount:result.addedCount,
       nonPhotoCount:result.nonPhotoCount,localStatus:result.localStatus,feedStatus:result.feedStatus}));
   };
-  const preview = async (index = view.remaining?.[0], recoveryOnly = view.mode === 'recovery-one') => {
+  const preview = async (index = view.remaining?.[0], recoveryOnly = view.mode === 'recovery') => {
     const owner=current.current;
     if (!owner || owner.inFlight || !Number.isInteger(index)) return;
     setView(old=>({...old,phase:'loading-preview',notice:null}));
     const result=await send(owner,'google-photos-review-preview',[index],REVIEW_ACTION_TIMEOUT_MS);
     if (!result) return;
     const selected=imageBytes(result.preview), old=imageBytes(result.legacy?.preview), legacy=result.legacy;
-    if (recoveryOnly && result.ok && Number.isInteger(result.total) && result.total !== 1) {
-      setView(previous=>({...previous,phase:'list',notice:'Select exactly one photo in Google. Nothing was added; close or change the selection and retry.'})); return;
+    const validTotal=Number.isInteger(result.total) && result.total >= 1 && result.total <= 2000 && index < result.total;
+    if (recoveryOnly && result.ok && validTotal && view.recoveryTotal !== undefined && result.total !== view.recoveryTotal) {
+      setView(previous=>({...previous,phase:'selection-changed',notice:'The selection count changed. Close this review and start again. Earlier associations may already be saved.'})); return;
     }
-    if (!result.ok || result.index !== index || (recoveryOnly && result.total !== 1) || !selected || !legacy || typeof legacy.comparisonReady !== 'boolean'
+    if (!result.ok || result.index !== index || (recoveryOnly && !validTotal) || !selected || !legacy || typeof legacy.comparisonReady !== 'boolean'
       || !['present','absent'].includes(legacy.cache) || !['absent','empty','nonempty'].includes(legacy.media)
       || !['available','unavailable','not-present'].includes(legacy.previewStatus)
       || (legacy.previewStatus === 'available' && !old) || (legacy.localConflict !== undefined && typeof legacy.localConflict !== 'boolean')) {
-      setView(previous=>({...previous,phase:'list',notice:'That comparison is unavailable. Try again or skip it.'})); return;
+      setView(previous=>({...previous,phase:'list',notice:recoveryOnly
+        ? view.recoveryTotal === undefined
+          ? 'The first comparison or selection count is unavailable. Try again or close the review.'
+          : 'That comparison is unavailable; the selection may have changed or the session expired. Retry, skip this position, or start a new review.'
+        : 'That comparison is unavailable. Try again or skip it.'})); return;
     }
     owner.urls.forEach(url=>URL.revokeObjectURL(url)); owner.urls=[];
     try {
       const incoming=URL.createObjectURL(new Blob([selected],{type:'image/jpeg'})); owner.urls.push(incoming);
       const previous=old ? URL.createObjectURL(new Blob([old],{type:'image/jpeg'})) : null;
       if (previous) owner.urls.push(previous);
-      setView(value=>({...value,phase:'review',missingAcknowledged:false,comparison:{index,incoming,previous,
+      setView(value=>({...value,...(recoveryOnly && value.recoveryTotal === undefined
+        ? {recoveryTotal:result.total,remaining:Array.from({length:result.total},(_,i)=>i)} : {}),
+      phase:'review',missingAcknowledged:false,comparison:{index,incoming,previous,
         canAssociate:!recoveryOnly && legacy.localConflict !== true && legacy.comparisonReady && legacy.media === 'nonempty' && Boolean(previous),
         canRecover:legacy.localConflict !== true && legacy.recoveryReady === true && legacy.media === 'absent' && !previous
           && (!recoveryOnly || (legacy.cache === 'present' && legacy.feedInventory === 'available')),
@@ -124,10 +131,10 @@ export default function GooglePhotosReview({ socket }) {
       setView(previous=>({...previous,phase:'list',notice:'That comparison could not be displayed.'}));
     }
   };
-  const checkOne = () => {
+  const checkRecovery = () => {
     const owner=current.current;
     if (!owner || owner.inFlight || view.manualFeedInventory === 'unconfigured') return;
-    setView(previous=>({...previous,mode:'recovery-one',remaining:[0]}));
+    setView(previous=>({...previous,mode:'recovery',recoveryTotal:undefined,remaining:[0]}));
     void preview(0,true);
   };
   const skip = notice => {
@@ -161,22 +168,26 @@ export default function GooglePhotosReview({ socket }) {
         <p>Manual feeds are not configured, so Lumina cannot check old manual-feed references. If an old feed store is reattached later, a matching reference could point to a selected photo.</p>
         <label><input type="checkbox" checked={view.acknowledgeUnknownManualFeeds === true} onChange={event=>setView(previous=>({...previous,acknowledgeUnknownManualFeeds:event.target.checked}))} /> I understand old manual-feed references cannot be checked.</label>
       </>}
-      <p>For a missing saved photo, select exactly one image in Google. Checking does not add new photos; an eligible source can be associated only after your confirmation.</p>
-      <button type="button" disabled={view.manualFeedInventory === 'unconfigured'} onClick={checkOne}>Check one photo for recovery</button>
+      <p>For missing saved photos, select photos in Google. Review each separately; this check does not add new photos. The review session lasts up to five minutes. If the selection changes, close and start a new review; changes are not always detected.</p>
+      <button type="button" disabled={view.manualFeedInventory === 'unconfigured'} onClick={checkRecovery}>Review selected photos for recovery</button>
       {view.manualFeedInventory === 'unconfigured' && <p>This check requires an available saved-feed inventory.</p>}
       <button type="button" disabled={view.manualFeedInventory === 'unconfigured' && !view.acknowledgeUnknownManualFeeds} onClick={saveNew}>Add new photos and review existing</button>
     </>}
     {view.phase === 'list' && <>
-      {view.mode === 'recovery-one' ? <p>This check does not add new photos.</p> : <p>{view.addedCount} {view.manualFeedInventory === 'unconfigured' ? `${view.addedCount === 1 ? 'photo' : 'photos'} with no known local history` : view.addedCount === 1 ? 'new photo' : 'new photos'} recorded. {view.localStatus === 'pending' ? 'Downloads are pending.' : view.localStatus === 'unavailable' ? 'Downloads could not be started.' : ''}
+      {view.mode === 'recovery' ? <p>This check does not add new photos.</p> : <p>{view.addedCount} {view.manualFeedInventory === 'unconfigured' ? `${view.addedCount === 1 ? 'photo' : 'photos'} with no known local history` : view.addedCount === 1 ? 'new photo' : 'new photos'} recorded. {view.localStatus === 'pending' ? 'Downloads are pending.' : view.localStatus === 'unavailable' ? 'Downloads could not be started.' : ''}
         {' '}{view.nonPhotoCount} non-photo {view.nonPhotoCount === 1 ? 'item' : 'items'} skipped.
         {' '}{view.feedStatus === 'announced' ? 'An active-feed update was sent.' : view.feedStatus === 'unavailable' ? 'The active-feed update was not confirmed; reload or reselect it.' : ''}</p>}
       {view.manualFeedInventory === 'unconfigured' && view.remaining.length > 0 && <p>Existing overlaps need a separate decision; old manual-feed references remain unchecked.</p>}
-      {view.remaining.length ? <><p>{view.remaining.length} {view.remaining.length === 1 ? 'selection needs' : 'selections need'} review.</p>
+      {view.remaining.length ? <>{view.mode === 'recovery' && view.recoveryTotal === undefined
+        ? <p>Selection count is not yet confirmed.</p>
+        : view.mode === 'recovery' ? <p>{view.remaining.length} original selection {view.remaining.length === 1 ? 'position remains' : 'positions remain'}.</p>
+          : <p>{view.remaining.length} {view.remaining.length === 1 ? 'selection needs' : 'selections need'} review.</p>}
         <button type="button" onClick={()=>preview()}>Review selection {view.remaining[0]+1}</button>
-        <button type="button" onClick={() => skip('Selection skipped; existing data was unchanged.')}>Skip this selection</button></>
-        : <p>There are no more selections to review.</p>}
+        {(view.mode !== 'recovery' || view.recoveryTotal !== undefined) && <button type="button" onClick={() => skip('This selection was skipped; no change was made for it.')}>Skip this selection</button>}</>
+        : <p>{view.mode === 'recovery' ? 'There are no more selection positions to review.' : 'There are no more selections to review.'}</p>}
     </>}
     {view.phase === 'review' && <div>
+      {view.mode === 'recovery' && <p>Selection {view.comparison.index+1} of {view.recoveryTotal}. Selections may be repeated or missed if Google changes their order or count. Changes after preview are not always detected; close and start a new review if you change your selection.</p>}
       <p>Compare the selected image with the saved image. Similarity alone does not prove they are the same photo.</p>
       {view.manualFeedInventory === 'unconfigured' && <p>Old manual-feed references could point to this source if a feed store is reattached later.</p>}
       <div className="google-review-previews">
@@ -184,7 +195,7 @@ export default function GooglePhotosReview({ socket }) {
         {view.comparison.previous ? <figure><img src={view.comparison.previous} alt="Existing local photo preview" /><figcaption>Existing local image</figcaption></figure>
           : !view.comparison.canRecover && <p>The existing image is unavailable; this selection cannot be associated here.</p>}
       </div>
-      {view.mode === 'recovery-one' && !view.comparison.canRecover && <p>This selection is not an eligible saved photo with a missing local file, or its owners cannot be checked. No photo was added or changed.</p>}
+      {view.mode === 'recovery' && !view.comparison.canRecover && <p>This selection is not an eligible saved photo with a missing local file, or its owners cannot be checked. This selection was not added or changed.</p>}
       {view.comparison.localConflict && <p>A saved local collection may refer to this Google photo. Linking it here is unavailable; skip to leave both owners unchanged.</p>}
       {view.comparison.rowless && !view.comparison.localConflict && (view.comparison.canAssociate || view.comparison.canRecover)
         && <p>No prior Google source record exists. Associating creates a pending record; undo can remove it only while that record remains unchanged. Existing files and notes are not changed.</p>}
@@ -198,7 +209,7 @@ export default function GooglePhotosReview({ socket }) {
         <label><input type="checkbox" checked={view.missingAcknowledged === true} onChange={event=>setView(previous=>({...previous,missingAcknowledged:event.target.checked}))} /> I understand the old image cannot be compared.</label>
         <button type="button" disabled={!view.missingAcknowledged} onClick={associate}>Associate missing image source</button>
       </div>}
-      <button type="button" onClick={() => skip('Selection skipped; existing data was unchanged.')}>Skip this selection</button>
+      <button type="button" onClick={() => skip('This selection was skipped; no change was made for it.')}>Skip this selection</button>
     </div>}
     {view.phase === 'uncertain' && <p role="alert">The save was not confirmed and may have completed. Check Gallery → Google Photos · retained cache before starting another review.</p>}
     {view.phase !== 'idle' && <button type="button" onClick={() => close(['uncertain','saving-new','saving-existing'].includes(view.phase) ? 'A save may have completed. Check Gallery before starting another review.' : 'Review closed.')}>Close review</button>}
