@@ -207,8 +207,9 @@ Google cache and manual-feed store may still change.
   the reviewed selection flow and choose **Review selected photos for recovery**.
   Checking does not add new photos. Acknowledge once per review that missing
   original images cannot be compared, then choose separately whether to associate
-  each source. Review each pending decision in Gallery and choose Keep new source
-  to attempt a download.
+  each source. Where available, saved and selected Google creation dates are shown
+  as clues, not proof of identity or account. Review each pending decision in
+  Gallery and choose Keep new source to attempt a download.
   The session lasts up to five minutes. Selection order or count can change,
   so items may be repeated or missed; not every change is detected before an
   association. Close and start a new review if you change the selection. This
