@@ -45,13 +45,13 @@ const describeCrop = ({ cropPercent, cropPositionY, title }) =>
   describePhotoEdit(title, cropPercent !== undefined ? `zoom ${cropPercent}%` : `vertical position ${cropPositionY}%`);
 const selectionPrecondition = expectedSelection => expectedSelection !== undefined ? { expectedSelection } : {};
 
-export function useLuminaActions(setState, socket, markPhotoPending, observedSnapshot, applyOfflinePhotoSnapshot) {
+export function useLuminaActions(setState, socket, markPhotoPending, observedSnapshot, applyOfflinePhotoSnapshot, applyConfirmedPhotoPatch) {
   const [photoEditFailures, setPhotoEditFailures] = useState([]);
   const [settingsSyncUncertain, setSettingsSyncUncertain] = useState(false);
   const nextPhotoEditId = useRef(0);
   const requestPhotoState = onPending => {
     const request = onPending?.();
-    if (socket?.connected) socket.emit('request-state-sync', request);
+    if (socket?.connected && (typeof onPending !== 'function' || request !== undefined)) socket.emit('request-state-sync', request);
   };
   const refreshPhotoState = async onPending => {
     // ponytail: connected photo actions use the ordered socket snapshot, not a stale GET.
@@ -62,7 +62,12 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
       if (signal.aborted) throw signal.reason;
       // If the socket reconnected during the read, its current snapshot wins.
       if (socket?.connected) return requestPhotoState(onPending);
-      const confirmed = normalizeSnapshotResponse(snapshot);
+      const observed = snapshot?.state || snapshot;
+      if (typeof observed?.allowOpenAiFallback !== 'boolean'
+        || !hasCompletePhotoSnapshot(observed) || !hasRequiredViewSnapshot(observed)) {
+        throw new Error('Photo snapshot unavailable.');
+      }
+      const confirmed = normalizeSnapshotResponse(observed);
       if (applyOfflinePhotoSnapshot) applyOfflinePhotoSnapshot(observedSnapshot, confirmed);
       else setState(confirmed);
     } catch {
@@ -80,8 +85,10 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
     setState((current) => (current ? updater(current) : current));
   };
 
-  const applyPhotoPatch = (url, patch) => {
-    setState((current) => patchPhotoInSnapshot(current, url, patch));
+  const applyPhotoPatch = async (url, patch) => {
+    if (!socket?.connected) return refreshPhotoState(markPhotoPending);
+    if (applyConfirmedPhotoPatch) return applyConfirmedPhotoPatch(observedSnapshot, url, patch);
+    setState(current => current === observedSnapshot ? patchPhotoInSnapshot(current, url, patch) : current);
   };
 
   const runAction = async (action, fallback = null) => {
@@ -189,7 +196,7 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
       runPhotoEdit('Photo crop', async () => {
         await patchPhoto({ url, cropPercent, cropPositionY,
           ...selectionPrecondition(expectedSelection) }, { signal: AbortSignal.timeout(15_000) });
-        applyPhotoPatch(url, {
+        await applyPhotoPatch(url, {
           ...(cropPercent !== undefined ? { cropPercent } : {}),
           ...(cropPositionY !== undefined ? { cropPositionY } : {})
         });
@@ -203,7 +210,7 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
           await refreshPhotoState(markPhotoPending);
           return;
         }
-        applyPhotoPatch(url, { preventPairing });
+        await applyPhotoPatch(url, { preventPairing });
       }, undefined, describePhotoEdit(options.title, preventPairing ? 'disable pairing' : 'enable pairing'),
       options.expectedSelection !== undefined);
     },
@@ -211,7 +218,7 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
       runPhotoEdit('Loved photo', async () => {
         const response = await patchPhoto({ url, loved, ...selectionPrecondition(options.expectedSelection) }, { signal: AbortSignal.timeout(15_000) });
         const confirmed = getConfirmedPhotoPatch(url, { loved }, response);
-        applyPhotoPatch(confirmed.url, confirmed.patch);
+        await applyPhotoPatch(confirmed.url, confirmed.patch);
       }, undefined, describePhotoEdit(options.title, loved ? 'add to Permanent' : 'remove from Permanent'),
       options.expectedSelection !== undefined);
     },
@@ -222,7 +229,7 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
           await refreshPhotoState(markPhotoPending);
           return;
         }
-        applyPhotoPatch(url, { rating });
+        await applyPhotoPatch(url, { rating });
       }, undefined, describePhotoEdit(options.title, rating === null ? 'clear rating' : `rating ${rating}`),
       options.expectedSelection !== undefined);
     },
@@ -350,5 +357,5 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
         return { success: false };
       }
     }
-  }), [setState, socket, markPhotoPending, observedSnapshot, applyOfflinePhotoSnapshot, photoEditFailures, settingsSyncUncertain]);
+  }), [setState, socket, markPhotoPending, observedSnapshot, applyOfflinePhotoSnapshot, applyConfirmedPhotoPatch, photoEditFailures, settingsSyncUncertain]);
 }

@@ -619,6 +619,137 @@ const forecastCases = forecastConfigurations.map(([name, daily, labels]) => {
 });
 
 const cases = [
+  ['a delayed older photo edit acknowledgement keeps the newer rating', async ({ fixture, page }) => {
+    const remote = await page.context().newPage(), writes = [];
+    let releaseOld, oldReady = false, closing = false, heldRating = 7;
+    let held = new Promise(resolve => { releaseOld = resolve; });
+    await remote.route('**/api/photos', async route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      const rating = route.request().postDataJSON().rating;
+      writes.push(rating);
+      if (rating !== heldRating) return route.continue();
+      const response = await route.fetch();
+      assert.equal(response.status(), 200, 'the first synthetic write committed');
+      oldReady = true;
+      await held;
+      try { await route.fulfill({ response }); } catch (error) { if (!closing) throw error; }
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await expect.poll(() => remote.evaluate(() => typeof window.__state?.slideshowRevision)).toBe('string');
+      await remote.evaluate(() => {
+        window.__photoReadRequests = 0;
+        window.__photoReadTokens = [];
+        window.__socket.onAnyOutgoing((event, request) => {
+          if (event === 'request-state-sync') {
+            window.__photoReadRequests++;
+            window.__photoReadTokens.push(request);
+          }
+        });
+      });
+      const selected = fixture.state.activePhoto.url;
+      const savedRating = () => fixture.readPersisted().feeds.Fixture.find(row => row.url === selected)?.rating;
+      await remote.getByRole('button', { name: /Set rating 7 for/ }).click();
+      await expect.poll(() => oldReady).toBe(true);
+      await expect.poll(savedRating).toBe(7);
+      const readsBeforeNewer = await remote.evaluate(() => window.__photoReadRequests);
+      const newerReceipt = remote.waitForResponse(response => response.request().method() === 'PATCH'
+        && new URL(response.url()).pathname === '/api/photos'
+        && response.request().postDataJSON().rating === 8);
+      await remote.getByRole('button', { name: /Set rating 8 for/ }).click();
+      await newerReceipt;
+      await expect.poll(savedRating).toBe(8);
+      await expect.poll(() => remote.evaluate(() => window.__state?.activePhoto?.rating)).toBe(8);
+      await remote.waitForTimeout(250);
+      assert.equal(await remote.evaluate(() => window.__photoReadRequests), readsBeforeNewer,
+        'a matching current observation needs no full snapshot read');
+      await remote.evaluate(() => {
+        let current = window.__state;
+        window.__ratingStates = [];
+        Object.defineProperty(window, '__state', { configurable:true, get:() => current, set:next => {
+          current = next; window.__ratingStates.push(next?.activePhoto?.rating);
+        } });
+      });
+      const pending = remote.getByRole('status').filter({ hasText: 'Waiting for the current photo update' });
+      fixture.holdTargetedSync(true);
+      const hint = await remote.evaluate(() => ({ id:window.__socket.id, earlier:window.__state, photo:{...window.__state.activePhoto,isBroken:true} }));
+      fixture.sendPhotoHint(hint.id, hint.photo);
+      await expect(pending).toBeVisible();
+      await page.clock.fastForward(1000);
+      await expect.poll(() => remote.evaluate(() => window.__photoReadRequests)).toBeGreaterThan(readsBeforeNewer);
+      const readsBeforeReceipt = await remote.evaluate(() => window.__photoReadRequests);
+      const delivered = remote.waitForResponse(response => response.request().method() === 'PATCH'
+        && new URL(response.url()).pathname === '/api/photos'
+        && response.request().postDataJSON().rating === 7);
+      releaseOld();
+      await delivered;
+      await remote.waitForTimeout(250);
+      assert.deepEqual(writes, [7, 8], 'neither edit is automatically repeated');
+      assert.equal(savedRating(), 8, 'the synthetic durable value remains the newer save');
+      assert.equal(await remote.evaluate(() => window.__state?.activePhoto?.rating), 8,
+        'a late older acknowledgement must not replace the newer view');
+      assert.equal(await remote.evaluate(() => window.__ratingStates.includes(7)), false,
+        'the view must not transiently return to the older rating');
+
+      await expect(pending).toBeVisible();
+      await page.clock.fastForward(1000);
+      await expect.poll(() => remote.evaluate(() => window.__photoReadRequests)).toBeGreaterThan(readsBeforeReceipt);
+      assert.equal(await remote.evaluate(() => Number.isSafeInteger(window.__photoReadTokens.at(-1))
+        && window.__photoReadTokens.at(-1) > 0), true,
+      'the acknowledgement must supersede the older pending observation');
+      await remote.evaluate(earlier => window.__socket.listeners('state-sync').forEach(listener => listener(earlier)), hint.earlier);
+      await remote.waitForTimeout(100);
+      await expect(pending).toBeVisible();
+      fixture.holdTargetedSync(false);
+      const retry = remote.getByRole('button', { name: 'Retry photo update' });
+      await retry.click();
+      await expect(pending).toHaveCount(0);
+      assert.deepEqual(writes, [7, 8], 'a lost observation never repeats the edit');
+
+      await remote.evaluate(() => window.__socket.disconnect());
+      await expect.poll(() => remote.evaluate(() => window.__socket.connected)).toBe(false);
+      await remote.route('**/api/state', async route => {
+        if (route.request().method() !== 'GET') return route.continue();
+        await route.fulfill({ status:200, contentType:'application/json', body:'{}' });
+      });
+      await remote.getByRole('button', { name: /Set rating 9 for/ }).click();
+      await expect.poll(savedRating).toBe(9);
+      await expect(pending).toBeVisible();
+      assert.equal(await remote.evaluate(() => window.__state?.activePhoto?.rating), 8,
+        'an incomplete offline snapshot must not replace the last known view');
+      assert.deepEqual(writes, [7, 8, 9], 'an invalid observation never repeats the edit');
+      await remote.unroute('**/api/state');
+      fixture.holdTargetedSync(true);
+      await remote.evaluate(() => window.__socket.connect());
+      await expect.poll(() => remote.evaluate(() => window.__socket.connected)).toBe(true);
+      await expect(retry).toBeEnabled();
+      fixture.holdTargetedSync(false);
+      await retry.click();
+      await expect(pending).toHaveCount(0);
+      await expect.poll(() => remote.evaluate(() => window.__state?.activePhoto?.rating)).toBe(9);
+
+      heldRating = 6; oldReady = false;
+      held = new Promise(resolve => { releaseOld = resolve; });
+      await remote.getByRole('button', { name: /Set rating 6 for/ }).click();
+      await expect.poll(() => oldReady).toBe(true);
+      await expect.poll(savedRating).toBe(6);
+      await remote.getByRole('button', { name: /Switch to TV View/ }).click();
+      await expect(remote.locator('body')).toHaveClass(/mode-tv/);
+      fixture.holdTargetedSync(true);
+      const readsBefore = await remote.evaluate(() => window.__photoReadRequests);
+      const lastReceipt = remote.waitForResponse(response => response.request().method() === 'PATCH'
+        && new URL(response.url()).pathname === '/api/photos'
+        && response.request().postDataJSON().rating === 6);
+      releaseOld(); await lastReceipt; await remote.waitForTimeout(250);
+      assert.equal(await remote.evaluate(() => window.__photoReadRequests), readsBefore,
+        'a late acknowledgement after leaving Remote must not request a snapshot');
+      await expect(remote.getByRole('status').filter({ hasText: 'Confirming slideshow synchronization' })).toHaveCount(0);
+      assert.deepEqual(writes, [7, 8, 9, 6], 'the TV handoff never repeats an edit');
+    } finally {
+      closing = true; fixture.holdTargetedSync(false); releaseOld(); await remote.close();
+    }
+  }, landscapePhotos().filter(row => !row.url.includes('broken')),
+  { strictPhotoEdits:true, actualStateRoute:true, observeActivePhoto:true }],
   ['partial broadcast failure resynchronizes and rearms browser timer', async ({ fixture, page }) => {
     fixture.timerFailure.partialBroadcast = true;
     const original = fixture.state.slideshowRevision;
