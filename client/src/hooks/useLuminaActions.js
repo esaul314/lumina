@@ -34,8 +34,11 @@ import {
 } from '../state/feedMutations';
 import { getSelectedCategories, normalizeCategorySelection } from '../state/categorySelection';
 import {
+  beginStatePatchObservation,
   buildFieldPatch,
   buildWidgetVisibilityPatch,
+  finishStatePatchObservation,
+  hasNewerStatePatchObservation,
   hasRequestedStateFields,
   reconcileStatePatch
 } from '../state/actionPlans';
@@ -49,6 +52,7 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
   const [photoEditFailures, setPhotoEditFailures] = useState([]);
   const [settingsSyncUncertain, setSettingsSyncUncertain] = useState(false);
   const nextPhotoEditId = useRef(0);
+  const nextSettingsId = useRef(0), pendingSettings = useRef([]);
   const requestPhotoState = onPending => {
     const request = onPending?.();
     if (socket?.connected && (typeof onPending !== 'function' || request !== undefined)) socket.emit('request-state-sync', request);
@@ -104,17 +108,19 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
   };
 
   const applyStatePatch = (buildPatch, submit = patchState) => (value) => {
-    const patch = buildPatch(value);
+    const patch = buildPatch(value), id = ++nextSettingsId.current;
+    pendingSettings.current = beginStatePatchObservation(pendingSettings.current,id,patch);
     void runAction(async () => {
       let latestSync = null, observationExpired = false;
       const observeSync = snapshot => {
         if (snapshot && typeof snapshot === 'object' && typeof snapshot.allowOpenAiFallback === 'boolean') latestSync = snapshot;
       };
-      const expiry = AbortSignal.timeout(15_000);
+      let expiry;
       const stopObserving = () => { observationExpired = true; socket?.off('state-sync', observeSync); };
-      socket?.on('state-sync', observeSync);
-      expiry.addEventListener('abort', stopObserving, { once: true });
       try {
+        expiry = AbortSignal.timeout(15_000);
+        socket?.on('state-sync', observeSync);
+        expiry.addEventListener('abort', stopObserving, { once: true });
         const nextState = await submit(patch, { signal: expiry });
         if (expiry.aborted) throw expiry.reason;
         const receipt = nextState?.state || nextState;
@@ -124,6 +130,14 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
           throw new Error('Settings response unavailable.');
         }
         const confirmed = normalizeSnapshotResponse(receipt);
+        const observation = pendingSettings.current.find(entry => entry.id===id);
+        const newerPending = hasNewerStatePatchObservation(pendingSettings.current,id);
+        if (observation?.overlapped) setSettingsSyncUncertain(true);
+        // ponytail: a later overlapping write makes this older receipt ambiguous.
+        if (observation?.superseded || newerPending) {
+          if (observation?.superseded && !newerPending && socket?.connected) socket.emit('request-state-sync');
+          return;
+        }
         // ponytail: resolve a disagreement with the existing same-socket read, never replay the write.
         if (observationExpired || latestSync && reconcileStatePatch(latestSync,confirmed,patch) !== latestSync) {
           // A requested snapshot may be lost; keep the uncertainty visible until dismissed.
@@ -133,11 +147,17 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
         }
         setState(current => current === observedSnapshot ? confirmed
           : reconcileStatePatch(current,confirmed,patch));
+        if (observation?.overlapped && socket?.connected) socket.emit('request-state-sync');
       } catch (error) {
+        const observation = pendingSettings.current.find(entry => entry.id===id);
         setSettingsSyncUncertain(true);
+        if (observation?.overlapped && !hasNewerStatePatchObservation(pendingSettings.current,id) && socket?.connected) {
+          socket.emit('request-state-sync');
+        }
         throw error;
       } finally {
-        expiry.removeEventListener('abort', stopObserving);
+        pendingSettings.current = finishStatePatchObservation(pendingSettings.current,id);
+        expiry?.removeEventListener('abort', stopObserving);
         socket?.off('state-sync', observeSync);
       }
     });

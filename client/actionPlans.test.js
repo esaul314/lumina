@@ -133,3 +133,30 @@ test('photo edit receipt checks the submitted payload rather than a later mutati
   };
   assert.deepEqual((await patchPhoto(edit)).photo,{url:'synthetic:photo',rating:7});
 });
+
+test('setting overlap distinguishes independent fields and individual widgets', async () => {
+  const {statePatchesOverlap}=await import('./src/state/actionPlans.js');
+  assert.equal(statePatchesOverlap({theme:'a'},{theme:'b'}),true);
+  assert.equal(statePatchesOverlap({theme:'a'},{slideshowInterval:60000}),false);
+  assert.equal(statePatchesOverlap({widgets:{clock:true}},{widgets:{weather:false}}),false);
+  assert.equal(statePatchesOverlap({widgets:{clock:true}},{widgets:{clock:false}}),true);
+  assert.equal(statePatchesOverlap({widgets:null},{widgets:{clock:true}}),true);
+  assert.equal(statePatchesOverlap({manualLocation:{lat:1}},{manualLocation:{lon:2}}),true);
+});
+
+test('overlapping setting observations retain uncertainty and supersede only earlier overlapping work', async () => {
+  const {beginStatePatchObservation,finishStatePatchObservation,hasNewerStatePatchObservation}=await import('./src/state/actionPlans.js');
+  const a=beginStatePatchObservation([],1,{theme:'a'});
+  const b=beginStatePatchObservation(a,2,{alignWeather:true});
+  const c=beginStatePatchObservation(b,3,{theme:'b'});
+  assert.deepEqual(a.map(({overlapped})=>overlapped),[false],'the input remains unchanged');
+  assert.deepEqual(c.map(({overlapped})=>overlapped),[true,false,true]);
+  assert.equal(hasNewerStatePatchObservation(c,1),true);
+  assert.equal(hasNewerStatePatchObservation(c,2),false);
+  assert.equal(hasNewerStatePatchObservation(c,3),false);
+  const afterLater=finishStatePatchObservation(c,3);
+  assert.deepEqual(afterLater.map(({id,superseded})=>[id,superseded]),[[1,true],[2,false]]);
+  assert.equal(finishStatePatchObservation(afterLater,1)[0].id,2);
+  const inOrder=finishStatePatchObservation(c,1);
+  assert.deepEqual(inOrder.map(({id,overlapped,superseded})=>[id,overlapped,superseded]),[[2,false,false],[3,true,false]]);
+});

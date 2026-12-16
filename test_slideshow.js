@@ -4460,8 +4460,14 @@ async function runRemoteSettingsReceiptOrdering(browser) {
       await remote.getByRole('button',{name:'5m',exact:true}).click();
       await expect.poll(()=>pending.length).toBe(4);
       assert.deepEqual(pending.slice(2).map(item=>item.patch),[{slideshowInterval:60000},{slideshowInterval:300000}]);
-      pending[2].release();
-      await expect.poll(()=>remote.evaluate(()=>window.__state?.slideshowInterval)).toBe(60000);
+      const intervalBeforeOverlap=await remote.evaluate(()=>window.__state?.slideshowInterval);
+      const inOrderEarlier=remote.waitForResponse(response=>response.url().endsWith('/api/state')
+        && response.request().method()==='PATCH' && response.request().postDataJSON().slideshowInterval===60000);
+      pending[2].release();await inOrderEarlier;
+      await new Promise(resolve=>setTimeout(resolve,150));
+      assert.equal(await remote.evaluate(()=>window.__state?.slideshowInterval),intervalBeforeOverlap,
+        'an earlier receipt is held while the later write is unsettled');
+      await expect(remote.getByRole('alert').filter({hasText:'latest value could not be confirmed'})).toBeVisible();
       pending[3].release();
       await expect.poll(()=>remote.evaluate(()=>window.__state?.slideshowInterval)).toBe(300000);
       assert.equal(await remote.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/b.svg',
@@ -4469,6 +4475,8 @@ async function runRemoteSettingsReceiptOrdering(browser) {
       assert.equal(pending.length,4,'settings saves are never automatically replayed');
       assert.equal(writes,9,'each deliberate settings action sends exactly one write');
       assert.equal(await remote.evaluate(()=>window.__settingsSnapshotRequests),2,'disconnected saves do not queue reads');
+      const overlapNotice=remote.getByRole('alert').filter({hasText:'latest value could not be confirmed'});
+      if (await overlapNotice.count()) await remote.getByRole('button',{name:'Dismiss settings notice'}).click();
 
       // A saved setting can outlive a lost acknowledgement; the deadline never replays it.
       await remote.unroute('**/api/state');
@@ -4515,6 +4523,112 @@ async function runRemoteSettingsReceiptOrdering(browser) {
         await remote.getByRole('button',{name:'Dismiss settings notice'}).click();
       }
       assert.equal(writes,13,'invalid acknowledgements do not trigger retries');
+
+      // Same-field writes may be persisted before their replies arrive in reverse order.
+      await remote.unroute('**/api/state');
+      await remote.route('**/api/state',async route=>{
+        if (route.request().method()!=='PATCH') return route.continue();
+        const response=await route.fetch();
+        await new Promise(resolve=>pending.push({release:resolve,patch:route.request().postDataJSON()}));
+        await route.fulfill({response}).catch(()=>{});
+      });
+      await remote.getByRole('button',{name:'2m',exact:true}).click();
+      await expect.poll(()=>pending.length).toBe(5);
+      await remote.getByRole('button',{name:'1m',exact:true}).click();
+      await expect.poll(()=>pending.length).toBe(6);
+      assert.deepEqual(pending.slice(4).map(item=>item.patch),[{slideshowInterval:120000},{slideshowInterval:60000}]);
+      pending[5].release();
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.slideshowInterval)).toBe(60000);
+      const olderReply=remote.waitForResponse(response=>response.url().endsWith('/api/state')
+        && response.request().method()==='PATCH' && response.request().postDataJSON().slideshowInterval===120000);
+      pending[4].release();await olderReply;
+      await new Promise(resolve=>setTimeout(resolve,150));
+      assert.equal(await remote.evaluate(()=>window.__state?.slideshowInterval),60000,'a late older receipt must not replace the later observed value');
+      assert.equal(fixture.state.slideshowInterval,60000,'the synthetic server retained the later value');
+      await expect(overlapNotice).toBeVisible();
+      assert.equal(writes,15,'overlapping saves are never replayed');
+      await remote.getByRole('button',{name:'Dismiss settings notice'}).click();
+      await remote.unroute('**/api/state');
+
+      // A failed later acknowledgement may have followed a committed write.
+      await remote.route('**/api/state',async route=>{
+        if (route.request().method()!=='PATCH') return route.continue();
+        const response=await route.fetch(), patch=route.request().postDataJSON();
+        await new Promise(resolve=>pending.push({release:resolve,patch}));
+        if (patch.slideshowInterval===300000) await route.fulfill({status:503,contentType:'application/json',body:'{}'}).catch(()=>{});
+        else await route.fulfill({response}).catch(()=>{});
+      });
+      await remote.getByRole('button',{name:'2m',exact:true}).click();
+      await expect.poll(()=>pending.length).toBe(7);
+      await remote.getByRole('button',{name:'5m',exact:true}).click();
+      await expect.poll(()=>pending.length).toBe(8);
+      pending[7].release();await expect(overlapNotice).toBeVisible();
+      assert.equal(fixture.state.slideshowInterval,300000,'the failed acknowledgement followed a committed synthetic write');
+      const earlierReply=remote.waitForResponse(response=>response.url().endsWith('/api/state')
+        && response.request().method()==='PATCH' && response.request().postDataJSON().slideshowInterval===120000);
+      pending[6].release();await earlierReply;
+      await new Promise(resolve=>setTimeout(resolve,150));
+      assert.equal(await remote.evaluate(()=>window.__state?.slideshowInterval),60000,'an older receipt cannot settle a later unconfirmed write');
+      assert.equal(writes,17,'no failed or overlapping save is automatically replayed');
+      await remote.getByRole('button',{name:'Dismiss settings notice'}).click();
+      await remote.unroute('**/api/state');
+
+      // The earlier reply can also arrive before the later failed acknowledgement.
+      await remote.route('**/api/state',async route=>{
+        if (route.request().method()!=='PATCH') return route.continue();
+        const response=await route.fetch(), patch=route.request().postDataJSON();
+        await new Promise(resolve=>pending.push({release:resolve,patch}));
+        if (patch.slideshowInterval===300000) await route.fulfill({status:503,contentType:'application/json',body:'{}'}).catch(()=>{});
+        else await route.fulfill({response}).catch(()=>{});
+      });
+      await remote.getByRole('button',{name:'2m',exact:true}).click();
+      await expect.poll(()=>pending.length).toBe(9);
+      await remote.getByRole('button',{name:'5m',exact:true}).click();
+      await expect.poll(()=>pending.length).toBe(10);
+      const firstReply=remote.waitForResponse(response=>response.url().endsWith('/api/state')
+        && response.request().method()==='PATCH' && response.request().postDataJSON().slideshowInterval===120000);
+      pending[8].release();await firstReply;
+      await new Promise(resolve=>setTimeout(resolve,150));
+      assert.equal(await remote.evaluate(()=>window.__state?.slideshowInterval),60000,'the earlier receipt cannot settle an outstanding later write');
+      await expect(overlapNotice).toBeVisible();
+      const laterFailure=remote.waitForResponse(response=>response.url().endsWith('/api/state')
+        && response.status()===503 && response.request().method()==='PATCH');
+      pending[9].release();await laterFailure;
+      await new Promise(resolve=>setTimeout(resolve,150));
+      assert.equal(fixture.state.slideshowInterval,300000,'the later failed acknowledgement may follow a committed write');
+      await expect(overlapNotice).toBeVisible();
+      assert.equal(writes,19,'the later failed acknowledgement is not replayed');
+      await remote.getByRole('button',{name:'Dismiss settings notice'}).click();
+      await remote.unroute('**/api/state');
+
+      // When connected, read only after the latest overlapping request settles.
+      await remote.evaluate(()=>window.__socket.connect());
+      await expect.poll(()=>remote.evaluate(()=>window.__socket.connected)).toBe(true);
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.slideshowInterval)).toBe(300000);
+      const readsBeforeOverlap=await remote.evaluate(()=>window.__settingsSnapshotRequests);
+      await remote.route('**/api/state',async route=>{
+        if (route.request().method()!=='PATCH') return route.continue();
+        const response=await route.fetch();
+        await new Promise(resolve=>pending.push({release:resolve,patch:route.request().postDataJSON()}));
+        await route.fulfill({response}).catch(()=>{});
+      });
+      await remote.getByRole('button',{name:'2m',exact:true}).click();
+      await expect.poll(()=>pending.length).toBe(11);
+      await remote.getByRole('button',{name:'1m',exact:true}).click();
+      await expect.poll(()=>pending.length).toBe(12);
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.slideshowInterval)).toBe(60000);
+      const connectedEarlier=remote.waitForResponse(response=>response.url().endsWith('/api/state')
+        && response.request().method()==='PATCH' && response.request().postDataJSON().slideshowInterval===120000);
+      pending[10].release();await connectedEarlier;
+      await new Promise(resolve=>setTimeout(resolve,150));
+      assert.equal(await remote.evaluate(()=>window.__settingsSnapshotRequests),readsBeforeOverlap,
+        'the earlier acknowledgement does not request a snapshot while a later save is pending');
+      pending[11].release();
+      await expect.poll(()=>remote.evaluate(()=>window.__settingsSnapshotRequests)).toBe(readsBeforeOverlap+1);
+      await expect(overlapNotice).toBeVisible();
+      assert.equal(writes,21,'connected overlapping saves request reads only, not repeated writes');
+      await remote.getByRole('button',{name:'Dismiss settings notice'}).click();
+      await remote.unroute('**/api/state');
     } finally {release?.();timeoutRelease?.();pending.forEach(item=>item.release());await remote.close();}
   },landscapePhotos(),{actualStateRoute:true,observeActivePhoto:true});
   console.log('PASS: Remote settings receipts preserve newer photos and independent disconnected saves');

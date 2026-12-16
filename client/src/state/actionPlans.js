@@ -28,6 +28,36 @@ const buildWidgetVisibilityPatch = (widgetName) => (visible) => ({
 
 // Keep a later receipt within the fields that request actually changed.
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/** @typedef {{id:number,patch:StatePatch,overlapped:boolean,superseded:boolean}} StatePatchObservation */
+/** Compare the requested fields, not their values or whole snapshots.
+ * @param {StatePatch} left @param {StatePatch} right */
+const statePatchesOverlap = (left, right) => Object.keys(left).some(field => Object.hasOwn(right,field)
+  && (field !== 'widgets' || !isRecord(left.widgets) || !isRecord(right.widgets)
+    || Object.keys(/** @type {Record<string, unknown>} */ (left.widgets))
+      .some(key => Object.hasOwn(/** @type {Record<string, unknown>} */ (right.widgets),key))));
+
+/** @param {StatePatchObservation[]} pending @param {number} id @param {StatePatch} patch */
+const beginStatePatchObservation = (pending,id,patch) => [
+  ...pending.map(entry => statePatchesOverlap(entry.patch,patch) ? {...entry,overlapped:true} : entry),
+  {id,patch,overlapped:pending.some(entry => statePatchesOverlap(entry.patch,patch)),superseded:false}
+];
+
+/** @param {StatePatchObservation[]} pending @param {number} id */
+const hasNewerStatePatchObservation = (pending,id) => {
+  const index=pending.findIndex(entry => entry.id===id);
+  return index>=0 && pending.slice(index+1).some(entry => statePatchesOverlap(pending[index].patch,entry.patch));
+};
+
+/** Finishing later-started work makes earlier overlapping receipts uncertain.
+ * @param {StatePatchObservation[]} pending @param {number} id */
+const finishStatePatchObservation = (pending,id) => {
+  const index=pending.findIndex(entry => entry.id===id);
+  if (index<0) return pending;
+  const patch=pending[index].patch;
+  return pending.flatMap((entry,position) => position===index ? []
+    : [position<index && statePatchesOverlap(entry.patch,patch) ? {...entry,superseded:true} : entry]);
+};
 // A receipt must contain the fields this request attempted to change.
 /** @param {any} snapshot @param {StatePatch} patch */
 const hasRequestedStateFields = (snapshot, patch) => isRecord(snapshot) && Object.entries(patch).every(([field,requested]) =>
@@ -64,8 +94,12 @@ const reconcileStatePatch = (current, confirmed, patch) => {
 };
 
 export {
+  beginStatePatchObservation,
   buildFieldPatch,
   buildWidgetVisibilityPatch,
+  finishStatePatchObservation,
+  hasNewerStatePatchObservation,
+  statePatchesOverlap,
   hasRequestedStateFields,
   reconcileStatePatch
 };
