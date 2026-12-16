@@ -12865,6 +12865,54 @@ async function runGalleryBatchUndo(browser) {
   console.log('PASS: guarded session-only local and mixed batch undo');
 }
 
+async function runGalleryBatchRecoveryOwnership(browser) {
+  await withFixture(browser, async ({page,fixture}) => {
+    const remote=await page.context().newPage();
+    let writes=0;
+    remote.on('request',request=>{
+      if (request.method()==='PATCH' && new URL(request.url()).pathname==='/api/admin/photo-curation') writes++;
+    });
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery'), batch=gallery.locator('.gallery-batch-rating');
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+      await batch.locator('summary').click();
+      const report={version:3,target:{field:'rating',value:'8'},rows:[
+        {url:fixture.collections.Fixture[0].url,title:'p1',outcome:'unconfirmed',ownership:{kind:'local',locations:[['Old pool',1]]}},
+        {url:fixture.collections.Fixture[1].url,title:'p2',outcome:'unconfirmed',ownership:{kind:'local',locations:[['Fixture',2]]}}
+      ]};
+      await remote.evaluate(value=>sessionStorage.setItem('lumina.batchRecovery.v1',JSON.stringify(value)),report);
+      await batch.getByRole('button',{name:'Load recovery report'}).click();
+      await batch.getByRole('button',{name:'Review remaining items'}).click();
+      const first=batch.getByRole('listitem').filter({hasText:'p1 ·'});
+      const second=batch.getByRole('listitem').filter({hasText:'p2 ·'});
+      await expect(first).toContainText('Source observation changed');
+      await expect(second).toContainText('Ready');
+      assert.equal(writes,0,'opening and reviewing a report never writes');
+      await batch.getByRole('button',{name:'Apply reviewed score'}).click();
+      await expect(second).toContainText('Saved');
+      assert.equal(writes,1,'only the unchanged observation is written');
+      assert.deepEqual(fixture.readPersisted().feeds.Fixture.map(row=>row.rating),[10,8,10]);
+      remote.once('dialog',dialog=>dialog.accept());
+      await batch.getByRole('button',{name:'Save recovery report'}).click();
+      const saved=JSON.parse(await remote.evaluate(()=>sessionStorage.getItem('lumina.batchRecovery.v1')));
+      assert.deepEqual(saved.rows[0].ownership,report.rows[0].ownership,'re-saving does not refresh a changed observation');
+      await batch.getByRole('button',{name:'Return to current selection'}).click();
+      const legacy={version:2,target:report.target,rows:[{url:report.rows[0].url,title:'p1',outcome:'unconfirmed'}]};
+      await remote.evaluate(value=>sessionStorage.setItem('lumina.batchRecovery.v1',JSON.stringify(value)),legacy);
+      await batch.getByRole('button',{name:'Load recovery report'}).click();
+      await expect(batch.getByRole('alert')).toContainText('no earlier source observation');
+      await batch.getByRole('button',{name:'Review remaining items'}).click();
+      await expect(first).toContainText('Ready');
+      assert.equal(writes,1,'opening and reviewing an older report never writes');
+      console.log('PASS: recovery report refuses changed observed owners and preserves legacy review');
+    } finally { await remote.close(); }
+  },portraitPhotos().filter(row=>!row.url.includes('broken')));
+}
+
 async function runGalleryBatchRating(browser) {
   await withFixture(browser, async ({page, fixture}) => {
     const remote = await page.context().newPage();
@@ -12886,9 +12934,9 @@ async function runGalleryBatchRating(browser) {
       fixture.curationExternal.push({...fixture.collections.Fixture[2]});
       await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
       await batch.locator('summary').click();
-      await expect(batch).toContainText('Google, mixed or uncertain batches cannot be undone here.');
+      await expect(batch).toContainText('uncertain batches cannot be undone here.');
       await expect(batch).toContainText('Reports use exact URLs, not durable photo identity.');
-      await expect(batch).toContainText('private links, titles and edit outcomes');
+      await expect(batch).toContainText('private links, titles, pool names, positions and edit outcomes');
       await batch.getByLabel('Batch score').selectOption('9');
       await remote.evaluate(()=>{
         window.__batchOriginalTimeout=AbortSignal.timeout;
@@ -16506,6 +16554,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_GALLERY_QUICK_RATING==='1'){await runGalleryQuickRating(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GOOGLE_GALLERY_CURATION==='1'){await runGoogleGalleryCuration(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BATCH_UNDO==='1'){await runGalleryBatchUndo(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_BATCH_REPORT_OWNERS==='1'){await runGalleryBatchRecoveryOwnership(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BATCH_RATING==='1'){await runGalleryBatchRating(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_CURATION_EDIT==='1'){await runGalleryCurationEdit(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_COMMENTS==='1'){await runGalleryComments(browser);return;}
@@ -16654,6 +16703,7 @@ async function main() {
     await runWeatherReceiptRaces(browser);
     await runGalleryComments(browser);
     await runGalleryBatchUndo(browser);
+    await runGalleryBatchRecoveryOwnership(browser);
     await runGalleryBatchRating(browser);
     await runGoogleGalleryCuration(browser);
     await runGalleryCurationEdit(browser);
