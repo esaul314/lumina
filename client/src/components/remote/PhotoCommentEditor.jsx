@@ -41,7 +41,7 @@ function PhotoCommentEditor({ url, session, paused = false }) {
     const request = Symbol('comment save'), draft = entry.draft;
     update({type:'saving',request});
     try {
-      const result = readCommentResult(await setPhotoComment(url, comment, entry.saved));
+      const result = readCommentResult(await setPhotoComment(url, comment, entry.saved, entry.generation));
       if (result.key !== entry.key) throw new Error('Comment identity changed. Reload before saving.');
       update({type:'saved',request,result,draft});
     } catch (error) {
@@ -76,7 +76,7 @@ function PhotoCommentEditor({ url, session, paused = false }) {
           {entry?.status === 'error' && <button className="remote-btn" disabled={paused} onClick={() => setRetry(value => value + 1)}>Retry loading comment</button>}
         </div>
         {conflict && <div className="photo-comment-conflict">
-          <p>Comment changed elsewhere. Your draft is unchanged. Latest saved text:</p>
+          <p>Saved state changed since your review. Your draft is unchanged. Latest saved text:</p>
           <pre aria-label="Latest saved comment">{entry.latest || 'No saved comment'}</pre>
           <button className="remote-btn" disabled={paused} onClick={() => update({type:'reconcile'})}>Use latest comment</button>
           <button className="remote-btn" disabled={paused} onClick={() => update({type:'reconcile',draft:'keep'})}>Keep my draft against latest</button>

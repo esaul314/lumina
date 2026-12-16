@@ -259,7 +259,10 @@ Google cache and manual-feed store may still change.
   readings and optional local SQLite history.
 - **Private notes:** photo comments are kept in local application data and are
   not included in the shared TV snapshot. They are not a substitute for
-  operating-system access controls.
+  operating-system access controls. Saving uses a fresh in-process observation:
+  another save can require review even if the note looks unchanged. Independent
+  writers are not fenced. After an upgrade, copy an unsaved note from an older
+  open page before refreshing it to use the current save control.
 
 ### Reviewed Google imports and optional manual feeds
 

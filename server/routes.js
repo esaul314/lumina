@@ -1854,17 +1854,27 @@ module.exports = function configureRoutes({
     if (typeof readPhotoComment !== 'function') return sendError(res, 503, 'Comment reader unavailable.');
     return res.json(await readPhotoComment(photo));
   })));
-  app.patch('/api/admin/photo-comment', privateCommentRoute(createEffectSubmissionRoute({
-    decode: req => !req.body || !Object.hasOwn(req.body, 'expected')
-      ? createRouteDecodeFailure(428, 'Reload the comment before saving; a last-read precondition is required.')
-      : decodePhotoCommentCommand(req.body),
+  // ponytail: old pages retain their draft but cannot submit an unguarded edit.
+  app.patch('/api/admin/photo-comment', privateCommentRoute((_req, res) =>
+    sendError(res,409,'Comment saving changed. Copy your draft, reload Lumina, then review it before saving.')));
+  // PUT is a distinct capability: older backends do not silently ignore the guard.
+  app.put('/api/admin/photo-comment', privateCommentRoute(createEffectSubmissionRoute({
+    decode: req => {
+      if (!req.body || !Object.hasOwn(req.body, 'expected') || !Object.hasOwn(req.body, 'generation')) {
+        return createRouteDecodeFailure(428, 'Reload the comment before saving; a current observation is required.');
+      }
+      const command = decodePhotoCommentCommand(req.body);
+      return command && typeof req.body.generation === 'string' && /^[a-f0-9]{64}$/.test(req.body.generation)
+        ? {...command, payload:{...command.payload,generation:req.body.generation}} : null;
+    },
     effectType: 'save-photo-comment',
     status: 200,
     guards: [({ command }) => knownCommentPhoto(command.payload.url) ? null : createRouteFailure(404, 'Photo URL not found.')],
-    isSubmitted: submission => typeof submission?.comment === 'string',
-    missingSubmissionMessage: 'Comment writer unavailable.',
+    isSubmitted: submission => typeof submission?.comment === 'string' && typeof submission?.generation === 'string'
+      && /^[a-f0-9]{64}$/.test(submission.generation),
+    missingSubmissionMessage: 'Guarded comment writer unavailable.',
     validateSubmission: submission => submission.conflict
-      ? createRouteFailure(409, 'Comment changed elsewhere. Review the latest saved text.', { latest: { key: submission.key, comment: submission.comment, precondition: submission.precondition } }) : null,
+      ? createRouteFailure(409, 'Saved state changed since review. Review the latest comment.', { latest: { key: submission.key, comment: submission.comment, precondition: submission.precondition, generation: submission.generation } }) : null,
     present: ({ submission }) => submission
   })));
 

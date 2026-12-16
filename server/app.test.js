@@ -80,7 +80,7 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
       createImageAnalysisRunner: options => { captured.runnerOptions = options; captured.runner = vision.createImageAnalysisRunner({ ...options, analysisRestricted: visionRestriction ?? options.analysisRestricted }); return captured.runner; },
       createVisionAnalysisJobService: capture('manual', fakeJob)
     },
-    './services/photoComments.js': { createPhotoCommentStore: capture('comments', { read: () => ({ key: 'url:fixture', comment: '' }), write: (_photo, comment, expected) => { assert.equal(typeof expected,'string'); captured.commentExpected=expected; return { key: 'url:fixture', comment }; } }) },
+    './services/photoComments.js': { createPhotoCommentStore: capture('comments', { read: () => ({ key: 'url:fixture', comment: '', precondition:'exact-comment-v1', generation:'a'.repeat(64) }), write: (_photo, comment, expected, generation) => { assert.equal(typeof expected,'string'); captured.commentExpected=expected; captured.commentGeneration=generation; return { key: 'url:fixture', comment, generation }; } }) },
     './config/state.js': { screensaverState: state, buildFeedConfigsFromKeywords: () => ({}) },
     './config/collections.js': { defaultCuratedCollections: collections, saveCuratedCollections: collectionWriter ?? ((...args) => effects.push(['persist', ...args])) },
     './config/collectionsCodec.js': { hasDuplicateCollectionUrls:require('./config/collectionsCodec.js').hasDuplicateCollectionUrls,
@@ -653,10 +653,12 @@ test('composition binds private comments to the existing file and known-photo ef
   const h = appFixture('test');
   h.exports.createApplication();
   assert.equal(h.captured.comments.jsonPath, path.join(__dirname, '../curated_collections.json'));
-  assert.deepEqual(h.captured.domain.savePhotoComment({ url: 'photo-0', comment: 'Note', expected: '' }), { key: 'url:fixture', comment: 'Note' });
-  assert.throws(() => h.captured.domain.savePhotoComment({ url: 'unknown', comment: 'Note' }), /identity no longer available/);
-  assert.deepEqual(h.captured.routes.readPhotoComment({ url: 'photo-0' }), { key: 'url:fixture', comment: '' });
-  assert.equal(h.captured.commentExpected,'');assert.deepEqual(h.captured.googleReadOptions,{readOnly:true,includeUnavailable:true});
+  const generation='a'.repeat(64);
+  assert.deepEqual(h.captured.domain.savePhotoComment({ url: 'photo-0', comment: 'Note', expected: '', generation }), { key: 'url:fixture', comment: 'Note', generation });
+  assert.throws(() => h.captured.domain.savePhotoComment({ url: 'photo-0', comment: 'Note', expected: '' }), /Reload the comment/);
+  assert.throws(() => h.captured.domain.savePhotoComment({ url: 'unknown', comment: 'Note', expected:'', generation }), /identity no longer available/);
+  assert.deepEqual(h.captured.routes.readPhotoComment({ url: 'photo-0' }), { key: 'url:fixture', comment: '', precondition:'exact-comment-v1', generation });
+  assert.equal(h.captured.commentExpected,'');assert.equal(h.captured.commentGeneration,generation);assert.deepEqual(h.captured.googleReadOptions,{readOnly:true,includeUnavailable:true});
   assert.deepEqual(h.effects, []);
 });
 

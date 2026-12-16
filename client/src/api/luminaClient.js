@@ -127,9 +127,9 @@ export function getPhotoComment(url) {
   return readJson(`/api/admin/photo-comment?url=${encodeURIComponent(url)}`);
 }
 
-/** @param {string} url @param {string} comment @param {string} expected */
-export function setPhotoComment(url, comment, expected) {
-  return requestJson('/api/admin/photo-comment', { method: 'PATCH', body: { url, comment, expected } });
+/** @param {string} url @param {string} comment @param {string} expected @param {string} generation */
+export function setPhotoComment(url, comment, expected, generation) {
+  return requestJson('/api/admin/photo-comment', { method: 'PUT', body: { url, comment, expected, generation } });
 }
 
 /** @param {string} url */
