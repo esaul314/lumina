@@ -6552,8 +6552,8 @@ const unavailableSavedFeedCase = ['unavailable saved feed explains how to check 
 
 const galleryCases = [
   unavailableSavedFeedCase,
-  ['Google missing-local view avoids image fetch and exposes date clues', async ({ page, fixture }) => {
-    const remote = await page.context().newPage(); let mediaRequests = 0;
+  ['Google missing-local view avoids automatic image fetch and exposes date clues', async ({ page, fixture }) => {
+    const remote = await page.context().newPage(); let mediaRequests = 0, mediaMode = 'fail';
     const dayRequests=[];
     remote.on('request', request=>{
       if (request.method() !== 'POST' || !new URL(request.url()).pathname.endsWith('/api/admin/permanent-gallery')) return;
@@ -6561,7 +6561,8 @@ const galleryCases = [
     });
     await remote.route('**/api/google-photos/**', route => {
       mediaRequests++;
-      return route.fulfill({status:404, body:'fixture unavailable'});
+      return mediaMode === 'fail' ? route.fulfill({status:404, headers:{'cache-control':'no-store'}, body:'fixture unavailable'})
+        : route.fulfill({status:200, contentType:'image/svg+xml', headers:{'cache-control':'no-store'}, body:'<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"></svg>'});
     });
     try {
       await remote.goto(fixture.url+'/?mode=remote');
@@ -6578,6 +6579,13 @@ const galleryCases = [
       await expect(gallery.getByRole('region',{name:'Matching image preview'})).toHaveCount(0);
       await expect(gallery.getByText('Known Google cache rows with a missing or empty local file', {exact:false})).toBeVisible();
       const requestsAtResult = mediaRequests;
+      await gallery.getByRole('button',{name:'Open Pending fixture',exact:true}).click();
+      const pendingDetail=gallery.getByRole('region',{name:'Expanded collection image'});
+      await expect(pendingDetail.getByRole('button',{name:'Retry image',exact:true})).toHaveCount(0);
+      await expect(pendingDetail.getByText('Resolve the pending source decision before retrying.')).toBeVisible();
+      await expect(pendingDetail.locator('.gallery-media img')).toHaveCount(0);
+      assert.equal(mediaRequests,requestsAtResult,'A pending source decision cannot trigger a load');
+      await gallery.getByRole('button',{name:'Back to Gallery'}).click();
       await expect(gallery.getByText('1 local file check was unavailable', {exact:false})).toBeVisible();
       await expect(gallery.getByText('Google creation (UTC): 2026-09-10', {exact:false})).toBeVisible();
       await gallery.getByLabel('Google creation day (UTC)').fill('2026-09-11');
@@ -6595,9 +6603,22 @@ const galleryCases = [
       await expect(gallery.locator('.permanent-gallery-grid img')).toHaveCount(0);
       await expect(gallery.getByRole('button',{name:'Preview all matching images'})).toBeDisabled();
       await gallery.getByRole('button',{name:'Open Missing fixture',exact:true}).click();
-      await expect(gallery.locator('.permanent-gallery-dialog img')).toHaveCount(0);
-      assert.equal(mediaRequests,requestsAtResult,'Missing-only view makes no image requests');
+      const detail=gallery.getByRole('region',{name:'Expanded collection image'});
+      await expect(detail.locator('img')).toHaveCount(0);
+      assert.equal(mediaRequests,requestsAtResult,'Missing-only browsing makes no image requests');
       assert.equal(fixture.persistence.collections.length,0,'Reviewing missing files does not save photos');
+      await expect(detail.getByText('Retry may contact Google and update the saved source or local image cache.')).toBeVisible();
+      await detail.getByRole('button',{name:'Retry image',exact:true}).click();
+      await expect(detail.locator('.gallery-media').getByRole('status')).toContainText('Image unavailable');
+      await expect.poll(()=>mediaRequests).toBe(requestsAtResult+1);
+      mediaMode='ok';
+      await detail.getByRole('button',{name:'Retry image',exact:true}).click();
+      await expect.poll(()=>detail.locator('.gallery-media img').evaluate(el=>el.complete && el.naturalWidth>0)).toBe(true);
+      assert.equal(mediaRequests,requestsAtResult+2,'Only deliberate retries request this image');
+      await gallery.getByRole('button',{name:'Back to Gallery'}).click();
+      await gallery.getByRole('button',{name:'Open Missing fixture',exact:true}).click();
+      await expect(detail.locator('img')).toHaveCount(0);
+      assert.equal(mediaRequests,requestsAtResult+2,'Reopening does not repeat the request');
       await gallery.getByRole('button',{name:'Back to Gallery'}).click();
       await gallery.getByLabel('Library',{exact:true}).selectOption('local:Fixture');
       await expect(gallery.getByLabel('Local cache file',{exact:true})).toHaveCount(0);
@@ -6606,9 +6627,10 @@ const galleryCases = [
     googlePhotos: [
       {id:'fixture-missing',url:'/api/google-photos/media/fixture-missing?w=2560&h=1440',title:'Missing fixture',source:'google_photos',createTime:'2026-09-10T12:00:00Z'},
       {id:'fixture-present',url:'/api/google-photos/media/fixture-present?w=2560&h=1440',title:'Present fixture',source:'google_photos'},
+      {id:'fixture-pending',url:'/api/google-photos/media/fixture-pending?w=2560&h=1440',title:'Pending fixture',source:'google_photos',__luminaGoogleSourceUndoV1:{}},
       {id:'fixture-unknown',url:'/api/google-photos/media/fixture-unknown?w=2560&h=1440',title:'Unchecked fixture',source:'google_photos'}
     ],
-    reviewFixture: { service: { inspectLocalMedia: id => id === 'fixture-missing' ? 'missing' : id === 'fixture-present' ? 'nonempty' : 'unavailable' } }
+    reviewFixture: { service: { inspectLocalMedia: id => ['fixture-missing','fixture-pending'].includes(id) ? 'missing' : id === 'fixture-present' ? 'nonempty' : 'unavailable' } }
   }],
   ['stalled local-cache preview releases feed controls for retry', async ({page,fixture}) => {
     const id='11111111-1111-4111-8111-111111111111', requestId='22222222-2222-4222-8222-222222222222';
@@ -6988,7 +7010,7 @@ const galleryCases = [
       await expect(missingReview).toContainText('old local image is missing');
       await missingReview.getByRole('button',{name:'Keep new source'}).click();
       await expect(missingReview.getByRole('status')).toContainText('A download was requested, but its result is not confirmed.');
-      await expect(missingReview.getByRole('status')).toContainText('Retry image or Refresh Gallery to try loading it again');
+      await expect(missingReview.getByRole('status')).toContainText('Refresh Gallery to check again; if the image remains unavailable, reopen it and choose Retry image');
       await expect(missingReview.getByRole('status')).toContainText('background download is set to preserve existing files');
       await expect(missingReview.getByRole('button',{name:'Refresh Gallery'})).toBeVisible();
       assert.deepEqual(requests,['undo','keep','undo','keep','keep']);
