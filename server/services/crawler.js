@@ -1057,6 +1057,7 @@ async function crawlAllCollections(
 
   // ponytail: failure facts live only for this crawl; the next pass can recover.
   const providerFailures = new Map();
+  const sizeTargetBlockedPools = new Set();
   const requestFor = (provider) => async (url, options = {}) => {
     const deadline = AbortSignal.timeout(requestTimeoutMs);
     const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
@@ -1203,6 +1204,8 @@ async function crawlAllCollections(
         console.log(`${scraper.key.toUpperCase()}: Added ${categoryList.length - initialLength} new photos to "${category}" (Total: ${categoryList.length})`);
         updatedCollections[category] = categoryList;
         updatedAny = true;
+      } else {
+        sizeTargetBlockedPools.add(category);
       }
     }
   }
@@ -1244,7 +1247,10 @@ async function crawlAllCollections(
     }
   }
 
-  return { updatedCollections, updatedAny, providerFailures: [...providerFailures.values()] };
+  return {
+    updatedCollections, updatedAny, providerFailures: [...providerFailures.values()],
+    ...(sizeTargetBlockedPools.size ? { sizeTargetBlockedPools: [...sizeTargetBlockedPools] } : {})
+  };
 }
 
 module.exports = {

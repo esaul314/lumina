@@ -66,6 +66,39 @@ test('the declarative parameter traversal retains legacy iterable inputs', async
   assert.deepEqual(result.providerFailures, []);
 });
 
+test('size-target suppression is reported without changing saved photos', async () => {
+  const originals = Array.from({ length: 20 }, (_, index) => ({ url: `https://example.test/old-${index}` }));
+  const pools = { A: originals };
+  const unsplashOnly = { A: { unsplash: { enabled: true, keywords: ['fixture'] } } };
+  const twoSources = { A: { ...unsplashOnly.A, reddit: { enabled: true, subreddits: ['fixture'] } } };
+  let requests = 0;
+  const crawlAt = (maxPhotos, fetchImpl, config = unsplashOnly, input = pools) => crawlAllCollections(
+    input, config, null, [], { A: { maxPhotos, retentionDays: 30 } },
+    () => new Date('2026-11-24T00:00:00Z'), { fetchImpl }
+  );
+  const fetchNew = async url => String(url).includes('reddit.com')
+    ? reddit(`synthetic-${++requests}`) : unsplash(`synthetic-${++requests}`);
+  const blocked = await crawlAt(20, fetchNew, twoSources);
+  assert.equal(blocked.updatedAny, false);
+  assert.deepEqual(blocked.updatedCollections, pools);
+  assert.deepEqual(blocked.sizeTargetBlockedPools, ['A']);
+  assert.equal(pools.A.length, 20);
+
+  const room = await crawlAt(21, fetchNew);
+  assert.equal(room.updatedAny, true);
+  assert.equal(room.updatedCollections.A.length, 21);
+  assert.equal(room.sizeTargetBlockedPools, undefined);
+
+  const mixed = await crawlAt(20, fetchNew, twoSources, { A: originals.slice(0, 19) });
+  assert.equal(mixed.updatedAny, true);
+  assert.equal(mixed.updatedCollections.A.length, 20);
+  assert.deepEqual(mixed.sizeTargetBlockedPools, ['A']);
+
+  const empty = await crawlAt(20, async () => ok({ results: [] }));
+  assert.equal(empty.updatedAny, false);
+  assert.equal(empty.sizeTargetBlockedPools, undefined);
+});
+
 test('a query-local404 does not disable the whole source', async () => {
   let redditCalls = 0;
   const result = await crawl(async url => {
