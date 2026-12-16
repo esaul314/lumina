@@ -2860,6 +2860,14 @@ function getCachedMediaItemsForIdentity(options = {}) {
   return projectCachedIdentityRows(JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8')), options);
 }
 
+/** Bounded saved IDs for a private recovery hint; this does not prove identity. */
+function getRecoveryReviewCacheIds() {
+  const raw = readBoundedRegularFile(CACHE_PATH,{fsImpl:fs,maxBytes:8 * 1024 * 1024});
+  const rows = JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(raw));
+  if (!Array.isArray(rows) || rows.length > 40000) throw new Error('Google review unavailable.');
+  return new Set(projectCachedIdentityRows(rows).map(row => row.id));
+}
+
 /**
  * Report whether the service currently holds a truthy access token.
  *
@@ -2910,6 +2918,7 @@ module.exports = {
   resolvePendingSourceReview,
   getCachedMediaItems,
   getCachedMediaItemsForIdentity,
+  getRecoveryReviewCacheIds,
   getGooglePhotoMediaItemId,
   isAuthenticated,
   isGooglePhotoProxyUrl,
