@@ -274,3 +274,48 @@ test('consent revision parser orders only bounded revisions within one epoch', a
     assert.equal(compareConsentRevisions(invalid, a + ':1'), null);
   }
 });
+
+test('core runner owns its temporary Google cache per invocation', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-core-owner-test-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const legacy = path.join(directory, 'lumina-google-photos-cache-test.json');
+  const hook = path.join(directory, 'preload.cjs');
+  fs.writeFileSync(legacy, 'unrelated fixture');
+  fs.writeFileSync(hook, `
+    const Module = require('node:module'), fs = require('node:fs'), path = require('node:path');
+    const load = Module._load;
+    Module._load = function(request, parent, ...rest) {
+      if (request !== 'express' || parent?.filename !== process.argv[1]) return load.call(this, request, parent, ...rest);
+      const cache = process.env.LUMINA_GOOGLE_PHOTOS_CACHE_PATH;
+      const owner = path.dirname(cache);
+      if (owner !== process.env.TMPDIR && path.dirname(owner) === process.env.TMPDIR) {
+        fs.writeFileSync(path.join(owner, 'synthetic-fixture'), 'test');
+      }
+      console.log(JSON.stringify({cache, owner, mode:fs.statSync(owner).mode & 0o777}));
+      if (process.env.LUMINA_CORE_PROBE === 'throw') throw new Error('synthetic early failure');
+      if (process.env.LUMINA_CORE_PROBE === 'cleanup-fail') fs.rmSync = () => { throw new Error('synthetic cleanup failure'); };
+      process.exit(0);
+    };
+  `);
+  const run = mode => spawnSync(process.execPath, ['--require', hook, path.join(root, 'run-tests.js')], {
+    cwd: root, env: { ...process.env, TMPDIR: directory, TEMP: directory, TMP: directory, LUMINA_CORE_PROBE: mode }, encoding: 'utf8', timeout: 10000
+  });
+  const first = run('normal'), second = run('throw'), cleanupFailure = run('cleanup-fail');
+  for (const result of [first, second, cleanupFailure]) {
+    assert.equal(result.error, undefined);
+    assert.equal(result.signal, null);
+  }
+  const observations = [first, second, cleanupFailure].map(result => JSON.parse(result.stdout.trim()));
+  assert.ok(observations.every(({owner}) => owner !== directory && path.dirname(owner) === directory), 'each cache belongs to a private child directory');
+  assert.equal(new Set(observations.map(({owner}) => owner)).size, 3, 'each invocation has a distinct directory');
+  if (process.platform !== 'win32') assert.ok(observations.every(({mode}) => mode === 0o700));
+  assert.equal(first.status, 0, first.stderr);
+  assert.notEqual(second.status, 0);
+  assert.match(second.stderr, /synthetic early failure/);
+  assert.notEqual(cleanupFailure.status, 0, 'failed cleanup must be reported');
+  assert.match(cleanupFailure.stderr, /Failed to remove temporary core test files/);
+  assert.equal(fs.existsSync(observations[0].owner), false, 'normal exit cleans the owned directory');
+  assert.equal(fs.existsSync(observations[1].owner), false, 'exception exit cleans the owned directory');
+  assert.equal(fs.existsSync(observations[2].owner), true, 'failed cleanup leaves its owned directory visible');
+  assert.equal(fs.readFileSync(legacy, 'utf8'), 'unrelated fixture');
+});

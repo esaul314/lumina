@@ -17,11 +17,13 @@ const { createRequire } = require('module');
 const { runInNewContext } = require('vm');
 const { pathToFileURL } = require('url');
 
-// Keep regression fixtures away from the daemon's gitignored source-local cache.
-process.env.LUMINA_GOOGLE_PHOTOS_CACHE_PATH = path.join(
-  require('os').tmpdir(),
-  'lumina-google-photos-cache-test.json'
-);
+// ponytail: each runner owns its cache and sibling media fixtures.
+const coreFixtureDirectory = fs.mkdtempSync(path.join(require('os').tmpdir(), 'lumina-core-test-'));
+process.once('exit', () => {
+  try { fs.rmSync(coreFixtureDirectory, { recursive: true, force: true }); }
+  catch (error) { console.error('Failed to remove temporary core test files:', error); process.exitCode = 1; }
+});
+process.env.LUMINA_GOOGLE_PHOTOS_CACHE_PATH = path.join(coreFixtureDirectory, 'google_photos_cache.json');
 
 const express = require('express');
 const config = require('./server/config/configLoader.js');
@@ -1238,10 +1240,13 @@ assertTest('Google Photos orphan cleanup documents its input and effect boundary
   assert.match(source, /Remove locally cached files that are not represented by the supplied items/);
   assert.match(source, /A missing media directory and test mode are no-ops[\s\S]*synchronously unlinks each result/);
   assert.match(source, /Listing, projection, and unlink failures\s+\* are caught and warned; cleanup is best-effort and does not propagate them/);
-  assert.match(source, /@param \{Array<\{id: string\}>\} newItems Media items whose ids remain cached/);
+  assert.match(source, /@param \{ReadonlyArray<unknown>\} newItems Media items whose ids remain cached/);
+  assert.match(source, /@param \{Set<string>\} \[indexedIds\] Prior sync-owner IDs eligible for cleanup/);
   assert.match(source, /@returns \{void\}/);
   assert.match(source, /if \(!fs\.existsSync\(MEDIA_DIR\) \|\| process\.env\.NODE_ENV === 'test'\)\s+\{\s+return;/);
-  assert.match(source, /const files = fs\.readdirSync\(MEDIA_DIR\);\s+const activeIds = newItems\.map\(item => item\.id\);\s+const orphans = getOrphanedFiles\(files, activeIds\);/);
+  assert.match(source, /const files = fs\.readdirSync\(MEDIA_DIR\);[\s\S]*?const activeIds = newItems\.map\(item =>/);
+  assert.match(source, /Invalid retained media inventory\.[\s\S]*?const orphans = getOrphanedFiles\(files, activeIds\);/);
+  assert.match(source, /indexedIds instanceof Set[\s\S]*?indexedIds\.has\(file\.slice\(0,-4\)\)/);
   assert.match(source, /fs\.unlinkSync\(path\.join\(MEDIA_DIR, file\)\);[\s\S]*console\.warn\('Google Photos Service: Failed to clean up orphaned media files\.'/);
 });
 
@@ -2549,7 +2554,7 @@ const googlePhotosPickerCreationChecks = [
       fetchResponse: async () => { throw refreshFailure; }
     });
     await assert.rejects(failedRefresh.createPickerSession(), err => err === refreshFailure);
-    assert.deepStrictEqual(failedRefresh.errors, [['Google Photos Service: Access token refresh failed:', refreshFailure.message]]);
+    assert.deepStrictEqual(failedRefresh.errors, [['Google Photos Service: Access token refresh failed.']]);
   }),
   assertAsyncTest('Google Photos Picker creation POSTs exact request metadata and returns unvalidated JSON unchanged', async () => {
     await Promise.all([null, false, 42, 'raw', Object.freeze([]), Object.freeze({ id: 'session', extra: true })].map(async payload => {
@@ -2696,7 +2701,7 @@ const googlePhotosPickerRetrievalChecks = [
       [{ accessToken: 'cached', expiry: Infinity }, () => { throw failure; }, async () => { throw failure; }, err => err === failure, []],
       [{ accessToken: 'expired' }, () => 1_000, async () => { throw failure; }, /No refresh token available/, []],
       [{ refreshToken: 'fixture-refresh' }, () => 1_000, async () => { throw failure; }, err => err === failure,
-        [['Google Photos Service: Access token refresh failed:', failure.message]]]
+        [['Google Photos Service: Access token refresh failed.']]]
     ];
     await Promise.all(cases.map(async ([initialTokens, now, fetchResponse, expected, errors]) => {
       const fixture = createGooglePhotosServiceFixture({ initialTokens, now, fetchResponse });
@@ -2889,7 +2894,7 @@ const googlePhotosPickerListingChecks = [
       [{}, () => { throw failure; }, /Not authenticated/, []],
       [{ accessToken: 'cached', expiry: Infinity }, () => { throw failure; }, err => err === failure, []],
       [{ accessToken: 'expired' }, () => 1_000, /No refresh token available/, []],
-      [{ refreshToken: 'fixture-refresh' }, () => 1_000, err => err === failure, [['Google Photos Service: Access token refresh failed:', failure.message]]]
+      [{ refreshToken: 'fixture-refresh' }, () => 1_000, err => err === failure, [['Google Photos Service: Access token refresh failed.']]]
     ];
     await Promise.all(cases.map(async ([initialTokens, now, expected, errors]) => {
       const fixture = createGooglePhotosServiceFixture({ initialTokens, now, fetchResponse: async () => { throw failure; } });
@@ -3028,7 +3033,7 @@ const googlePhotosPickerDeletionChecks = [
       [{ accessToken: 'cached', expiry: Infinity }, () => { throw failure; }, err => err === failure, []],
       [{ accessToken: 'expired' }, () => 1_000, /No refresh token available/, []],
       [{ refreshToken: 'fixture-refresh' }, () => 1_000, err => err === failure,
-        [['Google Photos Service: Access token refresh failed:', failure.message]]]
+        [['Google Photos Service: Access token refresh failed.']]]
     ];
     await Promise.all(cases.map(async ([initialTokens, now, expected, errors]) => {
       const requests = [];
@@ -4314,7 +4319,7 @@ assertTest('Google Photos raw cache reader documents unknown JSON and explicit f
   const contract = source.slice(source.indexOf(' * Read the cache as unvalidated JSON'), source.indexOf('function readCachedMediaItemsRaw'));
   [/@returns \{unknown\}/, /without normalization or persistence/,
     /fresh empty array/, /existence check is outside the catch/,
-    /warning handler/, /No authentication, network, or clock work/
+    /warning handler/, /No authentication, network, or clock\s+\* work/
   ].forEach(pattern => assert.match(contract, pattern));
 });
 
@@ -4365,22 +4370,20 @@ assertTest('Google Photos raw cache reader checks and reads UTF-8 on every call 
   [fixture.writes, fixture.warnings, fixture.errors].forEach(records => assert.deepStrictEqual(records, []));
 });
 
-assertTest('Google Photos raw cache reader warns and returns fresh empty arrays after read or parse failures', () => {
+assertTest('Google Photos raw cache reader warns without private details after read or parse failures', () => {
   [
-    [() => { throw new Error('Read unavailable'); }, 'Read unavailable'],
-    ...['{', ''].map(content => [() => content, /JSON/]),
-    [() => { throw 'read failed'; }, undefined]
-  ].forEach(([read, expectedDetail]) => {
+    () => { throw new Error('Read unavailable'); },
+    ...['{', ''].map(content => () => content),
+    () => { throw 'read failed'; }
+  ].forEach(read => {
     const fixture = createGooglePhotosServiceFixture({ cacheExists: () => true, read });
     const results = [fixture.readCachedMediaItemsRaw(), fixture.readCachedMediaItemsRaw()];
     results.forEach(value => { assert.ok(Array.isArray(value)); assert.strictEqual(value.length, 0); });
     assert.notStrictEqual(...results);
-    assert.strictEqual(fixture.warnings.length, 2);
-    fixture.warnings.forEach(([message, detail]) => {
-      assert.strictEqual(message, 'Google Photos Service: Failed to read media cache JSON:');
-      if (expectedDetail instanceof RegExp) assert.match(detail, expectedDetail);
-      else assert.strictEqual(detail, expectedDetail);
-    });
+    assert.deepStrictEqual(fixture.warnings, [
+      ['Google Photos Service: Failed to read media cache JSON.'],
+      ['Google Photos Service: Failed to read media cache JSON.']
+    ]);
     [fixture.writes, fixture.errors, fixture.persisted].forEach(records => assert.deepStrictEqual(records, []));
   });
 });
@@ -4397,8 +4400,10 @@ assertTest('Google Photos raw cache reader propagates existence failures unchang
 assertTest('Google Photos raw cache reader does not catch failures in its warning handler', () => {
   [null, undefined].forEach(failure => {
     const fixture = createGooglePhotosServiceFixture({ cacheExists: () => true, read: () => { throw failure; } });
-    assert.throws(() => fixture.readCachedMediaItemsRaw(), err => err.name === 'TypeError');
-    assert.deepStrictEqual(fixture.warnings, []);
+    const result = fixture.readCachedMediaItemsRaw();
+    assert.ok(Array.isArray(result));
+    assert.strictEqual(result.length, 0);
+    assert.deepStrictEqual(fixture.warnings, [['Google Photos Service: Failed to read media cache JSON.']]);
   });
   const failure = new Error('Warning unavailable');
   const fixture = createGooglePhotosServiceFixture({ cacheExists: () => true, read: () => '{', warn: () => { throw failure; } });
@@ -4585,18 +4590,14 @@ assertTest('Google Photos cache read is serialization-idempotent and test mode s
 
 assertTest('Google Photos cache read keeps missing, unreadable, and invalid JSON caches empty without rewriting', () => {
   [
-    { cacheExists: () => false, read: () => { throw new Error('Unexpected missing-file read'); }, warning: null },
-    { cacheExists: () => true, read: () => { throw new Error('Read unavailable'); }, warning: 'Read unavailable' },
-    { cacheExists: () => true, read: () => '{', warning: 'JSON' }
+    { cacheExists: () => false, read: () => { throw new Error('Unexpected missing-file read'); }, warning: false },
+    { cacheExists: () => true, read: () => { throw new Error('Read unavailable'); }, warning: true },
+    { cacheExists: () => true, read: () => '{', warning: true }
   ].forEach(({ warning, ...adapters }) => {
     const fixture = createGooglePhotosServiceFixture(adapters);
     assert.strictEqual(fixture.readCache().length, 0);
     assert.deepStrictEqual(fixture.writes, []);
-    assert.strictEqual(fixture.warnings.length, warning ? 1 : 0);
-    if (warning) {
-      assert.match(fixture.warnings[0][0], /Failed to read media cache JSON/);
-      assert.ok(fixture.warnings[0][1].includes(warning));
-    }
+    assert.deepStrictEqual(fixture.warnings, warning ? [['Google Photos Service: Failed to read media cache JSON.']] : []);
   });
 });
 
@@ -9491,14 +9492,15 @@ assertTest('shouldSkipDailyFeedUpdate only skips when the last refresh is still 
   );
 });
 
-assertAsyncTest('daily feed refresh ignores general snapshot writes and migrates legacy timestamps', async () => {
+assertAsyncTest('daily feed refresh commits against prior collections and migrates legacy timestamps', async () => {
   const { createEnvironmentRefreshRuntime } = require('./server/runtime/environmentRefresh.js');
   let crawlCount = 0;
   let persistedOptions = null;
+  const collections = {};
 
   const runtime = createEnvironmentRefreshRuntime({
     state: { feedConfigs: {}, searchKeywords: {}, excludedKeywords: [] },
-    collections: {},
+    collections,
     activeFeedRuntime: { refreshActiveFeed: () => [] },
     jsonPath: '/tmp/curated.json',
     setWeatherData: () => {},
@@ -9510,7 +9512,11 @@ assertAsyncTest('daily feed refresh ignores general snapshot writes and migrates
       crawlCount += 1;
       return { updatedCollections: { 'Scenic Nature': [{ url: 'new-1' }] }, updatedAny: true };
     },
-    persistCollections: (_collections, _state, options) => { persistedOptions = options; },
+    persistCollections: (candidate, _state, options) => {
+      assert.deepStrictEqual(collections, {}, 'the prior collections remain unpublished during the save');
+      assert.strictEqual(candidate['Scenic Nature'][0].url, 'new-1');
+      persistedOptions = { ...options, previousCollections: structuredClone(options.previousCollections) };
+    },
     broadcastStateSync: () => {},
     triggerImageAnalysisBackground: async () => {},
     fsImpl: {
@@ -9527,7 +9533,8 @@ assertAsyncTest('daily feed refresh ignores general snapshot writes and migrates
 
   assert.strictEqual(result.skipped, false);
   assert.strictEqual(crawlCount, 1);
-  assert.deepStrictEqual(persistedOptions, { lastFeedUpdated: 10_000 });
+  assert.deepStrictEqual(persistedOptions, { lastFeedUpdated: 10_000, previousCollections: {} });
+  assert.strictEqual(collections['Scenic Nature'][0].url, 'new-1');
 });
 
 assertAsyncTest('createEnvironmentRefreshRuntime updates news sentiment and broadcasts the refreshed snapshot', async () => {
@@ -10425,7 +10432,11 @@ assertTest('dispatcher dependency contracts name every captured adapter and publ
   const contract = source.match(/@typedef \{object\} DispatcherDependencies([^]*?)\*\//)[1];
   const documented = [...contract.matchAll(/@property \{[^\n]+\} \[?(\w+)/g)].map(([, name]) => name);
   const captured = source.match(/function createDomainDispatcher\(\{([^]*?)\n\}\) \{/)[1]
-    .split(',').map((field) => field.trim().split(' = ')[0]);
+    .split('\n').map(line => line.trim()).filter(Boolean).map(line => {
+      const match = /^([A-Za-z_$][\w$]*)\s*(?:=|,|$)/.exec(line);
+      assert.ok(match, `Unsupported dispatcher dependency: ${line}`);
+      return match[1];
+    });
   assert.deepStrictEqual(documented.sort(), captured.sort());
   assert.match(source, /@param \{DispatcherDependencies\} dependencies/);
   assert.match(source, /@returns \{DomainDispatcher\}/);
@@ -10877,49 +10888,30 @@ async function runIntegrationTests() {
     }
   });
 
-  await assertAsyncTest('Google Photos callbacks share async failure handling without merging success flows', async () => {
+  await assertAsyncTest('Google sandbox callback remains inert and explains setup', async () => {
     const originalExchangeGoogleCode = googlePhotos.exchangeGoogleCode;
     const originalCreatePickerSession = googlePhotos.createPickerSession;
     const originalSyncGoogleAlbum = googlePhotos.syncGoogleAlbum;
+    let providerCalls = 0;
+    const unexpectedProviderCall = async () => { providerCalls += 1; throw new Error('Unexpected provider call'); };
 
     try {
-      googlePhotos.exchangeGoogleCode = async (code, redirectUri) => ({ code, redirectUri });
-      googlePhotos.createPickerSession = async () => ({ id: 'picker-session', pickerUri: 'https://picker.example/session' });
-      googlePhotos.syncGoogleAlbum = async () => ({ synced: true });
+      googlePhotos.exchangeGoogleCode = unexpectedProviderCall;
+      googlePhotos.createPickerSession = unexpectedProviderCall;
+      googlePhotos.syncGoogleAlbum = unexpectedProviderCall;
+      const guidance = await invokeRoute(buildConfiguredRoutesApp(), 'get', '/api/auth/google/sandbox-callback');
+      assert.strictEqual(guidance.status, 200);
+      assert.match(guidance.body, /Google authorization was not saved/);
+      assert.match(guidance.body, /Choose photos with review/);
+      assert.doesNotMatch(guidance.body, /googleAuth=success/);
+      assert.strictEqual(providerCalls, 0);
 
-      const sandboxSuccess = await invokeRoute(
-        buildConfiguredRoutesApp(),
-        'get',
-        '/api/auth/google/sandbox-callback',
-        { headers: { host: 'display.example' } }
-      );
-      assert.deepStrictEqual(sandboxSuccess, {
-        status: 200,
-        body: { redirect: '/?mode=remote&googleAuth=success' }
-      });
-
-      googlePhotos.exchangeGoogleCode = async () => {
-        throw new Error('oauth unavailable');
-      };
-      const failure = await invokeRoute(
-        buildConfiguredRoutesApp(),
-        'get',
-        '/api/auth/google/sandbox-callback'
-      );
-      assert.deepStrictEqual(failure, {
-        status: 500,
-        body: 'Sandbox Google Photos Link Failed.'
-      });
-
-      const missingCode = await invokeRoute(
-        buildConfiguredRoutesApp(),
-        'get',
-        '/api/auth/google/callback'
-      );
+      const missingCode = await invokeRoute(buildConfiguredRoutesApp(), 'get', '/api/auth/google/callback');
       assert.deepStrictEqual(missingCode, {
         status: 503,
         body: 'Google Photos OAuth callback URI is not configured.'
       });
+      assert.strictEqual(providerCalls, 0);
     } finally {
       googlePhotos.exchangeGoogleCode = originalExchangeGoogleCode;
       googlePhotos.createPickerSession = originalCreatePickerSession;
