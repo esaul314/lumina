@@ -1101,10 +1101,12 @@ module.exports = function configureRoutes({
     res.setHeader('Cache-Control', 'no-store');
     const commentSearch = privateSearch && req.body?.privateCommentSearch === true;
     const crawlSearch = privateSearch && req.body?.privateCrawlSearch === true;
-    if (privateSearch && (Object.keys(req.query).length || !isObject(req.body) || commentSearch === crawlSearch
+    const dayFilter = privateSearch && typeof req.body?.creationDay === 'string';
+    if (privateSearch && (Object.keys(req.query).length || !isObject(req.body)
+      || (commentSearch && crawlSearch) || !(commentSearch || crawlSearch || dayFilter)
       || Object.hasOwn(req.body, 'privateCommentSearch') && !commentSearch
       || Object.hasOwn(req.body, 'privateCrawlSearch') && !crawlSearch)
-      || !privateSearch && (Object.hasOwn(req.query, 'privateCommentSearch') || Object.hasOwn(req.query, 'privateCrawlSearch'))) {
+      || !privateSearch && (Object.hasOwn(req.query, 'privateCommentSearch') || Object.hasOwn(req.query, 'privateCrawlSearch') || Object.hasOwn(req.query, 'creationDay'))) {
       return sendError(res, 400, 'Invalid gallery search mode.');
     }
     const paging = galleryPageRequest(privateSearch ? req.body : req.query);
