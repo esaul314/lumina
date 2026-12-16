@@ -4,6 +4,7 @@ const os = require('os');
 const { galleryPageRequest, projectPermanentGallery } = require('./domain/permanentGallery.js');
 const { publicPhoto, publicPhotos, publicSnapshot } = require('./domain/snapshot.js');
 const { photoCommentKey } = require('./domain/photoComments.js');
+const { normalizeReliablePhotoAddedAt } = require('./domain/photoTimestamps.js');
 const { getPossibleGoogleProxyId } = require('./domain/googlePhotoProxy.js');
 const { randomBytes, randomUUID, timingSafeEqual, createHash } = require('crypto');
 const { isDeepStrictEqual } = require('node:util');
@@ -135,6 +136,11 @@ const captureReviewSelection = (id, readComment, withInventory, readGoogle, read
 
 const hasReviewLegacy = selection => selection.google.cache !== null || selection.google.media.status !== 'absent'
   || selection.localConflict || Boolean(selection.comment) || (selection.memberships?.length ?? 0) > 0;
+
+// Creation dates are clues for the initiating curator, never identity evidence.
+/** @param {unknown} value @returns {string|null} */
+const reviewCreationDay = value => typeof value === 'string'
+  ? normalizeReliablePhotoAddedAt(value)?.slice(0,10) ?? null : null;
 
 // A curator sees only this projection on the initiating socket, never owner IDs or note text.
 const projectReviewSelection = (selection, previewStatus, uncheckedFeedsAccepted = false) => {
@@ -1278,16 +1284,17 @@ module.exports = function configureRoutes({
       }
       current.busy = true;
       current.selection = null;
-      let selection = null, receipt = null, response = null, localDigest = null;
+      let selection = null, receipt = null, response = null, localDigest = null, selectedCreationDay = null;
       try {
         const result = await googlePhotos.getPickerReviewPreview(current.sessionId, index, {
           signal:current.controller.signal,
-          observeSelected: picked => {
+          observeSelected: (picked, item) => {
             if (!reviewIsCurrent(current) || selection || typeof readPhotoCommentForReview !== 'function'
               || !picked || typeof picked.id !== 'string' || (current.overlaps && current.overlaps.get(index) !== picked.id)
               || !/^[a-f0-9]{64}$/.test(picked.providerDigest)
               || !/^[a-f0-9]{64}$/.test(picked.previewDigest)) throw new Error('Review unavailable');
             receipt = picked;
+            selectedCreationDay = item?.id === picked.id ? reviewCreationDay(item.createTime) : null;
             selection = captureReviewSelection(picked.id, readPhotoCommentForReview, withManualReferenceInventory, readGoogleForReview, readLocalGoogleIdsForReview);
           }
         });
@@ -1325,8 +1332,11 @@ module.exports = function configureRoutes({
         // This is not authorization: any future write must revalidate it again.
         current.selection = legacy.comparisonReady || recoveryReady ? {...selection,index,providerDigest:receipt.providerDigest,
           previewDigest:receipt.previewDigest,localDigest:recoveryReady ? 'absent' : localDigest,missing:recoveryReady} : null;
+        const savedCreationDay = reviewCreationDay(selection.google.cache?.createTime);
+        const creationDates = recoveryReady && selection.google.cache !== null && (savedCreationDay || selectedCreationDay)
+          ? {saved:savedCreationDay,selected:selectedCreationDay} : null;
         response = {ok:true,index,total:result.total,preview:result.preview,
-          legacy:{...legacy,...(recoveryReady ? {recoveryReady:true} : {}),previewStatus,preview:previousPreview}};
+          legacy:{...legacy,...(recoveryReady ? {recoveryReady:true} : {}),...(creationDates ? {creationDates} : {}),previewStatus,preview:previousPreview}};
       } catch {
         if (reviewIsCurrent(current)) response = {ok:false,message:'Preview unavailable. Finish selecting in Google or try again.'};
         else if (review === current) clearReview(current);

@@ -2174,6 +2174,30 @@ test('private review defers local proxy collisions and refuses changed or unavai
   }
 });
 
+test('private Picker recovery projects only creation-date clues', () => {
+  let savedTime, selectedTime;
+  return withReviewAuthServer(async f => {
+    const client = f.connect(), id = recoveryRequest;
+    assert.equal((await client.startReview(id)).ok, true);
+    for (const [saved, selected, expected] of [
+      ['2020-01-01T23:30:00-05:00', '2020-01-02T08:15:00Z', {saved:'2020-01-02',selected:'2020-01-02'}],
+      ['2020-01-02T00:00:00Z', '2020-01-03T00:00:00Z', {saved:'2020-01-02',selected:'2020-01-03'}],
+      ['2020-02-30T00:00:00Z', 'PRIVATE_INVALID_DATE', undefined]
+    ]) {
+      savedTime = saved; selectedTime = selected;
+      const result = await client.previewReview(id, 0);
+      assert.equal(result.ok, true); assert.equal(result.legacy.recoveryReady, true);
+      assert.deepEqual(result.legacy.creationDates, expected);
+      assert.doesNotMatch(JSON.stringify(result), /fixture-id|PRIVATE_NOTE|PRIVATE_INVALID_DATE|googleusercontent/);
+    }
+    assert.equal(f.calls.reviewAssociations.length, 0);
+    await client.cancelReview(id);
+  }, {
+    reviewGoogle: () => ({cache:{id:'fixture-id',createTime:savedTime},media:{status:'absent'}}),
+    reviewPreview: async (_session, index) => ({index,total:1,preview:Buffer.from('synthetic-image'),item:{...fixtureReviewItem,createTime:selectedTime}})
+  });
+});
+
 test('private Picker review withholds preview if the selected comment owner is unavailable', () => withReviewAuthServer(async f => {
   const a=f.connect(), id=recoveryRequest;
   assert.equal((await a.startReview(id)).ok,true);
