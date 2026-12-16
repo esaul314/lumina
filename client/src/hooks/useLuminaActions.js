@@ -110,7 +110,7 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
   const applyStatePatch = (buildPatch, submit = patchState) => (value) => {
     const patch = buildPatch(value), id = ++nextSettingsId.current;
     pendingSettings.current = beginStatePatchObservation(pendingSettings.current,id,patch);
-    void runAction(async () => {
+    return runAction(async () => {
       let latestSync = null, observationExpired = false;
       const observeSync = snapshot => {
         if (snapshot && typeof snapshot === 'object' && typeof snapshot.allowOpenAiFallback === 'boolean') latestSync = snapshot;
@@ -148,6 +148,8 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
         setState(current => current === observedSnapshot ? confirmed
           : reconcileStatePatch(current,confirmed,patch));
         if (observation?.overlapped && socket?.connected) socket.emit('request-state-sync');
+        // ponytail: callers may keep a draft when an overlapping save is uncertain.
+        return observation && !observation.overlapped ? confirmed : null;
       } catch (error) {
         const observation = pendingSettings.current.find(entry => entry.id===id);
         setSettingsSyncUncertain(true);

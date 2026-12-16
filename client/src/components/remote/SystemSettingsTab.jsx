@@ -66,6 +66,29 @@ function GeneralSettingsTab({
       setModelSave(current => ({ ...current, [field]: 'error' }));
     }
   };
+  const [nightDraft, setNightDraft] = useState(null);
+  const nightDraftRef = useRef(null);
+  const nightPending = useRef(false);
+  const [nightSave, setNightSave] = useState({ pending: false, uncertain: false });
+  const saveNightPercentage = async () => {
+    if (nightPending.current || nightDraftRef.current === null) return;
+    const submitted = nightDraftRef.current;
+    nightPending.current = true;
+    setNightSave({ pending: true, uncertain: false });
+    try {
+      const receipt = await actions.changeNightPercentage(submitted);
+      const confirmed = receipt?.nightPercentage === submitted;
+      if (confirmed && nightDraftRef.current === submitted) {
+        nightDraftRef.current = null;
+        setNightDraft(null);
+      }
+      setNightSave({ pending: false, uncertain: !confirmed });
+    } catch {
+      setNightSave({ pending: false, uncertain: true });
+    } finally {
+      nightPending.current = false;
+    }
+  };
   const [weightDraft, setWeightDraft] = useState(null);
   const weightDraftRef = useRef(null);
   const [weightSave, setWeightSave] = useState({ pending: false, error: false, saved: false, confirmed: state.unratedPlaybackWeight ?? 10 });
@@ -398,7 +421,7 @@ function GeneralSettingsTab({
             <div style={{ padding: '10px 14px', background: 'rgba(0, 0, 0, 0.25)', borderRadius: '12px', marginBottom: '12px', border: '1px solid rgba(255,255,255,0.05)' }}>
               <div className="settings-range-heading" style={{ fontSize: '0.8rem', marginBottom: '6px' }}>
                 <span style={{ opacity: 0.6 }}>Evening/Night Photo Ratio</span>
-                <span style={{ fontWeight: 600, color: 'var(--accent-color)' }}>{state.nightPercentage ?? 50}%</span>
+                <span style={{ fontWeight: 600, color: 'var(--accent-color)' }}>{nightDraft ?? state.nightPercentage ?? 50}%</span>
               </div>
               <input 
                 type="range"
@@ -406,14 +429,23 @@ function GeneralSettingsTab({
                 min="0"
                 max="100"
                 step="5"
-                value={state.nightPercentage ?? 50} 
-                onChange={(e) => actions.changeNightPercentage(parseInt(e.target.value, 10))}
+                value={nightDraft ?? state.nightPercentage ?? 50}
+                onChange={(e) => {
+                  const value = parseInt(e.target.value, 10);
+                  nightDraftRef.current = value;
+                  setNightDraft(value);
+                }}
                 className="settings-range"
                 style={{ width: '100%', accentColor: 'var(--accent-color)', cursor: 'pointer' }}
               />
               <div style={{ fontSize: '0.7rem', opacity: 0.4, marginTop: '6px', textAlign: 'center' }}>
                 Determines what % of images served at night will be dark/night-themed
               </div>
+              <button type="button" className="remote-btn" style={{ minHeight: 44 }}
+                disabled={nightSave.pending || nightDraft === null} onClick={saveNightPercentage}>Save night photo ratio</button>
+              <span role="status">{nightSave.pending ? 'Saving… Draft kept'
+                : nightSave.uncertain ? 'Save not confirmed. Draft kept; it may already have applied. Review before saving again.'
+                : nightDraft !== null ? 'Draft — not saved; leaving this section discards it.' : ''}</span>
             </div>
           )}
 
