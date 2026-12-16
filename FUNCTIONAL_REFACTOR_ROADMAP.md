@@ -226,6 +226,18 @@ Acceptance criteria:
 
 Current checkpoint (2026-11-25): **Rating/broken transport-contract pilot accepted at the source/test boundary.** Two nullable decoder results now expose their exact canonical Command variants; the canonical payload remains optional. Typed composition must guard both command and payload instead of silently strengthening the global vocabulary.
 
+**Photo-edit decoder follow-on — 2026-12-16, source accepted:** The crop,
+pairing and Permanent decoders now expose their own nullable command variants,
+alongside the existing rating/broken pilot. Inputs remain unknown; the canonical
+command payload and optional crop fields remain optional, and native access or
+coercion errors can still propagate. Compile-only positive/negative fixtures
+exercise those boundaries. The new fixture had seven diagnostics under the old
+generic signatures and none under the corrected signatures; the whole strict
+graph still reports 226 existing diagnostics and is **not green**. The
+comment-erased emitted JavaScript is unchanged. A narrow source review found no
+concrete type-soundness issue in the supplied code; no full suite, provider or
+physical-device test is implied. This is source-only, not Step 6 or M1 acceptance.
+
 The separate [private-comments product milestone](./ROADMAP.md#selected-milestone-private-photo-comments--2026-11-25)
 extends the canonical vocabulary with `set-photo-comment` and `save-photo-comment`
 without adding private fields/events to shared snapshots. Its integrated acceptance

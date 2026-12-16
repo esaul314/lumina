@@ -202,7 +202,7 @@ const decodePhotoRatingCommand = createPhotoCommandDecoder('rate-photo', (url, p
   return rating === null ? null : { url, rating };
 });
 
-/** @type {CommandDecoder} */
+/** @type {(input: unknown) => Extract<Command, {type: 'set-photo-crop'}> | null} */
 const decodePhotoCropCommand = createPhotoCommandDecoder('set-photo-crop', (url, payload) => {
   const fields = mergeDecodedFields([
     decodeOptionalField('cropPercent', validatePhotoCropPercent, payload),
@@ -212,7 +212,7 @@ const decodePhotoCropCommand = createPhotoCommandDecoder('set-photo-crop', (url,
   return fields ? { url, ...fields } : null;
 });
 
-/** @type {CommandDecoder} */
+/** @type {(input: unknown) => Extract<Command, {type: 'set-photo-prevent-pairing'}> | null} */
 const decodePhotoPreventPairingCommand = createPhotoCommandDecoder(
   'set-photo-prevent-pairing',
   (url, payload) => ({
@@ -222,7 +222,7 @@ const decodePhotoPreventPairingCommand = createPhotoCommandDecoder(
   })
 );
 
-/** @type {CommandDecoder} */
+/** @type {(input: unknown) => Extract<Command, {type: 'set-photo-loved'}> | null} */
 const decodePhotoLovedCommand = createPhotoCommandDecoder(
   'set-photo-loved',
   (url, payload) => ({
