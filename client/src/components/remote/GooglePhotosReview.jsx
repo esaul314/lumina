@@ -15,6 +15,8 @@ const imageBytes = value => {
     : ArrayBuffer.isView(value) ? new Uint8Array(value.buffer,value.byteOffset,value.byteLength) : null;
   return bytes && bytes.byteLength > 0 && bytes.byteLength <= 2 * 1024 * 1024 ? bytes : null;
 };
+// The server supplies normalized UTC dates; unrecognized shapes stay unknown.
+const creationDay = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
 const validBatch = value => value?.ok === true && Number.isInteger(value.addedCount) && value.addedCount >= 0
   && Number.isInteger(value.nonPhotoCount) && value.nonPhotoCount >= 0 && Array.isArray(value.reviewIndexes)
   && value.reviewIndexes.every(index => Number.isInteger(index) && index >= 0 && index < 2000)
@@ -125,6 +127,7 @@ export default function GooglePhotosReview({ socket }) {
         canRecover:legacy.localConflict !== true && legacy.recoveryReady === true && legacy.media === 'absent' && !previous
           && (!recoveryOnly || (legacy.cache === 'present' && legacy.feedInventory === 'available')),
         rowless:legacy.cache === 'absent',localConflict:legacy.localConflict === true,commentPresent:legacy.commentPresent === true,
+        savedCreationDay:creationDay(legacy.creationDates?.saved),selectedCreationDay:creationDay(legacy.creationDates?.selected),
         memberships:Array.isArray(legacy.memberships) ? legacy.memberships.filter(item=>typeof item?.name === 'string' && Number.isInteger(item.position)) : []}}));
     } catch {
       owner.urls.forEach(url=>URL.revokeObjectURL(url));owner.urls=[];
@@ -205,6 +208,7 @@ export default function GooglePhotosReview({ socket }) {
       {view.comparison.memberships.map((item,index)=><p key={index}>Referenced by {item.name}, position {item.position}{item.playbackEnabled === false ? ' (playback off)' : ''}.</p>)}
       {view.comparison.canAssociate && <button type="button" onClick={associate}>Associate with existing photo</button>}
       {view.comparison.canRecover && <div>
+        {view.mode === 'recovery' && <p>Google creation dates (UTC): saved {view.comparison.savedCreationDay ?? 'not recorded'}; selected {view.comparison.selectedCreationDay ?? 'not reported'}. Dates are clues, not proof of identity or account, and may have changed.</p>}
         <p>No previous local image is available to compare. Lumina cannot verify that this is the same photo or account. Associating records a pending source decision; no download starts until you choose Keep in Gallery.</p>
         <label><input type="checkbox" checked={view.missingAcknowledged === true} onChange={event=>setView(previous=>({...previous,missingAcknowledged:event.target.checked}))} /> {view.mode === 'recovery' ? 'I understand missing original images cannot be compared during this review.' : 'I understand the old image cannot be compared.'}</label>
         {view.mode === 'recovery' && <p>This acknowledgment lasts until this review closes. Each photo still needs its own association decision.</p>}
