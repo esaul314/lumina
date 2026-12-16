@@ -216,6 +216,9 @@ input/diff inspection. Record that mapping instead of silently editing history.
   the run: fixed capture names can collide. The caller owns that directory and its
   cleanup. Abrupt termination may leave temporary files. Do not replace the live
   index, open a GUI or install another browser to test.
+  `LUMINA_SLIDESHOW_CASE` selects named slideshow/gallery cases by substring;
+  it runs every match and fails if there are none. Clear other focused-selector
+  variables first: earlier `LUMINA_TEST_ONLY_*` branches can take precedence.
 - New modules need direct compiler coverage when the existing graph omits them.
   Distinguish new diagnostics from newly reachable existing/imported errors.
 - Review coherent risk/acceptance boundaries, not each commit. Passing checks
