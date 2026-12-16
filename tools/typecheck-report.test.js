@@ -623,3 +623,31 @@ test('compile-time fixtures check positive cases and detect a weakened negative 
     code === 2578 && line.includes('@ts-expect-error unrecognized commands')
   )));
 });
+
+test('domain compiler recognizes APIs available in the supported Node runtime', () => {
+  const configPath = path.join(root, 'tsconfig.domain.json');
+  const config = ts.readConfigFile(configPath, ts.sys.readFile);
+  assert.equal(config.error, undefined);
+  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, root, undefined, configPath);
+  assert.deepEqual(parsed.errors, []);
+  const fixturePath = path.join(root, 'type-fixtures/__runtime_api_fixture__.ts');
+  const fixture = `
+    const owns: boolean = Object.hasOwn({value: 1}, 'value');
+    const valid: boolean = 'sample'.isWellFormed();
+    const last: number | undefined = [1, 2].at(-1);
+    const groups: Map<number, number[]> = Map.groupBy([1, 2], value => value % 2);
+    void [owns, valid, last, groups];
+  `;
+  const host = ts.createCompilerHost(parsed.options);
+  const getSourceFile = host.getSourceFile.bind(host);
+  host.getSourceFile = (fileName, languageVersion, ...args) => path.resolve(fileName) === fixturePath
+    ? ts.createSourceFile(fileName, fixture, languageVersion, true)
+    : getSourceFile(fileName, languageVersion, ...args);
+  const program = ts.createProgram([fixturePath], parsed.options, host);
+  const errors = ts.getPreEmitDiagnostics(program).filter(item => item.file && path.resolve(item.file.fileName) === fixturePath);
+  assert.deepEqual(errors.map(item => ({code: item.code, message: ts.flattenDiagnosticMessageText(item.messageText, '\n')})), []);
+  assert.equal(Object.hasOwn({value: 1}, 'value'), true);
+  assert.equal('sample'.isWellFormed(), true);
+  assert.equal([1, 2].at(-1), 2);
+  assert.deepEqual([...Map.groupBy([1, 2], value => value % 2)], [[1, [1]], [0, [2]]]);
+});
