@@ -205,9 +205,10 @@ Google cache and manual-feed store may still change.
   to Image Feeds to choose photos with review; Quick import is a separate action.
   For previously saved photos whose local images are missing, select photos in
   the reviewed selection flow and choose **Review selected photos for recovery**.
-  Checking does not add new photos. Review each selection separately; if you
-  accept that the old image cannot be compared, associate its source. Then review
-  each pending decision in Gallery and choose Keep new source to attempt a download.
+  Checking does not add new photos. Acknowledge once per review that missing
+  original images cannot be compared, then choose separately whether to associate
+  each source. Review each pending decision in Gallery and choose Keep new source
+  to attempt a download.
   The session lasts up to five minutes. Selection order or count can change,
   so items may be repeated or missed; not every change is detected before an
   association. Close and start a new review if you change the selection. This
