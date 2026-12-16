@@ -7561,6 +7561,12 @@ assertTest('updateCachedMediaItemMetadata persists only changed cache projection
     assert.strictEqual(cacheWrites.length, 1, 'a changed projection writes the cache once');
     assert.strictEqual(JSON.parse(fs.readFileSync(cacheFile, 'utf8'))[0].loved, true);
   } finally {
+    // ponytail: restore the write guard before cleanup can throw.
+    if (originalNodeEnv === undefined) {
+      delete process.env.NODE_ENV;
+    } else {
+      process.env.NODE_ENV = originalNodeEnv;
+    }
     fs.writeFileSync = originalWriteFileSync;
     if (originalCache === null) {
       if (fs.existsSync(cacheFile)) {
@@ -7568,11 +7574,6 @@ assertTest('updateCachedMediaItemMetadata persists only changed cache projection
       }
     } else {
       originalWriteFileSync.call(fs, cacheFile, originalCache, 'utf8');
-    }
-    if (originalNodeEnv === undefined) {
-      delete process.env.NODE_ENV;
-    } else {
-      process.env.NODE_ENV = originalNodeEnv;
     }
   }
 });
