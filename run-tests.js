@@ -17,11 +17,13 @@ const { createRequire } = require('module');
 const { runInNewContext } = require('vm');
 const { pathToFileURL } = require('url');
 
-// Keep regression fixtures away from the daemon's gitignored source-local cache.
-process.env.LUMINA_GOOGLE_PHOTOS_CACHE_PATH = path.join(
-  require('os').tmpdir(),
-  'lumina-google-photos-cache-test.json'
-);
+// ponytail: each runner owns its cache and sibling media fixtures.
+const coreFixtureDirectory = fs.mkdtempSync(path.join(require('os').tmpdir(), 'lumina-core-test-'));
+process.once('exit', () => {
+  try { fs.rmSync(coreFixtureDirectory, { recursive: true, force: true }); }
+  catch (error) { console.error('Failed to remove temporary core test files:', error); process.exitCode = 1; }
+});
+process.env.LUMINA_GOOGLE_PHOTOS_CACHE_PATH = path.join(coreFixtureDirectory, 'google_photos_cache.json');
 
 const express = require('express');
 const config = require('./server/config/configLoader.js');
