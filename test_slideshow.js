@@ -15691,7 +15691,9 @@ async function main() {
       return;
     }
     if (process.env.LUMINA_SLIDESHOW_CASE) {
-      for (const [name, run, photos, options] of [...cases, ...galleryCases].filter(([name]) => name.includes(process.env.LUMINA_SLIDESHOW_CASE))) { await withFixture(browser, run, photos, options); console.log(`PASS: ${name}`); }
+      const selected = [...cases, ...galleryCases].filter(([name]) => name.includes(process.env.LUMINA_SLIDESHOW_CASE));
+      assert(selected.length > 0, 'No slideshow cases matched the requested selector.');
+      for (const [name, run, photos, options] of selected) { await withFixture(browser, run, photos, options); console.log(`PASS: ${name}`); }
       return;
     }
     if(process.env.LUMINA_TEST_ONLY_SLIDE_CASES==='1'){for(const [name,run,photos,options] of cases){await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);}return;}

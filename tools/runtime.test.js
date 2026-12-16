@@ -235,6 +235,28 @@ test('slideshow capture cleanup owns only its default temporary directory', t =>
   assert.equal(fs.readFileSync(collision, 'utf8'), 'caller data');
 });
 
+test('slideshow case selection fails when no case matches', () => {
+  const bootstrap = `
+    const key = require.resolve('@playwright/test');
+    require.cache[key] = { id:key, filename:key, loaded:true, exports:{
+      chromium:{ launch:async () => ({ close:async () => console.log('fixture-browser-closed') }) },
+      expect:() => { throw new Error('Unexpected browser expectation'); }
+    }};
+    require('./test_slideshow.js');
+  `;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+    !name.startsWith('LUMINA_TEST_ONLY_') && name !== 'LUMINA_TEST_ARTIFACTS'));
+  const result = spawnSync(process.execPath, ['-e', bootstrap], {
+    cwd: root, env: { ...env, LUMINA_SLIDESHOW_CASE: '__no_matching_synthetic_case__' },
+    encoding: 'utf8', timeout: 15000
+  });
+  assert.equal(result.error, undefined);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 1, 'an unmatched case must fail, not pass without running a test');
+  assert.match(result.stderr, /No slideshow cases matched/);
+  assert.match(result.stdout, /fixture-browser-closed/);
+});
+
 test('consent revision parser orders only bounded revisions within one epoch', async () => {
   const { pathToFileURL } = require('node:url');
   const { parseConsentRevision, compareConsentRevisions } = await import(pathToFileURL(
