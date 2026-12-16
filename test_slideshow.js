@@ -1528,7 +1528,7 @@ async function runPhotoEditSaveSafety(browser) {
         assert.deepEqual(requests[start + 1], requests[start], 'retry sends the original request');
       }
     } finally { await remote.close(); }
-  }, portraitPhotos().filter(row => !row.url.includes('broken')), { strictPhotoEdits: true, actualStateRoute: true });
+  }, portraitPhotos().filter(row => !row.url.includes('broken')), { strictPhotoEdits: true, actualStateRoute: true, observeActivePhoto: true });
   await withFixture(browser, async ({ page, fixture }) => {
     const remote = await page.context().newPage(), outcomes = [];
     remote.on('response', response => {
@@ -1683,7 +1683,12 @@ async function runPhotoEditSaveSafety(browser) {
       assert.deepEqual(fixture.readPersisted(), before);
     } finally { await remote.close(); }
   }, portraitPhotos().filter(row => !row.url.includes('broken')), { strictPhotoEdits: true });
-  await withFixture(browser, async ({ page, fixture }) => {
+  await runPhotoEditReceiptSafety(browser);
+  console.log('PASS: Direct Control photo edits retain failed intent and reject stale selections');
+}
+
+async function runPhotoEditReceiptSafety(browser) {
+  for (const receipt of ['lost', 'malformed']) await withFixture(browser, async ({ page, fixture }) => {
     const remote = await page.context().newPage();
     let attempts = 0;
     await remote.route('**/api/photos', async route => {
@@ -1691,8 +1696,9 @@ async function runPhotoEditSaveSafety(browser) {
       attempts++;
       if (attempts !== 1) return route.continue();
       const response = await route.fetch();
-      assert.equal(response.status(), 200, 'the first write committed before its acknowledgement was lost');
-      await route.abort('failed');
+      assert.equal(response.status(), 200, 'the first write committed before its acknowledgement became unusable');
+      if (receipt === 'lost') await route.abort('failed');
+      else await route.fulfill({status:200, contentType:'application/json', body:'{'});
     });
     try {
       await remote.goto(fixture.url + '/?mode=remote');
@@ -1712,7 +1718,6 @@ async function runPhotoEditSaveSafety(browser) {
       assert.equal(fixture.readPersisted().feeds.Fixture.find(row => row.url === original).rating, 7);
     } finally { await remote.close(); }
   }, landscapePhotos().filter(row => !row.url.includes('broken')), { strictPhotoEdits: true, actualStateRoute: true });
-  console.log('PASS: Direct Control photo edits retain failed intent and reject stale selections');
 }
 
 async function runWeatherLocationSaveSafety(browser) {
@@ -15913,6 +15918,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_MANUAL_LOCATION==='1'){await runManualLocationAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GENERAL_SWITCHES==='1'){await runGeneralSwitchAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_BADGE_DUPLICATES==='1'){await runBadgeDuplicateSafety(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_PHOTO_EDIT_ACK==='1'){await runPhotoEditReceiptSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_PHOTO_EDIT_SAVE==='1'){await runPhotoEditSaveSafety(browser);await runDeckPhotoControlAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_WEATHER_LOCATION_SAVE==='1'){for(const [name,run,options] of weatherCases){await withFixture(browser,run,landscapePhotos(),options);console.log(`PASS: ${name}`);}await runWeatherLocationSaveSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_WIDGET_SWITCHES==='1'){await runWidgetSwitchAccessibility(browser);return;}

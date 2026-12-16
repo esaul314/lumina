@@ -65,3 +65,71 @@ test('a setting receipt must contain every requested field and widget', async ()
   assert.equal(hasRequestedStateFields({widgets:{clock:true}}, {theme:'Zen'}),false);
   assert.equal(hasRequestedStateFields(null, {theme:'Zen'}),false);
 });
+
+test('photo edit receipt rejects unusable acknowledgements without replay', async t => {
+  const {patchPhoto}=await import('./src/api/luminaClient.js');
+  const oldWindow=globalThis.window, oldFetch=globalThis.fetch;
+  t.after(()=>{globalThis.window=oldWindow;globalThis.fetch=oldFetch;});
+  globalThis.window={location:{port:'5000',protocol:'http:',hostname:'localhost',origin:'http://localhost:5000'}};
+  const body={url:'synthetic:photo',rating:7,expectedSelection:{revision:'fixture',side:'primary'}};
+  let calls=0;
+  const respond = (value,contentType='application/json') => async () => {
+    calls++;
+    return {ok:true,status:200,headers:{get:()=>contentType},json:async()=>{
+      if (value instanceof Error) throw value;
+      return value;
+    }};
+  };
+  for (const reply of [
+    new Error('response body interrupted'), {},
+    {success:true,photo:{url:body.url}},
+    {success:true,photo:{url:'synthetic:other',rating:7}},
+    {success:true,photo:{url:body.url,rating:8}},
+    {photo:{url:body.url,rating:7}}
+  ]) {
+    globalThis.fetch=respond(reply); await assert.rejects(patchPhoto(body));
+  }
+  globalThis.fetch=respond({success:true,photo:{url:body.url,rating:7}},'text/html');
+  await assert.rejects(patchPhoto(body));
+  const controller=new AbortController();
+  globalThis.fetch=async()=>{calls++;return {ok:true,status:200,headers:{get:()=> 'application/json'},json:async()=>{
+    controller.abort(); return {success:true,photo:{url:body.url,rating:7}};
+  }};};
+  await assert.rejects(patchPhoto(body,{signal:controller.signal}));
+  assert.equal(calls,8,'each explicit attempt makes one request');
+});
+
+test('photo edit receipt accepts the current server acknowledgement for each control', async t => {
+  const {patchPhoto}=await import('./src/api/luminaClient.js');
+  const oldWindow=globalThis.window, oldFetch=globalThis.fetch;
+  t.after(()=>{globalThis.window=oldWindow;globalThis.fetch=oldFetch;});
+  globalThis.window={location:{port:'5000',protocol:'http:',hostname:'localhost',origin:'http://localhost:5000'}};
+  const edits=[
+    [{rating:null},{rating:null}], [{rating:1},{rating:1}], [{rating:'7'},{rating:7}],
+    [{rating:NaN},{rating:null}], [{rating:Infinity},{rating:null}],
+    [{rating:{toJSON:()=>7}},{rating:7}],
+    [{loved:false},{loved:false}], [{loved:1},{loved:true}], [{preventPairing:0},{preventPairing:false}],
+    [{cropPercent:'49'},{cropPercent:49}], [{cropPositionY:0},{cropPositionY:0}],
+    [{rating:7,isBroken:false},{rating:7}], [{isBroken:true},{isBroken:true}]
+  ];
+  for (const [edit,expected] of edits) {
+    globalThis.fetch=async()=>({ok:true,status:200,headers:{get:()=> 'application/json'},
+      json:async()=>({success:true,photo:{url:'synthetic:photo',...expected}})});
+    const response=await patchPhoto({url:'synthetic:photo',...edit,preserveActive:true});
+    assert.deepEqual(response.photo,{url:'synthetic:photo',...expected});
+  }
+});
+
+
+test('photo edit receipt checks the submitted payload rather than a later mutation', async t => {
+  const {patchPhoto}=await import('./src/api/luminaClient.js');
+  const oldWindow=globalThis.window,oldFetch=globalThis.fetch;
+  t.after(()=>{globalThis.window=oldWindow;globalThis.fetch=oldFetch;});
+  globalThis.window={location:{port:'5000',protocol:'http:',hostname:'localhost',origin:'http://localhost:5000'}};
+  const edit={url:'synthetic:photo',rating:7};
+  globalThis.fetch=async (_url,options)=>{
+    const submitted=JSON.parse(options.body);edit.rating=8;
+    return {ok:true,status:200,headers:{get:()=> 'application/json'},json:async()=>({success:true,photo:submitted})};
+  };
+  assert.deepEqual((await patchPhoto(edit)).photo,{url:'synthetic:photo',rating:7});
+});
