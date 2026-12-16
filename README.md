@@ -252,12 +252,13 @@ could contain a reference to a selected photo. A preview or matching ID does not
 prove that an older photo belongs to the current Google account.
 
 Quick import is a separate option requiring a configured manual-feed owner. It
-applies the pool retention policy and may clean files for indexed rows removed
-by that policy; existing history may instead require review. Files that were
+applies the pool retention policy and may clean files for previously indexed
+rows no longer retained; existing history may instead require review. Files
 already outside the observed cache index are preserved and may occupy disk until
-deliberately managed. This does not reconstruct missing metadata. An unreadable
-or unsafe cache index, invalid UTF-8/JSON, or a non-array top level stops the
-default sync before replacement. Individual legacy rows are not fully validated.
+deliberately managed. This does not reconstruct missing metadata. A detected
+unreadable or unsafe cache index, invalid UTF-8/JSON, or a non-array top level
+stops the default sync. Individual legacy rows are not fully validated, and
+independent concurrent writers are not fenced.
 
 Manual feeds are opt-in and require a private feed directory and shared writer
 lock. To enable them on a fresh installation, create private state and feed
