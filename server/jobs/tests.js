@@ -200,16 +200,53 @@ async function runRecrawlJobTests(assertAsyncTest) {
   });
 
 
+  await assertAsyncTest('recrawl reports photos blocked by a size target without changing collections', async () => {
+    const { crawlAllCollections } = require('../services/crawler.js');
+    const state = createState(), emitted = [];
+    const collections = { 'Scenic Nature': Array.from({ length: 20 }, (_, index) => ({ url: `https://example.test/old-${index}` })) };
+    const before = structuredClone(collections);
+    state.feedConfigs = { 'Scenic Nature': { unsplash: { enabled: true, keywords: ['fixture'] } } };
+    state.poolPolicies = { 'Scenic Nature': { maxPhotos: 20, retentionDays: 30 } };
+    let persisted = 0;
+    const service = createRecrawlJobService({
+      state, collections, io: { emit: (event, payload) => emitted.push({ event, payload }) },
+      crawlCollections: (rows, configs, keywords, excluded, policies) => crawlAllCollections(
+        rows, configs, keywords, excluded, policies, () => new Date('2026-11-24T00:00:00Z'), {
+          fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ results: [
+            { width: 1200, height: 800, urls: { raw: 'https://images.unsplash.com/new-fixture' }, description: 'Fixture' }
+          ] }) })
+        }
+      ),
+      persistCollections: () => { persisted++; },
+      buildActiveFeed: categories => categories.flatMap(category => collections[category]),
+      getActiveCategories: () => ['Scenic Nature'], broadcastStateSync: () => {},
+      triggerImageAnalysisBackground: async () => {}, createJobId: () => 'target-limit'
+    });
+    await service.submit({});
+    await service.waitForIdle();
+    const terminal = service.getLatestJob();
+    assert.strictEqual(terminal.status, 'succeeded');
+    assert.deepStrictEqual(terminal.result.sizeTargetBlockedPools, ['Scenic Nature']);
+    assert.match(terminal.progress.message, /Scenic Nature/);
+    assert.match(terminal.progress.message, /not added/);
+    assert.doesNotMatch(terminal.progress.message, /No new photos/);
+    assert.ok(emitted.filter(({ event }) => event === 'job-status')
+      .every(({ payload }) => !payload.progress?.message?.includes('No new photos found')));
+    assert.strictEqual(persisted, 0);
+    assert.deepStrictEqual(collections, before);
+  });
+
   for (const updatedAny of [false, true]) {
     await assertAsyncTest(`recrawl retains provider warnings with updatedAny=${updatedAny} and clears them on recovery`, async () => {
       const state = createState(), collections = createCollections(), emitted = [];
       const providerFailures = [{ provider: 'reddit', kind: 'policy', status: 403 }];
+      const sizeTargetBlockedPools = ['Scenic Nature'];
       let recovered = false, persisted = 0, sequence = 0;
       const service = createRecrawlJobService({
         state, collections, io: { emit: (event, payload) => emitted.push({ event, payload }) },
         crawlCollections: async () => ({
           updatedAny, updatedCollections: { 'Scenic Nature': [{ url: 'fresh-safe' }] },
-          ...(recovered ? {} : { providerFailures })
+          ...(recovered ? {} : { providerFailures, sizeTargetBlockedPools })
         }),
         persistCollections: () => { persisted++; },
         buildActiveFeed: categories => categories.flatMap(category => collections[category]),
@@ -222,6 +259,8 @@ async function runRecrawlJobTests(assertAsyncTest) {
       const terminal = service.getLatestJob();
       assert.strictEqual(terminal.status, 'succeeded');
       assert.deepStrictEqual(terminal.result.providerFailures, providerFailures);
+      assert.deepStrictEqual(terminal.result.sizeTargetBlockedPools, sizeTargetBlockedPools);
+      assert.match(terminal.progress.message, /At least one new source item was not added/);
       assert.match(terminal.progress.message, /warnings: reddit \(policy, HTTP 403\)/);
       assert.strictEqual(terminal.progress.message.includes('not saved by this pass'), !updatedAny);
       assert.ok(terminal.completedAt);
@@ -235,7 +274,8 @@ async function runRecrawlJobTests(assertAsyncTest) {
       await service.submit({});
       await service.waitForIdle();
       assert.strictEqual(service.getLatestJob().result.providerFailures, undefined);
-      const expected = 'Feed recrawl completed successfully.' + (updatedAny ? '' : ' No new photos; the in-memory feed was not saved by this pass.');
+      assert.strictEqual(service.getLatestJob().result.sizeTargetBlockedPools, undefined);
+      const expected = 'Feed recrawl completed successfully.' + (updatedAny ? '' : ' No collection changes; the in-memory feed was not saved by this pass.');
       assert.strictEqual(service.getLatestJob().progress.message, expected);
       assert.strictEqual(emitted.findLast(({ event }) => event === 'job-status').payload.progress.message, expected);
     });

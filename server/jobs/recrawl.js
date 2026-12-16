@@ -25,14 +25,16 @@ function buildCategoryCounts(categories, collections) {
 
 
 // A completed pass can be degraded without inventing another lifecycle state.
-const buildRecrawlCompleteMessage = ({ providerFailures = [], updatedAny } = {}) => {
+const buildRecrawlCompleteMessage = ({ providerFailures = [], sizeTargetBlockedPools = [], updatedAny } = {}) => {
   const summary = providerFailures.length
     ? 'Feed recrawl completed with warnings: ' + providerFailures
         .map(({ provider, kind, status }) => `${provider} (${kind}${status ? `, HTTP ${status}` : ''})`)
         .join('; ') + '. Cached photos remain available.'
-    : 'Feed recrawl completed successfully.';
+    : sizeTargetBlockedPools.length ? 'Feed recrawl completed with size-target limits.' : 'Feed recrawl completed successfully.';
+  const limited = sizeTargetBlockedPools.length
+    ? ` At least one new source item was not added for ${sizeTargetBlockedPools.join(', ')} because a capped result did not grow.` : '';
   // ponytail: a no-update pass does not rewrite the snapshot or confirm earlier saves.
-  return updatedAny === false ? summary + ' No new photos; the in-memory feed was not saved by this pass.' : summary;
+  return summary + limited + (updatedAny === false ? ' No collection changes; the in-memory feed was not saved by this pass.' : '');
 };
 
 async function executeRecrawlPass({
@@ -64,7 +66,7 @@ async function executeRecrawlPass({
     message: `Recrawling ${scopedCategories.length} feed pool${scopedCategories.length === 1 ? '' : 's'}...`
   });
 
-  const { updatedCollections: crawledCollections, updatedAny, providerFailures = [] } = await crawlCollections(
+  const { updatedCollections: crawledCollections, updatedAny, providerFailures = [], sizeTargetBlockedPools = [] } = await crawlCollections(
     scopedCollections,
     scopedFeedConfigs,
     scopedKeywords,
@@ -83,7 +85,7 @@ async function executeRecrawlPass({
     phase: 'persisting',
     message: updatedAny
       ? 'Persisting refreshed collection data...'
-      : 'No new photos found. Refreshing the live snapshot...'
+      : 'No collection updates to save. Refreshing the live snapshot...'
   });
 
   if (updatedAny) {
@@ -125,6 +127,7 @@ async function executeRecrawlPass({
   return {
     categories: scopedCategories,
     ...(providerFailures.length ? { providerFailures } : {}),
+    ...(sizeTargetBlockedPools.length ? { sizeTargetBlockedPools } : {}),
     updatedAny,
     visibleCount: Array.isArray(state.photosList) ? state.photosList.length : 0,
     categoryCounts: buildCategoryCounts(scopedCategories, collections)
