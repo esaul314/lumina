@@ -28,12 +28,37 @@ export function selectCategoriesGuarded(categories, expectedCategories, { signal
 /** @param {boolean} active @param {{signal?: AbortSignal}} [options] */
 export const setScreensaverActive = (active, options) => postJson('/api/state/screensaver', { active }, options);
 
-export function patchPhoto(body, { signal } = {}) {
-  return requestJson('/api/photos', {
+export async function patchPhoto(body, { signal } = {}) {
+  // ponytail: compare the submitted JSON, not a mutable pre-serialization object.
+  const serialized = JSON.stringify(body);
+  const submitted = serialized === undefined ? undefined : JSON.parse(serialized);
+  const response = await requestJson('/api/photos', {
     method: 'PATCH',
-    body,
+    body: submitted,
+    requireJson: true,
     signal
   });
+  if (signal?.aborted) throw signal.reason;
+  const photo = response?.photo;
+  /** @param {any} value */
+  const numeric = value => parseInt(value, 10);
+  /** @type {Record<string, (value: any) => any>} */
+  const normalizers = {
+    rating: value => value === null ? null : numeric(value),
+    loved: Boolean, preventPairing: Boolean,
+    cropPercent: numeric, cropPositionY: numeric, isBroken: () => true
+  };
+  // ponytail: validate the existing acknowledgement, not a second state owner.
+  /** @type {Array<[string, unknown]>} */
+  const expected = Object.entries(normalizers).flatMap(([field, normalize]) =>
+    submitted?.[field] === undefined || (field === 'isBroken' && submitted[field] !== true)
+      ? [] : [[field, normalize(submitted[field])]]);
+  if (response?.success !== true || typeof submitted?.url !== 'string' || !submitted.url.trim()
+    || photo?.url !== submitted.url.trim() || !expected.length
+    || expected.some(([field, value]) => photo[field] !== value)) {
+    throw new Error('Photo edit not confirmed.');
+  }
+  return response;
 }
 
 export function previewPhoto(photo) {
