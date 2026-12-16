@@ -6743,12 +6743,15 @@ const galleryCases = [
       await review.getByRole('button',{name:'Skip this selection'}).click();
       await review.getByRole('button',{name:'Review selection 2'}).click();
       let associate=review.getByRole('button',{name:'Associate missing image source'});
-      await expect(associate).toBeDisabled();await review.getByLabel('I understand the old image cannot be compared.').check();await associate.click();
+      await expect(associate).toBeDisabled();await review.getByLabel('I understand missing original images cannot be compared during this review.').check();await associate.click();
       await expect(review.getByRole('status')).toContainText('Source associated');
       assert.equal(control.associations.length,before.associations+1);
       await review.getByRole('button',{name:'Review selection 3'}).click();
       associate=review.getByRole('button',{name:'Associate missing image source'});
-      await expect(associate).toBeDisabled();await review.getByLabel('I understand the old image cannot be compared.').check();await associate.click();
+      const acknowledgment=review.getByLabel('I understand missing original images cannot be compared during this review.');
+      await expect(acknowledgment).toBeChecked();await expect(associate).toBeEnabled();
+      await acknowledgment.uncheck();await expect(associate).toBeDisabled();await acknowledgment.check();
+      assert.equal(control.associations.length,before.associations+1);await associate.click();
       await expect(review).toContainText('no more selection positions');
       assert.deepEqual(control.associations.slice(-2),[{id:'MISSING_FIXTURE',observedDigest:'absent'},{id:'MISSING_2',observedDigest:'absent'}]);
       assert.equal(control.batch,before.batch);assert.equal(control.downloads,before.downloads);await close();
@@ -6761,7 +6764,9 @@ const galleryCases = [
       assert.equal(control.associations.length,before.associations+2);await close();
 
       await start(['MISSING_FIXTURE','MISSING_2']);control.selection=['MISSING_2','MISSING_FIXTURE'];
-      await review.getByLabel('I understand the old image cannot be compared.').check();
+      await expect(review.getByLabel('I understand missing original images cannot be compared during this review.')).not.toBeChecked();
+      await expect(review.getByRole('button',{name:'Associate missing image source'})).toBeDisabled();
+      await review.getByLabel('I understand missing original images cannot be compared during this review.').check();
       await review.getByRole('button',{name:'Associate missing image source'}).click();
       await expect(review.getByRole('status')).toContainText('comparison changed');
       assert.equal(control.associations.length,before.associations+2);await close();
@@ -6772,7 +6777,7 @@ const galleryCases = [
       assert.equal(control.associations.length,before.associations+2);await close();
 
       await start(['MISSING_FIXTURE','MISSING_2']);control.selection=['MISSING_FIXTURE','MISSING_2','NEW_FIXTURE'];
-      await review.getByLabel('I understand the old image cannot be compared.').check();
+      await review.getByLabel('I understand missing original images cannot be compared during this review.').check();
       await review.getByRole('button',{name:'Associate missing image source'}).click();
       await expect(review.getByRole('status')).toContainText('Source associated');
       assert.deepEqual(control.associations.at(-1),{id:'MISSING_FIXTURE',observedDigest:'absent'});
@@ -6781,7 +6786,7 @@ const galleryCases = [
       assert.equal(control.associations.length,before.associations+3);await close();
 
       control.uncertainExisting=true;await start(['MISSING_FIXTURE','MISSING_2']);
-      await review.getByLabel('I understand the old image cannot be compared.').check();
+      await review.getByLabel('I understand missing original images cannot be compared during this review.').check();
       await review.getByRole('button',{name:'Associate missing image source'}).click();
       await expect(review.getByRole('alert')).toContainText('may have completed');
       await expect(review.getByRole('button',{name:'Review selection 2'})).toHaveCount(0);
