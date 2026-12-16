@@ -317,3 +317,37 @@ if (decodedCuration?.payload) {
   const caption = decodedCuration.payload.patch.title;
   void [score,member,caption];
 }
+
+
+// Photo-edit decoders retain their own discriminant while accepting unknown input.
+import { decodePhotoCropCommand, decodePhotoPreventPairingCommand, decodePhotoLovedCommand } from '../server/domain/commands.js';
+declare const rawPhotoContractInput: unknown;
+const decodedCropContract = decodePhotoCropCommand(rawPhotoContractInput);
+const decodedPairContract = decodePhotoPreventPairingCommand(rawPhotoContractInput);
+const decodedLovedContract = decodePhotoLovedCommand(rawPhotoContractInput);
+const cropKind: 'set-photo-crop' | undefined = decodedCropContract?.type;
+const pairKind: 'set-photo-prevent-pairing' | undefined = decodedPairContract?.type;
+const lovedKind: 'set-photo-loved' | undefined = decodedLovedContract?.type;
+// @ts-expect-error a decoded command may be absent
+const cropAlwaysPresent: Extract<Command, {type:'set-photo-crop'}> = decodedCropContract;
+// @ts-expect-error the canonical command vocabulary keeps payload optional
+const cropPayloadAlwaysPresent: {url:string} = decodedCropContract!.payload;
+if (decodedCropContract?.payload) {
+  const crop: number | undefined = decodedCropContract.payload.cropPercent;
+  const vertical: number | undefined = decodedCropContract.payload.cropPositionY;
+  // @ts-expect-error crop fields are optional
+  const alwaysCrop: number = decodedCropContract.payload.cropPercent;
+  // @ts-expect-error crop does not produce Permanent membership
+  const membership = decodedCropContract.payload.loved;
+  void [crop,vertical,alwaysCrop,membership];
+}
+if (decodedPairContract?.payload && decodedLovedContract?.payload) {
+  const pairing: boolean = decodedPairContract.payload.preventPairing;
+  const loved: boolean = decodedLovedContract.payload.loved;
+  // @ts-expect-error pairing and Permanent commands have distinct payloads
+  const wrongPairing = decodedPairContract.payload.loved;
+  // @ts-expect-error preserving active photo is optional in the canonical vocabulary
+  const alwaysPreserve: boolean = decodedPairContract.payload.preserveActive;
+  void [pairing,loved,wrongPairing,alwaysPreserve];
+}
+void [cropKind,pairKind,lovedKind,cropAlwaysPresent,cropPayloadAlwaysPresent];
