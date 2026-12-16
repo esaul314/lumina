@@ -124,6 +124,27 @@ test('conditional Google curation confirms a rename with a lost acknowledgement 
   assert.equal(renames,1,'confirmation performs no second rename');
 });
 
+test('Google refresh rejects malformed success without poisoning the in-memory grant',async t=>{
+  const exposed=source+'\nmodule.exports.fixtureRefresh=refreshAccessToken; module.exports.fixtureTokens=()=>({...tokens});';
+  const initial={accessToken:'previous-access',refreshToken:'fixture-refresh',expiry:1234};
+  const invalid=[null,{}, {expires_in:60}, {access_token:'new'},
+    {access_token:'',expires_in:60}, {access_token:'bad\nheader',expires_in:60},
+    {access_token:'new',expires_in:0}, {access_token:'new',expires_in:null},
+    {access_token:'new',expires_in:'invalid'}, {access_token:'new',expires_in:1e100},
+    {access_token:'new',expires_in:60,token_type:'not-bearer'}];
+  for(const [index,payload] of invalid.entries()) await t.test(`invalid response ${index+1}`,async t=>{
+    let attempts=0;
+    const f=fixture(t,{serviceSource:exposed,tokensState:initial,fetchImpl:async()=>({ok:true,json:async()=>
+      ++attempts===1?payload:{access_token:'new-access',expires_in:60,token_type:'Bearer'}})});
+    await assert.rejects(f.fixtureRefresh(),/Google token refresh response was invalid/);
+    assert.deepEqual(f.fixtureTokens(),initial);
+    const now=Date.now();assert.equal(await f.fixtureRefresh(),'new-access');
+    assert.equal(f.fixtureTokens().refreshToken,'fixture-refresh');
+    assert.ok(f.fixtureTokens().expiry>=now+60000);
+    assert.equal(attempts,2);
+  });
+});
+
 test('non-mock media lazy download preserves content type and caches bytes',async t=>{
   const payload=Buffer.from('mocked-png-bytes');
   const f=fixture(t,{fetchImpl:async url=>{
