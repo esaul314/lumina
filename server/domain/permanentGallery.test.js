@@ -772,6 +772,30 @@ test('gallery orders recorded Google creation times without substituting acquisi
   assert.deepEqual({collections,googlePhotos},before);
 });
 
+test('gallery narrows to a valid Google creation day in UTC', () => {
+  assert.equal(galleryPageRequest({creationDay:'2026-09-10'}).creationDay,'2026-09-10');
+  assert.equal(galleryPageRequest({creationDay:'2024-02-29'}).creationDay,'2024-02-29');
+  for (const value of ['', '2026-02-29', '2026-09-31', '2026-13-01', '2026-09-10T00:00:00Z', ['2026-09-10'], null]) {
+    assert.equal(galleryPageRequest({creationDay:value}),null);
+  }
+  const googlePhotos=[
+    {url:'utc-prev',source:'google_photos',createTime:'2026-09-11T00:30:00+01:00'},
+    {url:'utc-next',source:'google_photos',createTime:'2026-09-11T00:30:00Z'},
+    {url:'unknown',source:'google_photos',createTime:'invalid'},
+    {url:'ambiguous',source:'google_photos',createTime:'2026-09-10T12:00:00'},
+    {url:'date-only',source:'google_photos',createTime:'2026-09-10'},
+    {url:'impossible',source:'google_photos',createTime:'2026-09-31T12:00:00Z'},
+    {url:'other',source:'other',createTime:'2026-09-10T12:00:00Z'}
+  ];
+  const before=structuredClone(googlePhotos), input={collections:{},googlePhotos,scope:'google-cache',page:1,pageSize:24};
+  const day=projectPermanentGallery({...input,creationDay:'2026-09-10'});
+  assert.equal(day.creationDay,'2026-09-10');
+  assert.deepEqual(day.photos.map(row=>row.url),['utc-prev']);
+  assert.equal(projectPermanentGallery({...input,creationDay:'2026-10-01'}).matching,0, 'impossible source dates do not roll into another day');
+  assert.equal(projectPermanentGallery({...input,creationYear:'2025',creationDay:'2026-09-10'}).matching,0);
+  assert.deepEqual(googlePhotos,before);
+});
+
 test('gallery narrows to a Google-reported creation year in UTC', () => {
   const googlePhotos=[
     {url:'one',source:'google_photos',createTime:'2021-01-01T00:30:00+01:00',rating:4},
@@ -811,6 +835,7 @@ test('gallery HTTP and selection preview share the creation-year filter', async 
   compileFunction(fs.readFileSync(filename,'utf8'),['module','require'],{filename})(module,
     name=>name==='./services/googlePhotos.js'?{getCachedMediaItems:()=>googlePhotos}:name==='./services/weather.js'?{}:nativeRequire(name));
   const app=require('express')(),state={currentCategory:'Other',photosList:[],excludedKeywords:[]};
+  app.use(require('express').json());
   module.exports({app,state,collections:{},getWeatherData:()=>null,setWeatherData:()=>assert.fail(),
     io:{emit:()=>assert.fail()},port:0,dispatchCommand:()=>assert.fail()});
   const server=app.listen(0,'127.0.0.1');
@@ -823,6 +848,12 @@ test('gallery HTTP and selection preview share the creation-year filter', async 
       const body=await response.json();assert.equal(body.creationYear,'2020');assert.equal(body.matching,1);
       assert.deepEqual(body.creationYears,['2024','2020']);
       assert.deepEqual(body.photos.map(photo=>photo.url),['old']);
+      const privateDay=await fetch(origin+'/api/admin/'+suffix,{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({scope:'google-cache',creationDay:'2020-01-01'})});
+      assert.equal(privateDay.status,200);assert.equal(privateDay.headers.get('cache-control'),'no-store');
+      const day=await privateDay.json();assert.equal(day.creationDay,'2020-01-01');
+      assert.deepEqual(day.photos.map(photo=>photo.url),['old']);
+      assert.equal((await fetch(origin+'/api/admin/'+suffix+'?creationDay=2020-01-01')).status,400);
     }
     assert.equal((await fetch(origin+'/api/admin/permanent-gallery?creationYear=20')).status,400);
     assert.equal((await fetch(origin+'/api/admin/permanent-gallery-selection?creationYear=2020&creationYear=2021')).status,400);
