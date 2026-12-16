@@ -150,7 +150,7 @@ function PendingGoogleSourceDecision({ photo, onRefresh }) {
 }
 
 // Image failure is presentation state, never the slideshow's broken-photo effect.
-function GalleryImage({ photo, expanded = false, onRetry, onRecovered, recoveredPhoto }) {
+function GalleryImage({ photo, expanded = false, onRetry, onRecovered, recoveredPhoto, suppressSource = false }) {
   // ponytail: a fresh gallery observation retries a failed image without a counter or timer.
   const [failedPhoto, setFailedPhoto] = useState(null);
   const [retrying, setRetrying] = useState(false);
@@ -158,7 +158,7 @@ function GalleryImage({ photo, expanded = false, onRetry, onRecovered, recovered
   useEffect(() => { if (!expanded && recoveredPhoto?.photo === photo) setFailedPhoto(null); }, [expanded, photo, recoveredPhoto]);
   const source = expanded ? photo.url : galleryThumbnailUrl(photo.url);
   return <div className={`gallery-media${expanded ? ' gallery-media-expanded' : ''}`}>
-    {failedPhoto === photo ? (expanded ? <div className="gallery-image-unavailable">
+    {suppressSource ? <span>Local file missing or empty when checked</span> : failedPhoto === photo ? (expanded ? <div className="gallery-image-unavailable">
       <span role="status">Image unavailable · collection unchanged</span>
       <small>Browser caching or source availability may prevent recovery.</small>
       <button type="button" onClick={() => { onRetry?.(); setRetrying(true); setFailedPhoto(null); }}>Retry image</button>
@@ -173,7 +173,7 @@ function GalleryImage({ photo, expanded = false, onRetry, onRecovered, recovered
   </div>;
 }
 
-const defaultQuery = { q: '', sort: 'stored', creationYear: 'any', addedYear: 'any', score: 'any', scoreMin: 'any', scoreMax: 'any', membership: 'any', orientation: 'any', source: 'any', exclusion: 'all', commentPresence: 'any', privateCommentSearch: false, privateCrawlSearch: false };
+const defaultQuery = { q: '', sort: 'stored', creationYear: 'any', addedYear: 'any', localFile: 'any', score: 'any', scoreMin: 'any', scoreMax: 'any', membership: 'any', orientation: 'any', source: 'any', exclusion: 'all', commentPresence: 'any', privateCommentSearch: false, privateCrawlSearch: false };
 const sortOptions = [['stored','Stored order'],['title','Title A–Z'],['title-desc','Title Z–A'],['author','Author A–Z'],['author-desc','Author Z–A'],['pool','Pool A–Z'],['pool-desc','Pool Z–A'],['score','Saved score low–high'],['score-desc','Saved score high–low'],['captured','Google creation: oldest first'],['captured-desc','Google creation: newest first'],['added','Added to Lumina: oldest first'],['added-desc','Added to Lumina: newest first'],['review','Pending source decisions first (Google cache)']];
 const scoreOptions = [['any','Any score state'],['scored','Scored'],['unrated','Unrated'],['unknown','Unknown / invalid'],...Array.from({length:10},(_,i)=>[String(i+1),String(i+1)])];
 const membershipOptions = [['any','Any membership'],['true','Permanent'],['false','Not permanent'],['unknown','Unknown membership']];
@@ -216,7 +216,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
   // ponytail: a query transition invalidates the only pending observation, without a second store.
   const cancelPreview = () => { pendingPreview.current?.abort(); pendingPreview.current = null; setMatchPreview(null); };
   useEffect(() => () => pendingPreview.current?.abort(), []);
-  const queryContext = value => ({ scope: value.scope, q: value.q, sort: value.sort, creationYear: value.creationYear, addedYear: value.addedYear, score: value.score, scoreMin: value.scoreMin, scoreMax: value.scoreMax, membership: value.membership, orientation: value.orientation, source: value.source, exclusion: value.exclusion, commentPresence: value.commentPresence, ...(value.privateCommentSearch ? {privateCommentSearch:true} : {}), ...(value.privateCrawlSearch ? {privateCrawlSearch:true} : {}) });
+  const queryContext = value => ({ scope: value.scope, q: value.q, sort: value.sort, creationYear: value.creationYear, addedYear: value.addedYear, score: value.score, scoreMin: value.scoreMin, scoreMax: value.scoreMax, membership: value.membership, orientation: value.orientation, source: value.source, exclusion: value.exclusion, commentPresence: value.commentPresence, ...(value.localFile === 'missing' ? {localFile:'missing'} : {}), ...(value.privateCommentSearch ? {privateCommentSearch:true} : {}), ...(value.privateCrawlSearch ? {privateCrawlSearch:true} : {}) });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -286,6 +286,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
   useEffect(() => { if (reviewOpen) reviewHeading.current?.focus(); }, [reviewOpen]);
 
   const page = result.data;
+  const missingLocalView = request.localFile === 'missing' || page?.localFile === 'missing';
   const knownYears = result.status === 'ready' && page?.scope === request.scope && Array.isArray(page.creationYears)
     ? page.creationYears : [];
   const addedYears = result.status === 'ready' && page?.scope === request.scope ? page.addedYears : [];
@@ -301,7 +302,8 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
     setResult(previous => ({ status: 'loading', data: previous.data }));
     setRequest(previous => {
       const next = { ...previous, inspectUrl:undefined, recoveryConfirmation:false, ...(typeof patch === 'function' ? patch(previous) : patch), focus };
-      return next.sort === 'review' && next.scope !== 'google-cache' ? { ...next, sort:'stored' } : next;
+      return { ...next, ...(next.sort === 'review' && next.scope !== 'google-cache' ? {sort:'stored'} : {}),
+        ...(next.scope !== 'google-cache' ? {localFile:'any'} : {}) };
     });
   };
   // ponytail: direct entry reuses the existing gallery transition before paint.
@@ -420,7 +422,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
   };
   const removeObserved = url => setSelection(previous => updateGallerySelection(previous, { type: 'remove', url }));
   const previewMatching = async () => {
-    if (!readyPage) return;
+    if (!readyPage || missingLocalView) return;
     cancelPreview();
     const controller = new AbortController(); pendingPreview.current = controller;
     const timeout = setTimeout(() => {
@@ -452,6 +454,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
     request.sort !== defaultQuery.sort && ['Sort', sortOptions.find(([value])=>value===request.sort)?.[1] ?? request.sort],
     request.creationYear !== 'any' && ['Google creation year (UTC)', request.creationYear],
     request.addedYear !== 'any' && ['Added to Lumina year (UTC)', request.addedYear === 'unknown' ? 'Unknown' : request.addedYear],
+    request.localFile === 'missing' && ['Local cache file', 'Missing or empty when checked'],
     request.score !== defaultQuery.score && ['Score', scoreOptions.find(([value])=>value===request.score)?.[1] ?? request.score],
     request.scoreMin !== 'any' && ['Minimum score', request.scoreMin],
     request.scoreMax !== 'any' && ['Maximum score', request.scoreMax],
@@ -498,6 +501,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
       </form>
     </div>
     {!busy && inventoryUnavailable && !page.scope.startsWith('manual:') && <p role="alert">{inventoryMessage}</p>}
+    {!busy && page?.localFile === 'missing' && <p>Known Google cache rows with a missing or empty local file when checked. Originals may still be in Google Photos; recorded dates are clues, not identity proof. Images are not loaded in this view. Duplicate URLs can hide rows. {page.unavailableLocalFiles > 0 && `${page.unavailableLocalFiles} local file check${page.unavailableLocalFiles === 1 ? ' was' : 's were'} unavailable; affected rows are excluded.`}</p>}
     {!busy && page?.scope === 'all-saved' && <p>Known rows from local pools and the retained Google cache.
       Missing or unavailable sources and unresolved feed references are not included. Exact-URL duplicates show
       the first row, with local pools first; matching URLs do not prove identity.</p>}
@@ -505,6 +509,9 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
       <details className="gallery-filters">
         <summary>Sort &amp; filters{filterCount > 0 && ` (${filterCount})`}</summary>
         <div className="gallery-query">
+          {request.scope === 'google-cache' && <label>Local cache file<select aria-label="Local cache file" value={request.localFile} onChange={event => changeContext({ localFile: event.target.value })}>
+            <option value="any">Any local-file status</option><option value="missing">Missing or empty when checked</option>
+          </select></label>}
           <label>Sort images<select aria-label="Sort images" value={request.sort} onChange={event => changeContext({ sort: event.target.value })}>
             {sortOptions.filter(([value])=>value !== 'review' || request.scope === 'google-cache').map(([value,label])=><option key={value} value={value}>{label}</option>)}
           </select></label>
@@ -561,9 +568,9 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
         <div className="gallery-secondary-actions">
           <button disabled={busy} onClick={() => loadGallery({ expand: undefined })}>Refresh collection</button>
           <button disabled={!readyPage || !page.photos.length} onClick={() => addObserved(page.photos)}>Add current page to selection</button>
-          <button disabled={!readyPage || matchPreview?.status === 'loading'} onClick={previewMatching}>Preview all matching images</button>
+          <button disabled={!readyPage || missingLocalView || matchPreview?.status === 'loading'} onClick={previewMatching}>Preview all matching images</button>
         </div>
-        <small>Page selection adds only the current page. All-matching preview is limited to {GALLERY_SELECTION_LIMIT} and observes the current query once.</small>
+        <small>{missingLocalView ? 'All-matching preview is unavailable in this view; you can select from the current page.' : <>Page selection adds only the current page. All-matching preview is limited to {GALLERY_SELECTION_LIMIT} and observes the current query once.</>}</small>
         {matchPreview?.status === 'loading' && <p role="status">Loading matching-image preview…</p>}
         {matchPreview?.status === 'error' && <p role="alert">{matchPreview.message}</p>}
         {matchPreview?.status === 'ready' && <section aria-label="Matching image preview">
@@ -630,8 +637,8 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
             return <li key={photo.url}>
             <button ref={node => { thumbnails.current[index] = node; }} onClick={() => openImage(index)}
               disabled={busy} aria-label={controlName('Open',photo,index)} aria-expanded={selected === index}
-              aria-describedby={describesSort || pendingSource ? `${quickId}-sort-${index}` : undefined}>
-              <GalleryImage photo={photo} recoveredPhoto={recoveredPhoto} /><span className="gallery-card-title"><span title={photo.title}>{photo.title}</span></span>
+              aria-describedby={describesSort || pendingSource || missingLocalView ? `${quickId}-sort-${index}` : undefined}>
+              <GalleryImage photo={photo} recoveredPhoto={recoveredPhoto} suppressSource={missingLocalView} /><span className="gallery-card-title"><span title={photo.title}>{photo.title}</span></span>
             </button>
             <div className="gallery-card-actions">
               <label className="gallery-select-image">
@@ -655,8 +662,8 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
               <PhotoCurationEditor url={photo.url} session={curationSession} quickGallery
                 onSaved={url=>refreshCuration(url,{quick:true})} onReview={()=>openImage(index)} />
             </div>}
-            <small id={describesSort || pendingSource ? `${quickId}-sort-${index}` : undefined}>{photo.pool}{pendingSource && ' · Source decision pending'}{photo.exclusions.length > 0 && ` · ${photo.exclusions.join(' · ')}`}
-              {sortContext === 'captured' && ` · Google creation (UTC): ${photo.capturedAt?.slice(0,10) ?? 'Unknown'}`}
+            <small id={describesSort || pendingSource || missingLocalView ? `${quickId}-sort-${index}` : undefined}>{photo.pool}{pendingSource && ' · Source decision pending'}{missingLocalView && ' · Local file missing or empty when checked'}{photo.exclusions.length > 0 && ` · ${photo.exclusions.join(' · ')}`}
+              {(sortContext === 'captured' || missingLocalView) && ` · Google creation (UTC): ${photo.capturedAt?.slice(0,10) ?? 'Unknown'}`}
               {sortContext === 'added' && ` · Added to Lumina (UTC): ${photo.addedAt?.slice(0,10) ?? 'Unknown'}`}
               {sortContext === 'author' && ` · Author: ${photo.author || 'Attribution unavailable'}`}</small>
           </li>;})}
@@ -687,7 +694,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
       <div className="gallery-detail-content">
       <h4 ref={expandedHeading} tabIndex={-1}>{selectedPhoto ? selectedPhoto.title : inspectorLabel}</h4>
       {selectedPhoto ? <>
-      <GalleryImage key={selectedPhoto.url} photo={selectedPhoto} expanded onRetry={() => expandedHeading.current?.focus()}
+      <GalleryImage key={selectedPhoto.url} photo={selectedPhoto} expanded suppressSource={missingLocalView} onRetry={() => expandedHeading.current?.focus()}
         onRecovered={photo => setRecoveredPhoto({ photo })} />
       <p className="gallery-attribution">{selectedPhoto.author || 'Attribution unavailable'}</p>
       <details className="gallery-image-facts">

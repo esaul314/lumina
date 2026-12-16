@@ -14,7 +14,7 @@ export const galleryThumbnailUrl = url => {
     ? url.replace('&w=2560&', '&w=512&') : url;
 };
 
-/** @param {number} page @param {{scope?: string, q?: string, sort?: string, creationYear?: string, addedYear?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, privateCommentSearch?: boolean, privateCrawlSearch?: boolean}} context */
+/** @param {number} page @param {{scope?: string, q?: string, sort?: string, creationYear?: string, addedYear?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, localFile?: string, privateCommentSearch?: boolean, privateCrawlSearch?: boolean}} context */
 export const permanentGalleryRequest = (page, context = {}) => {
   const {privateCommentSearch, privateCrawlSearch, ...query} = context;
   return privateCommentSearch === true || privateCrawlSearch === true
@@ -89,6 +89,8 @@ export const readGalleryQuery = (data, request) => {
   ];
   const mismatch = checks.find(([keys]) => keys.some(key => data[key] !== request[key]));
   if (mismatch) throw new Error(mismatch[1]);
+  if (request.localFile === 'missing' && (data.localFile !== 'missing' || typeof data.unavailableLocalFiles !== 'number' || !Number.isSafeInteger(data.unavailableLocalFiles)
+    || data.unavailableLocalFiles < 0)) throw new Error('Local cache status is unavailable.');
   if (request.scope === 'all-saved' && !data.photos.every(hasSourceScope)) throw new Error('Gallery source observation is unavailable.');
   if (!Array.isArray(data.addedYears) || !data.addedYears.every(year => typeof year === 'string' && /^[0-9]{4}$/.test(year))
     || new Set(data.addedYears).size !== data.addedYears.length) throw new Error('Lumina acquisition-year options are unavailable on this server.');
@@ -113,6 +115,7 @@ export const readGallerySelectionPreview = (data, expected) => {
     || typeof data.total !== 'number' || !Number.isSafeInteger(data.total) || data.total < data.matching
     || !Array.isArray(data.photos) || data.photos.length !== data.matching || !data.photos.every(isGalleryPhoto)
     || (expected.scope === 'all-saved' && !data.photos.every(hasSourceScope))
+    || (expected.localFile === 'missing' && (typeof data.unavailableLocalFiles !== 'number' || !Number.isSafeInteger(data.unavailableLocalFiles) || data.unavailableLocalFiles < 0))
     || new Set(data.photos.map(photo => photo.url)).size !== data.photos.length
     || Object.entries(expected).some(([key,value]) => data[key] !== value)) {
     throw new Error('Complete selection preview is unavailable or no longer matches this query.');

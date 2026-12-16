@@ -50,7 +50,8 @@ const galleryPageRequest = query => {
     || typeof creationYear !== 'string' || !/^(?:any|[0-9]{4})$/.test(creationYear)
     || typeof addedYear !== 'string' || !/^(?:any|unknown|[0-9]{4})$/.test(addedYear)) return null;
   if (filters.scoreMin !== 'any' && filters.scoreMax !== 'any' && Number(filters.scoreMin) > Number(filters.scoreMax)) return null;
-  return { page, pageSize, scope, q: normalize(q), sort, creationYear, addedYear, ...filters };
+  if (query.localFile !== undefined && (query.localFile !== 'missing' || scope !== 'google-cache')) return null;
+  return { page, pageSize, scope, q: normalize(q), sort, creationYear, addedYear, ...filters, ...(query.localFile === 'missing' ? {localFile: 'missing'} : {}) };
 };
 
 /** Explicit owner keys avoid collisions; zero Google rows do not prove an empty cache.
@@ -100,10 +101,10 @@ const galleryOwners = ({ scope, status, collections, googlePhotos, playbackPhoto
 
 /**
  * Shared scope/query projection; never playback filtering or durable identities.
- * @param {{collections: Record<string, unknown>, googlePhotos?: unknown[], playbackPhotos?: unknown, manualGallery?: {scopes:{id:string,label:string,status:string}[],photos:unknown[],pool?:string,entries?:{pool:string,photo:unknown}[],unavailable?:boolean}, excludedKeywords?: unknown, page: number, pageSize: number, scope?: string, q?: string, sort?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, creationYear?: string, addedYear?: string, commentKeys?: Set<string>, privateCommentEntries?: Map<string,string>, privateCrawlSearch?: boolean}} input
+ * @param {{collections: Record<string, unknown>, googlePhotos?: unknown[], playbackPhotos?: unknown, manualGallery?: {scopes:{id:string,label:string,status:string}[],photos:unknown[],pool?:string,entries?:{pool:string,photo:unknown}[],unavailable?:boolean}, excludedKeywords?: unknown, page: number, pageSize: number, scope?: string, q?: string, sort?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, creationYear?: string, addedYear?: string, commentKeys?: Set<string>, privateCommentEntries?: Map<string,string>, privateCrawlSearch?: boolean, localFile?: string, localMediaStatuses?: Map<string,string>}} input
  */
 const projectPermanentGallery = ({ collections, googlePhotos = [], playbackPhotos, manualGallery = { scopes: [], photos: [] }, excludedKeywords, page, pageSize,
-  scope = 'permanent', q = '', sort = 'stored', score = 'any', scoreMin = 'any', scoreMax = 'any', membership = 'any', orientation = 'any', source:sourceFilter = 'any', exclusion = 'all', commentPresence = 'any', creationYear = 'any', addedYear = 'any', commentKeys, privateCommentEntries, privateCrawlSearch = false }) => {
+  scope = 'permanent', q = '', sort = 'stored', score = 'any', scoreMin = 'any', scoreMax = 'any', membership = 'any', orientation = 'any', source:sourceFilter = 'any', exclusion = 'all', commentPresence = 'any', creationYear = 'any', addedYear = 'any', commentKeys, privateCommentEntries, privateCrawlSearch = false, localFile, localMediaStatuses }) => {
   if (commentPresence !== 'any' && !(commentKeys instanceof Set)) throw new Error('Comment presence unavailable.');
   const scopes = galleryScopes(collections, googlePhotos, manualGallery.scopes, playbackPhotos);
   const source = scopes.find(item => item.id === scope);
@@ -151,7 +152,8 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], playbackPhoto
         : searchKey([row.sortTitle, row.author, row.pool, row.searchSource].filter(Boolean).join(' '));
     const presence = commentKey === null ? 'unknown' : commentKeys?.has(commentKey) ? 'present' : 'absent';
     const addedAt = row.recordedAddedAt;
-    return (creationYear === 'any' || captureTime(row)?.slice(0, 4) === creationYear)
+    return (localFile !== 'missing' || localMediaStatuses?.get(row.url) === 'missing')
+      && (creationYear === 'any' || captureTime(row)?.slice(0, 4) === creationYear)
       && (addedYear === 'any' || (addedYear === 'unknown' ? addedAt === null : addedAt?.slice(0, 4) === addedYear))
       && (commentPresence === 'any' || commentPresence === presence)
       && tokens.every(token => text.includes(token))
@@ -194,6 +196,7 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], playbackPhoto
   const currentPage = Math.min(page, pages);
   return {
     ...(manualGallery.unavailable === true ? { manualFeedInventoryUnavailable: true } : {}),
+    ...(localFile === 'missing' ? {localFile: 'missing'} : {}),
     scope, status, scopes, q, sort, creationYear, creationYears, addedYear, addedYears, score, scoreMin, scoreMax, membership, orientation, source:sourceFilter, exclusion, commentPresence, page: currentPage, pageSize, total, matching, pages,
     photos: sorted.slice((currentPage - 1) * pageSize, currentPage * pageSize)
       .map(({ sortTitle: _sortTitle, searchSource: _searchSource, searchCrawl: _searchCrawl, sourceClass, recordedAddedAt: addedAt, rawCaptureTime, ...photo }) => {
