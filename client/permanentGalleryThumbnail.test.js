@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { galleryThumbnailUrl, emptyGallerySelection, updateGallerySelection, readGalleryQuery } from './src/state/permanentGallery.js';
+import { galleryThumbnailUrl, emptyGallerySelection, updateGallerySelection, readGalleryQuery, permanentGalleryRequest } from './src/state/permanentGallery.js';
 
 test('thumbnail projection changes only the known Unsplash display variant', () => {
   const base = 'https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?q=80&w=2560&auto=format&fit=crop';
@@ -86,4 +86,14 @@ test('year suggestions must be a complete, valid server response', () => {
     assert.throws(() => readGalleryQuery({ ...response, addedYears }, request), /acquisition-year/i);
   }
   assert.doesNotThrow(() => readGalleryQuery({ ...response, addedYears:[] }, request));
+});
+
+
+test('creation-day query stays in a POST body and requires an echoed filter', () => {
+  const dated={...request,creationDay:'2026-09-10'};
+  const plan=permanentGalleryRequest(1,dated);
+  assert.equal(plan.options.method,'POST');assert.equal(plan.path,'/api/admin/permanent-gallery');
+  assert.equal(JSON.parse(plan.options.body).creationDay,'2026-09-10');
+  assert.throws(()=>readGalleryQuery(response,dated),/creation.day/i);
+  assert.doesNotThrow(()=>readGalleryQuery({...response,creationDay:'2026-09-10'},dated));
 });

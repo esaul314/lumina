@@ -14,12 +14,12 @@ export const galleryThumbnailUrl = url => {
     ? url.replace('&w=2560&', '&w=512&') : url;
 };
 
-/** @param {number} page @param {{scope?: string, q?: string, sort?: string, creationYear?: string, addedYear?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, localFile?: string, privateCommentSearch?: boolean, privateCrawlSearch?: boolean}} context */
+/** @param {number} page @param {{scope?: string, q?: string, sort?: string, creationYear?: string, creationDay?: string, addedYear?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, localFile?: string, privateCommentSearch?: boolean, privateCrawlSearch?: boolean}} context */
 export const permanentGalleryRequest = (page, context = {}) => {
   const {privateCommentSearch, privateCrawlSearch, ...query} = context;
-  return privateCommentSearch === true || privateCrawlSearch === true
+  return privateCommentSearch === true || privateCrawlSearch === true || Boolean(query.creationDay)
     ? {path:'/api/admin/permanent-gallery', options:{method:'POST', cache:'no-store',
-      headers:{'Content-Type':'application/json'}, body:JSON.stringify({page:String(page),pageSize:'24',...query,...(privateCommentSearch ? {privateCommentSearch:true} : {privateCrawlSearch:true})})}}
+      headers:{'Content-Type':'application/json'}, body:JSON.stringify({page:String(page),pageSize:'24',...query,...(privateCommentSearch ? {privateCommentSearch:true} : privateCrawlSearch ? {privateCrawlSearch:true} : {})})}}
     : {path:`/api/admin/permanent-gallery?page=${page}&pageSize=24${Object.entries(query).map(([key, value]) => `&${key}=${encodeURIComponent(value)}`).join('')}`,
       options:{method:'GET',cache:'no-store'}};
 };
@@ -89,6 +89,7 @@ export const readGalleryQuery = (data, request) => {
   ];
   const mismatch = checks.find(([keys]) => keys.some(key => data[key] !== request[key]));
   if (mismatch) throw new Error(mismatch[1]);
+  if (request.creationDay && data.creationDay !== request.creationDay) throw new Error('Google creation-day filter is unavailable on this server.');
   if (request.localFile === 'missing' && (data.localFile !== 'missing' || typeof data.unavailableLocalFiles !== 'number' || !Number.isSafeInteger(data.unavailableLocalFiles)
     || data.unavailableLocalFiles < 0)) throw new Error('Local cache status is unavailable.');
   if (request.scope === 'all-saved' && !data.photos.every(hasSourceScope)) throw new Error('Gallery source observation is unavailable.');

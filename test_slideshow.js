@@ -6554,6 +6554,11 @@ const galleryCases = [
   unavailableSavedFeedCase,
   ['Google missing-local view avoids image fetch and exposes date clues', async ({ page, fixture }) => {
     const remote = await page.context().newPage(); let mediaRequests = 0;
+    const dayRequests=[];
+    remote.on('request', request=>{
+      if (request.method() !== 'POST' || !new URL(request.url()).pathname.endsWith('/api/admin/permanent-gallery')) return;
+      const body=request.postDataJSON();if (body?.creationDay) dayRequests.push({day:body.creationDay,url:request.url()});
+    });
     await remote.route('**/api/google-photos/**', route => {
       mediaRequests++;
       return route.fulfill({status:404, body:'fixture unavailable'});
@@ -6575,6 +6580,16 @@ const galleryCases = [
       const requestsAtResult = mediaRequests;
       await expect(gallery.getByText('1 local file check was unavailable', {exact:false})).toBeVisible();
       await expect(gallery.getByText('Google creation (UTC): 2026-09-10', {exact:false})).toBeVisible();
+      await gallery.getByLabel('Google creation day (UTC)').fill('2026-09-11');
+      await gallery.getByRole('button',{name:'Apply day',exact:true}).click();
+      await expect(gallery.locator('.gallery-results-heading')).toContainText('0 matching');
+      await expect(gallery.getByRole('button',{name:'Open Missing fixture',exact:true})).toHaveCount(0);
+      await gallery.getByLabel('Google creation day (UTC)').fill('2026-09-10');
+      await gallery.getByRole('button',{name:'Apply day',exact:true}).click();
+      await expect(gallery.locator('.gallery-results-heading')).toContainText('1 matching');
+      await expect(gallery.getByRole('button',{name:'Open Missing fixture',exact:true})).toBeVisible();
+      assert.deepEqual(dayRequests.map(item=>item.day),['2026-09-11','2026-09-10']);
+      assert(dayRequests.every(item=>!item.url.includes('2026-09-')),'exact day is not in the request URL');
       await expect(gallery.getByRole('button',{name:'Open Present fixture',exact:true})).toHaveCount(0);
       await expect(gallery.getByRole('button',{name:'Open Unchecked fixture',exact:true})).toHaveCount(0);
       await expect(gallery.locator('.permanent-gallery-grid img')).toHaveCount(0);

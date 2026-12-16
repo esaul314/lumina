@@ -173,7 +173,7 @@ function GalleryImage({ photo, expanded = false, onRetry, onRecovered, recovered
   </div>;
 }
 
-const defaultQuery = { q: '', sort: 'stored', creationYear: 'any', addedYear: 'any', localFile: 'any', score: 'any', scoreMin: 'any', scoreMax: 'any', membership: 'any', orientation: 'any', source: 'any', exclusion: 'all', commentPresence: 'any', privateCommentSearch: false, privateCrawlSearch: false };
+const defaultQuery = { q: '', sort: 'stored', creationYear: 'any', creationDay: '', addedYear: 'any', localFile: 'any', score: 'any', scoreMin: 'any', scoreMax: 'any', membership: 'any', orientation: 'any', source: 'any', exclusion: 'all', commentPresence: 'any', privateCommentSearch: false, privateCrawlSearch: false };
 const sortOptions = [['stored','Stored order'],['title','Title A–Z'],['title-desc','Title Z–A'],['author','Author A–Z'],['author-desc','Author Z–A'],['pool','Pool A–Z'],['pool-desc','Pool Z–A'],['score','Saved score low–high'],['score-desc','Saved score high–low'],['captured','Google creation: oldest first'],['captured-desc','Google creation: newest first'],['added','Added to Lumina: oldest first'],['added-desc','Added to Lumina: newest first'],['review','Pending source decisions first (Google cache)']];
 const scoreOptions = [['any','Any score state'],['scored','Scored'],['unrated','Unrated'],['unknown','Unknown / invalid'],...Array.from({length:10},(_,i)=>[String(i+1),String(i+1)])];
 const membershipOptions = [['any','Any membership'],['true','Permanent'],['false','Not permanent'],['unknown','Unknown membership']];
@@ -199,6 +199,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
   const [result, setResult] = useState({ status: 'loading' });
   const [draftQuery, setDraftQuery] = useState('');
   const [draftYear, setDraftYear] = useState('');
+  const [draftDay, setDraftDay] = useState('');
   const [selected, setSelected] = useState(null);
   const [recoveredPhoto, setRecoveredPhoto] = useState(null);
   const [quickUrl, setQuickUrl] = useState(null), quickId = useId();
@@ -216,7 +217,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
   // ponytail: a query transition invalidates the only pending observation, without a second store.
   const cancelPreview = () => { pendingPreview.current?.abort(); pendingPreview.current = null; setMatchPreview(null); };
   useEffect(() => () => pendingPreview.current?.abort(), []);
-  const queryContext = value => ({ scope: value.scope, q: value.q, sort: value.sort, creationYear: value.creationYear, addedYear: value.addedYear, score: value.score, scoreMin: value.scoreMin, scoreMax: value.scoreMax, membership: value.membership, orientation: value.orientation, source: value.source, exclusion: value.exclusion, commentPresence: value.commentPresence, ...(value.localFile === 'missing' ? {localFile:'missing'} : {}), ...(value.privateCommentSearch ? {privateCommentSearch:true} : {}), ...(value.privateCrawlSearch ? {privateCrawlSearch:true} : {}) });
+  const queryContext = value => ({ scope: value.scope, q: value.q, sort: value.sort, creationYear: value.creationYear, addedYear: value.addedYear, score: value.score, scoreMin: value.scoreMin, scoreMax: value.scoreMax, membership: value.membership, orientation: value.orientation, source: value.source, exclusion: value.exclusion, commentPresence: value.commentPresence, ...(value.creationDay ? {creationDay:value.creationDay} : {}), ...(value.localFile === 'missing' ? {localFile:'missing'} : {}), ...(value.privateCommentSearch ? {privateCommentSearch:true} : {}), ...(value.privateCrawlSearch ? {privateCrawlSearch:true} : {}) });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -453,6 +454,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
     request.privateCrawlSearch && ['Search mode', 'Recorded crawl query'],
     request.sort !== defaultQuery.sort && ['Sort', sortOptions.find(([value])=>value===request.sort)?.[1] ?? request.sort],
     request.creationYear !== 'any' && ['Google creation year (UTC)', request.creationYear],
+    request.creationDay && ['Google creation day (UTC)', request.creationDay],
     request.addedYear !== 'any' && ['Added to Lumina year (UTC)', request.addedYear === 'unknown' ? 'Unknown' : request.addedYear],
     request.localFile === 'missing' && ['Local cache file', 'Missing or empty when checked'],
     request.score !== defaultQuery.score && ['Score', scoreOptions.find(([value])=>value===request.score)?.[1] ?? request.score],
@@ -465,6 +467,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
     request.commentPresence !== 'any' && ['Private comment', request.commentPresence]
   ].filter(Boolean);
   const hasYearDraft = draftYear !== (request.creationYear === 'any' ? '' : request.creationYear);
+  const hasDayDraft = draftDay !== request.creationDay;
   const filterCount = appliedQuery.filter(([label])=>label!=='Search').length;
   const resultScope = page?.scopes?.find(scope=>scope.id===page.scope)?.label ?? page?.scope;
   const inventoryUnavailable = page?.manualFeedInventoryUnavailable === true;
@@ -521,6 +524,12 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
             <button type="submit">Apply year</button>
             {hasYearDraft && <small>Year draft not applied.</small>}
             <small>Suggestions are recorded Google creation years in this library; unknown dates are excluded when a year is set.</small>
+          </form>
+          <form onSubmit={event => { event.preventDefault(); changeContext({creationDay:draftDay}); }}>
+            <label>Google creation day (UTC)<input type="date" value={draftDay} onChange={event => setDraftDay(event.target.value)} /></label>
+            <button type="submit">Apply day</button>
+            {hasDayDraft && <small>Day draft not applied.</small>}
+            <small>Year and day filters both apply. The day filter needs a recorded timestamp with a timezone; a date is a clue, not proof of photo identity.</small>
           </form>
           <label>Added to Lumina year (UTC)<select aria-label="Added to Lumina year (UTC)" value={request.addedYear} onChange={event => changeContext({addedYear:event.target.value})}>
             <option value="any">Any year</option><option value="unknown">Unknown / invalid or unsupported date</option>
@@ -588,11 +597,12 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
         </details>
       </details>
     </div>
-    {(appliedQuery.length > 0 || draftQuery !== '' || hasYearDraft) && <div className="gallery-active-query" aria-label="Applied gallery query">
+    {(appliedQuery.length > 0 || draftQuery !== '' || hasYearDraft || hasDayDraft) && <div className="gallery-active-query" aria-label="Applied gallery query">
       <div>{appliedQuery.map(([label,value])=><span key={label}>{label}: {value}</span>)}
         {draftQuery !== request.q && <small>Search draft not applied.</small>}
-        {hasYearDraft && <small>Year draft not applied.</small>}</div>
-      <button onClick={() => { setDraftQuery(''); setDraftYear(''); changeContext(defaultQuery); }}>Reset search and filters</button>
+        {hasYearDraft && <small>Year draft not applied.</small>}
+        {hasDayDraft && <small>Day draft not applied.</small>}</div>
+      <button onClick={() => { setDraftQuery(''); setDraftYear(''); setDraftDay(''); changeContext(defaultQuery); }}>Reset search and filters</button>
     </div>}
     <section className="gallery-selection" aria-label="Temporary image selection">
       <div className="gallery-selection-toolbar">
