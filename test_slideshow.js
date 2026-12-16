@@ -8478,13 +8478,18 @@ async function runManualCreateRetryRecovery(browser) {
   const google={id:'retry-google',url:'/api/google-photos/media/retry-google?w=2560',title:'Retry Google',loved:true};
   const fixture=await createFixture(landscapePhotos(),{manualFeeds:true,googlePhotos:[google],observeActivePhoto:true});
   const context=await browser.newContext({viewport:{width:375,height:800}}), page=await context.newPage();
-  const bodies=[]; let held=null;
+  const bodies=[]; let held=null, nextConflict=null, realNameConflict=null;
   const createRoute=async route=>{
     if (route.request().method() !== 'POST') return route.continue();
     bodies.push(route.request().postData());
+    if (nextConflict) {
+      const code=nextConflict; nextConflict=null;
+      return route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({code})});
+    }
     const response=await route.fetch();
     if (bodies.length===1) return route.fulfill({status:503,contentType:'application/json',body:'{"error":"synthetic lost acknowledgement"}'});
-    if (bodies.length===2) { held={route,response}; return; }
+    if (bodies.length===3) { held={route,response}; return; }
+    if (bodies.length===5) realNameConflict=response.status();
     return route.fulfill({response});
   };
   const openGallery=async()=>{
@@ -8566,6 +8571,12 @@ async function runManualCreateRetryRecovery(browser) {
     await expect(creator).toContainText('Saved retry opened. No save was sent.');
     assert.equal(bodies.length,1,'opening a saved retry never sends a create');
 
+    nextConflict='name-conflict';
+    await creator.getByRole('button',{name:'Retry exact save'}).click();
+    await expect(creator.getByRole('alert')).toContainText('Save not confirmed');
+    assert.equal(bodies.length,2,'a conflict on a retry cannot confirm the earlier outcome');
+    assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,1);
+
     await creator.getByRole('button',{name:'Retry exact save'}).click();
     await expect.poll(()=>Boolean(held),{timeout:15000}).toBe(true);
     await gallery.getByRole('button',{name:'Gallery',exact:true}).click();
@@ -8581,12 +8592,38 @@ async function runManualCreateRetryRecovery(browser) {
     await creator.getByRole('button',{name:'Open saved create retry'}).click();
     await creator.getByRole('button',{name:'Retry exact save'}).click();
     await expect(creator).toContainText('Retry fixture saved with playback disabled');
-    assert.equal(bodies.length,3);
-    assert.equal(bodies[1],bodies[0]); assert.equal(bodies[2],bodies[0]);
+    assert.equal(bodies.length,4);
+    assert.equal(bodies[1],bodies[0]); assert.equal(bodies[2],bodies[0]); assert.equal(bodies[3],bodies[0]);
     assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,1);
     assert.equal(await page.evaluate(()=>sessionStorage.getItem('lumina.manualFeedCreateRetry.v1')),saved);
     await creator.getByRole('button',{name:'Clear saved create retry'}).click();
     assert.equal(await page.evaluate(()=>sessionStorage.getItem('lumina.manualFeedCreateRetry.v1')),null);
+
+    await gallery.getByRole('button',{name:'Back to photos'}).click();
+    await gallery.getByLabel('Library').selectOption('google-cache');
+    await gallery.getByRole('checkbox',{name:'Select Retry Google',exact:true}).check();
+    await gallery.getByRole('button',{name:'Review selection'}).click();
+    await creator.getByLabel('Feed name').fill('Retry fixture');
+    await creator.getByRole('button',{name:'Preview manual feed',exact:true}).click();
+    await creator.getByRole('button',{name:'Save manual feed'}).click();
+    await expect(creator.getByRole('alert')).toContainText('That name was taken. Choose another.');
+    assert.equal(realNameConflict,409,'the real fixture server must refuse the duplicate name');
+    assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,1);
+    await expect(gallery.getByRole('list',{name:'Selected observations'})).toContainText('Retry Google');
+    await expect(creator.getByRole('button',{name:'Preview manual feed',exact:true})).toBeEnabled();
+    await creator.getByLabel('Feed name').fill('Retry fixture two');
+    await creator.getByRole('button',{name:'Preview manual feed',exact:true}).click();
+    await creator.getByRole('button',{name:'Save manual feed'}).click();
+    await expect(creator).toContainText('Retry fixture two saved with playback disabled');
+    assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,2);
+
+    await creator.getByLabel('Feed name').fill('Source conflict fixture');
+    await creator.getByRole('button',{name:'Preview manual feed',exact:true}).click();
+    nextConflict='unresolved-members';
+    await creator.getByRole('button',{name:'Save manual feed'}).click();
+    await expect(creator.getByRole('alert')).toContainText('Photo references changed. Check them and preview again.');
+    await expect(gallery.getByRole('list',{name:'Selected observations'})).toContainText('Retry Google');
+    assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,2);
 
     await page.unroute('**/api/admin/manual-feeds',createRoute);
     await page.evaluate(value=>sessionStorage.setItem('lumina.manualFeedCreateRetry.v1',value),saved);
