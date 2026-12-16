@@ -229,6 +229,7 @@ const buildWeatherResponse = buildWeatherDataSnapshot;
  *   port: number,
  *   dispatchCommand?: (command: Record<string, any>, env?: {protectPoolBatch?: boolean}) => Promise<DispatchResult | null>,
  *   readPhotoCuration?: (url: string, recovery?: boolean) => Record<string, unknown>,
+ *   readLocalPoolExport?: (includePrivateComments: boolean) => string,
  *   readPhotoComment?: (photo: Record<string, unknown>) => {key: string, comment: string},
  *   readPhotoCommentForReview?: (photo: Record<string, unknown>) => {key: string, comment: string, precondition: string},
  *   readPhotoCommentKeysForReview?: () => Set<string>,
@@ -299,6 +300,7 @@ module.exports = function configureRoutes({
   dispatchCommand,
   broadcastStateSync,
   statePublisher,
+  readLocalPoolExport = /** @type {((includePrivateComments:boolean)=>string)|undefined} */ (undefined),
   readPhotoComment,
   readPhotoCommentForReview,
   readPhotoCommentKeysForReview,
@@ -972,6 +974,23 @@ module.exports = function configureRoutes({
     status: 500,
     error: 'Failed to save environment settings'
   }));
+
+  // Explicit private download of the saved local-pool portion, never a full backup.
+  app.post('/api/admin/local-pools/export', (/** @type {any} */ req, /** @type {any} */ res) => {
+    res.setHeader('Cache-Control','no-store');
+    if (!isObject(req.body) || Object.keys(req.body).length !== 1
+      || typeof req.body.includePrivateComments !== 'boolean') {
+      return sendError(res,400,'Choose whether to include separate private photo notes.');
+    }
+    if (typeof readLocalPoolExport !== 'function') return sendError(res,503,'Local pool export unavailable.');
+    try {
+      const body=readLocalPoolExport(req.body.includePrivateComments);
+      if (typeof body !== 'string' || !body) throw new Error('Export unavailable.');
+      res.setHeader('X-Lumina-Export','local-pools-v1');
+      res.setHeader('Content-Disposition','attachment; filename="lumina-local-pools.json"');
+      return res.type('application/json').send(body);
+    } catch { return sendError(res,503,'Local pool export unavailable.'); }
+  });
 
   app.get('/api/environment/history/export', createAsyncRoute(
     async (req, res) => {

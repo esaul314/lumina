@@ -5711,3 +5711,13 @@ test('HTTP state negotiates gzip without changing state or commands', async () =
     await new Promise(resolve => application.server.close(resolve));
   }
 });
+
+test('local pool export uses the application collection owner', () => {
+  const calls=[];
+  const h=appFixture('test',{curationCodec:{exportLocalPoolMetadata:options=>{calls.push(options);return 'synthetic-export';}}});
+  h.exports.createApplication();
+  assert.equal(h.captured.routes.readLocalPoolExport(false),'synthetic-export');
+  assert.equal(h.captured.routes.readLocalPoolExport(true),'synthetic-export');
+  assert.deepEqual(calls.map(call=>call.includePrivateComments),[false,true]);
+  assert.ok(calls.every(call=>call.jsonPath===path.join(__dirname,'../curated_collections.json')));
+});
