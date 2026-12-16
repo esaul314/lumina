@@ -97,3 +97,10 @@ test('creation-day query stays in a POST body and requires an echoed filter', ()
   assert.throws(()=>readGalleryQuery(response,dated),/creation.day/i);
   assert.doesNotThrow(()=>readGalleryQuery({...response,creationDay:'2026-09-10'},dated));
 });
+
+test('missing-file slideshow filter requires the server to acknowledge it', () => {
+  const focused={...request,scope:'google-cache',localFile:'missing',inSlideshow:'only'};
+  const result={...response,scope:'google-cache',localFile:'missing',unavailableLocalFiles:0};
+  assert.throws(()=>readGalleryQuery(result,focused),/slideshow/i);
+  assert.doesNotThrow(()=>readGalleryQuery({...result,inSlideshow:'only'},focused));
+});
