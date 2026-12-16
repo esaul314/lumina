@@ -6557,7 +6557,7 @@ const galleryCases = [
     const dayRequests=[];
     remote.on('request', request=>{
       if (request.method() !== 'POST' || !new URL(request.url()).pathname.endsWith('/api/admin/permanent-gallery')) return;
-      const body=request.postDataJSON();if (body?.creationDay) dayRequests.push({day:body.creationDay,url:request.url()});
+      const body=request.postDataJSON();if (body?.creationDay) dayRequests.push({day:body.creationDay,url:request.url(),inSlideshow:body.inSlideshow});
     });
     await remote.route('**/api/google-photos/**', route => {
       mediaRequests++;
@@ -6586,6 +6586,18 @@ const galleryCases = [
       await expect(pendingDetail.locator('.gallery-media img')).toHaveCount(0);
       assert.equal(mediaRequests,requestsAtResult,'A pending source decision cannot trigger a load');
       await gallery.getByRole('button',{name:'Back to Gallery'}).click();
+      const slideshowUrl='/api/google-photos/media/fixture-missing?w=2560&h=1440';
+      fixture.state.photosList=[...fixture.state.photosList,{url:slideshowUrl}];
+      await gallery.getByRole('checkbox',{name:'Only items in the slideshow list'}).check();
+      await expect(gallery.locator('.gallery-results-heading')).toContainText('1 matching');
+      await expect(gallery.getByRole('button',{name:'Open Outside fixture',exact:true})).toHaveCount(0);
+      await expect(gallery.getByText('Exact URL matches in the slideshow list', {exact:false})).toBeVisible();
+      fixture.state.photosList=fixture.state.photosList.filter(photo=>photo.url!==slideshowUrl);
+      await gallery.getByRole('button',{name:'Refresh collection'}).click();
+      await expect(gallery.locator('.gallery-results-heading')).toContainText('0 matching');
+      fixture.state.photosList=[...fixture.state.photosList,{url:slideshowUrl}];
+      await gallery.getByRole('button',{name:'Refresh collection'}).click();
+      await expect(gallery.locator('.gallery-results-heading')).toContainText('1 matching');
       await expect(gallery.getByText('1 local file check was unavailable', {exact:false})).toBeVisible();
       await expect(gallery.getByText('Google creation (UTC): 2026-09-10', {exact:false})).toBeVisible();
       await gallery.getByLabel('Google creation day (UTC)').fill('2026-09-11');
@@ -6597,7 +6609,7 @@ const galleryCases = [
       await expect(gallery.locator('.gallery-results-heading')).toContainText('1 matching');
       await expect(gallery.getByRole('button',{name:'Open Missing fixture',exact:true})).toBeVisible();
       assert.deepEqual(dayRequests.map(item=>item.day),['2026-09-11','2026-09-10']);
-      assert(dayRequests.every(item=>!item.url.includes('2026-09-')),'exact day is not in the request URL');
+      assert(dayRequests.every(item=>!item.url.includes('2026-09-') && item.inSlideshow==='only'),'day stays private and slideshow filter remains applied');
       await expect(gallery.getByRole('button',{name:'Open Present fixture',exact:true})).toHaveCount(0);
       await expect(gallery.getByRole('button',{name:'Open Unchecked fixture',exact:true})).toHaveCount(0);
       await expect(gallery.locator('.permanent-gallery-grid img')).toHaveCount(0);
@@ -6627,10 +6639,11 @@ const galleryCases = [
     googlePhotos: [
       {id:'fixture-missing',url:'/api/google-photos/media/fixture-missing?w=2560&h=1440',title:'Missing fixture',source:'google_photos',createTime:'2026-09-10T12:00:00Z'},
       {id:'fixture-present',url:'/api/google-photos/media/fixture-present?w=2560&h=1440',title:'Present fixture',source:'google_photos'},
+      {id:'fixture-outside',url:'/api/google-photos/media/fixture-outside?w=2560&h=1440',title:'Outside fixture',source:'google_photos',createTime:'2026-09-10T12:00:00Z'},
       {id:'fixture-pending',url:'/api/google-photos/media/fixture-pending?w=2560&h=1440',title:'Pending fixture',source:'google_photos',__luminaGoogleSourceUndoV1:{}},
       {id:'fixture-unknown',url:'/api/google-photos/media/fixture-unknown?w=2560&h=1440',title:'Unchecked fixture',source:'google_photos'}
     ],
-    reviewFixture: { service: { inspectLocalMedia: id => ['fixture-missing','fixture-pending'].includes(id) ? 'missing' : id === 'fixture-present' ? 'nonempty' : 'unavailable' } }
+    reviewFixture: { service: { inspectLocalMedia: id => ['fixture-missing','fixture-pending','fixture-outside'].includes(id) ? 'missing' : id === 'fixture-present' ? 'nonempty' : 'unavailable' } }
   }],
   ['stalled local-cache preview releases feed controls for retry', async ({page,fixture}) => {
     const id='11111111-1111-4111-8111-111111111111', requestId='22222222-2222-4222-8222-222222222222';

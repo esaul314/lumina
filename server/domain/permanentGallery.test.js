@@ -1364,6 +1364,12 @@ test('missing local Google cache filter is explicit, read-only and distinguishes
     const clientSource = fs.readFileSync(path.join(__dirname, '../../client/src/state/permanentGallery.js'), 'utf8');
     const { readPermanentGallery, readGalleryQuery, readGallerySelectionPreview } = await import('data:text/javascript,' + encodeURIComponent(clientSource));
     assert.equal(readGalleryQuery(readPermanentGallery(body), query), body);
+    state.photosList=[{url:rows[0].url}];
+    const focusedQuery=galleryPageRequest({scope:'google-cache',localFile:'missing',inSlideshow:'only'});
+    const focused=await fetch(base+'?scope=google-cache&localFile=missing&inSlideshow=only');
+    assert.equal(focused.status,200);const focusedBody=await focused.json();
+    assert.equal(focusedBody.inSlideshow,'only');assert.equal(focusedBody.matching,1);
+    assert.equal(readGalleryQuery(readPermanentGallery(focusedBody),focusedQuery),focusedBody);
     assert.throws(() => readGalleryQuery({ ...body, localFile: undefined }, query), /Local cache status/);
     assert.throws(() => readGalleryQuery({ ...body, unavailableLocalFiles: -1 }, query), /Local cache status/);
     assert(yieldedAfter > 0 && yieldedAfter < rows.length, 'File inspection yields to the event loop');
@@ -1374,4 +1380,23 @@ test('missing local Google cache filter is explicit, read-only and distinguishes
     assert.throws(() => readGallerySelectionPreview({...selected, unavailableLocalFiles: undefined}, {scope:'google-cache',localFile:'missing'}), /unavailable/);
     const invalid = await fetch(base + '?scope=local%3AA&localFile=missing'); assert.equal(invalid.status, 400);
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+});
+
+test('missing Google cache can be narrowed to exact URLs in a slideshow observation', () => {
+  const query=galleryPageRequest({scope:'google-cache',localFile:'missing',inSlideshow:'only'});
+  assert.equal(query.inSlideshow,'only');
+  assert.equal(galleryPageRequest({scope:'google-cache',inSlideshow:'only'}),null);
+  assert.equal(galleryPageRequest({scope:'local:A',localFile:'missing',inSlideshow:'only'}),null);
+  assert.equal(galleryPageRequest({scope:'google-cache',localFile:'missing',inSlideshow:'other'}),null);
+  const a={id:'a',url:'/api/google-photos/media/a?w=2560',source:'google_photos',createTime:'2026-09-10T12:00:00Z'};
+  const b={id:'b',url:'/api/google-photos/media/b?w=2560',source:'google_photos',createTime:'2026-09-10T12:00:00Z'};
+  const c={id:'c',url:'/api/google-photos/media/c?w=2560',source:'google_photos'};
+  const input={...query,collections:{},googlePhotos:[a,b,c],playbackPhotos:[{url:a.url},{url:b.url+'&variant=1'}],
+    localMediaStatuses:new Map([[a.url,'missing'],[b.url,'missing'],[c.url,'missing']])};
+  const page=projectPermanentGallery(input);
+  assert.equal(page.inSlideshow,'only');assert.equal(page.total,3);assert.equal(page.matching,1);
+  assert.deepEqual(page.photos.map(photo=>photo.url),[a.url]);
+  assert.equal(projectPermanentGallery({...input,creationDay:'2026-09-11'}).matching,0);
+  assert.equal(projectPermanentGallery({...input,playbackPhotos:[]}).matching,0);
+  assert.throws(()=>projectPermanentGallery({...input,playbackPhotos:null}),/slideshow.*unavailable/i);
 });
