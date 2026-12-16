@@ -6560,8 +6560,12 @@ const galleryCases = [
       const gallery=remote.locator('.permanent-gallery');
       await gallery.getByLabel('Library',{exact:true}).selectOption('google-cache');
       await expect(gallery.getByRole('button',{name:'Open Missing fixture',exact:true})).toBeVisible();
+      await gallery.getByText('More options',{exact:true}).click();
+      await gallery.getByRole('button',{name:'Preview all matching images'}).click();
+      await expect(gallery.getByRole('region',{name:'Matching image preview'})).toBeVisible();
       await openGalleryFilters(gallery);
       await gallery.getByLabel('Local cache file',{exact:true}).selectOption('missing');
+      await expect(gallery.getByRole('region',{name:'Matching image preview'})).toHaveCount(0);
       await expect(gallery.getByText('Known Google cache rows with a missing or empty local file', {exact:false})).toBeVisible();
       const requestsAtResult = mediaRequests;
       await expect(gallery.getByText('1 local file check was unavailable', {exact:false})).toBeVisible();
