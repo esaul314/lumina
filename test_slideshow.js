@@ -6547,6 +6547,45 @@ const unavailableSavedFeedCase = ['unavailable saved feed explains how to check 
 
 const galleryCases = [
   unavailableSavedFeedCase,
+  ['Google missing-local view avoids image fetch and exposes date clues', async ({ page, fixture }) => {
+    const remote = await page.context().newPage(); let mediaRequests = 0;
+    await remote.route('**/api/google-photos/**', route => {
+      mediaRequests++;
+      return route.fulfill({status:404, body:'fixture unavailable'});
+    });
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library',{exact:true}).selectOption('google-cache');
+      await expect(gallery.getByRole('button',{name:'Open Missing fixture',exact:true})).toBeVisible();
+      await openGalleryFilters(gallery);
+      await gallery.getByLabel('Local cache file',{exact:true}).selectOption('missing');
+      await expect(gallery.getByText('Known Google cache rows with a missing or empty local file', {exact:false})).toBeVisible();
+      const requestsAtResult = mediaRequests;
+      await expect(gallery.getByText('1 local file check was unavailable', {exact:false})).toBeVisible();
+      await expect(gallery.getByText('Google creation (UTC): 2026-09-10', {exact:false})).toBeVisible();
+      await expect(gallery.getByRole('button',{name:'Open Present fixture',exact:true})).toHaveCount(0);
+      await expect(gallery.getByRole('button',{name:'Open Unchecked fixture',exact:true})).toHaveCount(0);
+      await expect(gallery.locator('.permanent-gallery-grid img')).toHaveCount(0);
+      await expect(gallery.getByRole('button',{name:'Preview all matching images'})).toBeDisabled();
+      await gallery.getByRole('button',{name:'Open Missing fixture',exact:true}).click();
+      await expect(gallery.locator('.permanent-gallery-dialog img')).toHaveCount(0);
+      assert.equal(mediaRequests,requestsAtResult,'Missing-only view makes no image requests');
+      assert.equal(fixture.persistence.collections.length,0,'Reviewing missing files does not save photos');
+      await gallery.getByRole('button',{name:'Back to Gallery'}).click();
+      await gallery.getByLabel('Library',{exact:true}).selectOption('local:Fixture');
+      await expect(gallery.getByLabel('Local cache file',{exact:true})).toHaveCount(0);
+    } finally { await remote.close(); }
+  }, undefined, {
+    googlePhotos: [
+      {id:'fixture-missing',url:'/api/google-photos/media/fixture-missing?w=2560&h=1440',title:'Missing fixture',source:'google_photos',createTime:'2026-09-10T12:00:00Z'},
+      {id:'fixture-present',url:'/api/google-photos/media/fixture-present?w=2560&h=1440',title:'Present fixture',source:'google_photos'},
+      {id:'fixture-unknown',url:'/api/google-photos/media/fixture-unknown?w=2560&h=1440',title:'Unchecked fixture',source:'google_photos'}
+    ],
+    reviewFixture: { service: { inspectLocalMedia: id => id === 'fixture-missing' ? 'missing' : id === 'fixture-present' ? 'nonempty' : 'unavailable' } }
+  }],
   ['stalled local-cache preview releases feed controls for retry', async ({page,fixture}) => {
     const id='11111111-1111-4111-8111-111111111111', requestId='22222222-2222-4222-8222-222222222222';
     fixture.manualDb.prepare('INSERT INTO manual_feeds (id,name,name_key,request_id,request_hash,playback_enabled) VALUES (?,?,?,?,?,0)')
@@ -16054,8 +16093,9 @@ async function main() {
       await withFixture(browser,run,photos,options); console.log(`PASS: ${name}`); return;
     }
     if (process.env.LUMINA_TEST_ONLY_GALLERY_UNAVAILABLE === '1') {
-      const [name,run,photos,options]=unavailableSavedFeedCase;
-      await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);return;
+      const selected=[unavailableSavedFeedCase, galleryCases.find(([name])=>name.startsWith('Google missing-local view'))];
+      for (const [name,run,photos,options] of selected) { await withFixture(browser,run,photos,options); console.log(`PASS: ${name}`); }
+      return;
     }
     if (process.env.LUMINA_TEST_ONLY_GOOGLE_RECOVER_ONE === '1') {
       const [name,run,photos,options]=galleryCases.find(([label])=>label==='Google recovery reviews selections without adding unfamiliar images');

@@ -1074,6 +1074,22 @@ module.exports = function configureRoutes({
     }
   });
 
+  // Yield between small local-file batches; no provider or media bytes are read.
+  const observeGoogleLocalFiles = async (items, res) => {
+    const statuses = new Map();
+    for (let index = 0; index < items.length; index++) {
+      if (res.destroyed) return null;
+      const item = items[index];
+      if (!statuses.has(item.url)) {
+        let status;
+        try { status = googlePhotos.inspectLocalMedia(item.id); } catch { status = 'unavailable'; }
+        statuses.set(item.url, status === 'missing' || status === 'nonempty' ? status : 'unavailable');
+      }
+      if ((index + 1) % 64 === 0) await new Promise(resolve => setImmediate(resolve));
+    }
+    return res.destroyed ? null : statuses;
+  };
+
   // ponytail: both views use the same projection; selection is one bounded observation.
   const galleryRoute = (selection, privateSearch = false) => createAsyncRoute(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -1103,15 +1119,22 @@ module.exports = function configureRoutes({
         }
       } catch { return sendError(res, 503, 'Private comment search unavailable.'); }
     }
+    const googleRows = googlePhotos.getCachedMediaItems({ readOnly: true, includeUnavailable: true, preserveMembership: true });
+    if (paging.localFile === 'missing' && typeof googlePhotos.inspectLocalMedia !== 'function') {
+      return sendError(res, 503, 'Local Google cache check unavailable.');
+    }
+    const localMediaStatuses = paging.localFile === 'missing' ? await observeGoogleLocalFiles(googleRows, res) : undefined;
+    if (paging.localFile === 'missing' && !localMediaStatuses) return;
     const result = projectPermanentGallery({ collections, commentKeys, privateCommentEntries, privateCrawlSearch:crawlSearch,
-      googlePhotos: googlePhotos.getCachedMediaItems({ readOnly: true, includeUnavailable: true, preserveMembership: true }),
+      googlePhotos: googleRows, localMediaStatuses,
       manualGallery: typeof readManualGallery === 'function' ? readManualGallery(paging.scope) : undefined,
       playbackPhotos: state.photosList, excludedKeywords: state.excludedKeywords, ...paging, ...(selection ? {page: 1, pageSize: 200} : {}) });
     if (selection && result.status !== 'available') return sendError(res, 409, 'Library unavailable for selection.');
     if (selection && result.matching > 200) return sendError(res, 409, 'More than 200 matches; narrow the query.');
     const response = commentSearch ? {...result, privateCommentSearch:true}
       : crawlSearch ? {...result, privateCrawlSearch:true} : result;
-    return res.json(selection ? { ...response, capability: 'bounded-gallery-observation-v1' } : response);
+    const checked = localMediaStatuses ? {...response, unavailableLocalFiles: [...localMediaStatuses.values()].filter(status => status === 'unavailable').length} : response;
+    return res.json(selection ? { ...checked, capability: 'bounded-gallery-observation-v1' } : checked);
   }, (res, error) => privateSearch ? sendError(res, 503, 'Private search unavailable.')
     : sendError(res, 500, toErrorMessage(error)));
   app.get('/api/admin/permanent-gallery', galleryRoute(false));

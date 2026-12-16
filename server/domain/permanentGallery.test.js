@@ -1294,3 +1294,53 @@ test('curation decoder accepts only a recognized batch generation hint',async()=
     assert.equal(readCurationResult({...current,batchGuard:bad},url).batchGuard,undefined,'invalid hints do not authorize undo or block ordinary reads');
   assert.equal(readCurationResult(current,url).batchGuard,undefined,'older backends remain usable');
 });
+
+test('missing local Google cache filter is explicit, read-only and distinguishes unchecked files', async () => {
+  const query = galleryPageRequest({ scope: 'google-cache', localFile: 'missing' });
+  assert.equal(query.localFile, 'missing');
+  assert.equal(galleryPageRequest({ scope: 'local:A', localFile: 'missing' }), null);
+  assert.equal(galleryPageRequest({ scope: 'google-cache', localFile: 'unknown' }), null);
+  const rows = Array.from({ length: 66 }, (_, index) => ({
+    id: `fixture-${index}`, url: `/api/google-photos/media/fixture-${index}?w=2560&h=1440`,
+    title: 'Fixture photo', source: 'google_photos', createTime: '2026-09-10T12:00:00Z', secret: 'PRIVATE'
+  }));
+  const filename = path.join(__dirname, '../routes.js'), module = { exports: {} }, nativeRequire = createRequire(filename);
+  let inspected = 0, yieldedAfter = null;
+  const google = {
+    getCachedMediaItems: options => { assert.deepEqual(options, { readOnly: true, includeUnavailable: true, preserveMembership: true }); return rows; },
+    inspectLocalMedia: id => {
+      inspected++;
+      if (inspected === 1) setImmediate(() => { yieldedAfter = inspected; });
+      return id === 'fixture-0' ? 'missing' : id === 'fixture-1' ? 'unavailable' : 'nonempty';
+    }
+  };
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['module', 'require'], { filename })(module,
+    name => name === './services/googlePhotos.js' ? google : name === './services/weather.js' ? {} : nativeRequire(name));
+  const app = require('express')(), state = { currentCategory: 'A', photosList: [], excludedKeywords: [] }, collections = {};
+  module.exports({ app, state, collections, getWeatherData: () => null, setWeatherData: () => assert.fail(),
+    io: { emit: () => assert.fail('no broadcast') }, port: 0, dispatchCommand: () => assert.fail('no write') });
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await new Promise(resolve => server.once('listening', resolve));
+    const base = `http://127.0.0.1:${server.address().port}/api/admin/permanent-gallery`;
+    const ordinary = await fetch(base + '?scope=google-cache'); assert.equal(ordinary.status, 200); assert.equal(inspected, 0);
+    const response = await fetch(base + '?scope=google-cache&localFile=missing');
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.localFile, 'missing'); assert.equal(body.total, 66); assert.equal(body.matching, 1);
+    assert.equal(body.unavailableLocalFiles, 1); assert.equal(body.photos[0].capturedAt, '2026-09-10T12:00:00.000Z');
+    assert(!JSON.stringify(body).includes('PRIVATE'));
+    const clientSource = fs.readFileSync(path.join(__dirname, '../../client/src/state/permanentGallery.js'), 'utf8');
+    const { readPermanentGallery, readGalleryQuery, readGallerySelectionPreview } = await import('data:text/javascript,' + encodeURIComponent(clientSource));
+    assert.equal(readGalleryQuery(readPermanentGallery(body), query), body);
+    assert.throws(() => readGalleryQuery({ ...body, localFile: undefined }, query), /Local cache status/);
+    assert.throws(() => readGalleryQuery({ ...body, unavailableLocalFiles: -1 }, query), /Local cache status/);
+    assert(yieldedAfter > 0 && yieldedAfter < rows.length, 'File inspection yields to the event loop');
+    const selection = await fetch(base.replace('/permanent-gallery', '/permanent-gallery-selection') + '?scope=google-cache&localFile=missing');
+    assert.equal(selection.status, 200); const selected = await selection.json();
+    assert.equal(selected.capability, 'bounded-gallery-observation-v1'); assert.equal(selected.matching, 1); assert.equal(selected.localFile, 'missing');
+    assert.equal(readGallerySelectionPreview(selected, {scope:'google-cache',localFile:'missing'}), selected);
+    assert.throws(() => readGallerySelectionPreview({...selected, unavailableLocalFiles: undefined}, {scope:'google-cache',localFile:'missing'}), /unavailable/);
+    const invalid = await fetch(base + '?scope=local%3AA&localFile=missing'); assert.equal(invalid.status, 400);
+  } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+});
