@@ -11174,6 +11174,7 @@ async function runGalleryThumbnails(browser) {
       await v.click();
       const inspector=remote.getByRole('dialog',{name:'Collection image inspector'});
       await expect(inspector.locator('img')).toHaveAttribute('src',original('variant'));
+      await expect(inspector.getByRole('link',{name:'Open Wallhaven photo page (new tab)'})).toHaveCount(0);
       await expect.poll(()=>requests.includes(original('variant'))).toBe(true);
       await inspector.getByRole('button',{name:'Back to Gallery',exact:true}).click();
       await gallery.getByRole('checkbox',{name:'Select Wall PNG',exact:true}).check();
@@ -11181,6 +11182,14 @@ async function runGalleryThumbnails(browser) {
       await wallVariant.click();
       await expect(inspector.locator('img')).toHaveAttribute('src',wallPng);
       await expect.poll(()=>requests.includes(wallPng)).toBe(true);
+      await inspector.getByText('Image details',{exact:true}).click();
+      const sourcePage=inspector.getByRole('link',{name:'Open Wallhaven photo page (new tab)'});
+      await expect(sourcePage).toHaveAttribute('href','https://wallhaven.cc/w/gh1234');
+      await expect(sourcePage).toHaveAttribute('target','_blank');
+      await expect(sourcePage).toHaveAttribute('rel','noopener noreferrer');
+      await expect(inspector).toContainText('derived from the saved image link');
+      await sourcePage.focus();await sourcePage.press('ArrowRight');
+      await expect(inspector.getByRole('heading')).toContainText('Wall PNG');
       await inspector.getByRole('button',{name:'Back to Gallery',exact:true}).click();
       recover=true;await openGalleryOptions(gallery);
       await gallery.getByRole('button',{name:'Refresh collection',exact:true}).click();
