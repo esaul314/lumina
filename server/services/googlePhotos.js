@@ -1004,7 +1004,7 @@ const readPickerSyncCache = () => {
   const bytes = readBoundedRegularFile(CACHE_PATH,{fsImpl:fs,maxBytes,allowMissing:true});
   const rows = bytes === null ? [] : JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes));
   if (!Array.isArray(rows)) throw new Error('Invalid photo cache');
-  return rows;
+  return {bytes,rows};
 };
 
 /**
@@ -1032,8 +1032,10 @@ const readPickerSyncCache = () => {
  *
  * Default sync reads a stable regular cache index before any cache write. A
  * missing index is an empty observation; invalid UTF-8, JSON or top-level shape
- * rejects instead of silently replacing it. The legacy reader can still normalize
- * individual rows; this is not a universal raw-metadata preservation guarantee.
+ * rejects instead of silently replacing it. The same observation supplies the
+ * legacy projection and is rechecked before publication; this is not an atomic
+ * fence against independent writers. Individual rows may still be normalized,
+ * so this is not a universal raw-metadata preservation guarantee.
  * Automatic cleanup removes only canonical JPGs whose IDs were present in the
  * pre-sync projected cache and dropped from the retained set. Files already
  * unindexed are preserved, so they may occupy disk until deliberately managed.
@@ -1103,7 +1105,8 @@ async function syncGoogleAlbum(sessionId, {
         throw new Error('Manual feed reference inventory unavailable.');
       }
       const referencedIds = new Set(manualSync ? inventory.googleIds : []);
-      const rawItems = defaultCache ? readPickerSyncCache() : [];
+      const observedCache = defaultCache ? readPickerSyncCache() : null;
+      const rawItems = observedCache?.rows ?? [];
       let protectedIds = referencedIds;
       if (readReviewProtectedIds !== undefined) {
         if (!manualSync || typeof readReviewProtectedIds !== 'function') throw new Error('Review owner unavailable.');
@@ -1119,7 +1122,8 @@ async function syncGoogleAlbum(sessionId, {
         protectedIds = new Set([...protectedIds,...aliases]);
       }
       const partition = manualSync ? partitionManualSync(rawItems, selectedIds) : null;
-      const cachedItems = partition ? partition.active : readCache();
+      const cachedItems = partition ? partition.active
+        : observedCache ? projectCachedMediaItems(rawItems) : readCache();
       const existingById = new Map(cachedItems.map((item) => [item.id, item]));
 
       const syncedItems = [];
@@ -1140,6 +1144,13 @@ async function syncGoogleAlbum(sessionId, {
       const retained = applyPoolPolicy(now, poolPolicy,
         photo => hasGoogleSourceUndo(photo) || (typeof photo?.id === 'string' && protectedIds.has(photo.id)))(mergedItems);
       const cachedItemsToKeep = partition ? [...retained, ...partition.preserved] : retained;
+      if (observedCache) {
+        // ponytail: reject an observed change, without claiming cross-process CAS.
+        const before = observedCache.bytes, after = readPickerSyncCache().bytes;
+        if (before === null ? after !== null : after === null || !before.equals(after)) {
+          throw new Error('Photo cache changed; sync not confirmed.');
+        }
+      }
       writeCache(cachedItemsToKeep);
       console.log(
         'Google Photos Service: Picker sync: '
@@ -2751,6 +2762,21 @@ const downloadSyncMediaItems = async (items, priorityIds = new Set(), { preserve
   }
 };
 
+/** Project already-observed rows without another file read or write.
+ * @param {any} rawItems
+ * @param {{includeUnavailable?:boolean,preserveMembership?:boolean}} [options]
+ */
+function projectCachedMediaItems(rawItems, { includeUnavailable = false, preserveMembership = false } = {}) {
+  return dedupeMediaItemsById(rawItems
+    .map(/** @param {Parameters<typeof normalizeCachedMediaItem>[0]} item */ item => {
+      const normalized = normalizeCachedMediaItem(item);
+      // Gallery-only read projection; default repair/playback normalization is unchanged.
+      return normalized && preserveMembership ? { ...normalized, loved: item?.loved } : normalized;
+    })
+    .filter(Boolean)
+    .filter(item => includeUnavailable || isUsableCachedMediaItem(item)));
+}
+
 /**
  * Read and normalize the persistent Google Photos cache for rendering.
  *
@@ -2776,14 +2802,7 @@ const downloadSyncMediaItems = async (items, priorityIds = new Set(), { preserve
  */
 function getCachedMediaItems({ readOnly = false, includeUnavailable = false, preserveMembership = false } = {}) {
   const rawItems = readCachedMediaItemsRaw();
-  const normalizedItems = dedupeMediaItemsById(rawItems
-    .map(/** @param {Parameters<typeof normalizeCachedMediaItem>[0]} item */ item => {
-      const normalized = normalizeCachedMediaItem(item);
-      // Gallery-only read projection; default repair/playback normalization is unchanged.
-      return normalized && readOnly && preserveMembership ? { ...normalized, loved: item?.loved } : normalized;
-    })
-    .filter(Boolean)
-    .filter(item => includeUnavailable || isUsableCachedMediaItem(item)));
+  const normalizedItems = projectCachedMediaItems(rawItems, {includeUnavailable, preserveMembership:readOnly && preserveMembership});
 
   if (!readOnly && JSON.stringify(rawItems) !== JSON.stringify(normalizedItems) && process.env.NODE_ENV !== 'test') {
     writeCachedMediaItems(normalizedItems);

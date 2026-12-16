@@ -1523,6 +1523,67 @@ for (const manualFeeds of [false,true]) {
   });
 }
 
+for (const manualFeeds of [false,true]) for (const replacement of ['malformed','valid','missing']) {
+  test(`cache index custody detects changed observation before publication (${replacement}, manual feeds=${manualFeeds})`,async t=>{
+    const changed=replacement==='missing' ? null : Buffer.from(replacement==='malformed' ? '{synthetic concurrent replacement'
+      : JSON.stringify([{id:'LATER',rating:9,googleBaseUrl:'https://lh3.googleusercontent.com/later'}]));
+    let cacheStats=0,injected=false,downloads=0;
+    const f=fixture(t,{manualFeeds,ioEffects:{lstatSync:(perform,file)=>{
+      const stat=perform();
+      if(file.endsWith('/google_photos_cache.json') && ++cacheStats===3) {
+        // Another writer acts just after the initial observation's final stat.
+        if(changed===null) fs.unlinkSync(file); else fs.writeFileSync(file,changed);
+        injected=true;
+      }
+      return stat;
+    }}});
+    fs.writeFileSync(f.cache,JSON.stringify([{id:'KEEP',rating:8,googleBaseUrl:'https://lh3.googleusercontent.com/keep'}]));
+    fs.writeFileSync(path.join(f.media,'KEEP.jpg'),bytes);
+    const failure=await f.syncGoogleAlbum('fixture-session',{
+      withReferenceInventory:emptyReferenceInventory,
+      ...(manualFeeds?{readReviewProtectedIds:()=>new Set()}:{}),
+      listMediaItems:async()=>({mediaItems:[]}),downloadMediaItems:async()=>{downloads++;}
+    }).then(()=>null,error=>error);
+    assert.equal(injected,true,'the fixture changed the file after the observed stat');
+    assert.ok(failure,'the changed observation must be rejected');
+    if(changed===null) assert.equal(fs.existsSync(f.cache),false,'the removed cache must not be recreated');
+    else assert.deepEqual(fs.readFileSync(f.cache),changed,'the later cache must not be replaced');
+    assert.deepEqual(fs.readFileSync(path.join(f.media,'KEEP.jpg')),bytes);
+    assert.equal(downloads,0);assert.equal(f.calls.length,0);
+    assert.equal(f.io.filter(([op])=>op==='renameSync').length,0,'no cache publication occurred');
+  });
+}
+
+for (const manualFeeds of [false,true]) {
+  test(`cache index custody detects a newly created index before publication (manual feeds=${manualFeeds})`,async t=>{
+    const created=Buffer.from(JSON.stringify([{id:'LATER',rating:9,googleBaseUrl:'https://lh3.googleusercontent.com/later'}]));
+    let missingStats=0,target='',armed=false,injected=false,downloads=0;
+    const f=fixture(t,{manualFeeds,ioEffects:{lstatSync:(perform,file)=>{
+      if(armed && file===path.dirname(target)) {
+        const parent=perform();fs.writeFileSync(target,created);armed=false;injected=true;return parent;
+      }
+      try {return perform();} catch(error) {
+        if(file.endsWith('/google_photos_cache.json') && error.code==='ENOENT') {
+          target=file;if(++missingStats===2) armed=true;
+        }
+        throw error;
+      }
+    }}});
+    fs.unlinkSync(f.cache);fs.writeFileSync(path.join(f.media,'ORPHAN.jpg'),bytes);
+    const failure=await f.syncGoogleAlbum('fixture-session',{
+      withReferenceInventory:emptyReferenceInventory,
+      ...(manualFeeds?{readReviewProtectedIds:()=>new Set()}:{}),
+      listMediaItems:async()=>({mediaItems:[]}),downloadMediaItems:async()=>{downloads++;}
+    }).then(()=>null,error=>error);
+    assert.equal(injected,true,'the fixture created an index after the missing observation');
+    assert.ok(failure,'the new index must be rejected before publication');
+    assert.deepEqual(fs.readFileSync(f.cache),created);
+    assert.deepEqual(fs.readFileSync(path.join(f.media,'ORPHAN.jpg')),bytes);
+    assert.equal(downloads,0);assert.equal(f.calls.length,0);
+    assert.equal(f.io.filter(([op])=>op==='renameSync').length,0,'no cache publication occurred');
+  });
+}
+
 test('cache index custody refuses malformed legacy cache before writing or cleanup',async t=>{
   for (const bad of [Buffer.from('{malformed'),Buffer.from('{}'),Buffer.from('["\xff"]','binary')]) {
     const f=fixture(t),orphan=path.join(f.media,'ORPHAN.jpg');
