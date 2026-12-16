@@ -89,8 +89,9 @@ async function executeRecrawlPass({
   if (updatedAny) {
     const taggedCollections = tagCrawlCollections(updatedCollections);
     withCrawlPublication(collections, taggedCollections, () => {
+      // ponytail: compare the old feeds and commit before publishing the candidate.
+      persistCollections({ ...collections, ...taggedCollections }, state, { previousCollections: collections });
       Object.assign(collections, taggedCollections);
-      persistCollections(collections, state);
     });
   }
 

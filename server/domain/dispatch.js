@@ -1,7 +1,7 @@
 // @ts-check
 
 const { randomUUID } = require('node:crypto');
-const { assertFallbackRevokeOnly, hasDurableDisplayPreference, hasDurableExclusions, hasDurableLayoutPreference, hasDurablePlaybackPreference, hasDurableVision } = require('./statePatch.js');
+const { assertFallbackRevokeOnly, hasDurableDisplayPreference, hasDurableExclusions, hasDurableLayoutPreference, hasDurableLocation, hasDurablePlaybackPreference, hasDurableVision } = require('./statePatch.js');
 const { reduceDomainCommand } = require('./reducer.js');
 const { patchCuratedRows } = require('./photoCuration.js');
 const { applyDomainState, buildDomainState, buildSnapshot, syncLegacySnapshot, publicPhoto, publicSnapshot } = require('./snapshot.js');
@@ -51,7 +51,8 @@ const PHOTO_EDIT_COMMANDS = new Set(['rate-photo', 'set-photo-crop', 'set-photo-
  * @property {(collections: CollectionsState, state: LegacyState) => unknown} persistCollections
  * @property {(collections: CollectionsState, state: LegacyState) => unknown} [persistPoolPolicy]
  * @property {(collections: CollectionsState, state: LegacyState) => unknown} [persistDisplayPreference]
- * @property {(collections: CollectionsState, state: LegacyState) => unknown} [persistPhotoMetadata]
+ * @property {(collections: CollectionsState, state: LegacyState, previousCollections?: CollectionsState, report?: {url:string,orientation?:unknown,width?:unknown,height?:unknown}) => unknown} [persistPhotoMetadata]
+ * @property {boolean} [commitPhotoMetadataBeforeApply] Use the synchronous metadata writer before publishing its local projection.
  * @property {(collections: CollectionsState, state: LegacyState) => unknown} [persistPhotoEdit]
  * @property {(collections: CollectionsState, state: LegacyState) => unknown} [commitPoolCreation] Synchronous strict writer.
  * @property {(collections: CollectionsState, state: LegacyState, previousCollections: CollectionsState) => unknown} [commitPoolDeletion] Synchronous strict writer.
@@ -279,6 +280,7 @@ function createDomainDispatcher({
   persistPoolPolicy = persistCollections,
   persistDisplayPreference = persistCollections,
   persistPhotoMetadata = persistCollections,
+  commitPhotoMetadataBeforeApply = false,
   persistPhotoEdit = persistCollections,
   commitPoolCreation,
   commitPoolDeletion,
@@ -371,7 +373,9 @@ function createDomainDispatcher({
   });
   const interpretPolicyEffects = withPersistence(persistPoolPolicy);
   const interpretDisplayEffects = withPersistence(persistDisplayPreference);
-  const interpretMetadataEffects = withPersistence(persistPhotoMetadata);
+  // Capture the pre-update arrays for the same existing snapshot writer.
+  /** @param {CollectionsState | undefined} previous @param {{url:string,orientation?:unknown,width?:unknown,height?:unknown} | undefined} report */
+  const interpretMetadataEffects = (previous, report) => withPersistence((next, current) => persistPhotoMetadata(next, current, previous, report));
   const interpretPhotoEditEffects = createEffectInterpreter({
     ...effectHandlers,
     persist: async () => { await persistPhotoEdit(collections, state); },
@@ -488,6 +492,30 @@ function createDomainDispatcher({
         return { reducerResult, snapshot, effectResults };
       }
     }
+    // The configured synchronous metadata writer can refuse a stale local view.
+    // Do that before publishing memory, so an identical retry cannot look saved.
+    if (commitPhotoMetadataBeforeApply
+      && (command.type === 'report-photo-metadata' || command.type === 'mark-photo-broken')
+      && reducerResult.effects.some(effect => effect.type === 'persist')) {
+      if (reducerResult.effects[0]?.type !== 'persist') throw new Error('Metadata persistence order is invalid.');
+      const previousCollections = { ...collections };
+      const candidateState = { ...state }, candidateCollections = { ...collections };
+      applyDomainState(candidateState, candidateCollections, reducerResult.nextState);
+      const report = command.type === 'report-photo-metadata' ? command.payload : undefined;
+      const written = persistPhotoMetadata(candidateCollections, candidateState, previousCollections, report);
+      if (written && typeof written === 'object' && 'then' in written) throw new Error('Metadata commit must be synchronous.');
+      // ponytail: keep playback effects, but do not publish an unconfirmed collection.
+      const applied = written === false ? { ...reducerResult, nextState: { ...reducerResult.nextState,
+        library: { ...reducerResult.nextState.library, collections: previousCollections } } } : reducerResult;
+      const snapshot = applyReducerResult(applied);
+      const effectResults = [
+        { effect: reducerResult.effects[0], value: undefined },
+        ...await interpretEffects(written === false ? [] : reducerResult.effects.slice(1))
+      ];
+      emitEvents(reducerResult.events);
+      if (written === false && command.type === 'mark-photo-broken') throw new Error('The photo broken status could not be confirmed.');
+      return { reducerResult: applied, snapshot, effectResults };
+    }
     const poolCommit = command.type === 'add-pool' ? commitPoolCreation : command.type === 'delete-pool' ? commitPoolDeletion : undefined;
     if (poolCommit) {
       if (reducerResult.effects[0]?.type !== 'persist') throw new Error('Pool change could not be confirmed.');
@@ -541,11 +569,13 @@ function createDomainDispatcher({
       .some(field => beforeVision[field] !== afterVision[field])) {
       state.visionSettingsRevision = (state.visionSettingsRevision || 0) + 1;
     }
+    const previousMetadata = command.type === 'report-photo-metadata' || command.type === 'mark-photo-broken' ? {...collections} : undefined;
+    const metadataReport = command.type === 'report-photo-metadata' ? command.payload : undefined;
     const snapshot = applyReducerResult(reducerResult);
     const interpret = (command.type === 'set-pool-policy' || command.type === 'set-pool-keywords' || command.type === 'merge-pool-feed-config' || env.protectPoolBatch === true) ? interpretPolicyEffects
-      : (command.type === 'report-photo-metadata' || command.type === 'mark-photo-broken') ? interpretMetadataEffects
+      : (command.type === 'report-photo-metadata' || command.type === 'mark-photo-broken') ? interpretMetadataEffects(previousMetadata, metadataReport)
       : PHOTO_EDIT_COMMANDS.has(command.type) ? interpretPhotoEditEffects
-      : (command.type === 'update-excluded-keywords' || command.type === 'patch-state' && (hasDurableDisplayPreference(command.payload) || hasDurableExclusions(command.payload) || hasDurableLayoutPreference(command.payload) || hasDurablePlaybackPreference(command.payload) || hasDurableVision(command.payload))) ? interpretDisplayEffects
+      : (command.type === 'update-excluded-keywords' || command.type === 'patch-state' && (hasDurableDisplayPreference(command.payload) || hasDurableExclusions(command.payload) || hasDurableLayoutPreference(command.payload) || hasDurableLocation(command.payload) || hasDurablePlaybackPreference(command.payload) || hasDurableVision(command.payload))) ? interpretDisplayEffects
         : interpretEffects;
     const effectResults = await interpret(reducerResult.effects);
     // An identical legacy exclusion retry must confirm storage after a failed write.

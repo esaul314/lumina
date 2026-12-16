@@ -5853,7 +5853,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     assert.deepStrictEqual(result.effects, []);
   });
 
-  assertTest('reducer retries identical explicit Vision saves while an unchanged manual location stays silent', () => {
+  assertTest('reducer retries explicit location saves and refreshes weather for mixed no-ops', () => {
     const state = createState({
       config: {
         ...createState().config,
@@ -5890,15 +5890,15 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
 
     assert.strictEqual(result.nextState, state);
     assert.deepStrictEqual(result.events, [{ type: 'state-sync' }]);
-    assert.deepStrictEqual(result.effects, [{ type: 'persist' }]);
+    assert.deepStrictEqual(result.effects, [{ type: 'persist' }, { type: 'refresh-weather' }]);
 
     const manualOnly = reduceDomainCommand(state, {
       type: 'patch-state',
       payload: { manualLocation: state.config.manualLocation }
     });
     assert.strictEqual(manualOnly.nextState, state);
-    assert.deepStrictEqual(manualOnly.events, []);
-    assert.deepStrictEqual(manualOnly.effects, []);
+    assert.deepStrictEqual(manualOnly.events, [{ type: 'state-sync' }]);
+    assert.deepStrictEqual(manualOnly.effects, [{ type: 'persist' }, { type: 'refresh-weather' }]);
   });
 
   assertTest('simple shared setter reducers keep config persistence and kiosk effects explicit', () => {

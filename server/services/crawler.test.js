@@ -651,7 +651,7 @@ for (const seam of ['manual recrawl', 'daily refresh']) {
     const { createEnvironmentRefreshRuntime } = require('../runtime/environmentRefresh.js');
     const { buildBalancedFeed } = require('../domain/selectors.js');
     const { syncLegacySnapshot } = require('../domain/snapshot.js');
-    const { saveCollectionsSnapshot, loadCollectionsSnapshot } = require('../config/collectionsCodec.js');
+    const { createInitialCollectionsSnapshot, saveCollectionsSnapshot, loadCollectionsSnapshot } = require('../config/collectionsCodec.js');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-crawl-unrated-'));
     const jsonPath = path.join(dir, 'collections.json'), emissions = [];
     const legacy = [10, false, null].map((rating, index) => ({ url: `https://example.test/old-${index}`, rating, loved: true }));
@@ -670,6 +670,8 @@ for (const seam of ['manual recrawl', 'daily refresh']) {
       triggerImageAnalysisBackground: async () => {}
     };
     try {
+      // Match startup: the first-run collection file exists before crawls begin.
+      createInitialCollectionsSnapshot(jsonPath, { collections, persistedState: state });
       if (seam === 'manual recrawl') {
         await executeRecrawlPass({ ...options, buildActiveFeed: feed, getActiveCategories: () => ['A'] });
       } else {

@@ -158,6 +158,17 @@ const hasDurableExclusions = patch => patch !== null && typeof patch === 'object
   && Object.prototype.propertyIsEnumerable.call(patch, 'excludedKeywords')
   && Array.isArray(/** @type {{excludedKeywords?: unknown}} */ (patch).excludedKeywords);
 
+// ponytail: location preferences share the existing strict settings writer.
+/** @param {unknown} patch */
+const hasDurableLocation = patch => {
+  if (!patch || typeof patch !== 'object') return false;
+  const p = /** @type {{autoLocation?: unknown, manualLocation?: unknown}} */ (patch);
+  if (Object.prototype.propertyIsEnumerable.call(p, 'autoLocation') && p.autoLocation !== undefined) return true;
+  if (!Object.prototype.propertyIsEnumerable.call(p, 'manualLocation')) return false;
+  const location = p.manualLocation;
+  return Boolean(location && typeof location === 'object' && !Array.isArray(location));
+};
+
 // ponytail: explicit Vision saves reuse the existing strict, retryable writer.
 /** @param {unknown} patch */
 const hasDurableVision = patch => {
@@ -174,6 +185,7 @@ module.exports = {
   hasDurableVision,
   hasDurableLayoutPreference,
   hasDurableExclusions,
+  hasDurableLocation,
   hasDurablePlaybackPreference,
   hasDurableDisplayPreference,
   normalizeManualLocation,

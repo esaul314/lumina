@@ -19,7 +19,7 @@ const {
  *   activeSecondPhoto?: PhotoValue;
  * }} PhotoState */
 /** @typedef {(photo: PhotoRecord) => PhotoRecord} PhotoUpdater */
-/** @typedef {{lastFeedUpdated?: number, throwOnError?: boolean, rejectDuplicateUrls?: boolean, previousCollections?: PhotoCollections}} CollectionSaveOptions */
+/** @typedef {{lastFeedUpdated?: number, throwOnError?: boolean, throwOnPhotoConflict?: boolean, reportStatus?: boolean, rejectDuplicateUrls?: boolean, previousCollections?: PhotoCollections, defaultCollections?: PhotoCollections, normalizeFeeds?: (feeds:PhotoCollections)=>PhotoCollections}} CollectionSaveOptions */
 
 /**
  * 🖼️ defaultCuratedCollections
@@ -95,7 +95,7 @@ const defaultCuratedCollections = {
  * @param {PhotoCollections} collections
  * @param {PhotoState | null | undefined} state
  * @param {CollectionSaveOptions} [options={}]
- * @returns {void}
+ * @returns {boolean | undefined} When requested, false means a best-effort save was not confirmed.
  */
 function saveCuratedCollections(collections, state, options = {}) {
   if (process.env.NODE_ENV === 'test') return;
@@ -104,12 +104,15 @@ function saveCuratedCollections(collections, state, options = {}) {
     const jsonPath = path.join(rootDir, 'curated_collections.json');
     saveCollectionsSnapshot({ jsonPath, collections, state, ...options });
     console.log('[Collections Config] Safely persisted curated_collections.json to disk.');
+    return options.reportStatus ? true : undefined;
   } catch (err) {
     // Fixed diagnostics keep private collection content out of logs.
-    console.error(err?.code === 'DUPLICATE_COLLECTION_URLS'
+    const code = err?.code;
+    console.error(code === 'DUPLICATE_COLLECTION_URLS'
       ? '[Collections Config] Collection save refused: duplicate photo URLs; changes may be in memory.'
       : '[Collections Config] Failed to write curated_collections.json.');
-    if (options.throwOnError) throw err;
+    if (options.throwOnError || (options.throwOnPhotoConflict && code === 'COLLECTION_PHOTOS_CHANGED')) throw err;
+    return options.reportStatus ? false : undefined;
   }
 }
 

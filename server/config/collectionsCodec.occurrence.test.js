@@ -89,6 +89,28 @@ test('occurrence curation owner writes one row and fails closed on divergence or
   assert.throws(()=>commitOccurrenceCuration(options,request),/disabled in test mode/);
 });
 
+test('strict snapshot compares prior feeds before replacing saved photos', t => {
+  const env = process.env.NODE_ENV; delete process.env.NODE_ENV;
+  t.after(() => { if (env === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = env; });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-strict-snapshot-'));
+  t.after(() => fs.rmSync(dir, {recursive:true,force:true}));
+  const jsonPath = path.join(dir, 'collections.json');
+  const previous = {A:[{url:'fixture-a',rating:4},{url:'fixture-b',rating:3}]};
+  const proposed = {A:[previous.A[0],{...previous.A[1],rating:7}]};
+  const saved = {feeds:{A:[{...previous.A[0],rating:9},previous.A[1]]},privatePhotoComments:{entries:{fixture:'private'}}};
+  const original = JSON.stringify(saved); fs.writeFileSync(jsonPath,original);
+  const options = {jsonPath,collections:proposed,previousCollections:previous,state:{},rejectDuplicateUrls:true};
+  assert.throws(() => saveCollectionsSnapshot(options), {code:'COLLECTION_PHOTOS_CHANGED'});
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),original);
+  assert.throws(() => saveCollectionsSnapshot({...options,previousCollections:{A:[null]}}), {code:'INVALID_COLLECTIONS_SNAPSHOT'});
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),original);
+  fs.writeFileSync(jsonPath,JSON.stringify({...saved,feeds:previous}));
+  saveCollectionsSnapshot(options);
+  const result=JSON.parse(fs.readFileSync(jsonPath,'utf8'));
+  assert.equal(result.feeds.A[0].rating,4); assert.equal(result.feeds.A[1].rating,7);
+  assert.deepEqual(result.privatePhotoComments,saved.privatePhotoComments);
+});
+
 test('unavailable unique entries survive load, strict save, and reload', (t) => {
   // Exercise real file persistence even when the parent test runner uses NODE_ENV=test.
   const previousEnv = process.env.NODE_ENV;

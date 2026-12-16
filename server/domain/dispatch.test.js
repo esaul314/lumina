@@ -247,6 +247,43 @@ test('broken automatic photo keeps external effect after guarded local save', as
 });
 
 
+test('opted-in metadata stages the local write before memory and external effects', async () => {
+  const order=[], external={url:'fixture',title:'External'};
+  const h=harness({commitPhotoMetadataBeforeApply:true, getRuntimeContext:()=>({externalCollections:{Google:[external]}}),
+    persistPhotoMetadata:(candidate,_state,previous,report)=>{
+      order.push('local'); assert.equal(h.collections.A[0].width,undefined);
+      assert.equal(previous.A[0].width,undefined); assert.equal(candidate.A[0].width,1024); assert.equal(report.width,1024);
+    },
+    persistExternalPhotoMetadata:()=>{order.push('external');assert.equal(h.collections.A[0].width,1024);}});
+  await h.dispatcher.dispatchCommand({type:'report-photo-metadata',payload:{url:'fixture',orientation:'landscape',width:1024}});
+  assert.deepEqual(order,['local','external']); assert.ok(h.events.length);
+});
+
+for (const command of [
+  {type:'mark-photo-broken',payload:{url:'fixture'}},
+  {type:'report-photo-metadata',payload:{url:'fixture',orientation:'landscape',width:1024}}
+]) test(`opted-in ${command.type} refusal leaves memory and external writes untouched`, async () => {
+  const failure=new Error('fixture conflict'), external={url:'fixture',title:'External'}, calls=[];
+  const h=harness({commitPhotoMetadataBeforeApply:true, getRuntimeContext:()=>({externalCollections:{Google:[external]}}),
+    persistPhotoMetadata:()=>{calls.push('local');throw failure;}, persistExternalPhotoMetadata:()=>calls.push('external')});
+  for (let attempt=0;attempt<2;attempt++) await assert.rejects(h.dispatcher.dispatchCommand(command),error=>error===failure);
+  assert.equal(h.collections.A[0].isBroken,undefined); assert.equal(h.collections.A[0].width,undefined);
+  assert.deepEqual(calls,['local','local']); assert.deepEqual(h.events,[]);
+});
+
+test('unconfirmed staged metadata preserves the local owner and skips external writes', async () => {
+  const calls = [], external = {url:'fixture',title:'External'};
+  const h = harness({commitPhotoMetadataBeforeApply:true, getRuntimeContext:()=>({externalCollections:{Google:[external]}}),
+    persistPhotoMetadata:()=>{calls.push('local');return false;},
+    persistExternalPhotoMetadata:()=>calls.push('external')});
+  const result = await h.dispatcher.dispatchCommand({type:'report-photo-metadata',payload:{url:'fixture',orientation:'landscape',width:1024}});
+  assert.deepEqual(calls,['local']);
+  assert.equal(h.collections.A[0].width,undefined);
+  assert.equal(h.state.photosList[0].width,1024, 'playback retains the observed dimensions');
+  assert.equal(result.effectResults[0].value,undefined, 'the public effect result stays opaque');
+  assert.ok(h.events.some(([event]) => event === 'state-sync'));
+});
+
 const scopedPersistenceCases = [
   ['policy', 'persistPoolPolicy', () => policyCommand()],
   ['display', 'persistDisplayPreference', () => ({type:'patch-state',payload:{splitPortrait:true}})],
@@ -269,6 +306,17 @@ for (const [name, adapter, command] of scopedPersistenceCases) {
   });
 }
 
+
+test('metadata persistence receives the pre-update collection view', async () => {
+  let observed;
+  const h=harness({persistPhotoMetadata:(current, _state, previous, report) => { observed={current,previous,report}; }});
+  const before=structuredClone(h.collections);
+  await h.dispatcher.dispatchCommand({type:'report-photo-metadata',payload:{url:'fixture',orientation:'landscape',width:1024,height:768}});
+  assert.deepEqual(observed.previous,before);
+  assert.notEqual(observed.previous,h.collections);
+  assert.equal(observed.current.A[0].width,1024);
+  assert.equal(observed.report.url,'fixture'); assert.equal(observed.report.width,1024);
+});
 
 test('state and photo broadcasts redact provider refresh fields but preserve internal state', async () => {
   const secret={url:'next-fixture',rating:8,googleBaseUrl:'SYNTHETIC_BASE_SENTINEL',googlePickerSessionId:'SYNTHETIC_SESSION_SENTINEL',googleBaseUrlFetchedAt:123};
@@ -480,6 +528,36 @@ for (const [field, value] of Object.entries({ theme: 'dark', inactivityTimeout: 
     assert.equal(result.reducerResult.effects.some(effect => effect.type === 'persist'), false);
   });
 }
+
+for (const [label, payload] of [
+  ['automatic', {autoLocation:true}],
+  ['manual', {manualLocation:{lat:10.5,lon:20.5,city:'Fixture',regionName:'Fixture',country:'Fixture'}}]
+]) test(`${label} location retries a failed save before refreshing weather`, async () => {
+  let writes=0, weather=0;
+  const h=harness({persistCollections:()=>{throw new Error('unexpected legacy writer');},
+    persistDisplayPreference:()=>{if (++writes===1) throw new Error('synthetic save failure');},
+    triggerWeatherUpdate:()=>{weather++;}});
+  const command={type:'patch-state',payload};
+  await assert.rejects(h.dispatcher.dispatchCommand(command),/synthetic save failure/);
+  assert.equal(weather,0, 'a refused write does not refresh weather');
+  await h.dispatcher.dispatchCommand(command);
+  assert.equal(writes,2); assert.equal(weather,1, 'an explicit retry resumes the skipped refresh');
+});
+
+for (const [label, location] of [
+  ['automatic', {autoLocation:true}],
+  ['manual', {manualLocation:{lat:10.5,lon:20.5,city:'Fixture',regionName:'Fixture',country:'Fixture'}}]
+]) for (const changeTheme of [false,true]) test(`${label} location mixed retry refreshes weather (other change=${changeTheme})`, async () => {
+  let writes=0, weather=0;
+  const h=harness({persistCollections:()=>{throw new Error('unexpected legacy writer');},
+    persistDisplayPreference:()=>{if (++writes===1) throw new Error('synthetic save failure');},
+    triggerWeatherUpdate:()=>{weather++;}});
+  const request = theme => ({type:'patch-state',payload:{...location,theme}});
+  await assert.rejects(h.dispatcher.dispatchCommand(request('dark')),/synthetic save failure/);
+  assert.equal(weather,0);
+  await h.dispatcher.dispatchCommand(request(changeTheme ? 'light' : 'dark'));
+  assert.equal(writes,2); assert.equal(weather,1);
+});
 
 test('a mixed runtime and durable patch still uses the strict writer', async () => {
   let writes = 0;
