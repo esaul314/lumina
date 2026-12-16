@@ -33,6 +33,7 @@ const { createIndexedInterpreter } = require('../utils/fn.js');
 const {
   hasDurableExclusions,
   hasDurableLayoutPreference,
+  hasDurableLocation,
   hasDurableDisplayPreference,
   hasDurablePlaybackPreference,
   hasDurableVision,
@@ -1695,8 +1696,10 @@ function reduceStatePatchCommand(state, patch, env) {
 
   if (!context.changed) {
     // ponytail: retry the same explicit preference after a failed write already applied memory.
-    return hasDurableVision(patch) || hasDurablePlaybackPreference(patch) || hasDurableExclusions(patch) || hasDurableLayoutPreference(patch) || (hasDurableDisplayPreference(patch) && readWidgetPatch(patch, state) !== PATCH_SKIP)
-      ? buildMutationResult(state, { persist: true, events: [{ type: 'state-sync' }] })
+    const locationRequested = hasDurableLocation(patch);
+    return locationRequested || hasDurableVision(patch) || hasDurablePlaybackPreference(patch) || hasDurableExclusions(patch) || hasDurableLayoutPreference(patch) || (hasDurableDisplayPreference(patch) && readWidgetPatch(patch, state) !== PATCH_SKIP)
+      ? buildMutationResult(state, { persist: true, events: [{ type: 'state-sync' }],
+          effects: locationRequested ? [{ type: 'refresh-weather' }] : [] })
       : unchangedResult(state);
   }
 
@@ -1722,16 +1725,34 @@ function reduceStatePatchCommand(state, patch, env) {
   // the library (and risking duplicate membership loss) for those controls.
   const runtimeOnlyKeys = ['theme', 'inactivityTimeout', 'slideshowInterval',
     'alignTimeOfDay', 'alignWeather', 'nightPercentage'];
+  // ponytail: these widgets are session-only; their controls need no library write.
+  const runtimeOnlyWidgets = ['clock', 'weather', 'indoorEnvironment', 'particles', 'auraglow', 'animations'];
   let runtimeOnly = false;
   try {
     if (patch !== null && typeof patch === 'object' && Object.getPrototypeOf(patch) === Object.prototype) {
       const keys = Reflect.ownKeys(patch);
-      runtimeOnly = keys.length > 0 && keys.every(key => typeof key === 'string' && runtimeOnlyKeys.includes(key));
+      let runtimeWidgets = false;
+      if (keys.includes('widgets')) {
+        const descriptor = Object.getOwnPropertyDescriptor(patch, 'widgets');
+        const widgets = descriptor && descriptor.enumerable && 'value' in descriptor ? descriptor.value : null;
+        if (widgets !== null && typeof widgets === 'object' && Object.getPrototypeOf(widgets) === Object.prototype) {
+          const widgetKeys = Object.keys(widgets);
+          runtimeWidgets = widgetKeys.every(key => {
+            const field = Object.getOwnPropertyDescriptor(widgets, key);
+            if (!field?.enumerable || !('value' in field)) return false;
+            const ignored = !Object.prototype.hasOwnProperty.call(state.config.widgets, key)
+              || (key === 'blueLightFilter' && typeof field.value !== 'boolean');
+            return runtimeOnlyWidgets.includes(key) || ignored;
+          });
+        }
+      }
+      runtimeOnly = keys.length > 0 && keys.every(key => typeof key === 'string'
+        && (runtimeOnlyKeys.includes(key) || (key === 'widgets' && runtimeWidgets)));
     }
   } catch { /* Uninspectable input keeps the existing persistence path. */ }
   return buildMutationResult(ensured.state, {
     events: stateSyncEventsFor(ensured.photoChanged),
-    effects: context.refreshWeather ? [{ type: 'refresh-weather' }] : [],
+    effects: context.refreshWeather || hasDurableLocation(patch) ? [{ type: 'refresh-weather' }] : [],
     persist: !consentOnly && !runtimeOnly
   });
 }

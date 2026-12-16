@@ -911,7 +911,7 @@ test('actual weather composition retains periodic cache, cold HTTP fails/retries
 
 // Badge contract: actual app adapters, REST/socket registration and codec, with
 // only task-owned paths. No daemon, private configuration or provider is opened.
-async function withBadgeFixture(run, { raw, rawText, disabledWriter = false, oldCodec = false, oldDefault = false, oldWeight = false, disableConsentGuard = false, disabledMetadataGuard = false, sharedDir, socketConsole = quiet, googleIdentityReader = () => [], googleAdapter, admitBatch = false } = {}) {
+async function withBadgeFixture(run, { raw, rawText, disabledWriter = false, oldCodec = false, oldDefault = false, oldWeight = false, disableConsentGuard = false, disabledMetadataGuard = false, sharedDir, socketConsole = quiet, googleIdentityReader = () => [], googleAdapter, admitBatch = false, manualFeeds = false } = {}) {
   const os = require('node:os'), http = require('node:http');
   const { createRequire } = require('node:module');
   const dir = sharedDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-badge-'));
@@ -962,9 +962,10 @@ async function withBadgeFixture(run, { raw, rawText, disabledWriter = false, old
     return defaults;
   };
   const reconstruct = () => {
-    const h = appFixture('test', { googleIdentityReader, googleAdapter, extraEnv:admitBatch ? {LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'} : {}, initialState: defaultState(), collectionWriter: writerModule.exports.saveCuratedCollections,
+    const h = appFixture('test', { googleIdentityReader, googleAdapter, extraEnv:{...(admitBatch || manualFeeds ? {LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'} : {}), ...(manualFeeds ? {LUMINA_MANUAL_FEEDS_DIR:dir} : {})}, initialState: defaultState(), collectionWriter: writerModule.exports.saveCuratedCollections,
       snapshotLoader: options => codec.loadCollectionsSnapshot({ ...options, jsonPath }),
       curationCodec:{readPhotoCuration:options=>codec.readPhotoCuration({...options,jsonPath}),
+        occurrenceRuntimeFeeds:codec.occurrenceRuntimeFeeds,
         commitOccurrenceCuration:(options,payload)=>codec.commitOccurrenceCuration({...options,jsonPath},payload),
         commitPhotoCuration:(options,payload)=>{if(failWrite)throw new Error('Fixture curation disk unavailable');return codec.commitPhotoCuration({...options,jsonPath},payload);}} });
     h.exports.createApplication();
@@ -978,6 +979,7 @@ async function withBadgeFixture(run, { raw, rawText, disabledWriter = false, old
       defaultState:defaultState(),buildFeedConfigsFromKeywords:()=>({})});
     codec.createInitialCollectionsSnapshot(jsonPath,initial);
   }
+  if (manualFeeds) { const store=require('./services/manualFeedStore.js').openPrivateManualFeedStore(dir); store.close(); }
   const h = reconstruct();
   // Recreate the pre-guard composition for a retained negative control.
   if (disabledMetadataGuard) h.captured.domain.persistPhotoMetadata = h.captured.domain.persistCollections;
@@ -1506,6 +1508,169 @@ test('pool deletion retries the identical REST request after a failed write', ()
   assert.equal(f.disk().feeds.Target, undefined);
 }, { raw: { feeds: { Target: [{ url: 'old-fixture' }] }, searchKeywords: { Target: ['forest'] } } }));
 
+test('runtime-only widgets leave a newer saved photo untouched', () => withBadgeFixture(async f => {
+  const newer = f.disk();
+  newer.feeds.A[0].rating = 9;
+  fs.writeFileSync(f.jsonPath, JSON.stringify(newer));
+  const before = fs.readFileSync(f.jsonPath);
+  for (const [widget, value] of Object.entries({
+    clock: false, weather: false, indoorEnvironment: false,
+    particles: true, auraglow: true, animations: true
+  })) {
+    const result = await f.patch({ widgets: { [widget]: value } });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.widgets[widget], value);
+    assert.equal(f.disk().feeds.A[0].rating, 9, `${widget} must not overwrite a newer saved rating`);
+    assert.deepEqual(fs.readFileSync(f.jsonPath), before);
+    assert.equal(f.writes(), 0, `${widget} must not invoke the collection writer`);
+  }
+  for (const [widgets, visible] of [
+    [{clock:true,futureWidget:true},true],
+    [{clock:false,blueLightFilter:'invalid'},false]
+  ]) {
+    const ignored = await f.patch({widgets});
+    assert.equal(ignored.status,200); assert.equal(ignored.body.widgets.clock,visible);
+    assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+    assert.equal(f.writes(),0,'ignored widget fields must not invoke the collection writer');
+  }
+  const mixedRuntime = await f.patch({ theme: 'Fixture theme', widgets: { clock: true } });
+  assert.equal(mixedRuntime.status, 200);
+  assert.equal(mixedRuntime.body.widgets.clock, true);
+  assert.deepEqual(fs.readFileSync(f.jsonPath), before);
+  assert.equal(f.writes(), 0, 'mixed runtime-only changes must not invoke the collection writer');
+  const durable = await f.patch({ widgets: { clock: false, qrcode: true } });
+  assert.equal(durable.status, 500, 'a mixed durable save must still refuse a conflicting snapshot');
+  assert.deepEqual(fs.readFileSync(f.jsonPath), before);
+}, { raw: { feeds: { A: [{ url: 'fixture-a', rating: 4 }] }, widgets: { qrcode: false } } }));
+
+test('runtime-only widget optimisation follows ignored fields and preserves accessor input paths', () => withBadgeFixture(async f => {
+  const { buildDomainState } = require('./domain/snapshot.js');
+  const { reduceDomainCommand } = require('./domain/reducer.js');
+  const state = buildDomainState(f.h.state, f.h.captured.domain.collections);
+  const hidden = { clock: false, [Symbol('ignored')]: true };
+  Object.defineProperty(hidden, 'qrcode', { value: true, enumerable: false });
+  const ignored = reduceDomainCommand(state, { type: 'patch-state', payload: { widgets: hidden } });
+  assert.equal(ignored.nextState.config.widgets.clock, false);
+  assert.equal(ignored.nextState.config.widgets.qrcode, state.config.widgets.qrcode);
+  assert(!ignored.effects.some(effect => effect.type === 'persist'), 'ignored widget keys must not trigger a collection write');
+  const accessor = {};
+  Object.defineProperty(accessor, 'widgets', { enumerable: true, get: () => ({ clock: false }) });
+  const widgetAccessor = {};
+  Object.defineProperty(widgetAccessor, 'clock', { enumerable: true, get: () => false });
+  for (const patch of [accessor, {widgets:widgetAccessor}]) {
+    const exotic = reduceDomainCommand(state, { type: 'patch-state', payload: patch });
+    assert.equal(exotic.nextState.config.widgets.clock, false);
+    assert(exotic.effects.some(effect => effect.type === 'persist'), 'accessor input must retain the existing write path');
+  }
+}));
+
+test('a runtime-only widget combined with a durable widget is still saved', () => withBadgeFixture(async f => {
+  const result = await f.patch({ widgets: { clock: false, qrcode: true } });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.widgets.clock, false);
+  assert.equal(f.disk().widgets.qrcode, true);
+  assert.equal(f.disk().widgets.clock, undefined);
+  assert.equal(f.writes(), 1);
+}, { raw: { feeds: { A: [{ url: 'fixture-a', rating: 4 }] }, widgets: { qrcode: false } } }));
+
+const staleSavedPhotoCases = [
+  ['photo edit', f => fetch(`${f.baseUrl}/api/photos`, {method:'PATCH',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({url:'fixture-b',rating:7})})],
+  ['mark broken', f => fetch(`${f.baseUrl}/api/photos`, {method:'PATCH',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({url:'fixture-b',isBroken:true})})],
+  ['display setting', f => f.patch({widgets:{qrcode:true}})],
+  ['automatic location', f => f.patch({autoLocation:true})],
+  ['manual location', f => f.patch({manualLocation:{lat:10.5,lon:20.5,city:'Fixture',regionName:'Fixture',country:'Fixture'}})],
+  ['pool policy', f => f.policy({policy:{maxPhotos:500}})],
+  ['pool creation', f => fetch(`${f.baseUrl}/api/pools`, {method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({name:'New',keywords:['forest']})})],
+  ['pool deletion', f => fetch(`${f.baseUrl}/api/pools/B`, {method:'DELETE'})]
+];
+for (const [name, save] of staleSavedPhotoCases) {
+  test(`strict ${name} preserves a newer saved photo`, () => withBadgeFixture(async f => {
+    const newer = f.disk();
+    newer.feeds.A[0].rating = 9;
+    const before = JSON.stringify(newer);
+    fs.writeFileSync(f.jsonPath, before);
+    assert.equal(f.h.captured.domain.collections.A[0].rating, 4, 'runtime remains older in this synthetic fixture');
+    const result = await save(f);
+    if (name.endsWith('location')) assert.equal(f.disk().feeds.A[0].rating,9, 'a location save must not overwrite a newer saved photo');
+    assert.equal(result.status, 500, 'a mismatched saved view cannot be confirmed as a successful save');
+    assert.equal(fs.readFileSync(f.jsonPath, 'utf8'), before, 'the newer saved photo must not be overwritten');
+    if (name.endsWith('location')) {
+      assert.equal((await save(f)).status,500, 'an identical retry must still refuse the conflict');
+      assert.equal(fs.readFileSync(f.jsonPath,'utf8'),before);
+      newer.feeds.A[0].rating=4; fs.writeFileSync(f.jsonPath,JSON.stringify(newer));
+      assert.equal((await save(f)).status,200, 'a deliberate retry succeeds after the synthetic conflict is resolved');
+      if (name === 'automatic location') assert.equal(f.disk().locationSettings.autoLocation,true);
+      else assert.equal(f.disk().locationSettings.manualLocation.city,'Fixture');
+    }
+    if (name === 'photo edit') assert.equal(f.h.captured.domain.collections.A[1].rating, 3, 'a refused staged edit does not change runtime');
+    if (name === 'mark broken') {
+      assert.notEqual(f.h.captured.domain.collections.A[1].isBroken,true, 'refusal does not publish the unsaved flag');
+      const retry=await save(f);
+      assert.equal(retry.status,500,'an identical user retry must not claim an unpersisted broken flag');
+      assert.equal(fs.readFileSync(f.jsonPath,'utf8'),before);
+      newer.feeds.A[0].rating=4; fs.writeFileSync(f.jsonPath,JSON.stringify(newer));
+      assert.equal((await save(f)).status,200,'the same deliberate retry succeeds after the synthetic conflict is resolved');
+      assert.equal(f.disk().feeds.A[1].isBroken,true);
+    }
+  }, {raw:{feeds:{A:[{url:'fixture-a',rating:4},{url:'fixture-b',rating:3}],B:[{url:'fixture-c',rating:5}]},
+    widgets:{qrcode:false},searchKeywords:{A:[],B:[]}}}));
+}
+
+test('automatic metadata does not overwrite a newer saved photo', () => withBadgeFixture(async f => {
+  const newer=f.disk(); newer.feeds.A[0].rating=9;
+  const before=JSON.stringify(newer); fs.writeFileSync(f.jsonPath,before);
+  const dispatcher=require('./domain/dispatch.js').createDomainDispatcher(f.h.captured.domain);
+  await assert.rejects(dispatcher.dispatchCommand({type:'report-photo-metadata',payload:{url:'fixture-b',orientation:'landscape',width:900,height:600}}));
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),before, 'automatic metadata cannot replace the newer saved photo');
+  assert.equal(f.h.captured.domain.collections.A[1].width,undefined, 'refused metadata is not published in memory');
+}, {raw:{feeds:{A:[{url:'fixture-a',rating:4},{url:'fixture-b',rating:3}]}}}));
+
+test('automatic metadata protects a saved field absent from the current report', () => withBadgeFixture(async f => {
+  const newer=f.disk(); newer.feeds.A[0].height=900;
+  const before=JSON.stringify(newer); fs.writeFileSync(f.jsonPath,before);
+  const dispatcher=require('./domain/dispatch.js').createDomainDispatcher(f.h.captured.domain);
+  await assert.rejects(dispatcher.dispatchCommand({type:'report-photo-metadata',payload:{url:'fixture-a',orientation:'landscape',width:1024}}));
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),before);
+}, {raw:{feeds:{A:[{url:'fixture-a',rating:4,width:500,height:600}]}}}));
+
+test('metadata socket contains an observed saved-photo conflict', () => withBadgeFixture(async f => {
+  const newer=f.disk(); newer.feeds.A[0].rating=9;
+  const before=JSON.stringify(newer); fs.writeFileSync(f.jsonPath,before);
+  f.listeners.get('report-photo-metadata')({url:'fixture-b',orientation:'landscape',width:900,height:600});
+  await new Promise(setImmediate);
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),before);
+  assert.equal(f.h.captured.domain.collections.A[1].width,undefined, 'refused metadata is not published in memory');
+}, {raw:{feeds:{A:[{url:'fixture-a',rating:4},{url:'fixture-b',rating:3}]}}}));
+
+test('direct metadata retry handles an omitted orientation after a failed write', () => withBadgeFixture(async f => {
+  const dispatcher=require('./domain/dispatch.js').createDomainDispatcher(f.h.captured.domain);
+  f.fail(true);
+  await dispatcher.dispatchCommand({type:'report-photo-metadata',payload:{url:'fixture-a',width:900}});
+  assert.equal(f.disk().feeds.A[0].orientation,'portrait');
+  f.fail(false);
+  await dispatcher.dispatchCommand({type:'report-photo-metadata',payload:{url:'fixture-a',width:901}});
+  assert.equal(f.disk().feeds.A[0].width,901);
+  assert.equal(Object.hasOwn(f.disk().feeds.A[0],'orientation'),false);
+}, {raw:{feeds:{A:[{url:'fixture-a',rating:4,orientation:'portrait',width:500}]}}}));
+
+test('strict settings accept a valid legacy file without saved feeds', () => withBadgeFixture(async f => {
+  const result = await f.patch({widgets:{qrcode:true}});
+  assert.equal(result.status, 200);
+  assert.equal(f.disk().widgets.qrcode, true);
+  assert.ok(Array.isArray(f.disk().feeds.A), 'existing defaults are still saved on the first edit');
+}, {raw:{widgets:{qrcode:false}}}));
+
+test('strict settings do not recreate a collection removed after startup', () => withBadgeFixture(async f => {
+  fs.unlinkSync(f.jsonPath); // Only the disposable synthetic fixture file.
+  const result = await f.patch({widgets:{qrcode:true}});
+  assert.equal(result.status, 500);
+  assert.match(result.body.error, /saved and running photos differ or are unavailable/i);
+  assert.equal(fs.existsSync(f.jsonPath), false);
+}, {raw:{feeds:{A:[{url:'fixture-a',rating:4}]},widgets:{qrcode:false}}}));
+
 test('photo edit refuses duplicates introduced in memory', () => withBadgeFixture(async f => {
   const original = fs.readFileSync(f.jsonPath);
   f.h.captured.domain.collections.B = [{ ...f.h.captured.domain.collections.A[0] }];
@@ -1900,6 +2065,63 @@ test('source guard: explicit identical source save writes; missing pool never wr
   assert.equal(f.writes(), before);
 }, { raw:{feeds:{A:[{url:'old-fixture'}]}} }));
 
+const syntheticCrawlRefresh = (f, kind, crawlCollections, onBroadcast) => {
+  if (kind === 'recrawl') {
+    const {executeRecrawlPass}=require('./jobs/recrawl.js');
+    return ()=>executeRecrawlPass({...f.h.captured.recrawl,categories:['A'],crawlCollections,
+      buildActiveFeed:(_categories,rows)=>rows.A,getActiveCategories:()=>['A'],
+      broadcastStateSync:onBroadcast,triggerImageAnalysisBackground:async()=>{}});
+  }
+  const {createEnvironmentRefreshRuntime}=require('./runtime/environmentRefresh.js');
+  const runtime=createEnvironmentRefreshRuntime({...f.h.captured.daily,fsImpl:{existsSync:()=>false},now:()=>123456,log:quiet,crawlCollections,
+    activeFeedRuntime:{refreshActiveFeed:onBroadcast},broadcastStateSync:onBroadcast,triggerImageAnalysisBackground:async()=>{}});
+  return ()=>runtime.updateFeedsDaily();
+};
+
+// A background crawl must not replace a newer saved photo with its older runtime copy.
+for (const kind of ['recrawl', 'daily']) for (const manualFeeds of [false, true]) {
+  test(`strict ${kind} refuses a newer saved photo without manual references (manual feeds=${manualFeeds})`, () => withBadgeFixture(async f => {
+    const collections=f.h.captured.domain.collections, runtimeBefore=structuredClone(collections);
+    const newer=f.disk(); newer.feeds.A[0].rating=9;
+    const before=JSON.stringify(newer); fs.writeFileSync(f.jsonPath,before);
+    const crawlCollections=async rows=>({updatedAny:true,updatedCollections:{A:[...rows.A,{url:'new-fixture'}]}});
+    let broadcasts=0, failure;
+    const refresh=syntheticCrawlRefresh(f,kind,crawlCollections,()=>broadcasts++);
+    try { await refresh(); } catch (error) { failure=error; }
+    assert.equal(f.disk().feeds.A[0].rating,9, 'a newer saved rating is not overwritten');
+    assert.match(failure?.message ?? '',/saving could not be confirmed/i);
+    assert.equal(fs.readFileSync(f.jsonPath,'utf8'),before, 'the newer saved file remains unchanged');
+    assert.deepEqual(collections,runtimeBefore, 'a refused crawl does not replace the running collections');
+    assert.equal(broadcasts,0);
+    newer.feeds.A[0].rating=4; fs.writeFileSync(f.jsonPath,JSON.stringify(newer));
+    assert.equal((await refresh()).updatedAny,true, 'a deliberate retry succeeds after the fixture conflict is resolved');
+    assert.equal(f.disk().feeds.A[0].rating,4);
+    assert.ok(f.disk().feeds.A.some(photo=>photo.url==='new-fixture'));
+    assert.ok(collections.A.some(photo=>photo.url==='new-fixture'));
+    assert.ok(broadcasts>0);
+  }, {manualFeeds,raw:{feeds:{A:[{url:'fixture-a',rating:4},{url:'fixture-b',rating:3}]}}}));
+}
+
+// A save can commit before its acknowledgement is lost: never replay it automatically.
+for (const kind of ['recrawl', 'daily']) {
+  test(`strict ${kind} keeps a committed but unconfirmed refresh on disk`, () => withBadgeFixture(async f => {
+    const collections=f.h.captured.domain.collections, runtimeBefore=structuredClone(collections);
+    const crawlCollections=async rows=>({updatedAny:true,updatedCollections:{A:[...rows.A,{url:'new-fixture'}]}});
+    let broadcasts=0;
+    const refresh=syntheticCrawlRefresh(f,kind,crawlCollections,()=>broadcasts++);
+    f.onWrite(()=>{throw new Error('synthetic acknowledgement lost after write');});
+    await assert.rejects(refresh(),/saving could not be confirmed/i);
+    assert.equal(f.writes(),1, 'the write was attempted once');
+    assert.deepEqual(collections,runtimeBefore, 'unconfirmed save did not publish memory');
+    assert.ok(f.disk().feeds.A.some(photo=>photo.url==='new-fixture'), 'the first write may already have committed');
+    const after=fs.readFileSync(f.jsonPath,'utf8');
+    f.onWrite(null);
+    await assert.rejects(refresh(),/saving could not be confirmed/i);
+    assert.equal(fs.readFileSync(f.jsonPath,'utf8'),after, 'a deliberate retry does not overwrite the committed state');
+    assert.deepEqual(collections,runtimeBefore); assert.equal(broadcasts,0);
+  }, {manualFeeds:true,raw:{feeds:{A:[{url:'fixture-a',rating:4},{url:'fixture-b',rating:3}]}}}));
+}
+
 // Job-only guard: do not let a strict snapshot discard duplicate occurrences.
 for (const kind of ['recrawl', 'vision', 'daily']) {
   test(`strict ${kind} save refuses duplicate-containing disk without false success`, () => withBadgeFixture(async f => {
@@ -1922,7 +2144,7 @@ for (const kind of ['recrawl', 'vision', 'daily']) {
       assert.match(job.error, /duplicate.*memory|memory.*duplicate/i);
       const { createRecrawlFeedback, observeRecrawlEvent } = await loadJobStatus();
       assert.equal(observeRecrawlEvent(createRecrawlFeedback(), 'job-status', job).message, job.error);
-      assert.equal(collections.A[0].url, 'new-fixture');
+      assert.equal(collections.A[0].url, 'old-fixture', 'a refused crawl leaves memory unchanged');
     } else if (kind === 'vision') {
       const { createImageAnalysisRunner, createVisionAnalysisJobService } = require('./jobs/visionAnalysis.js');
       f.h.state.visionConfig = {apiUrl:'http://fixture.invalid'};
@@ -1948,12 +2170,12 @@ for (const kind of ['recrawl', 'vision', 'daily']) {
         broadcastStateSync:() => { broadcasts++; }, triggerImageAnalysisBackground:async () => { broadcasts++; }
       });
       await assert.rejects(runtime.updateFeedsDaily(), /duplicate.*memory|memory.*duplicate/i);
-      assert.equal(collections.A[0].url, 'new-fixture');
+      assert.equal(collections.A[0].url, 'old-fixture', 'a refused crawl leaves memory unchanged');
     }
     assert.equal(broadcasts, 0, 'no success refresh/broadcast after refusal');
     assert.deepEqual(fs.readFileSync(f.jsonPath), before, 'the original file stays unchanged');
     assert.equal(f.writes(), 1, 'the actual composed writer is reached');
-    assert(collections.A.length > 0, 'failure does not claim to roll memory back');
+    assert(collections.A.length > 0, 'the current collection remains available');
   }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
 }
 
@@ -1967,7 +2189,7 @@ test('strict job save refuses new duplicate occurrences before replacing a clean
   }
 }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
 
-// Isolated actual job lifecycles and composed writer: failure can leave memory changed.
+// Isolated actual job lifecycles: crawl commits before memory; Vision retains its existing semantics.
 for (const fail of [true, false]) {
   test(`recrawl job reports ${fail ? 'failed save' : 'persisted success'} through composed writer`, () => withBadgeFixture(async f => {
     const { createRecrawlJobService } = require('./jobs/recrawl.js');
@@ -1984,7 +2206,7 @@ for (const fail of [true, false]) {
     await service.submit({categories:['A']}); await service.waitForIdle();
     const job = service.getLatestJob();
     assert.equal(job.status, fail ? 'failed' : 'succeeded');
-    assert.equal(collections.A[0].url, 'fresh-fixture', 'memory changes are not rolled back');
+    assert.equal(collections.A[0].url, fail ? 'old-fixture' : 'fresh-fixture', 'crawl publishes only after the writer returns');
     assert.equal(f.writes(), 1);
     if (fail) {
       assert.match(job.error, /memory.*not be confirmed/i);
@@ -2034,7 +2256,7 @@ for (const fail of [true, false]) {
   }, { raw: { feeds: { A: [{ url: 'old-fixture' }] }, widgets: { qrcode: false } } }));
 }
 
-test('recrawl after failed save does not imply a no-update pass saved the in-memory feed', () => withBadgeFixture(async f => {
+test('recrawl after failed save does not imply a no-update pass saved its candidate', () => withBadgeFixture(async f => {
   const { createRecrawlJobService } = require('./jobs/recrawl.js');
   const collections = f.h.captured.domain.collections, events = [], before = f.disk();
   let nextId = 0, calls = 0;
@@ -2049,7 +2271,7 @@ test('recrawl after failed save does not imply a no-update pass saved the in-mem
   });
   f.fail(true); await service.submit({categories:['A']}); await service.waitForIdle();
   assert.equal(service.getLatestJob().status, 'failed');
-  assert.equal(collections.A[0].url, 'fresh-fixture');
+  assert.equal(collections.A[0].url, 'old-fixture', 'the failed candidate was not published');
   assert.deepEqual(f.disk(), before);
   f.fail(false); await service.submit({categories:['A']}); await service.waitForIdle();
   const retry = service.getLatestJob();
@@ -2117,7 +2339,7 @@ for (const scenario of ['failure', 'success', 'no-update']) {
     if (scenario === 'failure') {
       await assert.rejects(runtime.updateFeedsDaily(), /memory.*not be confirmed/i);
       assert.deepEqual(f.disk(), before, 'failed write leaves saved snapshot unchanged');
-      assert.equal(f.h.captured.daily.collections.A[0].url, 'daily-fixture', 'memory was already changed');
+      assert.equal(f.h.captured.daily.collections.A[0].url, 'old-fixture', 'failed save leaves the running feed unchanged');
       assert.deepEqual(effects, [], 'no success broadcast or follow-on analysis');
       assert.equal(f.writes(), 1);
     } else {
@@ -2166,7 +2388,7 @@ test('owned daily callbacks log strict save failures without reporting success',
       assert.ok(found, label + ' rejection logged');
     }
     assert.equal(f.writes(), 2);
-    assert.equal(collections.A[0].url, 'daily-scheduled-fixture', 'in-memory change remains possible');
+    assert.equal(collections.A[0].url, 'old-fixture', 'a failed save does not publish the scheduled candidate');
     assert.deepEqual(f.disk(), diskBefore);
     assert.deepEqual(effects, [], 'neither callback reports a successful refresh');
   } finally {
@@ -2825,18 +3047,43 @@ test('actual news composition publishes strict status in snapshots and refuses a
   assert.equal(h.state.newsSentiment.weatherMatch,'Sunny');assert.equal(h.captured.daily.isActive(),false);
 });
 
-test('slideshow metadata socket protects duplicate file while keeping memory and retry effects', () => withBadgeFixture(async f => {
+test('slideshow metadata socket protects duplicate file and retains later observations', () => withBadgeFixture(async f => {
   const bytes = fs.readFileSync(f.jsonPath), report = {url:'fixture-image', orientation:'landscape', width:1024, height:768};
   f.listeners.get('report-photo-metadata')(report); await new Promise(setImmediate);
   assert.deepEqual(fs.readFileSync(f.jsonPath), bytes);
-  assert.equal(f.h.captured.domain.collections.A[0].width, 1024);
+  assert.equal(f.h.captured.domain.collections.A[0].width, undefined);
   assert.ok(f.h.effects.some(([type, event]) => type === 'emit' && event === 'state-sync'));
   assert.equal(f.disk().feeds.B.length, 1);
   const writes = f.writes();
   f.listeners.get('report-photo-metadata')(report); await new Promise(setImmediate);
   assert.deepEqual(fs.readFileSync(f.jsonPath), bytes);
-  assert.equal(f.writes(), writes, 'identical observation does not retry a refused write');
+  assert.equal(f.writes(), writes + 1, 'a later observation can try the still-unsaved metadata');
 }, {raw:{feeds:{A:[{url:'fixture-image'}], B:[{url:'fixture-image',title:'second'}]}}}));
+
+test('legacy collection writer keeps an opaque result on success and failure', () => withBadgeFixture(async f => {
+  const persist = () => f.h.captured.domain.persistCollections(f.h.captured.domain.collections, f.h.state);
+  assert.equal(persist(), undefined);
+  f.fail(true);
+  assert.equal(persist(), undefined);
+}, {raw:{feeds:{A:[{url:'fixture-image',rating:8}]}}}));
+
+test('failed metadata save does not strand a later guarded setting', () => withBadgeFixture(async f => {
+  const rows = f.h.captured.domain.collections.A;
+  f.h.state.currentCategory = 'A'; f.h.state.photosList = rows; f.h.state.activePhoto = rows[0];
+  f.fail(true);
+  f.listeners.get('report-photo-metadata')({url:'fixture-image',orientation:'landscape',width:1024});
+  await new Promise(setImmediate);
+  assert.ok(f.h.effects.some(([type,event]) => type === 'emit' && event === 'state-sync'));
+  assert.equal(f.h.captured.domain.collections.A[0].width, undefined);
+  assert.equal(f.h.state.photosList[0].width, 1024, 'playback can still use the observed dimensions');
+  f.fail(false);
+  const saved = await f.patch({widgets:{qrcode:true}});
+  assert.equal(saved.status, 200, 'a failed metadata save must not strand an unrelated guarded save');
+  assert.equal(f.disk().widgets.qrcode, true);
+  f.listeners.get('report-photo-metadata')({url:'fixture-image',orientation:'landscape',width:1024});
+  await new Promise(setImmediate);
+  assert.equal(f.disk().feeds.A[0].width, 1024, 'a later observation can save the metadata');
+}, {raw:{feeds:{A:[{url:'fixture-image',rating:8}]},widgets:{qrcode:false}}}));
 
 test('old metadata adapter fails the duplicate preservation oracle', () =>
   assert.rejects(withBadgeFixture(async f => {
@@ -2857,26 +3104,26 @@ test('slideshow metadata socket saves normal file and does not corrupt it on wri
 }, {raw:{feeds:{A:[{url:'fixture-image'}]}}}));
 
 
-const reportBroken = async (fixture, url) => {
+const reportBroken = async (fixture, url, expectedStatus = 200) => {
   const response = await fetch(`${fixture.baseUrl}/api/photos`, {
     method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({url,isBroken:true})
   });
-  assert.equal(response.status,200);
+  assert.equal(response.status,expectedStatus);
 };
 
 test('explicit REST broken report keeps duplicate memberships and advances to the healthy photo', () => withBadgeFixture(async f => {
   const rows = f.h.captured.domain.collections.A;
   f.h.state.currentCategory = 'A'; f.h.state.photosList = rows; f.h.state.activePhoto = rows[0];
   const before = fs.readFileSync(f.jsonPath);
-  await reportBroken(f,'broken-fixture');
+  await reportBroken(f,'broken-fixture',500);
   assert.deepEqual(fs.readFileSync(f.jsonPath),before);
-  assert.equal(f.h.captured.domain.collections.A[0].isBroken,true);
+  assert.notEqual(f.h.captured.domain.collections.A[0].isBroken,true);
   assert.equal(f.h.state.activePhoto.url,'healthy-fixture');
   assert.ok(f.h.effects.some(([type,event])=>type==='emit'&&event==='photo-update'));
   const writes = f.writes();
-  await reportBroken(f,'broken-fixture');
+  await reportBroken(f,'broken-fixture',500);
   assert.equal(f.h.state.activePhoto.url,'healthy-fixture');
-  assert.equal(f.writes(),writes,'identical report is not a retry');
+  assert.equal(f.writes(),writes + 1,'a later deliberate report retries the unconfirmed save');
   assert.deepEqual(fs.readFileSync(f.jsonPath),before);
 }, {raw:{feeds:{A:[{url:'broken-fixture',rating:8},{url:'healthy-fixture',rating:8}], B:[{url:'broken-fixture',title:'duplicate'}]}}}));
 
@@ -2892,7 +3139,7 @@ for (const fail of [false,true]) {
     const rows=f.h.captured.domain.collections.A;
     f.h.state.currentCategory='A';f.h.state.photosList=rows;f.h.state.activePhoto=rows[0];
     const before=fs.readFileSync(f.jsonPath);f.fail(fail);
-    await reportBroken(f,'broken-fixture');
+    await reportBroken(f,'broken-fixture',fail ? 500 : 200);
     assert.equal(f.h.state.activePhoto.url,'healthy-fixture');
     assert.ok(f.h.effects.some(([type,event])=>type==='emit'&&event==='photo-update'));
     if(fail) assert.deepEqual(fs.readFileSync(f.jsonPath),before);
@@ -2900,6 +3147,51 @@ for (const fail of [false,true]) {
   }, {raw:{feeds:{A:[{url:'broken-fixture',rating:8},{url:'healthy-fixture',rating:8}]}}}));
 }
 
+
+test('failed broken-photo save does not strand a later guarded setting', () => withBadgeFixture(async f => {
+  const rows = f.h.captured.domain.collections.A;
+  f.h.state.currentCategory = 'A'; f.h.state.photosList = rows; f.h.state.activePhoto = rows[0];
+  const before = fs.readFileSync(f.jsonPath); f.fail(true);
+  const response = await fetch(`${f.baseUrl}/api/photos`, {method:'PATCH',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({url:'broken-fixture',isBroken:true})});
+  assert.equal(response.status,500, 'the broken flag is unconfirmed');
+  assert.equal(f.h.state.activePhoto.url,'healthy-fixture');
+  const sync = f.h.effects.filter(([type,event]) => type === 'emit' && event === 'state-sync').at(-1)?.[2];
+  assert.equal(sync?.activePhoto?.url,'healthy-fixture', 'the sync describes playback, not a save receipt');
+  assert.equal(Object.hasOwn(sync,'library'),false, 'the internal collection owner is not sent to clients');
+  assert.notEqual(f.h.captured.domain.collections.A[0].isBroken,true);
+  assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+  f.fail(false);
+  const saved = await f.patch({widgets:{qrcode:true}});
+  assert.equal(saved.status, 200, 'a failed broken-photo save must not strand an unrelated guarded save');
+  assert.equal(f.disk().widgets.qrcode, true);
+  await reportBroken(f,'broken-fixture');
+  assert.equal(f.disk().feeds.A[0].isBroken,true, 'a deliberate retry can save the broken flag');
+}, {raw:{feeds:{A:[{url:'broken-fixture',rating:8},{url:'healthy-fixture',rating:8}]},widgets:{qrcode:false}}}));
+
+test('a matching readback reconciles a committed broken-photo write with a lost acknowledgement', () => withBadgeFixture(async f => {
+  const rows=f.h.captured.domain.collections.A;
+  f.h.state.currentCategory='A'; f.h.state.photosList=rows; f.h.state.activePhoto=rows[0];
+  f.onWrite(() => { f.onWrite(null); throw new Error('synthetic acknowledgement lost'); });
+  await reportBroken(f,'broken-fixture');
+  assert.equal(f.writes(),1, 'the write is not replayed');
+  assert.equal(f.disk().feeds.A[0].isBroken,true);
+  assert.equal(f.h.captured.domain.collections.A[0].isBroken,true);
+  assert.equal(f.h.state.activePhoto.url,'healthy-fixture');
+  assert.equal((await f.patch({widgets:{qrcode:true}})).status,200);
+}, {raw:{feeds:{A:[{url:'broken-fixture',rating:8},{url:'healthy-fixture',rating:8}]},widgets:{qrcode:false}}}));
+
+test('an unreadable readback keeps the broken-photo result unconfirmed', () => withBadgeFixture(async f => {
+  const rows=f.h.captured.domain.collections.A;
+  f.h.state.currentCategory='A'; f.h.state.photosList=rows; f.h.state.activePhoto=rows[0];
+  f.onWrite(() => { f.onWrite(null); fs.writeFileSync(f.jsonPath,'{'); throw new Error('synthetic acknowledgement lost'); });
+  await reportBroken(f,'broken-fixture',500);
+  assert.equal(f.h.state.activePhoto.url,'healthy-fixture');
+  assert.notEqual(f.h.captured.domain.collections.A[0].isBroken,true);
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),'{');
+  assert.equal((await f.patch({widgets:{qrcode:true}})).status,500, 'unreadable saved data must fail closed');
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),'{');
+}, {raw:{feeds:{A:[{url:'broken-fixture',rating:8},{url:'healthy-fixture',rating:8}]},widgets:{qrcode:false}}}));
 
 for (const rating of [1, null, 9]) {
   test(`explicit REST broken report retains saved rating ${rating}`, () => withBadgeFixture(async f => {

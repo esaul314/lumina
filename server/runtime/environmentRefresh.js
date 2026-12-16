@@ -259,8 +259,9 @@ function createEnvironmentRefreshRuntime({
 
     const taggedCollections = tagCrawlCollections(updatedCollections);
     withCrawlPublication(collections, taggedCollections, () => {
+      // ponytail: compare the old feeds and commit before publishing the candidate.
+      persistCollections({ ...collections, ...taggedCollections }, state, { lastFeedUpdated: currentTime, previousCollections: collections });
       Object.assign(collections, taggedCollections);
-      persistCollections(collections, state, { lastFeedUpdated: currentTime });
     });
     activeFeedRuntime.refreshActiveFeed();
     broadcastStateSync();

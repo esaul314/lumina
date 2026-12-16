@@ -201,6 +201,14 @@ function dedupeCollections(collections) {
   };
 }
 
+// ponytail: startup and guarded saves use the same default-category rules.
+/** @param {CollectionEntries | undefined} feeds @param {CollectionEntries} defaults @returns {CollectionSnapshot} */
+function normalizeCollectionEntries(feeds, defaults) {
+  const rawFeeds = cloneCollectionEntries(feeds), defaultFeeds = cloneCollectionEntries(defaults);
+  return Object.fromEntries([...new Set([...Object.keys(defaultFeeds), ...Object.keys(rawFeeds)])]
+    .map(category => [category, ensureUsableCategory(category, rawFeeds[category], defaultFeeds)]));
+}
+
 /**
  * Project an open persisted document and application defaults into the stable
  * in-memory collections/configuration snapshot without mutating either input.
@@ -214,17 +222,9 @@ function dedupeCollections(collections) {
  * @returns {NormalizedPersistedSnapshot}
  */
 function normalizePersistedSnapshot(rawData, { defaultCollections, defaultState, buildFeedConfigsFromKeywords }) {
-  const rawFeeds = cloneCollectionEntries(rawData?.feeds);
-  const mergedCollections = Object.fromEntries(
-    [...new Set([...Object.keys(defaultCollections), ...Object.keys(rawFeeds)])].map((category) => [
-      category,
-      ensureUsableCategory(category, rawFeeds[category], defaultCollections)
-    ])
-  );
-
   // ponytail: keep every persisted occurrence; writes remain guarded until
   // mutation paths can address duplicate URLs without ambiguity.
-  const collections = mergedCollections;
+  const collections = normalizeCollectionEntries(rawData?.feeds, defaultCollections);
   const duplicatesDetected = dedupeCollections(collections).duplicatesRemoved;
   const searchKeywords = normalizeKeywordsMap(rawData?.searchKeywords, defaultState.searchKeywords ?? {});
   const rawFeedConfigs = rawData?.feedConfigs ?? {};
@@ -434,7 +434,10 @@ function serializeWithOpaqueExtensions(currentBytes, current, next) {
   return serialized;
 }
 
-function saveCollectionsSnapshot({ jsonPath, collections, state, lastFeedUpdated, rejectDuplicateUrls = false, previousCollections }) {
+/** @param {{jsonPath:string,collections:CollectionSnapshot,state?:Record<string, unknown> | null,lastFeedUpdated?:number,
+ * rejectDuplicateUrls?:boolean,previousCollections?:CollectionSnapshot,defaultCollections?:CollectionEntries,
+ * normalizeFeeds?:(feeds:CollectionSnapshot)=>CollectionSnapshot}} options */
+function saveCollectionsSnapshot({ jsonPath, collections, state, lastFeedUpdated, rejectDuplicateUrls = false, previousCollections, defaultCollections = {}, normalizeFeeds }) {
   if (process.env.NODE_ENV === 'test') {
     return;
   }
@@ -449,7 +452,7 @@ function saveCollectionsSnapshot({ jsonPath, collections, state, lastFeedUpdated
       && photos.every((photo) => photo && typeof photo === 'object' && !Array.isArray(photo) && photo.url));
   if (!current || typeof current !== 'object' || Array.isArray(current)
     || (Object.hasOwn(current, 'feeds') && !validFeeds(current.feeds))
-    || !validFeeds(collections)) {
+    || !validFeeds(collections) || (previousCollections && !validFeeds(previousCollections))) {
     throw Object.assign(new Error('Collections are invalid; save refused.'), { code: 'INVALID_COLLECTIONS_SNAPSHOT' });
   }
   // ponytail: even legacy best-effort writers must not erase existing disk occurrences.
@@ -459,6 +462,13 @@ function saveCollectionsSnapshot({ jsonPath, collections, state, lastFeedUpdated
     || dedupeCollections(collections ?? {}).duplicatesRemoved
     || (rejectDuplicateUrls && dedupeCollections(previousCollections ?? {}).duplicatesRemoved)) {
     throw Object.assign(new Error('Duplicate photo URLs prevent this collection save. Changes may already be in memory.'), { code: 'DUPLICATE_COLLECTION_URLS' });
+  }
+  // The same observed file must still match the previous live photo view.
+  // This detects divergence, not a later independent writer or byte-identical ABA.
+  if (previousCollections && (currentBytes === null || !matchingRecoveryFeeds(
+    normalizeCollectionEntries(previousCollections, defaultCollections),
+    normalizeCollectionEntries(current.feeds, defaultCollections), normalizeFeeds))) {
+    throw Object.assign(new Error('Saved and running photos differ or are unavailable. Changes may be in memory; review before restarting.'), {code:'COLLECTION_PHOTOS_CHANGED'});
   }
   const persistedFeedTimestamp = lastFeedUpdated ?? current.lastFeedUpdated ?? 0;
   // ponytail: preserve the existing comment-owner semantics without parsing
@@ -473,7 +483,7 @@ function saveCollectionsSnapshot({ jsonPath, collections, state, lastFeedUpdated
 }
 
 /**
- * @param {PersistedStateInput} [state={}]
+ * @param {Record<string, unknown> | null} [state={}]
  * @param {number} lastFeedUpdated
  * @returns {PersistedStateInput}
  */

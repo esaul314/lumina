@@ -640,7 +640,8 @@ function createApplication() {
   // ponytail: strict persistence is scoped to feed/analysis callers; other legacy effects keep their contract.
   const persistJobCollections = (collections, state, options = {}) => {
     try {
-      return saveCuratedCollections(collections, state, { ...options, throwOnError: true, rejectDuplicateUrls: true });
+      return saveCuratedCollections(collections, state, { ...options, throwOnError: true, rejectDuplicateUrls: true,
+        defaultCollections: defaultCuratedCollections, normalizeFeeds: normalizeLocalFeeds });
     } catch (error) {
       if (error?.code === 'DUPLICATE_COLLECTION_URLS') {
         throw createJobFailure('duplicateCollections');
@@ -649,13 +650,16 @@ function createApplication() {
     }
   };
   // Strict settings saves expose only fixed persistence failures to transports.
-  const persistStrictSettings = (collections, state, previousCollections) => {
+  const persistStrictSettings = (collections, state, previousCollections = collections) => {
     try {
-      return saveCuratedCollections(collections, state, { throwOnError: true, rejectDuplicateUrls: true, ...(previousCollections ? { previousCollections } : {}) });
+      return saveCuratedCollections(collections, state, { throwOnError: true, rejectDuplicateUrls: true,
+        previousCollections, defaultCollections:defaultCuratedCollections, normalizeFeeds:normalizeLocalFeeds });
     } catch (error) {
       throw new Error(error?.code === 'DUPLICATE_COLLECTION_URLS'
         ? 'Duplicate photo URLs prevent this collection save. Changes may already be in memory.'
-        : 'Collection changes may be in memory; saving could not be confirmed.');
+        : error?.code === 'COLLECTION_PHOTOS_CHANGED'
+          ? 'Saved and running photos differ or are unavailable. Changes may be in memory; review before restarting.'
+          : 'Collection changes may be in memory; saving could not be confirmed.');
     }
   };
   const triggerImageAnalysisBackground = createImageAnalysisRunner({
@@ -798,10 +802,18 @@ function createApplication() {
   /** @param {string} url */
   const normalizeLocalFeeds = feeds => Object.fromEntries(Object.entries(feeds).map(([category, rows]) =>
     [category, tagPhotosWithKeywords(rows, category === 'Cosmic Space')]));
+  // Only a report's own fields on its exact photo may reconcile an earlier failed metadata write.
+  /** @param {import('./domain/types').CollectionsState} feeds @param {{url:string,orientation?:unknown,width?:unknown,height?:unknown}} report */
+  const normalizeMetadataComparison = (feeds, report) => {
+    const fields = new Set(['orientation', ...Object.entries(report).filter(([key, value]) => ['width','height'].includes(key) && value !== undefined).map(([key]) => key)]);
+    return Object.fromEntries(Object.entries(normalizeLocalFeeds(feeds)).map(([pool, rows]) => [pool,
+      rows.map(photo => photo.url === report.url ? Object.fromEntries(Object.entries(photo).filter(([key]) => !fields.has(key))) : photo)]));
+  };
   // ponytail: reuse the existing local-owner comparison for private Picker review.
-  const localCollectionMatchesDisk = () => {
+  /** @param {import('./domain/types').CollectionsState} [collections] */
+  const localCollectionMatchesDisk = (collections = curatedCollections) => {
     if (collectionLoadFailed) return false;
-    const options = {jsonPath,collections:curatedCollections,normalizeFeeds:normalizeLocalFeeds};
+    const options = {jsonPath,collections,normalizeFeeds:normalizeLocalFeeds};
     const {snapshot} = readPhotoCuration({...options,url:'__local_collection_check__'});
     const runtime = occurrenceRuntimeFeeds(options.collections,options.normalizeFeeds);
     const saved = occurrenceRuntimeFeeds(snapshot.feeds,options.normalizeFeeds);
@@ -878,8 +890,16 @@ function createApplication() {
     collections: curatedCollections,
     // Policy and explicit display preference saves have narrow strict persistence/retry boundaries.
     persistCollections: saveCuratedCollections,
-    // Automatic slideshow observations stay best-effort without discarding duplicate memberships.
-    persistPhotoMetadata: (collections, state) => saveCuratedCollections(collections, state, { rejectDuplicateUrls: true }),
+    // Keep automatic observations best-effort, but never hide a detected photo conflict.
+    commitPhotoMetadataBeforeApply: true,
+    persistPhotoMetadata: (collections, state, previousCollections = collections, report) => {
+      const written = saveCuratedCollections(collections, state, {
+        rejectDuplicateUrls:true, throwOnPhotoConflict:true, reportStatus:true, previousCollections, defaultCollections:defaultCuratedCollections,
+        normalizeFeeds:report ? feeds => normalizeMetadataComparison(feeds, report) : normalizeLocalFeeds });
+      if (written !== false) return written;
+      // ponytail: a readback can reconcile a write that committed before its error.
+      try { return localCollectionMatchesDisk(collections); } catch { return false; }
+    },
     persistPhotoEdit: persistStrictSettings,
     commitLocalPhotoEdit: persistStrictSettings,
     commitExternalPhotoEdit: persistExternalPhotoEdit,
