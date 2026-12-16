@@ -142,7 +142,7 @@ function PendingGoogleSourceDecision({ photo, onRefresh }) {
     {phase === 'unavailable' && <p role="alert">The source decision cannot be checked safely right now; the photo is unchanged.</p>}
     {['changed','uncertain','unavailable'].includes(phase) && <button type="button" onClick={() => run()}>Check current status</button>}
     {phase === 'none' && <p role="status">No pending decision is currently recorded. If a save was unconfirmed, check the photo before making further changes.</p>}
-    {phase === 'done' && <p role="status">{view.localStatus === 'pending' ? 'Source decision saved. A download was requested, but its result is not confirmed. If the image remains unavailable, choose Retry image or Refresh Gallery to try loading it again. The background download is set to preserve existing files.'
+    {phase === 'done' && <p role="status">{view.localStatus === 'pending' ? 'Source decision saved. A download was requested, but its result is not confirmed. Refresh Gallery to check again; if the image remains unavailable, reopen it and choose Retry image. The background download is set to preserve existing files.'
       : view.localStatus === 'unavailable' ? 'Source decision saved, but the download could not be started.' : 'Source decision saved. The local image was not changed.'}
       {view.feedStatus === 'unavailable' && ' The active-feed update was not confirmed; reload or reselect it.'}</p>}
     {['none','done'].includes(phase) && <button type="button" onClick={onRefresh}>Refresh Gallery</button>}
@@ -154,15 +154,25 @@ function GalleryImage({ photo, expanded = false, onRetry, onRecovered, recovered
   // ponytail: a fresh gallery observation retries a failed image without a counter or timer.
   const [failedPhoto, setFailedPhoto] = useState(null);
   const [retrying, setRetrying] = useState(false);
+  const [explicitPhoto, setExplicitPhoto] = useState(null);
   // A successful explicit inspector retry also gives its failed thumbnail one fresh attempt.
   useEffect(() => { if (!expanded && recoveredPhoto?.photo === photo) setFailedPhoto(null); }, [expanded, photo, recoveredPhoto]);
   const source = expanded ? photo.url : galleryThumbnailUrl(photo.url);
+  const retryImage = () => { onRetry?.(); setRetrying(true); setFailedPhoto(null); setExplicitPhoto(photo); };
+  // A deliberate retry applies only to this observation; a refresh stays request-free.
+  const suppressed = suppressSource && explicitPhoto !== photo;
   return <div className={`gallery-media${expanded ? ' gallery-media-expanded' : ''}`}>
-    {suppressSource ? <span>Local file missing or empty when checked</span> : failedPhoto === photo ? (expanded ? <div className="gallery-image-unavailable">
-      <span role="status">Image unavailable · collection unchanged</span>
+    {suppressed ? (expanded ? <div className="gallery-image-unavailable">
+      <span>Local file missing or empty when checked</span>
+      {photo.sourceReviewPending ? <small>Resolve the pending source decision before retrying.</small> : <>
+        <small>Retry may contact Google and update the saved source or local image cache.</small>
+        <button type="button" onClick={retryImage}>Retry image</button>
+      </>}
+    </div> : <span>Local file missing or empty when checked</span>) : failedPhoto === photo ? (expanded ? <div className="gallery-image-unavailable">
+      <span role="status">Image unavailable</span>
       <small>Browser caching or source availability may prevent recovery.</small>
-      <button type="button" onClick={() => { onRetry?.(); setRetrying(true); setFailedPhoto(null); }}>Retry image</button>
-    </div> : <span role="status">Image unavailable · collection unchanged</span>) : <img src={source} alt={photo.title} loading={expanded ? 'eager' : 'lazy'}
+      <button type="button" onClick={retryImage}>Retry image</button>
+    </div> : <span role="status">Image unavailable</span>) : <img src={source} alt={photo.title} loading={expanded ? 'eager' : 'lazy'}
         referrerPolicy="no-referrer" onLoad={() => {
           if (retrying) { setRetrying(false); onRecovered?.(photo); }
         }} onError={event => {
