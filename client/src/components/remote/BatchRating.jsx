@@ -1,12 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getPhotoCuration, setPhotoCuration } from '../../api/luminaClient.js';
-import { decodeRecoveryReport, encodeRecoveryReport, MAX_RECOVERY_REPORT_LENGTH, recoveryKey, reportOutcome } from '../../state/batchRecovery.js';
+import { decodeRecoveryReport, encodeRecoveryReport, MAX_RECOVERY_REPORT_LENGTH, recoveryKey, reportOutcome, recoveryOwnership, sameRecoveryOwnership } from '../../state/batchRecovery.js';
 import { curationBusy, curationSavedValue, findCurationEntry, readCurationResult } from '../../state/permanentGallery.js';
 
 const LIMIT = 20;
 const alreadyAccountedFor = status => ['saved','matching','reported'].includes(status);
 const previousOutcomeLabels = {unconfirmed:'Previous save unconfirmed · review before retrying',
   conflict:'Previous attempt conflicted · review before retrying'};
+const reportWarning = report => report.rows.some(row => !row.ownership)
+  ? ' Some items have no earlier source observation to compare; check them before applying.' : '';
 const selectionKey = items => JSON.stringify(items.map(({url}) => url));
 // The existing curation session owns drafts; a batch must never consume them.
 const hasPendingWork = (entries, url) => {
@@ -48,7 +50,8 @@ const rowLabels = {
   unsupported:'Skipped · not safely editable or over 20 copies', unavailable:'Review unavailable',
   saved:'Saved', reported:'Previously reported saved · Saved outcome not rechecked',
   matching:'Matched when reviewed · not retried', conflict:'Conflict · not saved',
-  unconfirmed:'Unconfirmed · review before retrying'
+  unconfirmed:'Unconfirmed · review before retrying',
+  'source-changed':'Source observation changed · select again in Gallery before editing'
 };
 const undoLabels = {restoring:'Restoring…', restored:'Restored', protected:'Not restored · draft or save in progress',
   conflict:'Not restored · state changed or could not be confirmed', unconfirmed:'Restore unconfirmed · it may have applied', waiting:'Not restored · not attempted'};
@@ -98,6 +101,8 @@ export default function BatchRating({items: selection, session, active, onUpdate
       const observed = readCurationResult(await getPhotoCuration(row.url, {allowGoogle:true,signal:AbortSignal.timeout(15_000)}), row.url);
       const editable = observed.editable && observed.count > 0 && observed.count <= LIMIT;
       if (!editable) return {...row,observed,status:'unsupported'};
+      if (row.reportOwnership && !sameRecoveryOwnership(row.reportOwnership,recoveryOwnership(observed)))
+        return {...row,observed,status:'source-changed'};
       const matching = target && confirmsValue(observed,observed,target.field,target.value);
       return {...row,observed,status:matching ? 'matching' : 'ready'};
     } catch { return {...row,status:'unavailable'}; }
@@ -217,8 +222,10 @@ export default function BatchRating({items: selection, session, active, onUpdate
       }
       if (sessionStorage.getItem(recoveryKey) !== existing) throw new Error('Recovery report changed. Review it before saving again.');
       if (!viewRef.current?.target) throw new Error('Recovery report unavailable.');
-      sessionStorage.setItem(recoveryKey,encodeRecoveryReport(viewRef.current));
-      setStorageNotice(existing === null ? 'Recovery report saved in this browser tab.' : 'Recovery report replaced in this browser tab.');
+      const encoded=encodeRecoveryReport(viewRef.current);
+      sessionStorage.setItem(recoveryKey,encoded);
+      setStorageNotice((existing === null ? 'Recovery report saved in this browser tab.' : 'Recovery report replaced in this browser tab.')
+        + reportWarning(decodeRecoveryReport(encoded)));
     } catch (error) { setStorageNotice(error.message || 'Browser storage unavailable.'); }
   };
   const openReport = encoded => {
@@ -230,12 +237,12 @@ export default function BatchRating({items: selection, session, active, onUpdate
     if (busy.current || viewRef.current !== previous) {
       setStorageNotice('The review changed; the report was not opened.'); return;
     }
-    const rows=report.rows.map(({url,title,outcome})=>({url,title,status:outcome === 'saved' ? 'reported' : 'needs-review',previousOutcome:outcome}));
+    const rows=report.rows.map(({url,title,outcome,ownership})=>({url,title,status:outcome === 'saved' ? 'reported' : 'needs-review',previousOutcome:outcome,reportOwnership:ownership}));
     setRecovered(rows.map(({url,title})=>({url,title})));
     setField(report.target.field);
     if (report.target.field === 'rating') setScore(report.target.value); else setMembership(report.target.value);
     update({phase:'stopped',key:selectionKey(rows),target:report.target,rows});
-    setStorageNotice('Report loaded. Re-review remaining items before applying; earlier results are historical.');
+    setStorageNotice('Report loaded. Re-review remaining items before applying; earlier results are historical.' + reportWarning(report));
   };
   const loadReport = () => {
     try { openReport(sessionStorage.getItem(recoveryKey)); }
@@ -260,9 +267,10 @@ export default function BatchRating({items: selection, session, active, onUpdate
   const downloadReport = () => {
     let objectUrl;
     try {
-      objectUrl=URL.createObjectURL(new Blob([encodeRecoveryReport(viewRef.current)],{type:'application/json'}));
+      const encoded=encodeRecoveryReport(viewRef.current);
+      objectUrl=URL.createObjectURL(new Blob([encoded],{type:'application/json'}));
       Object.assign(document.createElement('a'),{href:objectUrl,download:'lumina-batch-recovery.json'}).click();
-      setStorageNotice('Download requested. Keep the report file private.');
+      setStorageNotice('Download requested. Keep the report file private.' + reportWarning(decodeRecoveryReport(encoded)));
     } catch { setStorageNotice('Recovery report could not be downloaded.'); }
     finally { if (objectUrl) setTimeout(()=>URL.revokeObjectURL(objectUrl),1000); }
   };
@@ -280,7 +288,7 @@ export default function BatchRating({items: selection, session, active, onUpdate
     <summary onClick={event => { if (event.currentTarget.parentElement.open) stopReview(); }}>Curate selected images</summary>
     <p>Review up to {LIMIT} selected images before applying one change. Each save updates matching local copies or one retained Google-cache photo in Lumina, not Google Photos. Mixed or unclear owners stay read-only. Score 1 bans playback; a score alone does not prevent normal cleanup. Removing permanent membership does not delete photos or ratings.</p>
     <p>Changes are separate, not atomic. A fully confirmed batch of eligible local or retained Google-cache items with known previous values may offer one session-only Undo; uncertain batches cannot be undone here. Google edits affect Lumina’s cache, not Google Photos. Undo is also separate and stops on conflict or an unconfirmed result. Another save, even unrelated, can prevent Undo. Stop or leaving this review prevents further requests after the current one. An in-flight save may finish; closing Gallery discards the on-screen report. Re-review unconfirmed saves before retrying.</p>
-    <p>Optional recovery stores image URLs and titles in this browser tab, readable by same-origin scripts. It can survive a reload, not necessarily closing the tab. The report is a snapshot and does not update automatically. Saving again asks before replacing it. Clear it on shared devices. A downloaded report also contains these private links, titles and edit outcomes; keep the file private. Reports use exact URLs, not durable photo identity. A changed source may show a different image; check the images before applying. Opening a report never saves changes.</p>
+    <p>Optional recovery stores image URLs, titles and source observations (including pool names and positions) in this browser tab, readable by same-origin scripts. It can survive a reload, not necessarily closing the tab. The report is a snapshot and does not update automatically. Saving again asks before replacing it. Clear it on shared devices. A downloaded report also contains these private links, titles, pool names, positions and edit outcomes; keep the file private. Reports use exact URLs, not durable photo identity. A changed source may show a different image; check the images before applying. A matching source observation does not prove identity. Opening a report never saves changes.</p>
     <button type="button" disabled={running || Boolean(view?.target)} onClick={loadReport}>Load recovery report</button>
     <button type="button" disabled={running} onClick={clearReport}>Clear recovery report</button>
     <label>Open recovery report file <input type="file" accept=".json,application/json" disabled={running || Boolean(view?.target)} onChange={openReportFile} /></label>
