@@ -5957,8 +5957,10 @@ async function runGooglePickerSetupUX(browser) {
       await expect(identityWarning).toContainText('cached image bytes, private notes or manual-feed references');
       await expect(identityWarning).toContainText('This warning does not prevent that');
       await expect(choose).toHaveAccessibleDescription(/cannot verify which account/);
-      await expect(remote.locator('#google-quick-import-help')).toContainText('a missing Google cache index can also cause Quick import to delete previously cached Google images');
-      await expect(choose).toHaveAccessibleDescription(/missing Google cache index/);
+      const quickImportHelp=remote.locator('#google-quick-import-help');
+      await expect(quickImportHelp).toContainText('it applies the configured retention policy and may clean old cached files');
+      await expect(quickImportHelp).not.toContainText('Avoid Quick import until');
+      await expect(choose).toHaveAccessibleDescription(/configured retention policy/);
       fixture.emitJob('google-photos-import-result',{ok:false,message:'PRIVATE fixture detail'});
       await expect(remote.getByRole('alert').filter({hasText:'A sync was not confirmed'})).toContainText('Some changes may already be saved');
       await expect(remote.locator('.image-feeds-google')).not.toContainText('PRIVATE fixture detail');
