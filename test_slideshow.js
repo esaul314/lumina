@@ -5595,6 +5595,7 @@ async function runFeedSourceSettlementRaces(browser) {
 async function runGooglePickerSetupUX(browser) {
   await withFixture(browser,async({page,fixture})=>{
     const remote=await page.context().newPage();let held,mode='hold',writes=0,login=0;
+    await remote.setViewportSize({width:320,height:850});
     await remote.route('**/api/auth/google/credentials',route=>{
       if(route.request().method()!=='POST')return route.continue();writes++;
       if(mode==='hold'){held=route;return;}
@@ -5607,6 +5608,7 @@ async function runGooglePickerSetupUX(browser) {
       const picker=remote.locator('.image-feeds-google form[action="/api/auth/google/picker"]');
       const choose=picker.getByRole('button',{name:'Choose photos in Google Photos'});
       await expect(choose).toBeVisible();
+      assert.equal(await remote.locator('.image-feeds-google').evaluate(panel=>panel.scrollWidth<=panel.clientWidth+1),true,'Picker guidance fits a narrow viewport');
       const identityWarning=remote.locator('#google-account-identity-warning');
       await expect(identityWarning).toContainText('Use the same Google account as before');
       await expect(identityWarning).toContainText('If IDs overlap');
@@ -5617,22 +5619,25 @@ async function runGooglePickerSetupUX(browser) {
       fixture.emitJob('google-photos-import-result',{ok:false,message:'PRIVATE fixture detail'});
       await expect(remote.getByRole('alert').filter({hasText:'A sync was not confirmed'})).toContainText('Some changes may already be saved');
       await expect(remote.locator('.image-feeds-google')).not.toContainText('PRIVATE fixture detail');
-      await expect(remote.locator('.image-feeds-google')).toContainText('Quick import applies the configured retention policy');
+      await expect(remote.locator('.image-feeds-google')).toContainText('When available, it applies the configured retention policy');
+      await expect(remote.locator('.image-feeds-google')).toContainText('To recover a photo already saved in Lumina, choose photos with review above.');
+      await expect(remote.locator('.image-feeds-google')).toContainText('choose Keep new source to attempt a download');
       fixture.emitJob('google-photos-import-result',{ok:false,reviewRequired:true,message:'PRIVATE fixture detail'});
       await expect(remote.getByRole('alert').filter({hasText:'existing history and need review'})).toContainText('Check the Gallery');
       await expect(remote.locator('.image-feeds-google')).not.toContainText('PRIVATE fixture detail');
       fixture.emitJob('google-photos-import-result',{ok:true});
       await expect(remote.getByRole('status').filter({hasText:'A sync finished'})).toContainText('downloads may still be in progress');
-      const recovery=remote.locator('.image-feeds-google .google-picker-form').filter({has:remote.getByRole('button',{name:'Recover missing images'})});
-      await expect(recovery).toContainText('keeps every existing library entry and file');
-      await expect(recovery.getByRole('button',{name:'Recover missing images'})).toHaveAccessibleDescription(/cannot verify which account/);
+      const recovery=remote.locator('.image-feeds-google .google-picker-form').filter({has:remote.getByRole('button',{name:'Choose new photos without cleanup'})});
+      await expect(recovery).toContainText('For new photos, this option does not apply retention or remove existing files.');
+      await expect(recovery.getByRole('button',{name:'Choose new photos without cleanup'})).toHaveAccessibleDescription(/cannot verify which account/);
+      await expect(recovery.getByRole('button',{name:'Choose new photos without cleanup'})).toHaveAccessibleDescription(/Photos already known to Lumina may require the reviewed flow/);
       await remote.context().route('https://photos.google.com/picker/fixture/autoclose',route=>route.fulfill({status:200,contentType:'text/html',body:'<h1>Fixture recovery Picker</h1>'}));
-      const [recoveryPopup]=await Promise.all([remote.waitForEvent('popup'),recovery.getByRole('button',{name:'Recover missing images'}).click()]);
+      const [recoveryPopup]=await Promise.all([remote.waitForEvent('popup'),recovery.getByRole('button',{name:'Choose new photos without cleanup'}).click()]);
       await expect(recoveryPopup.getByRole('heading',{name:'Fixture recovery Picker'})).toBeVisible();
       await expect(remote.getByRole('status').filter({hasText:'fixture-photo.jpg'})).toContainText('local bytes present');
       await recoveryPopup.close();
       fixture.recoveryControl.started=false; fixture.recoveryControl.hold=true;
-      const [heldPopup]=await Promise.all([remote.waitForEvent('popup'),recovery.getByRole('button',{name:'Recover missing images'}).click()]);
+      const [heldPopup]=await Promise.all([remote.waitForEvent('popup'),recovery.getByRole('button',{name:'Choose new photos without cleanup'}).click()]);
       await expect.poll(()=>fixture.recoveryControl.started).toBe(true);
       await recovery.getByRole('button',{name:'Stop waiting'}).click();
       await expect(remote.getByRole('alert').filter({hasText:'Stopped waiting'})).toContainText('may still finish');

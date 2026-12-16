@@ -1175,6 +1175,7 @@ function ImageFeedsTab({
             </p>
             <p id="google-account-identity-warning">Use the same Google account as before. Lumina cannot verify which account older Google data belongs to. If IDs overlap, selecting from a different account may associate a photo with earlier cached image bytes, private notes or manual-feed references. This warning does not prevent that.</p>
             <GooglePhotosReview socket={socket} />
+            <p>To recover a photo already saved in Lumina, choose photos with review above. For an eligible missing image, acknowledge that the old image cannot be compared and associate its source. Then review the pending source in Gallery and choose Keep new source to attempt a download.</p>
             <p>Quick import requires configured manual feeds; otherwise choose photos with review above. When available, it applies the configured retention policy and may clean old cached files. Selections with existing history may require review instead.</p>
             <form method="post" action="/api/auth/google/picker" target="_blank" className="google-picker-form" onSubmit={onGoogleImportStarted}>
               <button type="submit" className="remote-btn google-picker-continue" aria-describedby="google-account-identity-warning">{GOOGLE_PHOTOS_PICKER_COPY.readyActionLabel}</button>
@@ -1186,13 +1187,13 @@ function ImageFeedsTab({
                   : 'A sync was not confirmed. Some changes may already be saved; check the Gallery and manual-feed access before retrying.'}
             </p>}
             <div className="google-picker-form">
-              <button type="button" className="remote-btn google-picker-continue" onClick={onGoogleRecoveryStarted} disabled={googleRecoveryStatus?.pending} aria-describedby="google-account-identity-warning">Recover missing images</button>
-              <p>Choose only the missing photos. This recovery keeps every existing library entry and file; it does not apply retention or remove anything. Existing history may require the review flow above.</p>
+              <button type="button" className="remote-btn google-picker-continue" onClick={onGoogleRecoveryStarted} disabled={googleRecoveryStatus?.pending} aria-describedby="google-account-identity-warning google-no-cleanup-help">Choose new photos without cleanup</button>
+              <p id="google-no-cleanup-help">For new photos, this option does not apply retention or remove existing files. Photos already known to Lumina may require the reviewed flow above.</p>
               {googleRecoveryStatus?.pending && <button type="button" className="remote-btn" onClick={onGoogleRecoveryStopWaiting}>Stop waiting</button>}
             </div>
             <p>Uses saved Google authorization and opens a new tab. Finish within five minutes; choose in batches if needed.</p>
             {googleRecoveryStatus && <p role={googleRecoveryStatus.ok || googleRecoveryStatus.pending ? 'status' : 'alert'}>
-              {googleRecoveryStatus.pending ? 'Waiting for Google Photos selection and recovery…' : googleRecoveryStatus.ok
+              {googleRecoveryStatus.pending ? 'Waiting for Google Photos selection…' : googleRecoveryStatus.ok
                 ? googleRecoveryStatus.items.length
                   ? googleRecoveryStatus.items.map(item => `${item.filename || `Unnamed item ${item.index}`} (names may repeat): ${item.localStatus === 'nonempty' ? 'local bytes present (not image-validated)' : item.localStatus === 'missing' ? 'local file missing' : 'local file unavailable'}`).join('; ')
                   : 'No image items were selected; nothing changed.'
