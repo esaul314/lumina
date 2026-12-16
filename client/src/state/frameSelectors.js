@@ -268,6 +268,35 @@ export function getConfirmedPhotoPatch(requestedUrl, requestedPatch, response) {
   };
 }
 
+/**
+ * Check every known alias before treating a newer snapshot as confirmation.
+ * An absent photo or incomplete list is uncertain and needs a fresh read.
+ * @param {ClientSnapshot|null|undefined} snapshot
+ * @param {string} url
+ * @param {Record<string, unknown>} patch
+ * @returns {boolean}
+ */
+export function snapshotHasPhotoPatch(snapshot, url, patch) {
+  if (!snapshot || !url || !patch || !Array.isArray(snapshot.photosList)) return false;
+  const entries = Object.entries(patch);
+  if (!entries.length) return false;
+  const frame = getCurrentFrame(snapshot);
+  /** @param {ClientPhoto|null|undefined} photo */
+  const matches = photo => photo?.url !== url || entries.every(([key, value]) => Reflect.get(photo, key) === value);
+  const aliases = [frame.primary, frame.secondary, snapshot.activePhoto, snapshot.activeSecondPhoto];
+  const found = snapshot.photosList.some(photo => photo?.url === url);
+  if (!found || !aliases.every(matches) || !snapshot.photosList.every(matches)) return false;
+  const crop = frame.crop || {};
+  /** @param {ClientPhoto|null|undefined} photo
+   * @param {number|null|undefined} percent
+   * @param {number|null|undefined} position */
+  const cropMatches = (photo, percent, position) => photo?.url !== url
+    || ((!Object.prototype.hasOwnProperty.call(patch, 'cropPercent') || percent === patch.cropPercent)
+      && (!Object.prototype.hasOwnProperty.call(patch, 'cropPositionY') || position === patch.cropPositionY));
+  return cropMatches(frame.primary, crop.primaryPercent, crop.primaryPositionY)
+    && cropMatches(frame.secondary, crop.secondaryPercent, crop.secondaryPositionY);
+}
+
 /** @param {ClientSnapshot|null|undefined} state @returns {ClientFrame} */
 export function getCurrentFrame(state) {
   return state?.currentFrame || buildFallbackFrame(state || /** @type {ClientSnapshot} */ ({}));

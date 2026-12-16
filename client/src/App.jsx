@@ -10,7 +10,9 @@ import {
   getFramePhoto,
   hasCompletePhotoSnapshot,
   hasRequiredViewSnapshot,
-  normalizeSnapshotResponse
+  normalizeSnapshotResponse,
+  patchPhotoInSnapshot,
+  snapshotHasPhotoPatch
 } from './state/frameSelectors';
 
 import { parseConsentRevision, compareConsentRevisions } from './state/consentRevision.js';
@@ -73,6 +75,20 @@ function App() {
       if (previous.photoPending) return previous;
       if (previous.value !== expected) return { ...previous, photoPending: true, photoRequest: request };
       return { ...previous, value: mergeSocketConsent(previous.value, next, false) };
+    });
+  };
+  // ponytail: conflicting receipts reuse the existing pending snapshot owner.
+  const applyConfirmedPhotoPatch = (expected, url, patch) => {
+    const request = ++nextPhotoRequest.current;
+    setSnapshot(previous => {
+      if (!previous.value) return previous;
+      // An already-pending read may have started before this write completed.
+      if (previous.photoPending) return { ...previous, photoRequest: request };
+      if (previous.value === expected) {
+        return { ...previous, value: patchPhotoInSnapshot(previous.value, url, patch) };
+      }
+      if (snapshotHasPhotoPatch(previous.value, url, patch)) return previous;
+      return { ...previous, photoPending: true, photoRequest: request };
     });
   };
   const [connectionInfo, setConnectionInfo] = useState({ localIps: [], port: 5000 });
@@ -243,7 +259,7 @@ function App() {
     // ponytail: a rate-limited read keeps an unattended TV recoverable without replaying actions.
     const request = () => { if (socket.connected) socket.emit('request-state-sync', photoRequest); };
     const first = setTimeout(request, 1000);
-    const retry = compactRecovery ? setInterval(request, 30000) : null;
+    const retry = compactRecovery || deviceMode === 'tv' ? setInterval(request, 30000) : null;
     return () => { clearTimeout(first); if (retry !== null) clearInterval(retry); };
   }, [deviceMode, photoPending, photoRequest, connected, compactRecovery]);
 
@@ -361,6 +377,7 @@ function App() {
           socket={socket}
           setClientState={setClientState}
           applyOfflinePhotoSnapshot={applyOfflinePhotoSnapshot}
+          applyConfirmedPhotoPatch={applyConfirmedPhotoPatch}
           photoPending={photoPending}
           photoRequest={photoRequest}
           connected={connected}

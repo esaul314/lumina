@@ -38,6 +38,23 @@ test('photo lookup preserves frame and alias precedence, list order and fallback
   assert.strictEqual(findPhotoByUrl(listOnly, '', fallback), fallback);
 });
 
+test('a newer snapshot confirms an edit only when every photo alias agrees', async () => {
+  const { snapshotHasPhotoPatch } = await import('./src/state/frameSelectors.js');
+  const photo = {url:'synthetic:a',rating:8,cropPercent:35,cropPositionY:40};
+  const frame = {primary:photo,secondary:null,crop:{primaryPercent:35,primaryPositionY:40}};
+  const state = {currentFrame:frame,activePhoto:photo,activeSecondPhoto:null,photosList:[photo,{...photo}]};
+  assert.equal(snapshotHasPhotoPatch(state,photo.url,{rating:8}),true);
+  assert.equal(snapshotHasPhotoPatch(state,photo.url,{cropPercent:35,cropPositionY:40}),true);
+  assert.equal(snapshotHasPhotoPatch({...state,photosList:[photo,{...photo,rating:7}]},photo.url,{rating:8}),false);
+  assert.equal(snapshotHasPhotoPatch({...state,currentFrame:{...frame,crop:{...frame.crop,primaryPercent:34}}},
+    photo.url,{cropPercent:35}),false);
+  assert.equal(snapshotHasPhotoPatch({...state,activePhoto:{...photo,rating:7}},photo.url,{rating:8}),false);
+  assert.equal(snapshotHasPhotoPatch({...state,photosList:[]},photo.url,{rating:8}),false);
+  assert.equal(snapshotHasPhotoPatch(state,'synthetic:missing',{rating:8}),false);
+  assert.equal(snapshotHasPhotoPatch({...state,photosList:null},photo.url,{rating:8}),false);
+  assert.equal(snapshotHasPhotoPatch(state,photo.url,{}),false);
+});
+
 test('versioned snapshots reject malformed and incomplete compact updates', async () => {
   const {decodeCompactSnapshot}=await import('./src/state/frameSelectors.js');
   const frame={layout:'split',primary:{url:'a'},secondary:{url:'b'},crop:{},context:{}};

@@ -42,6 +42,24 @@ active Picker session or poll; if no valid snapshot arrives, the pending status
 remains visible. Finish active work before reloading. This does not establish
 ordering between REST and socket snapshots.
 
+
+A successful photo-edit receipt does not patch over an already observed,
+different snapshot. If its fields disagree with current photo aliases, or another
+photo observation is already pending, Remote keeps the view pending and requests
+a correlated read without repeating the write. A matching current observation
+normally needs no extra full-list read. If TV View inherits a pending correlated
+read, it retries that read every 30 seconds while connected; success, disconnect
+or leaving the pending state cancels the interval. Offline reads use the existing
+complete-snapshot guard. This does not establish global ordering across clients
+or independent writers.
+
+For the held-acknowledgement regression, use the existing
+`LUMINA_SLIDESHOW_CASE='a delayed older photo edit acknowledgement keeps the newer rating'`
+with the isolated slideshow fixture and build. The synthetic case covers an
+older acknowledgement, an already-pending request, an older reply, dropped TV
+reads, an incomplete offline response and leaving Remote; its clock is advanced
+manually and it does not establish real-network or physical-device behavior.
+
 ## Compact active-list transport
 
 The live socket negotiates compact snapshots per connection. An updated client
