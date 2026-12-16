@@ -80,7 +80,7 @@ export default function GooglePhotosReview({ socket }) {
   };
   const saveNew = async () => {
     const owner=current.current, unconfigured=view.manualFeedInventory === 'unconfigured';
-    if (!owner || (unconfigured && !view.acknowledgeUnknownManualFeeds)) return;
+    if (!owner || owner.inFlight || (unconfigured && !view.acknowledgeUnknownManualFeeds)) return;
     setView(previous=>({...previous,phase:'saving-new'}));
     const options=unconfigured ? [{acknowledgeUnknownManualFeeds:true}] : [];
     const result=await send(owner,'google-photos-review-confirm-new-batch',options,75000,'batch');
@@ -92,14 +92,17 @@ export default function GooglePhotosReview({ socket }) {
     setView(previous=>({...previous,phase:'list',remaining:[...result.reviewIndexes],addedCount:result.addedCount,
       nonPhotoCount:result.nonPhotoCount,localStatus:result.localStatus,feedStatus:result.feedStatus}));
   };
-  const preview = async () => {
-    const owner=current.current,index=view.remaining?.[0];
-    if (!owner || !Number.isInteger(index)) return;
+  const preview = async (index = view.remaining?.[0], recoveryOnly = view.mode === 'recovery-one') => {
+    const owner=current.current;
+    if (!owner || owner.inFlight || !Number.isInteger(index)) return;
     setView(old=>({...old,phase:'loading-preview',notice:null}));
     const result=await send(owner,'google-photos-review-preview',[index],REVIEW_ACTION_TIMEOUT_MS);
     if (!result) return;
     const selected=imageBytes(result.preview), old=imageBytes(result.legacy?.preview), legacy=result.legacy;
-    if (!result.ok || result.index !== index || !selected || !legacy || typeof legacy.comparisonReady !== 'boolean'
+    if (recoveryOnly && result.ok && Number.isInteger(result.total) && result.total !== 1) {
+      setView(previous=>({...previous,phase:'list',notice:'Select exactly one photo in Google. Nothing was added; close or change the selection and retry.'})); return;
+    }
+    if (!result.ok || result.index !== index || (recoveryOnly && result.total !== 1) || !selected || !legacy || typeof legacy.comparisonReady !== 'boolean'
       || !['present','absent'].includes(legacy.cache) || !['absent','empty','nonempty'].includes(legacy.media)
       || !['available','unavailable','not-present'].includes(legacy.previewStatus)
       || (legacy.previewStatus === 'available' && !old) || (legacy.localConflict !== undefined && typeof legacy.localConflict !== 'boolean')) {
@@ -111,14 +114,21 @@ export default function GooglePhotosReview({ socket }) {
       const previous=old ? URL.createObjectURL(new Blob([old],{type:'image/jpeg'})) : null;
       if (previous) owner.urls.push(previous);
       setView(value=>({...value,phase:'review',missingAcknowledged:false,comparison:{index,incoming,previous,
-        canAssociate:legacy.localConflict !== true && legacy.comparisonReady && legacy.media === 'nonempty' && Boolean(previous),
-        canRecover:legacy.localConflict !== true && legacy.recoveryReady === true && legacy.media === 'absent' && !previous,
+        canAssociate:!recoveryOnly && legacy.localConflict !== true && legacy.comparisonReady && legacy.media === 'nonempty' && Boolean(previous),
+        canRecover:legacy.localConflict !== true && legacy.recoveryReady === true && legacy.media === 'absent' && !previous
+          && (!recoveryOnly || (legacy.cache === 'present' && legacy.feedInventory === 'available')),
         rowless:legacy.cache === 'absent',localConflict:legacy.localConflict === true,commentPresent:legacy.commentPresent === true,
         memberships:Array.isArray(legacy.memberships) ? legacy.memberships.filter(item=>typeof item?.name === 'string' && Number.isInteger(item.position)) : []}}));
     } catch {
       owner.urls.forEach(url=>URL.revokeObjectURL(url));owner.urls=[];
       setView(previous=>({...previous,phase:'list',notice:'That comparison could not be displayed.'}));
     }
+  };
+  const checkOne = () => {
+    const owner=current.current;
+    if (!owner || owner.inFlight || view.manualFeedInventory === 'unconfigured') return;
+    setView(previous=>({...previous,mode:'recovery-one',remaining:[0]}));
+    void preview(0,true);
   };
   const skip = notice => {
     const owner=current.current;if (!owner) return;
@@ -151,15 +161,18 @@ export default function GooglePhotosReview({ socket }) {
         <p>Manual feeds are not configured, so Lumina cannot check old manual-feed references. If an old feed store is reattached later, a matching reference could point to a selected photo.</p>
         <label><input type="checkbox" checked={view.acknowledgeUnknownManualFeeds === true} onChange={event=>setView(previous=>({...previous,acknowledgeUnknownManualFeeds:event.target.checked}))} /> I understand old manual-feed references cannot be checked.</label>
       </>}
-      <button type="button" disabled={view.manualFeedInventory === 'unconfigured' && !view.acknowledgeUnknownManualFeeds} onClick={saveNew}>Finished choosing photos</button>
+      <p>For a missing saved photo, select exactly one image in Google. Checking does not add new photos; an eligible source can be associated only after your confirmation.</p>
+      <button type="button" disabled={view.manualFeedInventory === 'unconfigured'} onClick={checkOne}>Check one photo for recovery</button>
+      {view.manualFeedInventory === 'unconfigured' && <p>This check requires an available saved-feed inventory.</p>}
+      <button type="button" disabled={view.manualFeedInventory === 'unconfigured' && !view.acknowledgeUnknownManualFeeds} onClick={saveNew}>Add new photos and review existing</button>
     </>}
     {view.phase === 'list' && <>
-      <p>{view.addedCount} {view.manualFeedInventory === 'unconfigured' ? `${view.addedCount === 1 ? 'photo' : 'photos'} with no known local history` : view.addedCount === 1 ? 'new photo' : 'new photos'} recorded. {view.localStatus === 'pending' ? 'Downloads are pending.' : view.localStatus === 'unavailable' ? 'Downloads could not be started.' : ''}
+      {view.mode === 'recovery-one' ? <p>This check does not add new photos.</p> : <p>{view.addedCount} {view.manualFeedInventory === 'unconfigured' ? `${view.addedCount === 1 ? 'photo' : 'photos'} with no known local history` : view.addedCount === 1 ? 'new photo' : 'new photos'} recorded. {view.localStatus === 'pending' ? 'Downloads are pending.' : view.localStatus === 'unavailable' ? 'Downloads could not be started.' : ''}
         {' '}{view.nonPhotoCount} non-photo {view.nonPhotoCount === 1 ? 'item' : 'items'} skipped.
-        {' '}{view.feedStatus === 'announced' ? 'An active-feed update was sent.' : view.feedStatus === 'unavailable' ? 'The active-feed update was not confirmed; reload or reselect it.' : ''}</p>
+        {' '}{view.feedStatus === 'announced' ? 'An active-feed update was sent.' : view.feedStatus === 'unavailable' ? 'The active-feed update was not confirmed; reload or reselect it.' : ''}</p>}
       {view.manualFeedInventory === 'unconfigured' && view.remaining.length > 0 && <p>Existing overlaps need a separate decision; old manual-feed references remain unchecked.</p>}
       {view.remaining.length ? <><p>{view.remaining.length} {view.remaining.length === 1 ? 'selection needs' : 'selections need'} review.</p>
-        <button type="button" onClick={preview}>Review selection {view.remaining[0]+1}</button>
+        <button type="button" onClick={()=>preview()}>Review selection {view.remaining[0]+1}</button>
         <button type="button" onClick={() => skip('Selection skipped; existing data was unchanged.')}>Skip this selection</button></>
         : <p>There are no more selections to review.</p>}
     </>}
@@ -171,6 +184,7 @@ export default function GooglePhotosReview({ socket }) {
         {view.comparison.previous ? <figure><img src={view.comparison.previous} alt="Existing local photo preview" /><figcaption>Existing local image</figcaption></figure>
           : !view.comparison.canRecover && <p>The existing image is unavailable; this selection cannot be associated here.</p>}
       </div>
+      {view.mode === 'recovery-one' && !view.comparison.canRecover && <p>This selection is not an eligible saved photo with a missing local file, or its owners cannot be checked. No photo was added or changed.</p>}
       {view.comparison.localConflict && <p>A saved local collection may refer to this Google photo. Linking it here is unavailable; skip to leave both owners unchanged.</p>}
       {view.comparison.rowless && !view.comparison.localConflict && (view.comparison.canAssociate || view.comparison.canRecover)
         && <p>No prior Google source record exists. Associating creates a pending record; undo can remove it only while that record remains unchanged. Existing files and notes are not changed.</p>}

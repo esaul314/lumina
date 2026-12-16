@@ -1175,7 +1175,7 @@ function ImageFeedsTab({
             </p>
             <p id="google-account-identity-warning">Use the same Google account as before. Lumina cannot verify which account older Google data belongs to. If IDs overlap, selecting from a different account may associate a photo with earlier cached image bytes, private notes or manual-feed references. This warning does not prevent that.</p>
             <GooglePhotosReview socket={socket} />
-            <p>To recover a photo already saved in Lumina, choose photos with review above. For an eligible missing image, acknowledge that the old image cannot be compared and associate its source. Then review the pending source in Gallery and choose Keep new source to attempt a download.</p>
+            <p>To recover a photo already saved in Lumina, choose photos with review above. Select one photo in Google, then choose Check one photo for recovery; this check does not add new photos. For an eligible missing image, acknowledge that the old image cannot be compared and associate its source. Then review the pending source in Gallery and choose Keep new source to attempt a download.</p>
             <p>Quick import requires configured manual feeds; otherwise choose photos with review above. When available, it applies the configured retention policy and may clean old cached files. Selections with existing history may require review instead.</p>
             <form method="post" action="/api/auth/google/picker" target="_blank" className="google-picker-form" onSubmit={onGoogleImportStarted}>
               <button type="submit" className="remote-btn google-picker-continue" aria-describedby="google-account-identity-warning">{GOOGLE_PHOTOS_PICKER_COPY.readyActionLabel}</button>
