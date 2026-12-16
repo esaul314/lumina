@@ -6467,7 +6467,7 @@ async function runFeedSourceSetup(browser) {
 // Disposable provider/owner replies for the private review UI; no provider is contacted.
 const pickerReviewFixture = (() => {
   const crypto=require('node:crypto'), digest=value=>crypto.createHash('sha256').update(value).digest('hex');
-  const items=['NEW_FIXTURE','EXIST_A','EXIST_B','MISSING_FIXTURE','ROWLESS_FIXTURE','LOCAL_COLLISION'].map(id=>({id,type:'PHOTO',mediaFile:{baseUrl:`https://lh3.googleusercontent.com/${id}`,mimeType:'image/jpeg'}}));
+  const items=['NEW_FIXTURE','EXIST_A','EXIST_B','MISSING_FIXTURE','ROWLESS_FIXTURE','LOCAL_COLLISION'].map(id=>({id,type:'PHOTO',...(id==='MISSING_FIXTURE'?{createTime:'2020-01-03T00:00:00Z'}:{}),mediaFile:{baseUrl:`https://lh3.googleusercontent.com/${id}`,mimeType:'image/jpeg'}}));
   const calls={batch:0,finished:0,associations:[],downloads:0,uncertain:false,uncertainExisting:false,failPreview:false,hold:false,started:false,release:null,holdPreview:false,previewStarted:false,releasePreview:null,selection:null};
   const preview=async color=>require('sharp')({create:{width:512,height:256,channels:3,background:color}}).jpeg().toBuffer();
   const service={
@@ -6494,7 +6494,7 @@ const pickerReviewFixture = (() => {
     list:()=>({complete:true,feeds:[{id:'fixture-feed'}]}),
     read:()=>({id:'fixture-feed',name:'Family fixture',playbackEnabled:false,members:[{source:'google',id:'EXIST_A'},{source:'google',id:'EXIST_B'},{source:'google',id:'MISSING_FIXTURE'},{source:'google',id:'ROWLESS_FIXTURE'}]})});
   const comment=photo=>{const id=decodeURIComponent(photo.url.split('/').pop());return {key:`google:${id}`,comment:id==='EXIST_A'?'PRIVATE_NOTE':'',precondition:'exact-comment-v1'};};
-  const google=id=>({cache:['ROWLESS_FIXTURE','NEW_FIXTURE'].includes(id)?null:{id,url:`/api/google-photos/media/${id}?w=2560&h=1440`},media:['MISSING_FIXTURE','MISSING_2','NEW_FIXTURE'].includes(id)?{status:'absent'}:{status:'nonempty',stamp:['1','2','3','4','5']}});
+  const google=id=>({cache:['ROWLESS_FIXTURE','NEW_FIXTURE'].includes(id)?null:{id,url:`/api/google-photos/media/${id}?w=2560&h=1440`,...(id==='MISSING_FIXTURE'?{createTime:'2020-01-02T00:00:00Z'}:{})},media:['MISSING_FIXTURE','MISSING_2','NEW_FIXTURE'].includes(id)?{status:'absent'}:{status:'nonempty',stamp:['1','2','3','4','5']}});
   return {service,inventory,comment,google,keys:()=>new Set(['google:EXIST_A']),localIds:()=>new Set(['LOCAL_COLLISION']),calls};
 })();
 
@@ -6743,11 +6743,14 @@ const galleryCases = [
       await review.getByRole('button',{name:'Skip this selection'}).click();
       await review.getByRole('button',{name:'Review selection 2'}).click();
       let associate=review.getByRole('button',{name:'Associate missing image source'});
+      await expect(review).toContainText('Google creation dates (UTC): saved 2020-01-02; selected 2020-01-03.');
+      await expect(review).toContainText('Dates are clues, not proof of identity or account');
       await expect(associate).toBeDisabled();await review.getByLabel('I understand missing original images cannot be compared during this review.').check();await associate.click();
       await expect(review.getByRole('status')).toContainText('Source associated');
       assert.equal(control.associations.length,before.associations+1);
       await review.getByRole('button',{name:'Review selection 3'}).click();
       associate=review.getByRole('button',{name:'Associate missing image source'});
+      await expect(review).toContainText('Google creation dates (UTC): saved not recorded; selected not reported.');
       const acknowledgment=review.getByLabel('I understand missing original images cannot be compared during this review.');
       await expect(acknowledgment).toBeChecked();await expect(associate).toBeEnabled();
       await acknowledgment.uncheck();await expect(associate).toBeDisabled();await acknowledgment.check();
