@@ -80,6 +80,7 @@ body:has(.permanent-gallery-dialog[open]) { overflow: hidden; }
 .permanent-gallery-expanded button { padding: 8px; }
 .permanent-gallery-expanded > small { flex-shrink: 0; }
 .gallery-attribution { color: #d7e7ef; }
+.gallery-image-facts a { display: inline-flex; align-items: center; min-height: 44px; color: #8bd7ff; }
 .gallery-selection-review-panel { border-top: 1px solid var(--glass-border); padding-top: 12px; }
 .gallery-review-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .gallery-review-heading h4 { flex: 1 1 140px; margin: 0; }

@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { permanentGalleryRequest, readPermanentGallery, readGalleryQuery, readGallerySelectionPreview, galleryThumbnailUrl, emptyGallerySelection, updateGallerySelection, GALLERY_SELECTION_LIMIT, findCurationEntry, readCurationResult } from '../../state/permanentGallery.js';
+import { permanentGalleryRequest, readPermanentGallery, readGalleryQuery, readGallerySelectionPreview, galleryThumbnailUrl, galleryWallhavenPageUrl, emptyGallerySelection, updateGallerySelection, GALLERY_SELECTION_LIMIT, findCurationEntry, readCurationResult } from '../../state/permanentGallery.js';
 import './permanentGallery.css';
 import PhotoCommentEditor from './PhotoCommentEditor';
 import PhotoCurationEditor from './PhotoCurationEditor';
@@ -387,6 +387,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
       ?? { unknown: 'Library availability unknown', unavailable: 'Library unavailable' }[page?.status]
       ?? 'Image not on this page');
   const selectedPhoto = inspectorHistory.current === 'open' && result.status === 'ready' && !unavailable ? page?.photos[selected] : undefined;
+  const wallhavenPage = selectedPhoto ? galleryWallhavenPageUrl(selectedPhoto.url) : null;
   const confirmedRecovery = request.recoveryConfirmation && recoverySession[0]?.status === 'saved'
     && recoverySession[0].url === request.inspectUrl;
   inspectedUrl.current = selectedPhoto?.url ?? null;
@@ -703,7 +704,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
       <section className="permanent-gallery-expanded" aria-label="Expanded collection image"
       onKeyDown={event => {
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeImage(); }
-        if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !event.target.closest('textarea,input,select,button,summary,[contenteditable]')) {
+        if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !event.target.closest('textarea,input,select,button,summary,a[href],[contenteditable]')) {
           event.preventDefault(); event.stopPropagation(); moveImage(event.key === 'ArrowLeft' ? -1 : 1);
         }
       }}>
@@ -727,6 +728,8 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
         <p>Added to Lumina: {selectedPhoto.addedAt ?? 'Unknown'}</p>
         <p>Google-reported creation time (UTC): {selectedPhoto.capturedAt ?? 'Unknown'}</p>
         <p>Recorded orientation: {selectedPhoto.orientation ?? 'Unknown'}</p>
+        {wallhavenPage && <p><a href={wallhavenPage} target="_blank" rel="noopener noreferrer">Open Wallhaven photo page (new tab)</a><br />
+          The page address is derived from the saved image link; it may be unavailable or show different content.</p>}
         <p>{selectedPhoto.pool}{selectedPhoto.exclusions.length > 0 && ` · ${selectedPhoto.exclusions.join(' · ')}`}</p>
       </details>
       {selectedPhoto.sourceReviewPending && <PendingGoogleSourceDecision key={selectedPhoto.url} photo={selectedPhoto} onRefresh={() => refreshCuration(selectedPhoto.url)} />}
