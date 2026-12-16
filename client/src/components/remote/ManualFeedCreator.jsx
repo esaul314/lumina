@@ -1042,9 +1042,9 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
       } else if (state.kind !== 'uncertain' && error?.code === 'feed-limit') {
         const message = 'The limit of 200 saved feeds has been reached.';
         setState(draft ? {...draft, message} : {kind:'error', message});
-      } else if (draft && state.kind !== 'uncertain' && ['name-conflict','unresolved-members'].includes(error?.code)) {
+      } else if (state.kind !== 'uncertain' && ['name-conflict','unresolved-members'].includes(error?.code)) {
         const message = error.code === 'name-conflict' ? 'That name was taken. Choose another.' : 'Photo references changed. Check them and preview again.';
-        setState({...draft, message});
+        setState(draft ? {...draft, message} : {kind:'error', message});
       } else setState({kind:'uncertain', payload, key:preparedKey, epoch, draft});
     } finally { busy.current = false; }
   };
