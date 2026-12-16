@@ -442,6 +442,8 @@ function saveCollectionsSnapshot({ jsonPath, collections, state, lastFeedUpdated
     return;
   }
 
+  // ponytail: even a refused snapshot may follow an in-memory change.
+  invalidateMutationGeneration();
   // ponytail: retain private annotations in this existing store, not state/rows.
   const currentBytes = fs.existsSync(jsonPath) ? fs.readFileSync(jsonPath) : null;
   const currentText = currentBytes === null ? null : currentBytes.toString('utf8');

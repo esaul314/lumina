@@ -1222,6 +1222,12 @@ test('generation-aware local curation rejects a cooperating ABA before undo', t 
   const eight=patchCuratedRows(feeds,url,{rating:8});
   assert.equal(saved.occurrences[0].savedScore,8);
   assert.notEqual(saved.batchGuard.generation,initial.batchGuard.generation);
+  // A failed broad save may follow an in-memory change before validation runs.
+  const beforeRefusal=fs.readFileSync(jsonPath);
+  assert.throws(()=>saveCollectionsSnapshot({jsonPath,collections:{Fixture:[null]},state:{}}),{code:'INVALID_COLLECTIONS_SNAPSHOT'});
+  const refusedUndo=commitPhotoCuration({jsonPath,batchUndoEnabled:true,collections:eight},guarded(saved,{rating:7}));
+  assert.equal(refusedUndo.conflict,true,'a refused snapshot invalidates an older Undo');
+  assert.deepEqual(fs.readFileSync(jsonPath),beforeRefusal,'neither the failed save nor rejected Undo changes disk');
   const staleNoop=commitPhotoCuration({jsonPath,batchUndoEnabled:true,collections:eight},guarded(initial,{rating:8},saved.batchGuard.generation));
   assert.equal(staleNoop.conflict,true,'a newer generation cannot authorize a stale row observation merely because the desired value already matches');
   const beforeNine=read(eight);
