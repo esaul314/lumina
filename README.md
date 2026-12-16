@@ -41,17 +41,20 @@ rendered by Lumina. Your images, widgets, and layout will be your own.*
   on conflict or an unconfirmed response. Google edits change Lumina's cache,
   not Google Photos. Another cooperating save, even unrelated, can prevent Undo.
   Uncertain and unknown-previous-value batches do not offer it, and it does not
-  fence independent writers. An optional recovery report can retain a
-  snapshot of image URLs and titles in the browser
-  tab across reloads; same-origin scripts can read it.
+  fence independent writers. An optional recovery report can retain image URLs,
+  titles and observed source details, including pool names and positions, in the
+  browser tab across reloads; same-origin scripts can read it.
   It can be saved during a batch: an in-flight save is unconfirmed, and the
   snapshot does not update automatically. Saving again asks before replacing it.
   You can also download and reopen a report file after closing the tab. The file
-  contains private image links and titles; keep it private and remove it from
-  shared devices when finished. Opening a report never applies changes: remaining
-  items need fresh review before an explicit save, and earlier reported successes
-  are historical, not rechecked. A report is not durable image identity or an
-  automatically updated backup.
+  contains these private details and edit outcomes; keep it private and remove
+  it from shared devices when finished. Opening a report never applies changes:
+  remaining items need fresh review before an explicit save, and earlier reported
+  successes are historical, not rechecked. If a recorded source observation has
+  changed, reselect that image in Gallery. Older reports or oversized reports may
+  lack an earlier observation and cannot be compared. Pool positions can change
+  without the image changing, and matching observations do not prove identity.
+  A report is not durable image identity or an automatically updated backup.
   After checking a saved manual feed's references, an optional cache check
   reports nonempty, missing/empty and unavailable Google cached files. Local
   references are reported separately as not checked. It does not download photos,
