@@ -252,8 +252,11 @@ could contain a reference to a selected photo. A preview or matching ID does not
 prove that an older photo belongs to the current Google account.
 
 Quick import is a separate option requiring a configured manual-feed owner. It
-applies the pool retention policy and may clean older cached files; existing
-history may instead require review.
+applies the pool retention policy and may clean files for indexed rows removed
+by that policy; existing history may instead require review. Files that were
+already outside the observed cache index are preserved and may occupy disk until
+deliberately managed. This does not reconstruct missing metadata. A malformed,
+unreadable or unsafe cache index stops the default sync before it is replaced.
 
 Manual feeds are opt-in and require a private feed directory and shared writer
 lock. To enable them on a fresh installation, create private state and feed
