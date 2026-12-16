@@ -153,6 +153,44 @@ const sameSourceParameter = (a, b) => typeof a === 'string' && typeof b === 'str
   : Boolean(a && b && typeof a === 'object' && typeof b === 'object'
     && a.timeStart === b.timeStart && a.timeEnd === b.timeEnd && JSON.stringify(a.keywords) === JSON.stringify(b.keywords));
 
+// A deliberate, partial data download; no automatic copy or restore.
+function LocalPoolMetadataExport() {
+  const [includePrivateComments,setIncludePrivateComments]=useState(false);
+  const [busy,setBusy]=useState(false), [notice,setNotice]=useState('');
+  const pending=useRef(null);
+  useEffect(()=>()=>{pending.current?.abort();pending.current=null;},[]);
+  const download=async () => {
+    if (pending.current) return;
+    const request=new AbortController();pending.current=request;setBusy(true);setNotice('Preparing local pool metadata…');
+    const timeout=setTimeout(()=>request.abort(),15000);
+    try {
+      const response=await fetch('/api/admin/local-pools/export',{method:'POST',cache:'no-store',
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({includePrivateComments}),signal:request.signal});
+      if (!response.ok || response.headers.get('X-Lumina-Export') !== 'local-pools-v1') throw new Error('Export unavailable.');
+      const file=await response.blob();
+      if (!file.size || file.size > 8 * 1024 * 1024 + 1024) throw new Error('Export unavailable.');
+      if (pending.current !== request) return;
+      const url=URL.createObjectURL(file);
+      try { Object.assign(document.createElement('a'),{href:url,download:'lumina-local-pools.json'}).click(); }
+      finally { setTimeout(()=>URL.revokeObjectURL(url),1000); }
+      setNotice('Download requested. Store it securely; this is not a complete backup.');
+    } catch {
+      if (pending.current === request) setNotice('Download was not confirmed. This export does not change saved data; try again.');
+    } finally {
+      clearTimeout(timeout);
+      if (pending.current === request) {pending.current=null;setBusy(false);}
+    }
+  };
+  return <details className="local-pool-export">
+    <summary>Export local pool metadata</summary>
+    <p>Download saved local pool entries, including ratings, Permanent flags, image links and custom metadata. This does not include separate image files, Google cache, manual-feed membership, app settings or credential files. The saved collection must be at most 8 MiB. This is not a complete backup, and there is no in-app import yet. Image links or custom metadata may contain private information or secrets; keep the file secure.</p>
+    <label><input type="checkbox" checked={includePrivateComments} disabled={busy}
+      onChange={event=>setIncludePrivateComments(event.target.checked)} /> Include separate private photo notes</label>
+    <button type="button" className="remote-btn" disabled={busy} onClick={download}>Download local pool metadata</button>
+    {notice && <p role="status" aria-live="polite">{notice}</p>}
+  </details>;
+}
+
 function ImageFeedsTab({
   sourceSetupSession,
   commentSession,
@@ -647,6 +685,8 @@ function ImageFeedsTab({
           })}
           </div>
         </section>
+
+        <LocalPoolMetadataExport />
 
         {/* Create New Scenic Pool Form */}
         <form className="scenic-pool-create" aria-label="Create scenic pool" aria-busy={creationBusy} aria-describedby="scenic-pool-create-help"
