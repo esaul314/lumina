@@ -2172,6 +2172,33 @@ const commentCases = [
 
 
 const policyCases = [
+  ['pool target warning uses a prior count and reported policy without saving', async ({ page, fixture }) => {
+    fixture.state.searchKeywords = { Fixture: ['fixture'] };
+    fixture.state.poolPolicies = { Fixture: { maxPhotos: 12, retentionDays: 30 }, 'Google Photos': { maxPhotos: 12, retentionDays: 30 } };
+    const remote = await page.context().newPage();
+    try {
+      await remote.setViewportSize({ width: 320, height: 800 });
+      await remote.route('**/api/pools', route => route.fulfill({ json: [
+        { name: 'Fixture', photosCount: 12, usablePhotosCount: 4 },
+        { name: 'Google Photos', photosCount: 12, usablePhotosCount: 4 }
+      ] }));
+      await remote.goto(fixture.url + '/?mode=remote');
+      await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+      const card = remote.locator('.pool-lifecycle-card').filter({ hasText: 'Fixture' });
+      const badge = card.getByText('Last count at or above reported target');
+      await expect(badge).toBeVisible();
+      await card.locator('summary').click();
+      await expect(card.getByText('The last pool check reported 12 entries', { exact: false })).toBeVisible();
+      const target = card.getByRole('spinbutton', { name: 'Crawl size target' });
+      await target.fill('20');
+      await expect(badge).toBeVisible();
+      assert.equal(fixture.persistence.collections.length, 0, 'An unsaved draft does not write or hide the reported target');
+      const google = remote.locator('.pool-lifecycle-card').filter({ hasText: 'Google Photos' });
+      await expect(google.getByText('Last count at or above reported target')).toHaveCount(0);
+      const dimensions = await card.evaluate(el => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+      assert.ok(dimensions.scroll <= dimensions.client + 1, JSON.stringify(dimensions));
+    } finally { await remote.close(); }
+  }],
   ['pool policy compact disclosure, keyboard/mobile save and durable reconstruction', async ({ page, fixture }) => {
     fixture.state.searchKeywords = { Fixture: ['fixture'] };
     const remote = await page.context().newPage();
@@ -16247,7 +16274,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_RECRAWL==='1'){await runRecrawlFeedback(browser);await runRecrawlReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_ENV_ADMIN_ADJACENT==='1'){await runEnvironmentAdminRecovery(browser);await runNewsMoodSettings(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_ENV_ADMIN==='1'){await runEnvironmentAdminRecovery(browser);return;}
-    if(process.env.LUMINA_TEST_ONLY_POOL_CATALOGUE==='1'){await runPoolCatalogueRecovery(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_POOL_CATALOGUE==='1'){await runPoolCatalogueRecovery(browser);const [name,run]=policyCases.find(([label])=>label.startsWith('pool target warning'));await withFixture(browser,run);console.log(`PASS: ${name}`);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_CREATE==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_DELETE==='1'){await runPoolDeletionSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_POOL_SETUP_JOURNEYS==='1'){await runScenicPoolCreation(browser);await runPoolCatalogueRecovery(browser);for(const [name,run] of imageFeedsCases){await withFixture(browser,run);console.log(`PASS: ${name}`);}await runFeedSourceSettlementRaces(browser);await runFeedSourceSetup(browser);return;}
