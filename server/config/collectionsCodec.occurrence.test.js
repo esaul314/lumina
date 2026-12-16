@@ -1248,3 +1248,51 @@ test('generation-aware local curation rejects a cooperating ABA before undo', t 
   assert.notEqual(restored.batchGuard.generation,latest.batchGuard.generation);
   assert.deepEqual(JSON.parse(fs.readFileSync(jsonPath)).privatePhotoComments,{entries:{'fixture:photo':'private'}});
 });
+
+test('local pool export preserves exact pool values and includes private notes only by choice', t => {
+  const {exportLocalPoolMetadata}=require('./collectionsCodec.js');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-local-pool-export-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json');
+  const feeds='{"Fixture":[{"url":"fixture:photo","rating":6,"large":9007199254740993,"extension":1,"extension":2}]}';
+  const notes='{"version":1,"entries":{"url:fixture":"PRIVATE_NOTE"}}';
+  const raw=`{"visionConfig":{"apiKey":"FAKE_SECRET"},"feeds":${feeds},"privatePhotoComments":${notes},"settings":{"token":"OTHER_SECRET"}}`;
+  fs.writeFileSync(jsonPath,raw);
+  const ordinary=exportLocalPoolMetadata({jsonPath,includePrivateComments:false});
+  assert.ok(ordinary.includes(`"feeds":${feeds}`),'source values and duplicate extensions retain their original text');
+  assert.doesNotMatch(ordinary,/PRIVATE_NOTE|FAKE_SECRET|OTHER_SECRET|visionConfig|privatePhotoComments/);
+  assert.equal(JSON.parse(ordinary).format,'lumina-local-pools-v1');
+  const opted=exportLocalPoolMetadata({jsonPath,includePrivateComments:true});
+  assert.ok(opted.includes(`"privatePhotoComments":${notes}`));
+  assert.doesNotMatch(opted,/FAKE_SECRET|OTHER_SECRET|visionConfig/);
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),raw,'export never changes the saved document');
+});
+
+test('local pool export refuses ambiguous, invalid and unsafe saved files', t => {
+  const {exportLocalPoolMetadata}=require('./collectionsCodec.js');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-local-pool-export-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json');
+  for (const bytes of ['{"feeds":{},"feeds":{}}','{"feeds":[],"privatePhotoComments":{}}',
+    '{"feeds":',Buffer.from([0xff])]) {
+    fs.writeFileSync(jsonPath,bytes);
+    assert.throws(()=>exportLocalPoolMetadata({jsonPath,includePrivateComments:false}));
+  }
+  for (const raw of ['{"feeds":{},"privatePhotoComments":"x"}',
+    '{"feeds":{},"privatePhotoComments":{},"privatePhotoComments":{}}',
+    '{"feeds":{},"privatePhotoComments":{"version":1,"version":1,"entries":{}}}',
+    '{"feeds":{},"privatePhotoComments":{"version":1,"entries":{"url:x":" bad ","url:x":"good"}}}',
+    '{"feeds":{},"privatePhotoComments":{"version":1,"entries":{},"extra":{"k":1,"k":2}}}']) {
+    fs.writeFileSync(jsonPath,raw);
+    assert.doesNotMatch(exportLocalPoolMetadata({jsonPath,includePrivateComments:false}),/privatePhotoComments/,
+      'unselected corrupt notes do not prevent a pool-only export');
+    assert.throws(()=>exportLocalPoolMetadata({jsonPath,includePrivateComments:true}),
+      'selected corrupt or ambiguous notes are not presented as a usable export');
+    assert.equal(fs.readFileSync(jsonPath,'utf8'),raw);
+  }
+  fs.writeFileSync(jsonPath,JSON.stringify({feeds:{}}));
+  assert.throws(()=>exportLocalPoolMetadata({jsonPath,includePrivateComments:'yes'}));
+  const link=path.join(dir,'link.json');fs.symlinkSync(jsonPath,link);
+  assert.throws(()=>exportLocalPoolMetadata({jsonPath:link,includePrivateComments:false}));
+  assert.throws(()=>exportLocalPoolMetadata({jsonPath:path.join(dir,'missing'),includePrivateComments:false}));
+});
