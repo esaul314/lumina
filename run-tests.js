@@ -3223,7 +3223,7 @@ assertTest('Google Photos token resolver documents results, strict refresh bound
   assert.match(contract, /@throws \{Error\}/);
   assert.match(contract, /exactly five minutes does not trigger refresh/);
   assert.match(contract, /Neither branch reads the clock here/);
-  assert.match(contract, /refresh may resolve undefined/);
+  assert.match(contract, /malformed OAuth refresh responses are rejected before mutation/);
   assert.match(contract, /not a guarantee of validity or real credentials/);
   assert.match(contract, /not a pure projection/);
 });
@@ -3356,13 +3356,15 @@ const googlePhotosTokenChecks = [
       assert.deepStrictEqual(fixture.writes, []);
     })));
   }),
-  assertAsyncTest('Google Photos token resolver preserves unvalidated missing access-token responses', async () => {
+  assertAsyncTest('Google Photos token resolver rejects a missing access-token response without changing the grant', async () => {
+    const initialTokens = { accessToken: '', refreshToken: 'fixture-refresh', expiry: 0 };
     const fixture = createGooglePhotosServiceFixture({
-      initialTokens: { refreshToken: 'fixture-refresh' }, now: () => 1_000_000,
+      initialTokens, now: () => 1_000_000,
       fetchResponse: async () => ({ ok: true, json: async () => ({ expires_in: 3600 }) })
     });
-    assert.strictEqual(await fixture.getValidToken(), undefined);
-    assert.deepStrictEqual(fixture.errors, []);
+    await assert.rejects(fixture.getValidToken(), /Google token refresh response was invalid/);
+    assert.deepStrictEqual(fixture.readTokens(), initialTokens);
+    assert.deepStrictEqual(fixture.errors, [['Google Photos Service: Access token refresh failed.']]);
     assert.deepStrictEqual(fixture.writes, []);
   })
 ];
@@ -3370,11 +3372,11 @@ const googlePhotosTokenChecks = [
 assertTest('Google Photos refresh documents its result, mutation ordering, and logged failure boundary', () => {
   const source = fs.readFileSync(require.resolve('./server/services/googlePhotos.js'), 'utf8');
   const contract = source.slice(source.indexOf(" * Refresh the service's access token"), source.indexOf(" * Resolve the service's access token"));
-  assert.match(contract, /@returns \{Promise<string \| undefined>\}/);
-  assert.match(contract, /@throws \{Error\}/);
+  assert.match(contract, /@returns \{Promise<string>\}/);
+  assert.match(contract, /@throws \{unknown\}/);
   assert.match(contract, /outside the logged catch/);
   assert.match(contract, /no token persistence occurs here/);
-  assert.match(contract, /Updates are not atomic/);
+  assert.match(contract, /before changing token state/);
   assert.match(contract, /not a pure projection/);
 });
 
@@ -3437,25 +3439,24 @@ const googlePhotosRefreshChecks = [
     assert.deepStrictEqual(fixture.errors, []);
     assert.deepStrictEqual(fixture.writes, []);
   }),
-  assertAsyncTest('Google Photos refresh preserves unvalidated token fields and expiry coercion', async () => {
-    const cases = [
-      [{ access_token: 'new', expires_in: '60' }, 'new', 61_000],
-      [{ access_token: 'new', expires_in: 0 }, 'new', 1_000],
-      [{ access_token: 'new', expires_in: null }, 'new', 1_000],
-      [{ access_token: 'new', expires_in: 'invalid' }, 'new', NaN],
-      [{ access_token: 'new' }, 'new', NaN],
-      [{ expires_in: 60 }, undefined, 61_000]
-    ];
-    await Promise.all(cases.map(async ([payload, token, expiry]) => {
+  assertAsyncTest('Google Photos refresh accepts valid numeric lifetimes and rejects malformed expiry', async () => {
+    for (const lifetime of [60, '60']) {
       const fixture = createGooglePhotosServiceFixture({
         initialTokens: { refreshToken: 'fixture-refresh' }, now: () => 1_000,
-        fetchResponse: async () => ({ ok: true, json: async () => payload })
+        fetchResponse: async () => ({ ok: true, json: async () => ({ access_token: 'new', expires_in: lifetime }) })
       });
-      assert.strictEqual(await fixture.refreshAccessToken(), token);
-      assert.deepStrictEqual(fixture.readTokens(), { accessToken: token, refreshToken: 'fixture-refresh', expiry });
-      assert.deepStrictEqual(fixture.errors, []);
+      assert.strictEqual(await fixture.refreshAccessToken(), 'new');
+      assert.deepStrictEqual(fixture.readTokens(), { accessToken: 'new', refreshToken: 'fixture-refresh', expiry: 61_000 });
       assert.deepStrictEqual(fixture.writes, []);
-    }));
+    }
+    const initialTokens = { accessToken: 'previous', refreshToken: 'fixture-refresh', expiry: 17 };
+    const invalid = createGooglePhotosServiceFixture({
+      initialTokens, now: () => 1_000,
+      fetchResponse: async () => ({ ok: true, json: async () => ({ access_token: 'new' }) })
+    });
+    await assert.rejects(invalid.refreshAccessToken(), /Google token refresh response was invalid/);
+    assert.deepStrictEqual(invalid.readTokens(), initialTokens);
+    assert.deepStrictEqual(invalid.writes, []);
   }),
   assertAsyncTest('Google Photos refresh logs and rethrows request and payload failures without mutating tokens', async () => {
     const networkFailure = new Error('Network unavailable');
@@ -3465,7 +3466,7 @@ const googlePhotosRefreshChecks = [
       [async () => ({ ok: false, status: 503, json: () => { throw new Error('Unexpected JSON'); } }),
         err => err.message === 'Failed to refresh access token, status=503'],
       [async () => ({ ok: true, json: async () => { throw jsonFailure; } }), err => err === jsonFailure],
-      [async () => ({ ok: true, json: async () => null }), err => err.name === 'TypeError']
+      [async () => ({ ok: true, json: async () => null }), err => err.message === 'Google token refresh response was invalid.']
     ];
     await Promise.all(cases.map(async ([fetchResponse, matches]) => {
       const initialTokens = Object.freeze({ accessToken: 'previous', refreshToken: 'fixture-refresh', expiry: 17 });
@@ -3478,7 +3479,7 @@ const googlePhotosRefreshChecks = [
       assert.deepStrictEqual(fixture.writes, []);
     }));
   }),
-  assertAsyncTest('Google Photos refresh exposes partial OAuth updates on logged clock failures', async () => {
+  assertAsyncTest('Google Photos refresh preserves OAuth state on logged clock failures', async () => {
     const failure = new Error('Clock unavailable');
     const fixture = createGooglePhotosServiceFixture({
       initialTokens: { accessToken: 'previous', refreshToken: 'fixture-refresh', expiry: 17 },
@@ -3486,7 +3487,7 @@ const googlePhotosRefreshChecks = [
       fetchResponse: async () => ({ ok: true, json: async () => ({ access_token: 'new-access', expires_in: 60 }) })
     });
     await assert.rejects(fixture.refreshAccessToken(), err => err === failure);
-    assert.deepStrictEqual(fixture.readTokens(), { accessToken: 'new-access', refreshToken: 'fixture-refresh', expiry: 17 });
+    assert.deepStrictEqual(fixture.readTokens(), { accessToken: 'previous', refreshToken: 'fixture-refresh', expiry: 17 });
     assert.deepStrictEqual(fixture.errors, [['Google Photos Service: Access token refresh failed.']]);
     assert.deepStrictEqual(fixture.writes, []);
   }),

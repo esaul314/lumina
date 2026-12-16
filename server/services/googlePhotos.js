@@ -62,6 +62,14 @@ let exchangeInFlight = false;
 // Do not run a stale orphan inventory while an asynchronous publication owns a stage.
 let activeExclusiveMediaWrites = 0;
 
+// Share the real-token boundary between authorization and refresh.
+/** @param {unknown} value */
+const isUsableGoogleAccessToken = value => typeof value === 'string'
+  && /^[A-Za-z0-9._~+/-]+=*$/.test(value) && !value.startsWith('MOCK_');
+/** @param {unknown} value */
+const isBearerTokenType = value => value === undefined
+  || (typeof value === 'string' && value.toLowerCase() === 'bearer');
+
 // A media request may outlive the authorization under which it started.
 function assertMediaOwner(epoch) {
   if (epoch !== googleAuthorizationEpoch || credentialSaveUncertain || pendingGoogleGrant || exchangeInFlight) {
@@ -789,12 +797,11 @@ async function exchangeGoogleCode(code, redirectUri) {
     const accessToken = data.access_token;
     const refreshToken = data.refresh_token;
     const tokenType = data.token_type;
-    const validAccess = typeof accessToken === 'string' && /^[A-Za-z0-9._~+/-]+=*$/.test(accessToken)
-      && !accessToken.startsWith('MOCK_');
+    const validAccess = isUsableGoogleAccessToken(accessToken);
     // The environment owner trims edges and dotenv does not round-trip quoted escapes.
     const validRefresh = typeof refreshToken === 'string' && /^[\x20-\x7e]+$/.test(refreshToken)
       && refreshToken === refreshToken.trim() && !refreshToken.startsWith('MOCK_') && !/["\\]/.test(refreshToken);
-    const validType = tokenType === undefined || (typeof tokenType === 'string' && tokenType.toLowerCase() === 'bearer');
+    const validType = isBearerTokenType(tokenType);
     if (!validAccess || !validRefresh || !validType || !Number.isSafeInteger(data.expires_in) || data.expires_in <= 0) {
       incompleteGrantError = new Error('Google did not return a usable complete authorization.');
       incompleteGrantError.code = 'GOOGLE_GRANT_INCOMPLETE';
@@ -843,20 +850,20 @@ function retryGoogleRefreshTokenSave() {
  * bypass OAuth and use two clock reads: one for the synthetic access token,
  * then one for its one-hour expiry. These branches are outside the logged catch.
  *
- * Otherwise POST URL-encoded credentials and the refresh-token grant to OAuth,
- * await JSON, then assign accessToken before reading the clock to assign expiry.
+ * Otherwise POST URL-encoded credentials and the refresh-token grant to OAuth.
+ * Validate the access token, optional Bearer type and positive integer lifetime,
+ * including a decimal-string lifetime. Compute expiry before changing token state;
+ * a malformed response or clock failure leaves the previous OAuth state intact.
  * Keep the existing refresh token even when the response includes a replacement;
- * no token persistence occurs here. Response fields are not validated: missing
- * access_token resolves undefined, and expires_in retains numeric coercion.
+ * no token persistence occurs here. A later ordinary operation may try again.
  *
- * Network, HTTP, JSON, and assignment/clock failures in the OAuth branch are
- * logged and rethrown. Updates are not atomic: a clock failure can leave the
- * new access token with the previous expiry, including in the mock branch.
+ * Network, HTTP, JSON and clock failures in the OAuth branch are logged and
+ * rethrown. The mock branch still updates before its second clock read.
  * Token-state mutation, clock reads, requests, and logging stay in this effect
  * shell; this is not a pure projection or a guarantee of valid credentials.
  *
- * @returns {Promise<string | undefined>} Refreshed or synthetic access token.
- * @throws {Error} Rejects on missing refresh token or refresh/clock failure.
+ * @returns {Promise<string>} Refreshed or synthetic access token.
+ * @throws {unknown} Rejects on missing refresh token or refresh/clock failure.
  */
 async function refreshAccessToken() {
   if (pendingRefresh) return pendingRefresh;
@@ -903,9 +910,18 @@ async function performAccessTokenRefresh() {
     }
 
     const data = await res.json();
-    tokens.accessToken = data.access_token;
-    tokens.expiry = Date.now() + (data.expires_in * 1000);
-    
+    const { access_token: accessToken, expires_in: rawLifetime, token_type: tokenType } = data ?? {};
+    const lifetime = typeof rawLifetime === 'string' && /^\d+$/.test(rawLifetime)
+      ? Number(rawLifetime) : rawLifetime;
+    if (!isUsableGoogleAccessToken(accessToken) || !isBearerTokenType(tokenType)
+      || !Number.isSafeInteger(lifetime) || lifetime <= 0) {
+      throw new Error('Google token refresh response was invalid.');
+    }
+    const expiry = Date.now() + (lifetime * 1000);
+    if (!Number.isSafeInteger(expiry)) throw new Error('Google token refresh response was invalid.');
+    tokens.accessToken = accessToken;
+    tokens.expiry = expiry;
+
     return tokens.accessToken;
   } catch (err) {
     console.error('Google Photos Service: Access token refresh failed.');
@@ -924,10 +940,9 @@ async function performAccessTokenRefresh() {
  * five minutes remain: exactly five minutes does not trigger refresh.
  *
  * Refresh is awaited and its result or rejection passes through, including
- * synthetic mock tokens. Clock failures also reject. Expiry comparison keeps
- * native coercion; missing or nonnumeric expiry values can reuse the token.
- * OAuth payloads are not validated, so a refresh may resolve undefined when
- * access_token is absent. This is not a guarantee of validity or real credentials.
+ * synthetic mock tokens. Clock failures also reject. Cached expiry comparison keeps
+ * native coercion; malformed OAuth refresh responses are rejected before mutation.
+ * This is not a guarantee of validity or real credentials.
  * Authentication state, clock reads, logging, network requests, and refresh
  * mutations remain in the service shell; this is not a pure projection.
  *
