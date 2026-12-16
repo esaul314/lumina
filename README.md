@@ -203,6 +203,11 @@ Google cache and manual-feed store may still change.
   (normally 5000); the current boundary does not support IPv6 loopback, other
   127/8 aliases or browser sign-in on HTTP port 80. After authorization, return
   to Image Feeds to choose photos with review; Quick import is a separate action.
+  For an eligible previously saved photo whose local image is missing, use the
+  reviewed selection flow. If you accept that the old image cannot be compared,
+  associate its source, then review the pending decision in Gallery and choose
+  Keep new source to attempt a download. This does not prove account or photo identity.
+  The separate new-selection option does not apply retention or remove files.
   Picker sessions and cached image availability have their own limits. A normal
   sync can report success before its background downloads finish, so that result
   alone does not prove image bytes were cached. Protected new-file and
