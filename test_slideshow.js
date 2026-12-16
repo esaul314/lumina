@@ -700,11 +700,24 @@ const cases = [
       await remote.evaluate(earlier => window.__socket.listeners('state-sync').forEach(listener => listener(earlier)), hint.earlier);
       await remote.waitForTimeout(100);
       await expect(pending).toBeVisible();
+      await remote.getByRole('button', { name: /Switch to TV View/ }).click();
+      await expect(remote.locator('body')).toHaveClass(/mode-tv/);
+      const tvPending = remote.getByRole('status').filter({ hasText:'Confirming slideshow synchronization' });
+      await expect(tvPending).toBeVisible();
+      const readsOnTv = await remote.evaluate(() => window.__photoReadRequests);
+      await page.clock.fastForward(1000);
+      await expect.poll(() => remote.evaluate(() => window.__photoReadRequests)).toBeGreaterThan(readsOnTv);
+      const droppedOnTv = await remote.evaluate(() => window.__photoReadRequests);
+      await page.clock.fastForward(30000);
+      await expect.poll(() => remote.evaluate(() => window.__photoReadRequests)).toBeGreaterThan(droppedOnTv);
       fixture.holdTargetedSync(false);
+      await page.clock.fastForward(30000);
+      await expect(tvPending).toHaveCount(0);
+      await expect.poll(() => remote.evaluate(() => window.__state?.activePhoto?.rating)).toBe(8);
+      await remote.getByRole('button', { name: /Switch to Remote/ }).click();
+      await expect(remote.locator('body')).toHaveClass(/mode-remote/);
       const retry = remote.getByRole('button', { name: 'Retry photo update' });
-      await retry.click();
-      await expect(pending).toHaveCount(0);
-      assert.deepEqual(writes, [7, 8], 'a lost observation never repeats the edit');
+      assert.deepEqual(writes, [7, 8], 'lost observations never repeat the edit');
 
       await remote.evaluate(() => window.__socket.disconnect());
       await expect.poll(() => remote.evaluate(() => window.__socket.connected)).toBe(false);

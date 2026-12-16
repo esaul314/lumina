@@ -259,7 +259,7 @@ function App() {
     // ponytail: a rate-limited read keeps an unattended TV recoverable without replaying actions.
     const request = () => { if (socket.connected) socket.emit('request-state-sync', photoRequest); };
     const first = setTimeout(request, 1000);
-    const retry = compactRecovery ? setInterval(request, 30000) : null;
+    const retry = compactRecovery || deviceMode === 'tv' ? setInterval(request, 30000) : null;
     return () => { clearTimeout(first); if (retry !== null) clearInterval(retry); };
   }, [deviceMode, photoPending, photoRequest, connected, compactRecovery]);
 
