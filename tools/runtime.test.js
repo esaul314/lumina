@@ -275,6 +275,35 @@ test('consent revision parser orders only bounded revisions within one epoch', a
   }
 });
 
+test('metadata fixture restores test mode after cache cleanup failure', () => {
+  const source = fs.readFileSync(path.join(root, 'run-tests.js'), 'utf8');
+  const start = source.indexOf("assertTest('updateCachedMediaItemMetadata persists only changed cache projections outside test mode'");
+  const end = source.indexOf("\n\nassertTest('legacy Google Photos cache rows", start);
+  assert.ok(start >= 0 && end > start, 'metadata fixture is present');
+  for (const priorCache of [null, 'prior synthetic cache']) {
+    const env = { NODE_ENV: 'test', LUMINA_GOOGLE_PHOTOS_CACHE_PATH: 'synthetic-cache' };
+    const cleanupFailure = new Error('synthetic cleanup failure');
+    let existsCalls = 0, writes = 0;
+    const filesystem = {
+      existsSync: () => priorCache !== null || ++existsCalls > 1,
+      readFileSync: () => priorCache,
+      writeFileSync: () => { if (++writes > 1) throw cleanupFailure; },
+      unlinkSync: () => { throw cleanupFailure; }
+    };
+    const context = {
+      assert, fs: filesystem, process: { env }, assertTest: (_name, fn) => fn(),
+      googlePhotosCache: { normalizeCachedMediaItem: item => item },
+      buildGooglePhotoProxyUrl: () => '/synthetic-photo',
+      googlePhotos: { updateCachedMediaItemMetadata: () => {
+        if (env.NODE_ENV === 'test') return { loved: true };
+        throw new Error('synthetic production-mode failure');
+      } }
+    };
+    assert.throws(() => require('node:vm').runInNewContext(source.slice(start, end), context), error => error === cleanupFailure);
+    assert.equal(env.NODE_ENV, 'test', 'fallible fixture cleanup must not disable later collection-write protection');
+  }
+});
+
 test('core runner owns its temporary Google cache per invocation', t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-core-owner-test-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
