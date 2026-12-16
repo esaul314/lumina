@@ -4638,7 +4638,10 @@ async function runGeneralRangeAccessibility(browser) {
   await withFixture(browser, async ({page,fixture}) => {
     fixture.state.alignTimeOfDay=true;
     delete fixture.state.splitCropPercent; delete fixture.state.nightPercentage;
-    const remote=await page.context().newPage();
+    const remote=await page.context().newPage(), sliderHolds=[], patches=[];
+    remote.on('request',request=>{
+      if(request.method()==='PATCH' && new URL(request.url()).pathname==='/api/state') patches.push(request.postDataJSON());
+    });
     try {
       await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'System',exact:true}).click();
       const split=remote.getByRole('slider',{name:'Split Crop/Zoom Balance',exact:true});
@@ -4650,28 +4653,76 @@ async function runGeneralRangeAccessibility(browser) {
       await expect(split).toHaveAttribute('min','0');await expect(split).toHaveAttribute('max','100');
       await expect(night).toHaveAttribute('min','0');await expect(night).toHaveAttribute('max','100');await expect(night).toHaveAttribute('step','5');
       const cropSave=remote.getByRole('button',{name:'Save crop/zoom balance',exact:true});
+      const nightSave=remote.getByRole('button',{name:'Save night photo ratio',exact:true});
+      const settleState=async()=>{
+        await remote.evaluate(()=>{window.__rangeSettled=false;window.__socket.once('state-sync',()=>{window.__rangeSettled=true;});});
+        fixture.broadcastStateSync();await expect.poll(()=>remote.evaluate(()=>window.__rangeSettled)).toBe(true);
+      };
+      const commitNight=async value=>{
+        await expect(night).toHaveValue(String(value));await settleState();await nightSave.click();
+        await expect.poll(()=>fixture.state.nightPercentage).toBe(value);
+        await expect(remote.getByText('Saving… Draft kept',{exact:true})).toHaveCount(0);await expect(nightSave).toBeDisabled();
+      };
       const commitCrop=async value=>{
         await expect(split).toHaveValue(String(value));await cropSave.click();
         await expect.poll(()=>fixture.state.splitCropPercent).toBe(value);
         await expect(remote.getByText('Saving display setting…',{exact:true})).toHaveCount(0);
       };
       await split.focus();await remote.keyboard.press('ArrowRight');await commitCrop(51);
-      await night.focus();await remote.keyboard.press('ArrowRight');await expect.poll(()=>fixture.state.nightPercentage).toBe(55);
-      assert.deepEqual(fixture.events.filter(e=>e.event==='patch-state').slice(-2).map(e=>e.payload),[{splitCropPercent:51},{nightPercentage:55}]);
+      await night.focus();await remote.keyboard.press('ArrowRight');await commitNight(55);
+      assert.deepEqual(patches.slice(-2),[{splitCropPercent:51},{nightPercentage:55}]);
       await split.focus();await remote.keyboard.press('ArrowLeft');await commitCrop(50);
-      await night.focus();await remote.keyboard.press('ArrowLeft');await expect.poll(()=>fixture.state.nightPercentage).toBe(50);
-      assert.deepEqual(fixture.events.filter(e=>e.event==='patch-state').slice(-2).map(e=>e.payload),[{splitCropPercent:50},{nightPercentage:50}]);
+      await night.focus();await remote.keyboard.press('ArrowLeft');await commitNight(50);
+      assert.deepEqual(patches.slice(-2),[{splitCropPercent:50},{nightPercentage:50}]);
       await split.focus();await remote.keyboard.press('Home');await commitCrop(0);
       await split.focus();await remote.keyboard.press('End');await commitCrop(100);
-      await night.focus();await remote.keyboard.press('Home');await expect.poll(()=>fixture.state.nightPercentage).toBe(0);
-      await night.focus();await remote.keyboard.press('End');await expect.poll(()=>fixture.state.nightPercentage).toBe(100);
+      await night.focus();await remote.keyboard.press('Home');await commitNight(0);
+      await night.focus();await remote.keyboard.press('End');await commitNight(100);
       for(const [slider,field] of [[split,'splitCropPercent'],[night,'nightPercentage']]){
         const box=await slider.boundingBox();await slider.click({position:{x:Math.max(2,box.width*0.15),y:box.height/2}});
         if(field==='splitCropPercent') await commitCrop(Number(await slider.inputValue()));
+        else await commitNight(Number(await slider.inputValue()));
         await expect.poll(()=>fixture.state[field]).toBeLessThan(100);
-        assert.deepEqual(fixture.events.filter(e=>e.event==='patch-state').at(-1).payload,{[field]:fixture.state[field]});
+        assert.deepEqual(patches.at(-1),{[field]:fixture.state[field]});
       }
-      assert.deepEqual(fixture.events.filter(e=>e.event==='patch-state').slice(-6,-2).map(e=>e.payload),[{splitCropPercent:0},{splitCropPercent:100},{nightPercentage:0},{nightPercentage:100}]);
+      assert.deepEqual(patches.slice(-6,-2),[{splitCropPercent:0},{splitCropPercent:100},{nightPercentage:0},{nightPercentage:100}]);
+
+      // One drag edits a draft. A save is one write; newer or uncertain drafts survive.
+      await settleState();
+      let writes=0, failNext=false;
+      await remote.route('**/api/state',async route=>{
+        if(route.request().method()!=='PATCH') return route.continue();
+        writes++;const fail=failNext;failNext=false;
+        const response=await route.fetch();
+        await new Promise(resolve=>sliderHolds.push(resolve));
+        if(fail) await route.fulfill({status:503,body:'unavailable'}).catch(()=>{});
+        else await route.fulfill({response}).catch(()=>{});
+      });
+      const box=await night.boundingBox();
+      await remote.mouse.move(box.x+box.width*0.2,box.y+box.height/2);
+      await remote.mouse.down();
+      await remote.mouse.move(box.x+box.width*0.8,box.y+box.height/2,{steps:8});
+      await remote.mouse.up();
+      await remote.waitForTimeout(150);
+      assert.equal(writes,0,'dragging must not send writes');
+      const first=Number(await night.inputValue());
+      await nightSave.click();await expect.poll(()=>sliderHolds.length).toBe(1);await expect(nightSave).toBeDisabled();
+      await night.focus();await remote.keyboard.press('ArrowLeft');
+      const newer=Number(await night.inputValue());assert.notEqual(newer,first);
+      sliderHolds[0]();await expect(nightSave).toBeEnabled();await expect(night).toHaveValue(String(newer));
+      await expect(remote.getByText('Save not confirmed. Draft kept; it may already have applied. Review before saving again.',{exact:true})).toHaveCount(0);
+      await expect(remote.getByRole('alert').filter({hasText:'latest value could not be confirmed'})).toHaveCount(0);
+      assert.equal(writes,1,'acknowledging the first save must not replay the newer draft');
+      failNext=true;await nightSave.click();await expect.poll(()=>sliderHolds.length).toBe(2);sliderHolds[1]();
+      await expect(remote.getByText('Save not confirmed. Draft kept; it may already have applied. Review before saving again.',{exact:true})).toBeVisible();
+      await expect(night).toHaveValue(String(newer));await expect(nightSave).toBeEnabled();
+      await expect(remote.getByRole('alert').filter({hasText:'latest value could not be confirmed'})).toBeVisible();
+      assert.equal(writes,2,'an unconfirmed save must not retry automatically');
+      await nightSave.click();await expect.poll(()=>sliderHolds.length).toBe(3);sliderHolds[2]();
+      await expect(remote.getByText('Saving… Draft kept',{exact:true})).toHaveCount(0);
+      await expect(nightSave).toBeDisabled();assert.equal(writes,3,'a retry must be deliberate');
+      await remote.getByRole('button',{name:'Dismiss settings notice'}).click();
+      await remote.unroute('**/api/state');
       for(const width of [320,1280]){await remote.setViewportSize({width,height:900});for(const slider of [split,night]){const box=await slider.boundingBox();assert(box.width>=44&&box.height>=44);}}
       await remote.setViewportSize({width:320,height:900});await remote.addStyleTag({content:'html {font-size:200% !important}'});await remote.keyboard.press('Tab');
       for(const slider of [split,night]){await slider.focus();const g=await slider.evaluate(el=>{const r=el.getBoundingClientRect(),s=getComputedStyle(el),card=el.closest('.remote-card');return {left:r.left,right:r.right,width:r.width,height:r.height,outline:s.outlineStyle,scroll:card.scrollWidth,client:card.clientWidth};});assert(g.left>=0&&g.right<=320&&g.width>=44&&g.height>=44&&g.outline!=='none'&&g.scroll<=g.client+1,JSON.stringify(g));}
@@ -4685,8 +4736,8 @@ async function runGeneralRangeAccessibility(browser) {
       await remote.getByRole('switch',{name:'Align with Time of Day',exact:true}).click();await expect(night).toHaveCount(0);
       await remote.getByRole('switch',{name:'Split Portrait Display',exact:true}).click();await expect(split).toBeVisible();await expect(split).toHaveValue(String(fixture.state.splitCropPercent));
       await remote.getByRole('switch',{name:'Align with Time of Day',exact:true}).click();await expect(night).toBeVisible();await expect(night).toHaveValue(String(fixture.state.nightPercentage));
-    } finally {await remote.close();}
-  });
+    } finally {sliderHolds.forEach(release=>release());await remote.close();}
+  },landscapePhotos(),{actualStateRoute:true,observeActivePhoto:true});
   console.log('PASS: General range controls preserve exact bounds, actions and conditional visibility');
 }
 
