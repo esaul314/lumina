@@ -7,12 +7,13 @@ const { createRequire } = require('node:module');
 const vm = require('node:vm');
 const path = require('node:path');
 
-function fixture(killResult = true, onExit = () => {}) {
+function fixture(killResult = true, onExit = () => {}, extraEnv = {}) {
   const filename = path.join(__dirname, 'system.js');
   const nativeRequire = createRequire(filename);
-  const children = [];
+  const children = [], launches = [];
   let exits = 0;
-  const fakeSpawn = () => {
+  const fakeSpawn = (executable, args, options) => {
+    launches.push({ executable, args, ...options });
     const child = new EventEmitter();
     child.kill = signal => typeof killResult === 'function' ? killResult(child, signal) : killResult;
     children.push(child);
@@ -22,13 +23,37 @@ function fixture(killResult = true, onExit = () => {}) {
   const sandbox = {
     module, exports: module.exports,
     require: name => name === 'child_process' ? { exec() {}, spawn: fakeSpawn } : nativeRequire(name),
-    process: { env: { NODE_ENV: 'production' } },
+    process: { env: { ...extraEnv, NODE_ENV: 'production' } },
     console: { log() {}, warn() {}, error() {} }
   };
   vm.runInNewContext(readFileSync(filename, 'utf8'), sandbox, { filename });
   const kiosk = module.exports.launchChromiumKiosk(4567, 'tv', () => { exits++; onExit(); });
-  return { kiosk, children, get exits() { return exits; } };
+  return { kiosk, children, launches, sourceEnv: sandbox.process.env, get exits() { return exits; } };
 }
+
+test('kiosk launches omit server credentials but retain the display environment', () => {
+  const credentials = ['GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN', 'TUMBLR_API_KEY',
+    'NASA_API_KEY', 'USEAPI_TOKEN', 'DOTENV_KEY'];
+  const extraEnv = { ...Object.fromEntries(credentials.map(key => [key, 'synthetic-secret'])),
+    HOME: '/synthetic-home', PATH: '/synthetic-bin', DBUS_SESSION_BUS_ADDRESS: 'synthetic-bus',
+    GOOGLE_API_KEY: 'synthetic-browser-setting', CUSTOM_DISPLAY_SETTING: 'preserved' };
+  const f = fixture(true, () => {}, extraEnv);
+  f.children[0].emit('close', 1, null); // Exercise both display fallbacks as well.
+  f.children[1].emit('close', 1, null);
+  assert.equal(f.launches.length, 3);
+  for (const { env } of f.launches) {
+    for (const key of credentials) assert.equal(key in env, false, `${key} must not be inherited`);
+    for (const key of ['HOME', 'PATH', 'DBUS_SESSION_BUS_ADDRESS', 'GOOGLE_API_KEY', 'CUSTOM_DISPLAY_SETTING']) {
+      assert.equal(env[key], extraEnv[key]);
+    }
+    assert.match(env.XDG_RUNTIME_DIR, /^\/run\/user\/\d+$/);
+  }
+  assert.equal(f.launches[0].env.WAYLAND_DISPLAY, 'wayland-0');
+  assert.equal(f.launches[1].env.DISPLAY, ':0');
+  assert.equal(f.launches[2].env.WAYLAND_DISPLAY, 'wayland-0');
+  assert.equal(typeof f.launches[1].env.XAUTHORITY, 'string');
+  for (const key of credentials) assert.equal(f.sourceEnv[key], 'synthetic-secret', 'server environment stays intact');
+});
 
 test('adapter returns an unsuccessful child termination to its owner', () => {
   const f = fixture(false);

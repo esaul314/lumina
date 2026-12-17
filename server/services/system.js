@@ -3,6 +3,12 @@ const fs = require('fs');
 const os = require('os');
 const { readEnvVar } = require('../config/env.js');
 
+// ponytail: omit known server credentials without replacing the desktop environment.
+const KIOSK_EXCLUDED_ENV = new Set([
+  'DOTENV_KEY', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN',
+  'NASA_API_KEY', 'TUMBLR_API_KEY', 'USEAPI_TOKEN'
+]);
+
 // Discover system information dynamically for robust daemon paths
 const userInfo = os.userInfo();
 const uid = userInfo.uid || 1000;
@@ -233,7 +239,10 @@ function launchChromiumKiosk(port, mode = 'tv', onUnexpectedExit) {
     let processError = null;
 
     const p = spawn(executable, args, {
-      env: { ...process.env, ...env },
+      env: {
+        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !KIOSK_EXCLUDED_ENV.has(key))),
+        ...env
+      },
       stdio: 'ignore'
     });
     const handleExit = (err, code, signal) => {

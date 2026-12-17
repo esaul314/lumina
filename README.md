@@ -143,6 +143,10 @@ Edit `config.json` for non-secret local settings such as location and sensor
 configuration. Put provider credentials in `.env`; both files are ignored by
 Git. A fresh configuration can be explored without enabling every integration.
 An absent `.env` is allowed, and inherited environment variables take precedence.
+New kiosk browser launches omit Lumina's known provider credential variables and
+`DOTENV_KEY` from their inherited environment. Other environment values are
+preserved; this is not complete secret filtering, encryption at rest, or isolation
+from other processes running as the same user. Already-running browsers are unchanged.
 Startup retains dotenv's existing linked-file behavior. An active encrypted
 `.env.vault` from an older installation is no longer supported: securely migrate
 its values to a private `.env` before upgrading, then remove `DOTENV_KEY` from
