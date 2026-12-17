@@ -35,7 +35,9 @@ rendered by Lumina. Your images, widgets, and layout will be your own.*
   images, save favourites, adjust crops, manage feeds and schedules, and keep
   private notes. Eligible Google curation is stored in Lumina's cache, not
   Google Photos; other external or mixed owners and unresolved source reviews
-  remain read-only. Batch changes are separately guarded per image. A fully
+  remain read-only. If a reliable local acquisition time changes, Gallery
+  curation requires a fresh review; a matching time does not prove identity.
+  Batch changes are separately guarded per image. A fully
   confirmed batch of eligible local and retained Google-cache photos with known
   previous values can offer one session-only Undo; it is non-atomic and stops
   on conflict or an unconfirmed response. Google edits change Lumina's cache,
