@@ -170,7 +170,15 @@ npm run install-all
 npm run dev
 ```
 
-In the managed checkout, the server portion reuses the installed service; Vite remains the separate foreground development server. When the service is known to own another checkout, or no installed service is known, the server retains foreground `node server.js` behavior. If an installed service cannot be inspected, the launcher refuses to guess. Direct `node server.js` and independent writers bypass this launcher and are not fenced by its handoff.
+When a same-checkout user service is discoverable, the server portion reuses it;
+Vite remains the separate foreground development server. The combined `npm run
+dev` command backgrounds the server, so a server failure can leave Vite running.
+When the service is known to own another checkout, or no unit is known, the
+server retains foreground `node server.js` behavior. If discovery fails and a
+unit exists in the default or XDG per-user configuration, the launcher refuses
+to guess; other unit locations may not be detected while systemd is unavailable.
+Direct `node server.js` and independent writers bypass this launcher and are
+not fenced by its handoff.
 
 ### 3. Production Daemon Control
 
