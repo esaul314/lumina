@@ -128,6 +128,7 @@ function PendingGoogleSourceDecision({ photo, onRefresh }) {
     {['loading','saving'].includes(phase) && <p role="status">{phase === 'loading' ? 'Checking the current decision…' : 'Saving the decision…'}</p>}
     {phase === 'ready' && <div>
       {view.missing && <p>The old local image is missing, so it cannot be compared. Keeping the new source will attempt a download; restoring the previous source leaves the image missing.</p>}
+      {view.missing && !view.created && <p>Once Keep is saved, you can&apos;t restore the previous source here, even if the download fails.</p>}
       {view.created && <p>No previous source record existed. Removing this record never deletes existing files, notes or feed references.</p>}
       {view.created && !view.undoAvailable && <p>The new record has later edits, so it cannot be removed without losing work. You can keep it.</p>}
       <button type="button" onClick={() => run('keep')}>Keep new source</button>
