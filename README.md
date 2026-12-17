@@ -70,6 +70,9 @@ rendered by Lumina. Your images, widgets, and layout will be your own.*
   Create a manual feed from up to 20 selected local-pool and retained Google
   photos together, in selection order. Preview before saving; playback starts
   disabled. Preparing local photos can save references even if you cancel.
+  With backend 1.1.308 or later, a change to selected Google source fields
+  between preview and a new save requires another preview. This does not prove
+  photo or account identity and does not fence independent writers.
   After an unconfirmed create, you can explicitly save its exact retry in this
   browser tab and reopen it after reload. The record contains the feed name and
   source references and is readable by same-origin scripts; no image bytes are
