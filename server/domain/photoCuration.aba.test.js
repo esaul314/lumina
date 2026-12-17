@@ -66,3 +66,33 @@ test('generation-aware writer invalidates on an uncertain attempt and resets per
   assert.match(child.stdout,/^[a-f0-9]{64}$/);
   assert.notEqual(child.stdout,getMutationGeneration(),'a new process cannot reuse the old session token');
 });
+
+test('ordinary local curation refuses a changed acquisition observation',()=>{
+  const url='fixture:owner',row={url,rating:4,loved:false,addedAt:'2026-01-01T00:00:00Z'};
+  const original={Fixture:[row]}, before=projectPhotoCuration({url,collections:original,persisted:original});
+  const request={url,expected:before.expected,patch:{rating:8}};
+  const after={Fixture:[{...row,addedAt:'2026-02-01T00:00:00Z'}]};
+  const observed=projectPhotoCuration({url,collections:after,persisted:after});
+  assert.notEqual(observed.expected.owners,before.expected.owners);
+  assert.equal(decidePhotoCuration(observed,after,request),'conflict');
+  assert.equal(decidePhotoCuration(observed,after,{...request,patch:{rating:4}}),'conflict',
+    'a matching value must not confirm a different observed owner');
+  assert.equal(projectPhotoCuration({url,collections:original,persisted:after}).editable,false,
+    'runtime and saved acquisition observations must agree');
+});
+
+test('curation owner observation keeps unknown and unrelated metadata behavior',()=>{
+  const url='fixture:owner',row={url,rating:4,loved:false};
+  const initial={Fixture:[row]},before=projectPhotoCuration({url,collections:initial,persisted:initial});
+  const unrelated={Fixture:[{...row,title:'new title',width:1280}]};
+  const after=projectPhotoCuration({url,collections:unrelated,persisted:unrelated});
+  assert.equal(after.expected.owners,before.expected.owners,'unrelated metadata is not an identity assertion');
+  const dated={Fixture:[{...row,addedAt:'2026-01-01T00:00:00Z'}]};
+  const datedOwner=projectPhotoCuration({url,collections:dated,persisted:dated}).expected.owners;
+  assert.notEqual(datedOwner,before.expected.owners,'a new acquisition observation changes the owner token');
+  const equivalent={Fixture:[{...row,addedAt:'2025-12-31T19:00:00-05:00'}]};
+  assert.equal(projectPhotoCuration({url,collections:equivalent,persisted:equivalent}).expected.owners,datedOwner,
+    'equivalent reliable instants have the same observation');
+  const old=require('node:crypto').createHash('sha256').update(JSON.stringify([url,[['Fixture',0]]])).digest('hex');
+  assert.equal(before.expected.owners,old,'undated rows keep their existing owner token');
+});

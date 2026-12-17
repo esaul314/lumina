@@ -1296,3 +1296,30 @@ test('local pool export refuses ambiguous, invalid and unsafe saved files', t =>
   assert.throws(()=>exportLocalPoolMetadata({jsonPath:link,includePrivateComments:false}));
   assert.throws(()=>exportLocalPoolMetadata({jsonPath:path.join(dir,'missing'),includePrivateComments:false}));
 });
+
+test('local curation refuses changed source observation before writing or confirming a no-op', t => {
+  const previous=process.env.NODE_ENV;delete process.env.NODE_ENV;
+  t.after(()=>{if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-curation-owner-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json'),url='fixture:owner';
+  const row={url,rating:4,loved:false,addedAt:'2026-01-01T00:00:00Z'};
+  const original={Fixture:[row]},next={Fixture:[{...row,addedAt:'2026-02-01T00:00:00Z'}]};
+  const {readPhotoCuration,commitPhotoCuration}=require('./collectionsCodec.js');
+  const saved=feeds=>JSON.stringify({feeds,privatePhotoComments:{entries:{'fixture:owner':'fixture note'}}});
+  fs.writeFileSync(jsonPath,saved(original));
+  const observed=readPhotoCuration({jsonPath,url,collections:original}).current;
+  fs.writeFileSync(jsonPath,saved(next));const before=fs.readFileSync(jsonPath,'utf8');
+  const request=patch=>({url,patch,expected:observed.expected,capability:observed.capability});
+  assert.equal(commitPhotoCuration({jsonPath,collections:next},request({rating:8})).conflict,true);
+  assert.equal(commitPhotoCuration({jsonPath,collections:next},request({rating:4})).conflict,true);
+  assert.equal(commitPhotoCuration({jsonPath,collections:original},request({rating:8})).conflict,true);
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),before,'conflict does not change saved data');
+  const fresh=readPhotoCuration({jsonPath,url,collections:next}).current;
+  const result=commitPhotoCuration({jsonPath,collections:next},{url,patch:{rating:8},expected:fresh.expected,capability:fresh.capability});
+  assert.equal(result.occurrences[0].savedScore,8);
+  const current=JSON.parse(fs.readFileSync(jsonPath,'utf8'));
+  assert.equal(current.feeds.Fixture[0].rating,8);
+  assert.equal(current.feeds.Fixture[0].addedAt,next.Fixture[0].addedAt);
+  assert.equal(current.privatePhotoComments.entries['fixture:owner'],'fixture note');
+});
