@@ -107,6 +107,33 @@ const createLocalOccurrenceSetObserver = feeds => {
   };
 };
 
+// Observe only known Google source fields; this is not account identity or an ABA fence.
+/** @param {any[]} members @param {unknown} items @returns {string|null} */
+const observeGoogleSourceSet = (members, items) => {
+  try {
+    if (!Array.isArray(members) || !members.length || members.length > 200
+      || !Array.isArray(items) || types.isProxy(items)) return null;
+    const selected = members.filter(member => member?.reference?.source === 'google');
+    if (!selected.length) return null;
+    const fields = ['id','url','googlePickerSessionId','googleBaseUrl','googleBaseUrlFetchedAt','baseUrl','mediaFile'];
+    const observations = selected.map(member => {
+      const index = member?.observation?.position, id = member?.reference?.id;
+      if (member?.status !== 'resolved' || typeof id !== 'string' || !Number.isSafeInteger(index) || index < 0) return null;
+      const row = items[index];
+      if (types.isProxy(row) || !record(row)) return null;
+      const values = fields.map(field => {
+        const descriptor = Object.getOwnPropertyDescriptor(row, field);
+        if (!descriptor) return ['absent'];
+        if (!descriptor.enumerable || !Object.hasOwn(descriptor,'value')) return null;
+        return descriptor.value === undefined ? ['undefined'] : ['value',descriptor.value];
+      });
+      return values.some(value => value === null) || values[0]?.[1] !== id ? null : [id,values];
+    });
+    if (observations.some(value => value === null) || !observableJsonTree(observations)) return null;
+    return createHmac('sha256', observationKey).update('manual-google-preview-v1\0').update(JSON.stringify(observations)).digest('hex');
+  } catch { return null; }
+};
+
 /** Return a one-row patch only while the complete observation still matches.
  * No persistence or runtime/playback publication occurs here.
  * @param {Record<string,unknown>} feeds @param {unknown} request */
@@ -122,4 +149,4 @@ const planOccurrenceCuration = (feeds, request) => {
   return {...feeds, [request.pool]:rows.map((row,index) => index === request.index ? {...row,...decoded.patch} : row)};
 };
 
-module.exports = { observeOccurrence, observeSavedDocument, createOccurrenceObserver, createLocalOccurrenceSetObserver, planOccurrenceCuration };
+module.exports = { observeOccurrence, observeSavedDocument, createOccurrenceObserver, createLocalOccurrenceSetObserver, observeGoogleSourceSet, planOccurrenceCuration };
