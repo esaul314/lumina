@@ -170,6 +170,8 @@ npm run install-all
 npm run dev
 ```
 
+In the managed checkout, the server portion reuses the installed service; Vite remains the separate foreground development server. When the service is known to own another checkout, or no installed service is known, the server retains foreground `node server.js` behavior. If an installed service cannot be inspected, the launcher refuses to guess. Direct `node server.js` and independent writers bypass this launcher and are not fenced by its handoff.
+
 ### 3. Production Daemon Control
 
 The native user service is the running owner. Inspect its ExecStart and live

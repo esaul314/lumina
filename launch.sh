@@ -40,6 +40,9 @@ if [[ -z "${LUMINA_MANUAL_FEEDS_DIR:-}" || -z "${LUMINA_WRITER_LOCK_FILE:-}" ]];
   fi
 fi
 
+# ponytail: unmanaged development keeps its original foreground Node behavior.
+if [[ "${1:-}" == "--dev" ]]; then exec node server.js; fi
+
 NODE_BIN="${NODE_BIN:-$(command -v node)}"
 NODE_VERSION="$(<.nvmrc)"
 ACTUAL_NODE_VERSION="$("$NODE_BIN" --version)"
