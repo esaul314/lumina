@@ -3772,6 +3772,38 @@ test('Google reads and metadata updates preserve identity evidence with or witho
     assert.equal(warnings.length,1);assert.match(String(warnings[0][0]),/ambiguous/);
     assert.throws(()=>h.captured.domain.commitExternalPhotoEdit({url:ambiguousUrl,metadata:{rating:5}}),/could not be confirmed/);
     assert.equal(fs.readFileSync(cache,'utf8'),beforeAmbiguous,'strict edit remains refused');
+    const unsafe='[{"id":"EDIT","googleBaseUrl":"https://lh3.googleusercontent.com/edit","rating":3},{"id":"OTHER","custom":{"key":1,"key":2}}]';
+    fs.writeFileSync(cache,unsafe);
+    const editUrl='/api/google-photos/media/EDIT?w=2560&h=1440',shown={...visible[1],url:editUrl,category:'Google Photos'},unsafeEvents=[];
+    const displayState={currentCategory:'Google Photos',photosList:[shown],activePhoto:shown,widgets:{},poolPolicies:{},searchKeywords:{},feedConfigs:{},excludedKeywords:[]};
+    const display=require('./domain/dispatch.js').createDomainDispatcher({state:displayState,collections:{},io:{emit:(...args)=>unsafeEvents.push(args)},
+      persistCollections(){},persistEnvVars(){},getRuntimeContext:()=>({externalCollections:{'Google Photos':[shown]}}),
+      persistExternalPhotoMetadata:h.captured.domain.persistExternalPhotoMetadata});
+    await display.dispatchCommand({type:'report-photo-metadata',payload:{url:editUrl,orientation:'landscape',width:1100,height:700}});
+    assert.equal(fs.readFileSync(cache,'utf8'),unsafe,'unsafe cache is not rewritten by automatic metadata');
+    const safeSync=unsafeEvents.find(([event])=>event==='state-sync')?.[1];
+    assert.ok(safeSync,'best-effort refusal keeps playback state available');
+    assert.equal(safeSync.activePhoto.width,1100);
+    assert.equal(warnings.length,2);assert.match(String(warnings[1][0]),/unsafe/);
+    assert.throws(()=>h.captured.domain.commitExternalPhotoEdit({url:editUrl,metadata:{rating:5}}),/could not be confirmed/);
+    assert.equal(fs.readFileSync(cache,'utf8'),unsafe,'explicit edit remains unconfirmed');
+    const invalidUtf8=Buffer.concat([Buffer.from('[{"id":"EDIT","rating":3,"note":"'),Buffer.from([0xff]),Buffer.from('"}]')]);
+    fs.writeFileSync(cache,invalidUtf8);
+    assert.equal(h.captured.domain.persistExternalPhotoMetadata({url:editUrl,metadata:{width:1200}}),null);
+    assert.deepEqual(fs.readFileSync(cache),invalidUtf8,'automatic metadata preserves invalid original bytes');
+    assert.equal(warnings.length,3);assert.match(String(warnings[2][0]),/unsafe/);
+    assert.throws(()=>h.captured.domain.commitExternalPhotoEdit({url:editUrl,metadata:{rating:5}}),/could not be confirmed/);
+    assert.deepEqual(fs.readFileSync(cache),invalidUtf8);
+    const deep='[{"id":"EDIT","rating":3},{"id":"OTHER","custom":{"key":1,"key":2},"nested":'
+      +'['.repeat(8000)+'0'+']'.repeat(8000)+'}]';
+    fs.writeFileSync(cache,deep);
+    unsafeEvents.length=0;
+    await display.dispatchCommand({type:'report-photo-metadata',payload:{url:editUrl,orientation:'landscape',width:1200,height:800}});
+    assert.equal(fs.readFileSync(cache,'utf8'),deep,'nested unsafe cache remains unchanged');
+    assert.equal(unsafeEvents.find(([event])=>event==='state-sync')?.[1].activePhoto.width,1200);
+    assert.equal(warnings.length,4);assert.match(String(warnings[3][0]),/unsafe/);
+    assert.throws(()=>h.captured.domain.commitExternalPhotoEdit({url:editUrl,metadata:{rating:5}}),/could not be confirmed/);
+    assert.equal(fs.readFileSync(cache,'utf8'),deep,'explicit edit remains unconfirmed');
     fs.writeFileSync(cache,'{invalid fixture');
     assert.throws(()=>h.captured.domain.persistExternalPhotoMetadata({url:ambiguousUrl,metadata:{width:640}}),SyntaxError);
     assert.equal(fs.readFileSync(cache,'utf8'),'{invalid fixture','unexpected failures are not hidden or repaired');

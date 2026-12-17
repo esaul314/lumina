@@ -12,7 +12,7 @@ const { isManualReference } = require('../domain/manualFeedIdentity.js');
 const { getPossibleGoogleProxyId, googleSourceKey } = require('../domain/googlePhotoProxy.js');
 const { GOOGLE_SOURCE_UNDO, REMOVE_REVIEWED_SOURCE_ROW, hasGoogleSourceUndo, sameGoogleSourceObservation, validStoredGoogleSource, associateReviewedGoogleSource, undoReviewedGoogleSource, keepReviewedGoogleSource } = require('../domain/googleSourceReview.js');
 const { readBoundedRegularFile } = require('../utils/readBoundedRegularFile.js');
-const { parseTree } = require('jsonc-parser');
+const { visit } = require('jsonc-parser');
 const { GENERATION_CAPABILITY, projectGooglePhotoCuration, decideGooglePhotoCuration } = require('../domain/photoCuration.js');
 const { getMutationGeneration, invalidateMutationGeneration } = require('../config/atomicFile.js');
 const {
@@ -215,21 +215,36 @@ function writeCachedMediaItems(items) {
   }
 }
 
-// Reject JSON that a whole-cache serialization would change semantically.
+// Reject malformed JSON, duplicate names and non-round-tripping numeric spellings.
 const safeCurationCache = text => {
-  const errors = [], root = parseTree(text, errors, {disallowComments:true,allowTrailingComma:false});
-  const safe = node => {
-    if (node.type === 'number') return text.slice(node.offset,node.offset + node.length) === JSON.stringify(node.value);
-    if (node.type === 'array') return (node.children || []).every(safe);
-    if (node.type !== 'object') return true;
-    const keys = new Set();
-    return (node.children || []).every(property => {
-      const [key,value] = property.children || [];
-      if (!key || !value || typeof key.value !== 'string' || keys.has(key.value)) return false;
-      keys.add(key.value); return safe(value);
-    });
+  let valid = true, depth = 0, rootArray = false, seen = false;
+  /** @type {Set<string>[]} */ const objects = [];
+  /** @param {boolean} array */
+  const start = array => {
+    if (depth === 0) { if (seen) valid = false; seen = true; rootArray = array; }
+    depth++;
   };
-  return errors.length === 0 && root?.type === 'array' && safe(root);
+  // ponytail: visit every token without allocating an entire syntax tree.
+  try { visit(text, {
+    onObjectBegin() { start(false); objects.push(new Set()); },
+    onObjectProperty(key) {
+      const keys = objects[objects.length - 1];
+      if (!keys || keys.has(key)) valid = false; else keys.add(key);
+    },
+    onObjectEnd() { depth--; objects.pop(); },
+    onArrayBegin() { start(true); },
+    onArrayEnd() { depth--; },
+    onLiteralValue(value, offset, length) {
+      if (depth === 0) { if (seen) valid = false; seen = true; rootArray = false; }
+      if (typeof value === 'number' && text.slice(offset, offset + length) !== JSON.stringify(value)) valid = false;
+    },
+    onError() { valid = false; }
+  }, {disallowComments:true,allowTrailingComma:false}); }
+  catch (error) {
+    if (error instanceof RangeError) return false; // excessive nesting cannot be safely validated
+    throw error;
+  }
+  return seen && rootArray && valid && depth === 0;
 };
 
 // ponytail: use one synchronous cache observation for identity and curation.
@@ -342,7 +357,12 @@ function updateCachedMediaItemMetadata(mediaIdentifier, metadata = {}) {
  */
 function commitCachedMediaItemMetadata(mediaIdentifier, metadata = {}, { allowMissing = false, persist = true } = {}) {
   if (allowMissing && !fs.existsSync(CACHE_PATH)) return null;
-  const items = JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8'));
+  const raw = fs.readFileSync(CACHE_PATH);
+  const unsafeDocument = () => Object.assign(new Error('Photo cache document unsafe to rewrite'), {code:'GOOGLE_CACHE_UNSAFE_DOCUMENT'});
+  let text;
+  try { text = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(raw); }
+  catch { throw unsafeDocument(); }
+  const items = JSON.parse(text);
   if (!Array.isArray(items)) throw new Error('Invalid photo cache');
   const id = getGooglePhotoMediaItemId(mediaIdentifier) || String(mediaIdentifier || '').trim();
   const unavailable = () => Object.assign(new Error('Photo cache occurrence unavailable or ambiguous'), {code:'GOOGLE_CACHE_IDENTITY_AMBIGUOUS'});
@@ -355,8 +375,11 @@ function commitCachedMediaItemMetadata(mediaIdentifier, metadata = {}, { allowMi
     throw new Error('Photo metadata patch unavailable');
   }
   // ponytail: only replace the observed row; other JSON values are not projections.
-  if (merged.changed && persist) writeCachedMediaItems(items.map((row, i) => i === index ? merged.updatedItem : row));
-  else if (persist && !allowMissing) invalidateMutationGeneration();
+  if (merged.changed && persist) {
+    // ponytail: reuse the existing whole-cache admission only before a rewrite.
+    if (!safeCurationCache(text)) throw unsafeDocument();
+    writeCachedMediaItems(items.map((row, i) => i === index ? merged.updatedItem : row));
+  } else if (persist && !allowMissing) invalidateMutationGeneration();
   return merged.updatedItem;
 }
 
@@ -2128,7 +2151,8 @@ function appendReviewedNewMediaItems(items, sessionId, ownerEpoch, protectedIds)
   if (ids.some(id => id.length > 1024) || new Set(ids).size !== ids.length) throw new Error('Review publication unavailable.');
   const read = () => readBoundedRegularFile(CACHE_PATH,{fsImpl:fs,maxBytes:8 * 1024 * 1024,allowMissing:true});
   const original = read();
-  const rows = original === null ? [] : JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(original));
+  const text = original === null ? null : new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(original);
+  const rows = text === null ? [] : JSON.parse(text);
   if (!Array.isArray(rows) || rows.length > 40000) throw new Error('Review publication unavailable.');
   const occupied = reviewOccupiedIds(rows,protectedIds);
   const reviewIndexes = [];
@@ -2146,6 +2170,8 @@ function appendReviewedNewMediaItems(items, sessionId, ownerEpoch, protectedIds)
     throw new Error('Review publication unavailable.');
   }
   if (additions.length) {
+    // ponytail: validate only when this review will actually rewrite the cache.
+    if (text !== null && !safeCurationCache(text)) throw new Error('Review publication unavailable.');
     const current = read();
     if (original === null ? current !== null : current === null || !original.equals(current)) {
       throw new Error('Review cache changed.');
@@ -2190,7 +2216,10 @@ function mutateReviewedExistingRow(id, ownerEpoch, expectedRow, transform) {
   assertPickerOwner(ownerEpoch);
   const read = () => readBoundedRegularFile(CACHE_PATH,{fsImpl:fs,maxBytes:8 * 1024 * 1024,allowMissing:true});
   const original = read();
-  const rows = original === null ? [] : JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(original));
+  const text = original === null ? null : new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(original);
+  // ponytail: reuse curation's whole-cache admission before rewriting a reviewed source.
+  if (text !== null && !safeCurationCache(text)) throw new Error('Review publication unavailable.');
+  const rows = text === null ? [] : JSON.parse(text);
   if (!Array.isArray(rows) || rows.length > 40000) throw new Error('Review publication unavailable.');
   const projected = projectCachedIdentityRows(rows,{includeSourceAliases:true});
   if (ambiguousManualIds(rows).has(id) || ambiguousManualIds(projected).has(id)

@@ -783,8 +783,11 @@ function createApplication() {
     if (!googlePhotos.isGooglePhotoProxyUrl(url)) return null;
     try { return googlePhotos.updateCachedMediaItemMetadata(url, metadata || {}); }
     catch (error) {
-      if (error?.code !== 'GOOGLE_CACHE_IDENTITY_AMBIGUOUS') throw error;
-      console.warn('Google Photos automatic metadata skipped: ambiguous cache identity.');
+      const code = error?.code;
+      if (code !== 'GOOGLE_CACHE_UNSAFE_DOCUMENT' && code !== 'GOOGLE_CACHE_IDENTITY_AMBIGUOUS') throw error;
+      console.warn(code === 'GOOGLE_CACHE_UNSAFE_DOCUMENT'
+        ? 'Google Photos automatic metadata skipped: unsafe cache document.'
+        : 'Google Photos automatic metadata skipped: ambiguous cache identity.');
       return null;
     }
   };

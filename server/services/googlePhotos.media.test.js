@@ -4339,3 +4339,119 @@ test('cache read warning excludes malformed cache text and private read errors',
     assert.equal(f.io.some(([operation]) => operation === 'writeFileSync' || operation === 'renameSync'), false);
   }
 });
+
+
+for (const action of ['associate','keep','undo']) for (const shape of ['duplicate keys','unsafe integer']) {
+  test(`reviewed source refuses lossy cache JSON before ${action} (${shape})`,t=>{
+    const f=fixture(t,{manualFeeds:true}),id='MISSING',epoch=f.getGoogleAuthorizationEpoch();
+    const old={id,source:'google_photos',url:f.buildGooglePhotoProxyUrl(id),googleBaseUrl:'https://lh3.googleusercontent.com/old',
+      googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1,rating:7};
+    const item={id,type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+    fs.writeFileSync(f.cache,JSON.stringify([old]));
+    if(action!=='associate')f.associateReviewedExistingMediaItem(item,'new-session',epoch,old,'absent');
+    const target=JSON.parse(fs.readFileSync(f.cache,'utf8'))[0];
+    const unsafe=shape==='duplicate keys'?'"custom":{"key":1,"key":2}':'"custom":9007199254740993';
+    const raw='['+JSON.stringify(target).slice(0,-1)+','+unsafe+'}]';
+    fs.writeFileSync(f.cache,raw);
+    const observed=JSON.parse(raw)[0];
+    const run=action==='associate'?()=>f.associateReviewedExistingMediaItem(item,'new-session',epoch,observed,'absent')
+      : action==='keep'?()=>f.keepReviewedExistingMediaItem(id,epoch,observed)
+        :()=>f.undoReviewedExistingMediaItem(id,epoch,observed);
+    assert.throws(run,/Review publication unavailable/);
+    assert.equal(fs.readFileSync(f.cache,'utf8'),raw,'saved cache bytes must remain unchanged');
+    assert.equal(f.calls.length,0,'review guard must not contact a provider');
+  });
+}
+
+
+for(const shape of ['duplicate keys','unsafe integer']){
+  test(`reviewed batch refuses lossy cache JSON before append (${shape})`,t=>{
+    const f=fixture(t,{manualFeeds:true}),epoch=f.getGoogleAuthorizationEpoch();
+    const unsafe=shape==='duplicate keys'?'"custom":{"key":1,"key":2}':'"custom":9007199254740993';
+    const raw='[{"id":"OLD","url":"/api/google-photos/media/OLD",'+unsafe+'}]';
+    const item={id:'NEW',type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+    fs.writeFileSync(f.cache,raw);
+    assert.throws(()=>f.appendReviewedNewMediaItems([item],'new-session',epoch,new Set()),/Review publication unavailable/);
+    assert.equal(fs.readFileSync(f.cache,'utf8'),raw);
+    assert.equal(f.calls.length,0,'review guard must not contact a provider');
+  });
+}
+test('reviewed batch with no additions can inspect lossy cache without rewriting',t=>{
+  const f=fixture(t,{manualFeeds:true}),epoch=f.getGoogleAuthorizationEpoch();
+  const raw='[{"id":"OLD","url":"/api/google-photos/media/OLD","custom":{"key":1,"key":2}}]';
+  const item={id:'OLD',type:'PHOTO',mediaFile:{baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}};
+  fs.writeFileSync(f.cache,raw);
+  assert.deepEqual(f.appendReviewedNewMediaItems([item],'new-session',epoch,new Set()),{rows:[],reviewIndexes:[0],nonPhotos:0});
+  assert.equal(fs.readFileSync(f.cache,'utf8'),raw);assert.equal(f.calls.length,0);
+});
+
+
+for(const shape of ['duplicate keys','unsafe integer']){
+  for(const operation of ['automatic','strict']){
+    test(`metadata writer refuses lossy cache (${operation}, ${shape})`,t=>{
+      const f=fixture(t,{manualFeeds:true});
+      const unsafe=shape==='duplicate keys'?'"custom":{"key":1,"key":2}':'"custom":9007199254740993';
+      const raw='[{"id":"EDIT","rating":4},{"id":"OTHER",'+unsafe+'}]';
+      fs.writeFileSync(f.cache,raw);
+      const run=operation==='automatic'?()=>f.updateCachedMediaItemMetadata('EDIT',{rating:7})
+        :()=>f.commitCachedMediaItemMetadata('EDIT',{rating:7});
+      assert.throws(run,error=>error?.code==='GOOGLE_CACHE_UNSAFE_DOCUMENT');
+      assert.equal(fs.readFileSync(f.cache,'utf8'),raw);assert.equal(f.calls.length,0);
+    });
+  }
+  test(`metadata no-op permits lossy cache without rewriting (${shape})`,t=>{
+    const f=fixture(t,{manualFeeds:true});
+    const unsafe=shape==='duplicate keys'?'"custom":{"key":1,"key":2}':'"custom":9007199254740993';
+    const raw='[{"id":"EDIT","rating":4},{"id":"OTHER",'+unsafe+'}]';
+    fs.writeFileSync(f.cache,raw);
+    assert.doesNotThrow(()=>f.updateCachedMediaItemMetadata('EDIT',{rating:4}));
+    assert.equal(fs.readFileSync(f.cache,'utf8'),raw);assert.equal(f.calls.length,0);
+  });
+}
+
+
+test('Google cache safety validator rejects ambiguous JSON while allowing safe nested values',t=>{
+  const exposing=source.replace('module.exports = {','module.exports = { safeCurationCache,');
+  assert.notEqual(exposing,source);const f=fixture(t,{serviceSource:exposing});
+  const escapedDuplicate='[{"x":1,"'+String.fromCharCode(92)+'u0078":2}]';
+  const cases=[
+    ['[]',true],['[{"x":1,"x":2}]',false],[escapedDuplicate,false],
+    ['[{"nested":[{"x":1},{"x":2}]}]',true],['[{"nested":[{"x":1,"x":2}]}]',false],
+    ['[1e3]',false],['[1.0]',false],['[-0]',false],['[9007199254740993]',false],
+    ['[1e+21]',true],['[0.000001]',true],['[1,]',false],['[1] [2]',false],
+    ['[/*comment*/1]',false],['[{"a":}]',false],['[{"a":1,}]',false],
+    ['[true,false,null,{"x":"value"}]',true],['{}',false],['1',false],['',false]
+  ];
+  for(const [document,expected] of cases)assert.equal(f.safeCurationCache(document),expected,document);
+  assert.equal(f.calls.length,0);
+});
+
+
+test('metadata writer refuses invalid UTF-8 before rewriting',t=>{
+  const f=fixture(t,{manualFeeds:true});
+  const raw=Buffer.concat([Buffer.from('[{"id":"EDIT","rating":4},{"id":"OTHER","note":"'),
+    Buffer.from([0xff]),Buffer.from('"}]')]);
+  fs.writeFileSync(f.cache,raw);
+  assert.throws(()=>f.updateCachedMediaItemMetadata('EDIT',{rating:7}),error=>error?.code==='GOOGLE_CACHE_UNSAFE_DOCUMENT');
+  assert.deepEqual(fs.readFileSync(f.cache),raw);assert.equal(f.calls.length,0);
+});
+
+
+test('metadata writer retains its existing BOM refusal',t=>{
+  const f=fixture(t,{manualFeeds:true});
+  const raw=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from('[{"id":"EDIT","rating":4}]')]);
+  fs.writeFileSync(f.cache,raw);
+  assert.throws(()=>f.updateCachedMediaItemMetadata('EDIT',{rating:7}),SyntaxError);
+  assert.deepEqual(fs.readFileSync(f.cache),raw);assert.equal(f.calls.length,0);
+});
+
+
+test('guarded Google curation refuses unsafe unrelated cache data',t=>{
+  for(const unsafe of ['"custom":{"key":1,"key":2}','"custom":9007199254740993']){
+    const f=fixture(t,{manualFeeds:true}),url='/api/google-photos/media/EDIT?w=2560&h=1440';
+    const raw='[{"id":"EDIT","googleBaseUrl":"https://lh3.googleusercontent.com/edit","rating":4},{"id":"OTHER",'+unsafe+'}]';
+    fs.writeFileSync(f.cache,raw);
+    assert.throws(()=>f.observeCachedPhotoCuration(url),/Google curation cache unavailable/);
+    assert.equal(fs.readFileSync(f.cache,'utf8'),raw);assert.equal(f.calls.length,0);
+  }
+});
