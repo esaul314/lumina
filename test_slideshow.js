@@ -7022,6 +7022,7 @@ const galleryCases = [
       const missingReview=gallery.getByRole('region',{name:'Google source decision'});
       await missingReview.getByRole('button',{name:'Review source decision'}).click();
       await expect(missingReview).toContainText('old local image is missing');
+      await expect(missingReview).toContainText("Once Keep is saved, you can't restore the previous source here, even if the download fails.");
       await missingReview.getByRole('button',{name:'Keep new source'}).click();
       await expect(missingReview.getByRole('status')).toContainText('A download was requested, but its result is not confirmed.');
       await expect(missingReview.getByRole('status')).toContainText('Refresh Gallery to check again; if the image remains unavailable, reopen it and choose Retry image');
