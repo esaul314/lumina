@@ -50,7 +50,10 @@ const fixture = (t, version = 'v' + pin) => {
   const run = (script, overrides = {}) => spawnSync('bash', [path.join(root, script)], {
     cwd: root, env: { ...env, ...overrides }, encoding: 'utf8', timeout: 5000
   });
-  return { directory, bin, node, unit, controlLog, run };
+  const runServer = (overrides = {}) => spawnSync('/bin/sh', ['-c', JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts.server], {
+    cwd: root, env: { ...env, ...overrides }, encoding: 'utf8', timeout: 5000
+  });
+  return { directory, bin, node, unit, controlLog, run, runServer };
 };
 
 test('npm registry lock entries identify the archive version they declare', () => {
@@ -83,6 +86,24 @@ test('qualified runtime drives both ExecStart and service PATH', t => {
   assert.ok(unit.includes('Environment=PATH=' + f.bin + ':' + f.directory + '/.local/bin:'));
   assert.doesNotMatch(unit, /__[A-Z_]+__/);
   assert.equal(fs.readFileSync(f.controlLog, 'utf8'), '--user daemon-reload\n--user enable --now lumina.service\n');
+});
+
+test('npm server hands the managed checkout to its configured service', t => {
+  for (const expected of [0, 23]) {
+    const f = fixture(t, 'v0.0.0');
+    const result = f.runServer({ LUMINA_TEST_SERVICE: 'present', LUMINA_TEST_START_STATUS: String(expected) });
+    assert.equal(result.status, expected, result.stderr);
+    assert.equal(fs.readFileSync(f.controlLog, 'utf8'), '--user start lumina.service\n');
+  }
+});
+
+test('npm server keeps foreground Node for another checkout or no known service', t => {
+  for (const overrides of [{ LUMINA_TEST_SERVICE: 'present', LUMINA_TEST_WORKDIR: '/fixture/other-checkout' }, {}]) {
+    const f = fixture(t);
+    const result = f.runServer(overrides);
+    assert.equal(result.status, 90, result.stderr); // The fixture Node exits 90 when it receives server.js.
+    assert.equal(fs.existsSync(f.controlLog), false);
+  }
 });
 
 test('manual launch refuses a mismatched runtime before touching the daemon', t => {

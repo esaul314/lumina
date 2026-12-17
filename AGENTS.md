@@ -170,6 +170,17 @@ npm run install-all
 npm run dev
 ```
 
+For an ordinary unconfigured launch, when a same-checkout user service is
+discoverable, the server portion reuses it; Vite remains the separate foreground
+development server. The combined `npm run dev` command backgrounds the server,
+so a server failure can leave Vite running. When the service is known to own
+another checkout, or no unit is known, the server retains foreground `node
+server.js` behavior. If discovery fails and a unit exists in the default or XDG
+per-user configuration, the launcher refuses to guess; units in other locations
+can be missed when discovery cannot identify their working directory. Direct
+`node server.js` and independent writers bypass this launcher and are not fenced
+by its handoff.
+
 ### 3. Production Daemon Control
 
 The native user service is the running owner. Inspect its ExecStart and live
