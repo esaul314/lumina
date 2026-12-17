@@ -2437,3 +2437,59 @@ test('local pool export is private, explicit, bounded to its owner and no-store'
     assert.doesNotMatch(unavailable.body,/PRIVATE_FAILURE/);assert.equal(fs.readFileSync(jsonPath,'utf8'),raw);
   },{realAccessBoundary:true,readLocalPoolExport});
 });
+
+
+test('review HTTP leaves lossy pending cache undecided and never downloads',async()=>{
+  for(const [choice,unsafe] of [['keep','"custom":{"key":1,"key":2}'],['undo','"custom":9007199254740993']]){
+    const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-review-lossy-http-'));
+    const cache=path.join(directory,'cache.json'),media=path.join(directory,'google_photos_media');
+    fs.mkdirSync(media);
+    const service=syntheticGoogleExchange(()=>assert.fail('unexpected provider access'),undefined,undefined,fs,cache,
+      {NODE_ENV:'isolated-review-fixture',LUMINA_MANUAL_FEEDS_DIR:directory}).service;
+    const id='fixture-id',epoch=service.getGoogleAuthorizationEpoch(),url=service.buildGooglePhotoProxyUrl(id);
+    const old={id,source:'google_photos',url,googleBaseUrl:'https://lh3.googleusercontent.com/old',
+      googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1,rating:7};
+    try {
+      fs.writeFileSync(cache,JSON.stringify([old]));
+      service.associateReviewedExistingMediaItem(fixtureReviewItem,'picker-session',epoch,old,'absent');
+      const row=JSON.parse(fs.readFileSync(cache,'utf8'))[0];
+      const raw='['+JSON.stringify(row).slice(0,-1)+','+unsafe+'}]';
+      fs.writeFileSync(cache,raw);
+      const status=service.getPendingSourceReview(id);assert.equal(status.pending,true);
+      await withReviewAuthServer(async f=>{
+        const headers={Origin:f.origin,'Content-Type':'application/json'};
+        const result=await f.request('/api/admin/google-photos/review-resolve',headers,'POST',{url,revision:status.revision,choice});
+        assert.equal(result.status,503);assert.equal(JSON.parse(result.body).uncertain,true);
+        assert.equal(f.calls.pendingResolutions.length,1);assert.deepEqual(f.calls.reviewDownloads,[]);
+        assert.equal(fs.readFileSync(cache,'utf8'),raw);
+        assert.equal(service.getPendingSourceReview(id).pending,true);
+      },{realAccessBoundary:true,reviewPending:value=>service.getPendingSourceReview(value),
+        reviewResolve:(...args)=>service.resolvePendingSourceReview(...args)});
+    } finally {fs.rmSync(directory,{recursive:true,force:true});}
+  }
+});
+
+
+test('reviewed batch route leaves lossy cache unchanged and reports uncertainty',async()=>{
+  for(const unsafe of ['"custom":{"key":1,"key":2}','"custom":9007199254740993']){
+    const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-review-batch-lossy-'));
+    const cache=path.join(directory,'cache.json'),media=path.join(directory,'google_photos_media');
+    fs.mkdirSync(media);
+    const raw='[{"id":"OLD","url":"/api/google-photos/media/OLD",'+unsafe+'}]';
+    fs.writeFileSync(cache,raw);
+    const service=syntheticGoogleExchange(()=>assert.fail('unexpected provider access'),undefined,undefined,fs,cache,
+      {NODE_ENV:'isolated-review-fixture',LUMINA_MANUAL_FEEDS_DIR:directory}).service;
+    try {
+      await withReviewAuthServer(async f=>{
+        const client=f.connect();assert.equal((await client.startReview(recoveryRequest)).ok,true);
+        const result=await client.confirmNewBatch(recoveryRequest);
+        assert.equal(result.ok,false);assert.equal(result.uncertain,true);
+        assert.equal(f.calls.reviewBatchAppends.length,1);assert.deepEqual(f.calls.reviewDownloads,[]);
+        assert.equal(fs.readFileSync(cache,'utf8'),raw);
+        assert.equal((await client.confirmNewBatch(recoveryRequest)).ok,false,'no automatic or immediate replay');
+        await client.cancelReview(recoveryRequest);await new Promise(resolve=>setImmediate(resolve));
+        assert.deepEqual(f.calls.reviewDeletes,[],'uncertain review retains its session');
+      },{reviewBatchAppend:(...args)=>service.appendReviewedNewMediaItems(...args)});
+    } finally {fs.rmSync(directory,{recursive:true,force:true});}
+  }
+});
