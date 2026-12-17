@@ -6952,9 +6952,18 @@ const galleryCases = [
   ['pending Google source decision requires explicit fresh review and no automatic replay', async ({page,fixture}) => {
     const remote=await page.context().newPage(), url='/api/google-photos/media/FIXTURE?w=2560&h=1440';
     const revision='a'.repeat(64), requests=[];let pending=true, missing=false, created=false, undoAvailable=true, reads=0, releaseHeld, startedHeld;
+    let localChecks=0, localJpegAvailable=true;
     const held=new Promise(resolve=>{releaseHeld=resolve;}),began=new Promise(resolve=>{startedHeld=resolve;});
-    await remote.route('**/api/google-photos/**',route=>route.fulfill({status:200,contentType:'image/png',
-      body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZ0AAAAASUVORK5CYII=','base64')}));
+    await remote.route('**/api/google-photos/**',route=>{
+      const request=route.request();
+      if (request.resourceType()==='fetch' && new URL(request.url()).pathname==='/api/google-photos/thumbnail/FIXTURE') {
+        localChecks++;
+        return localJpegAvailable ? route.fulfill({status:200,contentType:'image/jpeg',body:'synthetic JPEG'})
+          : route.fulfill({status:404,body:'unavailable'});
+      }
+      return route.fulfill({status:200,contentType:'image/png',
+        body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZ0AAAAASUVORK5CYII=','base64')});
+    });
     await remote.route('**/api/admin/google-photos/review-status',route=>{
       assert.deepEqual(route.request().postDataJSON(),{url});reads++;
       return route.fulfill({status:200,json:pending?{pending:true,revision,...(missing?{missing:true}:{}),...(created?{created:true,undoAvailable}:{})}:{pending:false}});
@@ -7028,6 +7037,14 @@ const galleryCases = [
       await expect(missingReview.getByRole('status')).toContainText('Refresh Gallery to check again; if the image remains unavailable, reopen it and choose Retry image');
       await expect(missingReview.getByRole('status')).toContainText('background download is set to preserve existing files');
       await expect(missingReview.getByRole('button',{name:'Refresh Gallery'})).toBeVisible();
+      assert.equal(localChecks,0,'no local check before the deliberate action');
+      await missingReview.getByRole('button',{name:'Check local JPEG'}).click();
+      await expect(missingReview.getByRole('status')).toContainText('local-thumbnail check returned a JPEG');
+      assert.equal(localChecks,1);
+      localJpegAvailable=false;
+      await missingReview.getByRole('button',{name:'Check local JPEG'}).click();
+      await expect(missingReview.getByRole('status')).toContainText('Could not confirm a local JPEG');
+      assert.equal(localChecks,2);
       assert.deepEqual(requests,['undo','keep','undo','keep','keep']);
       pending=true;missing=false;created=true;undoAvailable=false;await missingReview.getByRole('button',{name:'Refresh Gallery'}).click();
       const rowlessReview=gallery.getByRole('region',{name:'Google source decision'});

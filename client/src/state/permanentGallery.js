@@ -14,10 +14,17 @@ export const galleryWallhavenPageUrl = url => {
   return match ? `https://wallhaven.cc/w/${match[2]}` : null;
 };
 
+// ponytail: only canonical local Google media paths can reach the cache-only check.
+/** @param {string} url @returns {string|null} */
+export const localGoogleThumbnailPath = url => {
+  const google = /^\/api\/google-photos\/media\/([A-Za-z0-9_-]+)\?w=2560&h=1440(?![\s\S])/.exec(url);
+  return google ? `/api/google-photos/thumbnail/${google[1]}` : null;
+};
+
 /** @param {string} url @returns {string} */
 export const galleryThumbnailUrl = url => {
-  const google = /^\/api\/google-photos\/media\/([A-Za-z0-9_-]+)\?w=2560&h=1440(?![\s\S])/.exec(url);
-  if (google) return `/api/google-photos/thumbnail/${google[1]}`;
+  const google = localGoogleThumbnailPath(url);
+  if (google) return google;
   const wallhaven = wallhavenImageMatch(url);
   if (wallhaven) {
     return `https://th.wallhaven.cc/lg/${wallhaven[1]}/${wallhaven[2]}.jpg`;

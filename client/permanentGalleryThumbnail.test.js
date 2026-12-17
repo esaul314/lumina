@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { galleryThumbnailUrl, galleryWallhavenPageUrl, emptyGallerySelection, updateGallerySelection, readGalleryQuery, permanentGalleryRequest } from './src/state/permanentGallery.js';
+import { galleryThumbnailUrl, localGoogleThumbnailPath, galleryWallhavenPageUrl, emptyGallerySelection, updateGallerySelection, readGalleryQuery, permanentGalleryRequest } from './src/state/permanentGallery.js';
 
 test('thumbnail projection changes only the known Unsplash display variant', () => {
   const base = 'https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?q=80&w=2560&auto=format&fit=crop';
@@ -58,6 +58,17 @@ test('selection retains canonical scope separately from its display label', () =
   const second = updateGallerySelection(duplicate, { type: 'add', photos: [{ ...photo, url: '/local' }],
     scope: 'Local', scopeId: 'local:Scenic' });
   assert.deepEqual(second.items.map(item => item.observedScopeId), ['google-cache', 'local:Scenic']);
+});
+
+test('local Google thumbnail checks never fall back to an external or media URL', () => {
+  const original = '/api/google-photos/media/fixture_123-A?w=2560&h=1440';
+  assert.equal(localGoogleThumbnailPath(original), '/api/google-photos/thumbnail/fixture_123-A');
+  for (const url of [original + '&c=1', original + '#x', original + '\n',
+    '/api/google-photos/media/%2e%2e?w=2560&h=1440',
+    'https://other.test/api/google-photos/media/fixture?w=2560&h=1440',
+    '/api/google-photos/media/fixture?w=100&h=100', '', 'not a URL']) {
+    assert.equal(localGoogleThumbnailPath(url), null, url);
+  }
 });
 
 test('Google cache cards use a same-origin thumbnail while preserving original identity', () => {
