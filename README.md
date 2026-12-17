@@ -228,6 +228,10 @@ Google cache and manual-feed store may still change.
   each source. Where available, saved and selected Google creation dates are shown
   as clues, not proof of identity or account. Review each pending decision in
   Gallery and choose Keep new source to attempt a download.
+  After Keep, **Check local JPEG** uses the existing cache-only thumbnail path;
+  it does not contact Google or repeat the decision. A JPEG response is a local
+  observation, not identity proof. An inconclusive check may reflect a missing,
+  non-JPEG or still-downloading file, or a local error.
   The session lasts up to five minutes. Selection order or count can change,
   so items may be repeated or missed; not every change is detected before an
   association. Close and start a new review if you change the selection. This
