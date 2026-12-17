@@ -1,5 +1,6 @@
 // @ts-check
 const { createHash } = require('node:crypto');
+const { normalizeReliablePhotoAddedAt } = require('./photoTimestamps.js');
 /** Classify saved metadata without coercion or a claim of human provenance. @param {unknown} value */
 const savedScore = value => typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 10 ? value : null;
 /** @param {unknown} value */
@@ -23,8 +24,14 @@ const observedFields = row => [scoreState(row.rating), savedScore(row.rating), m
   membershipState(row.loved) === 'unknown' ? fingerprint(row.loved ?? null) : null];
 /** @param {CurationRow[]} rows @param {string} url */
 const curationRevision = (rows,url,recovery = false) => fingerprint([url,...(recovery ? ['recovery'] : []),rows.map(({pool,index,row}) => [pool,index,...observedFields(row),...(recovery ? [membershipState(row.isBroken),fingerprint(row.localReferenceId ?? null)] : [])])]);
+/** Observe a reliable acquisition-time clue, not a durable identity. @param {CurationRow} occurrence */
+const ownerObservation = ({pool,index,row}) => {
+  const addedAt = normalizeReliablePhotoAddedAt(row.addedAt);
+  // ponytail: preserve legacy fingerprints when no reliable clue exists.
+  return addedAt ? [pool,index,addedAt] : [pool,index];
+};
 /** @param {CurationRow[]} rows @param {string} url */
-const curationOwners = (rows,url) => fingerprint([url,rows.map(({pool,index}) => [pool,index])]);
+const curationOwners = (rows,url) => fingerprint([url,rows.map(ownerObservation)]);
 /** @param {unknown} patch @returns {patch is CurationPatch} */
 const curationPatchValid = patch => record(patch) && Object.keys(patch).length > 0
   && Object.keys(patch).every(key => key === 'rating' ? patch.rating === null || savedScore(patch.rating) !== null
@@ -53,7 +60,8 @@ const projectPhotoCuration = ({url, collections, persisted, externalCollections 
     : external ? (runtime.length ? 'Mixed local/external ownership is read-only.' : 'External rows are read-only.')
       : !rows.length || !runtime.length ? 'Image is no longer present in both local runtime and saved collections.'
         : recovery && (rows.length !== 1 || runtime.length !== 1) ? 'Recovery requires exactly one saved local occurrence.'
-          : curationRevision(rows,url,recovery) !== curationRevision(runtime,url,recovery) ? 'Runtime and saved curation differ. Refresh the admin after resolving the existing writer.' : '';
+          : curationOwners(rows,url) !== curationOwners(runtime,url) ? 'Runtime and saved photo observations differ. Refresh the admin after resolving the existing writer.'
+            : curationRevision(rows,url,recovery) !== curationRevision(runtime,url,recovery) ? 'Runtime and saved curation differ. Refresh the admin after resolving the existing writer.' : '';
   return {url, capability:'curated-fields-v1', editable:!reason, reason,
     legacyEditable: !rows.length && !runtime.length && external, count:rows.length,
     expected:{revision:curationRevision(rows,url,recovery), owners:curationOwners(rows,url), ...(recovery ? {generation:recoveryGeneration} : {})},
