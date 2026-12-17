@@ -13,6 +13,19 @@ export const validStoredReferences = members => Array.isArray(members) && member
 export const nextBatchAdditionUndo = (undo, {revision,total}) => undo.previous
   ? {...undo.previous,revision,total} : null;
 
+// Decode old and guarded revisions during the frontend-first rollout.
+export const parseManualPreviewRevision = (revision, members) => {
+  if (typeof revision !== 'string' || !revision || revision.length > 256 || !Array.isArray(members)
+    || !members.length || members.length > 200 || members.some(member => !['local','google'].includes(member?.source))) return null;
+  const hasLocal = members.some(member => member.source === 'local');
+  const hasGoogle = members.some(member => member.source === 'google');
+  const parts = revision.split('.'), legacyLength = 1 + Number(hasLocal), currentLength = legacyLength + Number(hasGoogle);
+  if (!parts[0] || ![legacyLength,currentLength].includes(parts.length)
+    || parts.slice(1).some(part => !/^[a-f0-9]{64}$/.test(part))) return null;
+  return {control:parts[0],local:hasLocal ? parts[1] : null,
+    google:hasGoogle && parts.length === currentLength ? parts.at(-1) : null};
+};
+
 // Optional tab-local recovery contains references, not photo bytes or an automatic action.
 export const manualFeedRetryKey = 'lumina.manualFeedCreateRetry.v1';
 const MAX_MANUAL_FEED_RETRY_LENGTH = 262144;

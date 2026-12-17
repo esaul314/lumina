@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { formatCacheSummary, formatReferenceSummary, readReferenceSummary, validStoredReferences, manualFeedRetryKey, encodeManualFeedRetry, decodeManualFeedRetry, nextBatchAdditionUndo } from '../../state/manualFeedSummary.js';
+import { formatCacheSummary, formatReferenceSummary, readReferenceSummary, validStoredReferences, manualFeedRetryKey, encodeManualFeedRetry, decodeManualFeedRetry, nextBatchAdditionUndo, parseManualPreviewRevision } from '../../state/manualFeedSummary.js';
 
 const endpoint = '/api/admin/manual-feeds';
 const selectionKey = items => JSON.stringify(items.map(({ observedScopeId, url }) => [observedScopeId, url]));
@@ -33,6 +33,7 @@ const readFeedControl = async (id, signal) => {
 const previewFailureMessage = (error, current, preparesLocal, duplicate, mixed) => {
   if (error?.code === 'source-changed') return error.message;
   if (!current) return `Selection changed. Review it and preview again.${preparesLocal ? ' Some photo references may already have been saved.' : ''}`;
+  if (error?.code === 'source-guard-unavailable') return error.message + (preparesLocal ? ' Some local references may already have been saved.' : '');
   if (!duplicate && preparesLocal) return 'Local preparation or preview was not confirmed. Check the photos before retrying; some photo references may already have been saved.'
     + (mixed ? ' If a local photo has duplicate rows, try selecting it alone and choosing Review matching local rows. Then add other eligible photos after reviewing the saved feed; check the resulting order.' : '');
   return 'Preview unavailable. Check the name and photo references, then retry.';
@@ -969,19 +970,26 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
       const multipleSources=firstManual ? multipleManualSources(items,members) : [];
       const payload = { requestId: globalThis.crypto.randomUUID(), name: cleanName, members };
       const preview = await post('/preview', payload);
-      if (draft?.members.some(member => member.source === 'local') && typeof preview?.revision === 'string'
-        && !preview.revision.startsWith(`${draft.sourceRevision}.`)) {
+      const revision = parseManualPreviewRevision(preview?.revision,payload.members);
+      if (preview?.capability === 'manual-feeds-v1' && preview.canCreate === true && revision
+        && payload.members.some(member => member.source === 'google') && !revision.google) {
+        const error = new Error('This backend cannot guard Google source changes. Update Lumina, then preview again.');
+        error.code = 'source-guard-unavailable';
+        throw error;
+      }
+      if (draft?.members.some(member => member.source === 'local') && revision
+        && revision.control !== draft.sourceRevision) {
         const error = new Error('Feed list changed. Cancel this copy and duplicate the feed again.');
         error.code = 'source-changed';
         throw error;
       }
       if (preview?.capability !== 'manual-feeds-v1' || preview.name !== cleanName || preview.canCreate !== true
-        || preview.reason !== null || typeof preview.revision !== 'string' || !preview.revision || preview.revision.length > 128 || !Array.isArray(preview.members) || preview.members.length !== payload.members.length
+        || preview.reason !== null || !revision || !Array.isArray(preview.members) || preview.members.length !== payload.members.length
         || preview.members.some((row, index) => row.status !== 'resolved' || row.reference?.source !== payload.members[index].source
           || row.reference?.id !== payload.members[index].id)
-        || (choice && !preview.revision.endsWith('.'+chosenSourceExpected))
-        || (multipleControl && preview.revision !== multipleControl.revision)
-        || (scoped && preview.revision !== `${scoped.control.revision}${scoped.selection.sourceExpected ? `.${scoped.selection.sourceExpected}` : ''}`)) {
+        || (choice && revision.local !== chosenSourceExpected)
+        || (multipleControl && revision.control !== multipleControl.revision)
+        || (scoped && (revision.control !== scoped.control.revision || revision.local !== (scoped.selection.sourceExpected ?? null)))) {
         throw new Error('Selection unavailable.');
       }
       if (!selectionCurrent()) throw new Error('Selection changed.');
@@ -1036,7 +1044,7 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
       if (error?.code === 'preview-conflict') {
         if (state.kind === 'uncertain') setState({kind:'uncertain', payload, key:preparedKey, epoch, draft, stale:true});
         else {
-          const message = 'The feed list changed. Preview again before saving.';
+          const message = 'The feed list or selected source changed. Preview again before saving.';
           setState(draft ? {...draft, message} : {kind:'error', message});
         }
       } else if (state.kind !== 'uncertain' && error?.code === 'feed-limit') {
@@ -1095,6 +1103,7 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
     {state.kind === 'preparing' && <p role="status">Checking current selection…</p>}
     {state.kind === 'ready' && <>
       <p role="status">{state.payload.name}: {state.payload.members.length} {state.key === null ? 'references in snapshot' : 'selected'}. Image availability is not verified.</p>
+      {state.payload.members.some(member=>member.source === 'google') && <p>Google references use the current cached source. Matching IDs or URLs do not prove the earlier photo or account.</p>}
       {state.manualSources?.length > 0 && <ManualSourceReview sources={state.manualSources} checked={state.sourceConfirmed}
         onChange={sourceConfirmed=>setState(current=>({...current,sourceConfirmed}))} />}
       {state.key !== null && (!active || key !== state.key || selectionEpoch.current !== state.epoch) && <p role="alert">Selection changed; preview again before saving.</p>}

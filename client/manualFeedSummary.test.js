@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatCacheSummary, formatReferenceSummary, readReferenceSummary, encodeManualFeedRetry, decodeManualFeedRetry, nextBatchAdditionUndo } from './src/state/manualFeedSummary.js';
+import { formatCacheSummary, formatReferenceSummary, readReferenceSummary, encodeManualFeedRetry, decodeManualFeedRetry, nextBatchAdditionUndo, parseManualPreviewRevision } from './src/state/manualFeedSummary.js';
 
 const base = {resolved:3,count:3,missing:0,ambiguous:0,unavailable:0,visibleCount:2,
   exclusionReasons:{rating:1},scheduledCount:1};
@@ -122,4 +122,18 @@ test('batch undo retains each original source guard and updates only feed revisi
   assert.deepEqual(nextBatchAdditionUndo(last,{revision:'new',total:2}),{...first,revision:'new',total:2});
   assert.equal(nextBatchAdditionUndo(first,{revision:'new',total:1}),null);
   assert.deepEqual(last,before);
+});
+
+
+test('manual preview revision accepts old and guarded source forms without mixing tokens', () => {
+  const local='a'.repeat(64),google='b'.repeat(64),base='fixture:1:1';
+  const g=[{source:'google',id:'g'}],l=[{source:'local',id:'l'}],mixed=[...l,...g];
+  assert.deepEqual(parseManualPreviewRevision(base,g),{control:base,local:null,google:null});
+  assert.deepEqual(parseManualPreviewRevision(`${base}.${google}`,g),{control:base,local:null,google});
+  assert.deepEqual(parseManualPreviewRevision(`${base}.${local}`,l),{control:base,local,google:null});
+  assert.deepEqual(parseManualPreviewRevision(`${base}.${local}`,mixed),{control:base,local,google:null});
+  assert.deepEqual(parseManualPreviewRevision(`${base}.${local}.${google}`,mixed),{control:base,local,google});
+  for (const bad of ['',`${base}.bad`,`${base}.${local}.${google}.extra`]) {
+    assert.equal(parseManualPreviewRevision(bad,mixed),null);
+  }
 });
