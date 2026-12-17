@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { permanentGalleryRequest, readPermanentGallery, readGalleryQuery, readGallerySelectionPreview, galleryThumbnailUrl, galleryWallhavenPageUrl, emptyGallerySelection, updateGallerySelection, GALLERY_SELECTION_LIMIT, findCurationEntry, readCurationResult } from '../../state/permanentGallery.js';
+import { permanentGalleryRequest, readPermanentGallery, readGalleryQuery, readGallerySelectionPreview, galleryThumbnailUrl, localGoogleThumbnailPath, galleryWallhavenPageUrl, emptyGallerySelection, updateGallerySelection, GALLERY_SELECTION_LIMIT, findCurationEntry, readCurationResult } from '../../state/permanentGallery.js';
 import './permanentGallery.css';
 import PhotoCommentEditor from './PhotoCommentEditor';
 import PhotoCurationEditor from './PhotoCurationEditor';
@@ -120,6 +120,26 @@ function PendingGoogleSourceDecision({ photo, onRefresh }) {
       if (active.current === controller) active.current = null;
     }
   };
+  // A deliberate cache-only check; it never repeats the source decision.
+  const checkLocalJpeg = async () => {
+    if (active.current || view.phase !== 'done') return;
+    const path = localGoogleThumbnailPath(photo.url);
+    if (!path) { setView(previous => ({...previous,localCheck:'unavailable'})); return; }
+    const controller = new AbortController(); active.current = controller;
+    const timeout = setTimeout(() => controller.abort(),15000);
+    setView(previous => ({...previous,localCheck:'checking'}));
+    try {
+      const response = await fetch(path,{cache:'no-store',redirect:'error',signal:controller.signal});
+      const image = response.ok ? await response.blob() : null;
+      if (active.current === controller) setView(previous => ({...previous,
+        localCheck:image?.size > 0 && image.type === 'image/jpeg' ? 'found' : 'unavailable'}));
+    } catch {
+      if (active.current === controller) setView(previous => ({...previous,localCheck:'unavailable'}));
+    } finally {
+      clearTimeout(timeout);
+      if (active.current === controller) active.current = null;
+    }
+  };
   const phase = view.phase;
   return <section aria-label="Google source decision">
     <h5>Pending Google source decision</h5>
@@ -145,7 +165,12 @@ function PendingGoogleSourceDecision({ photo, onRefresh }) {
     {phase === 'none' && <p role="status">No pending decision is currently recorded. If a save was unconfirmed, check the photo before making further changes.</p>}
     {phase === 'done' && <p role="status">{view.localStatus === 'pending' ? 'Source decision saved. A download was requested, but its result is not confirmed. Refresh Gallery to check again; if the image remains unavailable, reopen it and choose Retry image. The background download is set to preserve existing files.'
       : view.localStatus === 'unavailable' ? 'Source decision saved, but the download could not be started.' : 'Source decision saved. The local image was not changed.'}
-      {view.feedStatus === 'unavailable' && ' The active-feed update was not confirmed; reload or reselect it.'}</p>}
+      {view.feedStatus === 'unavailable' && ' The active-feed update was not confirmed; reload or reselect it.'}
+      {view.localCheck === 'checking' && ' Checking the local JPEG…'}
+      {view.localCheck === 'found' && ' The local-thumbnail check returned a JPEG response. This does not prove photo identity or future availability.'}
+      {view.localCheck === 'unavailable' && ' Could not confirm a local JPEG. The download may still be running, the file may not be JPEG, or the check may have failed.'}</p>}
+    {phase === 'done' && ['pending','unavailable'].includes(view.localStatus) &&
+      <button type="button" disabled={view.localCheck === 'checking'} onClick={checkLocalJpeg}>Check local JPEG</button>}
     {['none','done'].includes(phase) && <button type="button" onClick={onRefresh}>Refresh Gallery</button>}
   </section>;
 }
