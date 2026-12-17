@@ -8840,9 +8840,29 @@ async function runMixedManualFeedCreation(browser) {
       await heldPreview.route.abort().catch(()=>{});
       await remote.unroute('**/api/admin/manual-feeds/preview',holdPreview);
 
+      const legacyPreview = async route => {
+        const response=await route.fetch(), data=await response.json(), parts=data.revision.split('.');
+        if (parts.length === 3) data.revision=parts.slice(0,-1).join('.');
+        await route.fulfill({response,json:data});
+      };
+      await remote.route('**/api/admin/manual-feeds/preview',legacyPreview);
+      await prepare.click();
+      await expect(creator.getByRole('alert')).toContainText('backend cannot guard Google source changes');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,0);
+      await remote.unroute('**/api/admin/manual-feeds/preview',legacyPreview);
       await prepare.click();
       await expect(creator.getByRole('status')).toContainText('4 selected');
+      await expect(creator).toContainText('Matching IDs or URLs do not prove the earlier photo or account.');
       assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,0);
+      if (process.env.LUMINA_TEST_GOOGLE_PREVIEW_GUARD === '1') {
+        googleRows[0].googlePickerSessionId='synthetic-changed';
+        await creator.getByRole('button',{name:'Save manual feed'}).click();
+        await expect(creator.getByRole('alert')).toContainText('feed list or selected source changed');
+        assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,0);
+        delete googleRows[0].googlePickerSessionId;
+        await prepare.click();
+        await expect(creator.getByRole('status')).toContainText('4 selected');
+      }
       await remote.route('**/api/admin/manual-feeds',holdFirstCreate);
       await creator.getByRole('button',{name:'Save manual feed'}).click();
       await expect.poll(()=>Boolean(heldSave)).toBe(true);

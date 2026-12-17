@@ -71,11 +71,12 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
     const {expected, ...request} = isRecord(req.body) ? req.body : {};
     const decoded = decodeCreate(create ? request : req.body);
     // ponytail: all source combinations use the same reviewed create owner.
-    if (decoded && (!create || validRevision(expected))) return true;
+    if (decoded && (!create || validPreviewRevision(expected))) return true;
     res.status(400).json({ code: 'invalid', error: 'Invalid manual feed request.' });
     return false;
   };
   const validRevision = value => typeof value === 'string' && value.length > 0 && value.length <= 128;
+  const validPreviewRevision = value => typeof value === 'string' && value.length > 0 && value.length <= 256;
   router.get('/', (_req, res) => {
     if (!available('list', res)) return;
     try {
@@ -151,7 +152,7 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
     if (!available('preview', res) || !validBody(req, res)) return;
     try {
       const result = requireSynchronous(service.preview(req.body)), decoded = decodeCreate(req.body);
-      if (!isRecord(result) || !decoded || !validRevision(result.revision) || result.name !== decoded.name || typeof result.canCreate !== 'boolean'
+      if (!isRecord(result) || !decoded || !validPreviewRevision(result.revision) || result.name !== decoded.name || typeof result.canCreate !== 'boolean'
         || !(result.reason === null || (typeof result.reason === 'string' && ['owner-unavailable', 'name-conflict', 'unresolved-members'].includes(result.reason)))
         || result.canCreate !== (result.reason === null)) throw new Error('Invalid manual feed result.');
       const members = projectMembers(result.members);

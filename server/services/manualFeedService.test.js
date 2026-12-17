@@ -80,9 +80,10 @@ test('local preview observation is opaque, ordered and conservatively detects un
 
 test('a local preview token cannot be forged or reused after store-owner restart for a new request', t => {
   const f=fixture(t),input=request(),preview=f.service.preview(input),pieces=preview.revision.split('.');
-  assert.equal(pieces.length,2);assert.match(pieces[1],/^[a-f0-9]{64}$/);
-  const tampered=pieces[0]+'.'+('0'.repeat(64));
-  assert.throws(()=>f.service.create({...input,expected:tampered}),{code:'preview-conflict'});
+  assert.equal(pieces.length,3);assert.match(pieces[1],/^[a-f0-9]{64}$/);assert.match(pieces[2],/^[a-f0-9]{64}$/);
+  for (const tampered of [pieces[0]+'.'+('0'.repeat(64))+'.'+pieces[2],pieces[0]+'.'+pieces[1]+'.'+('0'.repeat(64))]) {
+    assert.throws(()=>f.service.create({...input,expected:tampered}),{code:'preview-conflict'});
+  }
   assert.throws(()=>f.service.create({...input,expected:pieces[0]}),{code:'invalid'});
   const restarted=createManualFeedService({store:initializeManualFeedStore(f.db),observeOwners:sourceOwners});
   assert.throws(()=>restarted.create({...input,expected:preview.revision}),{code:'preview-conflict'});
@@ -1322,4 +1323,47 @@ test('possible Google proxy IDs are conflict hints, not absolute-origin identity
   assert.equal(getPossibleGoogleProxyId('https://other.invalid/unrelated'),'');
   assert.equal(getPossibleGoogleProxyId('ftp://other.invalid'+path),'');
   assert.throws(()=>getPossibleGoogleProxyId('https://other.invalid/api/google-photos/media/%ZZ'));
+});
+
+test('Google preview refuses a changed source even when its ID and proxy URL stay the same', t => {
+  const input={...request(),members:[{source:'google',id:'g1'}]};
+  for (const changed of [
+    {googlePickerSessionId:'synthetic-session-b'},
+    {googleBaseUrl:'https://example.invalid/b'},
+    {googleBaseUrlFetchedAt:200},
+    {baseUrl:'https://example.invalid/legacy-b'},
+    {mediaFile:{baseUrl:'https://example.invalid/nested-b'}}
+  ]) {
+    const f=fixture(t),owners=sourceOwners();
+    owners.google.items[0]={id:'g1',url:'/api/google-photos/media/g1?w=2560&h=1440',
+      googlePickerSessionId:'synthetic-session-a',googleBaseUrl:'https://example.invalid/a',
+      googleBaseUrlFetchedAt:100,baseUrl:'https://example.invalid/legacy-a',mediaFile:{baseUrl:'https://example.invalid/nested-a'}};
+    f.update(owners);const preview=f.service.preview(input);
+    assert.equal(preview.canCreate,true);
+    assert(!JSON.stringify(preview).includes('synthetic-session'));
+    f.update({...owners,google:{...owners.google,items:[{...owners.google.items[0],...changed}]}});
+    assert.throws(()=>f.service.create({...input,expected:preview.revision}),{code:'preview-conflict'});
+    assert.equal(f.store.list().feeds.length,0);
+  }
+});
+
+test('mixed preview observes Google source and permits unrelated curation changes', t => {
+  const f=fixture(t),owners=sourceOwners();
+  owners.google.items[0]={...owners.google.items[0],googlePickerSessionId:'synthetic-a',rating:3};
+  f.update(owners);const first=f.service.preview(request());
+  const changed=structuredClone(owners);changed.google.items[0].googlePickerSessionId='synthetic-b';f.update(changed);
+  assert.throws(()=>f.service.create({...request(),expected:first.revision}),{code:'preview-conflict'});
+  const sameSource=structuredClone(owners);sameSource.google.items[0].rating=8;sameSource.google.items.unshift({id:'other',url:'other-url'});f.update(sameSource);
+  const result=f.service.create({...request(),expected:first.revision});
+  assert.equal(result.reconciled,false);assert.equal(f.store.list().feeds.length,1);
+});
+
+test('legacy Google preview cannot create but an identical committed retry still reconciles', t => {
+  const f=fixture(t),input={...request(),members:[{source:'google',id:'g1'}]},preview=f.service.preview(input);
+  const legacy=preview.revision.split('.')[0];
+  assert.throws(()=>f.service.create({...input,expected:legacy}),{code:'preview-conflict'});
+  assert.equal(f.store.list().feeds.length,0);
+  const fresh=f.service.preview(input);const made=f.service.create({...input,expected:fresh.revision});
+  f.update({});const retry=f.service.create({...input,expected:legacy});
+  assert.equal(retry.reconciled,true);assert.equal(retry.id,made.id);assert.equal(f.store.list().feeds.length,1);
 });

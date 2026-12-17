@@ -242,7 +242,7 @@ test('local pilot refuses mixed create even with a Google preview revision', asy
   assert.equal(preview.status, 200);
   for (const members of [[{source:'local',id:'l1'}, {source:'google',id:'g1'}]]) {
     const result = await f.request('POST', '', {...input(),members,expected:preview.body.revision}, f.origin, true);
-    assert.equal(result.status, 400); assert.equal(result.body.code, 'invalid');
+    assert.equal(result.status, 409); assert.equal(result.body.code, 'preview-conflict');
   }
   assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n, 0);
 });
@@ -965,4 +965,19 @@ test('HTTP restore reports committed membership as unconfirmed if playback refre
   assert.equal(uncertain.status,503);assert.equal(uncertain.body.code,'unconfirmed');assert(!uncertain.raw.includes('PRIVATE'));
   assert.deepEqual((await f.request('GET',`/${id}`)).body.members.map(item=>item.reference),members);
   assert.equal((await f.request('POST',suffix,body)).body.code,'playback-conflict');assert.equal(calls,2);
+});
+
+test('Google source change after preview refuses a new feed over HTTP', async t => {
+  const f=await fixture(t),owners=sources();
+  owners.google.items=[{id:'g1',url:'/api/google-photos/media/g1?w=2560&h=1440',
+    googlePickerSessionId:'synthetic-session-a',googleBaseUrl:'https://example.invalid/a'}];
+  f.update(owners);
+  const data={...input(),members:[{source:'google',id:'g1'}]};
+  const preview=await f.request('POST','/preview',data);
+  assert.equal(preview.status,200);
+  owners.google.items[0].googlePickerSessionId='synthetic-session-b';
+  const result=await f.request('POST','',{...data,expected:preview.body.revision});
+  assert.equal(result.status,409);assert.equal(result.body.code,'preview-conflict');
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM manual_feeds').get().n,0);
+  assert(!preview.raw.includes('synthetic-session'));
 });

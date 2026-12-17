@@ -3,7 +3,7 @@ const { isRecord, isManualReference, resolveManualMembers } = require('../domain
 const { getGooglePhotoMediaItemId } = require('./googlePhotosCache.js');
 const { googleSourceKey, getRootRelativeGoogleProxyId } = require('../domain/googlePhotoProxy.js');
 const { decodeCreate, isManualFeedId } = require('./manualFeedStore.js');
-const { createLocalOccurrenceSetObserver } = require('../domain/occurrenceCuration.js');
+const { createLocalOccurrenceSetObserver, observeGoogleSourceSet } = require('../domain/occurrenceCuration.js');
 const { types } = require('node:util');
 
 // Avoid invoking getters while validating the local-owner envelope.
@@ -103,7 +103,11 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
     if (hasLocal && !reason) reason = localSourceProblem(resolved,effective);
     const localStamp = hasLocal && !reason && observeLocal ? observeLocal(resolved) : null;
     if (hasLocal && !reason && !localStamp) reason = 'owner-unavailable';
-    return { name: decoded.name, members: resolved, canCreate: reason === null, reason, localStamp };
+    const hasGoogle = decoded.members.some(member => member?.source === 'google');
+    const google = ownData(owners, 'google');
+    const googleStamp = hasGoogle && !reason ? observeGoogleSourceSet(resolved,ownData(google,'items')) : null;
+    if (hasGoogle && !reason && !googleStamp) reason = 'owner-unavailable';
+    return { name: decoded.name, members: resolved, canCreate: reason === null, reason, localStamp, googleStamp };
   };
   /** @param {unknown} input */
   const requireDecoded = input => {
@@ -112,7 +116,7 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
     return decoded;
   };
   /** Resolve current Google observations from the cache or a saved feed.
-   * This proves current membership and identity, not bytes or connectivity.
+   * This observes current membership, not account identity, bytes or connectivity.
    * @param {unknown} input @param {unknown} [observedOwners] */
   const resolveGoogleSelection = (input, observedOwners = undefined) => {
     if (!isRecord(input) || Object.keys(input).some(key => key !== 'observations')
@@ -159,8 +163,8 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
   const preview = input => {
     const decoded = requireDecoded(input);
     return store.withCreatePreview((/** @type {string} */ revision) => {
-      const {localStamp, ...assessment} = assess(decoded);
-      return {...assessment, revision:localStamp ? `${revision}.${localStamp}` : revision};
+      const {localStamp, googleStamp, ...assessment} = assess(decoded);
+      return {...assessment, revision:[revision,localStamp,googleStamp].filter(Boolean).join('.')};
     });
   };
   /** @param {unknown} input */
@@ -171,18 +175,22 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
       throw Object.assign(new Error('Invalid manual feed preview.'), {code:'invalid'});
     }
     const decoded = requireDecoded(request), hasLocal = decoded.members.some(member => member?.source === 'local');
-    const delimiter = hasLocal ? expected.lastIndexOf('.') : -1;
-    const storeExpected = hasLocal ? expected.slice(0, delimiter) : expected;
-    const sourceExpected = hasLocal ? expected.slice(delimiter + 1) : null;
-    if (hasLocal && (delimiter < 1 || typeof sourceExpected !== 'string' || !/^[a-f0-9]{64}$/.test(sourceExpected))) {
+    const hasGoogle = decoded.members.some(member => member?.source === 'google');
+    const parts = expected.split('.'), legacyLength = 1 + Number(hasLocal), currentLength = legacyLength + Number(hasGoogle);
+    if (!parts[0] || ![legacyLength,currentLength].includes(parts.length)
+      || parts.slice(1).some(part => !/^[a-f0-9]{64}$/.test(part))) {
       throw Object.assign(new Error('Invalid manual feed preview.'), {code:'invalid'});
     }
+    const storeExpected = parts[0], sourceExpected = hasLocal ? parts[1] : null;
+    // A legacy token can reconcile a committed receipt, but cannot authorize a new Google reference.
+    const googleExpected = hasGoogle && parts.length === currentLength ? parts.at(-1) : null;
     const payload = { requestId: decoded.requestId, name: decoded.name, members: decoded.members };
     return store.create(payload, (/** @type {string} */ revision) => {
       if (revision !== storeExpected) throw Object.assign(new Error('Manual feed preview changed.'), {code:'preview-conflict'});
       const current = assess(decoded);
       if (!current.canCreate) throw Object.assign(new Error('Manual feed selection is no longer ready.'), { code: current.reason });
       if (hasLocal && current.localStamp !== sourceExpected) throw Object.assign(new Error('Manual feed preview changed.'), {code:'preview-conflict'});
+      if (hasGoogle && (!googleExpected || current.googleStamp !== googleExpected)) throw Object.assign(new Error('Manual feed preview changed.'), {code:'preview-conflict'});
       if (hasLocal && (typeof confirmLocalCollection !== 'function' || !confirmLocalCollection())) {
         throw Object.assign(new Error('Saved local collection changed.'), {code:'preview-conflict'});
       }
