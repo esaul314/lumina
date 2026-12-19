@@ -1,8 +1,8 @@
 // @ts-check
 
 const fs = require('fs');
-const { parseTree } = require('jsonc-parser');
-if (typeof parseTree !== 'function') throw new Error('Collection JSON parser unavailable.');
+const { parseTree, visit } = require('jsonc-parser');
+if (typeof parseTree !== 'function' || typeof visit !== 'function') throw new Error('Collection JSON parser unavailable.');
 const { writeAtomicFile: writeCollectionsFile, getMutationGeneration, invalidateMutationGeneration } = require('./atomicFile.js');
 const { normalizeKeywordEntries } = require('../utils/keywordSpecs.js');
 const { normalizeUnratedPlaybackWeight } = require('../utils/photoPolicy.js');
@@ -395,7 +395,15 @@ const isOwnedSnapshotKey = key => managedSnapshotKeys.has(key) || key === 'priva
 function serializeWithOpaqueExtensions(currentBytes, current, next) {
   let currentText = null;
   try { if (currentBytes !== null) currentText = new TextDecoder('utf-8', {fatal:true}).decode(currentBytes); }
-  catch { throw new Error('Cannot safely preserve collection fields.'); }
+  catch { throw Object.assign(new Error('Cannot safely preserve collection fields; saved data cannot be rewritten.'), {code:'UNSAFE_COLLECTIONS_DOCUMENT'}); }
+  // ponytail: exact canonical JSON has no duplicate keys or lossy numeric tokens.
+  let canonical = null;
+  try { if (currentText?.startsWith('{\n')) canonical = JSON.stringify(current, null, 2); }
+  catch { /* Fall back to the existing bounded refusal for unstringifiable input. */ }
+  const canonicalMatch = typeof canonical === 'string' && (currentText === canonical || currentText === `${canonical}\n`);
+  if (currentText !== null && !canonicalMatch && !safeJsonDocument(currentBytes, true)) {
+    throw Object.assign(new Error('Cannot safely preserve collection fields; saved data cannot be rewritten.'), {code:'UNSAFE_COLLECTIONS_DOCUMENT'});
+  }
   const unownedKeys = Object.keys(current).filter(key => !isOwnedSnapshotKey(key));
   let unownedMembers = [];
   if (unownedKeys.length) {
@@ -527,22 +535,39 @@ function readPhotoCuration({jsonPath, url, collections, state, externalCollectio
 // Broad saves reserialize managed fields, while opaque extensions retain their raw bytes.
 const safeJsonDocument = (raw, managedOnly = false) => {
   try {
-    const text = new TextDecoder('utf-8', {fatal:true}).decode(raw), errors = [];
-    const root = parseTree(text, errors, {disallowComments:true,allowTrailingComma:false});
-    const valid = (node, atRoot = false) => {
-      if (node.type === 'number') return text.slice(node.offset,node.offset + node.length) === JSON.stringify(node.value);
-      if (node.type === 'array') return (node.children || []).every(child => valid(child));
-      if (node.type !== 'object') return true;
-      const keys = new Set();
-      return (node.children || []).every(property => {
-        const [key,value] = property.children || [];
-        if (!key || !value || typeof key.value !== 'string') return false;
-        if (atRoot && managedOnly && !isOwnedSnapshotKey(key.value)) return true;
-        if (keys.has(key.value)) return false;
-        keys.add(key.value); return valid(value);
-      });
+    const text = new TextDecoder('utf-8', {fatal:true}).decode(raw);
+    let valid = true, seen = false, rootObject = false;
+    /** @type {{object:boolean,checked:boolean,childChecked:boolean,keys:Set<string>|null}[]} */ const stack = [];
+    /** @param {boolean} object */
+    const begin = object => {
+      const parent = stack[stack.length - 1];
+      if (!parent) { if (seen) valid = false; seen = true; rootObject = object; }
+      const checked = !parent || parent.checked && (!parent.object || parent.childChecked);
+      stack.push({object,checked,childChecked:checked,keys:object && checked ? new Set() : null});
     };
-    return errors.length === 0 && root?.type === 'object' && valid(root,true);
+    // ponytail: visit every token, but do not build a full syntax tree for a save.
+    visit(text, {
+      onObjectBegin() { begin(true); },
+      onArrayBegin() { begin(false); },
+      onObjectProperty(key) {
+        const parent = stack[stack.length - 1];
+        if (!parent?.object) { valid = false; return; }
+        parent.childChecked = parent.checked && !(managedOnly && stack.length === 1 && !isOwnedSnapshotKey(key));
+        if (parent.childChecked) {
+          if (parent.keys?.has(key)) valid = false; else parent.keys?.add(key);
+        }
+      },
+      onObjectEnd() { if (!stack[stack.length - 1]?.object) valid = false; stack.pop(); },
+      onArrayEnd() { if (stack[stack.length - 1]?.object !== false) valid = false; stack.pop(); },
+      onLiteralValue(value, offset, length) {
+        const parent = stack[stack.length - 1];
+        if (!parent) { valid = false; return; }
+        if (parent.checked && (!parent.object || parent.childChecked) && typeof value === 'number'
+          && text.slice(offset, offset + length) !== JSON.stringify(value)) valid = false;
+      },
+      onError() { valid = false; }
+    }, {disallowComments:true,allowTrailingComma:false});
+    return seen && rootObject && valid && stack.length === 0;
   } catch { return false; }
 };
 const safeRecoveryDocument = raw => safeJsonDocument(raw);

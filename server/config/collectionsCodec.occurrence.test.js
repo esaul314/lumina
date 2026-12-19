@@ -537,7 +537,7 @@ test('inconsistent parser ranges never replace the saved collection',t=>{
   const jsonPath=path.join(dir,'collections.json');
   const original='{"feeds":{"A":[{"url":"one"}]},"extension":{"count":3}}';
   fs.writeFileSync(jsonPath,original);
-  const codec=codecWithParser({parseTree:()=>({type:'object',children:[{type:'property',offset:0,length:0,children:[{value:'extension'},{}]}]})});
+  const codec=codecWithParser({visit:require('jsonc-parser').visit,parseTree:()=>({type:'object',children:[{type:'property',offset:0,length:0,children:[{value:'extension'},{}]}]})});
   assert.throws(()=>codec.saveCollectionsSnapshot({jsonPath,collections:{A:[{url:'one'}]},state:{}}),/Cannot safely preserve/);
   assert.equal(fs.readFileSync(jsonPath,'utf8'),original);
 });
@@ -551,7 +551,7 @@ test('valid-looking truncated parser ranges never replace the saved collection',
   const original='{"feeds":{"A":[{"url":"one"}]},"extension":100}';
   fs.writeFileSync(jsonPath,original);
   const key=original.indexOf('"extension"'), value=original.indexOf('100',key);
-  const codec=codecWithParser({parseTree:()=>({type:'object',children:[{type:'property',offset:key,length:value-key+1,
+  const codec=codecWithParser({visit:require('jsonc-parser').visit,parseTree:()=>({type:'object',children:[{type:'property',offset:key,length:value-key+1,
     children:[{value:'extension',offset:key,length:'"extension"'.length},{offset:value,length:1}]}]})});
   assert.throws(()=>codec.saveCollectionsSnapshot({jsonPath,collections:{A:[{url:'one'}]},state:{}}),/Cannot safely preserve/);
   assert.equal(fs.readFileSync(jsonPath,'utf8'),original);
@@ -1322,4 +1322,128 @@ test('local curation refuses changed source observation before writing or confir
   assert.equal(current.feeds.Fixture[0].rating,8);
   assert.equal(current.feeds.Fixture[0].addedAt,next.Fixture[0].addedAt);
   assert.equal(current.privatePhotoComments.entries['fixture:owner'],'fixture note');
+});
+
+
+test('ordinary collection writers refuse lossy managed data before a rewrite', async t => {
+  const previous=process.env.NODE_ENV; delete process.env.NODE_ENV;
+  t.after(()=>{if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-managed-preservation-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const {readPhotoCuration,commitPhotoCuration,commitOccurrenceCuration,saveCollectionsSnapshot}=require('./collectionsCodec.js');
+  const {observeOccurrence}=require('../domain/occurrenceCuration.js');
+  const invalid=[
+    ['non-finite number','"extra":1e400'],
+    ['unsafe integer','"extra":9007199254740993'],
+    ['duplicate nested key','"extra":{"key":1,"key":2}']
+  ];
+  for (const [description,field] of invalid) {
+    for (const kind of ['url','occurrence','snapshot']) {
+      await t.test(`${kind}: ${description}`,()=>{
+        const source=`{"feeds":{"A":[{"url":"chosen","rating":3},{"url":"other","rating":5,${field}}]}}`;
+        const jsonPath=path.join(dir,`${kind}-${description.replaceAll(' ','-')}.json`);
+        fs.writeFileSync(jsonPath,source);
+        const feeds=JSON.parse(source).feeds, collections=structuredClone(feeds);
+        const options={jsonPath,url:'chosen',collections};
+        const write=()=>{
+          if(kind==='url'){
+            const current=readPhotoCuration(options).current;
+            return commitPhotoCuration(options,{url:'chosen',expected:current.expected,capability:current.capability,patch:{rating:7}});
+          }
+          if(kind==='occurrence'){
+            const target={url:'chosen',pool:'A',index:0};
+            return commitOccurrenceCuration(options,{...target,expected:observeOccurrence(collections,target),patch:{rating:7}});
+          }
+          const changed={...collections,A:collections.A.map((row,index)=>index===0?{...row,rating:7}:row)};
+          return saveCollectionsSnapshot({jsonPath,collections:changed,state:{}});
+        };
+        const expected=kind==='snapshot'?{code:'UNSAFE_COLLECTIONS_DOCUMENT'}:/[Cc]uration save not confirmed/;
+        assert.throws(write,expected,'a lossy managed document must be refused');
+        assert.equal(fs.readFileSync(jsonPath,'utf8'),source,'a refused operation must retain every original byte');
+        assert.deepEqual(collections,feeds,'the file owner must not publish runtime changes');
+      });
+    }
+  }
+});
+
+test('same-value local curation remains read-only even if managed data is unsafe', async t => {
+  const previous=process.env.NODE_ENV; delete process.env.NODE_ENV;
+  t.after(()=>{if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-managed-noop-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const {readPhotoCuration,commitPhotoCuration,commitOccurrenceCuration}=require('./collectionsCodec.js');
+  const {observeOccurrence}=require('../domain/occurrenceCuration.js');
+  for(const kind of ['url','occurrence']) await t.test(kind,()=>{
+    const source='{"feeds":{"A":[{"url":"chosen","rating":3},{"url":"other","extra":1e400}]}}';
+    const jsonPath=path.join(dir,`${kind}.json`); fs.writeFileSync(jsonPath,source);
+    const collections=JSON.parse(source).feeds;
+    const fsImpl={...fs,renameSync(){throw new Error('no-op must not rename');}};
+    const options={jsonPath,url:'chosen',collections,fsImpl};
+    if(kind==='url'){
+      const current=readPhotoCuration(options).current;
+      const result=commitPhotoCuration(options,{url:'chosen',expected:current.expected,capability:current.capability,patch:{rating:3}});
+      assert.equal(result.conflict,undefined);
+    }else{
+      const target={url:'chosen',pool:'A',index:0};
+      assert.deepEqual(commitOccurrenceCuration(options,{...target,expected:observeOccurrence(collections,target),patch:{rating:3}}),collections);
+    }
+    assert.equal(fs.readFileSync(jsonPath,'utf8'),source);
+  });
+});
+
+
+test('managed JSON guard validates syntax without inspecting opaque values',()=>{
+  const {serializeWithOpaqueExtensions}=require('./collectionsCodec.js');
+  const cases=[
+    ['{"feeds":{"A":[{"url":"a","rating":7}]}}',true],
+    ['{"vendor":{"number":1e400,"key":1,"key":2},"feeds":{}}',true],
+    ['{"vendor":1,"vendor":2,"feeds":{}}',true],
+    ['{"feeds":{},"feeds":{}}',false],
+    ['{"feeds":{"A":[{"url":"a","x":1,"x":2}]}}',false],
+    ['{"feeds":{"A":[{"url":"a","x":1.0}]}}',false],
+    ['{"feeds":{"A":[{"url":"a","x":1e400}]}}',false],
+    ['{"vendor":{"x":},"feeds":{}}',false],
+    ['{"feeds":{},}',false],
+    ['[]',false],
+    [Buffer.from([123,255,125]),false],
+    ['{"feeds":'+'['.repeat(20000)+'0'+']'.repeat(20000)+'}',false]
+  ];
+  for(const [source,allowed] of cases){
+    const raw=Buffer.isBuffer(source)?source:Buffer.from(source);
+    let current={};
+    try { current=JSON.parse(raw.toString('utf8')); } catch { /* malformed inputs remain refused */ }
+    const write=()=>serializeWithOpaqueExtensions(raw,current,current);
+    if(allowed) assert.doesNotThrow(write); else assert.throws(write,{code:'UNSAFE_COLLECTIONS_DOCUMENT'});
+  }
+});
+
+test('canonical collection JSON avoids the managed safety scan without weakening fallback', () => {
+  const {compileFunction}=require('node:vm'),{createRequire}=require('node:module');
+  const file=require.resolve('./collectionsCodec.js'),actual=createRequire(file),parser=actual('jsonc-parser');
+  let visits=0;
+  const module={exports:{}};
+  compileFunction(fs.readFileSync(file,'utf8'),['module','require'],{filename:file})(module,
+    name=>name==='jsonc-parser'?{...parser,visit(...args){visits++;return parser.visit(...args);}}:actual(name));
+  const {serializeWithOpaqueExtensions:serialize}=module.exports;
+  const doc={feeds:{A:[{url:'synthetic',rating:3}]}},canonical=JSON.stringify(doc,null,2);
+  for(const text of [canonical,canonical+'\n']) {
+    assert.doesNotThrow(()=>serialize(Buffer.from(text),doc,doc));
+    assert.equal(visits,0,'canonical input must not be rescanned');
+  }
+  const safe='{"feeds":{"A":[{"url":"synthetic","rating":3}]}}';
+  assert.doesNotThrow(()=>serialize(Buffer.from(safe),JSON.parse(safe),JSON.parse(safe)));
+  assert.equal(visits,1,'noncanonical input must be checked');
+  const compact=JSON.parse(safe);
+  let stringifications=0;
+  Object.defineProperty(compact,'toJSON',{value(){stringifications++;return JSON.parse(safe);}});
+  assert.doesNotThrow(()=>serialize(Buffer.from(safe),compact,JSON.parse(safe)));
+  assert.equal(stringifications,0,'obviously compact JSON should not be canonicalized');
+  for(const text of ['{"feeds":{"A":[{"x":1,"x":2}]}}','{"feeds":{"A":[{"x":1e400}]}}','{"feeds":{"A":[{"x":9007199254740993}]}}','[]']) {
+    const before=visits;
+    assert.throws(()=>serialize(Buffer.from(text),JSON.parse(text),JSON.parse(text)),{code:'UNSAFE_COLLECTIONS_DOCUMENT'});
+    assert.equal(visits,before+1,'ambiguous input must be checked');
+  }
+  const before=visits;
+  assert.throws(()=>serialize(Buffer.from([123,255,125]),{},{}),{code:'UNSAFE_COLLECTIONS_DOCUMENT'});
+  assert.equal(visits,before,'invalid UTF-8 is refused before the parser');
 });

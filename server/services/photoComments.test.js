@@ -365,3 +365,22 @@ test('confirmed same-value and unrelated writes conservatively invalidate a guar
   assert.deepEqual(fs.readFileSync(jsonPath),after);
   assert.equal(Object.hasOwn(store.readForReview(photo),'generation'),false);
 }));
+
+
+test('changed comments preserve unrecognized private metadata',()=>fixture(({jsonPath,store,original})=>{
+  const extension={note:'synthetic',revision:4};
+  fs.writeFileSync(jsonPath,JSON.stringify({...original,privatePhotoComments:{version:1,entries:{},extension}}));
+  write(store,photo,'A synthetic note');
+  const saved=JSON.parse(fs.readFileSync(jsonPath,'utf8'));
+  assert.deepEqual(saved.privatePhotoComments.extension,extension);
+  assert.equal(saved.privatePhotoComments.entries[photoCommentKey(photo)],'A synthetic note');
+}));
+
+test('comment writes refuse lossy managed data but no-ops remain read-only',()=>fixture(({jsonPath,store})=>{
+  const source='{"feeds":{"A":[{"url":"synthetic","extra":1e400}]},"privatePhotoComments":{"version":1,"entries":{}}}';
+  fs.writeFileSync(jsonPath,source);
+  assert.equal(write(store,photo,'').comment,'');
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),source,'no-op must not write');
+  assert.throws(()=>write(store,photo,'A synthetic note'));
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),source,'refused write must retain original bytes');
+}));

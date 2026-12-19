@@ -74,7 +74,7 @@ function createPhotoCommentStore({ jsonPath, fsImpl = fs }) {
       // ponytail: a matching value is an idempotent observation, not another write.
       if (decision === 'unchanged') { invalidateMutationGeneration(); return result(comment); }
       if (decision === 'conflict' || generation !== undefined && generation !== getMutationGeneration()) return result(current, true);
-      const next = { ...snapshot, privatePhotoComments: withPhotoComment(key, comment, previous) };
+      const next = { ...snapshot, privatePhotoComments: { ...snapshot.privatePhotoComments, ...withPhotoComment(key, comment, previous) } };
       writeCollectionsFile(jsonPath, `${serializeWithOpaqueExtensions(raw, snapshot, next)}\n`, fsImpl);
       return result(comment);
     }

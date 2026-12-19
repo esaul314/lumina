@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+// Worktrees may reuse the installed client dependencies without creating another copy.
+const socketClient = () => require(path.join(process.env.LUMINA_TEST_CLIENT_NODE_MODULES ?? path.join(__dirname, '../../client/node_modules'), 'socket.io-client'));
 const http = require('node:http');
 const { compileFunction } = require('node:vm');
 const { createRequire } = require('node:module');
@@ -644,7 +646,7 @@ test('obsolete broken socket cannot alter photo, while deliberate REST flag stil
   compileFunction(fs.readFileSync(socketsPath,'utf8'),['module','require','console'],{filename:socketsPath})(sockets,
     name => ['./services/googlePhotos.js','./services/system.js'].includes(name)
       ? {} : nativeRequire(name), {log(){},warn(){},error(){}});
-  const {Server}=require('socket.io'), {io:connectClient}=require('../../client/node_modules/socket.io-client');
+  const {Server}=require('socket.io'), {io:connectClient}=socketClient();
   const server=http.createServer(), io=new Server(server,{transports:['websocket']}), broadcasts=[];
   const emit=io.emit.bind(io);io.emit=(event,...args)=>{broadcasts.push(event);return emit(event,...args);};
   sockets.exports({io,state:f.state,collections:f.collections,dispatchCommand:f.dispatcher.dispatchCommand,
@@ -686,7 +688,7 @@ test('actual socket transport redacts connect, broadcast and photo-update while 
   compileFunction(fs.readFileSync(socketsPath,'utf8'),['module','require','console'],{filename:socketsPath})(sockets,
     name => ['./services/googlePhotos.js','./services/system.js'].includes(name)
       ? {} : nativeRequire(name), {log(){},warn(){},error(){}});
-  const {Server}=require('socket.io'), {io:connectClient}=require('../../client/node_modules/socket.io-client');
+  const {Server}=require('socket.io'), {io:connectClient}=socketClient();
   const bad={url:'socket-bad',title:'Bad',rating:8},next={url:'socket-next',source:'google_photos',title:'Next',rating:8,googleBaseUrl:'SOCKET_REAL_BASE',googlePickerSessionId:'SOCKET_REAL_SESSION',googleBaseUrlFetchedAt:123,baseUrl:'SOCKET_FLAT',mediaFile:{baseUrl:'SOCKET_NESTED',mimeType:'image/jpeg'}};
   const collections={A:[bad,next]},state={currentCategory:'A',photosList:[bad,next],activePhoto:bad,widgets:{},searchKeywords:{A:['x']},feedConfigs:{},poolPolicies:{},excludedKeywords:[],manualLocation:{},visionConfig:{apiKey:'SOCKET_VISION_SECRET',fallbackApiKey:'SOCKET_FALLBACK_SECRET'},library:{externalCollections:{Google:[next]}}};
   const server=http.createServer(),io=new Server(server,{transports:['websocket']}),dispatcher=createDomainDispatcher({state,collections,io,persistCollections(){},persistEnvVars(){}});
@@ -826,7 +828,7 @@ test('smart timer rejects a disconnected socket generation', () => withHttp(asyn
 // Exercise the guard against actual Socket.IO connection lifecycle, not a simulated map.
 test('smart timer fences a real server-observed socket disconnect', () => withHttp(async f => {
   const { Server } = require('socket.io');
-  const { io: connectClient } = require('../../client/node_modules/socket.io-client');
+  const { io: connectClient } = socketClient();
   const transport = http.createServer();
   const io = new Server(transport, { transports: ['websocket'] });
   await new Promise(resolve => transport.listen(0, '127.0.0.1', resolve));
@@ -980,4 +982,20 @@ test('guarded comment HTTP refuses change-and-change-back and rejects legacy wri
   assert.deepEqual(fs.readFileSync(f.jsonPath),before);
   assert.equal((await write(stale,'A')).status,200,'identical uncertain retry does not write');
   assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+}));
+
+
+test('REST refuses a comment save when unrelated managed JSON is unsafe',()=>withHttp(async f=>{
+  const original=JSON.stringify({feeds:f.collections,privatePhotoComments:{version:1,entries:{}}});
+  const unsafe=original.replace('"title":"Caption"','"title":"Caption","other":1e400');
+  assert.notEqual(unsafe,original);
+  fs.writeFileSync(f.jsonPath,unsafe);
+  const result=await f.request('PUT',{url:a.url,comment:'Synthetic draft'});
+  assert.equal(result.status,500);
+  assert.ok(!result.body.success);
+  assert.ok(!JSON.stringify(result.body).includes('Synthetic draft'));
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),unsafe);
+  assert.equal(f.store.read(a).comment,'');
+  assert.equal(f.saved.length,1,'the route does not replay the write');
+  assert.deepEqual(f.events,[]);
 }));

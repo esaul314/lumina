@@ -5755,3 +5755,20 @@ test('local pool export uses the application collection owner', () => {
   assert.deepEqual(calls.map(call=>call.includePrivateComments),[false,true]);
   assert.ok(calls.every(call=>call.jsonPath===path.join(__dirname,'../curated_collections.json')));
 });
+
+
+test('unsafe local managed JSON keeps playback available and refuses changed metadata',()=>withBadgeFixture(async f=>{
+  const original=fs.readFileSync(f.jsonPath,'utf8');
+  const rows=f.h.captured.domain.collections.A;
+  f.h.state.currentCategory='A';f.h.state.photosList=rows;f.h.state.activePhoto=rows[0];
+  f.listeners.get('report-photo-metadata')({url:'fixture-image',orientation:'landscape',width:1024});
+  await new Promise(setImmediate);
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),original);
+  assert.equal(f.h.captured.domain.collections.A[0].width,undefined,'unsaved library observation stays unpublished');
+  assert.equal(f.h.state.photosList[0].width,1024,'playback retains its observed dimensions');
+  assert.ok(f.h.effects.some(([type,event])=>type==='emit' && event==='state-sync'));
+  await reportBroken(f,'fixture-image',500);
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),original);
+  assert.notEqual(f.h.captured.domain.collections.A[0].isBroken,true);
+  assert.equal(f.h.state.activePhoto.url,'healthy-fixture');
+},{rawText:'{"feeds":{"A":[{"url":"fixture-image","rating":8,"other":1e400},{"url":"healthy-fixture","rating":8}]}}'}));
