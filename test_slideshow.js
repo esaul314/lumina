@@ -7802,8 +7802,22 @@ async function runGalleryMatchingSelection(browser) {
       await expect(gallery.getByRole('alert')).toContainText('Matching preview took too long', {timeout:2500});
       await expect(previewButton).toBeEnabled();await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
       await stalled.abort().catch(()=>{});await remote.unroute('**/api/admin/permanent-gallery-selection?*');
+      // The page succeeded, but this separate preview can observe a later inventory failure.
+      await remote.route('**/api/admin/permanent-gallery-selection?*',async route=>{
+        const response=await route.fetch(),body=await response.json();
+        await route.fulfill({response,json:{...body,manualFeedInventoryUnavailable:true}});
+      });
       await previewButton.click();await expect(preview).toContainText('48 observed matches');
+      await expect(preview.getByRole('alert')).toContainText('Saved-feed list was unavailable when this preview was prepared. This preview covers the selected library only.');
+      await expect(preview.getByRole('button',{name:'Add previewed matches to selection'})).toBeEnabled();
       await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      await preview.getByRole('button',{name:'Add previewed matches to selection'}).click();
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('48 selected');
+      await expect(preview).toHaveCount(0);
+      await remote.unroute('**/api/admin/permanent-gallery-selection?*');
+      await previewButton.click();await expect(preview).toContainText('48 observed matches');
+      await expect(preview.getByRole('alert')).toHaveCount(0);
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('48 selected');
       await preview.getByRole('button',{name:'Add previewed matches to selection'}).click();
       await expect(gallery.getByLabel('Temporary selection counts')).toContainText('48 selected');await expect(preview).toHaveCount(0);
       const exception=grid.getByRole('checkbox',{name:'Select Match image 001',exact:true});
