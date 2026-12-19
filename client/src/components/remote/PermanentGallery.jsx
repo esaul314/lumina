@@ -624,6 +624,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
         {matchPreview?.status === 'loading' && <p role="status">Loading matching-image preview…</p>}
         {matchPreview?.status === 'error' && <p role="alert">{matchPreview.message}</p>}
         {matchPreview?.status === 'ready' && <section aria-label="Matching image preview">
+          {matchPreview.data.manualFeedInventoryUnavailable === true && <p role="alert">Saved-feed list was unavailable when this preview was prepared. This preview covers the selected library only. Choose Refresh collection to try again.</p>}
           <p>{matchPreview.data.matching} observed matches. This is a point-in-time preview, not a live feed; availability may change.</p>
           <ol>{matchPreview.data.photos.map(photo => <li key={photo.url}>{photo.title} · {photo.pool}</li>)}</ol>
           <button disabled={!matchPreview.data.photos.length || !readyPage} onClick={confirmMatching}>Add previewed matches to selection</button>

@@ -134,6 +134,7 @@ export const readGallerySelectionPreview = (data, expected) => {
     || data.page !== 1 || data.pageSize !== 200 || data.pages !== 1
     || typeof data.matching !== 'number' || !Number.isSafeInteger(data.matching) || data.matching < 0 || data.matching > 200
     || typeof data.total !== 'number' || !Number.isSafeInteger(data.total) || data.total < data.matching
+    || (data.manualFeedInventoryUnavailable !== undefined && typeof data.manualFeedInventoryUnavailable !== 'boolean')
     || !Array.isArray(data.photos) || data.photos.length !== data.matching || !data.photos.every(isGalleryPhoto)
     || (expected.scope === 'all-saved' && !data.photos.every(hasSourceScope))
     || (expected.localFile === 'missing' && (typeof data.unavailableLocalFiles !== 'number' || !Number.isSafeInteger(data.unavailableLocalFiles) || data.unavailableLocalFiles < 0))

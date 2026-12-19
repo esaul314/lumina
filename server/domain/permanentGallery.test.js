@@ -1022,13 +1022,17 @@ test('bounded all-matching HTTP preview is one complete read or refuses, never w
     name=>name==='./services/googlePhotos.js'?{getCachedMediaItems:()=>[]}:name==='./services/weather.js'?{}:nativeRequire(name));
   const app=require('express')(),state={currentCategory:'Other',photosList:[],excludedKeywords:[]};
   const collections={A:Array.from({length:200},(_,i)=>({url:`u${i}`,title:`Title ${i}`,loved:true,comment:'PRIVATE'}))};
-  let bad=false,race=false;module.exports({app,state,collections,io:{emit:()=>assert.fail('emit')},port:0,
+  let bad=false,race=false,inventoryUnavailable=false;module.exports({app,state,collections,io:{emit:()=>assert.fail('emit')},port:0,
+    readManualGallery:()=>({scopes:[],photos:[],...(inventoryUnavailable?{unavailable:true}:{})}),
     readPhotoCommentKeys:()=>{if(bad)throw Error('private error');if(race)queueMicrotask(()=>{collections.A[1].url='changed';});return new Set(['url:u1']);},getWeatherData:()=>null,setWeatherData:()=>assert.fail()});
   const server=app.listen(0,'127.0.0.1');try{
     await new Promise(resolve=>server.once('listening',resolve));const url=`http://127.0.0.1:${server.address().port}/api/admin/permanent-gallery-selection`;
     const before=JSON.stringify(collections);const res=await fetch(url+'?scope=local%3AA');const body=await res.json();
     assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');assert.equal(body.capability,'bounded-gallery-observation-v1');
     assert.equal(body.matching,200);assert.equal(body.photos.length,200);assert.equal(body.photos[0].url,'u0');assert(!JSON.stringify(body).includes('PRIVATE'));
+    inventoryUnavailable=true;const partial=await fetch(url+'?scope=local%3AA'),partialBody=await partial.json();
+    assert.equal(partial.status,200);assert.equal(partialBody.manualFeedInventoryUnavailable,true);assert.equal(partialBody.photos.length,200);
+    inventoryUnavailable=false;
     race=true;const filtered=await fetch(url+'?scope=local%3AA&commentPresence=present');assert.equal(filtered.status,200);const observed=await filtered.json();
     assert.equal(observed.matching,1);assert.equal(observed.photos[0].url,'u1');race=false;collections.A[1].url='u1';
     bad=true;const blocked=await fetch(url+'?commentPresence=present');assert.equal(blocked.status,503);assert(!(await blocked.text()).includes('private error'));bad=false;
@@ -1045,6 +1049,13 @@ test('all-matching client boundary validates complete point-in-time response and
   const row={url:'u',title:'t',pool:'p',exclusions:[]},expected={scope:'local:p',q:'test'};
   const valid={capability:'bounded-gallery-observation-v1',status:'available',scope:'local:p',q:'test',page:1,pageSize:200,pages:1,total:1,matching:1,photos:[row]};
   assert.equal(readGallerySelectionPreview(valid,expected),valid);
+  for (const flag of [true, false]) {
+    const withInventory = {...valid,manualFeedInventoryUnavailable:flag};
+    assert.equal(readGallerySelectionPreview(withInventory,expected),withInventory);
+  }
+  for (const flag of [null, 'yes', 1, {}, []]) {
+    assert.throws(()=>readGallerySelectionPreview({...valid,manualFeedInventoryUnavailable:flag},expected),/unavailable/);
+  }
   for(const patch of [{capability:undefined},{status:'unknown'},{matching:201},{pageSize:24},{photos:[]},{scope:'other'},{q:'stale'}])
     assert.throws(()=>readGallerySelectionPreview({...valid,...patch},expected),/unavailable/);
   const full=updateGallerySelection(emptyGallerySelection(),{type:'add',scope:'s',photos:Array.from({length:200},(_,i)=>({...row,url:`u${i}`}))});
