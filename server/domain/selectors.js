@@ -69,17 +69,10 @@ const { isManualFeedId } = require('./manualFeedIdentity.js');
 const DEFAULT_SPLIT_CROP = 50;
 const GOOGLE_PHOTOS_CATEGORY = 'Google Photos';
 
-const CATEGORY_ALIASES = Object.freeze({
-  'Liminal Space': 'Liminal Spaces',
-  'Liminal Spaces': 'Liminal Spaces',
-  'AI Creation': 'AI Creations',
-  'AI Creations': 'AI Creations'
-});
-
-/** @param {unknown} name @returns {string} Trim then canonicalize known aliases. */
+// ponytail: distinct pool names remain distinct; only surrounding whitespace is normalized.
+/** @param {unknown} name @returns {string} */
 function normalizeCategoryName(name) {
-  const cleanName = String(name ?? '').trim();
-  return CATEGORY_ALIASES[cleanName] ?? cleanName;
+  return String(name ?? '').trim();
 }
 
 function uniqueStrings(values) {

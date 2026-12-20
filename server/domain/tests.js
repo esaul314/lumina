@@ -1203,8 +1203,8 @@ function runDomainTests({ logSuite, assertTest }) {
     assert.deepStrictEqual(selectors.filterVisiblePhotos(null, []), []);
     assert.strictEqual(selectors.matchesExcludedKeywords([''], first), true);
     assert.strictEqual(selectors.matchesExcludedKeywords('keep', first), false);
-    assert.deepStrictEqual(selectors.normalizeCategorySelection([' Liminal Space ', 'Liminal Spaces', 'Google Photos', 'bad'], ['Liminal Spaces']), ['Liminal Spaces', 'Google Photos']);
-    assert.deepStrictEqual(selectors.normalizeCategorySelection(null, [], ' AI Creation '), ['AI Creations']);
+    assert.deepStrictEqual(selectors.normalizeCategorySelection([' Liminal Spaces ', 'Liminal Spaces', 'Google Photos', 'bad'], ['Liminal Spaces']), ['Liminal Spaces', 'Google Photos']);
+    assert.deepStrictEqual(selectors.normalizeCategorySelection(null, [], ' AI Creations '), ['AI Creations']);
     assert.strictEqual(selectors.normalizeCategoryName(null), '');
     assert.strictEqual(selectors.findPhotoInFeed(rows, 'same'), first);
     assert.strictEqual(selectors.getPhotoByUrl({ Pool: [first] }, 'same', { External: [duplicate] }), first);
@@ -1848,9 +1848,26 @@ function runDomainTests({ logSuite, assertTest }) {
     assert.throws(() => reduceDomainCommand(state, smart, env), TypeError);
   });
 
-  assertTest('normalizes category aliases and drops invalid selections', () => {
+  assertTest('distinct pool names remain distinct through selection and restore', () => {
+    const { loadActiveCategories, normalizeActiveCategories } = require('../config/activeCategories.js');
+    const { normalizeScopeCategories } = require('../jobs/jobService.js');
+    assert.strictEqual(selectors.normalizeCategoryName('toString'), 'toString');
+    for (const [singular, plural] of [['Liminal Space', 'Liminal Spaces'], ['AI Creation', 'AI Creations']]) {
+      const available = [singular, plural];
+      const command = decodeAddPoolCommand({ name: singular, keywords: ['synthetic'] });
+      assert.strictEqual(command.payload.name, singular);
+      assert.deepStrictEqual(selectors.normalizeCategorySelection([` ${singular} `, plural, singular, 'missing'], available), available);
+      assert.deepStrictEqual(normalizeActiveCategories({ categories: [singular] }, available, plural), [singular]);
+      const fsImpl = { existsSync: () => true, readFileSync: () => JSON.stringify({ categories: [singular] }) };
+      assert.deepStrictEqual(loadActiveCategories({ path: '/synthetic', availableCategories: available, fallbackCategory: plural, fsImpl }), [singular]);
+      const collections = Object.fromEntries(available.map(name => [name, []]));
+      assert.deepStrictEqual(normalizeScopeCategories([singular], collections, [plural]), [singular]);
+    }
+  });
+
+  assertTest('normalizes category names and drops invalid selections', () => {
     const selected = normalizeCategorySelection(
-      'Liminal Space,AI Creation,Missing',
+      'Liminal Spaces,AI Creations,Missing',
       ['Scenic Nature', 'Liminal Spaces', 'AI Creations']
     );
     assert.deepStrictEqual(selected, ['Liminal Spaces', 'AI Creations']);
@@ -7251,7 +7268,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     const legacyState = {
       ...sourceState.config,
       ...sourceState.runtime,
-      currentCategory: 'Liminal Space,Missing',
+      currentCategory: 'Liminal Spaces,Missing',
       photosList: [{ url: 'legacy-photo', title: 'Legacy' }],
       activePhoto: { url: 'portrait' }
     };
@@ -7276,7 +7293,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     assert.strictEqual(domainState.runtime.browserRunning, true);
     assert.strictEqual(snapshot.currentFrame.primary?.url, 'portrait');
     assert.strictEqual(snapshot.activePhoto?.url, 'portrait');
-    assert.strictEqual(legacyState.currentCategory, 'Liminal Space,Missing');
+    assert.strictEqual(legacyState.currentCategory, 'Liminal Spaces,Missing');
 
     const applied = applyDomainState(legacyState, collections, domainState);
     assert.deepStrictEqual(applied, snapshot);

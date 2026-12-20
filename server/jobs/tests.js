@@ -41,15 +41,15 @@ function createDeferred() {
 }
 
 async function runRecrawlJobTests(assertAsyncTest) {
-  await assertAsyncTest('shared async job scope projection normalizes aliases and keeps fallback categories pure', async () => {
+  await assertAsyncTest('shared async job scope projection normalizes names and keeps fallback categories pure', async () => {
     const collections = createCollections();
-    const requested = [' Liminal Space ', 'missing', 'Liminal Spaces'];
+    const requested = [' Liminal Spaces ', 'missing', 'Liminal Spaces'];
 
     assert.deepStrictEqual(
       normalizeScopeCategories(requested, collections, ['Scenic Nature']),
       ['Liminal Spaces']
     );
-    assert.deepStrictEqual(requested, [' Liminal Space ', 'missing', 'Liminal Spaces']);
+    assert.deepStrictEqual(requested, [' Liminal Spaces ', 'missing', 'Liminal Spaces']);
     assert.deepStrictEqual(
       normalizeScopeCategories([], {}, ['Liminal Spaces']),
       ['Liminal Spaces']
