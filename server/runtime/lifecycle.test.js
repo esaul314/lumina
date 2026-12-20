@@ -240,14 +240,18 @@ test('server entrypoint reads the project environment, not the caller working di
   const run = (args, extraEnv = {}) => spawnSync(process.execPath, args, {
     cwd: foreign, env: { PATH: process.env.PATH, NODE_PATH: nodePath, ...extraEnv }, encoding: 'utf8', timeout: 10000
   });
-  for (const args of [[path.join(project, 'server.js')], ['-e', `require(${JSON.stringify(path.join(project, 'server.js'))})`]]) {
-    const result = run(args);
-    assert.equal(result.status, 0, result.stderr);
-    assert.ok(result.stdout.includes(`LOCK=${canonical}\n`), 'project lock wins over unrelated cwd dotenv');
-    const overridden = run(args, { LUMINA_WRITER_LOCK_FILE: inherited });
-    assert.equal(overridden.status, 0, overridden.stderr);
-    assert.ok(overridden.stdout.includes(`LOCK=${inherited}\n`), 'explicit inherited environment wins');
-  }
+  const imported = run(['-e', `require(${JSON.stringify(path.join(project, 'server.js'))}); console.log('IMPORT_ONLY');`]);
+  assert.equal(imported.status, 0, imported.stderr);
+  assert.equal(imported.stdout.trim(), 'IMPORT_ONLY', 'import does not start the disposable app');
+  assert.equal(fs.existsSync(canonical), false, 'import does not acquire the project lock');
+  assert.equal(fs.existsSync(other), false, 'import does not acquire the caller-directory lock');
+  const args = [path.join(project, 'server.js')];
+  const result = run(args);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stdout.includes(`LOCK=${canonical}\n`), 'project lock wins over unrelated cwd dotenv');
+  const overridden = run(args, { LUMINA_WRITER_LOCK_FILE: inherited });
+  assert.equal(overridden.status, 0, overridden.stderr);
+  assert.ok(overridden.stdout.includes(`LOCK=${inherited}\n`), 'explicit inherited environment wins in this loader fixture');
 });
 
 test('graphical launcher propagates a shared dotenv fence across separate wrapper locks', { timeout: 20000 }, async t => {
