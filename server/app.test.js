@@ -323,18 +323,17 @@ test('legacy getters share one default application and stable function/state ide
   assert.deepEqual([h.timers, h.intervals, h.history, h.calls], [[], [], [], []]);
 });
 
-test('server entrypoint retains the startServer facade and helper re-export identities', () => {
-  const h = appFixture('production');
-  const facade = loadIsolated(path.join(__dirname, '../server.js'), {
-    dotenv: { config() {} }, './server/app.js': h.exports
-  });
-  assert.equal(h.calls.filter(name => name === 'listen').length, 1);
-  assert.equal(facade.tagPhotosWithKeywords, h.exports.tagPhotosWithKeywords);
-  assert.equal(facade.screensaverState, h.exports.screensaverState);
-  assert.equal(facade.curatedCollections, h.exports.curatedCollections);
-  assert.equal(facade.updateServerWeather, h.exports.updateServerWeather);
+test('server executable import is inert', () => {
+  const imports = [], calls = [], signals = [];
+  const app = { startServer: () => calls.push('start'), stopServer: async () => {},
+    server: { on: () => calls.push('server-listener') } };
+  const value = loadIsolated(path.join(__dirname, '../server.js'), { './server/app.js': app },
+    { process: { once: name => signals.push(name) }, console: quiet }, name => imports.push(name));
+  assert.deepEqual(imports, [], 'an import must not load the application');
+  assert.deepEqual(calls, [], 'an import must not start or attach to a server');
+  assert.deepEqual(signals, [], 'an import must not register process handlers');
+  assert.deepEqual(value, {}, 'the executable is not an application facade');
 });
-
 
 test('the lazy facade retains writable and configurable CommonJS export behavior', () => {
   const h = appFixture('test');
