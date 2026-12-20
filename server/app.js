@@ -1201,18 +1201,5 @@ function createApplication() {
   };
 }
 
-// ponytail: preserve the CommonJS facade lazily, with one default application.
-let defaultApplication;
-const getDefaultApplication = () => (defaultApplication ??= createApplication());
-const legacyExports = ['app', 'server', 'io', 'startServer', 'stopServer', 'tagPhotosWithKeywords', 'getSmartPhoto', 'screensaverState', 'curatedCollections', 'updateNewsSentiment', 'updateServerWeather', 'triggerImageAnalysisBackground', 'combineFeedsBalanced', 'selectWeightedRandomPhoto', 'isTimeInSchedule', 'getNextScreensaverState'];
-// Retain the concrete CommonJS shape for typed consumers of lazy properties.
-module.exports = /** @type {ReturnType<typeof createApplication> & { createApplication: typeof createApplication }} */ (
-  Object.defineProperties({ createApplication }, Object.fromEntries(
-    legacyExports.map(name => [name, {
-      enumerable: true,
-      configurable: true,
-      get: () => getDefaultApplication()[name],
-      set: value => { getDefaultApplication()[name] = value; }
-    }])
-  ))
-);
+// ponytail: callers own each application lifetime explicitly.
+module.exports = { createApplication };
