@@ -12688,6 +12688,164 @@ async function runSelectionGallery(browser) {
 }
 
 
+// The source references and private notes are deliberately separate owners.
+async function runMissingFeedAndNoteRecovery(browser) {
+  await withFixture(browser,async ({page,fixture}) => {
+    const original = fixture.collections.Fixture.find(row=>row.title==='a');
+    const replacement = fixture.collections.Fixture.find(row=>row.title==='b');
+    const oldUrl = original.url, newUrl = replacement.url, note = 'Synthetic remembered note';
+    assert.notEqual(oldUrl,newUrl);
+    const setup=fixture.readPersisted();setup.fixtureExtension={keep:['unrelated',42]};
+    fixture.writePersistedFixture(setup);
+    fixture.commentStore.write(original,note,'');
+    const remote = await page.context().newPage();
+    let noteWrites = 0, replacementWrites = 0, noteExports = 0;
+    remote.on('request',request => {
+      const pathname = new URL(request.url()).pathname;
+      if (pathname === '/api/admin/photo-comment' && request.method() !== 'GET') noteWrites++;
+      if (pathname.endsWith('/members/replace-missing') && request.method() === 'POST') replacementWrites++;
+      if (pathname === '/api/admin/local-pools/export') noteExports++;
+    });
+    const members = id => fixture.manualDb.prepare('SELECT ordinal,source,source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(id);
+    const feedRecord = id => fixture.manualDb.prepare('SELECT * FROM manual_feeds WHERE id=?').get(id);
+    const statuses = async id => {
+      const response = await remote.request.get(`${fixture.url}/api/admin/manual-feeds/${id}`);
+      assert.equal(response.status(),200);
+      return (await response.json()).members.map(row=>row.status);
+    };
+    try {
+      await remote.setViewportSize({width:320,height:800});
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByLabel('Feed name').fill('Recovery original');
+      await creator.getByRole('button',{name:'Prepare local photo and preview'}).click();
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator).toContainText('Recovery original saved with playback disabled');
+      const first=fixture.manualDb.prepare('SELECT id,playback_enabled FROM manual_feeds WHERE name=?').get('Recovery original');
+      assert.equal(first.playback_enabled,0);
+      await creator.getByText('Saved manual feeds').click();
+      await creator.getByRole('button',{name:'Duplicate Recovery original',exact:true}).click();
+      await creator.getByLabel('Feed name').fill('Recovery second');
+      await creator.getByRole('button',{name:'Preview manual feed'}).click();
+      await creator.getByRole('button',{name:'Save manual feed'}).click();
+      await expect(creator).toContainText('Recovery second saved with playback disabled');
+      const second=fixture.manualDb.prepare('SELECT id,playback_enabled FROM manual_feeds WHERE name=?').get('Recovery second');
+      assert.equal(second.playback_enabled,0);
+      const secondRecordBefore=feedRecord(second.id);
+      const firstBefore=members(first.id), secondBefore=members(second.id);
+      assert.deepEqual(firstBefore,secondBefore);
+      assert.equal(firstBefore.length,1);assert.equal(firstBefore[0].source,'local');
+      const oldReference=firstBefore[0].source_id;
+      assert.match(oldReference,/^[0-9a-f-]{36}$/);
+      assert.deepEqual(await statuses(first.id),['resolved']);
+      assert.deepEqual(await statuses(second.id),['resolved']);
+
+      // Simulate a source removal through the fixture's existing collection owner.
+      const savedBeforeRemoval=fixture.readPersisted();
+      fixture.collections.Fixture=fixture.collections.Fixture.filter(row=>row.url!==oldUrl);
+      fixture.saveLegacy();
+      const savedAfterRemoval=fixture.readPersisted();
+      assert.deepEqual(savedAfterRemoval.feeds.Fixture,savedBeforeRemoval.feeds.Fixture.filter(row=>row.url!==oldUrl));
+      assert.deepEqual(savedAfterRemoval.privatePhotoComments,savedBeforeRemoval.privatePhotoComments);
+      assert.deepEqual(savedAfterRemoval.fixtureExtension,savedBeforeRemoval.fixtureExtension);
+      assert.equal(fixture.commentStore.read({url:oldUrl}).comment,note);
+      assert.deepEqual(await statuses(first.id),['missing']);
+      assert.deepEqual(await statuses(second.id),['missing']);
+      assert.deepEqual(members(first.id),firstBefore);assert.deepEqual(members(second.id),secondBefore);
+      assert.deepEqual(feedRecord(second.id),secondRecordBefore);
+      assert.equal(fixture.readPersisted().feeds.Fixture.find(row=>row.url===newUrl).localReferenceId,undefined);
+
+      await gallery.getByRole('button',{name:'Remove selection 1'}).click();
+      await gallery.getByLabel('Library').selectOption('permanent');
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select b',exact:true}).check();
+      await creator.getByRole('button',{name:'Review missing references for Recovery original'}).click();
+      await expect(creator).toContainText('does not prove the photos are the same');
+      await creator.getByRole('button',{name:'Review replacement of missing reference 1 in Recovery original'}).click();
+      await expect(creator).toContainText('Replace missing position 1 with b?');
+      await creator.getByRole('button',{name:'Replace reviewed reference'}).click();
+      await expect(creator).toContainText('Replaced the missing reference at position 1');
+      assert.equal(replacementWrites,1);
+      const firstAfter=members(first.id),secondAfter=members(second.id);
+      assert.equal(firstAfter.length,1);assert.equal(firstAfter[0].source,'local');
+      assert.notEqual(firstAfter[0].source_id,oldReference);
+      assert.equal(fixture.readPersisted().feeds.Fixture.find(row=>row.url===newUrl).localReferenceId,firstAfter[0].source_id);
+      assert.equal(fixture.collections.Fixture.find(row=>row.url===newUrl).localReferenceId,firstAfter[0].source_id);
+      assert.deepEqual(secondAfter,secondBefore);
+      assert.deepEqual(feedRecord(second.id),secondRecordBefore);
+      assert.deepEqual(await statuses(first.id),['resolved']);
+      assert.deepEqual(await statuses(second.id),['missing']);
+      assert.equal(fixture.commentStore.read({url:oldUrl}).comment,note);
+      assert.equal(fixture.commentStore.read({url:newUrl}).comment,'');
+      const savedBeforeNote=structuredClone(fixture.readPersisted());
+
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      await gallery.getByRole('button',{name:'Open b',exact:true}).click();
+      const dialog=remote.getByRole('dialog',{name:'Collection image inspector'});
+      const editor=dialog.getByRole('region',{name:'Private photo comment',exact:true});
+      await editor.locator('.photo-comment-disclosure > summary').click();
+      const draft=editor.getByRole('textbox',{name:'Private photo comment',exact:true});
+      await expect(draft).toHaveValue('');await expect(draft).toBeEnabled();
+      assert.equal(noteExports,0);
+      await editor.getByRole('button',{name:'Find a saved note',exact:true}).click();
+      assert.equal(noteExports,0,'opening the review does not request the export');
+      await editor.getByRole('button',{name:'Load saved notes',exact:true}).click();
+      const search=editor.getByRole('searchbox',{name:'Search saved notes',exact:true});
+      await expect(search).toBeVisible();
+      assert.equal(noteExports,1);
+      await search.fill('Synthetic remembered');
+      const item=editor.locator('.saved-note-result').filter({hasText:`url:${oldUrl}`});
+      await item.getByRole('button',{name:`url:${oldUrl}`,exact:true}).click();
+      await expect(item.getByLabel('Saved note text')).toHaveText(note);
+      await item.getByRole('button',{name:'Use as draft',exact:true}).click();
+      await expect(draft).toHaveValue(note);
+      assert.equal(noteWrites,0,'copying into the draft sends no comment write request');
+      assert.equal(fixture.commentStore.read({url:newUrl}).comment,'');
+      assert.deepEqual(fixture.readPersisted(),savedBeforeNote,'review and draft copy leave persisted collection values unchanged');
+      assert.deepEqual(members(first.id),firstAfter);assert.deepEqual(members(second.id),secondBefore);
+      await editor.getByRole('button',{name:'Save comment',exact:true}).click();
+      await expect(editor.getByRole('status')).toHaveText('Comment saved');
+      assert.equal(noteWrites,1);
+      assert.equal(fixture.commentStore.read({url:oldUrl}).comment,note);
+      assert.equal(fixture.commentStore.read({url:newUrl}).comment,note);
+      assert.deepEqual(fixture.readPersisted().feeds,savedBeforeNote.feeds);
+      assert.deepEqual(fixture.readPersisted().fixtureExtension,savedBeforeNote.fixtureExtension);
+      assert.deepEqual(members(first.id),firstAfter);assert.deepEqual(members(second.id),secondBefore);
+      assert.deepEqual(feedRecord(second.id),secondRecordBefore);
+      assert.deepEqual(await statuses(second.id),['missing']);
+      assert.ok(!JSON.stringify(fixture.refreshSnapshot()).includes(note));
+      const publicState=await remote.request.get(`${fixture.url}/api/state`);
+      assert.equal(publicState.status(),200);
+      const publicBody=await publicState.json();
+      assert.ok(Array.isArray(publicBody.photosList));
+      assert.equal(typeof publicBody.currentFrame?.layout,'string');
+      assert.ok(!JSON.stringify(publicBody).includes(note));
+      assert.ok(!(await page.locator('body').innerText()).includes(note));
+      await remote.reload();
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      await gallery.getByRole('button',{name:'Open b',exact:true}).click();
+      await editor.locator('.photo-comment-disclosure > summary').click();
+      await expect(draft).toHaveValue(note);
+      assert.equal(noteWrites,1,'reload sends no additional note write request');
+      assert.equal(replacementWrites,1,'reload sends no additional replacement request');
+      assert.equal(noteExports,1,'reload does not request the private export');
+      assert.equal(fixture.commentStore.read({url:oldUrl}).comment,note);
+      assert.deepEqual(feedRecord(second.id),secondRecordBefore);
+      assert.deepEqual(members(second.id),secondBefore);
+      assert.deepEqual(await statuses(second.id),['missing']);
+    } finally { await remote.close(); }
+  },landscapePhotos(),{manualFeeds:true,actualStateRoute:true});
+  console.log('PASS: explicit one-feed replacement and saved-note copy keep the other reference and original note');
+}
+
 async function runGallerySavedNoteRecovery(browser) {
   await withFixture(browser,async ({page,fixture}) => {
     const replacement = {...photo('replacement'),title:'Replacement image',loved:true};
@@ -17133,6 +17291,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_BATCH_REPORT_OWNERS==='1'){await runGalleryBatchRecoveryOwnership(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BATCH_RATING==='1'){await runGalleryBatchRating(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_CURATION_EDIT==='1'){await runGalleryCurationEdit(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_COMBINED_NOTE_FEED==='1'){await runMissingFeedAndNoteRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SAVED_NOTE==='1'){await runGallerySavedNoteRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_COMMENTS==='1'){await runGalleryComments(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SAVED_NOTE_RECOVERY==='1'){await withFixture(browser,savedNoteRecoveryCase);console.log('PASS: explicit saved-note review');return;}
@@ -17271,6 +17430,7 @@ async function main() {
     await runImageFeedsBlockedStorage(browser);
     await runGalleryOrientation(browser);
     await runChosenLocalReplacement(browser);
+    await runMissingFeedAndNoteRecovery(browser);
     await runGoogleMissingReplacement(browser);
     await runGoogleReplacementSourceGuards(browser);
     await runGalleryAddedSort(browser);
