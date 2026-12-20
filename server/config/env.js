@@ -15,7 +15,19 @@ const ENV_PATH = path.join(rootDir, '.env');
 if (process.env.DOTENV_KEY && fs.existsSync(`${ENV_PATH}.vault`)) {
   throw new Error('Encrypted .env.vault is no longer supported; migrate its values to a private .env before starting Lumina.');
 }
-dotenv.config({ path: ENV_PATH, encoding: 'utf8', override: false, fast: false, debug: false, quiet: true });
+const loadedEnvironment = dotenv.config({ path: ENV_PATH, encoding: 'utf8', override: false, fast: false, debug: false, quiet: true });
+/** @param {unknown} error */
+const isMissingFile = error => error !== null && typeof error === 'object' && 'code' in error && error.code === 'ENOENT';
+// ponytail: only actual absence is an environment-only setup, not a dangling link.
+let environmentMissing = false;
+if (loadedEnvironment?.error && isMissingFile(loadedEnvironment.error)) {
+  try { fs.lstatSync(ENV_PATH); } catch (error) { environmentMissing = isMissingFile(error); }
+}
+if (loadedEnvironment?.error && !environmentMissing) throw new Error('Project environment could not be read.');
+const declaredOwnerSettings = {
+  LUMINA_WRITER_LOCK_FILE: loadedEnvironment?.parsed?.LUMINA_WRITER_LOCK_FILE,
+  LUMINA_MANUAL_FEEDS_DIR: loadedEnvironment?.parsed?.LUMINA_MANUAL_FEEDS_DIR
+};
 
 /**
  * @param {unknown} value
@@ -96,6 +108,7 @@ function persistEnvVars(entries) {
 
 module.exports = {
   ENV_PATH,
+  declaredOwnerSettings,
   readEnvVar,
   persistEnvVars,
   upsertEnvVarInContent

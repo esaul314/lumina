@@ -6,7 +6,11 @@
  */
 function createApplication() {
   // Load the existing dotenv boundary before deciding whether ownership is required.
-  const { readEnvVar, persistEnvVars } = require('./config/env.js');
+  const { readEnvVar, persistEnvVars, declaredOwnerSettings } = require('./config/env.js');
+  // ponytail: a configured project owner cannot be silently changed by inheritance.
+  if (Object.entries(declaredOwnerSettings).some(([key, value]) => value && process.env[key] !== value)) {
+    throw new Error('Project owner settings conflict with the inherited environment. Stop the existing owner and review the project configuration.');
+  }
   // ponytail: the manual-feed pilot cannot start without an explicit owner.
   const lockPath = process.env.LUMINA_WRITER_LOCK_FILE;
   if (process.env.LUMINA_MANUAL_FEEDS_DIR && !lockPath) {

@@ -345,3 +345,31 @@ test('restart preserves linked settings compatibility and retained stages', t =>
   child = start(); assert.equal(child.status, 0, child.stderr); assert.match(child.stdout, /STARTED synthetic-file/);
   assert.equal(fs.lstatSync(filename).isSymbolicLink(), true);
 });
+
+
+// A present but unreadable project environment is not an unconfigured installation.
+test('dotenv admission refuses read errors other than a missing file', () => {
+  const nativeRequire = createRequire(sourcePath);
+  const load = result => compileFunction(source, ['module', 'require', '__dirname', 'process'], { filename: sourcePath })(
+    { exports: {} }, name => name === 'dotenv' ? { config: () => result } : nativeRequire(name),
+    '/fixture/server/config', { env: {} }
+  );
+  const denied = Object.assign(new Error('fixture read denied'), { code: 'EACCES' });
+  const missing = Object.assign(new Error('fixture absent'), { code: 'ENOENT' });
+  assert.throws(() => load({ error: denied }), /project environment.*read/i);
+  assert.doesNotThrow(() => load({ error: missing }), 'an environment-only installation is still supported');
+});
+
+
+test('dotenv admission refuses a dangling project environment link', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-dangling-env-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, 'server/config'), { recursive: true });
+  fs.symlinkSync(path.join(dir, 'missing-target'), path.join(dir, '.env'));
+  const nativeRequire = createRequire(sourcePath), module = { exports: {} };
+  const dotenv = { config: options => require('dotenv').config({ ...options, processEnv: {}, quiet: true }) };
+  const load = () => compileFunction(source, ['module', 'require', '__dirname', 'process'], { filename: sourcePath })(
+    module, name => name === 'dotenv' ? dotenv : nativeRequire(name), path.join(dir, 'server/config'), { env: {} }
+  );
+  assert.throws(load, /project environment.*read/i);
+});

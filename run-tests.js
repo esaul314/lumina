@@ -1310,7 +1310,7 @@ const createGooglePhotosServiceFixture = ({
     __dirname: path.dirname(filename),
     process: { env: { NODE_ENV: nodeEnv } },
     Buffer,
-    AbortController, setTimeout: setTimeoutImpl, clearTimeout: clearTimeoutImpl,
+    AbortController, TextDecoder, setTimeout: setTimeoutImpl, clearTimeout: clearTimeoutImpl,
     URL, URLSearchParams,
     initialTokens,
     Date: class extends Date {
@@ -7480,15 +7480,16 @@ assertTest('live Google Photos metadata retains committed list and partial activ
 assertTest('cached metadata updates preserve unrelated raw rows and reject ambiguous identities', () => {
   const rows = [{id:'edit',rating:4,note:'keep'}, {id:'dup',rating:8}, {id:'dup',rating:9}, {id:'unavailable'}, 42, 'keep', [1,2], null];
   const before = JSON.stringify(rows);
-  const fixture = createGooglePhotosServiceFixture({cacheExists:()=>true,read:()=>before});
+  const read = (_file, encoding) => encoding ? before : Buffer.from(before);
+  const fixture = createGooglePhotosServiceFixture({cacheExists:()=>true,read});
   assert.strictEqual(fixture.updateMetadata('edit',{rating:7}).rating,7);
   assert.deepStrictEqual(JSON.parse(fixture.writes[0].bytes),[{...rows[0],rating:7},...rows.slice(1)]);
-  const ambiguous = createGooglePhotosServiceFixture({cacheExists:()=>true,read:()=>before});
+  const ambiguous = createGooglePhotosServiceFixture({cacheExists:()=>true,read});
   assert.throws(()=>ambiguous.updateMetadata('dup',{rating:5}),/ambiguous/);
   assert.strictEqual(ambiguous.updateMetadata('missing',{rating:5}),null);
   assert.strictEqual(ambiguous.updateMetadata('edit',{}),null);
   assert.deepStrictEqual(ambiguous.writes,[]);
-  const suppressed = createGooglePhotosServiceFixture({nodeEnv:'test',cacheExists:()=>true,read:()=>before});
+  const suppressed = createGooglePhotosServiceFixture({nodeEnv:'test',cacheExists:()=>true,read});
   assert.strictEqual(suppressed.updateMetadata('edit',{rating:7}).rating,7);
   assert.deepStrictEqual(suppressed.writes,[]);
 });

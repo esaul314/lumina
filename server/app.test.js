@@ -73,7 +73,7 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
   const dependencies = {
     express: Object.assign(() => app, { json: realApp ? express.json : noop, static: realApp ? () => (_req, _res, next) => next() : noop }), compression: require('compression'), 'node:zlib': require('node:zlib'), fs: fixtureFs, http: { createServer: () => server },
     'socket.io': { Server: function (_server, options) { if (realTransport) io = new (require('socket.io').Server)(server, options); return io; } }, './accessBoundary.js': require('./accessBoundary.js'), path, os: { networkInterfaces: () => ({}) },
-    './config/configLoader.js': { port: port ?? (realTransport ? 0 : undefined), sensorHistory: { enabled: historyEnabled }, ecowitt: initialEcowitt }, './config/env.js': { readEnvVar: () => '', persistEnvVars: entries => effects.push(['persist-env', entries]) },
+    './config/configLoader.js': { port: port ?? (realTransport ? 0 : undefined), sensorHistory: { enabled: historyEnabled }, ecowitt: initialEcowitt }, './config/env.js': { readEnvVar: () => '', persistEnvVars: entries => effects.push(['persist-env', entries]), declaredOwnerSettings: {} },
     './jobs/recrawl.js': recrawlModule ?? { createRecrawlJobService: capture('recrawl', fakeJob), executeRecrawlPass: capture('recrawlPass', Promise.resolve()) },
     './jobs/jobService.js': require('./jobs/jobService.js'),
     './jobs/visionAnalysis.js': {
@@ -133,6 +133,17 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
     './services/manualFeedService.js': require('./services/manualFeedService.js'),
     './manualFeedRoutes.js': require('./manualFeedRoutes.js')
   };
+  // The direct-dotenv cases load the real environment owner against only a disposable file.
+  if (dotenvFile) {
+    const envPath = path.join(__dirname, 'config/env.js');
+    const dotenv = { config: options => {
+      assert.equal(path.resolve(options.path), path.resolve(dotenvFile), 'environment module uses the disposable project');
+      return require('dotenv').config({ ...options, processEnv: processFixture.env });
+    } };
+    dependencies['./config/env.js'] = loadIsolated(envPath, { fs, path, dotenv }, {
+      __dirname: path.join(path.dirname(dotenvFile), 'server/config'), process: processFixture
+    });
+  }
   const exports = loadIsolated(path.join(__dirname, 'app.js'), dependencies, {
     process: processFixture, console: consoleSink, __dirname,
     setTimeout: (fn, delay) => { const handle = { fn, delay }; timers.push(handle); return handle; },
@@ -4409,6 +4420,7 @@ test('direct app construction applies dotenv writer admission before snapshot lo
   assert.deepEqual(h.imports, ['./config/env.js', './runtime/writerOwnership.js']);
 });
 
+// This mock injects defaults; the separate real-dotenv cases model a declared project owner.
 test('inherited lock setting takes precedence over a dotenv setting', () => {
   const failure = new Error('fixture lock occupied');
   const h = appFixture('production', { extraEnv: { LUMINA_WRITER_LOCK_FILE: '/fixture/inherited' },
@@ -5844,3 +5856,96 @@ test('assembled local curation refuses a changed reference before allowing a fre
   assert.equal(f.disk().feeds.A[0].localReferenceId,'source-b');
   assert.equal(f.h.captured.domain.collections.A[0].rating,8);
 },{raw:{feeds:{A:[{url:'curated-fixture',rating:6,loved:false,localReferenceId:'source-a'}]}}}));
+
+
+// Declared project owner must not be silently replaced by an inherited setting.
+for (const [name, override] of [
+  ['lock changed', { LUMINA_WRITER_LOCK_FILE: '/fixture/other.lock' }],
+  ['lock empty', { LUMINA_WRITER_LOCK_FILE: '' }],
+  ['manual feed changed', { LUMINA_MANUAL_FEEDS_DIR: '/fixture/other-feeds' }],
+  ['manual feed empty', { LUMINA_MANUAL_FEEDS_DIR: '' }],
+  ['both empty', { LUMINA_WRITER_LOCK_FILE: '', LUMINA_MANUAL_FEEDS_DIR: '' }]
+]) {
+  test(`declared project owner refuses inherited ${name} before any owner or snapshot`, t => {
+    const os = require('node:os'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-declared-owner-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const dotenvFile = path.join(dir, '.env');
+    fs.writeFileSync(dotenvFile, 'LUMINA_WRITER_LOCK_FILE=/fixture/declared.lock\nLUMINA_MANUAL_FEEDS_DIR=/fixture/declared-feeds\n');
+    let admissions = 0, reads = 0;
+    const h = appFixture('production', { dotenvFile, extraEnv: override,
+      writerOwner: () => { admissions++; }, snapshotLoader: () => { reads++; throw new Error('snapshot must remain unread'); } });
+    assert.throws(() => h.exports.createApplication(), /owner settings.*conflict/i);
+    assert.equal(admissions, 0, 'no lock owner is admitted');
+    assert.equal(reads, 0, 'no collection snapshot is read');
+    assert.deepEqual(h.imports, ['./config/env.js']);
+  });
+}
+
+
+// Matching declarations and environment-only setup must remain usable.
+for (const declared of [true, false]) {
+  test(`owner admission preserves ${declared ? 'matching dotenv' : 'environment-only'} settings`, t => {
+    const os = require('node:os'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-owner-matching-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const dotenvFile = path.join(dir, '.env');
+    if (declared) fs.writeFileSync(dotenvFile, 'LUMINA_WRITER_LOCK_FILE=/fixture/declared.lock\nLUMINA_MANUAL_FEEDS_DIR=/fixture/declared-feeds\n');
+    const expectedFailure = new Error('fixture snapshot reached'); let lock, reads = 0;
+    const h = appFixture('production', { dotenvFile,
+      extraEnv: { LUMINA_WRITER_LOCK_FILE: '/fixture/declared.lock', LUMINA_MANUAL_FEEDS_DIR: '/fixture/declared-feeds' },
+      writerOwner: value => { lock = value; }, snapshotLoader: () => { reads++; throw expectedFailure; } });
+    assert.throws(() => h.exports.createApplication(), error => error === expectedFailure);
+    assert.equal(lock, '/fixture/declared.lock'); assert.equal(reads, 1);
+  });
+}
+
+test('actual dotenv read failure prevents application construction', t => {
+  const os = require('node:os'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-unreadable-owner-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let reads = 0;
+  const dotenvFile = path.join(dir, '.env'); fs.mkdirSync(dotenvFile);
+  assert.throws(() => appFixture('production', { dotenvFile,
+    snapshotLoader: () => { reads++; throw new Error('snapshot must remain unread'); } }), /project environment.*read/i);
+  assert.equal(reads, 0);
+});
+
+
+// A declared owner and a second app must share the same real kernel fence.
+test('declared project owner refuses conflicting or occupied ownership across processes', { timeout: 20000 }, async t => {
+  const os = require('node:os'), { spawn, spawnSync } = require('node:child_process'), { once } = require('node:events');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-owner-process-'));
+  const lock = path.join(dir, 'owner.lock'), feeds = path.join(dir, 'feeds'), ready = path.join(dir, 'ready');
+  const dotenvFile = path.join(dir, '.env'), ownerModule = path.join(__dirname, 'runtime/writerOwnership.js');
+  fs.writeFileSync(dotenvFile, `LUMINA_WRITER_LOCK_FILE=${JSON.stringify(lock)}\nLUMINA_MANUAL_FEEDS_DIR=${JSON.stringify(feeds)}\n`);
+  const childCode = "const fs=require('node:fs'); require(process.argv[1]).acquireWriterOwnership(process.argv[2]); fs.writeFileSync(process.argv[3],'ready'); process.stdin.resume();";
+  let holder = spawn(process.execPath, ['-e', childCode, ownerModule, lock, ready], { stdio: ['pipe', 'ignore', 'pipe'] });
+  t.after(async () => {
+    if (holder && holder.exitCode === null && holder.signalCode === null) {
+      const exited = once(holder, 'exit'); holder.kill('SIGKILL'); await exited;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const deadline = Date.now() + 8000;
+  while (!fs.existsSync(ready) && holder.exitCode === null && holder.signalCode === null && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.ok(fs.existsSync(ready), 'the disposable holder acquired its lock');
+  const owner = require('./runtime/writerOwnership.js').acquireWriterOwnership;
+  for (const override of [
+    { LUMINA_WRITER_LOCK_FILE: path.join(dir, 'other.lock') },
+    { LUMINA_MANUAL_FEEDS_DIR: '' },
+    { LUMINA_WRITER_LOCK_FILE: '', LUMINA_MANUAL_FEEDS_DIR: '' }
+  ]) {
+    let admissions = 0, reads = 0;
+    const h = appFixture('production', { dotenvFile, extraEnv: override,
+      writerOwner: value => { admissions++; return owner(value); }, snapshotLoader: () => { reads++; } });
+    assert.throws(() => h.exports.createApplication(), /owner settings.*conflict/i);
+    assert.equal(admissions, 0); assert.equal(reads, 0);
+  }
+  let reads = 0;
+  const matching = appFixture('production', { dotenvFile, writerOwner: owner, snapshotLoader: () => { reads++; } });
+  assert.throws(() => matching.exports.createApplication(), /writer ownership unavailable/i);
+  assert.equal(reads, 0, 'a matching contender is fenced before reading its snapshot');
+  const exited = once(holder, 'exit'); holder.kill('SIGKILL'); await exited; holder = null;
+  const afterCrash = spawnSync(process.execPath, ['-e', 'require(process.argv[1]).acquireWriterOwnership(process.argv[2]);', ownerModule, lock], { timeout: 5000, encoding: 'utf8' });
+  assert.equal(afterCrash.status, 0, afterCrash.stderr);
+});
