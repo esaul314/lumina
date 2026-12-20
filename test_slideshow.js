@@ -395,12 +395,14 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
       const packet={...snapshot,theme:'INVALID-FIXTURE',photoListRevision:revision,photoListUnchanged:true};
       if (kind==='missing-marker') delete packet.photoListUnchanged;
       if (kind==='missing-frame-field') { packet.currentFrame={...packet.currentFrame}; delete packet.currentFrame.secondary; }
+      if (kind==='incoherent-split') packet.currentFrame={...packet.currentFrame,layout:'split',secondary:null};
       rawSocketEmitters.get(id)('state-sync',packet);
     },
     sendIncompleteFull: (id,missing='frame') => {
       const packet={...require('./server/domain/snapshot.js').publicSnapshot(state),
         theme:'INVALID-FIXTURE',fixtureInvalid:true,photoListRevision:'invalid-full'};
       if (missing==='frame') { packet.currentFrame={...packet.currentFrame}; delete packet.currentFrame.secondary; }
+      else if (missing==='incoherent-split') packet.currentFrame={...packet.currentFrame,layout:'split',secondary:null};
       else delete packet[missing];
       rawSocketEmitters.get(id)('state-sync',packet);
     },
@@ -16496,12 +16498,55 @@ async function runRestOnlyCredentialJourney(browser) {
   console.log('PASS: credential REST 404 retains draft, success clears it, no legacy socket writes');
 }
 
+async function runMalformedFrameRecovery(browser) {
+  for (const kind of ['full', 'compact']) {
+    await withFixture(browser, async ({fixture, page}) => {
+      let photoWrites = 0;
+      page.on('request', request => {
+        if (request.method() === 'PATCH' && new URL(request.url()).pathname === '/api/photos') photoWrites++;
+      });
+      await page.evaluate(() => {
+        window.__framePackets = []; window.__frameRequests = [];
+        window.__socket.on('state-sync', (packet, request) => window.__framePackets.push({
+          compact: packet?.photoListUnchanged === true, revision: packet?.photoListRevision,
+          invalid: packet?.theme === 'INVALID-FIXTURE', request
+        }));
+        window.__socket.onAnyOutgoing((event, request) => {
+          if (event === 'request-state-sync') window.__frameRequests.push(request);
+        });
+      });
+      fixture.broadcastStateSync();
+      await expect.poll(() => page.evaluate(() => window.__framePackets.some(packet => packet.compact))).toBe(true);
+      const before = await page.evaluate(() => ({ theme:window.__state.theme, frame:window.__state.currentFrame }));
+      const id = await page.evaluate(() => window.__socket.id);
+      const revision = await page.evaluate(() => window.__framePackets.find(packet => packet.compact).revision);
+      fixture.holdTargetedSync(true);
+      if (kind === 'compact') fixture.sendInvalidCompact(id, revision, 'incoherent-split');
+      else fixture.sendIncompleteFull(id, 'incoherent-split');
+      await expect.poll(() => page.evaluate(() => window.__framePackets.some(packet => packet.invalid))).toBe(true);
+      const pending = page.getByText('Confirming slideshow synchronization…');
+      await expect(pending).toBeVisible();
+      assert.deepEqual(await page.evaluate(() => ({ theme:window.__state.theme, frame:window.__state.currentFrame })), before,
+        'the malformed frame cannot replace the last good view');
+      fixture.holdTargetedSync(false);
+      await new Promise(resolve => setTimeout(resolve, 50));
+      await page.clock.fastForward(1200);
+      await expect.poll(() => page.evaluate(() => window.__frameRequests.length)).toBe(1);
+      await expect(pending).toHaveCount(0);
+      assert.deepEqual(await page.evaluate(() => ({ theme:window.__state.theme, frame:window.__state.currentFrame })), before);
+      assert.equal(photoWrites, 0, 'recovering a malformed frame must not replay an edit');
+    }, landscapePhotos(), {observeActivePhoto:true});
+    console.log(`PASS: malformed ${kind} frame requires a correlated recovery`);
+  }
+}
+
 async function main() {
   const browser = await chromium.launch({
     executablePath: process.env.LUMINA_CHROMIUM_PATH || '/usr/bin/chromium-browser',
     headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   try {
+    if (process.env.LUMINA_TEST_ONLY_MALFORMED_FRAME === '1') { await runMalformedFrameRecovery(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_HTTP_REMOTE_STARTUP === '1') { await runHttpRemoteStartup(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_INITIAL_REMOTE_CONNECTION === '1') { await runInitialRemoteConnectionRecovery(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_COLLECTION_STARTUP_WARNING === '1') { await runCollectionStartupWarning(browser); return; }

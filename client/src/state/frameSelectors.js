@@ -3,13 +3,25 @@
 import { getSelectedCategories } from './categorySelection.js';
 import { parseConsentRevision } from './consentRevision.js';
 
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
+const isRecord = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
+/** @param {unknown} photo */
+const isObservedPhoto = photo => photo === null
+  || (isRecord(photo) && typeof photo.url === 'string' && photo.url.length > 0);
+/** @param {unknown} frame */
+const hasUsableFrame = frame => isRecord(frame)
+  && ['layout', 'primary', 'secondary', 'crop', 'context'].every(key => Object.hasOwn(frame, key))
+  && (frame.layout === 'single' || frame.layout === 'split')
+  && isObservedPhoto(frame.primary) && isObservedPhoto(frame.secondary)
+  && (frame.layout === 'split' ? frame.primary !== null && frame.secondary !== null : frame.secondary === null)
+  && isRecord(frame.crop) && isRecord(frame.context);
+
 // A full state must be usable before it can replace the current view.
 /** @param {any} value */
 export const hasCompletePhotoSnapshot = value => Boolean(
   parseConsentRevision(value?.fallbackConsentRevision) && Array.isArray(value?.photosList)
   && typeof value.slideshowRevision === 'string' && value.slideshowRevision
-  && value.currentFrame && ['layout', 'primary', 'secondary', 'crop', 'context']
-    .every(key => Object.hasOwn(value.currentFrame, key))
+  && hasUsableFrame(value.currentFrame)
 );
 /** @param {any} value */
 export const hasRequiredViewSnapshot = value => typeof value?.theme === 'string'
@@ -234,13 +246,7 @@ export function getConfirmedPhotoPatch(requestedUrl, requestedPatch, response) {
  */
 export function snapshotHasPhotoPatch(snapshot, url, patch) {
   const frame = snapshot?.currentFrame;
-  /** @param {ClientPhoto|null|undefined} photo */
-  const observedPhoto = photo => photo === null || Boolean(photo && typeof photo === 'object'
-    && !Array.isArray(photo) && typeof photo.url === 'string' && photo.url.length > 0);
-  if (!frame || typeof frame !== 'object' || Array.isArray(frame)
-    || !Object.hasOwn(frame, 'primary') || !Object.hasOwn(frame, 'secondary')
-    || !observedPhoto(frame.primary) || !observedPhoto(frame.secondary)
-    || !frame.crop || typeof frame.crop !== 'object' || Array.isArray(frame.crop)
+  if (!frame || !hasUsableFrame(frame)
     || !url || !patch || !Array.isArray(snapshot.photosList)) return false;
   const entries = Object.entries(patch);
   if (!entries.length) return false;
