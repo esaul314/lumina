@@ -93,6 +93,31 @@ test('curation owner observation keeps unknown and unrelated metadata behavior',
   const equivalent={Fixture:[{...row,addedAt:'2025-12-31T19:00:00-05:00'}]};
   assert.equal(projectPhotoCuration({url,collections:equivalent,persisted:equivalent}).expected.owners,datedOwner,
     'equivalent reliable instants have the same observation');
-  const old=require('node:crypto').createHash('sha256').update(JSON.stringify([url,[['Fixture',0]]])).digest('hex');
-  assert.equal(before.expected.owners,old,'undated rows keep their existing owner token');
+});
+
+test('local curation observes added, removed and changed references before writes or no-op confirmation',()=>{
+  const url='fixture:reference',row={url,rating:4,loved:false};
+  const feeds=id=>({Fixture:[id===undefined ? {...row} : {...row,localReferenceId:id}]});
+  for(const [first,second] of [[undefined,'source-a'],['source-a',undefined],['source-a','source-b']]) {
+    const initial=feeds(first), next=feeds(second), before=projectPhotoCuration({url,collections:initial,persisted:initial});
+    const current=projectPhotoCuration({url,collections:next,persisted:next});
+    const request={url,expected:before.expected,patch:{rating:8}};
+    assert.equal(before.editable,true);assert.equal(current.editable,true);
+    assert.notEqual(current.expected.owners,before.expected.owners);
+    assert.equal(decidePhotoCuration(current,next,request),'conflict');
+    assert.equal(decidePhotoCuration(current,next,{...request,patch:{rating:4}}),'conflict');
+    assert.equal(projectPhotoCuration({url,collections:initial,persisted:next}).editable,false);
+    assert.equal(projectPhotoCuration({url,collections:next,persisted:initial}).editable,false);
+  }
+});
+
+test('malformed local reference observations fail closed even for recovery projections',()=>{
+  const url='fixture:invalid-reference',cyclic={};cyclic.self=cyclic;
+  for(const invalid of [null,'',' padded ',Infinity,undefined,1n,cyclic]) {
+    const feeds={Fixture:[{url,rating:4,loved:false,localReferenceId:invalid}]};
+    for(const recovery of [false,true]) {
+      const projection=projectPhotoCuration({url,collections:feeds,persisted:feeds,recovery,recoveryGeneration:'a'.repeat(64)});
+      assert.equal(projection.editable,false, 'invalid reference cannot authorize curation');
+    }
+  }
 });

@@ -793,7 +793,7 @@ function assignLocalReference(options, request) {
   try { if (require('../services/googlePhotosCache.js').getGooglePhotoMediaItemId(request.url)) return null; }
   catch { return null; }
   const {snapshot,raw,current}=readPhotoCuration({...options,url:request.url});
-  if (!current.editable || !Buffer.isBuffer(raw)) return null;
+  if (!Buffer.isBuffer(raw)) return null;
   let text;
   try { text=new TextDecoder('utf-8',{fatal:true}).decode(raw); }
   catch { throw new Error('Saved collection encoding is invalid. No assignment applied.'); }
@@ -839,6 +839,16 @@ function assignLocalReference(options, request) {
   if (!runtimeNormalized || !savedNormalized || observeOccurrence(runtimeBefore,request)!==request.expected
     || observeSavedDocument(Buffer.from(savedOriginal,'utf8'))!==request.savedExpected
     || !require('node:util').isDeepStrictEqual(runtimeNormalized,savedNormalized)) return null;
+  if (!current.editable) {
+    // ponytail: reconcile only the exact saved assignment, with all original admission checks.
+    if (savedId!==request.id || runtimeId!==undefined) return null;
+    const originalFs=Object.create(options.fsImpl ?? fs);
+    originalFs.readFileSync=()=>Buffer.from(savedOriginal,'utf8');
+    let before;
+    try { before=readPhotoCuration({...options,url:request.url,collections:runtimeBefore,fsImpl:originalFs}).current; }
+    catch { return null; }
+    if (!before.editable) return null;
+  }
   const collections={...runtimeBefore,[request.pool]:runtimeBefore[request.pool].map((row,index)=>
     index===request.index ? {...row,localReferenceId:request.id} : row)};
   if (savedId!==undefined) return {status:'confirmed',collections};
