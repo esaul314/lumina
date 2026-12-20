@@ -645,7 +645,17 @@ test('composition supplies the real existing collection and environment writers 
   h.captured.domain.persistPoolPolicy(app.curatedCollections, h.state);
   h.captured.domain.persistPhotoMetadata(app.curatedCollections, h.state);
   h.captured.domain.persistEnvVars(entries);
-  assert.deepEqual(h.effects, [['persist', app.curatedCollections, h.state], ['persist', app.curatedCollections, h.state, { throwOnError: true, rejectDuplicateUrls: true }], ['persist', app.curatedCollections, h.state, { rejectDuplicateUrls: true }], ['persist-env', entries]]);
+  const normalizeFeeds = h.effects[1][3].normalizeFeeds;
+  assert.equal(typeof normalizeFeeds, 'function');
+  const observations = { previousCollections: app.curatedCollections,
+    defaultCollections: app.curatedCollections, normalizeFeeds };
+  assert.deepEqual(h.effects, [
+    ['persist', app.curatedCollections, h.state, {}],
+    ['persist', app.curatedCollections, h.state, { throwOnError: true, rejectDuplicateUrls: true, ...observations }],
+    ['persist', app.curatedCollections, h.state, { rejectDuplicateUrls: true, throwOnPhotoConflict: true,
+      reportStatus: true, ...observations }],
+    ['persist-env', entries]
+  ]);
 });
 
 

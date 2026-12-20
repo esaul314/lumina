@@ -71,8 +71,19 @@ test('versioned snapshots reject malformed and incomplete compact updates', asyn
   assert.equal(decodeCompactSnapshot(cache,compact).needsRefresh,false,'the complete compact update remains accepted');
   const incompleteFull={...base,photoListRevision:'new-revision'}; delete incompleteFull.theme;
   assert.equal(decodeCompactSnapshot(cache,incompleteFull).needsRefresh,true,'a versioned full update must retain known view fields');
-  assert.equal(decodeCompactSnapshot(cache,{photosList:[{url:'legacy'}],theme:'legacy'}).needsRefresh,false,
-    'a full packet from an older server remains accepted');
+  assert.equal(decodeCompactSnapshot(cache,{photosList:[{url:'fixture'}],theme:'fixture'}).needsRefresh,true,
+    'an unversioned packet must request the current protocol');
+});
+
+test('socket snapshots require a valid photo-list revision', async () => {
+  const { decodeCompactSnapshot } = await import('./src/state/frameSelectors.js');
+  const { cache } = decodeCompactSnapshot(null, { photosList: [], photoListRevision: 'current' });
+  for (const prior of [null, cache]) {
+    for (const packet of [null, undefined, [], 1, {}, {photosList: []},
+      {photosList: [], photoListRevision: ''}, {photosList: [], photoListRevision: 1}]) {
+      assert.equal(decodeCompactSnapshot(prior, packet).needsRefresh, true);
+    }
+  }
 });
 
 test('compact snapshot reuses only the matching authoritative list', async () => {
@@ -92,7 +103,7 @@ test('compact snapshot reuses only the matching authoritative list', async () =>
     {cache:null,snapshot:null,needsRefresh:true});
   assert.equal(decodeCompactSnapshot(null,compact).needsRefresh,true);
   assert.equal(decodeCompactSnapshot(first.cache,{...compact,photosList:list}).needsRefresh,true);
-  assert.equal(decodeCompactSnapshot(first.cache,{photosList:list}).cache,null,'old servers omit the revision');
+  assert.equal(decodeCompactSnapshot(first.cache,{photosList:list}).needsRefresh,true,'unversioned full packets are refused');
   assert.equal(decodeCompactSnapshot(first.cache,{photosList:null,photoListRevision:'second'}).cache,null);
   const replaced = decodeCompactSnapshot(first.cache,{photosList:[{url:'fixture:b'}],photoListRevision:'second'});
   assert.equal(decodeCompactSnapshot(replaced.cache,compact).needsRefresh,true);

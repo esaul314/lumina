@@ -87,7 +87,7 @@ test('keeps an invalid schedule separate from an invalid reference response', ()
 
 test('a saved create retry retains only the bounded exact request', () => {
   const payload={requestId:'75f2a975-826c-4cb2-8813-f30c94ff7031',name:'Fixture feed',
-    members:[{source:'google',id:'synthetic-google'},{source:'local',id:'synthetic-local'}],expected:'epoch:1:1.'+'a'.repeat(64)};
+    members:[{source:'google',id:'synthetic-google'},{source:'local',id:'synthetic-local'}],expected:'epoch:1:1.'+'a'.repeat(64)+'.'+'b'.repeat(64)};
   const before=structuredClone(payload), encoded=encodeManualFeedRetry(payload);
   assert.deepEqual(decodeManualFeedRetry(encoded),payload);
   assert.deepEqual(payload,before);
@@ -96,10 +96,10 @@ test('a saved create retry retains only the bounded exact request', () => {
 
 test('a saved create retry refuses malformed, oversized or ambiguous records', () => {
   const good={requestId:'75f2a975-826c-4cb2-8813-f30c94ff7031',name:'Fixture feed',
-    members:[{source:'google',id:'synthetic-google'}],expected:'epoch:1:1'};
+    members:[{source:'google',id:'synthetic-google'}],expected:'epoch:1:1.'+'b'.repeat(64)};
   const invalid=[
     {...good,requestId:'not-a-uuid'}, {...good,name:' '}, {...good,name:'bad\nname'},
-    {...good,expected:''}, {...good,extra:'unexpected'},
+    {...good,expected:''}, {...good,expected:'epoch:1:1'}, {...good,extra:'unexpected'},
     {...good,members:[{source:'local',id:'synthetic-local'}],expected:'epoch:1:1.abcdef'},
     {...good,members:[]}, {...good,members:[good.members[0],good.members[0]]},
     {...good,members:[{source:'google',id:'synthetic',url:'not allowed'}]},
@@ -110,8 +110,9 @@ test('a saved create retry refuses malformed, oversized or ambiguous records', (
   ['not json',JSON.stringify({version:2,payload:good}),JSON.stringify({version:1,payload:good,extra:true}),
     JSON.stringify({version:1,payload:badLocal}),'x'.repeat(262145)]
     .forEach(value=>assert.throws(()=>decodeManualFeedRetry(value),/retry/i));
-  assert.equal(decodeManualFeedRetry(encodeManualFeedRetry({...good,expected:'a'.repeat(256)})).expected.length,256);
-  assert.throws(()=>encodeManualFeedRetry({...good,expected:'a'.repeat(257)}),/retry/i);
+  const bounded='a'.repeat(191)+'.'+'b'.repeat(64);
+  assert.equal(decodeManualFeedRetry(encodeManualFeedRetry({...good,expected:bounded})).expected.length,256);
+  assert.throws(()=>encodeManualFeedRetry({...good,expected:'a'+bounded}),/retry/i);
 });
 
 
@@ -125,13 +126,13 @@ test('batch undo retains each original source guard and updates only feed revisi
 });
 
 
-test('manual preview revision accepts old and guarded source forms without mixing tokens', () => {
+test('manual preview revision requires all selected-source observations', () => {
   const local='a'.repeat(64),google='b'.repeat(64),base='fixture:1:1';
   const g=[{source:'google',id:'g'}],l=[{source:'local',id:'l'}],mixed=[...l,...g];
-  assert.deepEqual(parseManualPreviewRevision(base,g),{control:base,local:null,google:null});
+  assert.equal(parseManualPreviewRevision(base,g),null);
   assert.deepEqual(parseManualPreviewRevision(`${base}.${google}`,g),{control:base,local:null,google});
   assert.deepEqual(parseManualPreviewRevision(`${base}.${local}`,l),{control:base,local,google:null});
-  assert.deepEqual(parseManualPreviewRevision(`${base}.${local}`,mixed),{control:base,local,google:null});
+  assert.equal(parseManualPreviewRevision(`${base}.${local}`,mixed),null);
   assert.deepEqual(parseManualPreviewRevision(`${base}.${local}.${google}`,mixed),{control:base,local,google});
   for (const bad of ['',`${base}.bad`,`${base}.${local}.${google}.extra`]) {
     assert.equal(parseManualPreviewRevision(bad,mixed),null);

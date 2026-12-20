@@ -62,13 +62,12 @@ manually and it does not establish real-network or physical-device behavior.
 
 ## Compact active-list transport
 
-The live socket negotiates compact snapshots per connection. An updated client
-receives a complete active list initially and after reconnect; an older client
-continues to receive complete snapshots. Unchanged lists may be omitted from
-later broadcasts only when the client has the matching process-local list revision.
-The revision compares the serialized public list, including ordering and metadata;
-it is not a durable photo identity or a cross-process revision. The publisher
-keeps that serialized list in memory while compact clients are connected.
+The socket uses one revisioned snapshot protocol. Each client receives a
+complete active list initially and after reconnect. Unchanged lists may be omitted
+from later broadcasts only when the client has the matching process-local list
+revision. The revision compares the serialized public list, including ordering and
+metadata; it is not a durable photo identity or a cross-process revision. The
+publisher may retain that serialized list in memory after clients disconnect.
 
 A rejected versioned packet—for example, a mismatched revision or missing
 required photo or view fields—starts a complete read on the same connection and
@@ -78,11 +77,10 @@ other navigation remains available. The TV uses its existing synchronization
 overlay until a valid correlated snapshot arrives. While connected and pending,
 this recovery sends one read-only request after one second and retries at most
 once per 30 seconds; it never repeats a photo action. A successful reply,
-disconnect or unmount cancels the retry. A changed list, an uncertain split
-broadcast, and initial or explicit recovery reads use complete snapshots.
-Legacy clients still incur full-list traffic. HTTP state reads and mutation
-receipts continue to contain the complete list; this change only affects negotiated
-socket broadcasts.
+disconnect or unmount cancels the retry. A changed list, an uncertain broadcast,
+and initial or explicit recovery reads use complete snapshots. All supported
+clients use the same socket contract; HTTP state reads and mutation receipts
+continue to contain the complete list.
 
 For the synthetic TV/Remote and timer-failure journey, run
 `LUMINA_TEST_ONLY_COMPACT_SYNC=1 npm run test:slideshow` on the declared Node

@@ -336,202 +336,219 @@ test('viewport telemetry rejects invalid dimensions and ratios without broadcast
   assert.equal(state.tvViewport.aspectRatio, 1920 / 1080);
 });
 
-test('negotiated photo-list snapshots retain legacy and recovery behavior', async () => {
-const {createStatePublisher} = require('./statePublisher');
-const {publicSnapshot} = require('./domain/snapshot');
-const photo = (id, rating = 7) => ({url:`/synthetic/${id}`,title:`Synthetic ${id}`,
-  rating, source:'fixture', category:'fixture', isBroken:false});
-const state = {photosList:[photo('a'), photo('b'), photo('a')],
-  activePhoto:photo('a'), allowOpenAiFallback:false, theme:'one'};
-const server = http.createServer(), io = new Server(server);
-const publisher = createStatePublisher({io,readSnapshot:()=>publicSnapshot(state)});
-const serverSockets = new Map();
-io.on('connection', socket => { serverSockets.set(socket.id, socket); publisher.connect(socket); socket.on('request-state-sync', request => publisher.send(socket,request)); socket.on('fixture-barrier', acknowledge => acknowledge()); });
-const seen = client => {
-  const observations = [], recovered = [];
-  let list, revision;
-  client.on('disconnect', () => { list = undefined; revision = undefined; });
-  client.on('state-sync', (packet, request) => {
-    observations.push({packet, request});
-    if (packet.photoListUnchanged === true && list && revision && revision === packet.photoListRevision) {
-      recovered.push({...packet, photosList:list});
-    } else if (packet.photoListUnchanged === true) {
-      client.emit('request-state-sync', 91);
-    } else if (Array.isArray(packet.photosList)) {
-      list = packet.photosList; revision = packet.photoListRevision;
-    } else { list = undefined; revision = undefined; }
+test('photo-list snapshots share one compact recovery protocol', async () => {
+  const {createStatePublisher}=require('./statePublisher');
+  const {publicSnapshot}=require('./domain/snapshot');
+  const photo=(id,rating=7)=>({url:`/synthetic/${id}`,title:`Synthetic ${id}`,
+    rating,source:'fixture',category:'fixture',isBroken:false});
+  const state={photosList:[photo('a'),photo('b'),photo('a')],
+    activePhoto:photo('a'),allowOpenAiFallback:false,theme:'one'};
+  const server=http.createServer(),io=new Server(server),serverSockets=new Map();
+  const publisher=createStatePublisher({io,readSnapshot:()=>publicSnapshot(state)});
+  io.on('connection',socket=>{
+    serverSockets.set(socket.id,socket);
+    publisher.connect(socket);
+    socket.on('request-state-sync',request=>publisher.send(socket,request));
+    socket.on('fixture-barrier',acknowledge=>acknowledge());
   });
-  return {observations, recovered, invalidate: () => { revision = 'deliberately-stale'; }};
-};
-const next = client => new Promise(resolve => client.once('state-sync', (packet, request) => resolve({packet,request})));
-const barrier = client => client.timeout(2000).emitWithAck('fixture-barrier');
-
-
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const url = `http://127.0.0.1:${server.address().port}`;
-  const old = connect(url, {autoConnect:false,reconnection:false});
-  const modern = connect(url, {autoConnect:false,reconnection:false,auth:{compactPhotoList:1}});
-  const modern2 = connect(url, {autoConnect:false,reconnection:false,auth:{compactPhotoList:1}});
-  const oldSeen = seen(old), newSeen = seen(modern);
+  const seen=client=>{
+    const observations=[],recovered=[];
+    let list,revision;
+    client.on('disconnect',()=>{list=undefined;revision=undefined;});
+    client.on('state-sync',(packet,request)=>{
+      observations.push({packet,request});
+      if(packet.photoListUnchanged===true && list && revision===packet.photoListRevision) {
+        recovered.push({...packet,photosList:list});
+      } else if(packet.photoListUnchanged===true) {
+        client.emit('request-state-sync',91);
+      } else if(Array.isArray(packet.photosList)) {
+        list=packet.photosList;revision=packet.photoListRevision;
+      } else {list=undefined;revision=undefined;}
+    });
+    return {observations,recovered,invalidate:()=>{revision='deliberately-stale';}};
+  };
+  const next=client=>new Promise(resolve=>client.once('state-sync',(packet,request)=>resolve({packet,request})));
+  const barrier=client=>client.timeout(2000).emitWithAck('fixture-barrier');
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const url=`http://127.0.0.1:${server.address().port}`;
+  const first=connect(url,{autoConnect:false,reconnection:false});
+  const second=connect(url,{autoConnect:false,reconnection:false});
+  const firstSeen=seen(first),secondSeen=seen(second);
   try {
-    let a = next(old), b = next(modern); old.connect(); modern.connect();
-    assert.equal((await a).packet.photosList.length, 3);
-    assert.equal((await b).packet.photosList.length, 3);
+    let a=next(first);first.connect();const initial=(await a).packet;
+    assert.equal(initial.photosList.length,3);
+    assert.equal(typeof initial.photoListRevision,'string');
 
-    a=next(old); b=next(modern); state.theme='two'; publisher.broadcast(publicSnapshot(state));
-    const oldUpdate=(await a).packet, compactUpdate=(await b).packet;
-    assert.equal(oldUpdate.photosList.length,3);
-    assert.equal(Object.hasOwn(compactUpdate,'photosList'),false);
-    assert.equal(newSeen.recovered.at(-1).photosList.length,3);
-    assert.equal(newSeen.recovered.at(-1).theme,'two');
-    const smallBytes=Buffer.byteLength(JSON.stringify(compactUpdate));
-    const fullBytes=Buffer.byteLength(JSON.stringify(oldUpdate));
-    assert.ok(smallBytes < fullBytes);
+    a=next(first);state.theme='two';publisher.broadcast(publicSnapshot(state));
+    const compact=(await a).packet;
+    assert.equal(Object.hasOwn(compact,'photosList'),false);
+    assert.equal(firstSeen.recovered.at(-1).photosList.length,3);
+    assert.equal(firstSeen.recovered.at(-1).theme,'two');
+    assert.ok(Buffer.byteLength(JSON.stringify(compact))<Buffer.byteLength(JSON.stringify(initial)));
 
-    // In-place metadata and ordering changes must send a fresh full list.
-    state.photosList[1].rating=1; b=next(modern); publisher.broadcast(publicSnapshot(state));
-    assert.equal((await b).packet.photosList[1].rating,1);
+    state.photosList[1].rating=1;a=next(first);publisher.broadcast(publicSnapshot(state));
+    assert.equal((await a).packet.photosList[1].rating,1);
     [state.photosList[0],state.photosList[1]]=[state.photosList[1],state.photosList[0]];
-    b=next(modern); publisher.broadcast(publicSnapshot(state));
-    assert.equal((await b).packet.photosList[0].rating,1);
+    a=next(first);publisher.broadcast(publicSnapshot(state));
+    assert.equal((await a).packet.photosList[0].rating,1);
 
-    // A missing baseline requests a full snapshot only for that socket.
-    await Promise.all([barrier(modern),barrier(old)]);
-    newSeen.invalidate(); const beforeOld=oldSeen.observations.length;
-    b=next(modern); publisher.broadcast(publicSnapshot(state)); assert.equal(Object.hasOwn((await b).packet,'photosList'),false);
-    await barrier(modern); await barrier(old);
-    assert.equal(newSeen.observations.at(-1).request,91);
-    assert.equal(newSeen.observations.at(-1).packet.photosList.length,3);
-    assert.equal(oldSeen.observations.length,beforeOld+1);
+    await barrier(first);firstSeen.invalidate();
+    a=next(first);publisher.broadcast(publicSnapshot(state));
+    assert.equal(Object.hasOwn((await a).packet,'photosList'),false);
+    await barrier(first);
+    assert.equal(firstSeen.observations.at(-1).request,91);
+    assert.equal(firstSeen.observations.at(-1).packet.photosList.length,3);
 
-    // A targeted newer list followed by a reverted broadcast must not reuse the older baseline.
-    state.photosList[0].rating=3;
-    b=next(modern); modern.emit('request-state-sync',77);
-    assert.equal((await b).request,77);
-    state.photosList[0].rating=1;
-    b=next(modern); publisher.broadcast(publicSnapshot(state)); assert.equal((await b).packet.photosList[0].rating,1);
+    state.photosList[0].rating=3;a=next(first);first.emit('request-state-sync',77);
+    assert.equal((await a).request,77);
+    state.photosList[0].rating=1;a=next(first);publisher.broadcast(publicSnapshot(state));
+    assert.equal((await a).packet.photosList[0].rating,1);
 
-    // An unversioned full observation invalidates the compact baseline safely.
-    b=next(modern); serverSockets.get(modern.id).emit('state-sync',publicSnapshot(state)); await b;
-    b=next(modern); publisher.broadcast(publicSnapshot(state)); assert.equal(Object.hasOwn((await b).packet,'photosList'),false);
-    await barrier(modern); assert.equal(newSeen.observations.at(-1).request,91);
-
-    modern.disconnect(); await barrier(old);
-    b=next(modern); modern.connect(); assert.equal((await b).packet.photosList.length,3);
-    b=next(modern); publisher.broadcast(publicSnapshot(state));
+    let b=next(second);second.connect();assert.equal((await b).packet.photosList.length,3);
+    await Promise.all([barrier(first),barrier(second)]);
+    a=next(first);b=next(second);publisher.broadcast(publicSnapshot(state));
+    assert.equal(Object.hasOwn((await a).packet,'photosList'),false);
     assert.equal(Object.hasOwn((await b).packet,'photosList'),false);
-
-    // A second compact client receives its own full initial state, then compact updates.
-    const secondSeen=seen(modern2); let c=next(modern2); modern2.connect();
-    assert.equal((await c).packet.photosList.length,3);
-    await Promise.all([barrier(modern),barrier(modern2),barrier(old)]);
-    b=next(modern); c=next(modern2); publisher.broadcast(publicSnapshot(state));
-    assert.equal(Object.hasOwn((await b).packet,'photosList'),false);
-    assert.equal(Object.hasOwn((await c).packet,'photosList'),false);
     assert.equal(secondSeen.recovered.at(-1).photosList.length,3);
 
-    // An invalid full-list observation is not a compact packet and cannot cause a resync loop.
-    state.photosList=null; b=next(modern);
+    const disconnected=new Promise(resolve=>serverSockets.get(first.id).once('disconnect',resolve));
+    first.disconnect();await disconnected;
+    a=next(first);first.connect();assert.equal((await a).packet.photosList.length,3);
+    a=next(first);publisher.broadcast(publicSnapshot(state));
+    assert.equal(Object.hasOwn((await a).packet,'photosList'),false);
+
+    state.photosList=null;a=next(first);
     publisher.broadcast({...publicSnapshot(state),photoListUnchanged:true});
-    const invalid=await b;
+    const invalid=await a;
     assert.equal(invalid.packet.photosList,null);
     assert.equal(Object.hasOwn(invalid.packet,'photoListUnchanged'),false);
-    await Promise.all([barrier(modern),barrier(old)]);
-    const requestedBefore=newSeen.observations.filter(item => item.request === 91).length;
-    await barrier(modern);
-    assert.equal(newSeen.observations.filter(item => item.request === 91).length,requestedBefore);
+    await Promise.all([barrier(first),barrier(second)]);
+    const requestedBefore=firstSeen.observations.filter(item=>item.request===91).length;
+    await barrier(first);
+    assert.equal(firstSeen.observations.filter(item=>item.request===91).length,requestedBefore);
 
-    // Use a large synthetic deck to compare serialized payloads, not physical wire traffic.
     state.photosList=Array.from({length:6427},(_,index)=>({
-      ...photo(String(index)),url:`https://fixture.invalid/${index}/`+'x'.repeat(72),title:'Synthetic title '.repeat(3),
-      author:'Fixture author',orientation:'landscape',width:1920,height:1080
+      ...photo(String(index)),url:`https://fixture.invalid/${index}/`+'x'.repeat(72),
+      title:'Synthetic title '.repeat(3),author:'Fixture author',orientation:'landscape',width:1920,height:1080
     }));
-    b=next(modern); publisher.broadcast(publicSnapshot(state)); assert.equal((await b).packet.photosList.length,6427);
-    await Promise.all([barrier(modern),barrier(modern2),barrier(old)]);
-    a=next(old); b=next(modern); publisher.broadcast(publicSnapshot(state));
-    const largeFull=(await a).packet, largeCompact=(await b).packet;
-    const largeFullBytes=Buffer.byteLength(JSON.stringify(largeFull));
-    const largeCompactBytes=Buffer.byteLength(JSON.stringify(largeCompact));
-    assert.ok(largeCompactBytes < largeFullBytes / 20);
+    a=next(first);publisher.broadcast(publicSnapshot(state));const largeFull=(await a).packet;
+    assert.equal(largeFull.photosList.length,6427);
+    await Promise.all([barrier(first),barrier(second)]);
+    a=next(first);publisher.broadcast(publicSnapshot(state));const largeCompact=(await a).packet;
+    assert.ok(Buffer.byteLength(JSON.stringify(largeCompact))<Buffer.byteLength(JSON.stringify(largeFull))/20);
 
-    // If a broadcast throws after delivery, the next packet must be full.
-    const to=io.to;
-    io.to=function(target) {
-      const operator=to.call(this,target), emit=operator.emit;
-      operator.emit=function(...args) { emit.apply(this,args); throw new Error('fixture partial delivery'); };
-      return operator;
-    };
-    b=next(modern);
-    try { assert.throws(() => publisher.broadcast(publicSnapshot(state)), /fixture partial delivery/); }
-    finally { io.to=to; }
-    await b;
-    b=next(modern); publisher.broadcast(publicSnapshot(state)); assert.equal((await b).packet.photosList.length,6427);
-    await Promise.all([barrier(modern),barrier(modern2),barrier(old)]);
-
-    // A failure after sending to legacy clients must not suppress the compact group.
-    const except=io.except, beforeModern=newSeen.observations.length;
-    io.except=function(target) {
-      const operator=except.call(this,target), emit=operator.emit;
-      operator.emit=function(...args) { emit.apply(this,args); throw new Error('fixture legacy delivery failure'); };
-      return operator;
-    };
-    try { assert.throws(() => publisher.broadcast(publicSnapshot(state)), /fixture legacy delivery failure/); }
-    finally { io.except=except; }
-    await barrier(modern);
-    assert.equal(newSeen.observations.length,beforeModern+1,'compact clients still receive an attempt');
-    b=next(modern); publisher.broadcast(publicSnapshot(state)); assert.equal((await b).packet.photosList.length,6427);
-    await Promise.all([barrier(modern),barrier(modern2),barrier(old)]);
-
+    const emit=io.emit;
+    io.emit=function(...args){emit.apply(this,args);throw new Error('fixture partial delivery');};
+    a=next(first);
+    try {assert.throws(()=>publisher.broadcast(publicSnapshot(state)),/fixture partial delivery/);}
+    finally {io.emit=emit;}
+    await a;
+    a=next(first);publisher.broadcast(publicSnapshot(state));
+    assert.equal((await a).packet.photosList.length,6427);
+    await Promise.all([barrier(first),barrier(second)]);
   } finally {
-    old.disconnect(); modern.disconnect(); modern2.disconnect(); await new Promise(resolve => io.close(resolve));
+    first.disconnect();second.disconnect();await new Promise(resolve=>io.close(resolve));
   }
 });
 
-test('configured socket and dispatcher share the negotiated snapshot publisher', async t => {
-  const {createStatePublisher} = require('./statePublisher');
-  const {publicSnapshot} = require('./domain/snapshot');
-  const photo = {url:'/fixture.jpg',rating:7,title:'Fixture'};
-  const state = {photosList:[photo],activePhoto:photo,currentCategory:'pool',config:{},widgets:{},
+test('configured socket and dispatcher share the snapshot publisher', async t => {
+  const {createStatePublisher}=require('./statePublisher');
+  const {publicSnapshot}=require('./domain/snapshot');
+  const photo={url:'/fixture.jpg',rating:7,title:'Fixture'};
+  const state={photosList:[photo],activePhoto:photo,currentCategory:'pool',config:{},widgets:{},
     searchKeywords:{pool:[]},feedConfigs:{},poolPolicies:{},excludedKeywords:[]};
-  const collections = {pool:[photo]}, server = http.createServer(), io = new Server(server);
-  const publisher = createStatePublisher({io,readSnapshot:()=>publicSnapshot(state)});
-  const dispatcher = require('./domain/dispatch.js').createDomainDispatcher({
+  const collections={pool:[photo]},server=http.createServer(),io=new Server(server);
+  const publisher=createStatePublisher({io,readSnapshot:()=>publicSnapshot(state)});
+  const dispatcher=require('./domain/dispatch.js').createDomainDispatcher({
     state,collections,io,publishSnapshot:publisher.broadcast
   });
   loadSockets(async () => '')({io,state,getLocalIpAddresses:()=>[],port:0,statePublisher:publisher,
     dispatchCommand:dispatcher.dispatchCommand,broadcastStateSync:dispatcher.broadcastStateSync});
-  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
-  const url = `http://127.0.0.1:${server.address().port}`;
-  const modern = connect(url,{autoConnect:false,reconnection:false,auth:{compactPhotoList:1}});
-  const old = connect(url,{autoConnect:false,reconnection:false});
-  t.after(async () => { modern.disconnect(); old.disconnect(); await new Promise(resolve => io.close(resolve)); });
-  const next = client => new Promise(resolve => client.once('state-sync',resolve));
-  let modernPacket=next(modern), oldPacket=next(old); modern.connect(); old.connect();
-  assert.equal((await modernPacket).photosList[0].rating,7);
-  assert.equal((await oldPacket).photosList[0].rating,7);
-  modernPacket=next(modern); oldPacket=next(old); dispatcher.broadcastStateSync();
-  const compact=await modernPacket, full=await oldPacket;
-  assert.equal(compact.photoListUnchanged,true);
-  assert.equal(Object.hasOwn(compact,'photosList'),false);
-  assert.equal(full.photosList[0].rating,7);
-  modernPacket=next(modern); modern.emit('request-state-sync',42);
-  assert.equal((await modernPacket).photosList[0].rating,7);
+  io.on('connection',socket=>socket.on('fixture-barrier',acknowledge=>acknowledge()));
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const url=`http://127.0.0.1:${server.address().port}`;
+  const first=connect(url,{autoConnect:false,reconnection:false});
+  const second=connect(url,{autoConnect:false,reconnection:false});
+  t.after(async()=>{first.disconnect();second.disconnect();await new Promise(resolve=>io.close(resolve));});
+  const next=client=>new Promise(resolve=>client.once('state-sync',(packet,request)=>resolve({packet,request})));
+  let a=next(first),b=next(second);first.connect();second.connect();
+  assert.equal((await a).packet.photosList[0].rating,7);
+  assert.equal((await b).packet.photosList[0].rating,7);
+  a=next(first);b=next(second);dispatcher.broadcastStateSync();
+  for(const {packet} of [await a,await b]) {
+    assert.equal(packet.photoListUnchanged,true);
+    assert.equal(Object.hasOwn(packet,'photosList'),false);
+  }
+  const unsolicited=[];
+  second.on('state-sync',packet=>unsolicited.push(packet));
+  a=next(first);first.emit('request-state-sync',42);
+  const recovered=await a;
+  assert.equal(recovered.request,42);
+  assert.equal(recovered.packet.photosList[0].rating,7);
+  await second.timeout(2000).emitWithAck('fixture-barrier');
+  assert.deepEqual(unsolicited,[],'recovery remains requester-only');
 });
 
-test('negotiated publisher preserves nullish send failures and attempts both groups', () => {
-  const {createStatePublisher} = require('./statePublisher');
-  const snapshot={photosList:[{url:'/fixture'}]}, compactPackets=[];
+test('publisher preserves nullish send failures and retries a full snapshot', () => {
+  const {createStatePublisher}=require('./statePublisher');
+  const snapshot={photosList:[{url:'/fixture'}]},packets=[];
   let fail=true;
-  const io={emit(){},except:()=>({emit:()=>{if(fail){fail=false;throw null;}}}),
-    to:()=>({emit:(_event,packet)=>compactPackets.push(packet)})};
+  const io={emit:(_event,packet)=>{packets.push(packet);if(fail){fail=false;throw null;}}};
   const publisher=createStatePublisher({io,readSnapshot:()=>snapshot});
-  const socket=(id,compact)=>({id,handshake:{auth:{compactPhotoList:compact ? 1 : 0}},
-    on(){},join(){},leave(){},emit(){}});
-  publisher.connect(socket('legacy',false)); publisher.connect(socket('compact',true));
+  publisher.connect({id:'fixture',on(){},emit(){}});
   let caught=false,reason;
-  try { publisher.broadcast(snapshot); } catch(error) { caught=true; reason=error; }
-  assert.equal(caught,true); assert.equal(reason,null);
-  assert.equal(compactPackets.length,1,'compact delivery is still attempted');
+  try {publisher.broadcast(snapshot);} catch(error) {caught=true;reason=error;}
+  assert.equal(caught,true);assert.equal(reason,null);
+  assert.equal(packets[0].photoListUnchanged,true);
   publisher.broadcast(snapshot);
-  assert.equal(Array.isArray(compactPackets[1].photosList),true,'next broadcast is full after any failure');
+  assert.equal(Array.isArray(packets[1].photosList),true,'next broadcast is full after a failure');
+});
+
+test('one socket snapshot protocol needs no capability handshake', () => {
+  const {createStatePublisher}=require('./statePublisher');
+  const snapshot={photosList:[{url:'/synthetic'}],theme:'one'}, initial=[], broadcasts=[];
+  const io={engine:{clientsCount:0},emit:(event,packet)=>broadcasts.push({event,packet})};
+  const socket={id:'fixture',on(){throw new Error('connection bookkeeping is unnecessary');},emit:(event,packet)=>initial.push({event,packet})};
+  const publisher=createStatePublisher({io,readSnapshot:()=>snapshot});
+  publisher.broadcast(snapshot);
+  assert.deepEqual(broadcasts,[], 'no state packet is broadcast without clients');
+  io.engine.clientsCount=1;
+  publisher.connect(socket);
+  assert.equal(initial[0].event,'state-sync');
+  assert.equal(typeof initial[0].packet.photoListRevision,'string');
+  assert.deepEqual(initial[0].packet.photosList,snapshot.photosList);
+  publisher.broadcast({...snapshot,theme:'two'});
+  assert.equal(broadcasts[0].event,'state-sync');
+  assert.equal(broadcasts[0].packet.photoListUnchanged,true);
+  assert.equal(broadcasts[0].packet.photoListRevision,initial[0].packet.photoListRevision);
+  assert.equal(Object.hasOwn(broadcasts[0].packet,'photosList'),false);
+});
+
+test('publisher reconnects with a changed list after all clients leave', async t => {
+  const {createStatePublisher}=require('./statePublisher');
+  const server=http.createServer(),io=new Server(server);
+  const snapshot={photosList:[{url:'/fixture/a',rating:7}],theme:'one'};
+  const publisher=createStatePublisher({io,readSnapshot:()=>snapshot});
+  let serverSocket;
+  io.on('connection',socket=>{serverSocket=socket;publisher.connect(socket);});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const client=connect(`http://127.0.0.1:${server.address().port}`,{autoConnect:false,reconnection:false});
+  t.after(async()=>{client.disconnect();await new Promise(resolve=>io.close(resolve));});
+  const next=()=>new Promise(resolve=>client.once('state-sync',resolve));
+  let received=next();client.connect();
+  const initial=await received;
+  const disconnected=new Promise(resolve=>serverSocket.once('disconnect',resolve));
+  const transportClosed=new Promise(resolve=>serverSocket.conn.once('close',resolve));
+  client.disconnect();await Promise.all([disconnected,transportClosed]);
+  assert.equal(io.engine.clientsCount,0);
+  snapshot.photosList=[{url:'/fixture/b',rating:8}];
+  publisher.broadcast(snapshot);
+  received=next();client.connect();
+  const reconnected=await received;
+  assert.deepEqual(reconnected.photosList,snapshot.photosList);
+  assert.notEqual(reconnected.photoListRevision,initial.photoListRevision);
+  received=next();publisher.broadcast(snapshot);
+  assert.deepEqual((await received).photosList,snapshot.photosList,'a changed list is sent in full');
+  received=next();publisher.broadcast({...snapshot,theme:'two'});
+  assert.equal((await received).photoListUnchanged,true,'later unchanged lists can be compact');
 });

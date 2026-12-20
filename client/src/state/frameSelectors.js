@@ -146,15 +146,13 @@ export const normalizeSnapshotResponse = (response) => (
 // Reuse only the last authoritative list carrying this exact server revision.
 export function decodeCompactSnapshot(cache, packet) {
   const refresh = { cache: null, snapshot: null, needsRefresh: true };
-  if (!packet || typeof packet !== 'object' || Array.isArray(packet)) {
-    return cache ? refresh : { cache: null, snapshot: packet, needsRefresh: false };
-  }
+  if (!packet || typeof packet !== 'object' || Array.isArray(packet)
+    || typeof packet.photoListRevision !== 'string' || !packet.photoListRevision) return refresh;
   const hasList = Array.isArray(packet.photosList);
-  const hasRevision = Object.hasOwn(packet, 'photoListRevision');
   const hasMarker = Object.hasOwn(packet, 'photoListUnchanged');
   const frame = packet.currentFrame;
-  // A versioned update must not silently remove fields from the last full observation.
-  if (cache && hasRevision && (cache.keys.some(key => !Object.hasOwn(packet, key))
+  // An update must not silently remove fields from the last full observation.
+  if (cache && (cache.keys.some(key => !Object.hasOwn(packet, key))
     || cache.frameKeys.some(key => !frame || typeof frame !== 'object' || !Object.hasOwn(frame, key)))) return refresh;
   if (packet.photoListUnchanged === true) {
     if (Object.hasOwn(packet, 'photosList') || !cache || packet.photoListRevision !== cache.revision) {
@@ -165,13 +163,12 @@ export function decodeCompactSnapshot(cache, packet) {
     delete snapshot.photoListUnchanged;
     return { cache, snapshot, needsRefresh: false };
   }
-  if (hasMarker || (hasRevision && (!hasList || typeof packet.photoListRevision !== 'string' || !packet.photoListRevision))
-    || (cache && !hasList)) return refresh;
-  const nextCache = hasList && hasRevision ? {
+  if (hasMarker || !hasList) return refresh;
+  const nextCache = {
     revision: packet.photoListRevision, photosList: packet.photosList,
     keys: Object.keys(packet).filter(key => key !== 'photosList' && key !== 'photoListRevision'),
     frameKeys: packet.currentFrame && typeof packet.currentFrame === 'object' ? Object.keys(packet.currentFrame) : []
-  } : null;
+  };
   const snapshot = { ...packet };
   delete snapshot.photoListRevision;
   delete snapshot.photoListUnchanged;
