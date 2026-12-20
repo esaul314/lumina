@@ -9962,7 +9962,7 @@ assertAsyncTest('dispatch carries raw active URLs through selection, emission, r
   assert.deepStrictEqual(result.effectResults, []);
   assert.deepStrictEqual(ioEmits.map(([event]) => event), ['state-sync', 'photo-update']);
   assert.deepStrictEqual(ioEmits[0][1], require('./server/domain/snapshot.js').publicSnapshot(state));
-  assert.strictEqual(ioEmits[0][1].activePhoto.url, rawUrl);
+  assert.strictEqual(ioEmits[0][1].currentFrame.primary.url, rawUrl);
   assert.deepStrictEqual(ioEmits[1][1], result.snapshot.activePhoto);
   assert.strictEqual(ioEmits[1][1], state.activePhoto);
   assert.strictEqual(ioEmits[1][1].url, rawUrl);
@@ -9994,7 +9994,7 @@ assertAsyncTest('createDomainDispatcher routes photo-update events and state-syn
   assert.strictEqual(result.reducerResult.events[1].type, 'photo-update');
   assert.strictEqual(state.activePhoto.url, 'land-2');
   assert.deepStrictEqual(ioEmits.map(([event]) => event), ['state-sync', 'photo-update']);
-  assert.strictEqual(ioEmits[0][1].activePhoto.url, 'land-2');
+  assert.strictEqual(ioEmits[0][1].currentFrame.primary.url, 'land-2');
   assert.strictEqual(ioEmits[1][1].url, 'land-2');
 });
 

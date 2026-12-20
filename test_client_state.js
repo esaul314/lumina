@@ -164,7 +164,7 @@ async function runClientStateTests({
   });
 
   assertTest('client primary photo update preserves the secondary frame immutably', () => {
-    const snapshot = normalizeClientSnapshot({
+    const source = {
       activePhoto: { url: 'primary-before' },
       activeSecondPhoto: { url: 'secondary-before' },
       currentFrame: {
@@ -174,15 +174,18 @@ async function runClientStateTests({
         crop: { primaryPercent: 40, secondaryPercent: 60 },
         context: { categories: ['Scenic Nature'] }
       }
-    });
+    };
+    const snapshot = normalizeClientSnapshot(source);
     const nextPrimary = { url: 'primary-after', title: 'Primary' };
     const result = applyPhotoUpdate(snapshot, nextPrimary);
     assert.notStrictEqual(result, snapshot);
-    assert.deepStrictEqual(result.activePhoto, nextPrimary);
+    assert.strictEqual(Object.hasOwn(result, 'activePhoto'), false);
     assert.deepStrictEqual(result.currentFrame.primary, nextPrimary);
     assert.deepStrictEqual(result.currentFrame.secondary, snapshot.currentFrame.secondary);
-    assert.deepStrictEqual(snapshot.activePhoto, { url: 'primary-before' });
-    assert.deepStrictEqual(snapshot.activeSecondPhoto, { url: 'secondary-before' });
+    assert.deepStrictEqual(snapshot.currentFrame.primary, { url: 'primary-before' });
+    assert.deepStrictEqual(snapshot.currentFrame.secondary, { url: 'secondary-before' });
+    assert.deepStrictEqual(source.activePhoto, { url: 'primary-before' });
+    assert.deepStrictEqual(source.activeSecondPhoto, { url: 'secondary-before' });
     assert.strictEqual(applyPhotoUpdate(null, nextPrimary), null);
   });
 
@@ -191,10 +194,9 @@ async function runClientStateTests({
     const result = readCompleteSnapshot({state:{
       allowOpenAiFallback:false, theme:'fixture', widgets:{}, photosList:[primary,secondary],
       slideshowRevision:'fixture', fallbackConsentRevision:'00000000-0000-0000-0000-000000000000:1',
-      activePhoto:primary, activeSecondPhoto:secondary,
       currentFrame:{layout:'split',primary,secondary,crop:{},context:{}}
     }});
-    assert.deepStrictEqual(result.activeSecondPhoto, secondary);
+    assert.strictEqual(Object.hasOwn(result, 'activeSecondPhoto'), false);
     assert.deepStrictEqual(result.currentFrame.secondary, secondary);
   });
 
@@ -517,12 +519,12 @@ async function runClientStateTests({
     for(const value of [null,{}, {pool:{name:'Pool',feedConfigs:{unsplash:[]}},feedSource:'unsplash'}])assert.throws(()=>readFeedSourceReceipt(value,'Pool','unsplash',{}));
   });
   assertTest('source observations replace only the scoped source behind an unchanged current observation', () => {
-    const snapshot={searchKeywords:{Pool:[]},feedConfigs:{Pool:{unsplash:{enabled:true,keywords:['old'],removed:1},wallhaven:{enabled:true}},Other:{}},theme:'newest',activePhoto:{url:'keep'}};
+    const snapshot={searchKeywords:{Pool:[]},feedConfigs:{Pool:{unsplash:{enabled:true,keywords:['old'],removed:1},wallhaven:{enabled:true}},Other:{}},theme:'newest',currentFrame:{layout:'single',primary:{url:'keep'},secondary:null,crop:{},context:{categories:[]}}};
     const base=snapshot.feedConfigs.Pool.unsplash,observed={enabled:false};
     const next=applyObservedFeedSource(snapshot,'Pool','unsplash',base,observed);
     assert.deepStrictEqual(next.feedConfigs.Pool.unsplash,observed);
     assert.strictEqual(next.feedConfigs.Pool.wallhaven,snapshot.feedConfigs.Pool.wallhaven);
-    assert.strictEqual(next.activePhoto,snapshot.activePhoto);assert.equal(next.theme,'newest');
+    assert.strictEqual(next.currentFrame.primary,snapshot.currentFrame.primary);assert.equal(next.theme,'newest');
     assert.strictEqual(applyObservedFeedSource(next,'Pool','unsplash',base,{enabled:true}),next);
     assert.strictEqual(applyObservedFeedSource({...snapshot,searchKeywords:{}},'Pool','unsplash',base,observed).feedConfigs,snapshot.feedConfigs);
     assert.deepStrictEqual(snapshot.feedConfigs.Pool.unsplash,base);
@@ -747,7 +749,7 @@ async function runClientStateTests({
     assert.strictEqual(typeof telemetryHarness.state.tvViewport.updatedAt, 'number');
     assert.deepStrictEqual(
       JSON.parse(JSON.stringify(telemetryHarness.ioEmits.findLast(([event]) => event === 'state-sync'))),
-      JSON.parse(JSON.stringify(['state-sync', telemetryHarness.state]))
+      JSON.parse(JSON.stringify(['state-sync', require('./server/domain/snapshot.js').publicSnapshot(telemetryHarness.state)]))
     );
   });
 

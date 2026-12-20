@@ -362,7 +362,9 @@ test('public projection preserves proxy fields, ordering and unchanged reference
   assert.ok(!JSON.stringify(out).includes('googleBaseUrl'));assert.ok(!JSON.stringify(out).includes('googlePickerSessionId'));
   assert.equal(privateRow.googleBaseUrl,'secret'); assert.equal(Object.hasOwn(out,'library'),false);
   assert.equal(original.library.collections.A[0],plain);
-  const unchanged=Object.freeze({photosList:Object.freeze([plain]),activePhoto:plain});assert.deepEqual(JSON.parse(JSON.stringify(publicSnapshot(unchanged))),JSON.parse(JSON.stringify(unchanged)));
+  assert.equal(Object.hasOwn(out,'activePhoto'),false);
+  assert.equal(Object.hasOwn(out.currentFrame.primary,'googleBaseUrl'),false);
+  const unchanged=Object.freeze({photosList:Object.freeze([plain])});assert.deepEqual(JSON.parse(JSON.stringify(publicSnapshot(unchanged))),JSON.parse(JSON.stringify(unchanged)));
 });
 
 
@@ -413,12 +415,14 @@ test('public photo projection preserves unrelated nested metadata and direct dis
 test('public snapshot retains legacy direct display URLs without mutating state', () => {
   const { publicSnapshot } = require('./snapshot.js');
   const secret = 'https://lh3.googleusercontent.com/synthetic-signed-url';
-  const state = {activePhoto: {url: secret}, playback: {activePhotoUrl: secret, splitSeed: 4}};
+  const state = {activePhoto: {url: secret}, currentFrame:{primary:{url:secret},secondary:null}, playback: {activePhotoUrl: secret, splitSeed: 4}};
   const result = publicSnapshot(state);
   assert.equal(result.playback.activePhotoUrl, secret);
   assert.equal(result.playback.splitSeed, 4);
   assert.equal(state.playback.activePhotoUrl, secret);
-  assert.equal(result.activePhoto.url, secret);
+  assert.equal(result.currentFrame.primary.url, secret);
+  assert.equal(Object.hasOwn(result,'activePhoto'),false);
+  assert.equal(state.activePhoto.url,secret);
   const safe = {playback: {activePhotoUrl: '/api/google-photos/media/id'}};
   assert.equal(publicSnapshot(safe), safe);
 });
@@ -930,7 +934,7 @@ test('active-list snapshots omit discovery bookkeeping without changing frame or
     assert.equal(Object.hasOwn(list,key),false,key);
   for(const key of ['url','title','author','category','source','rating','loved','orientation','width','height','cropPercent','cropPositionY','preventPairing','createTime'])
     assert.deepEqual(list[key],row[key],key);
-  assert.equal(result.activePhoto,row);assert.equal(result.currentFrame.primary,row);
+  assert.equal(Object.hasOwn(result,'activePhoto'),false);assert.equal(result.currentFrame.primary,row);
   assert.equal(state.photosList[0],row);assert.equal(row.id,'internal-id');
   assert.equal(Object.hasOwn(list,'unknownExtension'),false);
 });
@@ -946,4 +950,21 @@ test('created local pool names remain distinct through the dispatcher', async ()
     assert.equal(h.state.currentCategory, category);
     assert.deepEqual(result.snapshot.playback.selectedCategories, [category]);
   }
+});
+
+
+test('public current-frame snapshots omit duplicate flat photo aliases', () => {
+  const {publicSnapshot}=require('./snapshot.js');
+  const row=Object.freeze({url:'/api/google-photos/media/synthetic',googleBaseUrl:'fixture-secret',rating:8});
+  const original=Object.freeze({activePhoto:row,activeSecondPhoto:row,
+    currentFrame:Object.freeze({primary:row,secondary:row}),photosList:Object.freeze([row])});
+  const out=publicSnapshot(original);
+  assert.equal(Object.hasOwn(out,'activePhoto'),false);
+  assert.equal(Object.hasOwn(out,'activeSecondPhoto'),false);
+  assert.equal(out.currentFrame.primary.url,row.url);
+  assert.equal(out.currentFrame.secondary.rating,8);
+  assert.equal(Object.hasOwn(out.currentFrame.primary,'googleBaseUrl'),false);
+  assert.equal(Object.hasOwn(out.currentFrame.secondary,'googleBaseUrl'),false);
+  assert.equal(original.activePhoto,row);
+  assert.equal(row.googleBaseUrl,'fixture-secret');
 });

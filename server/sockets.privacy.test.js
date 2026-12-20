@@ -341,8 +341,16 @@ test('photo-list snapshots share one compact recovery protocol', async () => {
   const {publicSnapshot}=require('./domain/snapshot');
   const photo=(id,rating=7)=>({url:`/synthetic/${id}`,title:`Synthetic ${id}`,
     rating,source:'fixture',category:'fixture',isBroken:false});
+  const active={...photo('a'),googleBaseUrl:'SYNTHETIC_PRIVATE'};
   const state={photosList:[photo('a'),photo('b'),photo('a')],
-    activePhoto:photo('a'),allowOpenAiFallback:false,theme:'one'};
+    activePhoto:active,activeSecondPhoto:null,allowOpenAiFallback:false,theme:'one',
+    currentFrame:{layout:'single',primary:active,secondary:null,crop:{},context:{categories:['fixture']}}};
+  const checkCanonical=packet=>{
+    assert.equal(Object.hasOwn(packet,'activePhoto'),false);
+    assert.equal(Object.hasOwn(packet,'activeSecondPhoto'),false);
+    assert.equal(packet.currentFrame.primary.url,active.url);
+    assert.doesNotMatch(JSON.stringify(packet),/SYNTHETIC_PRIVATE/);
+  };
   const server=http.createServer(),io=new Server(server),serverSockets=new Map();
   const publisher=createStatePublisher({io,readSnapshot:()=>publicSnapshot(state)});
   io.on('connection',socket=>{
@@ -378,9 +386,11 @@ test('photo-list snapshots share one compact recovery protocol', async () => {
     let a=next(first);first.connect();const initial=(await a).packet;
     assert.equal(initial.photosList.length,3);
     assert.equal(typeof initial.photoListRevision,'string');
+    checkCanonical(initial);
 
     a=next(first);state.theme='two';publisher.broadcast(publicSnapshot(state));
     const compact=(await a).packet;
+    checkCanonical(compact);
     assert.equal(Object.hasOwn(compact,'photosList'),false);
     assert.equal(firstSeen.recovered.at(-1).photosList.length,3);
     assert.equal(firstSeen.recovered.at(-1).theme,'two');
@@ -398,6 +408,8 @@ test('photo-list snapshots share one compact recovery protocol', async () => {
     await barrier(first);
     assert.equal(firstSeen.observations.at(-1).request,91);
     assert.equal(firstSeen.observations.at(-1).packet.photosList.length,3);
+    checkCanonical(firstSeen.observations.at(-1).packet);
+    assert.equal(state.activePhoto.googleBaseUrl,'SYNTHETIC_PRIVATE');
 
     state.photosList[0].rating=3;a=next(first);first.emit('request-state-sync',77);
     assert.equal((await a).request,77);

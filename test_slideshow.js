@@ -275,7 +275,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
       next(error);
     }
   });
-  if (!actualStateRoute) app.get('/api/state', (_req, res) => res.json(dispatcher.refreshSnapshot()));
+  if (!actualStateRoute) app.get('/api/state', (_req, res) => res.json(require('./server/domain/snapshot.js').publicSnapshot(dispatcher.refreshSnapshot())));
   if (!actualPoolReads) app.get('/api/pools', (_req, res) => res.json([]));
   // Compile only the real route module with closed external-service adapters.
   const routesPath = path.join(__dirname, 'server/routes.js');
@@ -650,20 +650,20 @@ const cases = [
       await remote.getByRole('button', { name: /Set rating 8 for/ }).click();
       await newerReceipt;
       await expect.poll(savedRating).toBe(8);
-      await expect.poll(() => remote.evaluate(() => window.__state?.activePhoto?.rating)).toBe(8);
+      await expect.poll(() => remote.evaluate(() => window.__state?.currentFrame?.primary?.rating)).toBe(8);
       await remote.waitForTimeout(250);
       assert.equal(await remote.evaluate(() => window.__photoReadRequests), readsBeforeNewer,
         'a matching current observation needs no full snapshot read');
       await remote.evaluate(() => {
         let current = window.__state;
-        window.__ratingStates = [];
+        window.__ratingStates = [current?.currentFrame?.primary?.rating];
         Object.defineProperty(window, '__state', { configurable:true, get:() => current, set:next => {
-          current = next; window.__ratingStates.push(next?.activePhoto?.rating);
+          current = next; window.__ratingStates.push(next?.currentFrame?.primary?.rating);
         } });
       });
       const pending = remote.getByRole('status').filter({ hasText: 'Waiting for the current photo update' });
       fixture.holdTargetedSync(true);
-      const hint = await remote.evaluate(() => ({ id:window.__socket.id, earlier:window.__state, photo:{...window.__state.activePhoto,isBroken:true} }));
+      const hint = await remote.evaluate(() => ({ id:window.__socket.id, earlier:window.__state, photo:{...window.__state.currentFrame.primary,isBroken:true} }));
       fixture.sendPhotoHint(hint.id, hint.photo);
       await expect(pending).toBeVisible();
       await page.clock.fastForward(1000);
@@ -677,8 +677,9 @@ const cases = [
       await remote.waitForTimeout(250);
       assert.deepEqual(writes, [7, 8], 'neither edit is automatically repeated');
       assert.equal(savedRating(), 8, 'the synthetic durable value remains the newer save');
-      assert.equal(await remote.evaluate(() => window.__state?.activePhoto?.rating), 8,
+      assert.equal(await remote.evaluate(() => window.__state?.currentFrame?.primary?.rating), 8,
         'a late older acknowledgement must not replace the newer view');
+      assert.equal(await remote.evaluate(() => window.__ratingStates.includes(8)), true, 'the recorder observes the current rating');
       assert.equal(await remote.evaluate(() => window.__ratingStates.includes(7)), false,
         'the view must not transiently return to the older rating');
 
@@ -704,7 +705,7 @@ const cases = [
       fixture.holdTargetedSync(false);
       await page.clock.fastForward(30000);
       await expect(tvPending).toHaveCount(0);
-      await expect.poll(() => remote.evaluate(() => window.__state?.activePhoto?.rating)).toBe(8);
+      await expect.poll(() => remote.evaluate(() => window.__state?.currentFrame?.primary?.rating)).toBe(8);
       await remote.getByRole('button', { name: /Switch to Remote/ }).click();
       await expect(remote.locator('body')).toHaveClass(/mode-remote/);
       const retry = remote.getByRole('button', { name: 'Retry photo update' });
@@ -719,7 +720,7 @@ const cases = [
       await remote.getByRole('button', { name: /Set rating 9 for/ }).click();
       await expect.poll(savedRating).toBe(9);
       await expect(pending).toBeVisible();
-      assert.equal(await remote.evaluate(() => window.__state?.activePhoto?.rating), 8,
+      assert.equal(await remote.evaluate(() => window.__state?.currentFrame?.primary?.rating), 8,
         'an incomplete offline snapshot must not replace the last known view');
       assert.deepEqual(writes, [7, 8, 9], 'an invalid observation never repeats the edit');
       await remote.unroute('**/api/state');
@@ -730,7 +731,7 @@ const cases = [
       fixture.holdTargetedSync(false);
       await retry.click();
       await expect(pending).toHaveCount(0);
-      await expect.poll(() => remote.evaluate(() => window.__state?.activePhoto?.rating)).toBe(9);
+      await expect.poll(() => remote.evaluate(() => window.__state?.currentFrame?.primary?.rating)).toBe(9);
 
       heldRating = 6; oldReady = false;
       held = new Promise(resolve => { releaseOld = resolve; });
@@ -861,7 +862,7 @@ const cases = [
   ['a photo hint waits for a full snapshot before showing a retained frame', async ({ fixture, page, shown }) => {
     fixture.holdBroadcastSync(true);
     await fixture.select('slow');
-    await expect.poll(() => page.evaluate(() => window.__state?.activePhoto?.url)).toBe('/fixtures/slow.svg');
+    await expect.poll(() => page.evaluate(() => window.__state?.currentFrame?.primary?.url)).toBe('/fixtures/slow.svg');
     await expect(page.locator('.slide.active')).toHaveCSS('visibility', 'hidden');
     await expect(page.getByRole('status').filter({ hasText: 'Confirming slideshow synchronization' })).toBeVisible();
     await expect(page.locator('.photo-title')).toHaveCount(0);
@@ -884,12 +885,12 @@ const cases = [
     await fixture.dispatch({ type: 'rate-photo', payload: { url: '/fixtures/a.svg', rating: 1 } });
     const next = fixture.state.activePhoto?.url;
     assert.ok(next && next !== '/fixtures/a.svg', 'the actual dispatcher selected a different photo');
-    await expect.poll(() => page.evaluate(() => window.__state?.activePhoto?.url)).toBe(next);
+    await expect.poll(() => page.evaluate(() => window.__state?.currentFrame?.primary?.url)).toBe(next);
     await expect(page.locator('.slide.active')).toHaveCSS('visibility', 'hidden');
     await expect(page.getByRole('status').filter({ hasText: 'Confirming slideshow synchronization' })).toBeVisible();
     await page.clock.runFor(1100);
     await expect.poll(() => fixture.connectionCount).toBe(before + 1);
-    await expect.poll(() => page.evaluate(() => window.__state?.activePhoto?.url)).toBe(next);
+    await expect.poll(() => page.evaluate(() => window.__state?.currentFrame?.primary?.url)).toBe(next);
     await shown(next.split('/').at(-1).replace('.svg', ''));
     await expect(page.locator('.slide.active')).toHaveCSS('visibility', 'visible');
     await page.clock.runFor(5000);
@@ -988,11 +989,11 @@ const cases = [
     await expect(page.locator('.slide.active')).toHaveCSS('visibility', 'visible');
     await expect(page.getByRole('status').filter({ hasText: 'Confirming slideshow synchronization' })).toHaveCount(0);
     assert.equal(await page.evaluate(() => window.__orderedHintProbe.delivered), false, 'the held hint has not arrived');
-    await expect.poll(() => page.evaluate(() => window.__state?.activePhoto?.url)).toBe('/fixtures/slow.svg');
+    await expect.poll(() => page.evaluate(() => window.__state?.currentFrame?.primary?.url)).toBe('/fixtures/slow.svg');
     await page.evaluate(() => { window.__beforeOrderedHintState = window.__state; });
     fixture.resumeSecondAnnouncement();
     await expect.poll(() => page.evaluate(() => window.__orderedHintProbe.delivered
-      && window.__state !== window.__beforeOrderedHintState && window.__state?.activePhoto?.url === '/fixtures/slow.svg')).toBe(true);
+      && window.__state !== window.__beforeOrderedHintState && window.__state?.currentFrame?.primary?.url === '/fixtures/slow.svg')).toBe(true);
     await page.clock.runFor(50);
     await expect(page.locator('.slide.active')).toHaveCSS('visibility', 'visible');
     await expect(page.getByRole('status').filter({ hasText: 'Confirming slideshow synchronization' })).toHaveCount(0);
@@ -1654,7 +1655,7 @@ async function runPhotoEditSaveSafety(browser) {
       ];
       for (const [field, value, change, label] of cases) {
         await expect.poll(async () => {
-          const observed = await remote.evaluate(() => ({ url: window.__state?.activePhoto?.url, revision: window.__state?.slideshowRevision }));
+          const observed = await remote.evaluate(() => ({ url: window.__state?.currentFrame?.primary?.url, revision: window.__state?.slideshowRevision }));
           return observed.url === fixture.state.activePhoto?.url && observed.revision === fixture.state.slideshowRevision;
         }).toBe(true);
         const selected = fixture.state.activePhoto.url;
@@ -1699,7 +1700,7 @@ async function runPhotoEditSaveSafety(browser) {
           const listeners = [...window.__socket.listeners(event)]; window.__socket.off(event); return [event, listeners];
         }));
       });
-      const observed = await remote.evaluate(() => window.__state.activePhoto.url);
+      const observed = await remote.evaluate(() => window.__state.currentFrame.primary.url);
       await fixture.select('b'); assert.notEqual(fixture.state.activePhoto.url, observed);
       const before = fixture.readPersisted();
       await remote.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 24);
@@ -1736,11 +1737,11 @@ async function runPhotoEditSaveSafety(browser) {
           const listeners = [...window.__socket.listeners(event)]; window.__socket.off(event); return [event, listeners];
         }));
       });
-      const observed = await remote.evaluate(() => ({ url: window.__state.activePhoto.url, revision: window.__state.slideshowRevision }));
+      const observed = await remote.evaluate(() => ({ url: window.__state.currentFrame.primary.url, revision: window.__state.slideshowRevision }));
       await fixture.select('b');
       assert.notEqual(fixture.state.activePhoto.url, observed.url);
       assert.notEqual(fixture.state.slideshowRevision, observed.revision);
-      assert.equal(await remote.evaluate(() => window.__state.activePhoto.url), observed.url, 'browser still sees old selection');
+      assert.equal(await remote.evaluate(() => window.__state.currentFrame.primary.url), observed.url, 'browser still sees old selection');
       const before = fixture.readPersisted();
       await slider.fill('37'); await remote.clock.runFor(40);
       await expect.poll(() => conflictArrived).toBe(true);
@@ -1749,7 +1750,7 @@ async function runPhotoEditSaveSafety(browser) {
         delete window.__heldPhotoListeners;
       });
       fixture.broadcastStateSync();
-      await expect.poll(() => remote.evaluate(() => window.__state.activePhoto.url)).toBe(fixture.state.activePhoto.url);
+      await expect.poll(() => remote.evaluate(() => window.__state.currentFrame.primary.url)).toBe(fixture.state.activePhoto.url);
       failNext = true;
       await slider.fill('40'); await remote.clock.runFor(40);
       const retry = remote.getByRole('button', { name: 'Retry photo crop save', exact: true });
@@ -1796,7 +1797,7 @@ async function runPhotoEditSaveSafety(browser) {
       await expect.poll(() => remote.evaluate(() => typeof window.__state?.slideshowRevision)).toBe('string');
       if (side === 'secondary') await remote.getByRole('button', { name: 'Select right photo', exact: true }).press('Enter');
       const original = await remote.evaluate(selectedSide => ({
-        url: selectedSide === 'primary' ? window.__state.activePhoto.url : window.__state.activeSecondPhoto.url,
+        url: selectedSide === 'primary' ? window.__state.currentFrame.primary.url : window.__state.currentFrame.secondary.url,
         revision: window.__state.slideshowRevision
       }), side);
       await remote.evaluate(() => {
@@ -2973,11 +2974,11 @@ async function runPoolDeletionSafety(browser) {
       await expect(remote.getByText(/Server reported .Other. deleted/)).toBeVisible();
       assert.equal(fixture.readPersisted().feeds.Other, undefined);
       const beforePartial = await remote.evaluate(() => ({ theme:window.__state?.theme,
-        activePhoto:window.__state?.activePhoto?.url, category:window.__state?.currentCategory }));
+        activePhoto:window.__state?.currentFrame?.primary?.url, category:window.__state?.currentCategory }));
       await remote.getByRole('button', { name: 'Delete Partial Pool', exact: true }).click();
       await expect(remote.getByText(/Deletion of .Partial. was not confirmed/)).toBeVisible();
       assert.deepEqual(await remote.evaluate(() => ({ theme:window.__state?.theme,
-        activePhoto:window.__state?.activePhoto?.url, category:window.__state?.currentCategory })),beforePartial,
+        activePhoto:window.__state?.currentFrame?.primary?.url, category:window.__state?.currentCategory })),beforePartial,
         'a partial deletion receipt must not replace the current view');
       assert.equal(partialDeletes,1,'an unconfirmed delete is not replayed');
       assert.ok(fixture.readPersisted().feeds.Partial,'the stub must not delete fixture data');
@@ -4084,18 +4085,18 @@ async function runVisionModelReceiptOrdering(browser) {
         fixture.state.theme = field === 'model' ? 'Cosmic Night' : 'Zen Retreat';
         fixture.state.activePhoto = photo(field === 'model' ? 'b' : 'c');
         fixture.broadcastStateSync();
-        await expect.poll(() => remote.evaluate(() => window.__state.activePhoto?.url)).toBe(fixture.state.activePhoto.url);
+        await expect.poll(() => remote.evaluate(() => window.__state.currentFrame.primary?.url)).toBe(fixture.state.activePhoto.url);
         await expect(section.getByText(status, { exact: false })).toBeVisible();
         const expectedTheme = fixture.state.theme, expectedPhoto = fixture.state.activePhoto.url;
         release();
         await expect(input).toHaveValue('');
         await expect(input).toBeEnabled();
         assert.equal(await remote.evaluate(() => window.__state.theme), expectedTheme);
-        assert.equal(await remote.evaluate(() => window.__state.activePhoto.url), expectedPhoto);
+        assert.equal(await remote.evaluate(() => window.__state.currentFrame.primary.url), expectedPhoto);
         await expect(section.getByText(status, { exact: false })).toBeVisible();
       }
       const beforePartial = await remote.evaluate(() => ({ theme:window.__state?.theme,
-        activePhoto:window.__state?.activePhoto?.url, revision:window.__state?.visionModelRevision }));
+        activePhoto:window.__state?.currentFrame?.primary?.url, revision:window.__state?.visionModelRevision }));
       immediateWrites = 0;
       immediateResponse = { visionModelRevision:'fixture-partial-revision' };
       await primary.fill('synthetic-unconfirmed');
@@ -4103,7 +4104,7 @@ async function runVisionModelReceiptOrdering(browser) {
       await expect(section.getByRole('alert')).toContainText('Save not confirmed');
       await expect(primary).toHaveValue('synthetic-unconfirmed');
       assert.deepEqual(await remote.evaluate(() => ({ theme:window.__state?.theme,
-        activePhoto:window.__state?.activePhoto?.url, revision:window.__state?.visionModelRevision })),beforePartial,
+        activePhoto:window.__state?.currentFrame?.primary?.url, revision:window.__state?.visionModelRevision })),beforePartial,
         'a partial model receipt must not replace the current view');
       assert.equal(immediateWrites,1,'an unconfirmed model write is not replayed');
       immediateWrites = 0;
@@ -4116,7 +4117,7 @@ async function runVisionModelReceiptOrdering(browser) {
       await expect(section.getByRole('alert')).toContainText('Save not confirmed');
       await expect(primary).toHaveValue('synthetic-unconfirmed');
       assert.deepEqual(await remote.evaluate(() => ({ theme:window.__state?.theme,
-        activePhoto:window.__state?.activePhoto?.url, revision:window.__state?.visionModelRevision })),beforePartial,
+        activePhoto:window.__state?.currentFrame?.primary?.url, revision:window.__state?.visionModelRevision })),beforePartial,
         'a partial conflict snapshot must not replace the current view');
       assert.equal(immediateWrites,1,'a conflict does not replay the model write');
     } finally {
@@ -4171,18 +4172,19 @@ async function runRemoteExclusionReceiptOrdering(browser) {
 
     await startSave('fixture-filter');
     assert.deepEqual(receipt.excludedKeywords,['fixture-filter']);
-    assert.notEqual(receipt.activePhoto?.url,'/fixtures/b.svg');
+    assert.ok(receipt.currentFrame?.primary?.url, 'the held receipt has a current photo');
+    assert.notEqual(receipt.currentFrame.primary.url,'/fixtures/b.svg');
     fixture.state.activePhoto=photo('b');
     fixture.state.alignWeather=true;
     fixture.broadcastStateSync();
-    await expect.poll(()=>page.evaluate(()=>window.__state?.activePhoto?.url)).toBe('/fixtures/b.svg');
+    await expect.poll(()=>page.evaluate(()=>window.__state?.currentFrame?.primary?.url)).toBe('/fixtures/b.svg');
     await expect.poll(()=>page.evaluate(()=>window.__state?.alignWeather)).toBe(true);
     // A lost targeted reply pauses photo edits; the existing explicit retry can recover it.
     fixture.holdTargetedSync(true);
     await deliver();
     await expect.poll(()=>page.evaluate(()=>window.__exclusionRequests.length)).toBe(1);
     await expect(page.getByText('Waiting for the current photo update.',{exact:false})).toBeVisible();
-    assert.equal(await page.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/b.svg',
+    assert.equal(await page.evaluate(()=>window.__state?.currentFrame?.primary?.url),'/fixtures/b.svg',
       'a delayed exclusion receipt must not replace a newer photo');
     assert.equal(await page.evaluate(()=>window.__state?.alignWeather),true,
       'a delayed exclusion receipt must not replace a newer setting');
@@ -4192,7 +4194,7 @@ async function runRemoteExclusionReceiptOrdering(browser) {
     await expect.poll(()=>page.evaluate(()=>window.__exclusionReplies.includes(window.__exclusionRequests[1]))).toBe(true);
     await expect(page.getByText('Waiting for the current photo update.',{exact:false})).toHaveCount(0);
     assert.deepEqual(await page.evaluate(()=>window.__state?.excludedKeywords),['fixture-filter']);
-    assert.equal(await page.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/b.svg');
+    assert.equal(await page.evaluate(()=>window.__state?.currentFrame?.primary?.url),'/fixtures/b.svg');
 
     // An intervening observation followed by a disconnect wins over the older receipt.
     await startSave('second-filter');
@@ -4201,13 +4203,13 @@ async function runRemoteExclusionReceiptOrdering(browser) {
     fixture.state.alignWeather=false;
     fixture.state.excludedKeywords=['newer-filter'];
     fixture.broadcastStateSync();
-    await expect.poll(()=>page.evaluate(()=>window.__state?.activePhoto?.url)).toBe('/fixtures/c.svg');
+    await expect.poll(()=>page.evaluate(()=>window.__state?.currentFrame?.primary?.url)).toBe('/fixtures/c.svg');
     await expect.poll(()=>page.evaluate(()=>window.__state?.excludedKeywords)).toEqual(['newer-filter']);
     await page.evaluate(()=>window.__socket.disconnect());
     await expect.poll(()=>page.evaluate(()=>window.__socket.connected)).toBe(false);
     await deliver();
     await expect(page.getByRole('alert').filter({hasText:'latest value could not be confirmed'})).toBeVisible();
-    assert.equal(await page.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/c.svg');
+    assert.equal(await page.evaluate(()=>window.__state?.currentFrame?.primary?.url),'/fixtures/c.svg');
     assert.deepEqual(await page.evaluate(()=>window.__state?.excludedKeywords),['newer-filter']);
     assert.equal(await page.evaluate(()=>window.__exclusionRequests.length),2,'no read is queued offline');
 
@@ -4216,17 +4218,17 @@ async function runRemoteExclusionReceiptOrdering(browser) {
     assert.deepEqual(receipt.excludedKeywords,['newer-filter','offline-filter']);
     await deliver();
     await expect.poll(()=>page.evaluate(()=>window.__state?.excludedKeywords)).toEqual(['newer-filter','offline-filter']);
-    assert.equal(await page.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/c.svg');
+    assert.equal(await page.evaluate(()=>window.__state?.currentFrame?.primary?.url),'/fixtures/c.svg');
     assert.equal(writes,3,'exclusion writes must not be replayed');
     const beforePartial = await page.evaluate(() => ({ theme:window.__state?.theme,
-      activePhoto:window.__state?.activePhoto?.url, exclusions:window.__state?.excludedKeywords }));
+      activePhoto:window.__state?.currentFrame?.primary?.url, exclusions:window.__state?.excludedKeywords }));
     partial = true;
     await input.fill('partial-filter');
     await card.getByRole('button',{name:'Add',exact:true}).click();
     await expect(card.getByRole('alert')).toContainText('Save not confirmed');
     await expect(input).toHaveValue('partial-filter');
     assert.deepEqual(await page.evaluate(() => ({ theme:window.__state?.theme,
-      activePhoto:window.__state?.activePhoto?.url, exclusions:window.__state?.excludedKeywords })),beforePartial,
+      activePhoto:window.__state?.currentFrame?.primary?.url, exclusions:window.__state?.excludedKeywords })),beforePartial,
       'a partial exclusion receipt must not replace the current view');
     assert.equal(writes,4,'an unconfirmed exclusion write is not replayed');
   } finally { closing=true; release?.(); await context.close(); await fixture.close(); }
@@ -4277,15 +4279,16 @@ async function runRemoteScreenReceiptOrdering(browser) {
 
     await holdAction('START SCENIC');
     assert.equal(receipt.screensaverActive,true);
-    assert.notEqual(receipt.state.activePhoto?.url,'/fixtures/b.svg');
+    assert.ok(receipt.state.currentFrame?.primary?.url, 'the held receipt has a current photo');
+    assert.notEqual(receipt.state.currentFrame.primary.url,'/fixtures/b.svg');
     fixture.state.activePhoto = photo('b');
     fixture.state.alignTimeOfDay = true;
     await broadcast();
-    await expect.poll(()=>page.evaluate(()=>window.__state?.activePhoto?.url)).toBe('/fixtures/b.svg');
+    await expect.poll(()=>page.evaluate(()=>window.__state?.currentFrame?.primary?.url)).toBe('/fixtures/b.svg');
     await expect.poll(()=>page.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(true);
     await deliver();
     await page.waitForTimeout(100);
-    assert.equal(await page.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/b.svg',
+    assert.equal(await page.evaluate(()=>window.__state?.currentFrame?.primary?.url),'/fixtures/b.svg',
       'a delayed screen receipt must not replace a newer photo');
     assert.equal(await page.evaluate(()=>window.__state?.alignTimeOfDay),true,
       'a delayed screen receipt must not replace a newer setting');
@@ -4322,7 +4325,7 @@ async function runRemoteScreenReceiptOrdering(browser) {
     await deliver();
     await expect.poll(()=>page.evaluate(()=>window.__state?.screensaverActive)).toBe(false);
     assert.equal(await page.evaluate(()=>window.__state?.runtime?.screensaverActive),false);
-    assert.equal(await page.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/b.svg');
+    assert.equal(await page.evaluate(()=>window.__state?.currentFrame?.primary?.url),'/fixtures/b.svg');
     assert.equal(writes,4,'screen intent must not be replayed');
 
     // A screen command may have committed even if its acknowledgement times out.
@@ -4419,12 +4422,12 @@ async function runRemoteSettingsReceiptOrdering(browser) {
       await align.click();
       await expect.poll(()=>Boolean(release)).toBe(true);
       assert.equal(held.response.status(),200);
-      assert.equal(held.body.activePhoto.url,'/fixtures/a.svg','the held receipt predates the newer photo');
+      assert.equal(held.body.currentFrame.primary.url,'/fixtures/a.svg','the held receipt predates the newer photo');
       assert.equal(held.body.alignTimeOfDay,true,'the held receipt predates the newer setting');
       fixture.state.activePhoto=photo('b');
       fixture.state.alignTimeOfDay=false;
       fixture.broadcastStateSync();
-      await expect.poll(()=>remote.evaluate(()=>window.__state?.activePhoto?.url)).toBe('/fixtures/b.svg');
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.currentFrame?.primary?.url)).toBe('/fixtures/b.svg');
       await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(false);
       const received=remote.waitForResponse(response=>response.url().endsWith('/api/state')
         && response.request().method()==='PATCH');
@@ -4433,7 +4436,7 @@ async function runRemoteSettingsReceiptOrdering(browser) {
       await expect.poll(()=>remote.evaluate(()=>window.__settingsSnapshotRequests)).toBe(1);
       await expect.poll(()=>remote.evaluate(()=>window.__settingsSnapshotReplies)).toBeGreaterThan(repliesBefore);
       await expect.poll(()=>remote.evaluate(()=>window.__socket.listeners('state-sync').length)).toBe(listenerCount);
-      assert.equal(await remote.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/b.svg',
+      assert.equal(await remote.evaluate(()=>window.__state?.currentFrame?.primary?.url),'/fixtures/b.svg',
         'a delayed settings response must not replace a newer photo');
       assert.equal(await remote.evaluate(()=>window.__state?.alignTimeOfDay),false,
         'a delayed settings response must not replace a newer socket setting');
@@ -4487,7 +4490,7 @@ async function runRemoteSettingsReceiptOrdering(browser) {
       fixture.emitJob('state-sync',{});
       await expect(remote.getByText('Waiting for the current photo update.',{exact:false})).toBeVisible();
       fixture.emitJob('photo-update',{...photo('b'),rating:9});
-      assert.equal(await remote.evaluate(()=>window.__state?.activePhoto?.rating),10,'a hint cannot change the retained frame while recovery is pending');
+      assert.equal(await remote.evaluate(()=>window.__state?.currentFrame?.primary?.rating),10,'a hint cannot change the retained frame while recovery is pending');
       assert.equal(await remote.evaluate(()=>window.__state?.alignTimeOfDay),false);
       release();release=null;
       await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(true);
@@ -4566,7 +4569,7 @@ async function runRemoteSettingsReceiptOrdering(browser) {
       await expect(remote.getByRole('alert').filter({hasText:'latest value could not be confirmed'})).toBeVisible();
       pending[3].release();
       await expect.poll(()=>remote.evaluate(()=>window.__state?.slideshowInterval)).toBe(300000);
-      assert.equal(await remote.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/b.svg',
+      assert.equal(await remote.evaluate(()=>window.__state?.currentFrame?.primary?.url),'/fixtures/b.svg',
         'overlapping disconnected settings receipts keep the current photo');
       assert.equal(pending.length,4,'settings saves are never automatically replayed');
       assert.equal(writes,9,'each deliberate settings action sends exactly one write');
@@ -5127,7 +5130,7 @@ async function runDirectPhotoControlAccessibility(browser) {
     const remote = await page.context().newPage();
     try {
       await remote.goto(fixture.url + '/?mode=remote');
-      await expect.poll(() => remote.evaluate(() => window.__state?.activePhoto?.url)).toBe('/fixtures/a.svg');
+      await expect.poll(() => remote.evaluate(() => window.__state?.currentFrame?.primary?.url)).toBe('/fixtures/a.svg');
       const socketId = await remote.evaluate(() => {
         window.__syncRequests = 0; window.__remoteReconnects = 0; window.__hints = 0;
         window.__socket.onAnyOutgoing(event => { if (event === 'request-state-sync') window.__syncRequests++; });
@@ -5143,7 +5146,7 @@ async function runDirectPhotoControlAccessibility(browser) {
       const priorHints = await remote.evaluate(() => window.__hints);
       fixture.holdBroadcastSync(true); await fixture.select('c');
       await expect.poll(() => remote.evaluate(() => window.__hints)).toBeGreaterThan(priorHints);
-      await expect.poll(() => remote.evaluate(() => window.__state?.activePhoto?.url)).toBe('/fixtures/c.svg');
+      await expect.poll(() => remote.evaluate(() => window.__state?.currentFrame?.primary?.url)).toBe('/fixtures/c.svg');
       assert.equal(await remote.evaluate(() => window.__state.slideshowRevision), priorRevision,
         'the delivered photo hint is not a full snapshot');
       const pending = remote.getByRole('status').filter({ hasText: 'Waiting for the current photo update' });
@@ -5162,9 +5165,13 @@ async function runDirectPhotoControlAccessibility(browser) {
   }, landscapePhotos().filter(photo => !photo.url.includes('broken')), { observeActivePhoto: true });
   await withFixture(browser, async ({page, fixture}) => {
     const remote = await page.context().newPage();
+    let photoWrites = 0;
+    remote.on('request', request => {
+      if (request.method()==='PATCH' && new URL(request.url()).pathname==='/api/photos') photoWrites++;
+    });
     try {
       await remote.goto(fixture.url + '/?mode=remote');
-      await expect.poll(() => remote.evaluate(() => window.__state?.activePhoto?.url)).toBe('/fixtures/a.svg');
+      await expect.poll(() => remote.evaluate(() => window.__state?.currentFrame?.primary?.url)).toBe('/fixtures/a.svg');
       const theme = await remote.evaluate(() => {
         window.__syncRequests = 0; window.__incomplete = 0;
         window.__socket.onAnyOutgoing(event => { if (event === 'request-state-sync') window.__syncRequests++; });
@@ -5190,8 +5197,12 @@ async function runDirectPhotoControlAccessibility(browser) {
       assert.equal(await remote.evaluate(() => window.__syncRequests), 1, 'a missing reply is not retried forever');
       await expect(pending).toBeVisible();
       fixture.holdTargetedSync(false); fixture.broadcastStateSync();
+      await expect(pending).toBeVisible();
+      await remote.getByRole('button', {name:'Retry photo update', exact:true}).click();
+      await expect.poll(() => remote.evaluate(() => window.__syncRequests)).toBe(2);
       await expect(pending).toHaveCount(0);
       await expect(remote.getByRole('button', {name:/Set rating 7 for/})).toBeEnabled();
+      assert.equal(photoWrites,0,'photo recovery does not replay a write');
     } finally { fixture.holdBroadcastSync(false); fixture.holdTargetedSync(false); await remote.close(); }
   }, landscapePhotos().filter(photo => !photo.url.includes('broken')), { observeActivePhoto: true });
   console.log('PASS: Direct photo controls and Remote lost-snapshot recovery');
@@ -5234,7 +5245,7 @@ async function runPhotoEditRefreshOrdering(browser) {
           heldRead = null;
           await remote.waitForTimeout(150);
         }
-        assert.equal(await remote.evaluate(() => window.__state.activePhoto.url), newer.url,
+        assert.equal(await remote.evaluate(() => window.__state.currentFrame.primary.url), newer.url,
           'a completed older photo edit must not restore its old view');
         assert.equal(stateReads, 0, 'connected photo actions use the existing socket snapshot');
       } finally {
@@ -5364,7 +5375,7 @@ async function runDirectNavigationSync(browser) {
     let heldRead, heldNext, heldAck, heldOfflineRead, holdRead = true, stateReads = 0, secondNextFinished = false, nextCalls = 0;
     try {
       await remote.goto(fixture.url + '/?mode=remote');
-      await expect.poll(() => remote.evaluate(() => window.__state?.activePhoto?.url)).toBe('/fixtures/a.svg');
+      await expect.poll(() => remote.evaluate(() => window.__state?.currentFrame?.primary?.url)).toBe('/fixtures/a.svg');
       const socketId = await remote.evaluate(() => {
         window.__navigationSyncs = 0; window.__navigationReplies = 0;
         window.__socket.onAnyOutgoing(event => { if (event === 'request-state-sync') window.__navigationSyncs++; });
@@ -5393,7 +5404,7 @@ async function runDirectNavigationSync(browser) {
       await fixture.select('c');
       const newest = fixture.state.slideshowRevision;
       await expect.poll(revision).toBe(newest);
-      assert.equal(await remote.evaluate(() => window.__state.activePhoto.url), '/fixtures/c.svg');
+      assert.equal(await remote.evaluate(() => window.__state.currentFrame.primary.url), '/fixtures/c.svg');
       assert.equal(stateReads, 0, 'connected navigation does not start a stale full-state GET');
 
       fixture.holdBroadcastSync(true);
@@ -5420,7 +5431,7 @@ async function runDirectNavigationSync(browser) {
       const pending = remote.getByText('Waiting for the current photo update. Finish any active review before reloading if this does not recover.', {exact:true});
       await expect(pending).toBeVisible({timeout:2000});
       await expect(remote.getByRole('switch', {name:'Permanent collection', exact:true})).toBeDisabled();
-      assert.equal(await remote.evaluate(() => window.__state.activePhoto.url), '/fixtures/a.svg', 'the old photo stays visible while the reply is lost');
+      assert.equal(await remote.evaluate(() => window.__state.currentFrame.primary.url), '/fixtures/a.svg', 'the old photo stays visible while the reply is lost');
       fixture.holdTargetedSync(false);
       await remote.getByRole('button', {name:'Retry photo update', exact:true}).click();
       await expect.poll(revision).toBe(fixture.state.slideshowRevision);
@@ -5571,7 +5582,7 @@ async function runDirectNavigationSync(browser) {
       holdRead = true;
       await next.click(); await expect.poll(() => Boolean(heldRead)).toBe(true);
       const heldSnapshot = await heldRead.response.json();
-      const newerPhoto = heldSnapshot.activePhoto.url === '/fixtures/c.svg' ? 'a' : 'c';
+      const newerPhoto = heldSnapshot.currentFrame.primary.url === '/fixtures/c.svg' ? 'a' : 'c';
       await fixture.select(newerPhoto);
       const afterReconnect = fixture.state.slideshowRevision;
       assert.notEqual(heldSnapshot.slideshowRevision, afterReconnect, 'held HTTP snapshot is older');
@@ -5584,13 +5595,13 @@ async function runDirectNavigationSync(browser) {
       await remote.waitForTimeout(100); // Allow a wrongly applied HTTP response to render.
       assert.equal(await replies(), beforeReleaseReply, 'the recovery response is held');
       assert.equal(await revision(), afterReconnect, 'the old HTTP snapshot is never applied');
-      assert.equal(await remote.evaluate(() => window.__state.activePhoto.url), `/fixtures/${newerPhoto}.svg`, 'the newer photo remains selected before recovery');
+      assert.equal(await remote.evaluate(() => window.__state.currentFrame.primary.url), `/fixtures/${newerPhoto}.svg`, 'the newer photo remains selected before recovery');
       await expect(remote.locator('.swipe-pad')).toContainText(`SELECTED PHOTO: ${newerPhoto}`);
       fixture.holdTargetedSync(false);
       await remote.getByRole('button', {name:'Retry photo update', exact:true}).click();
       await expect.poll(replies).toBe(beforeReleaseReply + 1);
       await expect.poll(revision).toBe(afterReconnect);
-      assert.equal(await remote.evaluate(() => window.__state.activePhoto.url), `/fixtures/${newerPhoto}.svg`);
+      assert.equal(await remote.evaluate(() => window.__state.currentFrame.primary.url), `/fixtures/${newerPhoto}.svg`);
     } finally {
       fixture.holdBroadcastSync(false); fixture.holdTargetedSync(false);
       if (heldRead) await heldRead.route.abort().catch(() => {});
@@ -5607,7 +5618,7 @@ async function runDirectNavigationSync(browser) {
     let heldRead, nextCalls = 0;
     try {
       await remote.goto(fixture.url + '/?mode=remote');
-      await expect.poll(() => remote.evaluate(() => window.__state?.activePhoto?.url)).toBe('/fixtures/a.svg');
+      await expect.poll(() => remote.evaluate(() => window.__state?.currentFrame?.primary?.url)).toBe('/fixtures/a.svg');
       await remote.evaluate(() => {
         window.__socket.disconnect();
         window.__offlinePhotoSyncRequests = 0;
@@ -5677,7 +5688,7 @@ async function runDirectNavigationSync(browser) {
     let heldRead, photoWrites = 0;
     try {
       await remote.goto(fixture.url + '/?mode=remote');
-      await expect.poll(() => remote.evaluate(() => window.__state?.activePhoto?.url)).toBe('/fixtures/a.svg');
+      await expect.poll(() => remote.evaluate(() => window.__state?.currentFrame?.primary?.url)).toBe('/fixtures/a.svg');
       await remote.evaluate(() => {
         window.__socket.disconnect();
         window.__savedEditTimeout = AbortSignal.timeout; window.__editReadTimeouts = [];
@@ -6178,17 +6189,18 @@ async function runRemoteCategoryReceiptOrdering(browser) {
     assert.deepEqual(requests[0],{categories:['Fixture','Liminal Space'],expectedCategories:['Fixture']});
     assert.equal(held.response.status(),200);
     const receipt = held.body.state || held.body;
-    assert.notEqual(receipt.activePhoto?.url, '/fixtures/b.svg', 'held receipt precedes the later photo');
+    assert.ok(receipt.currentFrame?.primary?.url, 'the held receipt has a current photo');
+    assert.notEqual(receipt.currentFrame.primary.url, '/fixtures/b.svg', 'held receipt precedes the later photo');
     fixture.state.activePhoto = photo('b');
     fixture.state.alignTimeOfDay = true;
     fixture.broadcastStateSync();
-    await expect.poll(()=>page.evaluate(()=>window.__state?.activePhoto?.url)).toBe('/fixtures/b.svg');
+    await expect.poll(()=>page.evaluate(()=>window.__state?.currentFrame?.primary?.url)).toBe('/fixtures/b.svg');
     await expect.poll(()=>page.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(true);
     const received = page.waitForResponse(response => response.url().endsWith('/api/state/categories')
       && response.request().method() === 'POST');
     release(); release = null; await received;
     await expect(page.getByRole('status').filter({hasText:'Selection accepted'})).toBeVisible();
-    assert.equal(await page.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/b.svg',
+    assert.equal(await page.evaluate(()=>window.__state?.currentFrame?.primary?.url),'/fixtures/b.svg',
       'a delayed selection receipt must not replace a newer photo');
     assert.equal(await page.evaluate(()=>window.__state?.alignTimeOfDay),true,
       'a delayed selection receipt must not replace a newer setting');
@@ -6211,7 +6223,7 @@ async function runRemoteCategoryReceiptOrdering(browser) {
     const beforePartial = await page.evaluate(() => ({
       category: window.__state?.currentCategory,
       theme: window.__state?.theme,
-      activeUrl: window.__state?.activePhoto?.url,
+      activeUrl: window.__state?.currentFrame?.primary?.url,
       widgets: window.__state?.widgets
     }));
     mode = 'partial';
@@ -6223,7 +6235,7 @@ async function runRemoteCategoryReceiptOrdering(browser) {
     assert.deepEqual(await page.evaluate(() => ({
       category: window.__state?.currentCategory,
       theme: window.__state?.theme,
-      activeUrl: window.__state?.activePhoto?.url,
+      activeUrl: window.__state?.currentFrame?.primary?.url,
       widgets: window.__state?.widgets
     })), beforePartial, 'an incomplete receipt must not replace the current snapshot');
     assert.equal(requests.length,4,'an incomplete receipt is not automatically retried');
@@ -6992,7 +7004,7 @@ const galleryCases = [
       const socketId=await remote.evaluate(()=>window.__socket.id);
       const previousRevision=await remote.evaluate(()=>window.__state.slideshowRevision);
       fixture.holdBroadcastSync(true);await fixture.select('b');
-      await expect.poll(()=>remote.evaluate(()=>window.__state?.activePhoto?.url)).toBe('/fixtures/b.svg');
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.currentFrame?.primary?.url)).toBe('/fixtures/b.svg');
       assert.equal(await remote.evaluate(()=>window.__state.slideshowRevision),previousRevision,'only a photo hint arrived');
       await expect(remote.getByRole('status').filter({hasText:'Waiting for the current photo update'})).toBeVisible();
       await remote.clock.runFor(1100);
@@ -15291,11 +15303,11 @@ async function runSplitSyncCurrent(browser) {
         assert.equal(status,200);
       };
       await preview(photos[1].url);
-      await expect.poll(()=>page.evaluate(()=>window.__state?.activePhoto?.url)).toBe(photos[1].url);
-      await expect.poll(()=>remote.evaluate(()=>window.__state?.activePhoto?.url)).toBe(photos[1].url);
-      const secondary=await page.evaluate(()=>window.__state?.activeSecondPhoto?.url);
+      await expect.poll(()=>page.evaluate(()=>window.__state?.currentFrame?.primary?.url)).toBe(photos[1].url);
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.currentFrame?.primary?.url)).toBe(photos[1].url);
+      const secondary=await page.evaluate(()=>window.__state?.currentFrame?.secondary?.url);
       assert.ok(secondary && secondary!==photos[1].url,'portrait selects a distinct second photo');
-      await expect.poll(()=>remote.evaluate(()=>window.__state?.activeSecondPhoto?.url)).toBe(secondary);
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.currentFrame?.secondary?.url)).toBe(secondary);
       await expect(page.locator('.slide.active .slide-half-image')).toHaveCount(2);
       const first=page.locator('.slide.active .slide-half-image').first();
       const before=await first.evaluate(element=>getComputedStyle(element).backgroundSize);
@@ -15308,8 +15320,8 @@ async function runSplitSyncCurrent(browser) {
       await expect.poll(()=>page.evaluate(()=>window.__state?.splitCropPercent)).toBe(80);
       await expect.poll(()=>first.evaluate(element=>getComputedStyle(element).backgroundSize)).not.toBe(before);
       await preview(photos.at(-1).url);
-      await expect.poll(()=>page.evaluate(()=>window.__state?.activePhoto?.url)).toBe(photos.at(-1).url);
-      await expect.poll(()=>remote.evaluate(()=>window.__state?.activePhoto?.url)).toBe(photos.at(-1).url);
+      await expect.poll(()=>page.evaluate(()=>window.__state?.currentFrame?.primary?.url)).toBe(photos.at(-1).url);
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.currentFrame?.primary?.url)).toBe(photos.at(-1).url);
       const single=page.locator('.slide.active .single-slide-image');
       await expect(single).toHaveCount(1);
       const landscapeBefore=await single.evaluate(element=>getComputedStyle(element).backgroundSize);
@@ -15317,7 +15329,7 @@ async function runSplitSyncCurrent(browser) {
       const photoCrop=remote.getByRole('slider',{name:'Photo crop/zoom',exact:true});
       await photoCrop.fill('15');await remote.clock.runFor(40);
       await expect.poll(()=>fixture.state.activePhoto?.cropPercent).toBe(15);
-      await expect.poll(()=>page.evaluate(()=>window.__state?.activePhoto?.cropPercent)).toBe(15);
+      await expect.poll(()=>page.evaluate(()=>window.__state?.currentFrame?.primary?.cropPercent)).toBe(15);
       await expect.poll(()=>single.evaluate(element=>getComputedStyle(element).backgroundSize)).not.toBe(landscapeBefore);
     } finally {await remote.close();}
   },photos,{actualStateRoute:true});
@@ -15492,7 +15504,7 @@ async function runDashboardLayoutSave(browser) {
     await page.evaluate(()=>window.__socket.disconnect());
     await expect.poll(()=>page.evaluate(()=>window.__socket.connected)).toBe(false);
     const beforePartial = await page.evaluate(()=>({theme:window.__state?.theme,scaleMode:window.__state?.scaleMode,
-      activePhoto:window.__state?.activePhoto?.url,widgets:window.__state?.widgets}));
+      activePhoto:window.__state?.currentFrame?.primary?.url,widgets:window.__state?.widgets}));
     let partialWrites=0;
     await page.route('**/api/state', route => {
       if (route.request().method() !== 'PATCH') return route.continue();
@@ -15503,7 +15515,7 @@ async function runDashboardLayoutSave(browser) {
       await fit.click();
       await expect(drawer.getByRole('alert')).toContainText('Save not confirmed');
       assert.deepEqual(await page.evaluate(()=>({theme:window.__state?.theme,scaleMode:window.__state?.scaleMode,
-        activePhoto:window.__state?.activePhoto?.url,widgets:window.__state?.widgets})),beforePartial,
+        activePhoto:window.__state?.currentFrame?.primary?.url,widgets:window.__state?.widgets})),beforePartial,
         'a partial layout receipt must not replace the complete view');
       assert.equal(partialWrites,1,'an unconfirmed layout write is not replayed');
     } finally { await page.unroute('**/api/state'); }
@@ -15742,14 +15754,15 @@ async function runDashboardFeedThemeAccessibility(browser) {
     const actualState = await (await page.request.get(fixture.url + '/api/state')).json();
     assert.equal(Object.hasOwn(actualState.photosList[0], 'id'), false);
     assert.equal(Object.hasOwn(actualState.photosList[0], 'queryKeyword'), false);
-    assert.equal(actualState.activePhoto.id, 'fixture-id');
+    assert.equal(actualState.currentFrame.primary.id, 'fixture-id');
+    assert.equal(Object.hasOwn(actualState,'activePhoto'),false);
     await expect.poll(() => page.evaluate(() => Array.isArray(window.__state?.photosList)
       && !Object.hasOwn(window.__state.photosList[0], 'id')
       && !Object.hasOwn(window.__state.photosList[0], 'queryKeyword'))).toBe(true);
     await fixture.select('b');
     await shown('b');
     fixture.state.searchKeywords = { Fixture: ['fixture'], Other: ['other'], 'Liminal Space': ['alias'] };
-    fixture.collections.Other = []; fixture.collections['Liminal Spaces'] = [];
+    fixture.collections.Other = []; fixture.collections['Liminal Space'] = [];
     fixture.broadcastStateSync();
     const drawer = page.locator('.desktop-settings-drawer');
     const requests = [];
@@ -15783,7 +15796,7 @@ async function runDashboardFeedThemeAccessibility(browser) {
     status = 404;
     await feed('Liminal Space').focus(); await page.keyboard.press('Enter');
     await expect.poll(() => requests.length).toBe(4);
-    assert.deepEqual(requests[3], { categories: 'Fixture,Other,Liminal Spaces' });
+    assert.deepEqual(requests[3], { categories: 'Fixture,Other,Liminal Space' });
     await page.waitForTimeout(200);
     assert.equal(fixture.events.filter(e => e.event === 'change-category').length, 0, '404 does not replay via socket');
     status = 500;
@@ -16642,7 +16655,7 @@ async function main() {
         assert.deepEqual(await page.evaluate(() => window.__compactRequests),[request,request],
           'one lost compact recovery reply triggers a rate-limited identical read');
         await expect.poll(() => page.evaluate(value => window.__compactReceived.some(row=>row.hasList && row.request===value),request)).toBe(true);
-        await expect.poll(() => page.evaluate(() => window.__state.activePhoto?.url)).toBe('/fixtures/b.svg');
+        await expect.poll(() => page.evaluate(() => window.__state.currentFrame.primary?.url)).toBe('/fixtures/b.svg');
         await page.clock.fastForward(31000);
         assert.equal(await page.evaluate(() => window.__compactRequests.length),2,'successful recovery cancels later retries');
         const remote=await page.context().newPage();

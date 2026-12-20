@@ -351,15 +351,14 @@ function publicVisionConfig(value) {
  * @param {any} state @returns {any}
  */
 function publicSnapshot(state) {
-  // ponytail: the library is an internal owner projection, not a client snapshot.
-  const visible = state && typeof state === 'object' && !Array.isArray(state) && Object.hasOwn(state, 'library')
-    ? Object.fromEntries(Object.entries(state).filter(([key]) => key !== 'library')) : state;
+  // ponytail: internal library and flat photo aliases are not wire state.
+  const omitted = ['library', 'activePhoto', 'activeSecondPhoto'];
+  const visible = state && typeof state === 'object' && !Array.isArray(state) && omitted.some(key => Object.hasOwn(state, key))
+    ? Object.fromEntries(Object.entries(state).filter(([key]) => !omitted.includes(key))) : state;
   return mapPublicFields(visible, {
     visionConfig: publicVisionConfig,
     config: value => mapPublicFields(value, { visionConfig: publicVisionConfig }),
     photosList: publicActiveList,
-    activePhoto: publicPhoto,
-    activeSecondPhoto: publicPhoto,
     currentFrame: value => mapPublicFields(value, { primary: publicPhoto, secondary: publicPhoto })
   });
 }

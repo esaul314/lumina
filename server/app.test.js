@@ -3215,7 +3215,7 @@ test('failed broken-photo save does not strand a later guarded setting', () => w
   assert.equal(response.status,500, 'the broken flag is unconfirmed');
   assert.equal(f.h.state.activePhoto.url,'healthy-fixture');
   const sync = f.h.effects.filter(([type,event]) => type === 'emit' && event === 'state-sync').at(-1)?.[2];
-  assert.equal(sync?.activePhoto?.url,'healthy-fixture', 'the sync describes playback, not a save receipt');
+  assert.equal(sync?.currentFrame?.primary?.url,'healthy-fixture', 'the sync describes playback, not a save receipt');
   assert.equal(Object.hasOwn(sync,'library'),false, 'the internal collection owner is not sent to clients');
   assert.notEqual(f.h.captured.domain.collections.A[0].isBroken,true);
   assert.deepEqual(fs.readFileSync(f.jsonPath),before);
@@ -3830,7 +3830,7 @@ test('Google reads and metadata updates preserve identity evidence with or witho
     assert.equal(fs.readFileSync(cache,'utf8'),beforeAmbiguous,'automatic ambiguity must not rewrite cache');
     const sync=events.find(([event])=>event==='state-sync')?.[1];
     assert.ok(sync,'best-effort refusal still announces the runtime update');
-    assert.deepEqual([sync.activePhoto?.width,sync.activePhoto?.height,sync.activePhoto?.orientation],[1024,768,'landscape']);
+    assert.deepEqual([sync.currentFrame?.primary?.width,sync.currentFrame?.primary?.height,sync.currentFrame?.primary?.orientation],[1024,768,'landscape']);
     assert.equal(warnings.length,1);assert.match(String(warnings[0][0]),/ambiguous/);
     assert.throws(()=>h.captured.domain.commitExternalPhotoEdit({url:ambiguousUrl,metadata:{rating:5}}),/could not be confirmed/);
     assert.equal(fs.readFileSync(cache,'utf8'),beforeAmbiguous,'strict edit remains refused');
@@ -3845,7 +3845,7 @@ test('Google reads and metadata updates preserve identity evidence with or witho
     assert.equal(fs.readFileSync(cache,'utf8'),unsafe,'unsafe cache is not rewritten by automatic metadata');
     const safeSync=unsafeEvents.find(([event])=>event==='state-sync')?.[1];
     assert.ok(safeSync,'best-effort refusal keeps playback state available');
-    assert.equal(safeSync.activePhoto.width,1100);
+    assert.equal(safeSync.currentFrame.primary.width,1100);
     assert.equal(warnings.length,2);assert.match(String(warnings[1][0]),/unsafe/);
     assert.throws(()=>h.captured.domain.commitExternalPhotoEdit({url:editUrl,metadata:{rating:5}}),/could not be confirmed/);
     assert.equal(fs.readFileSync(cache,'utf8'),unsafe,'explicit edit remains unconfirmed');
@@ -3862,7 +3862,7 @@ test('Google reads and metadata updates preserve identity evidence with or witho
     unsafeEvents.length=0;
     await display.dispatchCommand({type:'report-photo-metadata',payload:{url:editUrl,orientation:'landscape',width:1200,height:800}});
     assert.equal(fs.readFileSync(cache,'utf8'),deep,'nested unsafe cache remains unchanged');
-    assert.equal(unsafeEvents.find(([event])=>event==='state-sync')?.[1].activePhoto.width,1200);
+    assert.equal(unsafeEvents.find(([event])=>event==='state-sync')?.[1].currentFrame.primary.width,1200);
     assert.equal(warnings.length,4);assert.match(String(warnings[3][0]),/unsafe/);
     assert.throws(()=>h.captured.domain.commitExternalPhotoEdit({url:editUrl,metadata:{rating:5}}),/could not be confirmed/);
     assert.equal(fs.readFileSync(cache,'utf8'),deep,'explicit edit remains unconfirmed');
@@ -5949,3 +5949,23 @@ test('declared project owner refuses conflicting or occupied ownership across pr
   const afterCrash = spawnSync(process.execPath, ['-e', 'require(process.argv[1]).acquireWriterOwnership(process.argv[2]);', ownerModule, lock], { timeout: 5000, encoding: 'utf8' });
   assert.equal(afterCrash.status, 0, afterCrash.stderr);
 });
+
+
+test('HTTP state publishes canonical photo frame without flat aliases',()=>withBadgeFixture(async f=>{
+  const {createDomainDispatcher}=require('./domain/dispatch.js');
+  const photo={url:'fixture:canonical',title:'Synthetic',rating:8,googleBaseUrl:'SYNTHETIC_PRIVATE'};
+  f.h.state.currentCategory='A';
+  f.h.state.photosList=[photo];
+  f.h.state.activePhoto=photo;
+  const dispatcher=createDomainDispatcher(f.h.captured.domain);
+  dispatcher.refreshSnapshot();
+  const response=await fetch(f.baseUrl+'/api/state');
+  assert.equal(response.status,200);
+  const body=await response.json();
+  assert.equal(Object.hasOwn(body,'activePhoto'),false);
+  assert.equal(Object.hasOwn(body,'activeSecondPhoto'),false);
+  assert.equal(body.currentFrame.primary.url,photo.url);
+  assert.equal(body.currentFrame.primary.rating,8);
+  assert.equal(Object.hasOwn(body.currentFrame.primary,'googleBaseUrl'),false);
+  assert.equal(f.h.state.activePhoto.googleBaseUrl,'SYNTHETIC_PRIVATE');
+}));
