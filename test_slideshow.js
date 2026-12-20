@@ -60,7 +60,7 @@ function createFixtureCodec(directory, control = {}) {
   return module.exports;
 }
 
-async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, strictPhotoEdits = false, strictPoolDeletion = false, manualFeeds = false, googlePhotos = [], reviewFixture = null, observeActivePhoto = false, emptyPlayback = false, compactSnapshots = false, batchUndoEnabled = false, collectionLoadFailed = false, slideshowInterval = INTERVAL } = {}) {
+async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, strictPhotoEdits = false, strictPoolDeletion = false, manualFeeds = false, googlePhotos = [], reviewFixture = null, observeActivePhoto = false, emptyPlayback = false, batchUndoEnabled = false, collectionLoadFailed = false, slideshowInterval = INTERVAL } = {}) {
   const app = express();
   const recoveryControl = { hold:false, started:false, completed:0, release:null };
   const server = http.createServer(app);
@@ -93,9 +93,9 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     autoLocation: false, manualLocation: {}, screensaverActive, splitSeed: 1
   };
   const collections = { [category]: photos.map(row => ({ ...row })) };
-  const statePublisher = compactSnapshots ? require('./server/statePublisher.js').createStatePublisher({
+  const statePublisher = require('./server/statePublisher.js').createStatePublisher({
     io, readSnapshot:()=>require('./server/domain/snapshot.js').publicSnapshot(state)
-  }) : null;
+  });
   const commentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-browser-comments-'));
   const commentPath = path.join(commentDir, 'collections.json');
   fs.writeFileSync(commentPath, JSON.stringify({ feeds: collections }));
@@ -138,7 +138,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     googleProxy:Boolean(require('./server/services/googlePhotosCache.js').getGooglePhotoMediaItemId(url))});
   const dispatcher = createDomainDispatcher({
     state, collections, io,
-    ...(statePublisher ? {publishSnapshot:statePublisher.broadcast} : {}),
+    publishSnapshot:statePublisher.broadcast,
     ...(manualFeeds || collectionLoadFailed ? {getRuntimeContext:options=>({collectionLoadFailed,
       ...(manualFeeds ? {externalCollections:manualExternal(options)} : {})})} : {}),
     commitPhotoCuration: payload => fixtureCodec.commitPhotoCuration(curationOptions(payload.url),payload),
@@ -155,20 +155,6 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     persistEnvVars: entries => persistence.env.push(structuredClone(entries))
   });
   const timerFailure = { next: false, partialBroadcast: false };
-  if (statePublisher) {
-    const originalTo=io.to.bind(io);
-    io.to=(...args)=>{
-      const operator=originalTo(...args), emit=operator.emit.bind(operator);
-      operator.emit=(event,...values)=>{
-        const result=emit(event,...values);
-        if(event==='state-sync' && timerFailure.partialBroadcast){
-          timerFailure.partialBroadcast=false; throw new Error('fixture partial broadcast failure');
-        }
-        return result;
-      };
-      return operator;
-    };
-  }
   const originalEmit = io.emit.bind(io);
   io.emit = (event, ...args) => {
     const result = originalEmit(event, ...args);
@@ -280,7 +266,11 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     try {
       events.push({ event: 'patch-state', payload: req.body });
       await dispatch(decodeStatePatchCommand(req.body));
-      res.json(dispatcher.refreshSnapshot());
+      dispatcher.refreshSnapshot();
+      res.json(require('./server/domain/snapshot.js').publicSnapshot({
+        ...state, currentFrame:state.currentFrame || null, config:state.config || null,
+        runtime:state.runtime || null, library:state.library || null, playback:state.playback || null
+      }));
     } catch (error) {
       next(error);
     }
@@ -309,7 +299,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     }
   }) : dispatch;
   routeModule.exports({ app, state, collections, io, port: 0, dispatchCommand: remoteDispatch,
-    ...(statePublisher ? {statePublisher,broadcastStateSync:dispatcher.broadcastStateSync} : {}),
+    statePublisher,broadcastStateSync:dispatcher.broadcastStateSync,
     ...(reviewFixture ? {withManualReferenceInventory:reviewFixture.inventory,readPhotoCommentForReview:reviewFixture.comment,
       readPhotoCommentKeysForReview:reviewFixture.keys,readLocalGoogleIdsForReview:reviewFixture.localIds,readGoogleForReview:reviewFixture.google} : {}),
     ...(manualFeeds ? {getExternalCollections:()=>manualExternal(),
@@ -322,7 +312,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
       return require('./server/runtime/occurrencePublication.js').publishOccurrenceCuration({
         state,collections,context:{externalCollections:{external:curationExternal}},request,
         commit:payload=>fixtureCodec.commitOccurrenceCuration({...curationOptions(payload.url),savedExpected},payload),
-        emit:(event,payload)=>event === 'state-sync' && statePublisher ? statePublisher.broadcast(payload) : io.emit(event,payload),env:{rng:()=>0.5}
+        emit:(event,payload)=>event === 'state-sync' ? statePublisher.broadcast(payload) : io.emit(event,payload),env:{rng:()=>0.5}
       });
     },
     readPhotoCuration:(url,recovery = false) => fixtureCodec.readPhotoCuration({...curationOptions(url),url,recovery}).current,
@@ -368,7 +358,8 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
         if (command) void dispatch(command).catch(error => errors.push(error));
       });
     });
-    if (!holdInitialSync) dispatcher.broadcastStateSync();
+    socket.on('request-state-sync', request => { if (!holdInitialSync) statePublisher.send(socket,request); });
+    if (!holdInitialSync) { dispatcher.refreshSnapshot(); statePublisher.connect(socket); }
   });
   if (observeActivePhoto) {
     // Match the application composition: normalize the first snapshot before connecting.
@@ -377,7 +368,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     compileFunction(fs.readFileSync(socketsPath, 'utf8'), ['module', 'require', 'console'], {filename:socketsPath})(sockets,
       name => name === './services/system.js'
         ? {} : nativeRequire(name), {log(){},warn(){},error:(...args)=>errors.push(args)});
-    sockets.exports({io,state,collections,...(statePublisher ? {statePublisher} : {}),dispatchCommand:command=>{
+    sockets.exports({io,state,collections,statePublisher,dispatchCommand:command=>{
       if (command.type === 'set-active-photo') events.push({event:'set-active-photo',payload:{url:command.payload.url}});
       return dispatch(command);
     },broadcastStateSync:dispatcher.broadcastStateSync,getLocalIpAddresses:()=>[],port:0,
@@ -4345,7 +4336,10 @@ async function runRemoteSettingsReceiptOrdering(browser) {
       const listenerCount=await remote.evaluate(()=>{
         window.__settingsSnapshotRequests=0;window.__settingsSnapshotReplies=0;
         window.__socket.onAnyOutgoing(event=>{if(event==='request-state-sync')window.__settingsSnapshotRequests++;});
-        window.__socket.on('state-sync',()=>window.__settingsSnapshotReplies++);
+        window.__socket.on('state-sync',value=>{
+          window.__settingsSnapshotReplies++;
+          if (typeof value?.photoListRevision==='string') window.__settingsListRevision=value.photoListRevision;
+        });
         return window.__socket.listeners('state-sync').length;
       });
       const align=remote.getByRole('switch',{name:'Align with Time of Day',exact:true});
@@ -4407,7 +4401,7 @@ async function runRemoteSettingsReceiptOrdering(browser) {
       await expect.poll(()=>remote.evaluate(()=>window.__socket.connected)).toBe(true);
       await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(false);
       await remote.getByRole('button',{name:'Dismiss settings notice'}).click();
-      // A rejected sync and a photo hint are not an accepted newer settings snapshot.
+      // A malformed sync pauses photo hints until a full current snapshot is read.
       fixture.state.alignTimeOfDay=false;
       fixture.broadcastStateSync();
       await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(false);
@@ -4423,14 +4417,20 @@ async function runRemoteSettingsReceiptOrdering(browser) {
       await align.click();
       await expect.poll(()=>Boolean(release)).toBe(true);
       assert.equal(held.body.alignTimeOfDay,true,'the no-op receipt confirms the server value');
+      const writesBeforeRecovery=writes;
       fixture.emitJob('state-sync',{});
+      await expect(remote.getByText('Waiting for the current photo update.',{exact:false})).toBeVisible();
       fixture.emitJob('photo-update',{...photo('b'),rating:9});
-      await expect.poll(()=>remote.evaluate(()=>window.__state?.activePhoto?.rating)).toBe(9);
+      assert.equal(await remote.evaluate(()=>window.__state?.activePhoto?.rating),10,'a hint cannot change the retained frame while recovery is pending');
       assert.equal(await remote.evaluate(()=>window.__state?.alignTimeOfDay),false);
       release();release=null;
       await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(true);
+      await remote.clock.fastForward(1200);
+      const readsAfterMalformed=2;
+      await expect.poll(()=>remote.evaluate(()=>window.__settingsSnapshotRequests)).toBe(readsAfterMalformed);
+      await expect(remote.getByText('Waiting for the current photo update.',{exact:false})).toHaveCount(0);
+      assert.equal(writes,writesBeforeRecovery,'malformed snapshot recovery does not replay a setting');
       await expect.poll(()=>remote.evaluate(()=>window.__socket.listeners('state-sync').length)).toBe(listenerCount);
-      assert.equal(await remote.evaluate(()=>window.__settingsSnapshotRequests),1,'ignored sync and photo hint need no extra read');
       await remote.unroute('**/api/state');
       // A normal matching receipt does not need another full snapshot.
       fixture.state.alignTimeOfDay=false;
@@ -4439,12 +4439,14 @@ async function runRemoteSettingsReceiptOrdering(browser) {
       await align.click();
       await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(true);
       await expect.poll(()=>remote.evaluate(()=>window.__socket.listeners('state-sync').length)).toBe(listenerCount);
-      assert.equal(await remote.evaluate(()=>window.__settingsSnapshotRequests),1,'matching sync and receipt need no extra read');
+      assert.equal(await remote.evaluate(()=>window.__settingsSnapshotRequests),readsAfterMalformed,'matching sync and receipt need no extra read');
       // An earlier socket snapshot can itself arrive after a newer no-op receipt was built.
       fixture.state.alignTimeOfDay=false;
       fixture.broadcastStateSync();
       await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(false);
-      const older=await remote.evaluate(()=>({...window.__state,__fixtureSnapshotMarker:'older'}));
+      const older=await remote.evaluate(()=>({...window.__state,photoListRevision:window.__settingsListRevision,
+        widgets:{...window.__state.widgets,__fixtureSnapshotMarker:'older'}}));
+      assert.equal(typeof older.photoListRevision,'string','the delayed packet uses the current socket protocol');
       fixture.state.alignTimeOfDay=true;
       held=null;
       await remote.route('**/api/state',async route=>{
@@ -4458,9 +4460,9 @@ async function runRemoteSettingsReceiptOrdering(browser) {
       await expect.poll(()=>Boolean(release)).toBe(true);
       assert.equal(held.body.alignTimeOfDay,true,'the later no-op response confirms the server value');
       fixture.emitJob('state-sync',older);
-      await expect.poll(()=>remote.evaluate(()=>window.__state?.__fixtureSnapshotMarker)).toBe('older');
+      await expect.poll(()=>remote.evaluate(()=>window.__state?.widgets?.__fixtureSnapshotMarker)).toBe('older');
       release();release=null;
-      await expect.poll(()=>remote.evaluate(()=>window.__settingsSnapshotRequests)).toBe(2);
+      await expect.poll(()=>remote.evaluate(()=>window.__settingsSnapshotRequests)).toBe(readsAfterMalformed+1);
       await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(true);
       await expect.poll(()=>remote.evaluate(()=>window.__socket.listeners('state-sync').length)).toBe(listenerCount);
       await expect(remote.getByRole('alert').filter({hasText:'latest value could not be confirmed'})).toBeVisible();
@@ -4502,7 +4504,7 @@ async function runRemoteSettingsReceiptOrdering(browser) {
         'overlapping disconnected settings receipts keep the current photo');
       assert.equal(pending.length,4,'settings saves are never automatically replayed');
       assert.equal(writes,9,'each deliberate settings action sends exactly one write');
-      assert.equal(await remote.evaluate(()=>window.__settingsSnapshotRequests),2,'disconnected saves do not queue reads');
+      assert.equal(await remote.evaluate(()=>window.__settingsSnapshotRequests),readsAfterMalformed+1,'disconnected saves do not queue reads');
       const overlapNotice=remote.getByRole('alert').filter({hasText:'latest value could not be confirmed'});
       if (await overlapNotice.count()) await remote.getByRole('button',{name:'Dismiss settings notice'}).click();
 
@@ -8854,16 +8856,16 @@ async function runMixedManualFeedCreation(browser) {
       await heldPreview.route.abort().catch(()=>{});
       await remote.unroute('**/api/admin/manual-feeds/preview',holdPreview);
 
-      const legacyPreview = async route => {
+      const incompletePreview = async route => {
         const response=await route.fetch(), data=await response.json(), parts=data.revision.split('.');
         if (parts.length === 3) data.revision=parts.slice(0,-1).join('.');
         await route.fulfill({response,json:data});
       };
-      await remote.route('**/api/admin/manual-feeds/preview',legacyPreview);
+      await remote.route('**/api/admin/manual-feeds/preview',incompletePreview);
       await prepare.click();
-      await expect(creator.getByRole('alert')).toContainText('backend cannot guard Google source changes');
+      await expect(creator.getByRole('alert')).toContainText('Local preparation or preview was not confirmed');
       assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,0);
-      await remote.unroute('**/api/admin/manual-feeds/preview',legacyPreview);
+      await remote.unroute('**/api/admin/manual-feeds/preview',incompletePreview);
       await prepare.click();
       await expect(creator.getByRole('status')).toContainText('4 selected');
       await expect(creator).toContainText('Matching IDs or URLs do not prove the earlier photo or account.');
@@ -15854,20 +15856,23 @@ async function runRemoteConsentGuardProbe(browser) {
     assert.equal(fixture.state.allowOpenAiFallback, false, 'stale revoke must not bypass its precondition');
     assert.equal(requests, 1);
   }, landscapePhotos(), {actualStateRoute:true});
-  // Legacy snapshots and disconnected/reconnecting clients must fail closed.
+  // Malformed updates and disconnected/reconnecting clients must fail closed.
   await withFixture(browser, async ({fixture, page}) => {
     let writes = 0;
     page.on('request', req => { if (req.method() === 'PATCH' && new URL(req.url()).pathname === '/api/vision/fallback-consent') writes++; });
     fixture.state.allowOpenAiFallback = true;
     const revision = fixture.state.fallbackConsentRevision;
-    fixture.state.fallbackConsentRevision = undefined;
     await page.goto(fixture.url + '/?mode=remote');
     await page.getByRole('button', {name:'System', exact:true}).click();
     const control = page.getByRole('switch', {name:'Allow Fallback API', exact:true});
+    await expect(control).toBeEnabled();
+    fixture.state.fallbackConsentRevision = undefined;
+    fixture.broadcastStateSync();
     await expect(control).toBeDisabled();
     await expect(page.getByText(/Unavailable until connected and settings are refreshed/)).toBeVisible();
     fixture.state.fallbackConsentRevision = revision;
     fixture.broadcastStateSync();
+    await page.clock.fastForward(1200);
     await expect(control).toBeEnabled();
     await page.evaluate(() => window.__socket.disconnect());
     await expect(control).toBeDisabled();
@@ -15877,10 +15882,16 @@ async function runRemoteConsentGuardProbe(browser) {
     await page.evaluate(() => window.__socket.connect());
     await expect.poll(() => page.evaluate(() => window.__socket.connected)).toBe(true);
     await expect(control).toBeDisabled();
+    await page.evaluate(() => {
+      window.__reconnectSnapshots = 0;
+      window.__socket.on('state-sync', () => { window.__reconnectSnapshots++; });
+    });
     fixture.holdInitialSync(false);
     fixture.broadcastStateSync();
+    await expect.poll(() => page.evaluate(() => window.__reconnectSnapshots)).toBeGreaterThan(0);
+    await page.clock.fastForward(1200);
     await expect(control).toBeEnabled();
-    assert.equal(writes, 0, 'offline and legacy states must not trigger writes');
+    assert.equal(writes, 0, 'offline and malformed states must not trigger writes');
   }, landscapePhotos(), {actualStateRoute:true});
   // The shared owner keeps uncertainty across an in-app Remote-to-Dashboard mode switch.
   await withFixture(browser, async ({fixture, page}) => {
@@ -16455,7 +16466,7 @@ async function main() {
         await expect.poll(()=>page.evaluate(()=>window.__compactScale.some(row=>row.hasList && row.changed))).toBe(true);
         await expect.poll(()=>page.evaluate(url=>window.__state.photosList.find(photo=>photo.url===url)?.rating,photos[1].url)).toBe(6);
         console.log('SYNTHETIC COMPACT SCALE:',JSON.stringify(measured));
-      },photos,{observeActivePhoto:true,compactSnapshots:true});
+      },photos,{observeActivePhoto:true});
       console.log('PASS: large compact snapshot preserves changed-list behavior');
       return;
     }
@@ -16524,6 +16535,7 @@ async function main() {
             window.__socket.onAnyOutgoing(event=>{if(event==='request-state-sync')window.__compactSettingsRequests++;});
             window.__socket.on('state-sync',value=>window.__compactRemote.push({
               compact:value?.photoListUnchanged===true,hasList:Array.isArray(value?.photosList),
+              alignTimeOfDay:value?.alignTimeOfDay,
               changed:value?.photosList?.some(photo=>photo.url==='/fixtures/c.svg' && photo.rating===6)
             }));
           });
@@ -16541,7 +16553,9 @@ async function main() {
           });
           await remote.getByRole('switch',{name:'Align with Time of Day',exact:true}).click();
           await expect.poll(()=>Boolean(releaseSettings)).toBe(true);
+          const beforeOverride=await remote.evaluate(()=>window.__compactRemote.length);
           fixture.state.alignTimeOfDay=false; fixture.broadcastStateSync();
+          await expect.poll(()=>remote.evaluate(n=>window.__compactRemote.slice(n).some(row=>row.alignTimeOfDay===false),beforeOverride)).toBe(true);
           await expect.poll(()=>remote.evaluate(()=>window.__state.alignTimeOfDay)).toBe(false);
           releaseSettings(); releaseSettings=null;
           await expect.poll(()=>remote.evaluate(()=>window.__compactSettingsRequests)).toBe(1);
@@ -16584,10 +16598,10 @@ async function main() {
         const beforeTimer=fixture.count('next-photo');
         await page.clock.fastForward(INTERVAL);
         await expect.poll(() => fixture.count('next-photo')).toBe(beforeTimer+1);
-      }, landscapePhotos(), {observeActivePhoto:true,compactSnapshots:true});
+      }, landscapePhotos(), {observeActivePhoto:true});
       console.log('PASS: compact state applies and recovers a mismatched list without replay');
       for (const [name,run,photos] of cases.slice(0,3)) {
-        await withFixture(browser,run,photos,{observeActivePhoto:true,compactSnapshots:true});
+        await withFixture(browser,run,photos,{observeActivePhoto:true});
         console.log(`PASS: compact ${name}`);
       }
       return;
