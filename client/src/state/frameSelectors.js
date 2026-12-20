@@ -43,8 +43,7 @@ export const hasRequiredViewSnapshot = value => typeof value?.theme === 'string'
  */
 
 /**
- * The client accepts the server snapshot plus a small set of legacy aliases
- * while the REST and Socket.IO envelopes converge on the same frame shape.
+ * Current snapshots carry a canonical frame and current flat aliases.
  *
  * @typedef {Record<string, unknown> & {
  *   activePhoto?: ClientPhoto|null,
@@ -59,62 +58,30 @@ export const hasRequiredViewSnapshot = value => typeof value?.theme === 'string'
 
 /** @typedef {'primary'|'secondary'} PhotoEventSide */
 
-/** @param {ClientSnapshot} snapshot @returns {ClientFrame} */
-function buildFallbackFrame(snapshot) {
-  const categories = getSelectedCategories(snapshot);
-  const primary = snapshot?.activePhoto || null;
-  const secondary = snapshot?.activeSecondPhoto || null;
-  const layout = secondary ? 'split' : 'single';
-
-  return {
-    primary,
-    secondary,
-    layout,
-    crop: {
-      primaryPercent: primary?.cropPercent ?? null,
-      primaryPositionY: primary?.cropPositionY ?? null,
-      secondaryPercent: secondary?.cropPercent ?? snapshot?.splitCropPercent ?? 50,
-      secondaryPositionY: secondary?.cropPositionY ?? null
-    },
-    context: {
-      category: primary?.category || null,
-      categories,
-      photoCount: Array.isArray(snapshot?.photosList) ? snapshot.photosList.length : 0,
-      orientation: primary?.orientation || 'unknown',
-      splitEligible: Boolean(secondary)
-    }
-  };
-}
+// ponytail: missing state has no photo; it is not reconstructed from old aliases.
+/** @returns {ClientFrame} */
+const emptyFrame = () => ({
+  primary: null, secondary: null, layout: 'single',
+  crop: { primaryPercent: null, primaryPositionY: null, secondaryPercent: 50, secondaryPositionY: null },
+  context: { category: null, categories: [], photoCount: 0, orientation: 'unknown', splitEligible: false }
+});
 
 /**
- * Normalize a legacy or canonical client snapshot into the shared frame
+ * Normalize a current client snapshot into the shared frame
  * vocabulary without mutating the input value.
  *
  * @param {ClientSnapshot|null|undefined} snapshot
  * @returns {ClientSnapshot|null|undefined}
  */
 export function normalizeSnapshot(snapshot) {
-  if (!snapshot) {
-    return snapshot;
-  }
+  if (!snapshot?.currentFrame) return snapshot;
 
   const selectedCategories = getSelectedCategories(snapshot);
   const currentCategory = serializeCategorySelection(selectedCategories);
-  const currentFrame = snapshot.currentFrame
-    ? {
-        ...snapshot.currentFrame,
-        context: {
-          ...snapshot.currentFrame.context,
-          categories: selectedCategories
-        }
-      }
-    : buildFallbackFrame({
-        ...snapshot,
-        currentCategory,
-        playback: snapshot.playback
-          ? { ...snapshot.playback, selectedCategories }
-          : snapshot.playback
-      });
+  const currentFrame = {
+    ...snapshot.currentFrame,
+    context: { ...snapshot.currentFrame.context, categories: selectedCategories }
+  };
 
   return {
     ...snapshot,
@@ -123,8 +90,8 @@ export function normalizeSnapshot(snapshot) {
       ? { ...snapshot.playback, selectedCategories }
       : snapshot.playback,
     currentFrame,
-    activePhoto: currentFrame.primary || snapshot.activePhoto || null,
-    activeSecondPhoto: currentFrame.secondary || snapshot.activeSecondPhoto || null
+    activePhoto: currentFrame.primary ?? null,
+    activeSecondPhoto: currentFrame.secondary ?? null
   };
 }
 
@@ -188,13 +155,11 @@ export function decodeCompactSnapshot(cache, packet) {
  * @returns {ClientSnapshot|null|undefined}
  */
 export function applyPhotoUpdate(snapshot, photo) {
-  if (!snapshot) return snapshot;
+  if (!snapshot?.currentFrame) return snapshot;
   return normalizeSnapshot({
     ...snapshot,
     activePhoto: photo,
-    currentFrame: snapshot.currentFrame
-      ? { ...snapshot.currentFrame, primary: photo }
-      : snapshot.currentFrame
+    currentFrame: { ...snapshot.currentFrame, primary: photo }
   });
 }
 
@@ -207,7 +172,7 @@ export function applyPhotoUpdate(snapshot, photo) {
  * @returns {ClientSnapshot|null|undefined}
  */
 export function patchPhotoInSnapshot(snapshot, url, patch) {
-  if (!snapshot || !url || !patch || typeof patch !== 'object') {
+  if (!snapshot?.currentFrame || !url || !patch || typeof patch !== 'object') {
     return snapshot;
   }
 
@@ -300,7 +265,7 @@ export function snapshotHasPhotoPatch(snapshot, url, patch) {
 
 /** @param {ClientSnapshot|null|undefined} state @returns {ClientFrame} */
 export function getCurrentFrame(state) {
-  return state?.currentFrame || buildFallbackFrame(state || /** @type {ClientSnapshot} */ ({}));
+  return state?.currentFrame || emptyFrame();
 }
 
 /**

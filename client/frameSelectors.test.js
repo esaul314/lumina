@@ -151,3 +151,30 @@ test('complete current snapshot receipts reject partial state', async () => {
   }
   assert.deepEqual(valid, original, 'decoding must not mutate the receipt');
 });
+
+test('missing canonical frame stays empty instead of reviving old photo aliases', async () => {
+  const { getCurrentFrame, normalizeSnapshot, applyPhotoUpdate, patchPhotoInSnapshot } = await import('./src/state/frameSelectors.js');
+  const photo={url:'synthetic:old',rating:4};
+  const partial={activePhoto:photo,activeSecondPhoto:photo,currentCategory:'Old',photosList:[photo]};
+  const empty=getCurrentFrame(partial);
+  assert.equal(empty.primary,null);assert.equal(empty.secondary,null);assert.equal(empty.layout,'single');
+  assert.deepEqual(empty.context.categories,[]);
+  assert.equal(getCurrentFrame(null).primary,null,'uninitialized startup still has a neutral frame');
+  assert.equal(normalizeSnapshot(partial).currentFrame,undefined,'an incomplete state is not promoted into a current frame');
+  assert.strictEqual(applyPhotoUpdate(partial,{url:'synthetic:new'}),partial);
+  assert.strictEqual(patchPhotoInSnapshot(partial,photo.url,{rating:8}),partial);
+});
+
+test('canonical empty frame does not revive stale active-photo aliases', async () => {
+  const { readCompleteSnapshot, getFramePhoto } = await import('./src/state/frameSelectors.js');
+  const stale={url:'synthetic:old'};
+  const input={allowOpenAiFallback:false,theme:'fixture',widgets:{},photosList:[],slideshowRevision:'current',
+    fallbackConsentRevision:'00000000-0000-0000-0000-000000000000:1',
+    activePhoto:stale,activeSecondPhoto:stale,
+    currentFrame:{layout:'single',primary:null,secondary:null,crop:{},context:{categories:[]}}};
+  const result=readCompleteSnapshot(input);
+  assert.ok(result);
+  assert.equal(result.activePhoto,null);assert.equal(result.activeSecondPhoto,null);
+  assert.equal(getFramePhoto(result),null);
+  assert.equal(input.activePhoto,stale,'normalization does not mutate the incoming observation');
+});

@@ -6,7 +6,7 @@ export function useActivePhotoSync(state, remoteDimensionsCache, remoteOrientati
 
   useEffect(() => {
     const frame = getCurrentFrame(state);
-    const activePhoto = frame.primary || state.activePhoto;
+    const activePhoto = frame.primary;
     const frameOrientation = getFrameOrientation(state);
     let active = true;
     if (!activePhoto) {
