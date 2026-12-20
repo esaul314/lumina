@@ -1447,3 +1447,75 @@ test('canonical collection JSON avoids the managed safety scan without weakening
   assert.throws(()=>serialize(Buffer.from([123,255,125]),{},{}),{code:'UNSAFE_COLLECTIONS_DOCUMENT'});
   assert.equal(visits,before,'invalid UTF-8 is refused before the parser');
 });
+
+test('local curation refuses changed or malformed references without touching the saved file',t=>{
+  const previous=process.env.NODE_ENV;delete process.env.NODE_ENV;
+  t.after(()=>{if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-curation-reference-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json'),url='fixture:reference';
+  const row={url,rating:4,loved:false,localReferenceId:'source-a'};
+  const original={Fixture:[row]},next={Fixture:[{...row,localReferenceId:'source-b'}]};
+  const {readPhotoCuration,commitPhotoCuration}=require('./collectionsCodec.js');
+  const saved=feeds=>JSON.stringify({feeds,privatePhotoComments:{entries:{fixture:'private note'}}});
+  fs.writeFileSync(jsonPath,saved(original));
+  const before=readPhotoCuration({jsonPath,url,collections:original}).current;
+  fs.writeFileSync(jsonPath,saved(next));const changed=fs.readFileSync(jsonPath,'utf8');
+  const request=patch=>({url,patch,expected:before.expected,capability:before.capability});
+  assert.equal(commitPhotoCuration({jsonPath,collections:next},request({rating:8})).conflict,true);
+  assert.equal(commitPhotoCuration({jsonPath,collections:next},request({rating:4})).conflict,true);
+  assert.equal(commitPhotoCuration({jsonPath,collections:original},request({rating:8})).conflict,true);
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),changed);
+  const fresh=readPhotoCuration({jsonPath,url,collections:next}).current;
+  assert.equal(commitPhotoCuration({jsonPath,collections:next},{...request({rating:8}),expected:fresh.expected}).occurrences[0].savedScore,8);
+  const committed=JSON.parse(fs.readFileSync(jsonPath,'utf8'));
+  assert.equal(committed.feeds.Fixture[0].localReferenceId,'source-b');
+  assert.equal(committed.privatePhotoComments.entries.fixture,'private note');
+  const invalid={Fixture:[{...row,localReferenceId:null}]};
+  fs.writeFileSync(jsonPath,saved(invalid));const invalidBytes=fs.readFileSync(jsonPath,'utf8');
+  const observed=readPhotoCuration({jsonPath,url,collections:invalid}).current;
+  assert.equal(observed.editable,false);
+  assert.equal(commitPhotoCuration({jsonPath,collections:invalid},{...request({rating:8}),expected:observed.expected}).conflict,true);
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),invalidBytes);
+});
+
+test('reference assignment recovery rechecks the exact original safety gates after a lost acknowledgement',t=>{
+  const {assignLocalReference}=require('./collectionsCodec.js'),f=localReferenceFixture(t);
+  const {observeOccurrence,observeSavedDocument}=require('../domain/occurrenceCuration.js');
+  const feeds={A:[{url:'same',rating:4,isBroken:true}]},source=JSON.stringify({feeds});
+  const target={url:'same',pool:'A',index:0};
+  const request={...target,id:f.id,expected:observeOccurrence(feeds,target),savedExpected:observeSavedDocument(Buffer.from(source))};
+  const options={...f.options,collections:feeds,recovery:true,recoveryGeneration:'a'.repeat(64)};
+  fs.writeFileSync(f.jsonPath,source);
+  const lost={...fs,renameSync(from,to){fs.renameSync(from,to);throw new Error('lost acknowledgement');}};
+  assert.throws(()=>assignLocalReference({...options,fsImpl:lost},request),/not confirmed/);
+  const saved=fs.readFileSync(f.jsonPath,'utf8');
+  const noWrite={...fs,writeFileSync(){throw new Error('must not rewrite');}};
+  const result=assignLocalReference({...options,fsImpl:noWrite},request);
+  assert.equal(result.status,'confirmed');
+  assert.equal(result.collections.A[0].localReferenceId,f.id);
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),saved);
+
+  const unsafe='{"extra":{"x":1,"x":2},"feeds":{"A":[{"url":"same","rating":4}]}}';
+  const unsafeFeeds=JSON.parse(unsafe).feeds;
+  const unsafeRequest={...request,expected:observeOccurrence(unsafeFeeds,target),savedExpected:observeSavedDocument(Buffer.from(unsafe))};
+  const apparent=unsafe.replace('"rating":4}',`"rating":4,"localReferenceId": "${f.id}"}`);
+  fs.writeFileSync(f.jsonPath,apparent);
+  assert.equal(assignLocalReference({...options,collections:unsafeFeeds,fsImpl:noWrite},unsafeRequest),null,
+    'the reconstructed original must still pass recovery JSON validation');
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),apparent);
+});
+
+test('explicit local preparation retries only the original assignment after a pre-rename failure',t=>{
+  const {prepareLocalReference}=require('./collectionsCodec.js'),f=localReferenceFixture(t);
+  const unique={...f.feeds,B:[{url:'other'}]},source=JSON.stringify({feeds:unique});
+  fs.writeFileSync(f.jsonPath,source);
+  let attempts=0;
+  const failOnce={...fs,renameSync(from,to){attempts++;if(attempts===1)throw new Error('failure before rename');fs.renameSync(from,to);}};
+  const result=prepareLocalReference({...f.options,collections:unique,fsImpl:failOnce,
+    withLocalReferenceInventory:callback=>callback({status:'available',complete:true,ids:[]})},{url:'same',pool:'A'});
+  assert.equal(result.status,'assigned');
+  assert.equal(attempts,2);
+  assert.equal(JSON.parse(fs.readFileSync(f.jsonPath,'utf8')).feeds.A[0].localReferenceId,result.reference.id);
+  assert.equal(result.collections.A[0].localReferenceId,result.reference.id);
+});
