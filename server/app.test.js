@@ -5823,3 +5823,24 @@ test('unsafe local managed JSON keeps playback available and refuses changed met
   assert.notEqual(f.h.captured.domain.collections.A[0].isBroken,true);
   assert.equal(f.h.state.activePhoto.url,'healthy-fixture');
 },{rawText:'{"feeds":{"A":[{"url":"fixture-image","rating":8,"other":1e400},{"url":"healthy-fixture","rating":8}]}}'}));
+
+test('assembled local curation refuses a changed reference before allowing a fresh edit',()=>withBadgeFixture(async f=>{
+  const url='curated-fixture',endpoint=f.baseUrl+'/api/admin/photo-curation';
+  const read=async()=>{const response=await fetch(endpoint+'?url='+encodeURIComponent(url));assert.equal(response.status,200);return response.json();};
+  const write=async(payload)=>{const response=await fetch(endpoint,{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});return {status:response.status,body:await response.json()};};
+  const before=await read();
+  const next=f.disk();next.feeds.A[0].localReferenceId='source-b';
+  fs.writeFileSync(f.jsonPath,JSON.stringify(next));
+  f.h.captured.domain.collections.A[0].localReferenceId='source-b';
+  const saved=fs.readFileSync(f.jsonPath,'utf8');
+  const payload=patch=>({url,patch,expected:before.expected,capability:before.capability});
+  assert.equal((await write(payload({rating:8}))).status,409);
+  assert.equal((await write(payload({rating:6}))).status,409);
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),saved);
+  assert.equal(f.h.captured.domain.collections.A[0].rating,6);
+  const fresh=await read();
+  assert.equal((await write({...payload({rating:8}),expected:fresh.expected})).status,200);
+  assert.equal(f.disk().feeds.A[0].rating,8);
+  assert.equal(f.disk().feeds.A[0].localReferenceId,'source-b');
+  assert.equal(f.h.captured.domain.collections.A[0].rating,8);
+},{raw:{feeds:{A:[{url:'curated-fixture',rating:6,loved:false,localReferenceId:'source-a'}]}}}));
