@@ -44,7 +44,7 @@ const socketUrl = window.location.port === '5173'
   ? `${window.location.protocol}//${window.location.hostname}:5000`
   : window.location.origin;
 
-const socket = io(socketUrl, { autoConnect: false, auth: { compactPhotoList: 1 } });
+const socket = io(socketUrl, { autoConnect: false });
 window.__socket = socket;
 
 function App() {
@@ -179,10 +179,8 @@ function App() {
 
     socket.on('state-sync', (syncedState, request) => {
       const decoded = decodeCompactSnapshot(wireCache, syncedState);
-      const versioned = syncedState && typeof syncedState === 'object'
-        && (Object.hasOwn(syncedState, 'photoListRevision') || Object.hasOwn(syncedState, 'photoListUnchanged'));
-      if (decoded.needsRefresh || (versioned && (typeof decoded.snapshot?.allowOpenAiFallback !== 'boolean'
-        || !hasCompletePhotoSnapshot(decoded.snapshot) || !hasRequiredViewSnapshot(decoded.snapshot)))) {
+      if (decoded.needsRefresh || typeof decoded.snapshot?.allowOpenAiFallback !== 'boolean'
+        || !hasCompletePhotoSnapshot(decoded.snapshot) || !hasRequiredViewSnapshot(decoded.snapshot)) {
         wireCache = null;
         const recoveryRequest = ++nextPhotoRequest.current;
         setSnapshot(previous => previous.compactRecovery
