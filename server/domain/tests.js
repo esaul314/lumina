@@ -7,8 +7,6 @@ const path = require('path');
 const { runInNewContext } = require('vm');
 const {
   SOCKET_COMMAND_LISTENER_SPECS,
-  SOCKET_DURABLE_COMMAND_SPECS,
-  SOCKET_STATE_PATCH_SPECS,
   REST_ADMIN_SECRET_ROUTE_SPECS,
   REST_ASYNC_JOB_ROUTE_SPECS,
   REST_ADVANCE_PHOTO_ROUTE_SPECS,
@@ -83,8 +81,7 @@ const {
 } = require('./snapshot.js');
 const { createEventEmitter, createTypedHandlerInvoker } = require('./dispatch.js');
 
-const findSocketStatePatchDecode = (event) => SOCKET_STATE_PATCH_SPECS.find((spec) => spec.event === event)?.decode ?? null;
-const findSocketCommandSpec = (event) => SOCKET_DURABLE_COMMAND_SPECS.find((spec) => spec.event === event) ?? null;
+const findSocketCommandSpec = (event) => SOCKET_COMMAND_LISTENER_SPECS.find((spec) => spec.event === event) ?? null;
 const findSocketListenerSpec = (event) => SOCKET_COMMAND_LISTENER_SPECS.find((spec) => spec.event === event) ?? null;
 const findRestAdminSecretRouteSpec = (path) => REST_ADMIN_SECRET_ROUTE_SPECS.find((spec) => spec.path === path) ?? null;
 const findRestAsyncJobRouteSpec = (path) => REST_ASYNC_JOB_ROUTE_SPECS.find((spec) => spec.path === path) ?? null;
@@ -428,18 +425,7 @@ function runDomainTests({ logSuite, assertTest }) {
     assert.strictEqual(state.config.allowOpenAiFallback, false);
   });
 
-  assertTest('legacy fallback consent toggle coerces inputs before patching', () => {
-    const decode = findSocketStatePatchDecode('toggle-allow-openai-fallback');
-    const state = createState();
-    const env = { now: new Date(0), rng: () => 0 };
-    [null, 0, false, '', undefined, 'false', {}].forEach((value) => {
-      const command = decode(value);
-      assert.deepStrictEqual(command, { type: 'patch-state', payload: { allowOpenAiFallback: Boolean(value) } });
-      const result = reduceDomainCommand(state, command, env);
-      assert.strictEqual(result.nextState.config.allowOpenAiFallback, Boolean(value));
-      assert.strictEqual(result.nextState === state, !value);
-    });
-  });
+
 
   assertTest('weather alignment preserves raw patches and uses truthiness at compatibility boundaries', () => {
     const state = createState();
@@ -923,33 +909,7 @@ function runDomainTests({ logSuite, assertTest }) {
     assert.strictEqual(decodePhotoMetadataCommand({ url: 'p', orientation: 'unknown' }), null);
   });
 
-  assertTest('boolean field patches preserve direct and partial curry behavior', () => {
-    const build = commands.buildBooleanFieldPatch;
-    const values = [undefined, null, false, 0, '', true, 1, 'false', Object.freeze({})];
-    values.forEach((value) => {
-      const expected = { enabled: Boolean(value) };
-      assert.deepStrictEqual(build('enabled', value), expected);
-      assert.deepStrictEqual(build()('enabled')()(value, 'ignored'), expected);
-      assert.notStrictEqual(build('enabled', value), build('enabled', value));
-    });
-    assert.deepStrictEqual(build(undefined, true), { undefined: true });
-    assert.deepStrictEqual(build(7, false, 'ignored'), { 7: false });
-    const key = Symbol('field');
-    assert.deepStrictEqual(build(key)(true), { [key]: true });
-  });
 
-  assertTest('boolean field patches retain native property-key coercion and errors', () => {
-    const build = commands.buildBooleanFieldPatch;
-    const calls = [];
-    const key = { [Symbol.toPrimitive]: (hint) => { calls.push(hint); return 'enabled'; } };
-    const partial = build(key);
-    assert.deepStrictEqual(calls, []);
-    assert.deepStrictEqual(partial(true), { enabled: true });
-    assert.deepStrictEqual(calls, ['string']);
-    const failure = new Error('key coercion');
-    assert.throws(() => build({ [Symbol.toPrimitive]: () => { throw failure; } }, true), (error) => error === failure);
-    assert.throws(() => build({ [Symbol.toPrimitive]: () => ({}) }, true), TypeError);
-  });
 
   assertTest('state patch decoder accepts non-array objects without requiring a plain prototype', () => {
     const inherited = Object.create({ theme: 'inherited', autoLocation: 1 });
@@ -3400,7 +3360,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
   });
 
   assertTest('obsolete widget socket is absent and REST state patch retains location decoding', () => {
-    assert.strictEqual(findSocketStatePatchDecode('toggle-widget'), null);
+    assert.strictEqual(findSocketListenerSpec('toggle-widget'), null);
     assert.deepStrictEqual(decodeStatePatchCommand({ manualLocation: {
       lat: '45.50',
       lon: '-73.57',
@@ -3422,7 +3382,7 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
   });
 
   assertTest('shared durable socket command specs centralize current event decoding', () => {
-    assert.strictEqual(findSocketStatePatchDecode('change-night-percentage'), null);
+    assert.strictEqual(findSocketListenerSpec('change-night-percentage'), null);
     assert.strictEqual(findSocketCommandSpec('change-category'), null);
     assert.strictEqual(findSocketCommandSpec('next-photo'), null);
     assert.strictEqual(findSocketCommandSpec('mark-photo-broken'), null);
@@ -3440,14 +3400,10 @@ navigationRouteFixture[navigationDecoderKeyFixture] = 7;
     });
   });
 
-  assertTest('shared socket listener specs collapse registration families onto one declarative table', () => {
+  assertTest('shared socket listener specs expose only the current metadata event', () => {
     const listenerEvents = SOCKET_COMMAND_LISTENER_SPECS.map(({ event }) => event);
-    const expectedEvents = [
-      ...SOCKET_STATE_PATCH_SPECS,
-      ...SOCKET_DURABLE_COMMAND_SPECS
-    ].map(({ event }) => event);
-
-    assert.deepStrictEqual(listenerEvents, expectedEvents);
+    assert.deepStrictEqual(listenerEvents, ['report-photo-metadata']);
+    assert.strictEqual(findSocketListenerSpec('toggle-allow-openai-fallback'), null);
     assert.strictEqual(findSocketListenerSpec('change-theme'), null);
     assert.strictEqual(findSocketListenerSpec('change-interval'), null);
     assert.strictEqual(findSocketListenerSpec('next-photo'), null);

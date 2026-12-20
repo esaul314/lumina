@@ -720,27 +720,11 @@ async function runClientStateTests({
     assert.deepStrictEqual(missingEvents, []);
   });
 
-  const statePatchCommands = [];
-  const statePatchHarness = createSocketHarness({
-    dispatchCommand: async (command) => {
-      statePatchCommands.push(command);
-      return null;
+  assertTest('retired state-patch socket events are not registered', () => {
+    for (const event of ['change-theme', 'change-interval', 'toggle-widget', 'toggle-allow-openai-fallback']) {
+      assert.strictEqual(dispatchHarness.socketHandlers[event], undefined);
     }
-  });
-  assert.equal(statePatchHarness.socketHandlers['change-theme'], undefined);
-  assert.equal(statePatchHarness.socketHandlers['change-interval'], undefined);
-  assert.equal(statePatchHarness.socketHandlers['toggle-widget'], undefined);
-  await statePatchHarness.socketHandlers['toggle-allow-openai-fallback'](false);
-
-  assertTest('socket state-patch listener specs dispatch shared patch-state commands declaratively', () => {
-    assert.deepStrictEqual(statePatchCommands, [
-      {
-        type: 'patch-state',
-        payload: {
-          allowOpenAiFallback: false
-        }
-      }
-    ]);
+    assert.deepStrictEqual(dispatchedCommands, []);
   });
 
   const telemetryHarness = createSocketHarness({

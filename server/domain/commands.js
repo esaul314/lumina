@@ -329,30 +329,6 @@ function decodeUnguardedStatePatchCommand(payload) {
   return command;
 }
 
-const createStatePatchCommandDecoder = (buildPatch) => (payload) => {
-  const patch = buildPatch(payload);
-  return patch ? decodeUnguardedStatePatchCommand(patch) : null;
-};
-
-const createSocketStatePatchSpec = curry((event, buildPatch) => ({
-  event,
-  decode: createStatePatchCommandDecoder(buildPatch)
-}));
-
-/**
- * A completed patch has one own boolean property, but its key may be a symbol
- * or be produced by native property-key coercion. Arbitrary lookups can miss.
- * Empty calls keep waiting; arguments after the value are ignored. Coercion
- * may invoke user code and throw.
- * @typedef {Partial<Record<PropertyKey, boolean>>} BooleanFieldPatch
- * @typedef {{ (): BooleanPatchValue, (value: unknown, ...ignored: unknown[]): BooleanFieldPatch }} BooleanPatchValue
- * @typedef {{ (): BooleanPatchBuilder, (field: unknown): BooleanPatchValue, (field: unknown, value: unknown, ...ignored: unknown[]): BooleanFieldPatch }} BooleanPatchBuilder
- */
-/** @type {BooleanPatchBuilder} */
-const buildBooleanFieldPatch = curry((field, value) => ({
-  [field]: Boolean(value)
-}));
-
 const createEnvSecretCommandDecoder = curry((envKey, runtimeFlag, payload) => {
   const rawValue = payload?.token ?? payload?.value;
   if (typeof rawValue !== 'string') {
@@ -386,11 +362,6 @@ function decodeScreensaverActiveCommand(payload) {
   });
 }
 
-
-// ponytail: model and widget controls use REST; retain socket consent revocation.
-const SOCKET_STATE_PATCH_SPECS = [
-  createSocketStatePatchSpec('toggle-allow-openai-fallback', buildBooleanFieldPatch('allowOpenAiFallback'))
-];
 
 /** @type {CommandDecoder} */
 const decodeAddPoolCommand = createPoolCommandDecoder('add-pool', (name, payload) => {
@@ -585,7 +556,6 @@ const PHOTO_TRANSPORT_SPECS = [
 ];
 
 const PHOTO_PATCH_COMMAND_ROUTE_SPECS = buildPatchRouteSpecs(PHOTO_TRANSPORT_SPECS);
-const PHOTO_SOCKET_COMMAND_SPECS = buildPatchSocketSpecs(PHOTO_TRANSPORT_SPECS);
 
 const POOL_PATCH_TRANSPORT_SPECS = [
   createPatchTransportSpec({
@@ -678,9 +648,6 @@ const ADVANCE_PHOTO_TRANSPORT_SPECS = [
   })
 ];
 
-// ponytail: previous-photo navigation already uses the REST route.
-const SOCKET_DURABLE_COMMAND_SPECS = PHOTO_SOCKET_COMMAND_SPECS;
-
 const REST_ADMIN_SECRET_ROUTE_SPECS = ENV_SECRET_TRANSPORT_SPECS.map(({
   restPath,
   decode,
@@ -726,10 +693,8 @@ const REST_ADVANCE_PHOTO_ROUTE_SPECS = [...ADVANCE_PHOTO_TRANSPORT_SPECS.map(({
   notFoundMessage: ADVANCE_PHOTO_TRANSPORT_SPECS[0].notFoundMessage, notFoundStatus: 500
 })];
 
-const SOCKET_COMMAND_LISTENER_SPECS = [
-  ...SOCKET_STATE_PATCH_SPECS,
-  ...SOCKET_DURABLE_COMMAND_SPECS
-].map(spec => ({ ...spec }));
+// ponytail: the current photo socket is the existing display metadata report.
+const SOCKET_COMMAND_LISTENER_SPECS = buildPatchSocketSpecs(PHOTO_TRANSPORT_SPECS);
 
 /** Strict private-text boundary; no coercion of URLs or comment values.
  * @param {unknown} input
@@ -773,7 +738,6 @@ module.exports = {
   PHOTO_PATCH_COMMAND_ROUTE_SPECS,
   createPoolPatchCommandRouteSpecs,
   SOCKET_COMMAND_LISTENER_SPECS,
-  SOCKET_DURABLE_COMMAND_SPECS,
   decodeTumblrApiKeyCommand,
   decodeStatePatchCommand,
   decodeUnguardedStatePatchCommand,
@@ -781,8 +745,5 @@ module.exports = {
   REST_ADMIN_SECRET_ROUTE_SPECS,
   REST_ASYNC_JOB_ROUTE_SPECS,
   REST_ADVANCE_PHOTO_ROUTE_SPECS,
-  SOCKET_STATE_PATCH_SPECS,
-  STATE_PATCH_FIELDS,
-  createStatePatchCommandDecoder,
-  buildBooleanFieldPatch
+  STATE_PATCH_FIELDS
 };
