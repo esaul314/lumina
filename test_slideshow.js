@@ -2897,8 +2897,9 @@ const imageFeedsCases = [
 
 async function runPoolDeletionSafety(browser) {
   await withFixture(browser, async ({ page, fixture }) => {
-    fixture.state.searchKeywords = { Fixture: ['fixture'], Other: ['other'] };
+    fixture.state.searchKeywords = { Fixture: ['fixture'], Other: ['other'], Partial: ['partial'] };
     fixture.collections.Other = [{ url: '/fixtures/other.svg', title: 'Other' }];
+    fixture.collections.Partial = [{ url: '/fixtures/partial.svg', title: 'Partial' }];
     const remote = await page.context().newPage();
     const confirmations = []; let cancelFirst = true, deleteRequests = 0;
     remote.on('dialog', dialog => {
@@ -2906,7 +2907,12 @@ async function runPoolDeletionSafety(browser) {
       if (cancelFirst) { cancelFirst = false; return dialog.dismiss(); }
       return dialog.accept();
     });
-    let readFails = false, loseReceipt = false;
+    let readFails = false, loseReceipt = false, partialDeletes = 0;
+    await remote.route('**/api/pools/Partial', route => {
+      if (route.request().method() !== 'DELETE') return route.continue();
+      partialDeletes++;
+      return route.fulfill({status:200,json:{success:true,state:{currentCategory:'Partial'}}});
+    });
     await remote.route('**/api/pools', route => readFails
       ? route.fulfill({ status: 503, json: { error: 'fixture read failure' } }) : route.continue());
     await remote.route('**/api/pools/Fixture', async route => {
@@ -2923,6 +2929,7 @@ async function runPoolDeletionSafety(browser) {
       const remove = remote.getByRole('button', { name: 'Delete Fixture Pool', exact: true });
       const disk = fixture.readPersisted();
       disk.feeds.Other = [{ url: '/fixtures/other.svg', title: 'Other' }];
+      disk.feeds.Partial = [{ url: '/fixtures/partial.svg', title: 'Partial' }];
       disk.feeds.Fixture.push({ ...disk.feeds.Fixture[0] });
       fixture.writePersistedFixture(disk);
       await remove.click();
@@ -2955,6 +2962,15 @@ async function runPoolDeletionSafety(browser) {
       await remote.getByRole('button', { name: 'Delete Other Pool', exact: true }).click();
       await expect(remote.getByText(/Server reported .Other. deleted/)).toBeVisible();
       assert.equal(fixture.readPersisted().feeds.Other, undefined);
+      const beforePartial = await remote.evaluate(() => ({ theme:window.__state?.theme,
+        activePhoto:window.__state?.activePhoto?.url, category:window.__state?.currentCategory }));
+      await remote.getByRole('button', { name: 'Delete Partial Pool', exact: true }).click();
+      await expect(remote.getByText(/Deletion of .Partial. was not confirmed/)).toBeVisible();
+      assert.deepEqual(await remote.evaluate(() => ({ theme:window.__state?.theme,
+        activePhoto:window.__state?.activePhoto?.url, category:window.__state?.currentCategory })),beforePartial,
+        'a partial deletion receipt must not replace the current view');
+      assert.equal(partialDeletes,1,'an unconfirmed delete is not replayed');
+      assert.ok(fixture.readPersisted().feeds.Partial,'the stub must not delete fixture data');
     } finally { await remote.close(); }
   }, landscapePhotos(), { actualPoolReads: true, strictPoolDeletion: true });
   console.log('PASS: pool deletion refusal, status checks, retry and lost receipt');
@@ -4018,10 +4034,13 @@ async function runVisionModelReceiptOrdering(browser) {
     fixture.state.allowOpenAiFallback = true;
     fixture.state.visionConfig = { model: '', fallbackModel: '' };
     const remote = await page.context().newPage();
-    let release, heldResponse, immediateResponse;
+    let release, heldResponse, immediateResponse, immediateWrites = 0, immediateStatus = 200;
     await remote.route('**/api/vision/model', async route => {
       if (route.request().method() !== 'PATCH') return route.continue();
-      if (immediateResponse) return route.fulfill({ status: 200, json: immediateResponse });
+      if (immediateResponse) {
+        immediateWrites++;
+        return route.fulfill({ status: immediateStatus, json: immediateResponse });
+      }
       const response = await route.fetch();
       heldResponse = response;
       await new Promise(resolve => { release = resolve; });
@@ -4065,6 +4084,31 @@ async function runVisionModelReceiptOrdering(browser) {
         assert.equal(await remote.evaluate(() => window.__state.activePhoto.url), expectedPhoto);
         await expect(section.getByText(status, { exact: false })).toBeVisible();
       }
+      const beforePartial = await remote.evaluate(() => ({ theme:window.__state?.theme,
+        activePhoto:window.__state?.activePhoto?.url, revision:window.__state?.visionModelRevision }));
+      immediateWrites = 0;
+      immediateResponse = { visionModelRevision:'fixture-partial-revision' };
+      await primary.fill('synthetic-unconfirmed');
+      await primary.blur();
+      await expect(section.getByRole('alert')).toContainText('Save not confirmed');
+      await expect(primary).toHaveValue('synthetic-unconfirmed');
+      assert.deepEqual(await remote.evaluate(() => ({ theme:window.__state?.theme,
+        activePhoto:window.__state?.activePhoto?.url, revision:window.__state?.visionModelRevision })),beforePartial,
+        'a partial model receipt must not replace the current view');
+      assert.equal(immediateWrites,1,'an unconfirmed model write is not replayed');
+      immediateWrites = 0;
+      immediateStatus = 409;
+      immediateResponse = {state:{visionModelRevision:'fixture-partial-conflict'}};
+      await primary.focus();
+      await primary.blur();
+      await expect.poll(() => immediateWrites).toBe(1);
+      await expect(primary).toBeEnabled();
+      await expect(section.getByRole('alert')).toContainText('Save not confirmed');
+      await expect(primary).toHaveValue('synthetic-unconfirmed');
+      assert.deepEqual(await remote.evaluate(() => ({ theme:window.__state?.theme,
+        activePhoto:window.__state?.activePhoto?.url, revision:window.__state?.visionModelRevision })),beforePartial,
+        'a partial conflict snapshot must not replace the current view');
+      assert.equal(immediateWrites,1,'a conflict does not replay the model write');
     } finally {
       release?.();
       await remote.close();
@@ -4076,13 +4120,14 @@ async function runVisionModelReceiptOrdering(browser) {
 async function runRemoteExclusionReceiptOrdering(browser) {
   const fixture = await createFixture(landscapePhotos(), {actualStateRoute:true,observeActivePhoto:true});
   const context = await browser.newContext(), page = await context.newPage();
-  let release, receipt, writes = 0, closing = false;
+  let release, receipt, writes = 0, closing = false, partial = false;
   try {
     await context.route('**/*', route => new URL(route.request().url()).origin === fixture.url
       ? route.continue() : route.abort());
     await page.route('**/api/state', async route => {
       if (route.request().method() !== 'PATCH') return route.continue();
       writes++;
+      if (partial) return route.fulfill({status:200,json:{excludedKeywords:route.request().postDataJSON().excludedKeywords}});
       const response = await route.fetch();
       receipt = await response.json();
       await new Promise(resolve => { release = resolve; });
@@ -4163,6 +4208,17 @@ async function runRemoteExclusionReceiptOrdering(browser) {
     await expect.poll(()=>page.evaluate(()=>window.__state?.excludedKeywords)).toEqual(['newer-filter','offline-filter']);
     assert.equal(await page.evaluate(()=>window.__state?.activePhoto?.url),'/fixtures/c.svg');
     assert.equal(writes,3,'exclusion writes must not be replayed');
+    const beforePartial = await page.evaluate(() => ({ theme:window.__state?.theme,
+      activePhoto:window.__state?.activePhoto?.url, exclusions:window.__state?.excludedKeywords }));
+    partial = true;
+    await input.fill('partial-filter');
+    await card.getByRole('button',{name:'Add',exact:true}).click();
+    await expect(card.getByRole('alert')).toContainText('Save not confirmed');
+    await expect(input).toHaveValue('partial-filter');
+    assert.deepEqual(await page.evaluate(() => ({ theme:window.__state?.theme,
+      activePhoto:window.__state?.activePhoto?.url, exclusions:window.__state?.excludedKeywords })),beforePartial,
+      'a partial exclusion receipt must not replace the current view');
+    assert.equal(writes,4,'an unconfirmed exclusion write is not replayed');
   } finally { closing=true; release?.(); await context.close(); await fixture.close(); }
   console.log('PASS: Remote exclusion receipts preserve newer playback state');
 }
@@ -15408,6 +15464,25 @@ async function runDashboardLayoutSave(browser) {
       await expect(fit).toHaveAttribute('aria-checked','true');
       assert.equal(fixture.readPersisted().scaleMode,'contain','late HTTP receipt must not replace a newer socket observation');
     } finally {releaseOld();await page.unroute('**/api/state');}
+
+    await page.evaluate(()=>window.__socket.disconnect());
+    await expect.poll(()=>page.evaluate(()=>window.__socket.connected)).toBe(false);
+    const beforePartial = await page.evaluate(()=>({theme:window.__state?.theme,scaleMode:window.__state?.scaleMode,
+      activePhoto:window.__state?.activePhoto?.url,widgets:window.__state?.widgets}));
+    let partialWrites=0;
+    await page.route('**/api/state', route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      partialWrites++;
+      return route.fulfill({status:200,json:{scaleMode:'cover'}});
+    });
+    try {
+      await fit.click();
+      await expect(drawer.getByRole('alert')).toContainText('Save not confirmed');
+      assert.deepEqual(await page.evaluate(()=>({theme:window.__state?.theme,scaleMode:window.__state?.scaleMode,
+        activePhoto:window.__state?.activePhoto?.url,widgets:window.__state?.widgets})),beforePartial,
+        'a partial layout receipt must not replace the complete view');
+      assert.equal(partialWrites,1,'an unconfirmed layout write is not replayed');
+    } finally { await page.unroute('**/api/state'); }
     assert.equal(fixture.events.filter(e=>e.event==='change-scale-mode'||e.event==='toggle-split-portrait').length,0,'no legacy socket writes or reconnect replay');
   },landscapePhotos(),{actualStateRoute:true});
   console.log('PASS: Dashboard layout failures, duplicate preservation and explicit retry');
@@ -16090,7 +16165,8 @@ async function runHttpRemoteStartup(browser) {
       await epochPage.getByRole('button',{name:'Retry live connection',exact:true}).click();
       await expect.poll(()=>epochPage.evaluate(()=>window.__socket.connected)).toBe(true);
       await epochPage.evaluate(()=>{
-        const fake={...window.__state,allowOpenAiFallback:!window.__state.allowOpenAiFallback,
+        const fake={...window.__state,photoListRevision:'fixture-different-epoch',
+          allowOpenAiFallback:!window.__state.allowOpenAiFallback,
           fallbackConsentRevision:'00000000-0000-0000-0000-000000000000:1'};
         window.__socket.listeners('state-sync').forEach(listener=>listener(fake));
       });
@@ -16100,7 +16176,7 @@ async function runHttpRemoteStartup(browser) {
       await epochPage.evaluate(()=>{window.__socket.disconnect();window.__socket.connect();});
       await expect.poll(()=>epochPage.evaluate(()=>window.__socket.connected)).toBe(true);
       await epochPage.evaluate(()=>{
-        const sameEpoch={...window.__state};
+        const sameEpoch={...window.__state,photoListRevision:'fixture-same-epoch'};
         window.__socket.listeners('state-sync').forEach(listener=>listener(sameEpoch));
       });
       await epochPage.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));

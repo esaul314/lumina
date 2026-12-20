@@ -132,3 +132,22 @@ test('category selection preserves distinct pool names', async () => {
     assert.equal(isCategorySelected({ playback: { selectedCategories: [singular] } }, plural), false);
   }
 });
+
+test('complete current snapshot receipts reject partial state', async () => {
+  const { readCompleteSnapshot } = await import('./src/state/frameSelectors.js');
+  assert.equal(typeof readCompleteSnapshot, 'function');
+  const valid = { allowOpenAiFallback:false, theme:'fixture', widgets:{}, photosList:[],
+    slideshowRevision:'fixture', fallbackConsentRevision:'00000000-0000-0000-0000-000000000000:1',
+    activePhoto:null, activeSecondPhoto:null, currentCategory:'Fixture',
+    currentFrame:{layout:'single',primary:null,secondary:null,crop:{},context:{}} };
+  const original = structuredClone(valid);
+  assert.equal(readCompleteSnapshot(valid)?.theme, 'fixture');
+  assert.equal(readCompleteSnapshot({state:valid})?.theme, 'fixture');
+  for (const invalid of [null, {}, {state:{theme:'fixture'}},
+    {...valid,allowOpenAiFallback:'false'}, {...valid,photosList:null},
+    {...valid,fallbackConsentRevision:'bad'}, {...valid,currentFrame:{layout:'single'}},
+    {...valid,widgets:[]}]) {
+    assert.equal(readCompleteSnapshot(invalid), null);
+  }
+  assert.deepEqual(valid, original, 'decoding must not mutate the receipt');
+});
