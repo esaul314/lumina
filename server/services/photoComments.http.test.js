@@ -697,10 +697,12 @@ test('actual socket transport redacts connect, broadcast and photo-update while 
   const {Server}=require('socket.io'), {io:connectClient}=socketClient();
   const bad={url:'socket-bad',title:'Bad',rating:8},next={url:'socket-next',source:'google_photos',title:'Next',rating:8,googleBaseUrl:'SOCKET_REAL_BASE',googlePickerSessionId:'SOCKET_REAL_SESSION',googleBaseUrlFetchedAt:123,baseUrl:'SOCKET_FLAT',mediaFile:{baseUrl:'SOCKET_NESTED',mimeType:'image/jpeg'}};
   const collections={A:[bad,next]},state={currentCategory:'A',photosList:[bad,next],activePhoto:bad,widgets:{},searchKeywords:{A:['x']},feedConfigs:{},poolPolicies:{},excludedKeywords:[],manualLocation:{},visionConfig:{apiKey:'SOCKET_VISION_SECRET',fallbackApiKey:'SOCKET_FALLBACK_SECRET'},library:{externalCollections:{Google:[next]}}};
-  const server=http.createServer(),io=new Server(server,{transports:['websocket']}),dispatcher=createDomainDispatcher({state,collections,io,getRuntimeContext:()=>({externalCollections:{Google:[next]}}),persistCollections(){},persistEnvVars(){}});
+  const server=http.createServer(),io=new Server(server,{transports:['websocket']});
+  const statePublisher=require('../statePublisher.js').createStatePublisher({io,readSnapshot:()=>require('../domain/snapshot.js').publicSnapshot(state)});
+  const dispatcher=createDomainDispatcher({state,collections,io,publishSnapshot:statePublisher.broadcast,getRuntimeContext:()=>({externalCollections:{Google:[next]}}),persistCollections(){},persistEnvVars(){}});
   dispatcher.refreshSnapshot();
   assert.equal(state.library.externalCollections.Google[0].googleBaseUrl,'SOCKET_REAL_BASE');
-  sockets.exports({io,state,collections,dispatchCommand:dispatcher.dispatchCommand,broadcastStateSync:dispatcher.broadcastStateSync,getLocalIpAddresses:()=>[],port:0});
+  sockets.exports({io,state,collections,statePublisher,dispatchCommand:dispatcher.dispatchCommand,broadcastStateSync:dispatcher.broadcastStateSync,getLocalIpAddresses:()=>[],port:0});
   const received=socket=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('socket fixture timed out')),5000);socket.once('state-sync',value=>{clearTimeout(timer);resolve(value);});});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const client=connectClient(`http://127.0.0.1:${server.address().port}`,{autoConnect:false,transports:['websocket'],reconnection:false});
@@ -711,7 +713,12 @@ test('actual socket transport redacts connect, broadcast and photo-update while 
     assert.ok(!JSON.stringify(value).includes('SOCKET_REAL_BASE'));assert.ok(!JSON.stringify(value).includes('SOCKET_REAL_SESSION'));assert.ok(!JSON.stringify(value).includes('SOCKET_FALLBACK_SECRET'));
     assert.ok(!JSON.stringify(value).includes('SOCKET_FLAT'));assert.ok(!JSON.stringify(value).includes('SOCKET_NESTED'));
     nextState=received(client);dispatcher.broadcastStateSync();value=await nextState;
-    assert.ok(!JSON.stringify(value).includes('SOCKET_REAL_BASE'));assert.ok(!JSON.stringify(value).includes('SOCKET_FALLBACK_SECRET'));assert.ok(value.photosList.some(row=>row.url==='socket-next'));
+    assert.ok(!JSON.stringify(value).includes('SOCKET_REAL_BASE'));assert.ok(!JSON.stringify(value).includes('SOCKET_FALLBACK_SECRET'));
+    assert.equal(value.photoListUnchanged,true);assert.equal(Object.hasOwn(value,'photosList'),false);
+    assert.equal(Object.hasOwn(value,'library'),false);
+    nextState=received(client);client.emit('request-state-sync',1);value=await nextState;
+    assert.ok(value.photosList.some(row=>row.url==='socket-next'));
+    assert.ok(!JSON.stringify(value).includes('SOCKET_REAL_BASE'));assert.ok(!JSON.stringify(value).includes('SOCKET_FALLBACK_SECRET'));
     const initialRevision = value.slideshowRevision;
     assert.equal(typeof initialRevision, 'string');
     const photo=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('photo update timed out')),5000);client.once('photo-update',value=>{clearTimeout(timer);resolve(value);});});
@@ -719,6 +726,11 @@ test('actual socket transport redacts connect, broadcast and photo-update while 
     await dispatcher.dispatchCommand({type:'mark-photo-broken',payload:{url:'socket-bad'}});value=await photo;
     const changedState = await nextState;
     assert.equal(changedState.currentFrame.primary.url, 'socket-next');
+    assert.equal(Object.hasOwn(changedState,'library'),false);
+    for (const secret of ['SOCKET_REAL_BASE','SOCKET_REAL_SESSION','SOCKET_FALLBACK_SECRET','SOCKET_FLAT','SOCKET_NESTED']) {
+      assert.ok(!JSON.stringify(changedState).includes(secret),'changed frame and state must remain private');
+    }
+    assert.equal(state.library.externalCollections.Google[0].googleBaseUrl,'SOCKET_REAL_BASE');
     assert.notEqual(changedState.slideshowRevision, initialRevision);
     assert.equal(changedState.slideshowRevision, state.slideshowRevision);
     assert.equal(value.url,'socket-next');assert.ok(!JSON.stringify(value).includes('SOCKET_REAL_BASE'));
