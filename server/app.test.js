@@ -6097,15 +6097,15 @@ test('local feed HTTP journey keeps occurrence identity through reopen and expli
   const body = { missing: original, replacement: next.body.reference,
     expectedRevision: control.body.revision, sourceExpected: next.body.sourceExpected };
   const replacementPath = '/' + first + '/members/replace-missing';
-  const bytes = fs.readFileSync(jsonPath, 'utf8');
+  const bytes = fs.readFileSync(jsonPath);
   assert.equal((await client.post(replacementPath, { ...body, sourceExpected: '0'.repeat(64) })).status, 409);
   assert.equal((await client.post(replacementPath, { ...body, expectedRevision: 'stale-revision' })).status, 409);
   assert.deepEqual((await client.get('/' + first)).body.members.map(member => member.reference), [original]);
   assert.deepEqual((await client.get('/' + second)).body.members.map(member => member.reference), [original]);
-  assert.equal(fs.readFileSync(jsonPath, 'utf8'), bytes, 'refused replacements preserve source bytes');
+  assert.deepEqual(fs.readFileSync(jsonPath), bytes, 'refused replacements preserve source bytes');
   const replaced = await client.post(replacementPath, body);
   assert.equal(replaced.status, 200); assert.equal(replaced.body.position, 1);
-  assert.equal(fs.readFileSync(jsonPath, 'utf8'), bytes, 'replacement preserves source bytes');
+  assert.deepEqual(fs.readFileSync(jsonPath), bytes, 'replacement preserves source bytes');
   const firstRead = await client.get('/' + first), secondRead = await client.get('/' + second);
   assert.deepEqual(firstRead.body.members.map(member => [member.reference, member.status]), [[next.body.reference, 'resolved']]);
   assert.deepEqual(secondRead.body.members.map(member => [member.reference, member.status]), [[original, 'missing']]);
