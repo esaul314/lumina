@@ -13,17 +13,17 @@ export const validStoredReferences = members => Array.isArray(members) && member
 export const nextBatchAdditionUndo = (undo, {revision,total}) => undo.previous
   ? {...undo.previous,revision,total} : null;
 
-// Decode old and guarded revisions during the frontend-first rollout.
+// Decode the current source-qualified preview revision.
 export const parseManualPreviewRevision = (revision, members) => {
   if (typeof revision !== 'string' || !revision || revision.length > 256 || !Array.isArray(members)
     || !members.length || members.length > 200 || members.some(member => !['local','google'].includes(member?.source))) return null;
   const hasLocal = members.some(member => member.source === 'local');
   const hasGoogle = members.some(member => member.source === 'google');
-  const parts = revision.split('.'), legacyLength = 1 + Number(hasLocal), currentLength = legacyLength + Number(hasGoogle);
-  if (!parts[0] || ![legacyLength,currentLength].includes(parts.length)
+  const parts = revision.split('.'), expectedLength = 1 + Number(hasLocal) + Number(hasGoogle);
+  if (!parts[0] || parts.length !== expectedLength
     || parts.slice(1).some(part => !/^[a-f0-9]{64}$/.test(part))) return null;
   return {control:parts[0],local:hasLocal ? parts[1] : null,
-    google:hasGoogle && parts.length === currentLength ? parts.at(-1) : null};
+    google:hasGoogle ? parts.at(-1) : null};
 };
 
 // Optional tab-local recovery contains references, not photo bytes or an automatic action.
@@ -36,11 +36,9 @@ const validRetryPayload = payload => exactKeys(payload,['requestId','name','memb
   && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(payload.requestId)
   && typeof payload.name === 'string' && payload.name.length > 0 && payload.name.length <= 80
   && payload.name === payload.name.normalize('NFKC').trim() && !/[\p{Cc}]/u.test(payload.name)
-  && typeof payload.expected === 'string' && payload.expected.length > 0 && payload.expected.length <= 256
   && Array.isArray(payload.members) && payload.members.every(member => exactKeys(member,['source','id']))
   && validStoredReferences(payload.members.map(reference => ({reference})))
-  && (!payload.members.some(member => member.source === 'local')
-    || (payload.expected.lastIndexOf('.') > 0 && /^[a-f0-9]{64}$/.test(payload.expected.slice(payload.expected.lastIndexOf('.') + 1))));
+  && Boolean(parseManualPreviewRevision(payload.expected,payload.members));
 
 export const encodeManualFeedRetry = payload => {
   if (!validRetryPayload(payload)) throw new Error('Saved retry unavailable.');
