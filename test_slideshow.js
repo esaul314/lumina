@@ -15,7 +15,7 @@ const { Server } = require('socket.io');
 const { chromium, expect } = require('@playwright/test');
 const { createDomainDispatcher } = require('./server/domain/dispatch.js');
 const { buildDomainState, buildSnapshot } = require('./server/domain/snapshot.js');
-const { SOCKET_DURABLE_COMMAND_SPECS, decodeStatePatchCommand } = require('./server/domain/commands.js');
+const { SOCKET_COMMAND_LISTENER_SPECS, decodeStatePatchCommand } = require('./server/domain/commands.js');
 
 // Captures are temporary unless the caller explicitly owns their destination.
 const requestedCaptureDirectory = process.env.LUMINA_TEST_ARTIFACTS;
@@ -346,12 +346,11 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     socket.on('report-tv-viewport', payload => { reportedViewport = payload; });
     socket.on('trigger-recrawl', payload => events.push({ event: 'trigger-recrawl', payload }));
     if (observeActivePhoto) socket.on('set-active-photo', payload => events.push({ event: 'set-active-photo', payload }));
-    socket.on('toggle-allow-openai-fallback', payload => events.push({ event: 'toggle-allow-openai-fallback', payload }));
     for (const event of ['change-scale-mode', 'toggle-split-portrait', 'toggle-align-time', 'toggle-align-weather', 'change-split-crop', 'change-night-percentage', 'change-category']) {
       socket.on(event, payload => events.push({ event, payload }));
     }
     const supported = new Set(['report-photo-metadata']);
-    SOCKET_DURABLE_COMMAND_SPECS.filter(spec => supported.has(spec.event)).forEach(spec => {
+    SOCKET_COMMAND_LISTENER_SPECS.filter(spec => supported.has(spec.event)).forEach(spec => {
       socket.on(spec.event, payload => {
         events.push({ event: spec.event, payload });
         const command = spec.decode(payload);

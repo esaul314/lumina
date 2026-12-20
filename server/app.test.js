@@ -702,7 +702,7 @@ test('strict policy and rating failures retry; unchanged widget patch retains le
       : name === './services/weather.js' ? {} : nativeRequire(name)
   );
   const routes = new Map();
-  const fakeApp = Object.fromEntries(['get', 'head', 'post', 'patch', 'delete'].map(method => [method, (url, handler) => routes.set(method + url, handler)]));
+  const fakeApp = Object.fromEntries(['get', 'head', 'post', 'put', 'patch', 'delete'].map(method => [method, (url, handler) => routes.set(method + url, handler)]));
   routeModule.exports({ ...h.captured.routes, app: fakeApp, state: h.state, collections: app.curatedCollections,
     dispatchCommand: dispatcher.dispatchCommand, broadcastStateSync: dispatcher.broadcastStateSync });
   const invoke = async (url, body, params = {}) => {
@@ -734,7 +734,7 @@ test('strict policy and rating failures retry; unchanged widget patch retains le
   assert.equal(writes, 5); assert.equal(durable.poolPolicies.A.maxPhotos, 500);
 });
 
-test('socket registration forwards consent and photo metadata commands', async () => {
+test('socket registration forwards photo metadata but not retired consent commands', async () => {
   const filename = path.join(__dirname, 'sockets.js'), fixture = { exports: {} };
   compileFunction(fs.readFileSync(filename, 'utf8'), ['module', 'require', 'console'], { filename })(
     fixture, createRequire(filename), quiet);
@@ -746,14 +746,12 @@ test('socket registration forwards consent and photo metadata commands', async (
     dispatchCommand: command => { dispatched.push(command); }
   });
   connect({ id: 'fixture', on: (event, handler) => listeners.set(event, handler), emit() {} });
-  const { SOCKET_COMMAND_LISTENER_SPECS: specs, SOCKET_STATE_PATCH_SPECS, SOCKET_DURABLE_COMMAND_SPECS } = require('./domain/commands.js');
-  const sources = [...SOCKET_STATE_PATCH_SPECS, ...SOCKET_DURABLE_COMMAND_SPECS];
-  assert.ok(specs.every((spec, index) => spec !== sources[index]), 'listener specs retain independent copies');
+  const { SOCKET_COMMAND_LISTENER_SPECS: specs } = require('./domain/commands.js');
+  assert.deepEqual(specs.map(({event}) => event), ['report-photo-metadata']);
   assert.deepEqual(specs.map(({event}) => event).filter(event => !listeners.has(event)), []);
-  await listeners.get('toggle-allow-openai-fallback')(false);
+  assert.equal(listeners.has('toggle-allow-openai-fallback'), false);
   await listeners.get('report-photo-metadata')({ url: '/fixture/photo', orientation: 'landscape', width: 800, height: 600 });
   assert.deepEqual(dispatched, [
-    { type: 'patch-state', payload: { allowOpenAiFallback: false } },
     { type: 'report-photo-metadata', payload: { url: '/fixture/photo', orientation: 'landscape', width: 800, height: 600 } }
   ]);
 });
@@ -1109,9 +1107,51 @@ test('fallback consent allows revocation and rejects remote enable', () => withB
   assert.equal(f.h.state.allowOpenAiFallback, false);
 }));
 
+test('retired consent socket is ignored while unconditional REST revoke remains available', () => withBadgeFixture(async f => {
+  const http = require('node:http'), { Server } = require('socket.io');
+  const { io: connect } = require('../client/node_modules/socket.io-client');
+  const socketFile = path.join(__dirname, 'sockets.js'), sockets = { exports: {} };
+  compileFunction(fs.readFileSync(socketFile, 'utf8'), ['module', 'require', 'console'], { filename: socketFile })(
+    sockets, name => name === './services/system.js' ? {} : require('node:module').createRequire(socketFile)(name), quiet);
+  const server = http.createServer(), io = new Server(server);
+  const dispatcher = require('./domain/dispatch.js').createDomainDispatcher(f.h.captured.domain);
+  sockets.exports({ ...f.h.captured.sockets, io, statePublisher: undefined, dispatchCommand: dispatcher.dispatchCommand,
+    broadcastStateSync: dispatcher.broadcastStateSync });
+  io.on('connection', socket => socket.on('fixture-barrier', ack => setImmediate(ack)));
+  let client;
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    client = connect(`http://127.0.0.1:${server.address().port}`, { transports: ['websocket'], reconnection: false });
+    await new Promise((resolve, reject) => { client.once('state-sync', resolve); client.once('connect_error', reject); });
+    const sendOld = async value => {
+      client.emit('toggle-allow-openai-fallback', value);
+      await new Promise(resolve => client.emit('fixture-barrier', resolve));
+    };
+    f.h.state.allowOpenAiFallback = true;
+    const revision = f.h.state.fallbackConsentRevision;
+    await sendOld(false);
+    assert.equal(f.h.state.allowOpenAiFallback, true, 'retired socket must not change consent');
+    assert.equal(f.h.state.fallbackConsentRevision, revision, 'ignored socket must not consume a revision');
+    const revoked = await f.patch({ allowOpenAiFallback: false });
+    assert.equal(revoked.status, 200, 'unconditional REST revoke remains available');
+    assert.equal(f.h.state.allowOpenAiFallback, false);
+    const after = f.h.state.fallbackConsentRevision;
+    assert.notEqual(after, revision);
+    await sendOld(true);
+    assert.equal(f.h.state.allowOpenAiFallback, false, 'retired socket cannot re-enable fallback');
+    assert.equal(f.h.state.fallbackConsentRevision, after);
+    assert.equal((await f.patch({ allowOpenAiFallback: true })).status, 500);
+    assert.equal(f.h.state.allowOpenAiFallback, false);
+    assert.equal(f.listeners.has('toggle-allow-openai-fallback'), false);
+  } finally {
+    client?.disconnect();
+    await new Promise(resolve => io.close(resolve));
+  }
+}));
+
 test('retired Vision socket update is ignored while guarded REST model remains usable', () => withBadgeFixture(async f => {
   assert.equal(f.listeners.has('update-vision-config'), false);
-  assert.equal(f.listeners.has('toggle-allow-openai-fallback'), true, 'consent revocation remains available');
+  assert.equal(f.listeners.has('toggle-allow-openai-fallback'), false, 'retired consent event stays unavailable');
   const http = require('node:http'), { Server } = require('socket.io');
   const { io: connect } = require('../client/node_modules/socket.io-client');
   const socketFile = path.join(__dirname, 'sockets.js'), sockets = { exports: {} };
@@ -1193,7 +1233,7 @@ test('unguarded delayed and old-tab model writes preserve guarded models and oth
   }
 }, { raw: { feeds: { A: [{ url: 'fixture' }] } } }));
 
-test('consent revisions fence stale revokes after a legacy no-op revoke', () => withBadgeFixture(async f => {
+test('consent revisions fence stale revokes after an unconditional REST no-op revoke', () => withBadgeFixture(async f => {
   const old = f.h.state.fallbackConsentRevision;
   assert.equal((await f.patch({ allowOpenAiFallback: false })).status, 200);
   const current = f.h.state.fallbackConsentRevision;
@@ -1205,13 +1245,7 @@ test('consent revisions fence stale revokes after a legacy no-op revoke', () => 
   assert.equal(f.h.state.allowOpenAiFallback, false);
 }));
 
-test('legacy socket no-op revoke advances consent revision', () => withBadgeFixture(async f => {
-  const stale = f.h.state.fallbackConsentRevision;
-  f.listeners.get('toggle-allow-openai-fallback')(false);
-  await new Promise(setImmediate);
-  assert.notEqual(f.h.state.fallbackConsentRevision, stale);
-  assert.equal((await f.consent({ enabled: true, expectedRevision: stale })).status, 403);
-}));
+
 
 test('consent revisions change on dispatcher restart', () => withBadgeFixture(async f => {
   const previousBoot = f.h.state.fallbackConsentRevision;
@@ -1276,10 +1310,11 @@ test('session-only consent changes leave existing collection bytes untouched', (
     assert.deepEqual(fs.readFileSync(f.jsonPath), before, 'unrelated duplicate membership remains byte-for-byte');
   }
   assert.equal((await f.patch({ allowOpenAiFallback: true })).status, 500);
-  f.listeners.get('toggle-allow-openai-fallback')(false);
-  await new Promise(setImmediate);
+  const previousRevision = f.h.state.fallbackConsentRevision;
+  assert.equal((await f.patch({ allowOpenAiFallback: false })).status, 200);
+  assert.notEqual(f.h.state.fallbackConsentRevision, previousRevision);
   assert.equal(f.h.state.allowOpenAiFallback, false);
-  assert.equal(f.writes(), 0, 'current legacy HTTP and dispatcher-backed socket also avoid writes');
+  assert.equal(f.writes(), 0, 'unconditional REST revoke also avoids collection writes');
   assert.deepEqual(fs.readFileSync(f.jsonPath), before);
 }, { raw: { feeds: { A: [{ url: 'fixture', title: 'First occurrence' }] } } }));
 
@@ -3256,7 +3291,7 @@ test('public Vision projection excludes URL secrets and unknown fields on HTTP a
   assert.equal(config.extra.secret, 'SYNTHETIC_UNKNOWN');
 }, {raw:{feeds:{A:[{url:'fixture'}]}}}));
 
-test('Socket.IO revoke and denied re-enable invalidate pending fallback transfers', () => withBadgeFixture(async f => {
+test('REST revoke and denied re-enable invalidate pending fallback transfers', () => withBadgeFixture(async f => {
   const http = require('node:http'), { Server } = require('socket.io');
   const { io: connect } = require('../client/node_modules/socket.io-client');
   const { createRequire } = require('node:module');
@@ -3304,9 +3339,10 @@ test('Socket.IO revoke and denied re-enable invalidate pending fallback transfer
       const reached = new Promise(resolve => { entered = resolve; });
       const pending = vision.exports.analyzeImageContent(`${base}/photo`);
       await reached;
-      const sync = new Promise(resolve => client.once('state-sync',resolve));
-      client.emit('toggle-allow-openai-fallback',false);
-      assert.equal((await sync).allowOpenAiFallback, false);
+      assert.equal((await f.patch({ allowOpenAiFallback: false })).status, 200);
+      assert.equal(f.h.state.allowOpenAiFallback, false);
+      assert.equal((await f.patch({ allowOpenAiFallback: true })).status, 500);
+      assert.equal((await f.consent({ enabled: true, expectedRevision: f.h.state.fallbackConsentRevision })).status, 403);
       client.emit('toggle-allow-openai-fallback',true);
       await new Promise(resolve => setTimeout(resolve, 20));
       assert.equal(f.h.state.allowOpenAiFallback, false);
@@ -3484,7 +3520,12 @@ test('unauthenticated fallback enables fail closed across HTTP and socket transp
       f.h.state.allowOpenAiFallback = true; hold = true;
       const reached = new Promise(resolve => { entered = resolve; });
       const pending = analyze(); await reached;
-      await socketWrite(false); assert.equal(f.h.state.allowOpenAiFallback, false);
+      const revision = f.h.state.fallbackConsentRevision;
+      await socketWrite(false);
+      assert.equal(f.h.state.allowOpenAiFallback, true, 'retired socket does not change consent');
+      assert.equal(f.h.state.fallbackConsentRevision, revision);
+      assert.equal((await f.patch({ allowOpenAiFallback: false })).status, 200);
+      assert.equal(f.h.state.allowOpenAiFallback, false);
       await socketWrite(true); assert.equal(f.h.state.allowOpenAiFallback, false);
       release(); assert.equal(await pending, null); hold = false;
       assert.equal(fallbackBodies.length, 1);
@@ -3514,7 +3555,7 @@ test('preview route refuses premium aliases and accepts eligible stored photos',
     name => name === './services/googlePhotos.js' ? { getCachedMediaItems: () => [] }
       : name === './services/weather.js' ? {} : nativeRequire(name));
   const routes = new Map();
-  const fakeApp = Object.fromEntries(['get', 'head', 'post', 'patch', 'delete'].map(method => [method, (url, handler) => routes.set(method + url, handler)]));
+  const fakeApp = Object.fromEntries(['get', 'head', 'post', 'put', 'patch', 'delete'].map(method => [method, (url, handler) => routes.set(method + url, handler)]));
   routeModule.exports({ ...h.captured.routes, app: fakeApp, state: h.state, collections: app.curatedCollections,
     dispatchCommand: dispatcher.dispatchCommand, broadcastStateSync: dispatcher.broadcastStateSync });
   const invoke = async body => {
