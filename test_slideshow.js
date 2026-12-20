@@ -1914,7 +1914,191 @@ const openComment = async page => {
   const details = page.locator('.photo-comment-disclosure');
   if (!await details.evaluate(element => element.open)) await details.locator('summary').click();
 };
+const savedNoteRecoveryCase = async ({ page, fixture }) => {
+  const oldUrl = 'https://fixture.invalid/old-photo?access=synthetic';
+  const oldKey = `url:${oldUrl}`;
+  const note = '<script>window.noteInjected=true</script>\nOld fixture note';
+  const saved = fixture.readPersisted();
+  saved.privatePhotoComments = {version:1,entries:{[oldKey]:note}};
+  fixture.writePersistedFixture(saved);
+  const remote = await page.context().newPage();
+  const requests = [], writes = [];
+  remote.on('request', request => {
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === '/api/admin/local-pools/export') requests.push(request);
+    if (pathname === '/api/admin/photo-comment' && request.method() !== 'GET') writes.push(request);
+  });
+  try {
+    await remote.setViewportSize({width:375,height:850});
+    await remote.goto(fixture.url + '/?mode=remote');
+    await openComment(remote);
+    const region = remote.getByRole('region',{name:'Private photo comment',exact:true});
+    const text = region.getByRole('textbox',{name:'Private photo comment',exact:true});
+    await expect(text).toBeEnabled();
+    await text.fill('Keep my draft');
+    assert.equal(requests.length,0,'no private export is fetched automatically');
+    await region.getByText('Find a saved note',{exact:true}).click();
+    await expect(region.getByText(/private links/i)).toBeVisible();
+    assert.equal(requests.length,0,'opening the review does not load notes');
+    await region.getByRole('button',{name:'Load saved notes',exact:true}).click();
+    const search = region.getByRole('searchbox',{name:'Search saved notes',exact:true});
+    await expect(search).toBeVisible();
+    assert.equal(requests.length,1);
+    assert.equal(requests[0].method(),'POST');
+    assert.deepEqual(requests[0].postDataJSON(),{includePrivateComments:true});
+    assert.equal(new URL(requests[0].url()).search,'');
+    await search.fill('old-photo');
+    const item = region.locator('.saved-note-result').filter({hasText:'fixture.invalid/old-photo'});
+    await item.getByRole('button',{name:oldKey,exact:true}).click();
+    await expect(item.getByLabel('Saved note key')).toHaveText(oldKey);
+    await expect(item.getByLabel('Saved note text')).toHaveText(note);
+    const use = item.getByRole('button',{name:'Use as draft',exact:true});
+    await expect(use).toBeDisabled();
+    await expect(text).toHaveValue('Keep my draft');
+    assert.equal(requests.length,1,'search is local');
+    await text.fill('');
+    await expect(use).toBeEnabled();
+    await use.click();
+    await expect(text).toHaveValue(note);
+    assert.equal(writes.length,0,'copying to a draft never writes');
+    assert.equal(fixture.commentStore.read(fixture.collections.Fixture[0]).comment,'');
+    assert.equal(fixture.commentStore.read({url:oldUrl}).comment,note);
+    assert.equal(await remote.evaluate(() => window.noteInjected),undefined);
+    const browserState = await remote.evaluate(() => JSON.stringify({
+      local:Object.entries(localStorage),session:Object.entries(sessionStorage),history:history.state,href:location.href,state:window.__state
+    }));
+    assert.ok(!browserState.includes(note) && !browserState.includes(oldKey),'private review stays out of browser storage, history and shared state');
+    assert.ok(!(await page.evaluate(() => JSON.stringify(window.__state))).includes(note),'TV snapshot has no private note');
+    await region.getByRole('button',{name:'Save comment',exact:true}).click();
+    await expect(region.getByRole('status')).toHaveText('Comment saved');
+    assert.equal(fixture.commentStore.read(fixture.collections.Fixture[0]).comment,note);
+    assert.equal(fixture.commentStore.read({url:oldUrl}).comment,note,'source is not moved or deleted');
+    assert.equal(writes.length,1);
+    await region.getByText('Find a saved note',{exact:true}).click();
+    await region.getByText('Find a saved note',{exact:true}).click();
+    await expect(search).toHaveCount(0);
+    assert.equal(requests.length,1,'reopening never reloads the private export');
+  } finally { await remote.close(); }
+};
+const savedNoteFailuresCase = async ({ page, fixture }) => {
+  const remote = await page.context().newPage();
+  let mode = 'unavailable', exports = 0, writes = 0, blockedOutside = 0;
+  const invalidUtf8 = Buffer.concat([
+    Buffer.from('{"format":"lumina-local-pools-v1","feeds":{},"privatePhotoComments":{"version":1,"entries":{"url:fixture":"'),
+    Buffer.from([0xc3,0x28]), Buffer.from('"}}}')
+  ]);
+  assert.equal(JSON.parse(invalidUtf8.toString('utf8')).privatePhotoComments.entries['url:fixture'],'\uFFFD(');
+  remote.on('request',request => {
+    if (new URL(request.url()).pathname === '/api/admin/photo-comment' && request.method() !== 'GET') writes++;
+  });
+  await remote.route('**/api/admin/local-pools/export', route => {
+    if (new URL(route.request().url()).origin !== fixture.url) { blockedOutside++; return route.abort(); }
+    exports++;
+    if (mode === 'empty') return route.fallback();
+    if (mode === 'unavailable') return route.fulfill({status:503,body:'unavailable'});
+    if (mode === 'header') return route.fulfill({status:200,body:'{}'});
+    if (mode === 'oversize') return route.fulfill({status:200,headers:{'X-Lumina-Export':'local-pools-v1'},body:'x'.repeat(8 * 1024 * 1024 + 1025)});
+    if (mode === 'invalid-utf8') return route.fulfill({status:200,headers:{'X-Lumina-Export':'local-pools-v1'},body:invalidUtf8});
+    return route.fulfill({status:200,headers:{'X-Lumina-Export':'local-pools-v1'},body:'{'});
+  });
+  try {
+    await remote.goto(fixture.url + '/?mode=remote');
+    await remote.evaluate(async () => { try { await fetch('http://127.0.0.1:1/api/admin/local-pools/export',{method:'POST'}); } catch { /* The fixture must abort this non-origin request. */ } });
+    assert.equal(blockedOutside,1,'the page route does not bypass the fixture origin guard');
+    await openComment(remote);
+    const region = remote.getByRole('region',{name:'Private photo comment',exact:true});
+    const text = region.getByRole('textbox',{name:'Private photo comment',exact:true});
+    await expect(text).toBeEnabled();
+    await text.fill('Preserved draft');
+    await region.getByText('Find a saved note',{exact:true}).click();
+    for (mode of ['unavailable','header','malformed','invalid-utf8','oversize']) {
+      await region.getByRole('button',{name:'Load saved notes',exact:true}).click();
+      await expect(region.getByRole('alert')).toHaveText('Saved notes could not be loaded. Try again.');
+      await expect(text).toHaveValue('Preserved draft');
+      await expect(region.getByRole('searchbox',{name:'Search saved notes',exact:true})).toHaveCount(0);
+    }
+    mode='empty';
+    await region.getByRole('button',{name:'Load saved notes',exact:true}).click();
+    await expect(region.getByText('No saved notes match.',{exact:false})).toBeVisible();
+    assert.equal(exports,6);
+    assert.equal(writes,0);
+    assert.equal(fixture.commentStore.read(fixture.collections.Fixture[0]).comment,'');
+    await expect(text).toHaveValue('Preserved draft');
+  } finally { await remote.close(); }
+};
+
+const savedNoteNavigationCase = async ({ page, fixture }) => {
+  const remote = await page.context().newPage();
+  const note = 'DELAYED SYNTHETIC PRIVATE NOTE';
+  let release, finish = () => {}, deliveryError, requests = 0, writes = 0;
+  const settle = async () => {
+    const delivered = new Promise(resolve => { finish = resolve; });
+    release(); release = null;
+    await delivered;
+    if (deliveryError) assert.match(deliveryError.message,/abort|closed|route|request/i);
+    deliveryError = undefined;
+  };
+  remote.on('request',request => {
+    if (new URL(request.url()).pathname === '/api/admin/photo-comment' && request.method() !== 'GET') writes++;
+  });
+  await remote.route('**/api/admin/local-pools/export', async route => {
+    if (new URL(route.request().url()).origin !== fixture.url) return route.abort();
+    requests++;
+    await new Promise(resolve => { release = resolve; });
+    try {
+      await route.fulfill({status:200,contentType:'application/json',headers:{'X-Lumina-Export':'local-pools-v1'},
+        body:JSON.stringify({format:'lumina-local-pools-v1',feeds:{},privatePhotoComments:{version:1,entries:{'url:old-fixture':note}}})});
+    } catch (error) { deliveryError = error; } finally { finish(); }
+  });
+  try {
+    await remote.goto(fixture.url + '/?mode=remote');
+    await openComment(remote);
+    const region = remote.getByRole('region',{name:'Private photo comment',exact:true});
+    const text = region.getByRole('textbox',{name:'Private photo comment',exact:true});
+    await expect(text).toBeEnabled();
+    await text.fill('Left draft remains');
+    await region.getByText('Find a saved note',{exact:true}).click();
+    await region.getByRole('button',{name:'Load saved notes',exact:true}).click();
+    await expect.poll(() => typeof release).toBe('function');
+    await remote.clock.fastForward(15001);
+    await expect(region.getByRole('alert')).toHaveText('Saved notes could not be loaded. Try again.');
+    await expect(text).toHaveValue('Left draft remains');
+    await settle();
+    await region.getByRole('button',{name:'Load saved notes',exact:true}).click();
+    await expect.poll(() => typeof release).toBe('function');
+    await region.getByText('Find a saved note',{exact:true}).click();
+    await settle();
+    await region.getByText('Find a saved note',{exact:true}).click();
+    await expect(region.getByRole('searchbox',{name:'Search saved notes',exact:true})).toHaveCount(0);
+    await region.getByRole('button',{name:'Load saved notes',exact:true}).click();
+    await expect.poll(() => typeof release).toBe('function');
+    await region.locator('.photo-comment-disclosure > summary').click();
+    await settle();
+    await openComment(remote);
+    await expect(text).toHaveValue('Left draft remains');
+    await expect(region.getByRole('searchbox',{name:'Search saved notes',exact:true})).toHaveCount(0);
+    await region.getByText('Find a saved note',{exact:true}).click();
+    await region.getByRole('button',{name:'Load saved notes',exact:true}).click();
+    await expect.poll(() => typeof release).toBe('function');
+    await remote.getByRole('button',{name:'Select right photo',exact:true}).click();
+    await openComment(remote);
+    await expect(text).toHaveValue('');
+    await settle();
+    await expect(region.getByRole('searchbox',{name:'Search saved notes',exact:true})).toHaveCount(0);
+    await expect(region.getByText(note,{exact:true})).toHaveCount(0);
+    await remote.getByRole('button',{name:'Select left photo',exact:true}).click();
+    await openComment(remote);
+    await expect(text).toHaveValue('Left draft remains');
+    await expect(region.getByRole('searchbox',{name:'Search saved notes',exact:true})).toHaveCount(0);
+    await expect(region.getByText(note,{exact:true})).toHaveCount(0);
+    assert.equal(requests,4);
+    assert.equal(writes,0);
+  } finally { if (release) release(); await remote.close(); }
+};
 const commentCases = [
+  ['saved-note review refuses failed, malformed and oversized responses', savedNoteFailuresCase],
+  ['saved-note review discards delayed results on photo navigation', savedNoteNavigationCase, portraitPhotos().filter(row => !row.url.includes('broken'))],
+  ['explicit saved-note review copies only to an empty draft', savedNoteRecoveryCase],
   ['private comment create/edit/clear is durable plain text and absent from TV/state', async ({ page, fixture }) => {
     const remote = await page.context().newPage();
     await remote.goto(fixture.url + '/?mode=remote');
@@ -2016,6 +2200,12 @@ const commentCases = [
     assert.equal(fixture.collections.Fixture[0].rating, 10);
     await remote.getByRole('button', { name: 'Select left photo', exact: true }).press('Enter');
     await expect(text).toHaveValue('Left draft');
+    // The right-side rating writes invalidate the earlier comment observation.
+    const commentRegion = remote.getByRole('region',{name:'Private photo comment',exact:true});
+    await expect(commentRegion.getByRole('status')).toHaveText('Comment conflict · draft retained');
+    await expect(commentRegion.getByRole('button',{name:'Save comment',exact:true})).toBeDisabled();
+    await commentRegion.getByRole('button',{name:'Keep my draft against latest',exact:true}).click();
+    await expect(text).toHaveValue('Left draft');
     let release;
     await remote.route('**/api/admin/photo-comment', async route => {
       if (route.request().method() !== 'PUT') return route.continue();
@@ -2028,6 +2218,10 @@ const commentCases = [
     await expect(remote.getByRole('region', { name: 'Private photo comment', exact: true }).getByRole('status')).toHaveText('Saving comment…');
     await remote.getByRole('button', { name: 'Select right photo', exact: true }).click();
     await openComment(remote);
+    await expect(text).toHaveValue('Right draft');
+    await expect(commentRegion.getByRole('status')).toHaveText('Comment conflict · draft retained');
+    await expect(commentRegion.getByRole('button',{name:'Save comment',exact:true})).toBeDisabled();
+    await commentRegion.getByRole('button',{name:'Keep my draft against latest',exact:true}).click();
     await expect(text).toHaveValue('Right draft');
     await expect.poll(() => typeof release).toBe('function');
     release();
@@ -12494,6 +12688,56 @@ async function runSelectionGallery(browser) {
 }
 
 
+async function runGallerySavedNoteRecovery(browser) {
+  await withFixture(browser,async ({page,fixture}) => {
+    const replacement = {...photo('replacement'),title:'Replacement image',loved:true};
+    const oldUrl = 'https://fixture.invalid/original', note = 'A private fixture memory';
+    fixture.collections.Notes = [replacement];
+    const saved = fixture.readPersisted();
+    saved.feeds.Notes = [replacement];
+    saved.privatePhotoComments = {version:1,entries:{[`url:${oldUrl}`]:note}};
+    fixture.writePersistedFixture(saved);
+    const remote = await page.context().newPage();
+    let exports = 0, writes = 0;
+    remote.on('request',request => {
+      const pathname = new URL(request.url()).pathname;
+      if (pathname === '/api/admin/local-pools/export') exports++;
+      if (pathname === '/api/admin/photo-comment' && request.method() !== 'GET') writes++;
+    });
+    try {
+      await remote.setViewportSize({width:320,height:850});
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery = remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('local:Notes');
+      await gallery.getByRole('button',{name:'Open Replacement image',exact:true}).click();
+      const dialog = remote.getByRole('dialog',{name:'Collection image inspector'});
+      const editor = dialog.getByRole('region',{name:'Private photo comment',exact:true});
+      await editor.locator('.photo-comment-disclosure > summary').press('Enter');
+      const text = editor.getByRole('textbox',{name:'Private photo comment',exact:true});
+      await expect(text).toBeEnabled();
+      assert.equal(exports,0);
+      await editor.getByRole('button',{name:'Find a saved note',exact:true}).press('Enter');
+      await editor.getByRole('button',{name:'Load saved notes',exact:true}).click();
+      const item = editor.locator('.saved-note-result').filter({hasText:oldUrl});
+      await item.getByRole('button',{name:`url:${oldUrl}`,exact:true}).click();
+      await expect(item.getByLabel('Saved note text')).toHaveText(note);
+      assert(await dialog.evaluate(element=>element.scrollWidth<=element.clientWidth+1),'review fits the narrow inspector');
+      await item.getByRole('button',{name:'Use as draft',exact:true}).click();
+      await expect(text).toHaveValue(note);
+      assert.equal(writes,0);
+      assert.equal(fixture.commentStore.read(replacement).comment,'');
+      await editor.getByRole('button',{name:'Save comment',exact:true}).click();
+      await expect(editor.getByRole('status')).toHaveText('Comment saved');
+      assert.equal(fixture.commentStore.read(replacement).comment,note);
+      assert.equal(fixture.commentStore.read({url:oldUrl}).comment,note);
+      assert.equal(exports,1);assert.equal(writes,1);
+    } finally { await remote.close(); }
+  });
+  console.log('PASS: Gallery saved-note review copies only after explicit review and save');
+}
+
 async function runGalleryComments(browser) {
   await withFixture(browser,async({page,fixture})=>{
     const first={...fixture.collections.Fixture[0],title:'Comment 001',loved:true};
@@ -16889,7 +17133,11 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_BATCH_REPORT_OWNERS==='1'){await runGalleryBatchRecoveryOwnership(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BATCH_RATING==='1'){await runGalleryBatchRating(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_CURATION_EDIT==='1'){await runGalleryCurationEdit(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_SAVED_NOTE==='1'){await runGallerySavedNoteRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_COMMENTS==='1'){await runGalleryComments(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_SAVED_NOTE_RECOVERY==='1'){await withFixture(browser,savedNoteRecoveryCase);console.log('PASS: explicit saved-note review');return;}
+    if(process.env.LUMINA_TEST_ONLY_SAVED_NOTE_FAILURES==='1'){await withFixture(browser,savedNoteFailuresCase);await withFixture(browser,savedNoteNavigationCase,portraitPhotos().filter(row=>!row.url.includes('broken')));console.log('PASS: saved-note failure and navigation guards');return;}
+    if(process.env.LUMINA_TEST_ONLY_COMMENT_PORTRAIT==='1'){const [,run,photos]=commentCases.find(([name])=>name==='left/right selection keeps separate drafts and isolates delayed save responses');await withFixture(browser,run,photos);console.log('PASS: portrait draft isolation');return;}
     if(process.env.LUMINA_TEST_ONLY_COMMENTS==='1'){
       for(const [name,run,photos] of commentCases){await withFixture(browser,run,photos||landscapePhotos());console.log(`PASS: ${name}`);}return;
     }

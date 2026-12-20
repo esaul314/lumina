@@ -18,6 +18,27 @@ export const readCommentResult = value => {
     || row.comment.length > 2000 || row.comment.trim() !== row.comment) throw new Error('Invalid comment response.');
   return {key:row.key,comment:row.comment,generation:row.generation};
 };
+// The existing opt-in export is private; its keys are shown only after review.
+/** @param {unknown} value @returns {Array<{key:string,note:string}>} */
+export const readSavedNoteExport = value => {
+  /** @param {unknown} row */
+  const record = row => Boolean(row && typeof row === 'object' && !Array.isArray(row));
+  const root = /** @type {any} */ (value);
+  if (!record(root) || root.format !== 'lumina-local-pools-v1' || !record(root.feeds)) {
+    throw new Error('Saved notes are unavailable.');
+  }
+  if (!Object.hasOwn(root, 'privatePhotoComments')) return [];
+  const document = root.privatePhotoComments;
+  if (!record(document) || document.version !== 1 || !record(document.entries)) {
+    throw new Error('Saved notes are unavailable.');
+  }
+  const entries = Object.entries(document.entries);
+  if (entries.some(([key, note]) => !/^(google|url):[\s\S]+$/.test(key)
+    || typeof note !== 'string' || !note || note.length > 2000 || note.trim() !== note)) {
+    throw new Error('Saved notes are unavailable.');
+  }
+  return entries.map(([key, note]) => ({ key, note: /** @type {string} */ (note) }));
+};
 /** @param {{status?:number,payload?:{latest?:unknown}}} error @param {string|undefined} key */
 export const readCommentConflict = (error, key) => {
   if (error.status !== 409) return null;
@@ -75,6 +96,11 @@ const commentTransitions = {
     ? { ...entry, status: 'error', error: action.error ?? 'Unable to load comment.' } : entry,
   edit: (entry, action) => entry.status !== 'saving' && typeof action.draft === 'string' && action.draft.length <= 2000
     ? { ...entry, draft: action.draft } : entry,
+  // A deliberate recovery fills only an empty, confirmed draft; it never saves.
+  'recover-draft': (entry, action) => entry.status === 'ready' && !entry.error && entry.latest === undefined
+    && entry.draft === '' && typeof entry.saved === 'string'
+    && typeof action.draft === 'string' && action.draft.length > 0 && action.draft.length <= 2000
+    && action.draft.trim() === action.draft ? { ...entry, draft: action.draft } : entry,
   expanded: (entry, action) => ({ ...entry, expanded: action.expanded === true }),
   cancel: entry => ({ ...entry, draft: entry.saved ?? '', status: 'loading', request: undefined, error: '' }),
   reconcile: (entry, action) => entry.latest === undefined || !entry.latestGeneration ? entry : {

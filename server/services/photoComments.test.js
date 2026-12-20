@@ -384,3 +384,80 @@ test('comment writes refuse lossy managed data but no-ops remain read-only',()=>
   assert.throws(()=>write(store,photo,'A synthetic note'));
   assert.equal(fs.readFileSync(jsonPath,'utf8'),source,'refused write must retain original bytes');
 }));
+
+test('saved-note review validates its export and never replaces a protected draft', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../client/src/state/photoComments.js'), 'utf8');
+  const { readSavedNoteExport, updateCommentEntries: step, findCommentEntry: find } =
+    await import('data:text/javascript,' + encodeURIComponent(source));
+  const fixture = { format: 'lumina-local-pools-v1', feeds: {},
+    privatePhotoComments: { version: 1, entries: { 'url:old': 'Old note', 'google:fixture': '<b>Text</b>' } } };
+  assert.deepEqual(readSavedNoteExport(fixture), [
+    { key: 'url:old', note: 'Old note' }, { key: 'google:fixture', note: '<b>Text</b>' }
+  ]);
+  assert.deepEqual(readSavedNoteExport({ format: 'lumina-local-pools-v1', feeds: {} }), []);
+  for (const value of [null, {}, { ...fixture, format: 'wrong' }, { ...fixture, feeds: [] },
+    { ...fixture, privatePhotoComments: null }, { ...fixture, privatePhotoComments: { version: 2, entries: {} } },
+    { ...fixture, privatePhotoComments: { version: 1, entries: { invalid: 'Note' } } },
+    { ...fixture, privatePhotoComments: { version: 1, entries: { 'url:x': ' untrimmed ' } } },
+    { ...fixture, privatePhotoComments: { version: 1, entries: { 'url:x': 'x'.repeat(2001) } } }]) {
+    assert.throws(() => readSavedNoteExport(value), /saved notes/i);
+  }
+  const token = Symbol(), result = { key: 'url:current', comment: '', generation: 'a'.repeat(64) };
+  let entries = step([], { type: 'read', url: 'current', request: token });
+  entries = step(entries, { type: 'loaded', url: 'current', request: token, result });
+  const before = entries;
+  const inserted = step(entries, { type: 'recover-draft', url: 'current', draft: 'Old note' });
+  assert.equal(find(inserted, 'current').draft, 'Old note');
+  assert.equal(find(inserted, 'current').saved, '', 'review never saves the draft');
+  assert.equal(find(before, 'current').draft, '', 'the prior state is unchanged');
+  assert.equal(step(inserted, { type: 'recover-draft', url: 'current', draft: 'Other' }), inserted,
+    'a nonempty draft cannot be replaced by a late selection');
+  for (const changes of [{ status: 'loading' }, { status: 'saving' }, { latest: 'Other' }, { error: 'Unconfirmed' }]) {
+    const protectedEntries = entries.map(row => ({ ...row, ...changes }));
+    assert.equal(step(protectedEntries, { type: 'recover-draft', url: 'current', draft: 'Old note' }), protectedEntries);
+  }
+  for (const draft of ['', ' untrimmed ', 'x'.repeat(2001), null]) {
+    assert.equal(step(entries, { type: 'recover-draft', url: 'current', draft }), entries);
+  }
+});
+
+
+test('saved-note export limits streamed bytes and rejects invalid UTF-8', async t => {
+  const { readLocalPoolNotesExport } = await import('../../client/src/api/luminaClient.js');
+  assert.equal(typeof readLocalPoolNotesExport, 'function');
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const headers = { get: name => name.toLowerCase() === 'x-lumina-export' ? 'local-pools-v1' : null };
+  const document = {format:'lumina-local-pools-v1',feeds:{},privatePhotoComments:{version:1,entries:{'url:old':'A 🌿 note'}}};
+  const encoded = new TextEncoder().encode(JSON.stringify(document));
+  const split = encoded.indexOf(0xf0) + 2;
+  let reads = 0, released = 0, request;
+  const response = chunks => ({ ok:true, headers, body:{ getReader:() => ({
+    async read() { reads++; return chunks.length ? {done:false,value:chunks.shift()} : {done:true}; },
+    releaseLock() { released++; }
+  }) } });
+  globalThis.fetch = async (url, options) => { request = {url,options}; return response([encoded.slice(0,split),encoded.slice(split)]); };
+  const controller = new AbortController();
+  assert.deepEqual(await readLocalPoolNotesExport({signal:controller.signal}),document);
+  assert.equal(request.url,'/api/admin/local-pools/export');
+  assert.equal(request.options.method,'POST');
+  assert.equal(request.options.cache,'no-store');
+  assert.deepEqual(JSON.parse(request.options.body),{includePrivateComments:true});
+  assert.equal(request.options.signal,controller.signal);
+  assert.equal(reads,3); assert.equal(released,1);
+
+  reads=0;released=0;
+  globalThis.fetch = async () => response([new Uint8Array([123]),new Uint8Array(8 * 1024 * 1024 + 1025),new Uint8Array([125])]);
+  await assert.rejects(readLocalPoolNotesExport(),/unavailable/i);
+  assert.equal(reads,2,'reader stops before requesting another chunk'); assert.equal(released,1);
+  reads=0;released=0;
+  const invalidUtf8 = Buffer.concat([Buffer.from('{"note":"'),Buffer.from([0xc3,0x28]),Buffer.from('"}')]);
+  assert.equal(JSON.parse(invalidUtf8.toString('utf8')).note,'\uFFFD(', 'replacement decoding would accept the JSON');
+  globalThis.fetch = async () => response([invalidUtf8]);
+  await assert.rejects(readLocalPoolNotesExport());
+  assert.equal(released,1,'invalid UTF-8 still releases the reader');
+  globalThis.fetch = async () => response([]);
+  await assert.rejects(readLocalPoolNotesExport(),/unavailable/i);
+  globalThis.fetch = async () => ({ok:true,headers:{get:()=>null},body:null});
+  await assert.rejects(readLocalPoolNotesExport(),/unavailable/i);
+});
