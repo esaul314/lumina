@@ -1358,12 +1358,13 @@ test('mixed preview observes Google source and permits unrelated curation change
   assert.equal(result.reconciled,false);assert.equal(f.store.list().feeds.length,1);
 });
 
-test('legacy Google preview cannot create but an identical committed retry still reconciles', t => {
+test('missing Google observation is refused while a current committed retry reconciles', t => {
   const f=fixture(t),input={...request(),members:[{source:'google',id:'g1'}]},preview=f.service.preview(input);
-  const legacy=preview.revision.split('.')[0];
-  assert.throws(()=>f.service.create({...input,expected:legacy}),{code:'preview-conflict'});
+  const missingObservation=preview.revision.split('.')[0];
+  assert.throws(()=>f.service.create({...input,expected:missingObservation}),{code:'preview-conflict'});
   assert.equal(f.store.list().feeds.length,0);
   const fresh=f.service.preview(input);const made=f.service.create({...input,expected:fresh.revision});
-  f.update({});const retry=f.service.create({...input,expected:legacy});
+  f.update({});const retry=f.service.create({...input,expected:fresh.revision});
   assert.equal(retry.reconciled,true);assert.equal(retry.id,made.id);assert.equal(f.store.list().feeds.length,1);
+  assert.throws(()=>f.service.create({...input,expected:missingObservation}),{code:'preview-conflict'});
 });

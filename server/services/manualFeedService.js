@@ -176,21 +176,23 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
     }
     const decoded = requireDecoded(request), hasLocal = decoded.members.some(member => member?.source === 'local');
     const hasGoogle = decoded.members.some(member => member?.source === 'google');
-    const parts = expected.split('.'), legacyLength = 1 + Number(hasLocal), currentLength = legacyLength + Number(hasGoogle);
-    if (!parts[0] || ![legacyLength,currentLength].includes(parts.length)
+    const parts = expected.split('.'), expectedLength = 1 + Number(hasLocal) + Number(hasGoogle);
+    if (!parts[0] || parts.length < 1 + Number(hasLocal) || parts.length > expectedLength
       || parts.slice(1).some(part => !/^[a-f0-9]{64}$/.test(part))) {
       throw Object.assign(new Error('Invalid manual feed preview.'), {code:'invalid'});
     }
+    if (parts.length !== expectedLength) {
+      throw Object.assign(new Error('Manual feed preview changed.'), {code:'preview-conflict'});
+    }
     const storeExpected = parts[0], sourceExpected = hasLocal ? parts[1] : null;
-    // A legacy token can reconcile a committed receipt, but cannot authorize a new Google reference.
-    const googleExpected = hasGoogle && parts.length === currentLength ? parts.at(-1) : null;
+    const googleExpected = hasGoogle ? parts.at(-1) : null;
     const payload = { requestId: decoded.requestId, name: decoded.name, members: decoded.members };
     return store.create(payload, (/** @type {string} */ revision) => {
       if (revision !== storeExpected) throw Object.assign(new Error('Manual feed preview changed.'), {code:'preview-conflict'});
       const current = assess(decoded);
       if (!current.canCreate) throw Object.assign(new Error('Manual feed selection is no longer ready.'), { code: current.reason });
       if (hasLocal && current.localStamp !== sourceExpected) throw Object.assign(new Error('Manual feed preview changed.'), {code:'preview-conflict'});
-      if (hasGoogle && (!googleExpected || current.googleStamp !== googleExpected)) throw Object.assign(new Error('Manual feed preview changed.'), {code:'preview-conflict'});
+      if (hasGoogle && current.googleStamp !== googleExpected) throw Object.assign(new Error('Manual feed preview changed.'), {code:'preview-conflict'});
       if (hasLocal && (typeof confirmLocalCollection !== 'function' || !confirmLocalCollection())) {
         throw Object.assign(new Error('Saved local collection changed.'), {code:'preview-conflict'});
       }
