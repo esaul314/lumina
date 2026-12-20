@@ -120,7 +120,7 @@ export const readCompleteSnapshot = (response) => {
   const snapshot = /** @type {ClientSnapshot} */ (value);
   if (typeof snapshot.allowOpenAiFallback !== 'boolean'
     || !hasCompletePhotoSnapshot(snapshot) || !hasRequiredViewSnapshot(snapshot)) return null;
-  // Malformed category values must leave the snapshot unconfirmed.
+  // Category normalization failures leave the snapshot unconfirmed.
   try { return normalizeSnapshot(snapshot) ?? null; } catch { return null; }
 };
 

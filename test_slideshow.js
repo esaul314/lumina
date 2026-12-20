@@ -16536,21 +16536,22 @@ async function runMalformedFrameRecovery(browser) {
       await expect(pending).toBeVisible();
       assert.deepEqual(await page.evaluate(() => ({ theme:window.__state.theme, frame:window.__state.currentFrame })), before,
         'the malformed frame cannot replace the last good view');
-      const seen = await page.evaluate(() => window.__framePackets.length);
-      fixture.sendUncorrelatedFull(id);
-      await expect.poll(() => page.evaluate(n => window.__framePackets.slice(n)
-        .some(packet => packet.hasList && packet.request === undefined && !packet.invalid), seen)).toBe(true);
-      await expect(pending).toBeVisible();
       await new Promise(resolve => setTimeout(resolve, 50));
       await page.clock.fastForward(1200);
       await expect.poll(() => page.evaluate(() => window.__frameRequests.length)).toBe(1);
       const request = await page.evaluate(() => window.__frameRequests[0]);
       assert.ok(Number.isSafeInteger(request) && request > 0);
       await expect(pending).toBeVisible();
+      const seen = await page.evaluate(() => window.__framePackets.length);
+      fixture.sendUncorrelatedFull(id);
+      await expect.poll(() => page.evaluate(n => window.__framePackets.slice(n)
+        .some(packet => packet.hasList && packet.request === undefined && !packet.invalid), seen)).toBe(true);
+      await expect(pending).toBeVisible();
       fixture.holdTargetedSync(false);
       await page.clock.fastForward(30000);
       await expect.poll(() => page.evaluate(() => window.__frameRequests.length)).toBe(2);
       assert.deepEqual(await page.evaluate(() => window.__frameRequests), [request, request]);
+      await expect.poll(() => page.evaluate(value => window.__framePackets.some(packet => packet.hasList && packet.request === value), request)).toBe(true);
       await expect(pending).toHaveCount(0);
       assert.deepEqual(await page.evaluate(() => ({ theme:window.__state.theme, frame:window.__state.currentFrame })), before);
       assert.equal(photoWrites, 0, 'recovering a malformed frame did not initiate a photo edit');
