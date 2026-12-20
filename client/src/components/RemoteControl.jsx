@@ -872,6 +872,7 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
           state={state}
           actions={actions}
           activePhotoOrientation={activePhotoOrientation}
+          primaryPhoto={primaryPhoto}
           secondPhoto={secondPhoto}
           dragState={dragState}
           currentDragY={currentDragY}

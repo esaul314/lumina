@@ -1,19 +1,27 @@
 // @ts-check
 
-import {
-  getSelectedCategories,
-  serializeCategorySelection
-} from './categorySelection.js';
+import { getSelectedCategories } from './categorySelection.js';
 import { parseConsentRevision } from './consentRevision.js';
+
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
+const isRecord = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
+/** @param {unknown} photo */
+const isObservedPhoto = photo => photo === null
+  || (isRecord(photo) && typeof photo.url === 'string' && photo.url.length > 0);
+/** @param {unknown} frame */
+const hasUsableFrame = frame => isRecord(frame)
+  && ['layout', 'primary', 'secondary', 'crop', 'context'].every(key => Object.hasOwn(frame, key))
+  && (frame.layout === 'single' || frame.layout === 'split')
+  && isObservedPhoto(frame.primary) && isObservedPhoto(frame.secondary)
+  && (frame.layout === 'split' ? frame.primary !== null && frame.secondary !== null : frame.secondary === null)
+  && isRecord(frame.crop) && isRecord(frame.context);
 
 // A full state must be usable before it can replace the current view.
 /** @param {any} value */
 export const hasCompletePhotoSnapshot = value => Boolean(
   parseConsentRevision(value?.fallbackConsentRevision) && Array.isArray(value?.photosList)
   && typeof value.slideshowRevision === 'string' && value.slideshowRevision
-  && ['activePhoto', 'activeSecondPhoto'].every(key => Object.hasOwn(value, key))
-  && value.currentFrame && ['layout', 'primary', 'secondary', 'crop', 'context']
-    .every(key => Object.hasOwn(value.currentFrame, key))
+  && hasUsableFrame(value.currentFrame)
 );
 /** @param {any} value */
 export const hasRequiredViewSnapshot = value => typeof value?.theme === 'string'
@@ -43,11 +51,9 @@ export const hasRequiredViewSnapshot = value => typeof value?.theme === 'string'
  */
 
 /**
- * Current snapshots carry a canonical frame and current flat aliases.
+ * Current snapshots carry a canonical frame.
  *
  * @typedef {Record<string, unknown> & {
- *   activePhoto?: ClientPhoto|null,
- *   activeSecondPhoto?: ClientPhoto|null,
  *   currentCategory?: string,
  *   currentFrame?: ClientFrame|null,
  *   playback?: {selectedCategories?: string[]}|null,
@@ -77,22 +83,25 @@ export function normalizeSnapshot(snapshot) {
   if (!snapshot?.currentFrame) return snapshot;
 
   const selectedCategories = getSelectedCategories(snapshot);
-  const currentCategory = serializeCategorySelection(selectedCategories);
+  const currentCategory = selectedCategories.join(',');
   const currentFrame = {
     ...snapshot.currentFrame,
     context: { ...snapshot.currentFrame.context, categories: selectedCategories }
   };
 
-  return {
+  /** @type {ClientSnapshot} */
+  const normalized = {
     ...snapshot,
     currentCategory,
     playback: snapshot.playback
       ? { ...snapshot.playback, selectedCategories }
       : snapshot.playback,
-    currentFrame,
-    activePhoto: currentFrame.primary ?? null,
-    activeSecondPhoto: currentFrame.secondary ?? null
+    currentFrame
   };
+  // ponytail: only the canonical frame owns active-photo state.
+  delete normalized.activePhoto;
+  delete normalized.activeSecondPhoto;
+  return normalized;
 }
 
 /**
@@ -111,7 +120,8 @@ export const readCompleteSnapshot = (response) => {
   const snapshot = /** @type {ClientSnapshot} */ (value);
   if (typeof snapshot.allowOpenAiFallback !== 'boolean'
     || !hasCompletePhotoSnapshot(snapshot) || !hasRequiredViewSnapshot(snapshot)) return null;
-  return normalizeSnapshot(snapshot) ?? null;
+  // Category normalization failures leave the snapshot unconfirmed.
+  try { return normalizeSnapshot(snapshot) ?? null; } catch { return null; }
 };
 
 // Reuse only the last authoritative list carrying this exact server revision.
@@ -158,13 +168,12 @@ export function applyPhotoUpdate(snapshot, photo) {
   if (!snapshot?.currentFrame) return snapshot;
   return normalizeSnapshot({
     ...snapshot,
-    activePhoto: photo,
     currentFrame: { ...snapshot.currentFrame, primary: photo }
   });
 }
 
 /**
- * Apply a confirmed photo metadata patch across all client snapshot aliases.
+ * Apply a confirmed photo metadata patch across the frame and playback list.
  *
  * @param {ClientSnapshot|null|undefined} snapshot
  * @param {string} url
@@ -200,12 +209,6 @@ export function patchPhotoInSnapshot(snapshot, url, patch) {
       secondary: nextSecondary,
       crop: nextCrop
     },
-    activePhoto: snapshot.activePhoto?.url === url
-      ? { ...snapshot.activePhoto, ...patch }
-      : snapshot.activePhoto,
-    activeSecondPhoto: snapshot.activeSecondPhoto?.url === url
-      ? { ...snapshot.activeSecondPhoto, ...patch }
-      : snapshot.activeSecondPhoto,
     photosList: Array.isArray(snapshot.photosList)
       ? snapshot.photosList.map((photo) => (photo?.url === url ? { ...photo, ...patch } : photo))
       : snapshot.photosList
@@ -235,7 +238,7 @@ export function getConfirmedPhotoPatch(requestedUrl, requestedPatch, response) {
 }
 
 /**
- * Check every known alias before treating a newer snapshot as confirmation.
+ * Check the frame and list before treating a newer snapshot as confirmation.
  * An absent photo or incomplete list is uncertain and needs a fresh read.
  * @param {ClientSnapshot|null|undefined} snapshot
  * @param {string} url
@@ -243,15 +246,16 @@ export function getConfirmedPhotoPatch(requestedUrl, requestedPatch, response) {
  * @returns {boolean}
  */
 export function snapshotHasPhotoPatch(snapshot, url, patch) {
-  if (!snapshot || !url || !patch || !Array.isArray(snapshot.photosList)) return false;
+  const frame = snapshot?.currentFrame;
+  if (!frame || !hasUsableFrame(frame)
+    || !url || !patch || !Array.isArray(snapshot.photosList)) return false;
   const entries = Object.entries(patch);
   if (!entries.length) return false;
-  const frame = getCurrentFrame(snapshot);
   /** @param {ClientPhoto|null|undefined} photo */
   const matches = photo => photo?.url !== url || entries.every(([key, value]) => Reflect.get(photo, key) === value);
-  const aliases = [frame.primary, frame.secondary, snapshot.activePhoto, snapshot.activeSecondPhoto];
+  const framePhotos = [frame.primary, frame.secondary];
   const found = snapshot.photosList.some(photo => photo?.url === url);
-  if (!found || !aliases.every(matches) || !snapshot.photosList.every(matches)) return false;
+  if (!found || !framePhotos.every(matches) || !snapshot.photosList.every(matches)) return false;
   const crop = frame.crop || {};
   /** @param {ClientPhoto|null|undefined} photo
    * @param {number|null|undefined} percent
@@ -301,13 +305,9 @@ export function findPhotoByUrl(state, url, fallback = null) {
 
   const frame = getCurrentFrame(state);
   const matchesUrl = (photo) => photo?.url === url;
-  // ponytail: check current aliases before copying the larger fallback list.
-  return [
-    frame.primary,
-    frame.secondary,
-    state?.activePhoto,
-    state?.activeSecondPhoto
-  ].find(matchesUrl) || [...(state?.photosList || [])].find(matchesUrl) || fallback;
+  // ponytail: check the current frame before copying the larger fallback list.
+  return [frame.primary, frame.secondary].find(matchesUrl)
+    || [...(state?.photosList || [])].find(matchesUrl) || fallback;
 }
 
 /**

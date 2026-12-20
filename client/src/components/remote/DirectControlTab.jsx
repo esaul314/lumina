@@ -11,6 +11,7 @@ function DirectControlTab({
   state,
   actions,
   activePhotoOrientation,
+  primaryPhoto,
   secondPhoto,
   dragState,
   activePhotoCrop,
@@ -75,13 +76,13 @@ function DirectControlTab({
           style={{
             position: 'relative',
             backgroundColor: '#06050b',
-            border: state.activePhoto ? '1px solid rgba(255,255,255,0.18)' : '2px dashed rgba(255,255,255,0.1)',
+            border: primaryPhoto ? '1px solid rgba(255,255,255,0.18)' : '2px dashed rgba(255,255,255,0.1)',
             color: '#fff',
             textShadow: '0 2px 8px rgba(0,0,0,0.8)',
             overflow: 'hidden'
           }}
         >
-          {state.activePhoto && (
+          {primaryPhoto && (
             <div style={{
               position: 'absolute',
               top: 0,
@@ -124,12 +125,12 @@ function DirectControlTab({
                         }}
                         onMouseDown={(e) => {
                           e.stopPropagation();
-                          handleDragStart(e, state.activePhoto.url, false);
+                          handleDragStart(e, primaryPhoto.url, false);
                           setSelectedPhotoSide('left');
                         }}
                         onTouchStart={(e) => {
                           e.stopPropagation();
-                          handleDragStart(e, state.activePhoto.url, false);
+                          handleDragStart(e, primaryPhoto.url, false);
                           setSelectedPhotoSide('left');
                         }}
                         onTouchEnd={(e) => {
@@ -143,7 +144,7 @@ function DirectControlTab({
                           border: selectedPhotoSide === 'left' ? '2px solid var(--accent-color)' : '2px solid rgba(255,255,255,0.12)',
                           boxShadow: selectedPhotoSide === 'left' ? '0 0 10px var(--accent-color)' : 'none',
                           transition: 'border-color 0.2s, box-shadow 0.2s',
-                          ...getSplitPreviewStyle(state.activePhoto.url, false)
+                          ...getSplitPreviewStyle(primaryPhoto.url, false)
                         }} 
                       />
                       <div role="button" tabIndex={0} aria-label="Select right photo"
@@ -186,11 +187,11 @@ function DirectControlTab({
                     <div 
                       onMouseDown={(e) => {
                         e.stopPropagation();
-                        handleDragStart(e, state.activePhoto.url, false);
+                        handleDragStart(e, primaryPhoto.url, false);
                       }}
                       onTouchStart={(e) => {
                         e.stopPropagation();
-                        handleDragStart(e, state.activePhoto.url, false);
+                        handleDragStart(e, primaryPhoto.url, false);
                       }}
                       onTouchEnd={(e) => {
                         e.stopPropagation();
@@ -199,7 +200,7 @@ function DirectControlTab({
                         width: '100%',
                         height: '100%',
                         cursor: dragState.isDragging ? 'grabbing' : 'ns-resize',
-                        ...getSinglePreviewStyle(state.activePhoto.url)
+                        ...getSinglePreviewStyle(primaryPhoto.url)
                       }} 
                     />
                   )}
@@ -215,7 +216,7 @@ function DirectControlTab({
             </div>
           )}
 
-          {state.activePhoto && (
+          {primaryPhoto && (
             <span style={{ 
               position: 'absolute',
               zIndex: 2,
@@ -235,7 +236,7 @@ function DirectControlTab({
             }}>
               {isSplitLayoutActive && selectedPhoto
                 ? `FOCUS: ${selectedPhoto.title} (${selectedPhotoSide === 'left' ? 'LEFT' : 'RIGHT'})`
-                : `SELECTED PHOTO: ${state.activePhoto.title}`}
+                : `SELECTED PHOTO: ${primaryPhoto.title}`}
             </span>
           )}
         </div>
