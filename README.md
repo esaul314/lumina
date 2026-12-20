@@ -147,7 +147,12 @@ checkout, supplying only one is refused rather than silently ignoring it.
 Edit `config.json` for non-secret local settings such as location and sensor
 configuration. Put provider credentials in `.env`; both files are ignored by
 Git. A fresh configuration can be explored without enabling every integration.
-An absent `.env` is allowed, and inherited environment variables take precedence.
+An absent `.env` is allowed; a present file that cannot be read stops startup.
+Inherited values normally take precedence. If the project `.env` declares a
+nonempty `LUMINA_WRITER_LOCK_FILE` or `LUMINA_MANUAL_FEEDS_DIR`, a conflicting
+inherited value (including an empty one) instead stops startup before data loads.
+To change ownership deliberately, stop the current owner and make the project
+and launch environment agree; preserve the existing lock file and data.
 New kiosk browser launches omit Lumina's known provider credential variables and
 `DOTENV_KEY` from their inherited environment. Other environment values are
 preserved; this is not complete secret filtering, encryption at rest, or isolation
