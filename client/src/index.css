@@ -2773,6 +2773,9 @@ summary.remote-section-title::-webkit-details-marker {
 .photo-comment-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .photo-comment-conflict { border: 1px solid var(--accent-color); padding: 8px; margin-top: 8px; }
 .photo-comment-conflict pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; font: inherit; }
+.saved-note-review input { max-width: 100%; box-sizing: border-box; }
+.saved-note-result > button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.saved-note-result pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; font: inherit; }
 .photo-comment-conflict button { margin: 4px; }
 .photo-comment-conflict small { display: block; }
 

@@ -122,6 +122,29 @@ export const saveTumblrApiKey = token => saveSecret('tumblr-api-key', 'hasTumblr
 export const startVisionAnalysisJob = (body = {}) => postJson('/api/jobs/vision-analysis', body);
 
 
+// The private export is bounded while reading, not after buffering the response.
+/** @param {{signal?: AbortSignal}} [options] @returns {Promise<unknown>} */
+export async function readLocalPoolNotesExport({ signal } = {}) {
+  const response = await fetch('/api/admin/local-pools/export', { method: 'POST', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ includePrivateComments: true }), signal });
+  if (!response.ok || response.headers.get('X-Lumina-Export') !== 'local-pools-v1') throw new Error('Export unavailable.');
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('Export unavailable.');
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let size = 0, text = '';
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      size += chunk.value.byteLength;
+      if (size > 8 * 1024 * 1024 + 1024) throw new Error('Export unavailable.');
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+    if (!size) throw new Error('Export unavailable.');
+    return JSON.parse(text + decoder.decode());
+  } finally { reader.releaseLock(); }
+}
+
 /** @param {string} url */
 export function getPhotoComment(url) {
   return readJson(`/api/admin/photo-comment?url=${encodeURIComponent(url)}`);

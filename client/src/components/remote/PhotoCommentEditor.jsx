@@ -1,6 +1,6 @@
-import { useEffect, useId, useState } from 'react';
-import { getPhotoComment, setPhotoComment } from '../../api/luminaClient.js';
-import { canRetainComment, findCommentEntry, readCommentConflict, readCommentResult, updateCommentEntries, COMMENT_DRAFT_LIMIT } from '../../state/photoComments.js';
+import { useEffect, useId, useRef, useState } from 'react';
+import { getPhotoComment, readLocalPoolNotesExport, setPhotoComment } from '../../api/luminaClient.js';
+import { canRetainComment, findCommentEntry, readCommentConflict, readCommentResult, readSavedNoteExport, updateCommentEntries, COMMENT_DRAFT_LIMIT } from '../../state/photoComments.js';
 
 const commentStatus = ({ blocked, saving, entry, loaded, conflict, dirty }) => {
   if (blocked) return `Comment draft limit ${COMMENT_DRAFT_LIMIT} reached. Return to a drafted image and save or cancel it.`;
@@ -12,6 +12,66 @@ const commentStatus = ({ blocked, saving, entry, loaded, conflict, dirty }) => {
   if (dirty) return 'Unsaved comment';
   return entry?.saved ? 'Comment saved' : '';
 };
+
+// Review is ephemeral: the existing opt-in export is loaded only after a click.
+function SavedNoteReview({ entry, onUse }) {
+  const id = useId();
+  const [review, setReview] = useState({ status: 'idle', notes: [] });
+  const [query, setQuery] = useState('');
+  const [expanded, setExpanded] = useState(false), [selected, setSelected] = useState(null);
+  const pending = useRef(null);
+  useEffect(() => () => { const request = pending.current; pending.current = null; request?.abort(); }, []);
+  const clear = () => {
+    const request = pending.current; pending.current = null; request?.abort();
+    setReview({ status: 'idle', notes: [] }); setQuery(''); setSelected(null);
+  };
+  const load = async () => {
+    if (pending.current) return;
+    const request = new AbortController(); pending.current = request;
+    setReview({ status: 'loading', notes: [] });
+    const timeout = setTimeout(() => request.abort(), 15000);
+    try {
+      const notes = readSavedNoteExport(await readLocalPoolNotesExport({ signal: request.signal }));
+      if (pending.current !== request) return;
+      if (request.signal.aborted) throw new Error('Export unavailable.');
+      setReview({ status: 'ready', notes });
+    } catch {
+      request.abort();
+      if (pending.current === request) setReview({ status: 'error', notes: [] });
+    } finally {
+      clearTimeout(timeout);
+      if (pending.current === request) pending.current = null;
+    }
+  };
+  const matches = review.status === 'ready' ? review.notes.filter(({ key, note }) =>
+    `${key}\n${note}`.toLowerCase().includes(query.trim().toLowerCase())) : [];
+  const canUse = entry?.status === 'ready' && !entry.error && entry.latest === undefined
+    && entry.draft === '' && typeof entry.saved === 'string';
+  return <div className="saved-note-review">
+    <button type="button" className="remote-btn" aria-expanded={expanded} onClick={() => { if (expanded) clear(); setExpanded(!expanded); }}>Find a saved note</button>
+    {expanded && <div>
+      <p>Loading shows private note keys and text, and sends local pool metadata to this browser. Keys may contain private links. A matching key does not prove it is the same photo. Copying fills only an empty draft; review it and save explicitly. The original note is not moved or deleted.</p>
+      <button type="button" className="remote-btn" disabled={review.status === 'loading'} onClick={load}>Load saved notes</button>
+      {review.status === 'loading' && <p aria-live="polite">Loading saved notes…</p>}
+      {review.status === 'error' && <p role="alert">Saved notes could not be loaded. Try again.</p>}
+      {review.status === 'ready' && <div>
+        <label htmlFor={`${id}-search`}>Search saved notes</label>
+        <input id={`${id}-search`} type="search" maxLength={512} value={query} onChange={event => setQuery(event.target.value)} />
+        <p>{matches.length ? `Showing ${Math.min(matches.length, 50)} of ${matches.length} matches.` : 'No saved notes match.'} Search stays in this browser. Summaries are shortened; keys longer than 8,200 characters are shortened too.</p>
+        {matches.slice(0, 50).map(({ key, note }) => <div className="saved-note-result" key={key}>
+          <button type="button" className="remote-btn" aria-expanded={selected === key} onClick={() => setSelected(selected === key ? null : key)}>{key.length > 160 ? `${key.slice(0, 160)}…` : key}</button>
+          {selected === key && <div>
+            <pre aria-label="Saved note key">{key.length > 8200 ? `${key.slice(0, 8200)}…` : key}</pre>
+            <pre aria-label="Saved note text">{note}</pre>
+            <button type="button" className="remote-btn" disabled={!canUse} onClick={() => onUse(note)}>Use as draft</button>
+          </div>}
+        </div>)}
+        {matches.length > 50 && <p>Refine your search to see other matches.</p>}
+        {!canUse && <small>To use a note, finish any conflict or unconfirmed save and leave the draft for this photo empty.</small>}
+      </div>}
+    </div>}
+  </div>;
+}
 
 function PhotoCommentEditor({ url, session, paused = false }) {
   const id = useId();
@@ -75,6 +135,7 @@ function PhotoCommentEditor({ url, session, paused = false }) {
           <button className="remote-btn" disabled={paused || (!dirty && !entry?.error) || saving || conflict} onClick={() => { update({type:'cancel'}); setRetry(value => value + 1); }}>Cancel edits</button>
           {entry?.status === 'error' && <button className="remote-btn" disabled={paused} onClick={() => setRetry(value => value + 1)}>Retry loading comment</button>}
         </div>
+        {entry?.expanded && !paused && <SavedNoteReview entry={entry} onUse={draft => update({type:'recover-draft',draft})} />}
         {conflict && <div className="photo-comment-conflict">
           <p>Saved state changed since your review. Your draft is unchanged. Latest saved text:</p>
           <pre aria-label="Latest saved comment">{entry.latest || 'No saved comment'}</pre>
