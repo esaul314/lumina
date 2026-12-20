@@ -934,3 +934,16 @@ test('active-list snapshots omit discovery bookkeeping without changing frame or
   assert.equal(state.photosList[0],row);assert.equal(row.id,'internal-id');
   assert.equal(Object.hasOwn(list,'unknownExtension'),false);
 });
+
+test('created local pool names remain distinct through the dispatcher', async () => {
+  const h = harness({ commitPoolCreation() {}, runCrawler() {} });
+  h.collections['Liminal Spaces'] = [{ url: 'synthetic:plural', rating: 8 }];
+  await h.dispatcher.dispatchCommand({ type: 'add-pool', payload: { name: 'Liminal Space', keywords: ['synthetic'] } });
+  assert.ok(Object.hasOwn(h.collections, 'Liminal Space'));
+  h.collections['Liminal Space'].push({ url: 'synthetic:singular', rating: 8 });
+  for (const category of ['Liminal Space', 'Liminal Spaces']) {
+    const result = await h.dispatcher.dispatchCommand({ type: 'select-categories', payload: { categories: [category] } });
+    assert.equal(h.state.currentCategory, category);
+    assert.deepEqual(result.snapshot.playback.selectedCategories, [category]);
+  }
+});

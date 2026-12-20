@@ -25,16 +25,8 @@ const unique = (values) => [...new Set(values)];
 /** @param {unknown} value @returns {unknown[]} */
 const splitCategories = (value) => (Array.isArray(value) ? value : String(value ?? '').split(','));
 
-/** @type {Readonly<Record<string, string>>} */
-const CATEGORY_ALIASES = Object.freeze({
-  'Liminal Space': 'Liminal Spaces',
-  'Liminal Spaces': 'Liminal Spaces',
-  'AI Creation': 'AI Creations',
-  'AI Creations': 'AI Creations'
-});
-
-/** @param {unknown} value @returns {string} */
-export const normalizeCategoryName = (value) => CATEGORY_ALIASES[trim(value)] ?? trim(value);
+// ponytail: preserve distinct pool names while trimming their display boundaries.
+export const normalizeCategoryName = trim;
 
 /** @param {unknown[]} values @returns {CategorySelection} */
 const compactStrings = (values) => values.map(normalizeCategoryName).filter(Boolean);
