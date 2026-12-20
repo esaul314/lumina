@@ -269,3 +269,15 @@ test('incoherent canonical frames cannot confirm edits', async () => {
     assert.equal(snapshotHasPhotoPatch({ ...snapshot, currentFrame: invalid }, photo.url, { rating: 8 }), false);
   }
 });
+
+test('complete snapshots reject unnormalizable category observations', async () => {
+  const { readCompleteSnapshot } = await import('./src/state/frameSelectors.js');
+  const { frame, snapshot } = incoherentFrameFixture();
+  const invalid = JSON.parse('{"toString":null}');
+  const observations = [
+    { ...snapshot, playback: { selectedCategories: [] }, currentFrame: { ...frame, context: { categories: invalid } } },
+    { ...snapshot, playback: { selectedCategories: [invalid] } },
+    { ...snapshot, playback: { selectedCategories: [] }, currentFrame: { ...frame, context: { categories: [] } }, currentCategory: invalid }
+  ];
+  for (const observation of observations) assert.equal(readCompleteSnapshot(observation), null);
+});

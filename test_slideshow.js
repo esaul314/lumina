@@ -396,6 +396,10 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
       if (kind==='missing-marker') delete packet.photoListUnchanged;
       if (kind==='missing-frame-field') { packet.currentFrame={...packet.currentFrame}; delete packet.currentFrame.secondary; }
       if (kind==='incoherent-split') packet.currentFrame={...packet.currentFrame,layout:'split',secondary:null};
+      if (kind==='bad-categories') {
+        packet.playback={...packet.playback,selectedCategories:[]};
+        packet.currentFrame={...packet.currentFrame,context:{...packet.currentFrame.context,categories:{toString:null}}};
+      }
       rawSocketEmitters.get(id)('state-sync',packet);
     },
     sendIncompleteFull: (id,missing='frame') => {
@@ -403,7 +407,10 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
         theme:'INVALID-FIXTURE',fixtureInvalid:true,photoListRevision:'invalid-full'};
       if (missing==='frame') { packet.currentFrame={...packet.currentFrame}; delete packet.currentFrame.secondary; }
       else if (missing==='incoherent-split') packet.currentFrame={...packet.currentFrame,layout:'split',secondary:null};
-      else delete packet[missing];
+      else if (missing==='bad-categories') {
+        packet.playback={...packet.playback,selectedCategories:[]};
+        packet.currentFrame={...packet.currentFrame,context:{...packet.currentFrame.context,categories:{toString:null}}};
+      } else delete packet[missing];
       rawSocketEmitters.get(id)('state-sync',packet);
     },
     sendUncorrelatedFull: id => statePublisher.send({emit:rawSocketEmitters.get(id)}),
@@ -16499,7 +16506,8 @@ async function runRestOnlyCredentialJourney(browser) {
 }
 
 async function runMalformedFrameRecovery(browser) {
-  for (const kind of ['full', 'compact']) {
+  for (const [kind, defect] of [['full','incoherent-split'], ['compact','incoherent-split'],
+    ['full','bad-categories'], ['compact','bad-categories']]) {
     await withFixture(browser, async ({fixture, page}) => {
       let photoWrites = 0;
       page.on('request', request => {
@@ -16508,8 +16516,8 @@ async function runMalformedFrameRecovery(browser) {
       await page.evaluate(() => {
         window.__framePackets = []; window.__frameRequests = [];
         window.__socket.on('state-sync', (packet, request) => window.__framePackets.push({
-          compact: packet?.photoListUnchanged === true, revision: packet?.photoListRevision,
-          invalid: packet?.theme === 'INVALID-FIXTURE', request
+          compact: packet?.photoListUnchanged === true, hasList: Array.isArray(packet?.photosList),
+          revision: packet?.photoListRevision, invalid: packet?.theme === 'INVALID-FIXTURE', request
         }));
         window.__socket.onAnyOutgoing((event, request) => {
           if (event === 'request-state-sync') window.__frameRequests.push(request);
@@ -16521,22 +16529,33 @@ async function runMalformedFrameRecovery(browser) {
       const id = await page.evaluate(() => window.__socket.id);
       const revision = await page.evaluate(() => window.__framePackets.find(packet => packet.compact).revision);
       fixture.holdTargetedSync(true);
-      if (kind === 'compact') fixture.sendInvalidCompact(id, revision, 'incoherent-split');
-      else fixture.sendIncompleteFull(id, 'incoherent-split');
+      if (kind === 'compact') fixture.sendInvalidCompact(id, revision, defect);
+      else fixture.sendIncompleteFull(id, defect);
       await expect.poll(() => page.evaluate(() => window.__framePackets.some(packet => packet.invalid))).toBe(true);
       const pending = page.getByText('Confirming slideshow synchronization…');
       await expect(pending).toBeVisible();
       assert.deepEqual(await page.evaluate(() => ({ theme:window.__state.theme, frame:window.__state.currentFrame })), before,
         'the malformed frame cannot replace the last good view');
-      fixture.holdTargetedSync(false);
+      const seen = await page.evaluate(() => window.__framePackets.length);
+      fixture.sendUncorrelatedFull(id);
+      await expect.poll(() => page.evaluate(n => window.__framePackets.slice(n)
+        .some(packet => packet.hasList && packet.request === undefined && !packet.invalid), seen)).toBe(true);
+      await expect(pending).toBeVisible();
       await new Promise(resolve => setTimeout(resolve, 50));
       await page.clock.fastForward(1200);
       await expect.poll(() => page.evaluate(() => window.__frameRequests.length)).toBe(1);
+      const request = await page.evaluate(() => window.__frameRequests[0]);
+      assert.ok(Number.isSafeInteger(request) && request > 0);
+      await expect(pending).toBeVisible();
+      fixture.holdTargetedSync(false);
+      await page.clock.fastForward(30000);
+      await expect.poll(() => page.evaluate(() => window.__frameRequests.length)).toBe(2);
+      assert.deepEqual(await page.evaluate(() => window.__frameRequests), [request, request]);
       await expect(pending).toHaveCount(0);
       assert.deepEqual(await page.evaluate(() => ({ theme:window.__state.theme, frame:window.__state.currentFrame })), before);
-      assert.equal(photoWrites, 0, 'recovering a malformed frame must not replay an edit');
+      assert.equal(photoWrites, 0, 'recovering a malformed frame did not initiate a photo edit');
     }, landscapePhotos(), {observeActivePhoto:true});
-    console.log(`PASS: malformed ${kind} frame requires a correlated recovery`);
+    console.log(`PASS: malformed ${kind} ${defect} requires a correlated recovery`);
   }
 }
 
@@ -16952,6 +16971,7 @@ async function main() {
     await runInitialRemoteConnectionRecovery(browser);
     await runCollectionStartupWarning(browser);
     await runPhotoBootstrapSafety(browser);
+    await runMalformedFrameRecovery(browser);
     for (const [name, run, options] of cursorCases) {
       await withFixture(browser, run, landscapePhotos(), options);
       console.log(`PASS: ${name}`);

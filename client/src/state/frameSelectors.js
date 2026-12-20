@@ -120,7 +120,8 @@ export const readCompleteSnapshot = (response) => {
   const snapshot = /** @type {ClientSnapshot} */ (value);
   if (typeof snapshot.allowOpenAiFallback !== 'boolean'
     || !hasCompletePhotoSnapshot(snapshot) || !hasRequiredViewSnapshot(snapshot)) return null;
-  return normalizeSnapshot(snapshot) ?? null;
+  // Malformed category values must leave the snapshot unconfirmed.
+  try { return normalizeSnapshot(snapshot) ?? null; } catch { return null; }
 };
 
 // Reuse only the last authoritative list carrying this exact server revision.
