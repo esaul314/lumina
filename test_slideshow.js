@@ -910,9 +910,19 @@ const cases = [
     await page.clock.runFor(5000);
     assert.equal(fixture.connectionCount, before + 1, 'a missing recovery snapshot is not retried forever');
     await expect(page.locator('.slide.active')).toHaveCSS('visibility', 'hidden');
+    await page.evaluate(()=>{
+      window.__recoveryPackets=[];window.__recoveryReads=0;
+      window.__socket.on('state-sync',packet=>window.__recoveryPackets.push({compact:packet?.photoListUnchanged===true,hasList:Array.isArray(packet?.photosList)}));
+      window.__socket.onAnyOutgoing(event=>{if(event==='request-state-sync')window.__recoveryReads++;});
+    });
     fixture.holdTargetedSync(false);
     fixture.holdBroadcastSync(false);
     fixture.broadcastStateSync();
+    await expect.poll(()=>page.evaluate(()=>window.__recoveryPackets.length)).toBeGreaterThan(0);
+    assert.deepEqual(await page.evaluate(()=>window.__recoveryPackets[0]),{compact:true,hasList:false});
+    await expect(page.locator('.slide.active')).toHaveCSS('visibility','hidden');
+    await page.clock.runFor(1100);
+    await expect.poll(()=>page.evaluate(()=>window.__recoveryReads)).toBeGreaterThan(0);
     await shown(next.split('/').at(-1).replace('.svg', ''));
     await expect(page.locator('.slide.active')).toHaveCSS('visibility', 'visible');
     assert.equal(fixture.count('next-photo'), 0);
@@ -1055,7 +1065,7 @@ const cases = [
       await fixture.select('slow');
       await expect.poll(() => fixture.slowPending).toBe(true);
       await shown('a');
-      await expect(remote.locator('.direct-curation-context')).toContainText('Editing selected photo: slow');
+      await expect(remote.locator('.direct-curation-context').filter({hasText:'Editing selected photo:'})).toHaveText('Editing selected photo: slow');
       await expect(remote.getByText('The TV may still show the previous image while this selection loads.', { exact: true })).toBeVisible();
       fixture.releaseSlow();
     } finally { await remote.close(); }
@@ -1070,8 +1080,9 @@ const cases = [
   ['an ineligible current selection is removed even if still named active', async ({ fixture, page }) => {
     const snapshot = await page.evaluate(() => structuredClone(window.__state));
     snapshot.photosList = snapshot.photosList.filter(row => row.url !== '/fixtures/a.svg');
-    fixture.emitJob('state-sync', snapshot);
+    fixture.emitJob('state-sync', {...snapshot,photoListRevision:'fixture-filtered-list'});
     await expect.poll(() => page.evaluate(() => window.__state.currentFrame.primary?.url)).toBe('/fixtures/a.svg');
+    await expect.poll(() => page.evaluate(() => window.__state.photosList.some(row => row.url === '/fixtures/a.svg'))).toBe(false);
     await expect(page.locator('.slide.active .single-slide-image')).toHaveCount(0);
   }],
   ['an ineligible pending target is never presented after loading', async ({ fixture, page }) => {
@@ -1079,7 +1090,7 @@ const cases = [
     await expect.poll(() => fixture.slowPending).toBe(true);
     const snapshot = await page.evaluate(() => structuredClone(window.__state));
     snapshot.photosList = snapshot.photosList.filter(row => row.url !== '/fixtures/slow.svg');
-    fixture.emitJob('state-sync', snapshot);
+    fixture.emitJob('state-sync', {...snapshot,photoListRevision:'fixture-filtered-list'});
     await expect.poll(() => page.evaluate(() => window.__state.photosList.some(row => row.url === '/fixtures/slow.svg'))).toBe(false);
     fixture.releaseSlow(); await page.clock.fastForward(1000);
     await expect(page.locator('.slide.active .single-slide-image')).toHaveCount(0);
@@ -4857,7 +4868,21 @@ async function runDeckPhotoControlAccessibility(browser) {
       fixture.writePersistedFixture(clean);await retry.click();
       await expect(retry).toHaveCount(0);
       await expect.poll(()=>fixture.readPersisted().feeds.Fixture.find(photo=>photo.url===selected).preventPairing).toBe(true);
-      fixture.holdBroadcastSync(false);fixture.broadcastStateSync();await expect(pending).toHaveCount(0);
+      const writesAfterRetry=patches.length;
+      await remote.evaluate(()=>{
+        window.__frameRecoveryRequests=[];window.__frameRecoveryReplies=[];window.__frameRecoveryBroadcasts=0;
+        window.__socket.onAnyOutgoing((event,request)=>{if(event==='request-state-sync')window.__frameRecoveryRequests.push(request);});
+        window.__socket.on('state-sync',(_snapshot,request)=>{if(request==null)window.__frameRecoveryBroadcasts++;else window.__frameRecoveryReplies.push(request);});
+      });
+      fixture.holdBroadcastSync(false);fixture.broadcastStateSync();
+      await expect.poll(()=>remote.evaluate(()=>window.__frameRecoveryBroadcasts)).toBeGreaterThan(0);
+      await expect(pending).toBeVisible();
+      await remote.clock.runFor(1100);
+      await expect.poll(()=>remote.evaluate(()=>window.__frameRecoveryRequests.length)).toBe(1);
+      assert.equal(await remote.evaluate(()=>Number.isSafeInteger(window.__frameRecoveryRequests[0])),true);
+      await expect.poll(()=>remote.evaluate(()=>window.__frameRecoveryReplies.includes(window.__frameRecoveryRequests[0]))).toBe(true);
+      await expect(pending).toHaveCount(0);
+      assert.equal(patches.length,writesAfterRetry,'photo recovery requests a read without replaying the edit');
       for(const width of [320,1280]){await remote.setViewportSize({width,height:900});for(const control of [crop,pairing]){const box=await control.boundingBox();assert(box.width>=44&&box.height>=44);}}
       await remote.setViewportSize({width:320,height:900});const initialText=await deck.locator('.deck-crop-heading').evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
       await remote.addStyleTag({content:'html {font-size:200% !important}'});
