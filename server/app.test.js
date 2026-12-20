@@ -5965,3 +5965,160 @@ test('HTTP state publishes canonical photo frame without flat aliases',()=>withB
   assert.equal(Object.hasOwn(body.currentFrame.primary,'googleBaseUrl'),false);
   assert.equal(f.h.state.activePhoto.googleBaseUrl,'SYNTHETIC_PRIVATE');
 }));
+
+test('local feed HTTP journey keeps occurrence identity through reopen and explicit replacement', async t => {
+  const os = require('node:os'), { randomUUID } = require('node:crypto');
+  const codec = require('./config/collectionsCodec.js');
+  const { normalizeActiveCategories } = require('./config/activeCategories.js');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-local-journey-'));
+  let app, selectedCategory = 'A';
+  t.after(async () => {
+    try { if (app) await app.stopServer(); }
+    finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  });
+  const jsonPath = path.join(directory, 'collections.json'), url = 'https://fixture.invalid/same-photo';
+  const note = 'PRIVATE-SYNTHETIC-NOTE';
+  fs.writeFileSync(jsonPath, JSON.stringify({
+    feeds: { A: [{ url, title: 'Original fixture', rating: 8, loved: true }] },
+    privatePhotoComments: { version: 1, entries: { ['url:' + url]: note } }
+  }));
+  // The real codec is synchronous; do not leave the process environment changed across awaits.
+  const withFixturePersistence = operation => {
+    const previousEnv = process.env.NODE_ENV;
+    try { delete process.env.NODE_ENV; return operation(); }
+    finally { if (previousEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = previousEnv; }
+  };
+  const open = async () => {
+    const h = appFixture('production', {
+      realApp: true, realEnvironment: true, realTransport: true, realPlayback: true, port: 0,
+      extraEnv: { LUMINA_MANUAL_FEEDS_DIR: directory, LUMINA_WRITER_LOCK_FILE: '/fixture/owner.lock' },
+      snapshotLoader: options => codec.loadCollectionsSnapshot({ ...options, jsonPath }),
+      activeCategoriesLoader: options => normalizeActiveCategories({ categories: [selectedCategory] },
+        options.availableCategories, options.fallbackCategory, options.retainUnavailable),
+      googleIdentityReader: () => [],
+      curationCodec: {
+        prepareLocalReference: (options, selection) => withFixturePersistence(() => codec.prepareLocalReference({ ...options, jsonPath }, selection)),
+        readPhotoCuration: options => codec.readPhotoCuration({ ...options, jsonPath }),
+        occurrenceRuntimeFeeds: codec.occurrenceRuntimeFeeds
+      }
+    });
+    app = h.exports.createApplication();
+    await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+    assert.equal(app.server.address().address, '127.0.0.1');
+    const origin = 'http://127.0.0.1:' + app.server.address().port;
+    const base = origin + '/api/admin/manual-feeds';
+    const get = async suffix => {
+      const response = await fetch(base + suffix);
+      return { status: response.status, body: await response.json() };
+    };
+    const post = async (suffix, body) => {
+      const response = await fetch(base + suffix, {
+        method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      return { status: response.status, body: await response.json() };
+    };
+    const patch = async (suffix, body) => {
+      const response = await fetch(base + suffix, {
+        method: 'PATCH', headers: { Origin: origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      return { status: response.status, body: await response.json() };
+    };
+    return { get, post, patch };
+  };
+  const close = async () => { await app.stopServer(); app = null; };
+  let client = await open();
+  const prepared = await client.post('/prepare-local-selection', { scope: 'local:A', url });
+  assert.equal(prepared.status, 200);
+  const original = prepared.body.reference;
+  assert.equal(original.source, 'local');
+  assert.equal(JSON.parse(fs.readFileSync(jsonPath)).feeds.A[0].localReferenceId, original.id);
+
+  const create = async name => {
+    const request = { requestId: randomUUID(), name, members: [original] };
+    const preview = await client.post('/preview', request);
+    assert.equal(preview.status, 200); assert.equal(preview.body.canCreate, true);
+    const body = { ...request, expected: preview.body.revision };
+    const saved = await client.post('', body);
+    assert.equal(saved.status, 201); assert.equal(saved.body.playbackEnabled, false);
+    const retry = await client.post('', body);
+    assert.equal(retry.status, 200); assert.equal(retry.body.reconciled, true);
+    assert.equal(retry.body.id, saved.body.id);
+    return saved.body.id;
+  };
+  const first = await create('Fixture first'), second = await create('Fixture second');
+  assert.notEqual(first, second);
+  assert.equal((await client.get('')).body.feeds.length, 2);
+  const firstControl = await client.get('/' + first + '/playback');
+  const enabled = await client.patch('/' + first + '/playback', { enabled: true, expectedRevision: firstControl.body.revision });
+  assert.equal(enabled.status, 200); assert.equal(enabled.body.enabled, true);
+  selectedCategory = 'manual:' + first;
+  await close();
+
+  client = await open();
+  assert.equal(app.screensaverState.currentCategory, selectedCategory);
+  assert.equal(app.screensaverState.activePhoto.url, url);
+  assert.equal(app.screensaverState.activePhoto.rating, 8);
+  for (const id of [first, second]) {
+    const read = await client.get('/' + id);
+    assert.equal(read.status, 200); assert.equal(read.body.playbackEnabled, id === first);
+    assert.deepEqual(read.body.members.map(member => member.reference), [original]);
+    assert.deepEqual(read.body.members.map(member => member.status), ['resolved']);
+    assert(!JSON.stringify(read.body).includes(note), 'private note is not exposed');
+  }
+  await close();
+
+  // Simulate a source replacement only while the fixture app is stopped.
+  const before = JSON.parse(fs.readFileSync(jsonPath));
+  withFixturePersistence(() => codec.saveCollectionsSnapshot({
+    jsonPath, collections: { A: [{ url, title: 'Different fixture', rating: 3, loved: false }] }, state: {}
+  }));
+  const after = JSON.parse(fs.readFileSync(jsonPath));
+  assert.deepEqual(after.privatePhotoComments, before.privatePhotoComments);
+  assert.equal(after.feeds.A[0].localReferenceId, undefined);
+
+  client = await open();
+  assert.equal(app.screensaverState.currentCategory, selectedCategory);
+  assert.deepEqual(app.screensaverState.photosList, [], 'a missing occurrence must have no playable rows');
+  assert.equal(app.screensaverState.activePhoto, null, 'a missing occurrence must not start a same-URL replacement');
+  for (const id of [first, second]) {
+    const read = await client.get('/' + id);
+    assert.equal(read.status, 200);
+    assert.deepEqual(read.body.members.map(member => member.reference), [original]);
+    assert.deepEqual(read.body.members.map(member => member.status), ['missing'], 'a matching URL is not identity');
+  }
+  const next = await client.post('/prepare-local-selection', { scope: 'local:A', url });
+  assert.equal(next.status, 200);
+  assert.equal(next.body.reference.source, 'local');
+  assert.notEqual(next.body.reference.id, original.id);
+  const control = await client.get('/' + first + '/playback');
+  assert.equal(control.status, 200); assert.equal(control.body.enabled, true);
+  const body = { missing: original, replacement: next.body.reference,
+    expectedRevision: control.body.revision, sourceExpected: next.body.sourceExpected };
+  const replacementPath = '/' + first + '/members/replace-missing';
+  const bytes = fs.readFileSync(jsonPath);
+  assert.equal((await client.post(replacementPath, { ...body, sourceExpected: '0'.repeat(64) })).status, 409);
+  assert.equal((await client.post(replacementPath, { ...body, expectedRevision: 'stale-revision' })).status, 409);
+  assert.deepEqual((await client.get('/' + first)).body.members.map(member => member.reference), [original]);
+  assert.deepEqual((await client.get('/' + second)).body.members.map(member => member.reference), [original]);
+  assert.deepEqual(fs.readFileSync(jsonPath), bytes, 'refused replacements preserve source bytes');
+  const replaced = await client.post(replacementPath, body);
+  assert.equal(replaced.status, 200); assert.equal(replaced.body.position, 1);
+  assert.deepEqual(fs.readFileSync(jsonPath), bytes, 'replacement preserves source bytes');
+  const firstRead = await client.get('/' + first), secondRead = await client.get('/' + second);
+  assert.deepEqual(firstRead.body.members.map(member => [member.reference, member.status]), [[next.body.reference, 'resolved']]);
+  assert.deepEqual(secondRead.body.members.map(member => [member.reference, member.status]), [[original, 'missing']]);
+  assert.equal(firstRead.body.playbackEnabled, true); assert.equal(secondRead.body.playbackEnabled, false);
+  await close();
+
+  client = await open();
+  assert.equal(app.screensaverState.currentCategory, selectedCategory);
+  assert.equal(app.screensaverState.activePhoto.url, url);
+  assert.equal(app.screensaverState.activePhoto.rating, 3);
+  assert.deepEqual((await client.get('/' + first)).body.members.map(member => [member.reference, member.status]),
+    [[next.body.reference, 'resolved']]);
+  assert.deepEqual((await client.get('/' + second)).body.members.map(member => [member.reference, member.status]),
+    [[original, 'missing']]);
+  assert.equal(JSON.parse(fs.readFileSync(jsonPath)).privatePhotoComments.entries['url:' + url], note);
+});
