@@ -2493,3 +2493,38 @@ test('reviewed batch route leaves lossy cache unchanged and reports uncertainty'
     } finally {fs.rmSync(directory,{recursive:true,force:true});}
   }
 });
+
+test('photo GET keeps distinct pool names separate', async () => {
+  const collections = {
+    'Liminal Space': [{ url: 'synthetic:singular', rating: 8 }],
+    'Liminal Spaces': [{ url: 'synthetic:plural', rating: 8 }]
+  };
+  await withAuthServer(async ({ request, commands, state }) => {
+    const before = structuredClone(state);
+    for (const [name, expected] of [['Liminal Space', 'synthetic:singular'], ['Liminal Spaces', 'synthetic:plural']]) {
+      const response = await request('/api/photos?category=' + encodeURIComponent(name));
+      assert.equal(response.status, 200);
+      assert.deepEqual(JSON.parse(response.body).map(photo => photo.url), [expected]);
+    }
+    assert.equal(commands.length, 0);
+    assert.deepEqual(state, before);
+  }, { collections, currentCategory: 'Liminal Spaces' });
+});
+
+test('category preconditions distinguish similarly named pools', async () => {
+  const collections = { 'Liminal Space': [], 'Liminal Spaces': [] };
+  await withAuthServer(async ({ request, commands, state }) => {
+    const before = structuredClone(state);
+    const headers = { 'Content-Type': 'application/json' };
+    const stale = await request('/api/state/categories', headers, 'POST',
+      { categories: ['Liminal Space'], expectedCategories: ['Liminal Space'] });
+    assert.equal(stale.status, 409);
+    assert.equal(commands.length, 0);
+    assert.deepEqual(state, before);
+    const confirmed = await request('/api/state/categories', headers, 'POST',
+      { categories: ['Liminal Space'], expectedCategories: ['Liminal Spaces'] });
+    assert.equal(confirmed.status, 200);
+    assert.equal(commands.length, 1);
+    assert.equal(state.currentCategory, 'Liminal Space');
+  }, { collections, currentCategory: 'Liminal Spaces', captureCategories: true });
+});

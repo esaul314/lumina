@@ -881,3 +881,32 @@ test('a stalled CPU operation retains only the latest pending policy across kios
     assert.deepEqual(calls, ['performance', 'schedutil'], 'superseded pending policies must not be replayed');
   } finally { held.resolve(); }
 });
+
+test('scheduled pools keep distinct names and restore the original selection', async () => {
+  const { createDomainDispatcher } = require('../domain/dispatch.js');
+  const singular = 'Liminal Space', plural = 'Liminal Spaces';
+  const state = {
+    currentCategory: plural, photosList: [], activePhoto: null, widgets: {},
+    poolPolicies: { [singular]: { schedule: { enabled: true, start: '10:00', end: '13:00', priority: 1 } } },
+    searchKeywords: {}, feedConfigs: {}, excludedKeywords: [], hasUseApiToken: false
+  };
+  const collections = { [singular]: [], [plural]: [] }, commands = [];
+  const dispatcher = createDomainDispatcher({ state, collections, io: { emit() {} },
+    persistCollections() {}, persistEnvVars() {} });
+  let now = new Date(2026, 0, 2, 11, 0);
+  const runtime = createPoolScheduleRuntime({
+    state, collections, getNow: () => now,
+    dispatchCommand: command => { commands.push(command.payload.categories); return dispatcher.dispatchCommand(command); },
+    log: { warn: message => assert.fail(message) }
+  });
+
+  await runtime.tick();
+  assert.equal(state.currentCategory, plural + ',' + singular);
+  await runtime.tick();
+  assert.equal(runtime.getStatus().manualOverride, false);
+  assert.deepEqual(commands, [[plural, singular]]);
+  now = new Date(2026, 0, 2, 14, 0);
+  await runtime.tick();
+  assert.equal(state.currentCategory, plural);
+  assert.deepEqual(commands, [[plural, singular], [plural]]);
+});

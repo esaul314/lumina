@@ -732,7 +732,7 @@ assertTest('mergeLocalConfig preserves Ecowitt units when the patch omits them',
 
 assertTest('active category recovery filters deleted pools and falls back when no saved pool remains', () => {
   assert.deepStrictEqual(
-    normalizeActiveCategories({ categories: ['AI Creation', 'removed pool', 'Google Photos'] }, [
+    normalizeActiveCategories({ categories: ['AI Creations', 'removed pool', 'Google Photos'] }, [
       'Scenic Nature', 'AI Creations'
     ], 'Scenic Nature'),
     ['AI Creations', 'Google Photos']
@@ -8947,12 +8947,12 @@ assertTest('correctly filters photos containing excluded keywords in selectWeigh
 // ============================================================================
 logSuite('Active Feed Runtime');
 
-assertTest('normalizeActiveCategories canonicalizes aliases against available feeds', () => {
+assertTest('normalizeActiveCategories filters selections against available feeds', () => {
   const { normalizeActiveCategories } = require('./server/runtime/activeFeed.js');
 
   assert.deepStrictEqual(
     normalizeActiveCategories({
-      currentCategory: 'Liminal Space, Google Photos, Missing',
+      currentCategory: 'Liminal Spaces, Google Photos, Missing',
       collections: {
         'Scenic Nature': [],
         'Liminal Spaces': []
@@ -9028,7 +9028,7 @@ assertTest('active-feed checked contracts keep photosList assignment in the runt
 assertTest('createActiveFeedRuntime refreshes the active selection into photosList', () => {
   const { createActiveFeedRuntime } = require('./server/runtime/activeFeed.js');
   const state = {
-    currentCategory: 'Liminal Space',
+    currentCategory: 'Liminal Spaces',
     excludedKeywords: [],
     photosList: []
   };
@@ -12400,18 +12400,18 @@ async function runIntegrationTests() {
       assert.ok(weather.daily, 'daily forecast arrays must be present');
     });
 
-    const normalizedPhotos = await liveFetchJson('/api/photos?category=Liminal%20Space');
-    assertTest('GET /api/photos successfully normalizes category spelling (Liminal Space -> Liminal Spaces)', () => {
-      assert.ok(Array.isArray(normalizedPhotos), 'photos list must be returned as an array');
-      assert.ok(normalizedPhotos.length > 0, 'normalized list should not be empty');
-      assert.ok(normalizedPhotos.every(p => p.url), 'every photograph must have a valid url attribute');
+    const liminalPhotos = await liveFetchJson('/api/photos?category=Liminal%20Spaces');
+    assertTest('GET /api/photos serves the Liminal Spaces pool', () => {
+      assert.ok(Array.isArray(liminalPhotos), 'photos list must be returned as an array');
+      assert.ok(liminalPhotos.length > 0, 'Liminal Spaces list should not be empty');
+      assert.ok(liminalPhotos.every(p => p.url), 'every photograph must have a valid url attribute');
     });
 
-    const aiNormalizedPhotos = await liveFetchJson('/api/photos?category=AI%20Creation');
-    assertTest('GET /api/photos successfully normalizes category spelling (AI Creation -> AI Creations)', () => {
-      assert.ok(Array.isArray(aiNormalizedPhotos), 'AI Creations photos list must be returned as an array');
-      assert.ok(aiNormalizedPhotos.length > 0, 'normalized AI Creations list should not be empty');
-      assert.ok(aiNormalizedPhotos.every(p => p.url), 'every AI Creation photograph must have a valid url attribute');
+    const aiPhotos = await liveFetchJson('/api/photos?category=AI%20Creations');
+    assertTest('GET /api/photos serves the AI Creations pool', () => {
+      assert.ok(Array.isArray(aiPhotos), 'AI Creations photos list must be returned as an array');
+      assert.ok(aiPhotos.length > 0, 'AI Creations list should not be empty');
+      assert.ok(aiPhotos.every(p => p.url), 'every AI Creations photograph must have a valid url attribute');
     });
 
     const combinedPhotos = await liveFetchJson('/api/photos?category=Scenic%20Nature,Cosmic%20Space');
