@@ -20,9 +20,7 @@ import {
 } from '../api/luminaClient';
 import {
   getConfirmedPhotoPatch,
-  hasCompletePhotoSnapshot,
-  hasRequiredViewSnapshot,
-  normalizeSnapshotResponse,
+  readCompleteSnapshot,
   patchPhotoInSnapshot
 } from '../state/frameSelectors';
 import {
@@ -66,12 +64,8 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
       if (signal.aborted) throw signal.reason;
       // If the socket reconnected during the read, its current snapshot wins.
       if (socket?.connected) return requestPhotoState(onPending);
-      const observed = snapshot?.state || snapshot;
-      if (typeof observed?.allowOpenAiFallback !== 'boolean'
-        || !hasCompletePhotoSnapshot(observed) || !hasRequiredViewSnapshot(observed)) {
-        throw new Error('Photo snapshot unavailable.');
-      }
-      const confirmed = normalizeSnapshotResponse(observed);
+      const confirmed = readCompleteSnapshot(snapshot);
+      if (!confirmed) throw new Error('Photo snapshot unavailable.');
       if (applyOfflinePhotoSnapshot) applyOfflinePhotoSnapshot(observedSnapshot, confirmed);
       else setState(confirmed);
     } catch {
@@ -124,12 +118,10 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
         const nextState = await submit(patch, { signal: expiry });
         if (expiry.aborted) throw expiry.reason;
         const receipt = nextState?.state || nextState;
-        if (typeof receipt?.allowOpenAiFallback !== 'boolean'
-          || !hasCompletePhotoSnapshot(receipt) || !hasRequiredViewSnapshot(receipt)
-          || !hasRequestedStateFields(receipt,patch)) {
+        const confirmed = readCompleteSnapshot(receipt);
+        if (!confirmed || !hasRequestedStateFields(receipt,patch)) {
           throw new Error('Settings response unavailable.');
         }
-        const confirmed = normalizeSnapshotResponse(receipt);
         const observation = pendingSettings.current.find(entry => entry.id===id);
         const newerPending = hasNewerStatePatchObservation(pendingSettings.current,id);
         if (observation?.overlapped) setSettingsSyncUncertain(true);
@@ -169,9 +161,10 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
 
   const saveLayoutPreference = async (field, value, observedState) => {
     const nextState = await patchState({ [field]: value }, { signal: AbortSignal.timeout(15_000) });
-    if (nextState?.[field] !== value) throw new Error('Display preference not confirmed');
+    const confirmed = readCompleteSnapshot(nextState);
+    if (!confirmed || confirmed[field] !== value) throw new Error('Display preference not confirmed');
     // ponytail: a later socket observation owns the view over this older receipt.
-    setState(current => current === observedState ? normalizeSnapshotResponse(nextState) : current);
+    setState(current => current === observedState ? confirmed : current);
     return nextState;
   };
 
@@ -282,12 +275,8 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
       const expected = normalizeCategorySelection(categories);
       if (!expected.length) throw new Error('A category is required.');
       const response = await selectCategoriesGuarded(expected, getSelectedCategories(observedState), { signal });
-      const receipt = response?.state || response;
-      if (typeof receipt?.allowOpenAiFallback !== 'boolean'
-        || !hasCompletePhotoSnapshot(receipt) || !hasRequiredViewSnapshot(receipt)) {
-        throw new Error('Selection not confirmed.');
-      }
-      const snapshot = normalizeSnapshotResponse(receipt);
+      const snapshot = readCompleteSnapshot(response);
+      if (!snapshot) throw new Error('Selection not confirmed.');
       const actual = getSelectedCategories(snapshot);
       if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error('Selection not confirmed.');
       setState(current => current === observedState ? snapshot : current);
@@ -303,8 +292,9 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
     },
     deleteCategory: async (category, observedState) => {
       const response = await deletePool(category, { signal: AbortSignal.timeout(15_000) });
-      if (response?.success !== true || !response.state) throw new Error('Deletion not confirmed');
-      setState(current => current === observedState ? normalizeSnapshotResponse(response.state) : current);
+      const confirmed = response?.success === true ? readCompleteSnapshot(response.state) : null;
+      if (!confirmed) throw new Error('Deletion not confirmed');
+      setState(current => current === observedState ? confirmed : current);
       return response;
     },
     // Return the acknowledged policy, not a whole stale snapshot or swallowed error.
@@ -334,30 +324,31 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
         nextState = await requestJson('/api/vision/model', { method: 'PATCH',
           body: { field, value, expectedRevision: observedState.visionModelRevision }, signal: AbortSignal.timeout(15_000) });
       } catch (error) {
-        if (error.status === 409 && error.payload?.state) {
-          setState(current => current === observedState ? normalizeSnapshotResponse(error.payload.state) : current);
-        }
+        const conflict = error.status === 409 ? readCompleteSnapshot(error.payload?.state) : null;
+        if (conflict) setState(current => current === observedState ? conflict : current);
         throw error;
       }
-      if (typeof nextState?.visionModelRevision !== 'string' || !nextState.visionModelRevision
-        || nextState.visionModelRevision === observedState.visionModelRevision) {
+      const confirmed = readCompleteSnapshot(nextState);
+      if (!confirmed || typeof confirmed.visionModelRevision !== 'string' || !confirmed.visionModelRevision
+        || confirmed.visionModelRevision === observedState.visionModelRevision) {
         throw new Error('Model save not confirmed.');
       }
       // A newer socket or client observation owns the display over this receipt.
-      setState(current => current === observedState ? normalizeSnapshotResponse(nextState) : current);
+      setState(current => current === observedState ? confirmed : current);
       return nextState;
     },
     toggleAutoLocation: patchStateField('autoLocation'),
     updateManualLocation: patchStateField('manualLocation'),
     updateExcludedKeywords: async (keywords) => {
       const nextState = await patchState({ excludedKeywords: keywords }, { signal: AbortSignal.timeout(15_000) });
-      if (JSON.stringify(nextState?.excludedKeywords) !== JSON.stringify(keywords)) {
+      const confirmed = readCompleteSnapshot(nextState);
+      if (!confirmed || JSON.stringify(confirmed.excludedKeywords) !== JSON.stringify(keywords)) {
         throw new Error('Exclusions not confirmed');
       }
       // ponytail: exclusions can change playback; observe it instead of applying an older whole receipt.
       if (socket?.connected) requestPhotoState(markPhotoPending);
       else {
-        setState(current => current === observedSnapshot ? normalizeSnapshotResponse(nextState) : current);
+        setState(current => current === observedSnapshot ? confirmed : current);
         setSettingsSyncUncertain(true);
       }
       return nextState;

@@ -8,9 +8,7 @@ import {
   applyPhotoUpdate,
   decodeCompactSnapshot,
   getFramePhoto,
-  hasCompletePhotoSnapshot,
-  hasRequiredViewSnapshot,
-  normalizeSnapshotResponse,
+  readCompleteSnapshot,
   patchPhotoInSnapshot,
   snapshotHasPhotoPatch
 } from './state/frameSelectors';
@@ -122,12 +120,11 @@ function App() {
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
       const observed = await getStateSnapshot({ signal });
-      if (signal.aborted || typeof observed?.allowOpenAiFallback !== 'boolean'
-        || !hasCompletePhotoSnapshot(observed) || !hasRequiredViewSnapshot(observed)) throw new Error('Snapshot unavailable');
-      const next = normalizeSnapshotResponse(observed);
+      const next = readCompleteSnapshot(observed);
+      if (signal.aborted || !next) throw new Error('Snapshot unavailable');
       setSnapshot(previous => previous.value ? previous : {
         ...previous, value: next, fresh: false,
-        epoch: parseConsentRevision(observed.fallbackConsentRevision).epoch, httpBootstrap: true
+        epoch: parseConsentRevision(next.fallbackConsentRevision).epoch, httpBootstrap: true
       });
       setHttpStartup({ pending: false, error: false });
     } catch {
@@ -179,8 +176,8 @@ function App() {
 
     socket.on('state-sync', (syncedState, request) => {
       const decoded = decodeCompactSnapshot(wireCache, syncedState);
-      if (decoded.needsRefresh || typeof decoded.snapshot?.allowOpenAiFallback !== 'boolean'
-        || !hasCompletePhotoSnapshot(decoded.snapshot) || !hasRequiredViewSnapshot(decoded.snapshot)) {
+      const next = decoded.needsRefresh ? null : readCompleteSnapshot(decoded.snapshot);
+      if (!next) {
         wireCache = null;
         const recoveryRequest = ++nextPhotoRequest.current;
         setSnapshot(previous => previous.compactRecovery
@@ -189,16 +186,11 @@ function App() {
         return;
       }
       wireCache = decoded.cache;
-      const next = normalizeSnapshotResponse(decoded.snapshot);
       setSnapshot(previous => {
-        if (!next || typeof next !== 'object' || typeof next.allowOpenAiFallback !== 'boolean' || previous.conflict) {
+        if (previous.conflict) {
           return { ...previous, fresh: false };
         }
         const parsed = parseConsentRevision(next.fallbackConsentRevision);
-        // A partial photo hint cannot be confirmed by an incomplete snapshot.
-        if (previous.photoPending && !hasCompletePhotoSnapshot(decoded.snapshot)) {
-          return { ...previous, fresh: false };
-        }
         if (!parsed) {
           // Other controls remain usable, but unversioned consent is never fresh.
           return { ...previous, value: mergeSocketConsent(previous.value, next, false), fresh: false };

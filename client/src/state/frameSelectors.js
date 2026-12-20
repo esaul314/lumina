@@ -129,19 +129,23 @@ export function normalizeSnapshot(snapshot) {
 }
 
 /**
- * Normalize either a direct snapshot or the `{ state: snapshot }` response
- * envelope used by durable mutations.
- *
- * Keeping the envelope compatibility rule beside snapshot normalization gives
- * reads, mutations, and live sync one pure boundary without coupling callers
- * to a transport-specific response shape.
+ * Decode the current required photo, view and consent fields from a direct
+ * response or mutation envelope. Other fields and durability are not verified.
  *
  * @param {unknown} response
- * @returns {ClientSnapshot|null|undefined}
+ * @returns {ClientSnapshot|null}
  */
-export const normalizeSnapshotResponse = (response) => (
-  normalizeSnapshot(/** @type {ClientSnapshot|null|undefined} */ (response?.state || response))
-);
+export const readCompleteSnapshot = (response) => {
+  // ponytail: validate once before normalizing a server snapshot.
+  if (!response || typeof response !== 'object' || Array.isArray(response)) return null;
+  const root = /** @type {Record<string, unknown>} */ (response);
+  const value = root.state || root;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const snapshot = /** @type {ClientSnapshot} */ (value);
+  if (typeof snapshot.allowOpenAiFallback !== 'boolean'
+    || !hasCompletePhotoSnapshot(snapshot) || !hasRequiredViewSnapshot(snapshot)) return null;
+  return normalizeSnapshot(snapshot) ?? null;
+};
 
 // Reuse only the last authoritative list carrying this exact server revision.
 export function decodeCompactSnapshot(cache, packet) {

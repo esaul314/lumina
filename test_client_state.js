@@ -79,7 +79,7 @@ async function runClientStateTests({
     applyPhotoUpdate,
     getConfirmedPhotoPatch,
     normalizeSnapshot: normalizeClientSnapshot,
-    normalizeSnapshotResponse
+    readCompleteSnapshot
   } = await importClientModule('./client/src/state/frameSelectors.js');
   assertTest('Rating Deck cursor retains observed URL across refresh and clamps removal without mutating photos', () => {
     const a=Object.freeze({url:'a'}),b=Object.freeze({url:'b'}),c=Object.freeze({url:'c'});
@@ -187,9 +187,12 @@ async function runClientStateTests({
   });
 
   assertTest('canonical snapshot carries secondary frame changes', () => {
-    const secondary = { url: 'secondary-after' };
-    const result = normalizeSnapshotResponse({state:{
-      activePhoto:{url:'primary'}, activeSecondPhoto:secondary
+    const primary = { url: 'primary' }, secondary = { url: 'secondary-after' };
+    const result = readCompleteSnapshot({state:{
+      allowOpenAiFallback:false, theme:'fixture', widgets:{}, photosList:[primary,secondary],
+      slideshowRevision:'fixture', fallbackConsentRevision:'00000000-0000-0000-0000-000000000000:1',
+      activePhoto:primary, activeSecondPhoto:secondary,
+      currentFrame:{layout:'split',primary,secondary,crop:{},context:{}}
     }});
     assert.deepStrictEqual(result.activeSecondPhoto, secondary);
     assert.deepStrictEqual(result.currentFrame.secondary, secondary);
@@ -389,10 +392,11 @@ async function runClientStateTests({
       serializeCategorySelection([' Scenic Nature ', 'AI Creations', 'Scenic Nature']),
       'Scenic Nature,AI Creations'
     );
-    assert.strictEqual(normalizeCategoryName('AI Creation'), 'AI Creations');
+    assert.strictEqual(normalizeCategoryName('AI Creation'), 'AI Creation');
+    assert.strictEqual(normalizeCategoryName('AI Creations'), 'AI Creations');
     assert.deepStrictEqual(normalizeCategorySelection(sourceSelection), [
       'Scenic Nature',
-      'Liminal Spaces'
+      'Liminal Space'
     ]);
     assert.deepStrictEqual(sourceSelection, [' Scenic Nature ', 'Liminal Space', 'Liminal Space']);
   });
@@ -412,13 +416,14 @@ async function runClientStateTests({
 
     assert.deepStrictEqual(
       getSelectedCategories(snapshot),
-      ['Liminal Spaces', 'Google Photos']
+      ['Liminal Space', 'Google Photos']
     );
-    assert.strictEqual(isCategorySelected(snapshot, 'Liminal Spaces'), true);
+    assert.strictEqual(isCategorySelected(snapshot, 'Liminal Space'), true);
+    assert.strictEqual(isCategorySelected(snapshot, 'Liminal Spaces'), false);
     assert.strictEqual(isCategorySelected(snapshot, 'AI Creations'), false);
     assert.deepStrictEqual(
       toggleCategorySelection('AI Creations', snapshot),
-      ['Liminal Spaces', 'Google Photos', 'AI Creations']
+      ['Liminal Space', 'Google Photos', 'AI Creations']
     );
   });
 
@@ -448,28 +453,29 @@ async function runClientStateTests({
       }
     });
 
-    assert.strictEqual(nextSnapshot.currentCategory, 'Liminal Spaces,Google Photos');
-    assert.deepStrictEqual(nextSnapshot.playback.selectedCategories, ['Liminal Spaces', 'Google Photos']);
-    assert.deepStrictEqual(nextSnapshot.currentFrame.context.categories, ['Liminal Spaces', 'Google Photos']);
+    assert.strictEqual(nextSnapshot.currentCategory, 'Liminal Space,Google Photos');
+    assert.deepStrictEqual(nextSnapshot.playback.selectedCategories, ['Liminal Space', 'Google Photos']);
+    assert.deepStrictEqual(nextSnapshot.currentFrame.context.categories, ['Liminal Space', 'Google Photos']);
   });
 
-  assertTest('normalizeSnapshotResponse composes direct and mutation response snapshots without mutation', () => {
+  assertTest('readCompleteSnapshot composes direct and mutation snapshots without mutation', () => {
+    const primary = { url: 'land-1' };
     const sourceSnapshot = {
-      currentCategory: 'Scenic Nature',
-      playback: { selectedCategories: ['Liminal Space'] },
-      activePhoto: { url: 'land-1' }
+      allowOpenAiFallback:false, theme:'fixture', widgets:{}, photosList:[primary],
+      slideshowRevision:'fixture', fallbackConsentRevision:'00000000-0000-0000-0000-000000000000:1',
+      currentCategory:'Scenic Nature', playback:{selectedCategories:['Liminal Space']},
+      activePhoto:primary, activeSecondPhoto:null,
+      currentFrame:{layout:'single',primary,secondary:null,crop:{},context:{}}
     };
-    const direct = normalizeSnapshotResponse(sourceSnapshot);
-    const enveloped = normalizeSnapshotResponse({ state: sourceSnapshot });
+    const original = structuredClone(sourceSnapshot);
+    const direct = readCompleteSnapshot(sourceSnapshot);
+    const enveloped = readCompleteSnapshot({ state: sourceSnapshot });
 
     assert.deepStrictEqual(enveloped, direct);
-    assert.deepStrictEqual(sourceSnapshot, {
-      currentCategory: 'Scenic Nature',
-      playback: { selectedCategories: ['Liminal Space'] },
-      activePhoto: { url: 'land-1' }
-    });
-    assert.strictEqual(normalizeSnapshotResponse(null), null);
-    assert.strictEqual(normalizeSnapshotResponse(undefined), undefined);
+    assert.deepStrictEqual(sourceSnapshot, original);
+    assert.strictEqual(readCompleteSnapshot(null), null);
+    assert.strictEqual(readCompleteSnapshot(undefined), null);
+    assert.strictEqual(readCompleteSnapshot({state:{currentCategory:'Scenic Nature'}}), null);
   });
 
   assertTest('source settlement clears only the admitted observation and matching latest request revision', () => {
