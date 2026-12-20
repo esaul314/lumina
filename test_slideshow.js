@@ -4857,7 +4857,19 @@ async function runDeckPhotoControlAccessibility(browser) {
       fixture.writePersistedFixture(clean);await retry.click();
       await expect(retry).toHaveCount(0);
       await expect.poll(()=>fixture.readPersisted().feeds.Fixture.find(photo=>photo.url===selected).preventPairing).toBe(true);
-      fixture.holdBroadcastSync(false);fixture.broadcastStateSync();await expect(pending).toHaveCount(0);
+      const writesAfterRetry=patches.length;
+      await remote.evaluate(()=>{
+        window.__frameRecoveryReads=0;window.__frameRecoveryBroadcasts=0;
+        window.__socket.onAnyOutgoing(event=>{if(event==='request-state-sync')window.__frameRecoveryReads++;});
+        window.__socket.on('state-sync',(_snapshot,request)=>{if(request==null)window.__frameRecoveryBroadcasts++;});
+      });
+      fixture.holdBroadcastSync(false);fixture.broadcastStateSync();
+      await expect.poll(()=>remote.evaluate(()=>window.__frameRecoveryBroadcasts)).toBeGreaterThan(0);
+      await expect(pending).toBeVisible();
+      await remote.clock.runFor(1100);
+      await expect.poll(()=>remote.evaluate(()=>window.__frameRecoveryReads)).toBe(1);
+      await expect(pending).toHaveCount(0);
+      assert.equal(patches.length,writesAfterRetry,'photo recovery requests a read without replaying the edit');
       for(const width of [320,1280]){await remote.setViewportSize({width,height:900});for(const control of [crop,pairing]){const box=await control.boundingBox();assert(box.width>=44&&box.height>=44);}}
       await remote.setViewportSize({width:320,height:900});const initialText=await deck.locator('.deck-crop-heading').evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
       await remote.addStyleTag({content:'html {font-size:200% !important}'});
