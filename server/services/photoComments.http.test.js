@@ -626,15 +626,21 @@ test('initial socket omits private Google fields and has no secondary-photo muta
     name => ['./services/googlePhotos.js','./services/system.js'].includes(name)
       ? {} : nativeRequire(name), {log(){},warn(){},error(){}});
   const configureSockets=sockets.exports, handlers=new Map(), sent=[], broadcast=[];
-  const photo={url:'/api/google-photos/media/synthetic',googleBaseUrl:'SOCKET_BASE_SENTINEL',googlePickerSessionId:'SOCKET_SESSION_SENTINEL',googleBaseUrlFetchedAt:123};
-  const state={photosList:[photo],activePhoto:photo,activeSecondPhoto:photo,library:{externalCollections:{'Google Photos':[photo]},photosList:[photo]}};
+  const photo={url:'/api/google-photos/media/synthetic',category:'A',orientation:'portrait',googleBaseUrl:'SOCKET_BASE_SENTINEL',googlePickerSessionId:'SOCKET_SESSION_SENTINEL',googleBaseUrlFetchedAt:123};
+  const secondary={...photo,url:'/api/google-photos/media/synthetic-secondary'};
+  const collections={A:[photo,secondary]};
+  const state={currentCategory:'A',splitPortrait:true,photosList:[photo,secondary],activePhoto:photo,activeSecondPhoto:secondary};
+  require('../domain/snapshot.js').syncLegacySnapshot(state,collections,{externalCollections:{'Google Photos':[photo,secondary]}});
+  const before=structuredClone(state.currentFrame.secondary);
   let connect;const io={on:(_event,fn)=>{connect=fn;},emit:(...args)=>broadcast.push(args)};
-  configureSockets({io,state,collections:{},dispatchCommand:async()=>{},getLocalIpAddresses:()=>[],port:0});
+  configureSockets({io,state,collections,dispatchCommand:async()=>{},getLocalIpAddresses:()=>[],port:0});
   connect({id:'synthetic',on:(name,fn)=>handlers.set(name,fn),emit:(...args)=>sent.push(args)});
   const initial=sent.find(([name])=>name==='state-sync')[1];
   assert.ok(!JSON.stringify(initial).includes('SOCKET_BASE_SENTINEL'));
   assert.ok(!JSON.stringify(initial).includes('SOCKET_SESSION_SENTINEL'));
-  assert.equal(initial.activeSecondPhoto.url,photo.url);
+  assert.equal(initial.currentFrame.secondary.url,secondary.url);
+  assert.equal(Object.hasOwn(initial,'activeSecondPhoto'),false);
+  assert.deepEqual(state.currentFrame.secondary,before);
   assert.equal(state.photosList[0].googleBaseUrl,'SOCKET_BASE_SENTINEL');
   assert.equal(handlers.has('set-active-second-photo'),false,'obsolete socket cannot overwrite secondary state');
   assert.equal(broadcast.some(([name])=>name==='second-photo-update'),false);
@@ -692,12 +698,15 @@ test('actual socket transport redacts connect, broadcast and photo-update while 
   const bad={url:'socket-bad',title:'Bad',rating:8},next={url:'socket-next',source:'google_photos',title:'Next',rating:8,googleBaseUrl:'SOCKET_REAL_BASE',googlePickerSessionId:'SOCKET_REAL_SESSION',googleBaseUrlFetchedAt:123,baseUrl:'SOCKET_FLAT',mediaFile:{baseUrl:'SOCKET_NESTED',mimeType:'image/jpeg'}};
   const collections={A:[bad,next]},state={currentCategory:'A',photosList:[bad,next],activePhoto:bad,widgets:{},searchKeywords:{A:['x']},feedConfigs:{},poolPolicies:{},excludedKeywords:[],manualLocation:{},visionConfig:{apiKey:'SOCKET_VISION_SECRET',fallbackApiKey:'SOCKET_FALLBACK_SECRET'},library:{externalCollections:{Google:[next]}}};
   const server=http.createServer(),io=new Server(server,{transports:['websocket']}),dispatcher=createDomainDispatcher({state,collections,io,persistCollections(){},persistEnvVars(){}});
+  dispatcher.refreshSnapshot();
   sockets.exports({io,state,collections,dispatchCommand:dispatcher.dispatchCommand,broadcastStateSync:dispatcher.broadcastStateSync,getLocalIpAddresses:()=>[],port:0});
   const received=socket=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('socket fixture timed out')),5000);socket.once('state-sync',value=>{clearTimeout(timer);resolve(value);});});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const client=connectClient(`http://127.0.0.1:${server.address().port}`,{autoConnect:false,transports:['websocket'],reconnection:false});
   try {
     let nextState=received(client);client.connect();let value=await nextState;
+    assert.equal(value.currentFrame.primary.url,'socket-bad');
+    assert.equal(Object.hasOwn(value,'activePhoto'),false);
     assert.ok(!JSON.stringify(value).includes('SOCKET_REAL_BASE'));assert.ok(!JSON.stringify(value).includes('SOCKET_REAL_SESSION'));assert.ok(!JSON.stringify(value).includes('SOCKET_FALLBACK_SECRET'));
     assert.ok(!JSON.stringify(value).includes('SOCKET_FLAT'));assert.ok(!JSON.stringify(value).includes('SOCKET_NESTED'));
     nextState=received(client);dispatcher.broadcastStateSync();value=await nextState;
@@ -708,7 +717,7 @@ test('actual socket transport redacts connect, broadcast and photo-update while 
     nextState = received(client);
     await dispatcher.dispatchCommand({type:'mark-photo-broken',payload:{url:'socket-bad'}});value=await photo;
     const changedState = await nextState;
-    assert.equal(changedState.activePhoto.url, 'socket-next');
+    assert.equal(changedState.currentFrame.primary.url, 'socket-next');
     assert.notEqual(changedState.slideshowRevision, initialRevision);
     assert.equal(changedState.slideshowRevision, state.slideshowRevision);
     assert.equal(value.url,'socket-next');assert.ok(!JSON.stringify(value).includes('SOCKET_REAL_BASE'));
