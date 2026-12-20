@@ -3,9 +3,9 @@
  * -----------------------------------------------------------
  * Starts the modular server application when executed directly.
  */
-// ponytail: this executable is inert when imported; the app owns its own facade.
+// ponytail: this executable is inert when imported; the app exposes an explicit factory.
 if (require.main === module) {
-  const { startServer, stopServer, server } = require('./server/app.js');
+  const { startServer, stopServer, server } = require('./server/app.js').createApplication();
   const shutdown = (code = 0) => {
     void stopServer().then(
       () => process.exit(code),

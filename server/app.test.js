@@ -215,7 +215,7 @@ test('real HTTP rejects flat sensor update without changing runtime or persisted
 
 test('app binds and exports the same runner for daily, recrawl and manual callbacks and reads config live', async () => {
   const { exports, captured, timers, effects, state } = appFixture('test');
-  const trigger = exports.triggerImageAnalysisBackground;
+  const trigger = exports.createApplication().triggerImageAnalysisBackground;
   assert.equal(trigger, captured.runner);
   for (const caller of ['daily', 'recrawl', 'manual']) assert.equal(captured[caller].triggerImageAnalysisBackground, trigger);
   await captured.domain.runCrawler({ categories: ['A'] });
@@ -232,7 +232,7 @@ test('app binds and exports the same runner for daily, recrawl and manual callba
 
 test('bootstrap analysis is restricted before any provider or persistence effect', async () => {
   const { exports, timers, effects } = appFixture('production');
-  exports.startServer();
+  exports.createApplication().startServer();
   const startup = timers.filter(({ delay }) => delay === 10000);
   assert.equal(startup.length, 1);
   startup[0].fn();
@@ -277,18 +277,17 @@ test('malformed collections do not disclose parse details at startup or daily ti
 });
 
 
-test('bare app import and export inventory do not load any effectful dependency', () => {
+test('app module exposes only an explicit factory without construction', () => {
   const imports = [];
-  const exports = loadIsolated(path.join(__dirname, 'app.js'), {}, {}, name => imports.push(name));
-  assert.equal(typeof exports.createApplication, 'function');
-  assert.ok(Object.keys(exports).includes('startServer'));
-  assert.ok(Object.keys(exports).includes('screensaverState'));
-  assert.deepEqual(imports, []);
+  const api = loadIsolated(path.join(__dirname, 'app.js'), {}, {}, name => imports.push(name));
+  assert.deepEqual(Object.keys(api), ['createApplication']);
+  assert.equal(typeof api.createApplication, 'function');
+  assert.deepEqual(imports, [], 'bare import must not construct an application');
 });
 
 test('explicit construction defers owned history, daemon schedules and listening until start', () => {
   const h = appFixture('production', { historyEnabled: true });
-  assert.deepEqual(h.imports, [], 'the legacy facade is initially lazy');
+  assert.deepEqual(h.imports, [], 'the bare app module is effect-free');
   const application = h.exports.createApplication();
   assert.ok(h.imports.includes('./services/googlePhotos.js'), 'source adapters are constructed explicitly, not advertised as pure');
   assert.equal(application.server.listening, false);
@@ -312,15 +311,17 @@ test('test-mode start still creates no owned timer, history store, poller or lis
   assert.equal(application.server.listening, false);
 });
 
-test('legacy getters share one default application and stable function/state identities without starting it', () => {
-  const h = appFixture('production', { historyEnabled: true });
-  const first = h.exports.triggerImageAnalysisBackground;
-  assert.equal(first, h.exports.triggerImageAnalysisBackground);
-  assert.equal(first, h.captured.runner);
-  assert.equal(h.exports.screensaverState, h.state);
-  assert.equal(h.exports.server, h.exports.server);
-  assert.equal(h.exports.startServer, h.exports.startServer);
-  assert.deepEqual([h.timers, h.intervals, h.history, h.calls], [[], [], [], []]);
+test('native executable constructs exactly one explicit application', () => {
+  const calls = [], signals = [];
+  let constructed = 0;
+  const application = { server: { on: name => calls.push('server:' + name) },
+    startServer: () => calls.push('start'), stopServer: async () => {} };
+  const api = { ...application, createApplication: () => { constructed++; return application; } };
+  loadIsolated(path.join(__dirname, '../server.js'), { './server/app.js': api },
+    { process: { once: name => signals.push(name) }, console: quiet }, () => {}, true);
+  assert.equal(constructed, 1, 'direct execution uses one explicit application');
+  assert.deepEqual(signals, ['SIGTERM', 'SIGINT']);
+  assert.deepEqual(calls, ['server:error', 'start']);
 });
 
 test('server executable import is inert', () => {
@@ -335,28 +336,20 @@ test('server executable import is inert', () => {
   assert.deepEqual(value, {}, 'the executable is not an application facade');
 });
 
-test('the lazy facade retains writable and configurable CommonJS export behavior', () => {
-  const h = appFixture('test');
-  const replacement = () => ['replacement'];
-  h.exports.tagPhotosWithKeywords = replacement;
-  assert.equal(h.exports.tagPhotosWithKeywords, replacement);
-  assert.equal(h.exports.screensaverState, h.state);
-  assert.deepEqual(h.timers, []);
-  delete h.exports.tagPhotosWithKeywords;
-  assert.equal(Object.hasOwn(h.exports, 'tagPhotosWithKeywords'), false);
-});
-
-test('typed consumers retain concrete legacy callable exports rather than an any or missing-member facade', () => {
+test('typed consumers retain concrete explicit application contracts', () => {
   const ts = require('typescript');
   const filename = path.resolve(__dirname, '../facade-consumer.fixture.ts');
   const source = [
     "import app = require('./server/app.js');",
-    'const start: () => void = app.startServer;',
     'const factory = app.createApplication;',
-    'const stop: () => Promise<void> = app.stopServer;',
-    'const tag = app.tagPhotosWithKeywords;',
+    'const instance = factory();',
+    'const start: () => void = instance.startServer;',
+    'const stop: () => Promise<void> = instance.stopServer;',
+    'const tag = instance.tagPhotosWithKeywords;',
     '// @ts-expect-error The zero-argument start contract must not degrade to any.',
-    "app.startServer('unexpected');"
+    "instance.startServer('unexpected');",
+    '// @ts-expect-error The module no longer exposes a singleton start function.',
+    'app.startServer();'
   ].join('\n');
   const options = { allowJs: true, checkJs: false, strict: true, noEmit: true, skipLibCheck: true,
     target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.Node16, moduleResolution: ts.ModuleResolutionKind.Node16 };
@@ -372,9 +365,13 @@ test('typed consumers retain concrete legacy callable exports rather than an any
 
 
 const flush = () => new Promise(setImmediate);
-const sourceEntrypoint = (h, process) => loadIsolated(path.join(__dirname, '../server.js'), {
-  dotenv: { config() {} }, './server/app.js': h.exports
-}, { process, console: quiet }, () => {}, true);
+const sourceEntrypoint = (h, process) => {
+  let application;
+  loadIsolated(path.join(__dirname, '../server.js'), {
+    './server/app.js': { createApplication: () => (application = h.exports.createApplication()) }
+  }, { process, console: quiet }, () => {}, true);
+  return application;
+};
 
 test('start is idempotent and concurrent stop joins unconditional owned teardown', async () => {
   const h = appFixture('production', { historyEnabled: true }), app = h.exports.createApplication();
@@ -488,13 +485,13 @@ test('real transport can be stopped immediately during listen startup without le
   } finally { await app.stopServer(); }
 });
 
-test('native entrypoint owns signal shutdown, while ordinary facade imports own no process handlers', async () => {
+test('native entrypoint owns signal shutdown', async () => {
   const h = appFixture('production'), signals = new Map(), exits = [];
-  sourceEntrypoint(h, { once: (name, fn) => signals.set(name, fn), exit: code => exits.push(code) });
+  const application = sourceEntrypoint(h, { once: (name, fn) => signals.set(name, fn), exit: code => exits.push(code) });
   assert.deepEqual([...signals.keys()], ['SIGTERM', 'SIGINT']);
   signals.get('SIGTERM')(); await flush();
   assert.deepEqual(exits, [0]);
-  assert.equal(h.exports.server.listening, false);
+  assert.equal(application.server.listening, false);
   assert.equal(h.calls.includes('io.close'), true);
 });
 
@@ -506,8 +503,8 @@ test('native entrypoint exits failed startup only after owned cleanup', async ()
 
 test('a fatal asynchronous server error exits through the same native cleanup owner', async () => {
   const h = appFixture('production'), exits = [];
-  sourceEntrypoint(h, { once() {}, exit: code => exits.push(code) });
-  h.exports.server.emit('error', Object.assign(new Error('fatal'), { code: 'EACCES' }));
+  const application = sourceEntrypoint(h, { once() {}, exit: code => exits.push(code) });
+  application.server.emit('error', Object.assign(new Error('fatal'), { code: 'EACCES' }));
   await flush(); assert.deepEqual(exits, [1]); assert.equal(h.calls.includes('io.close'), true);
 });
 
@@ -609,17 +606,17 @@ test('a competing initial creator stops startup without overwriting or starting 
 
 test('native entrypoint exits nonzero on a port collision after cleanup', async () => {
   const h = appFixture('production'), exits = [];
-  sourceEntrypoint(h, { once() {}, exit: code => exits.push([code, h.calls.includes('io.close')]) });
-  h.exports.server.emit('error', Object.assign(new Error('busy'), { code:'EADDRINUSE' }));
+  const application = sourceEntrypoint(h, { once() {}, exit: code => exits.push([code, h.calls.includes('io.close')]) });
+  application.server.emit('error', Object.assign(new Error('busy'), { code:'EADDRINUSE' }));
   await flush(); assert.deepEqual(exits, [[1, true]]);
   assert.equal(h.timers.some(({ delay }) => delay === 1000), false);
 });
 
 test('null startup failures still close the bound listener and exit', async () => {
   const h = appFixture('production', {failAt:{'sensor.start':()=>{throw null;}}}), exits = [];
-  sourceEntrypoint(h, {once() {}, exit:code=>exits.push(code)});
+  const application = sourceEntrypoint(h, {once() {}, exit:code=>exits.push(code)});
   await flush(); assert.deepEqual(exits, [1]);
-  assert.equal(h.exports.server.listening, false);
+  assert.equal(application.server.listening, false);
 });
 
 test('failure during real-listener startup closes that listener without an unhandled error', async () => {

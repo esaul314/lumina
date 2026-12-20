@@ -230,11 +230,13 @@ test('server entrypoint reads the project environment, not the caller working di
   fs.copyFileSync(path.join(__dirname, '../config/env.js'), path.join(project, 'server/config/env.js'));
   // The actual entrypoint, environment loader and lock owner run; the app is a disposable shim.
   fs.writeFileSync(path.join(project, 'server/app.js'), `
-    require('./config/env.js');
-    require(${JSON.stringify(owner)}).acquireWriterOwnership(process.env.LUMINA_WRITER_LOCK_FILE);
-    module.exports = { server: new (require('node:events').EventEmitter)(),
-      startServer() { console.log('LOCK=' + process.env.LUMINA_WRITER_LOCK_FILE); },
-      stopServer() { return Promise.resolve(); } };
+    module.exports = { createApplication() {
+      require('./config/env.js');
+      require(${JSON.stringify(owner)}).acquireWriterOwnership(process.env.LUMINA_WRITER_LOCK_FILE);
+      return { server: new (require('node:events').EventEmitter)(),
+        startServer() { console.log('LOCK=' + process.env.LUMINA_WRITER_LOCK_FILE); },
+        stopServer() { return Promise.resolve(); } };
+    } };
   `);
   const nodePath = path.dirname(path.dirname(path.dirname(dotenv)));
   const run = (args, extraEnv = {}) => spawnSync(process.execPath, args, {
