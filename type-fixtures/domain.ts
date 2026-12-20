@@ -1,7 +1,7 @@
 // Compile-only examples of the currently documented boundary contracts.
 // Expected errors are assertions: an unused directive is itself a diagnostic.
 import type { ActivePhotoPreview, Command, Effect, ReducerEnvironment, ReducerResult, DomainState, FeedPhoto, Photo } from '../server/domain/types';
-import { buildBooleanFieldPatch, decodeCategorySelectionFromHttp, decodeScreensaverActiveCommand, decodeStatePatchCommand } from '../server/domain/commands';
+import { decodeCategorySelectionFromHttp, decodeScreensaverActiveCommand, decodeStatePatchCommand } from '../server/domain/commands';
 import { reduceDomainCommand } from '../server/domain/reducer';
 import { buildDomainState, buildSnapshot } from '../server/domain/snapshot';
 import { createDomainDispatcher, createTypedHandlerInvoker } from '../server/domain/dispatch';
@@ -234,10 +234,6 @@ const selected: FeedPhoto | null = selectSmartPhoto({ state, rng: () => 0.5 });
 const normalizedFeedSelection: Photo | null = selectSmartPhotoFromFeed({ photos, rng: () => 0.5 });
 const unique: Array<{ url: string; marker: number }> = uniqByUrl([{ url: 'a', marker: 1 }]);
 const pending = dispatcher.dispatchCommand(command, environment);
-const directBooleanPatch: boolean | undefined = buildBooleanFieldPatch('enabled', 1).enabled;
-const partialBooleanPatch: boolean | undefined = buildBooleanFieldPatch()('enabled')()(false).enabled;
-const symbolBooleanPatch: boolean | undefined = buildBooleanFieldPatch(Symbol('field'), null)[Symbol('other')];
-const coercedBooleanPatch = buildBooleanFieldPatch({ toString: () => 'enabled' }, true, 'ignored');
 const invoke = createTypedHandlerInvoker({
   count: (item: { type: 'count'; count: number }) => item.count,
   label: (item: { type: 'label'; label: string }) => item.label,
@@ -249,13 +245,6 @@ const unknownHandlerResult: number | string | Promise<boolean> | undefined = inv
 const certainHandlerResult: number = invoke({ type: 'count' });
 // @ts-expect-error handler table entries must be callable in the documented contract
 createTypedHandlerInvoker({ count: 1 });
-// @ts-expect-error arbitrary keys may be absent
-const guaranteedBoolean: boolean = buildBooleanFieldPatch('enabled', true).missing;
-// @ts-expect-error patch values are booleans, not strings
-const stringBoolean: string | undefined = buildBooleanFieldPatch('enabled')(true).enabled;
-// @ts-expect-error incomplete application returns a function, not a patch
-const incompleteBoolean: boolean | undefined = buildBooleanFieldPatch('enabled').enabled;
-
 // @ts-expect-error command type and payload must stay correlated
 const wrongPayload: Command = { type: 'set-scale-mode', payload: { intervalMs: 1000 } };
 // @ts-expect-error unrecognized commands are outside the closed vocabulary
@@ -271,18 +260,16 @@ const alwaysPhoto: Photo = selected;
 // @ts-expect-error decoded command may be null
 const alwaysCommand: Command = decoded;
 
-// Both higher-order boundaries must retain a non-any result.
+// The higher-order handler must retain a non-any result.
 type IsAny<T> = 0 extends (1 & T) ? true : false;
 type AssertFalse<T extends false> = T;
-type CurriedPatchIsNotAny = AssertFalse<IsAny<ReturnType<typeof buildBooleanFieldPatch>>>;
 type HandlerResultIsNotAny = AssertFalse<IsAny<ReturnType<ReturnType<typeof createTypedHandlerInvoker>>>>;
 type ActiveResultUrlIsNotAny = AssertFalse<IsAny<ReturnType<typeof reduceDomainCommand>['nextState']['playback']['activePhotoUrl']>>;
 type DispatchSnapshotUrlIsNotAny = AssertFalse<IsAny<ReducedDispatch['snapshot']['playback']['activePhotoUrl']>>;
 
 void [effect, result, visible, unique, pending, decodedUnknown, wrongPayload, wrongCommand, displaySnapshot,
   screensaverCommand, rawScreensaverActive, rawScreensaverInput, normalizedScreensaverActive,
-  missingEffectPayload, wrongEnvironment, alwaysPhoto, alwaysCommand, directBooleanPatch,
-  partialBooleanPatch, symbolBooleanPatch, coercedBooleanPatch, guaranteedBoolean, stringBoolean, incompleteBoolean,
+  missingEffectPayload, wrongEnvironment, alwaysPhoto, alwaysCommand,
   handlerResult, unknownHandlerResult, certainHandlerResult, arrayPreviewCommand, normalizedPreview, primitivePreview,
   compatibilityTheme, snapshotTheme, configWithRawTheme, normalizedTheme, normalizedSnapshotTheme,
   configWithRawCrop, compatibilityCrop, snapshotCrop, frameCrop, normalizedCrop, normalizedSnapshotCrop, normalizedFrameCrop];
