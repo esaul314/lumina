@@ -35,7 +35,7 @@ const {
   selectWeightedRandomPhoto,
   isTimeInSchedule,
   server
-} = require('./server/app.js');
+} = require('./server/app.js').createApplication();
 const { analyzeSentiment } = require('./server/services/sentiment.js');
 const { classifyWeatherCode } = require('./server/services/weather.js');
 const {
