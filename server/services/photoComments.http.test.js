@@ -697,8 +697,9 @@ test('actual socket transport redacts connect, broadcast and photo-update while 
   const {Server}=require('socket.io'), {io:connectClient}=socketClient();
   const bad={url:'socket-bad',title:'Bad',rating:8},next={url:'socket-next',source:'google_photos',title:'Next',rating:8,googleBaseUrl:'SOCKET_REAL_BASE',googlePickerSessionId:'SOCKET_REAL_SESSION',googleBaseUrlFetchedAt:123,baseUrl:'SOCKET_FLAT',mediaFile:{baseUrl:'SOCKET_NESTED',mimeType:'image/jpeg'}};
   const collections={A:[bad,next]},state={currentCategory:'A',photosList:[bad,next],activePhoto:bad,widgets:{},searchKeywords:{A:['x']},feedConfigs:{},poolPolicies:{},excludedKeywords:[],manualLocation:{},visionConfig:{apiKey:'SOCKET_VISION_SECRET',fallbackApiKey:'SOCKET_FALLBACK_SECRET'},library:{externalCollections:{Google:[next]}}};
-  const server=http.createServer(),io=new Server(server,{transports:['websocket']}),dispatcher=createDomainDispatcher({state,collections,io,persistCollections(){},persistEnvVars(){}});
+  const server=http.createServer(),io=new Server(server,{transports:['websocket']}),dispatcher=createDomainDispatcher({state,collections,io,getRuntimeContext:()=>({externalCollections:{Google:[next]}}),persistCollections(){},persistEnvVars(){}});
   dispatcher.refreshSnapshot();
+  assert.equal(state.library.externalCollections.Google[0].googleBaseUrl,'SOCKET_REAL_BASE');
   sockets.exports({io,state,collections,dispatchCommand:dispatcher.dispatchCommand,broadcastStateSync:dispatcher.broadcastStateSync,getLocalIpAddresses:()=>[],port:0});
   const received=socket=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('socket fixture timed out')),5000);socket.once('state-sync',value=>{clearTimeout(timer);resolve(value);});});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
