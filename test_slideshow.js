@@ -12822,7 +12822,10 @@ async function runMissingFeedAndNoteRecovery(browser) {
       assert.ok(!JSON.stringify(fixture.refreshSnapshot()).includes(note));
       const publicState=await remote.request.get(`${fixture.url}/api/state`);
       assert.equal(publicState.status(),200);
-      assert.ok(!(await publicState.text()).includes(note));
+      const publicBody=await publicState.json();
+      assert.ok(Array.isArray(publicBody.photosList));
+      assert.equal(typeof publicBody.currentFrame?.layout,'string');
+      assert.ok(!JSON.stringify(publicBody).includes(note));
       assert.ok(!(await page.locator('body').innerText()).includes(note));
       await remote.reload();
       await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
@@ -12836,9 +12839,10 @@ async function runMissingFeedAndNoteRecovery(browser) {
       assert.equal(noteExports,1,'reload does not request the private export');
       assert.equal(fixture.commentStore.read({url:oldUrl}).comment,note);
       assert.deepEqual(feedRecord(second.id),secondRecordBefore);
+      assert.deepEqual(members(second.id),secondBefore);
       assert.deepEqual(await statuses(second.id),['missing']);
     } finally { await remote.close(); }
-  },landscapePhotos(),{manualFeeds:true});
+  },landscapePhotos(),{manualFeeds:true,actualStateRoute:true});
   console.log('PASS: explicit one-feed replacement and saved-note copy keep the other reference and original note');
 }
 
