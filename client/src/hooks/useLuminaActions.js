@@ -282,7 +282,12 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
       const expected = normalizeCategorySelection(categories);
       if (!expected.length) throw new Error('A category is required.');
       const response = await selectCategoriesGuarded(expected, getSelectedCategories(observedState), { signal });
-      const snapshot = normalizeSnapshotResponse(response);
+      const receipt = response?.state || response;
+      if (typeof receipt?.allowOpenAiFallback !== 'boolean'
+        || !hasCompletePhotoSnapshot(receipt) || !hasRequiredViewSnapshot(receipt)) {
+        throw new Error('Selection not confirmed.');
+      }
+      const snapshot = normalizeSnapshotResponse(receipt);
       const actual = getSelectedCategories(snapshot);
       if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error('Selection not confirmed.');
       setState(current => current === observedState ? snapshot : current);

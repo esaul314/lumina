@@ -6058,8 +6058,9 @@ async function runGooglePickerSetupUX(browser) {
 
 async function runRemoteCategoryReceiptOrdering(browser) {
   const fixture = await createFixture(landscapePhotos(), {observeActivePhoto:true});
-  fixture.collections.Other = [photo('other')];
-  fixture.state.searchKeywords = {Fixture:['fixture'], Other:['fixture']};
+  fixture.collections['Liminal Space'] = [photo('singular')];
+  fixture.collections['Liminal Spaces'] = [photo('plural')];
+  fixture.state.searchKeywords = {Fixture:['fixture'], 'Liminal Space':['fixture'], 'Liminal Spaces':['fixture']};
   fixture.saveLegacy();
   fixture.refreshSnapshot();
   const context = await browser.newContext(), page = await context.newPage();
@@ -6068,10 +6069,11 @@ async function runRemoteCategoryReceiptOrdering(browser) {
   try {
     await context.route('**/*', route => new URL(route.request().url()).origin === fixture.url
       ? route.continue() : route.abort());
-    await page.route('**/api/pools', route => route.fulfill({json:[{name:'Fixture'},{name:'Other'}]}));
+    await page.route('**/api/pools', route => route.fulfill({json:[{name:'Fixture'},{name:'Liminal Space'},{name:'Liminal Spaces'}]}));
     await page.route('**/api/state/categories', async route => {
       requests.push(route.request().postDataJSON());
       if (mode === 'fail') return route.fulfill({status:503,json:{error:'Fixture unavailable'}});
+      if (mode === 'partial') return route.fulfill({status:200,json:{state:{currentCategory:route.request().postDataJSON().categories.join(',')}}});
       if (mode === 'conflict') {
         fixture.state.currentCategory = 'Fixture';
         fixture.refreshSnapshot();
@@ -6085,14 +6087,15 @@ async function runRemoteCategoryReceiptOrdering(browser) {
     });
     await page.goto(fixture.url+'/?mode=remote');
     await page.getByRole('button',{name:'Image Feeds',exact:true}).click();
-    const other = page.getByRole('button',{name:/^Other Feed/});
-    await other.focus(); await page.keyboard.press('Enter');
+    const singular = page.getByRole('button',{name:/^Liminal Space Feed/});
+    const plural = page.getByRole('button',{name:/^Liminal Spaces Feed/});
+    await singular.focus(); await page.keyboard.press('Enter');
     await expect.poll(()=>Boolean(release)).toBe(true);
-    await expect(other).toHaveAttribute('aria-disabled','true');
-    await expect(other).toBeFocused();
-    await other.evaluate(button=>button.click());
+    await expect(singular).toHaveAttribute('aria-disabled','true');
+    await expect(singular).toBeFocused();
+    await singular.evaluate(button=>button.click());
     assert.equal(requests.length,1,'a pending selection is not submitted twice');
-    assert.deepEqual(requests[0],{categories:['Fixture','Other'],expectedCategories:['Fixture']});
+    assert.deepEqual(requests[0],{categories:['Fixture','Liminal Space'],expectedCategories:['Fixture']});
     assert.equal(held.response.status(),200);
     const receipt = held.body.state || held.body;
     assert.notEqual(receipt.activePhoto?.url, '/fixtures/b.svg', 'held receipt precedes the later photo');
@@ -6110,27 +6113,47 @@ async function runRemoteCategoryReceiptOrdering(browser) {
     assert.equal(await page.evaluate(()=>window.__state?.alignTimeOfDay),true,
       'a delayed selection receipt must not replace a newer setting');
     assert.equal(requests.length,1,'the deliberate selection must not be replayed');
-    await expect(other).toHaveAttribute('aria-pressed','true');
+    await expect(singular).toHaveAttribute('aria-pressed','true');
+    await expect(plural).toHaveAttribute('aria-pressed','false');
     mode = 'conflict';
-    await other.click();
+    await singular.click();
     await expect(page.getByRole('alert').filter({hasText:'Selection not confirmed'})).toBeVisible();
-    await expect(other).toHaveAttribute('aria-pressed','false');
+    await expect(singular).toHaveAttribute('aria-pressed','false');
     assert.equal(requests.length,2,'a stale selection is refused without replay');
     mode = 'fail';
     const failed = page.waitForResponse(response => response.url().endsWith('/api/state/categories')
       && response.request().method() === 'POST');
-    await other.click();
+    await singular.click();
     assert.equal((await failed).status(),503);
     await expect(page.getByRole('alert').filter({hasText:'Selection not confirmed'})).toBeVisible();
     assert.equal(requests.length,3,'a failed selection is not automatically retried');
-    await expect(other).toHaveAttribute('aria-pressed','false');
+    await expect(singular).toHaveAttribute('aria-pressed','false');
+    const beforePartial = await page.evaluate(() => ({
+      category: window.__state?.currentCategory,
+      theme: window.__state?.theme,
+      activeUrl: window.__state?.activePhoto?.url,
+      widgets: window.__state?.widgets
+    }));
+    mode = 'partial';
+    const partial = page.waitForResponse(response => response.url().endsWith('/api/state/categories')
+      && response.request().method() === 'POST');
+    await singular.click();
+    assert.equal((await partial).status(),200);
+    await expect(page.getByRole('alert').filter({hasText:'Selection not confirmed'})).toBeVisible();
+    assert.deepEqual(await page.evaluate(() => ({
+      category: window.__state?.currentCategory,
+      theme: window.__state?.theme,
+      activeUrl: window.__state?.activePhoto?.url,
+      widgets: window.__state?.widgets
+    })), beforePartial, 'an incomplete receipt must not replace the current snapshot');
+    assert.equal(requests.length,4,'an incomplete receipt is not automatically retried');
     await page.evaluate(()=>window.__socket.disconnect());
     await expect.poll(()=>page.evaluate(()=>window.__socket.connected)).toBe(false);
     mode = 'normal';
-    await other.click();
+    await singular.click();
     await expect(page.getByRole('status').filter({hasText:'Reconnect or reload'})).toBeVisible();
-    await expect(other).toHaveAttribute('aria-pressed','true');
-    assert.equal(requests.length,4,'each click sends only one selection');
+    await expect(singular).toHaveAttribute('aria-pressed','true');
+    assert.equal(requests.length,5,'each click sends only one selection');
     await page.evaluate(() => {
       const original = AbortSignal.timeout.bind(AbortSignal);
       AbortSignal.timeout = ms => {
@@ -6142,16 +6165,16 @@ async function runRemoteCategoryReceiptOrdering(browser) {
       };
     });
     mode = 'hold';
-    await other.click();
+    await singular.click();
     await expect.poll(()=>Boolean(release)).toBe(true);
     assert.equal(await page.evaluate(()=>window.__categoryDeadline),15000);
-    assert.doesNotMatch(fixture.state.currentCategory,/Other/,'fixture commits before the acknowledgement is lost');
+    assert.equal(fixture.state.currentCategory.split(',').includes('Liminal Space'),false,'fixture commits before the acknowledgement is lost');
     await page.evaluate(()=>window.__expireCategory());
     await expect(page.getByRole('alert').filter({hasText:'Selection not confirmed'})).toBeVisible();
-    await expect(other).toHaveAttribute('aria-disabled','false');
+    await expect(singular).toHaveAttribute('aria-disabled','false');
     mode = 'expired'; release(); release = null;
     await page.waitForTimeout(100);
-    assert.equal(requests.length,5,'a timed-out selection is not automatically replayed');
+    assert.equal(requests.length,6,'a timed-out selection is not automatically replayed');
     await expect(page.getByRole('alert').filter({hasText:'Selection not confirmed'})).toBeVisible();
   } finally {
     closing = true; release?.();
