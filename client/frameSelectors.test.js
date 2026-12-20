@@ -123,3 +123,12 @@ test('full state validation rejects incomplete photo and view snapshots', async 
     assert.equal(Boolean(hasRequiredViewSnapshot(invalid)),false);
   }
 });
+
+test('category selection preserves distinct pool names', async () => {
+  const { normalizeCategoryName, normalizeCategorySelection, isCategorySelected } = await import('./src/state/categorySelection.js');
+  assert.equal(normalizeCategoryName('toString'), 'toString');
+  for (const [singular, plural] of [['Liminal Space', 'Liminal Spaces'], ['AI Creation', 'AI Creations']]) {
+    assert.deepEqual(normalizeCategorySelection([` ${singular} `, plural, singular]), [singular, plural]);
+    assert.equal(isCategorySelected({ playback: { selectedCategories: [singular] } }, plural), false);
+  }
+});
