@@ -1519,3 +1519,52 @@ test('explicit local preparation retries only the original assignment after a pr
   assert.equal(JSON.parse(fs.readFileSync(f.jsonPath,'utf8')).feeds.A[0].localReferenceId,result.reference.id);
   assert.equal(result.collections.A[0].localReferenceId,result.reference.id);
 });
+
+
+test('private notes projection returns validated note entries without unrelated metadata', t => {
+  const {exportPrivatePhotoNotes}=require('./collectionsCodec.js');
+  assert.equal(typeof exportPrivatePhotoNotes,'function','private note projection must be exported');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-private-notes-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json');
+  const raw=JSON.stringify({
+    feeds:{A:[{url:'PRIVATE_FEED_URL',padding:'x'.repeat(8192)}]},
+    settings:{token:'PRIVATE_SETTING'},
+    privatePhotoComments:{version:1,entries:{'url:fixture-note':'A private fixture note'},extension:{secret:'PRIVATE_EXTENSION'}}
+  });
+  fs.writeFileSync(jsonPath,raw);
+  const body=exportPrivatePhotoNotes({jsonPath});
+  assert.deepEqual(JSON.parse(body),{format:'lumina-private-photo-notes-v1',entries:{'url:fixture-note':'A private fixture note'}});
+  assert.doesNotMatch(body,/PRIVATE_FEED_URL|PRIVATE_SETTING|PRIVATE_EXTENSION/);
+  assert.ok(Buffer.byteLength(body)<256,'the response excludes the large unrelated feed');
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),raw,'review must never rewrite the source');
+  fs.writeFileSync(jsonPath,JSON.stringify({feeds:{}}));
+  assert.deepEqual(JSON.parse(exportPrivatePhotoNotes({jsonPath})),{format:'lumina-private-photo-notes-v1',entries:{}});
+});
+
+test('private notes projection fails closed on ambiguous, unsafe and oversized source', t => {
+  const {exportPrivatePhotoNotes}=require('./collectionsCodec.js');
+  assert.equal(typeof exportPrivatePhotoNotes,'function','private note projection must be exported');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-private-notes-bad-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json');
+  const invalid=[
+    '{"feeds":{},"privatePhotoComments":{},"privatePhotoComments":{}}',
+    '{"feeds":{},"privatePhotoComments":{"version":1,"entries":{"url:x":"one","url:x":"two"}}}',
+    '{"feeds":{},"privatePhotoComments":{"version":1,"entries":{"url:x":" padded "}}}',
+    '{"feeds":{},"privatePhotoComments":{"version":1,"entries":{},"extra":{"k":1,"k":2}}}',
+    '{"feeds":[],"privatePhotoComments":{"version":1,"entries":{}}}',
+    Buffer.from([0xff]),
+    '{"feeds":{},"padding":"'+'x'.repeat(8*1024*1024)+'"}'
+  ];
+  for(const raw of invalid) {
+    fs.writeFileSync(jsonPath,raw);
+    const before=fs.readFileSync(jsonPath);
+    assert.throws(()=>exportPrivatePhotoNotes({jsonPath}));
+    assert.deepEqual(fs.readFileSync(jsonPath),before);
+  }
+  fs.writeFileSync(jsonPath,JSON.stringify({feeds:{}}));
+  const link=path.join(dir,'link.json');fs.symlinkSync(jsonPath,link);
+  assert.throws(()=>exportPrivatePhotoNotes({jsonPath:link}));
+  assert.throws(()=>exportPrivatePhotoNotes({jsonPath:path.join(dir,'missing')}));
+});

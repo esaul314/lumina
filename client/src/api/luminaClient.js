@@ -122,14 +122,14 @@ export const saveTumblrApiKey = token => saveSecret('tumblr-api-key', 'hasTumblr
 export const startVisionAnalysisJob = (body = {}) => postJson('/api/jobs/vision-analysis', body);
 
 
-// The private export is bounded while reading, not after buffering the response.
+// The private note response is bounded while reading, not after buffering.
 /** @param {{signal?: AbortSignal}} [options] @returns {Promise<unknown>} */
-export async function readLocalPoolNotesExport({ signal } = {}) {
-  const response = await fetch('/api/admin/local-pools/export', { method: 'POST', cache: 'no-store',
+export async function readSavedPhotoNotes({ signal } = {}) {
+  const response = await fetch('/api/admin/private-photo-notes/review', { method: 'POST', cache: 'no-store',
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ includePrivateComments: true }), signal });
-  if (!response.ok || response.headers.get('X-Lumina-Export') !== 'local-pools-v1') throw new Error('Export unavailable.');
+  if (!response.ok || response.headers.get('X-Lumina-Private-Notes') !== 'v1') throw new Error('Saved notes unavailable.');
   const reader = response.body?.getReader();
-  if (!reader) throw new Error('Export unavailable.');
+  if (!reader) throw new Error('Saved notes unavailable.');
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let size = 0, text = '';
   try {
@@ -137,10 +137,10 @@ export async function readLocalPoolNotesExport({ signal } = {}) {
       const chunk = await reader.read();
       if (chunk.done) break;
       size += chunk.value.byteLength;
-      if (size > 8 * 1024 * 1024 + 1024) throw new Error('Export unavailable.');
+      if (size > 8 * 1024 * 1024 + 1024) throw new Error('Saved notes unavailable.');
       text += decoder.decode(chunk.value, { stream: true });
     }
-    if (!size) throw new Error('Export unavailable.');
+    if (!size) throw new Error('Saved notes unavailable.');
     return JSON.parse(text + decoder.decode());
   } finally { reader.releaseLock(); }
 }

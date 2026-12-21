@@ -230,6 +230,7 @@ const buildWeatherResponse = buildWeatherDataSnapshot;
  *   dispatchCommand?: (command: Record<string, any>, env?: {protectPoolBatch?: boolean}) => Promise<DispatchResult | null>,
  *   readPhotoCuration?: (url: string, recovery?: boolean) => Record<string, unknown>,
  *   readLocalPoolExport?: (includePrivateComments: boolean) => string,
+ *   readSavedPhotoNotes?: () => string,
  *   readPhotoComment?: (photo: Record<string, unknown>) => {key: string, comment: string},
  *   readPhotoCommentForReview?: (photo: Record<string, unknown>) => {key: string, comment: string, precondition: string},
  *   readPhotoCommentKeysForReview?: () => Set<string>,
@@ -301,6 +302,7 @@ module.exports = function configureRoutes({
   broadcastStateSync,
   statePublisher,
   readLocalPoolExport = /** @type {((includePrivateComments:boolean)=>string)|undefined} */ (undefined),
+  readSavedPhotoNotes = /** @type {(()=>string)|undefined} */ (undefined),
   readPhotoComment,
   readPhotoCommentForReview,
   readPhotoCommentKeysForReview,
@@ -974,6 +976,21 @@ module.exports = function configureRoutes({
     status: 500,
     error: 'Failed to save environment settings'
   }));
+
+  // Explicit private review; pool data and unrelated settings stay on the host.
+  app.post('/api/admin/private-photo-notes/review', (/** @type {any} */ req, /** @type {any} */ res) => {
+    res.setHeader('Cache-Control','no-store');
+    if (!isObject(req.body) || Object.keys(req.body).length !== 1 || req.body.includePrivateComments !== true) {
+      return sendError(res,400,'Choose to review private photo notes.');
+    }
+    if (typeof readSavedPhotoNotes !== 'function') return sendError(res,503,'Private photo notes unavailable.');
+    try {
+      const body=readSavedPhotoNotes();
+      if (typeof body !== 'string' || !body) throw new Error('Notes unavailable.');
+      res.setHeader('X-Lumina-Private-Notes','v1');
+      return res.type('application/json').send(body);
+    } catch { return sendError(res,503,'Private photo notes unavailable.'); }
+  });
 
   // Explicit private download of the saved local-pool portion, never a full backup.
   app.post('/api/admin/local-pools/export', (/** @type {any} */ req, /** @type {any} */ res) => {

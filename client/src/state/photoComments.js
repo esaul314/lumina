@@ -18,21 +18,18 @@ export const readCommentResult = value => {
     || row.comment.length > 2000 || row.comment.trim() !== row.comment) throw new Error('Invalid comment response.');
   return {key:row.key,comment:row.comment,generation:row.generation};
 };
-// The existing opt-in export is private; its keys are shown only after review.
+// The private response contains note entries only and is shown only after review.
 /** @param {unknown} value @returns {Array<{key:string,note:string}>} */
-export const readSavedNoteExport = value => {
+export const readSavedNotesResponse = value => {
   /** @param {unknown} row */
   const record = row => Boolean(row && typeof row === 'object' && !Array.isArray(row));
   const root = /** @type {any} */ (value);
-  if (!record(root) || root.format !== 'lumina-local-pools-v1' || !record(root.feeds)) {
+  if (!record(root) || !Object.hasOwn(root, 'format') || !Object.hasOwn(root, 'entries')
+    || root.format !== 'lumina-private-photo-notes-v1' || !record(root.entries)
+    || Object.keys(root).some(key => key !== 'format' && key !== 'entries')) {
     throw new Error('Saved notes are unavailable.');
   }
-  if (!Object.hasOwn(root, 'privatePhotoComments')) return [];
-  const document = root.privatePhotoComments;
-  if (!record(document) || document.version !== 1 || !record(document.entries)) {
-    throw new Error('Saved notes are unavailable.');
-  }
-  const entries = Object.entries(document.entries);
+  const entries = Object.entries(root.entries);
   if (entries.some(([key, note]) => !/^(google|url):[\s\S]+$/.test(key)
     || typeof note !== 'string' || !note || note.length > 2000 || note.trim() !== note)) {
     throw new Error('Saved notes are unavailable.');

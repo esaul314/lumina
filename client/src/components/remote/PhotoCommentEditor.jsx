@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { getPhotoComment, readLocalPoolNotesExport, setPhotoComment } from '../../api/luminaClient.js';
-import { canRetainComment, findCommentEntry, readCommentConflict, readCommentResult, readSavedNoteExport, updateCommentEntries, COMMENT_DRAFT_LIMIT } from '../../state/photoComments.js';
+import { getPhotoComment, readSavedPhotoNotes, setPhotoComment } from '../../api/luminaClient.js';
+import { canRetainComment, findCommentEntry, readCommentConflict, readCommentResult, readSavedNotesResponse, updateCommentEntries, COMMENT_DRAFT_LIMIT } from '../../state/photoComments.js';
 
 const commentStatus = ({ blocked, saving, entry, loaded, conflict, dirty }) => {
   if (blocked) return `Comment draft limit ${COMMENT_DRAFT_LIMIT} reached. Return to a drafted image and save or cancel it.`;
@@ -13,7 +13,7 @@ const commentStatus = ({ blocked, saving, entry, loaded, conflict, dirty }) => {
   return entry?.saved ? 'Comment saved' : '';
 };
 
-// Review is ephemeral: the existing opt-in export is loaded only after a click.
+// Review is ephemeral: private notes are loaded only after a click.
 function SavedNoteReview({ entry, onUse }) {
   const id = useId();
   const [review, setReview] = useState({ status: 'idle', notes: [] });
@@ -31,9 +31,9 @@ function SavedNoteReview({ entry, onUse }) {
     setReview({ status: 'loading', notes: [] });
     const timeout = setTimeout(() => request.abort(), 15000);
     try {
-      const notes = readSavedNoteExport(await readLocalPoolNotesExport({ signal: request.signal }));
+      const notes = readSavedNotesResponse(await readSavedPhotoNotes({ signal: request.signal }));
       if (pending.current !== request) return;
-      if (request.signal.aborted) throw new Error('Export unavailable.');
+      if (request.signal.aborted) throw new Error('Saved notes unavailable.');
       setReview({ status: 'ready', notes });
     } catch {
       request.abort();
@@ -50,7 +50,7 @@ function SavedNoteReview({ entry, onUse }) {
   return <div className="saved-note-review">
     <button type="button" className="remote-btn" aria-expanded={expanded} onClick={() => { if (expanded) clear(); setExpanded(!expanded); }}>Find a saved note</button>
     {expanded && <div>
-      <p>Loading shows private note keys and text, and sends local pool metadata to this browser. Keys may contain private links. A matching key does not prove it is the same photo. Copying fills only an empty draft; review it and save explicitly. The original note is not moved or deleted.</p>
+      <p>Loading shows private note keys and text in this browser. Keys may contain private links. A matching key does not prove it is the same photo. Copying fills only an empty draft; review it and save explicitly. The original note is not moved or deleted.</p>
       <button type="button" className="remote-btn" disabled={review.status === 'loading'} onClick={load}>Load saved notes</button>
       {review.status === 'loading' && <p aria-live="polite">Loading saved notes…</p>}
       {review.status === 'error' && <p role="alert">Saved notes could not be loaded. Try again.</p>}
