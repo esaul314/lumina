@@ -385,22 +385,23 @@ test('comment writes refuse lossy managed data but no-ops remain read-only',()=>
   assert.equal(fs.readFileSync(jsonPath,'utf8'),source,'refused write must retain original bytes');
 }));
 
-test('saved-note review validates its export and never replaces a protected draft', async () => {
+test('saved-note review validates its response and never replaces a protected draft', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../../client/src/state/photoComments.js'), 'utf8');
-  const { readSavedNoteExport, updateCommentEntries: step, findCommentEntry: find } =
+  const { readSavedNotesResponse, updateCommentEntries: step, findCommentEntry: find } =
     await import('data:text/javascript,' + encodeURIComponent(source));
-  const fixture = { format: 'lumina-local-pools-v1', feeds: {},
-    privatePhotoComments: { version: 1, entries: { 'url:old': 'Old note', 'google:fixture': '<b>Text</b>' } } };
-  assert.deepEqual(readSavedNoteExport(fixture), [
+  const fixture = { format: 'lumina-private-photo-notes-v1',
+    entries: { 'url:old': 'Old note', 'google:fixture': '<b>Text</b>' } };
+  assert.deepEqual(readSavedNotesResponse(fixture), [
     { key: 'url:old', note: 'Old note' }, { key: 'google:fixture', note: '<b>Text</b>' }
   ]);
-  assert.deepEqual(readSavedNoteExport({ format: 'lumina-local-pools-v1', feeds: {} }), []);
-  for (const value of [null, {}, { ...fixture, format: 'wrong' }, { ...fixture, feeds: [] },
-    { ...fixture, privatePhotoComments: null }, { ...fixture, privatePhotoComments: { version: 2, entries: {} } },
-    { ...fixture, privatePhotoComments: { version: 1, entries: { invalid: 'Note' } } },
-    { ...fixture, privatePhotoComments: { version: 1, entries: { 'url:x': ' untrimmed ' } } },
-    { ...fixture, privatePhotoComments: { version: 1, entries: { 'url:x': 'x'.repeat(2001) } } }]) {
-    assert.throws(() => readSavedNoteExport(value), /saved notes/i);
+  assert.deepEqual(readSavedNotesResponse({ format: 'lumina-private-photo-notes-v1', entries: {} }), []);
+  for (const value of [null, {}, { ...fixture, format: 'wrong' }, { ...fixture, entries: [] },
+    { ...fixture, entries: null }, { ...fixture, format: 'lumina-private-photo-notes-v2' },
+    { ...fixture, entries: { invalid: 'Note' } },
+    { ...fixture, entries: { 'url:x': ' untrimmed ' } },
+    { ...fixture, entries: { 'url:x': 'x'.repeat(2001) } },
+    { ...fixture, feeds: {} }]) {
+    assert.throws(() => readSavedNotesResponse(value), /saved notes/i);
   }
   const token = Symbol(), result = { key: 'url:current', comment: '', generation: 'a'.repeat(64) };
   let entries = step([], { type: 'read', url: 'current', request: token });
@@ -422,13 +423,13 @@ test('saved-note review validates its export and never replaces a protected draf
 });
 
 
-test('saved-note export limits streamed bytes and rejects invalid UTF-8', async t => {
-  const { readLocalPoolNotesExport } = await import('../../client/src/api/luminaClient.js');
-  assert.equal(typeof readLocalPoolNotesExport, 'function');
+test('saved-note response limits streamed bytes and rejects invalid UTF-8', async t => {
+  const { readSavedPhotoNotes } = await import('../../client/src/api/luminaClient.js');
+  assert.equal(typeof readSavedPhotoNotes, 'function');
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
-  const headers = { get: name => name.toLowerCase() === 'x-lumina-export' ? 'local-pools-v1' : null };
-  const document = {format:'lumina-local-pools-v1',feeds:{},privatePhotoComments:{version:1,entries:{'url:old':'A 🌿 note'}}};
+  const headers = { get: name => name.toLowerCase() === 'x-lumina-private-notes' ? 'v1' : null };
+  const document = {format:'lumina-private-photo-notes-v1',entries:{'url:old':'A 🌿 note'}};
   const encoded = new TextEncoder().encode(JSON.stringify(document));
   const split = encoded.indexOf(0xf0) + 2;
   let reads = 0, released = 0, request;
@@ -438,8 +439,8 @@ test('saved-note export limits streamed bytes and rejects invalid UTF-8', async 
   }) } });
   globalThis.fetch = async (url, options) => { request = {url,options}; return response([encoded.slice(0,split),encoded.slice(split)]); };
   const controller = new AbortController();
-  assert.deepEqual(await readLocalPoolNotesExport({signal:controller.signal}),document);
-  assert.equal(request.url,'/api/admin/local-pools/export');
+  assert.deepEqual(await readSavedPhotoNotes({signal:controller.signal}),document);
+  assert.equal(request.url,'/api/admin/private-photo-notes/review');
   assert.equal(request.options.method,'POST');
   assert.equal(request.options.cache,'no-store');
   assert.deepEqual(JSON.parse(request.options.body),{includePrivateComments:true});
@@ -448,16 +449,50 @@ test('saved-note export limits streamed bytes and rejects invalid UTF-8', async 
 
   reads=0;released=0;
   globalThis.fetch = async () => response([new Uint8Array([123]),new Uint8Array(8 * 1024 * 1024 + 1025),new Uint8Array([125])]);
-  await assert.rejects(readLocalPoolNotesExport(),/unavailable/i);
+  await assert.rejects(readSavedPhotoNotes(),/unavailable/i);
   assert.equal(reads,2,'reader stops before requesting another chunk'); assert.equal(released,1);
   reads=0;released=0;
   const invalidUtf8 = Buffer.concat([Buffer.from('{"note":"'),Buffer.from([0xc3,0x28]),Buffer.from('"}')]);
   assert.equal(JSON.parse(invalidUtf8.toString('utf8')).note,'\uFFFD(', 'replacement decoding would accept the JSON');
   globalThis.fetch = async () => response([invalidUtf8]);
-  await assert.rejects(readLocalPoolNotesExport());
+  await assert.rejects(readSavedPhotoNotes());
   assert.equal(released,1,'invalid UTF-8 still releases the reader');
   globalThis.fetch = async () => response([]);
-  await assert.rejects(readLocalPoolNotesExport(),/unavailable/i);
+  await assert.rejects(readSavedPhotoNotes(),/unavailable/i);
   globalThis.fetch = async () => ({ok:true,headers:{get:()=>null},body:null});
-  await assert.rejects(readLocalPoolNotesExport(),/unavailable/i);
+  await assert.rejects(readSavedPhotoNotes(),/unavailable/i);
+});
+
+
+test('saved-note review accepts only the minimal private-note projection', async () => {
+  const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/photoComments.js'),'utf8');
+  const {readSavedNotesResponse}=await import('data:text/javascript,'+encodeURIComponent(source));
+  assert.equal(typeof readSavedNotesResponse,'function');
+  const value={format:'lumina-private-photo-notes-v1',entries:{'url:old':'Old note','google:fixture':'Other note'}};
+  assert.deepEqual(readSavedNotesResponse(value),[{key:'url:old',note:'Old note'},{key:'google:fixture',note:'Other note'}]);
+  assert.deepEqual(readSavedNotesResponse({format:'lumina-private-photo-notes-v1',entries:{}}),[]);
+  assert.throws(()=>readSavedNotesResponse({...value,feeds:{}}),/saved notes/i);
+  assert.throws(()=>readSavedNotesResponse({format:'lumina-local-pools-v1',feeds:{},privatePhotoComments:{version:1,entries:{}}}),/saved notes/i);
+});
+
+test('saved-note fetch requests the explicit private-note projection', async t => {
+  const {readSavedPhotoNotes}=await import('../../client/src/api/luminaClient.js');
+  assert.equal(typeof readSavedPhotoNotes,'function');
+  const originalFetch=globalThis.fetch;
+  t.after(()=>{globalThis.fetch=originalFetch;});
+  const value={format:'lumina-private-photo-notes-v1',entries:{'url:fixture':'Fixture note'}};
+  const encoded=new TextEncoder().encode(JSON.stringify(value));
+  let request,read=false,released=0;
+  globalThis.fetch=async(url,options)=>{
+    request={url,options};
+    return {ok:true,headers:{get:name=>name.toLowerCase()==='x-lumina-private-notes'?'v1':null},
+      body:{getReader:()=>({async read(){if(read)return {done:true};read=true;return {done:false,value:encoded};},
+        releaseLock(){released++;}})}};
+  };
+  assert.deepEqual(await readSavedPhotoNotes(),value);
+  assert.equal(request.url,'/api/admin/private-photo-notes/review');
+  assert.equal(request.options.method,'POST');
+  assert.equal(request.options.cache,'no-store');
+  assert.deepEqual(JSON.parse(request.options.body),{includePrivateComments:true});
+  assert.equal(released,1);
 });

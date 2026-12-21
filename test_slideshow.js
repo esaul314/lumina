@@ -317,6 +317,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     },
     readPhotoCuration:(url,recovery = false) => fixtureCodec.readPhotoCuration({...curationOptions(url),url,recovery}).current,
     readLocalPoolExport: includePrivateComments => require('./server/config/collectionsCodec.js').exportLocalPoolMetadata({jsonPath:commentPath,includePrivateComments}),
+    readSavedPhotoNotes: () => require('./server/config/collectionsCodec.js').exportPrivatePhotoNotes({jsonPath:commentPath}),
     readPhotoComment: row => commentStore.read(row), readPhotoCommentKeys: () => commentStore.keys(), readPhotoCommentEntries: () => commentStore.entries(), getWeatherData: () => weather, setWeatherData() {},
     getEnvironmentData: () => {
       if (!environmentControl) return { enabled: false };
@@ -1922,10 +1923,13 @@ const savedNoteRecoveryCase = async ({ page, fixture }) => {
   saved.privatePhotoComments = {version:1,entries:{[oldKey]:note}};
   fixture.writePersistedFixture(saved);
   const remote = await page.context().newPage();
-  const requests = [], writes = [];
+  const requests = [], responses = [], writes = [];
+  remote.on('response', response => {
+    if (new URL(response.url()).pathname === '/api/admin/private-photo-notes/review') responses.push(response);
+  });
   remote.on('request', request => {
     const pathname = new URL(request.url()).pathname;
-    if (pathname === '/api/admin/local-pools/export') requests.push(request);
+    if (pathname === '/api/admin/private-photo-notes/review') requests.push(request);
     if (pathname === '/api/admin/photo-comment' && request.method() !== 'GET') writes.push(request);
   });
   try {
@@ -1943,6 +1947,10 @@ const savedNoteRecoveryCase = async ({ page, fixture }) => {
     await region.getByRole('button',{name:'Load saved notes',exact:true}).click();
     const search = region.getByRole('searchbox',{name:'Search saved notes',exact:true});
     await expect(search).toBeVisible();
+    await expect.poll(() => responses.length).toBe(1);
+    const reviewPayload=await responses[0].json();
+    assert.deepEqual(Object.keys(reviewPayload).sort(),['entries','format'],'review response contains no pool metadata');
+    assert.equal(reviewPayload.format,'lumina-private-photo-notes-v1');
     assert.equal(requests.length,1);
     assert.equal(requests[0].method(),'POST');
     assert.deepEqual(requests[0].postDataJSON(),{includePrivateComments:true});
@@ -1984,26 +1992,26 @@ const savedNoteFailuresCase = async ({ page, fixture }) => {
   const remote = await page.context().newPage();
   let mode = 'unavailable', exports = 0, writes = 0, blockedOutside = 0;
   const invalidUtf8 = Buffer.concat([
-    Buffer.from('{"format":"lumina-local-pools-v1","feeds":{},"privatePhotoComments":{"version":1,"entries":{"url:fixture":"'),
-    Buffer.from([0xc3,0x28]), Buffer.from('"}}}')
+    Buffer.from('{"format":"lumina-private-photo-notes-v1","entries":{"url:fixture":"'),
+    Buffer.from([0xc3,0x28]), Buffer.from('"}}')
   ]);
-  assert.equal(JSON.parse(invalidUtf8.toString('utf8')).privatePhotoComments.entries['url:fixture'],'\uFFFD(');
+  assert.equal(JSON.parse(invalidUtf8.toString('utf8')).entries['url:fixture'],'\uFFFD(');
   remote.on('request',request => {
     if (new URL(request.url()).pathname === '/api/admin/photo-comment' && request.method() !== 'GET') writes++;
   });
-  await remote.route('**/api/admin/local-pools/export', route => {
+  await remote.route('**/api/admin/private-photo-notes/review', route => {
     if (new URL(route.request().url()).origin !== fixture.url) { blockedOutside++; return route.abort(); }
     exports++;
     if (mode === 'empty') return route.fallback();
     if (mode === 'unavailable') return route.fulfill({status:503,body:'unavailable'});
     if (mode === 'header') return route.fulfill({status:200,body:'{}'});
-    if (mode === 'oversize') return route.fulfill({status:200,headers:{'X-Lumina-Export':'local-pools-v1'},body:'x'.repeat(8 * 1024 * 1024 + 1025)});
-    if (mode === 'invalid-utf8') return route.fulfill({status:200,headers:{'X-Lumina-Export':'local-pools-v1'},body:invalidUtf8});
-    return route.fulfill({status:200,headers:{'X-Lumina-Export':'local-pools-v1'},body:'{'});
+    if (mode === 'oversize') return route.fulfill({status:200,headers:{'X-Lumina-Private-Notes':'v1'},body:'x'.repeat(8 * 1024 * 1024 + 1025)});
+    if (mode === 'invalid-utf8') return route.fulfill({status:200,headers:{'X-Lumina-Private-Notes':'v1'},body:invalidUtf8});
+    return route.fulfill({status:200,headers:{'X-Lumina-Private-Notes':'v1'},body:'{'});
   });
   try {
     await remote.goto(fixture.url + '/?mode=remote');
-    await remote.evaluate(async () => { try { await fetch('http://127.0.0.1:1/api/admin/local-pools/export',{method:'POST'}); } catch { /* The fixture must abort this non-origin request. */ } });
+    await remote.evaluate(async () => { try { await fetch('http://127.0.0.1:1/api/admin/private-photo-notes/review',{method:'POST'}); } catch { /* The fixture must abort this non-origin request. */ } });
     assert.equal(blockedOutside,1,'the page route does not bypass the fixture origin guard');
     await openComment(remote);
     const region = remote.getByRole('region',{name:'Private photo comment',exact:true});
@@ -2041,13 +2049,13 @@ const savedNoteNavigationCase = async ({ page, fixture }) => {
   remote.on('request',request => {
     if (new URL(request.url()).pathname === '/api/admin/photo-comment' && request.method() !== 'GET') writes++;
   });
-  await remote.route('**/api/admin/local-pools/export', async route => {
+  await remote.route('**/api/admin/private-photo-notes/review', async route => {
     if (new URL(route.request().url()).origin !== fixture.url) return route.abort();
     requests++;
     await new Promise(resolve => { release = resolve; });
     try {
-      await route.fulfill({status:200,contentType:'application/json',headers:{'X-Lumina-Export':'local-pools-v1'},
-        body:JSON.stringify({format:'lumina-local-pools-v1',feeds:{},privatePhotoComments:{version:1,entries:{'url:old-fixture':note}}})});
+      await route.fulfill({status:200,contentType:'application/json',headers:{'X-Lumina-Private-Notes':'v1'},
+        body:JSON.stringify({format:'lumina-private-photo-notes-v1',entries:{'url:old-fixture':note}})});
     } catch (error) { deliveryError = error; } finally { finish(); }
   });
   try {
@@ -12699,12 +12707,13 @@ async function runMissingFeedAndNoteRecovery(browser) {
     fixture.writePersistedFixture(setup);
     fixture.commentStore.write(original,note,'');
     const remote = await page.context().newPage();
-    let noteWrites = 0, replacementWrites = 0, noteExports = 0;
+    let noteWrites = 0, replacementWrites = 0, noteReviews = 0, poolExports = 0;
     remote.on('request',request => {
       const pathname = new URL(request.url()).pathname;
       if (pathname === '/api/admin/photo-comment' && request.method() !== 'GET') noteWrites++;
       if (pathname.endsWith('/members/replace-missing') && request.method() === 'POST') replacementWrites++;
-      if (pathname === '/api/admin/local-pools/export') noteExports++;
+      if (pathname === '/api/admin/private-photo-notes/review') noteReviews++;
+      if (pathname === '/api/admin/local-pools/export') poolExports++;
     });
     const members = id => fixture.manualDb.prepare('SELECT ordinal,source,source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(id);
     const feedRecord = id => fixture.manualDb.prepare('SELECT * FROM manual_feeds WHERE id=?').get(id);
@@ -12792,13 +12801,14 @@ async function runMissingFeedAndNoteRecovery(browser) {
       await editor.locator('.photo-comment-disclosure > summary').click();
       const draft=editor.getByRole('textbox',{name:'Private photo comment',exact:true});
       await expect(draft).toHaveValue('');await expect(draft).toBeEnabled();
-      assert.equal(noteExports,0);
+      assert.equal(noteReviews,0);
       await editor.getByRole('button',{name:'Find a saved note',exact:true}).click();
-      assert.equal(noteExports,0,'opening the review does not request the export');
+      assert.equal(noteReviews,0,'opening the review sends no note request');
       await editor.getByRole('button',{name:'Load saved notes',exact:true}).click();
       const search=editor.getByRole('searchbox',{name:'Search saved notes',exact:true});
       await expect(search).toBeVisible();
-      assert.equal(noteExports,1);
+      assert.equal(noteReviews,1);
+      assert.equal(poolExports,0,'review does not download local-pool metadata');
       await search.fill('Synthetic remembered');
       const item=editor.locator('.saved-note-result').filter({hasText:`url:${oldUrl}`});
       await item.getByRole('button',{name:`url:${oldUrl}`,exact:true}).click();
@@ -12836,7 +12846,8 @@ async function runMissingFeedAndNoteRecovery(browser) {
       await expect(draft).toHaveValue(note);
       assert.equal(noteWrites,1,'reload sends no additional note write request');
       assert.equal(replacementWrites,1,'reload sends no additional replacement request');
-      assert.equal(noteExports,1,'reload does not request the private export');
+      assert.equal(noteReviews,1,'reload does not request private notes');
+      assert.equal(poolExports,0,'the journey does not download local-pool metadata');
       assert.equal(fixture.commentStore.read({url:oldUrl}).comment,note);
       assert.deepEqual(feedRecord(second.id),secondRecordBefore);
       assert.deepEqual(members(second.id),secondBefore);
@@ -12859,7 +12870,7 @@ async function runGallerySavedNoteRecovery(browser) {
     let exports = 0, writes = 0;
     remote.on('request',request => {
       const pathname = new URL(request.url()).pathname;
-      if (pathname === '/api/admin/local-pools/export') exports++;
+      if (pathname === '/api/admin/private-photo-notes/review') exports++;
       if (pathname === '/api/admin/photo-comment' && request.method() !== 'GET') writes++;
     });
     try {
