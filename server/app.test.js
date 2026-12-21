@@ -6132,3 +6132,52 @@ test('private notes projection uses the application collection owner', () => {
   assert.equal(calls.length,1);
   assert.equal(calls[0].jsonPath,path.join(__dirname,'../curated_collections.json'));
 });
+
+
+test('assembled private notes review enforces the real access boundary', async t => {
+  const os = require('node:os');
+  const codec = require('./config/collectionsCodec.js');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-private-notes-app-'));
+  const jsonPath = path.join(directory, 'collections.json');
+  let application, reads = 0;
+  t.after(async () => {
+    try {
+      if (application?.server.listening) {
+        application.server.closeAllConnections();
+        await new Promise(resolve => application.server.close(resolve));
+      }
+    } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  });
+  const raw = JSON.stringify({ feeds: { A: [{ url: 'PRIVATE_FIXTURE_POOL' }] },
+    privatePhotoComments: { version: 1, entries: { 'url:fixture': 'PRIVATE_FIXTURE_NOTE' } } });
+  fs.writeFileSync(jsonPath, raw);
+  const h = appFixture('test', { realEnvironment: true, realApp: true, realTransport: true, port: 0,
+    curationCodec: { exportPrivatePhotoNotes: options => {
+      reads++;
+      return codec.exportPrivatePhotoNotes({ ...options, jsonPath });
+    } } });
+  application = h.exports.createApplication();
+  await new Promise(resolve => application.server.listen(0, resolve));
+  assert.equal(application.server.address().address, '127.0.0.1');
+  const origin = 'http://127.0.0.1:' + application.server.address().port;
+  const target = origin + '/api/admin/private-photo-notes/review';
+  const post = (headers, body = { includePrivateComments: true }) => fetch(target, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body)
+  });
+  assert.equal((await post({})).status, 403);
+  assert.equal((await post({ Origin: 'https://attacker.invalid' })).status, 403);
+  assert.equal(reads, 0, 'the application boundary denies before reading private notes');
+  const invalid = await post({ Origin: origin }, { includePrivateComments: false });
+  assert.equal(invalid.status, 400);
+  assert.equal(reads, 0, 'a non-opt-in request does not read private notes');
+  const response = await post({ Origin: origin });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(response.headers.get('x-lumina-private-notes'), 'v1');
+  const body = await response.text();
+  assert.deepEqual(JSON.parse(body), { format: 'lumina-private-photo-notes-v1',
+    entries: { 'url:fixture': 'PRIVATE_FIXTURE_NOTE' } });
+  assert.doesNotMatch(body, /PRIVATE_FIXTURE_POOL/);
+  assert.equal(reads, 1);
+  assert.equal(fs.readFileSync(jsonPath, 'utf8'), raw);
+});
