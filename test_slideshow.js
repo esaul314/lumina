@@ -2046,6 +2046,12 @@ const savedNoteNavigationCase = async ({ page, fixture }) => {
     if (deliveryError) assert.match(deliveryError.message,/abort|closed|route|request/i);
     deliveryError = undefined;
   };
+  const expectRequest = async (index, aborted) => {
+    await expect.poll(() => remote.evaluate(index => {
+      const request = window.__savedNoteRequests[index];
+      return request ? [request.signal instanceof AbortSignal, request.signal?.aborted ?? null, request.outcome] : null;
+    }, index)).toEqual([true, aborted, aborted ? 'AbortError' : 'pending']);
+  };
   remote.on('request',request => {
     if (new URL(request.url()).pathname === '/api/admin/photo-comment' && request.method() !== 'GET') writes++;
   });
@@ -2060,6 +2066,22 @@ const savedNoteNavigationCase = async ({ page, fixture }) => {
   });
   try {
     await remote.goto(fixture.url + '/?mode=remote');
+    await remote.evaluate(() => {
+      const fetchOriginal = window.fetch;
+      window.__savedNoteRequests = [];
+      window.fetch = (...args) => {
+        const [input, options] = args;
+        const url = new URL(input instanceof Request ? input.url : input, location.href);
+        if (url.origin !== location.origin || url.pathname !== '/api/admin/private-photo-notes/review') {
+          return fetchOriginal.apply(window, args);
+        }
+        const request = { signal: options?.signal, outcome: 'pending' };
+        window.__savedNoteRequests.push(request);
+        const response = fetchOriginal.apply(window, args);
+        response.then(() => { request.outcome = 'resolved'; }, error => { request.outcome = error.name; });
+        return response;
+      };
+    });
     await openComment(remote);
     const region = remote.getByRole('region',{name:'Private photo comment',exact:true});
     const text = region.getByRole('textbox',{name:'Private photo comment',exact:true});
@@ -2068,19 +2090,25 @@ const savedNoteNavigationCase = async ({ page, fixture }) => {
     await region.getByText('Find a saved note',{exact:true}).click();
     await region.getByRole('button',{name:'Load saved notes',exact:true}).click();
     await expect.poll(() => typeof release).toBe('function');
+    await expectRequest(0, false);
     await remote.clock.fastForward(15001);
+    await expectRequest(0, true);
     await expect(region.getByRole('alert')).toHaveText('Saved notes could not be loaded. Try again.');
     await expect(text).toHaveValue('Left draft remains');
     await settle();
     await region.getByRole('button',{name:'Load saved notes',exact:true}).click();
     await expect.poll(() => typeof release).toBe('function');
+    await expectRequest(1, false);
     await region.getByText('Find a saved note',{exact:true}).click();
+    await expectRequest(1, true);
     await settle();
     await region.getByText('Find a saved note',{exact:true}).click();
     await expect(region.getByRole('searchbox',{name:'Search saved notes',exact:true})).toHaveCount(0);
     await region.getByRole('button',{name:'Load saved notes',exact:true}).click();
     await expect.poll(() => typeof release).toBe('function');
+    await expectRequest(2, false);
     await region.locator('.photo-comment-disclosure > summary').click();
+    await expectRequest(2, true);
     await settle();
     await openComment(remote);
     await expect(text).toHaveValue('Left draft remains');
@@ -2088,7 +2116,9 @@ const savedNoteNavigationCase = async ({ page, fixture }) => {
     await region.getByText('Find a saved note',{exact:true}).click();
     await region.getByRole('button',{name:'Load saved notes',exact:true}).click();
     await expect.poll(() => typeof release).toBe('function');
+    await expectRequest(3, false);
     await remote.getByRole('button',{name:'Select right photo',exact:true}).click();
+    await expectRequest(3, true);
     await openComment(remote);
     await expect(text).toHaveValue('');
     await settle();
