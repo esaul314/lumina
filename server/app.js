@@ -337,7 +337,7 @@ function createApplication() {
   });
 
   // ponytail: the private owner is absent unless explicitly configured.
-  // Playback and deployment remain disabled until the complete journey is qualified.
+  // A configured owner can supply manual-feed reads and eligible playback.
   let manualFeedStore = null;
   let onManualPlaybackChange = async _id => {};
   let readManualProjection = () => ({ collections: {} });
