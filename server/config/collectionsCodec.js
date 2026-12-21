@@ -935,46 +935,66 @@ function prepareLocalReference(options, selection) {
   });
 }
 
+// Read and validate the existing collection owner once for either private projection.
+/** @param {{jsonPath:string,includePrivateComments:boolean,fsImpl?:typeof fs}} options */
+function readLocalPoolExportParts({jsonPath,includePrivateComments,fsImpl=fs}) {
+  if (typeof includePrivateComments !== 'boolean') throw new Error('Invalid choice.');
+  const bytes = readBoundedRegularFile(jsonPath,{fsImpl,maxBytes:8 * 1024 * 1024});
+  if (bytes === null) throw new Error('Missing collection.');
+  const text = new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+  /** @type {import('jsonc-parser').ParseError[]} */ const errors=[];
+  const root = parseTree(text,errors,{disallowComments:true,allowTrailingComma:false});
+  if (errors.length || root?.type !== 'object' || !Array.isArray(root.children)) throw new Error('Invalid collection.');
+  const properties = root.children.filter(item => item.type === 'property' && item.children?.length === 2);
+  if (properties.length !== root.children.length) throw new Error('Invalid collection.');
+  /** @param {string} key */
+  const matching = key => properties.filter(item => item.children?.[0]?.value === key);
+  const feeds = matching('feeds'), notes = matching('privatePhotoComments');
+  const feedValue = feeds[0]?.children?.[1], noteValue = notes[0]?.children?.[1];
+  if (feeds.length !== 1 || feedValue?.type !== 'object' || (includePrivateComments && notes.length > 1)) throw new Error('Ambiguous collection.');
+  /** @param {import('jsonc-parser').Node} node */
+  const source = node => text.slice(node.offset,node.offset+node.length);
+  let noteDocument=readPhotoComments(undefined);
+  if (includePrivateComments && noteValue) {
+    /** @param {import('jsonc-parser').Node} node @returns {boolean} */
+    const hasDuplicateKeys = node => {
+      const children=node.children ?? [];
+      const keys=node.type === 'object' ? children.map(property => property.children?.[0]?.value) : [];
+      return new Set(keys).size !== keys.length || children.some(hasDuplicateKeys);
+    };
+    if (hasDuplicateKeys(noteValue)) throw new Error('Ambiguous private notes.');
+    noteDocument=readPhotoComments(JSON.parse(source(noteValue)));
+  }
+  return {source,feedValue,noteValue,noteDocument};
+}
+
 /** Read only the saved local pools, preserving source spelling and excluding
  * unrelated settings. Separate private notes require an explicit choice.
  * This is a partial export, not a complete backup or an import contract.
  * @param {{jsonPath:string,includePrivateComments:boolean,fsImpl?:typeof fs}} options
  * @returns {string}
  */
-function exportLocalPoolMetadata({jsonPath,includePrivateComments,fsImpl=fs}) {
+function exportLocalPoolMetadata(options) {
   try {
-    if (typeof includePrivateComments !== 'boolean') throw new Error('Invalid choice.');
-    const bytes = readBoundedRegularFile(jsonPath,{fsImpl,maxBytes:8 * 1024 * 1024});
-    if (bytes === null) throw new Error('Missing collection.');
-    const text = new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-    /** @type {import('jsonc-parser').ParseError[]} */ const errors=[];
-    const root = parseTree(text,errors,{disallowComments:true,allowTrailingComma:false});
-    if (errors.length || root?.type !== 'object' || !Array.isArray(root.children)) throw new Error('Invalid collection.');
-    const properties = root.children.filter(item => item.type === 'property' && item.children?.length === 2);
-    if (properties.length !== root.children.length) throw new Error('Invalid collection.');
-    /** @param {string} key */
-    const matching = key => properties.filter(item => item.children?.[0]?.value === key);
-    const feeds = matching('feeds'), notes = matching('privatePhotoComments');
-    const feedValue = feeds[0]?.children?.[1], noteValue = notes[0]?.children?.[1];
-    if (feeds.length !== 1 || feedValue?.type !== 'object' || (includePrivateComments && notes.length > 1)) throw new Error('Ambiguous collection.');
-    /** @param {import('jsonc-parser').Node} node */
-    const source = node => text.slice(node.offset,node.offset+node.length);
-    if (includePrivateComments && noteValue) {
-      /** @param {import('jsonc-parser').Node} node @returns {boolean} */
-      const hasDuplicateKeys = node => {
-        const children=node.children ?? [];
-        const keys=node.type === 'object' ? children.map(property => property.children?.[0]?.value) : [];
-        return new Set(keys).size !== keys.length || children.some(hasDuplicateKeys);
-      };
-      if (hasDuplicateKeys(noteValue)) throw new Error('Ambiguous private notes.');
-      readPhotoComments(JSON.parse(source(noteValue)));
-    }
-    return `{"format":"lumina-local-pools-v1","feeds":${source(feedValue)}${includePrivateComments && noteValue ? `,"privatePhotoComments":${source(noteValue)}` : ''}}\n`;
+    const {source,feedValue,noteValue}=readLocalPoolExportParts(options);
+    return '{"format":"lumina-local-pools-v1","feeds":'+source(feedValue)
+      +(options.includePrivateComments && noteValue ? ',"privatePhotoComments":'+source(noteValue) : '')+'}\n';
   } catch { throw new Error('Local pool export unavailable.'); }
+}
+
+/** A deliberate private review returns notes only, never pool metadata.
+ * @param {{jsonPath:string,fsImpl?:typeof fs}} options @returns {string}
+ */
+function exportPrivatePhotoNotes(options) {
+  try {
+    const {noteDocument}=readLocalPoolExportParts({...options,includePrivateComments:true});
+    return JSON.stringify({format:'lumina-private-photo-notes-v1',entries:noteDocument.entries})+'\n';
+  } catch { throw new Error('Private photo notes unavailable.'); }
 }
 
 module.exports = {
   exportLocalPoolMetadata,
+  exportPrivatePhotoNotes,
   readPhotoCuration,
   isValidLocalReferenceTree,
   isSafeCrawlSnapshot,

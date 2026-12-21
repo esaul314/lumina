@@ -48,7 +48,7 @@ async function withAuthServer(run, {
   reviewBatch = async (_session,options) => options.observeSelected([fixtureReviewItem]),
   reviewBatchAppend = items => ({rows:items,reviewIndexes:[],nonPhotos:0}), reviewKeys = () => new Set(),
   reviewRecoveryIds = () => new Set(), reviewFileStatus = () => 'unavailable',
-  now = () => Date.now(), externalCollections, externalReader, broadcastImpl, googleRows = () => [], collections = {}, currentCategory = 'Scenic Nature', isManualCategory, captureCategories = false, stateOverrides = {}, readLocalPoolExport
+  now = () => Date.now(), externalCollections, externalReader, broadcastImpl, googleRows = () => [], collections = {}, currentCategory = 'Scenic Nature', isManualCategory, captureCategories = false, stateOverrides = {}, readLocalPoolExport, readSavedPhotoNotes
 } = {}) {
   const calls = { auth: [], exchanges: [], picker: 0, sandboxSyncs: 0, syncOptions: [], importEvents: [], recoveries: [], recoveryOptions: [], recoveryEvents: [], googleReads: [], deletedSessions: [], reviewDeletes: [], reviewAssociations: [], pendingReads: [], pendingResolutions: [], reviewBatchAppends: [], reviewBatches: [], reviewDownloads: [], reviewPreviews: [], reviewComments: [], reviewGoogle: [] };
   let authEpoch = 0;
@@ -152,6 +152,7 @@ async function withAuthServer(run, {
       ...(isManualCategory ? {isManualCategory} : {}),
       ...(referenceInventory ? {withManualReferenceInventory:referenceInventory} : {}),
       ...(readLocalPoolExport ? {readLocalPoolExport} : {}),
+      ...(readSavedPhotoNotes ? {readSavedPhotoNotes} : {}),
       readPhotoCommentForReview: photo => { calls.reviewComments.push(photo); return reviewComment(photo); },
       readPhotoCommentKeysForReview: () => reviewKeys(),
       readLocalGoogleIdsForReview: () => reviewLocalIds(),
@@ -2527,4 +2528,38 @@ test('category preconditions distinguish similarly named pools', async () => {
     assert.equal(commands.length, 1);
     assert.equal(state.currentCategory, 'Liminal Space');
   }, { collections, currentCategory: 'Liminal Spaces', captureCategories: true });
+});
+
+
+test('private notes projection route requires explicit same-origin review and leaks no pools', async t => {
+  const {exportPrivatePhotoNotes}=require('./config/collectionsCodec.js');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-private-notes-route-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const jsonPath=path.join(dir,'collections.json');
+  const raw=JSON.stringify({feeds:{A:[{url:'PRIVATE_FEED_URL'}]},settings:{token:'PRIVATE_SETTING'},
+    privatePhotoComments:{version:1,entries:{'url:fixture':'PRIVATE_NOTE'},extension:{secret:'PRIVATE_EXTENSION'}}});
+  fs.writeFileSync(jsonPath,raw);
+  let reads=0,fail=false;
+  const readSavedPhotoNotes=()=>{reads++;if(fail)throw new Error('PRIVATE_FAILURE');return exportPrivatePhotoNotes({jsonPath});};
+  await withAuthServer(async ({request,origin})=>{
+    const headers={Origin:origin,'Content-Type':'application/json','Sec-Fetch-Site':'same-origin'};
+    const target='/api/admin/private-photo-notes/review';
+    const denied=await request(target,{'Content-Type':'application/json'},'POST',{includePrivateComments:true});
+    assert.equal(denied.status,403);assert.equal(reads,0);
+    const response=await request(target,headers,'POST',{includePrivateComments:true});
+    assert.equal(response.status,200);
+    assert.equal(response.headers['cache-control'],'no-store');
+    assert.equal(response.headers['x-lumina-private-notes'],'v1');
+    assert.match(response.headers['content-type'],/^application\/json/);
+    assert.deepEqual(JSON.parse(response.body),{format:'lumina-private-photo-notes-v1',entries:{'url:fixture':'PRIVATE_NOTE'}});
+    assert.doesNotMatch(response.body,/PRIVATE_FEED_URL|PRIVATE_SETTING|PRIVATE_EXTENSION/);
+    for(const body of [{},{includePrivateComments:false},{includePrivateComments:true,extra:true}]) {
+      assert.equal((await request(target,headers,'POST',body)).status,400);
+    }
+    assert.equal(reads,1,'invalid choices never read private data');
+    fail=true;
+    const unavailable=await request(target,headers,'POST',{includePrivateComments:true});
+    assert.equal(unavailable.status,503);assert.doesNotMatch(unavailable.body,/PRIVATE_FAILURE/);
+    assert.equal(fs.readFileSync(jsonPath,'utf8'),raw,'review never writes saved data');
+  },{realAccessBoundary:true,readSavedPhotoNotes});
 });

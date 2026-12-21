@@ -6122,3 +6122,13 @@ test('local feed HTTP journey keeps occurrence identity through reopen and expli
     [[original, 'missing']]);
   assert.equal(JSON.parse(fs.readFileSync(jsonPath)).privatePhotoComments.entries['url:' + url], note);
 });
+
+test('private notes projection uses the application collection owner', () => {
+  const calls=[];
+  const h=appFixture('test',{curationCodec:{exportPrivatePhotoNotes:options=>{calls.push(options);return 'synthetic-note-projection';}}});
+  h.exports.createApplication();
+  assert.equal(typeof h.captured.routes.readSavedPhotoNotes,'function');
+  assert.equal(h.captured.routes.readSavedPhotoNotes(),'synthetic-note-projection');
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].jsonPath,path.join(__dirname,'../curated_collections.json'));
+});
