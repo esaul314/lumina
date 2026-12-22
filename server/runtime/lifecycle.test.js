@@ -1105,7 +1105,7 @@ test('kiosk cooldown retains the existing consecutive-failure policy across long
     'no new elapsed-time definition of rapid failures is introduced');
 });
 
-test('default kiosk cooldown is not shortened or revived by wall-clock jumps', () => {
+test('default kiosk cooldown ignores wall-clock jumps while blocked', () => {
   const { spawnSync } = require('node:child_process');
   const program = `
     const assert = require('node:assert/strict');
