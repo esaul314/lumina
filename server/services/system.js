@@ -238,13 +238,22 @@ function launchChromiumKiosk(port, mode = 'tv', onUnexpectedExit) {
     let exited = false;
     let processError = null;
 
-    const p = spawn(executable, args, {
-      env: {
-        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !KIOSK_EXCLUDED_ENV.has(key))),
-        ...env
-      },
-      stdio: 'ignore'
-    });
+    let p;
+    try {
+      p = spawn(executable, args, {
+        env: {
+          ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !KIOSK_EXCLUDED_ENV.has(key))),
+          ...env
+        },
+        stdio: 'ignore'
+      });
+    } catch (error) {
+      // The owner catches an initial throw before the proxy exists.
+      if (index === 0) throw error;
+      console.warn(`System Service: Kiosk browser (${name}) failed to spawn.`);
+      runCommandWithFallback(cmds, index + 1);
+      return;
+    }
     const handleExit = (err, code, signal) => {
       if (exited) return;
       exited = true;
