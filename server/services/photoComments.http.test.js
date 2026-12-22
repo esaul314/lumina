@@ -633,7 +633,9 @@ test('initial socket omits private Google fields and has no secondary-photo muta
   require('../domain/snapshot.js').syncLegacySnapshot(state,collections,{externalCollections:{'Google Photos':[photo,secondary]}});
   const before=structuredClone(state.currentFrame.secondary);
   let connect;const io={on:(_event,fn)=>{connect=fn;},emit:(...args)=>broadcast.push(args)};
-  configureSockets({io,state,collections,dispatchCommand:async()=>{},getLocalIpAddresses:()=>[],port:0});
+  const statePublisher=require('../statePublisher.js').createStatePublisher({io,readSnapshot:()=>require('../domain/snapshot.js').publicSnapshot(state)});
+  configureSockets({io,state,collections,statePublisher,broadcastStateSync:()=>broadcast.push(['state-sync']),
+    dispatchCommand:async()=>{},getLocalIpAddresses:()=>[],port:0});
   connect({id:'synthetic',on:(name,fn)=>handlers.set(name,fn),emit:(...args)=>sent.push(args)});
   const initial=sent.find(([name])=>name==='state-sync')[1];
   assert.ok(!JSON.stringify(initial).includes('SOCKET_BASE_SENTINEL'));
@@ -644,6 +646,7 @@ test('initial socket omits private Google fields and has no secondary-photo muta
   assert.equal(state.photosList[0].googleBaseUrl,'SOCKET_BASE_SENTINEL');
   assert.equal(handlers.has('set-active-second-photo'),false,'obsolete socket cannot overwrite secondary state');
   assert.equal(broadcast.some(([name])=>name==='second-photo-update'),false);
+  assert.equal(broadcast.some(([name])=>name==='state-sync'),false,'connect does not broadcast to other sockets');
 });
 
 
@@ -655,7 +658,8 @@ test('obsolete broken socket cannot alter photo, while deliberate REST flag stil
   const {Server}=require('socket.io'), {io:connectClient}=socketClient();
   const server=http.createServer(), io=new Server(server,{transports:['websocket']}), broadcasts=[];
   const emit=io.emit.bind(io);io.emit=(event,...args)=>{broadcasts.push(event);return emit(event,...args);};
-  sockets.exports({io,state:f.state,collections:f.collections,dispatchCommand:f.dispatcher.dispatchCommand,
+  const statePublisher=require('../statePublisher.js').createStatePublisher({io,readSnapshot:()=>require('../domain/snapshot.js').publicSnapshot(f.state)});
+  sockets.exports({io,state:f.state,collections:f.collections,statePublisher,dispatchCommand:f.dispatcher.dispatchCommand,
     broadcastStateSync:f.dispatcher.broadcastStateSync,getLocalIpAddresses:()=>[],port:0});
   // The barrier establishes packet order, not completion of arbitrary async work.
   let serverSocket;
