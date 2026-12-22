@@ -6369,8 +6369,12 @@ test('remote command admission rejects after disposal before dispatch or selecti
   const selection = { type: 'select-categories', payload: { categories: ['B'] } };
   await h.captured.routes.dispatchCommand(selection);
   assert.deepEqual({ dispatched, saved }, { dispatched: 1, saved: 1 });
-  await app.stopServer();
-  await assert.rejects(h.captured.routes.dispatchCommand(selection), /stopped/i);
-  await assert.rejects(h.captured.sockets.dispatchCommand(selection), /stopped/i);
-  assert.deepEqual({ dispatched, saved }, { dispatched: 1, saved: 1 }, 'rejected commands neither dispatch nor save');
+  let inspected = 0;
+  const lateSelection = { get type() { inspected++; return 'select-categories'; }, payload: { categories: ['B'] } };
+  const stopping = app.stopServer();
+  const route = h.captured.routes.dispatchCommand(lateSelection);
+  const socket = h.captured.sockets.dispatchCommand(lateSelection);
+  await Promise.all([assert.rejects(route, /stopped/i), assert.rejects(socket, /stopped/i), stopping]);
+  assert.deepEqual({ inspected, dispatched, saved }, { inspected: 0, dispatched: 1, saved: 1 },
+    'disposal rejects before the selection decorator, dispatch or save');
 });
