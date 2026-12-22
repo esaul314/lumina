@@ -61,7 +61,8 @@ const { GOOGLE_SOURCE_UNDO } = require('./googleSourceReview.js');
  */
 
 /**
- * Public snapshot shape shared by REST, Socket.IO, and the legacy runtime.
+ * Internal snapshot shared by the domain projection and legacy runtime.
+ * It retains library and configuration data; it is not a wire contract.
  * Playback keeps the raw active URL; frame lookup uses strict equality and
  * returns selected row aliases. This projection is not URL validation.
  *
@@ -172,7 +173,7 @@ function buildDomainState(legacyState, collections, runtimeOverrides = {}) {
 }
 
 /**
- * Project a domain state into the public snapshot without mutating it.
+ * Project a domain state into an internal snapshot without mutating it.
  *
  * @param {DomainState} domainState
  * @returns {Snapshot}
@@ -347,7 +348,8 @@ function publicVisionConfig(value) {
     hasFallbackApiKey: typeof fallbackApiKey === 'string' && fallbackApiKey.length > 0, secretUpdateMode: 'local-only' };
 }
 
-/** Public projection only: preserve canonical server state and cached credentials.
+/** Project known fields for the wire without mutating canonical state.
+ * Unfiltered fields may pass through; do not place private data there.
  * @param {any} state @returns {any}
  */
 function publicSnapshot(state) {
