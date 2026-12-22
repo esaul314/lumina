@@ -6562,3 +6562,70 @@ test('required manual owner refuses a missing real lock with a dotenv-only flag'
   assert.equal(result.stdout, 'missing-lock');
   assert.equal(fs.existsSync(lock), false);
 });
+
+test('assembled API JSON failures stay generic and do not reach the default logger', async t => {
+  let noteReads = 0;
+  const h = appFixture('test', { realEnvironment:true, realApp:true, realTransport:true, port:0,
+    curationCodec:{ exportPrivatePhotoNotes:()=>{ noteReads++; return '{"format":"lumina-private-photo-notes-v1","entries":{}}'; } } });
+  const application = h.exports.createApplication();
+  const forwarded = [];
+  application.app.set('env', 'production');
+  application.app.use((error, _req, res, _next) => {
+    forwarded.push(error.type); res.status(598).json({ error:'unexpected parser propagation' });
+  });
+  t.after(async () => {
+    if (application.server.listening) {
+      application.server.closeAllConnections();
+      await new Promise(resolve => application.server.close(resolve));
+    }
+  });
+  await new Promise(resolve => application.server.listen(0, resolve));
+  const origin = 'http://127.0.0.1:' + application.server.address().port;
+  const request = (method, path, body, headers = {}) => fetch(origin + path, {
+    method, headers:{ Origin:origin, 'Content-Type':'application/json', ...headers }, body
+  });
+  for (const [method, path] of [
+    ['PUT', '/api/admin/photo-comment'],
+    ['POST', '/api/admin/private-photo-notes/review'],
+    ['POST', '/api/admin/local-pools/export'],
+    ['PUT', '/API/ADMIN/PHOTO-COMMENT/'],
+    ['POST', '/api/environment/settings']
+  ]) {
+    const response = await request(method, path, 'SYNTHETIC');
+    assert.equal(response.status, 400);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await response.json(), { error:'Invalid JSON request.' });
+  }
+  const oversized = await request('PUT', '/api/admin/photo-comment',
+    '{"comment":"' + 'X'.repeat(105 * 1024) + '"}');
+  assert.equal(oversized.status, 413);
+  assert.equal(oversized.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await oversized.json(), { error:'Invalid JSON request.' });
+  const charset = await request('PUT', '/api/admin/photo-comment', '{}',
+    { 'Content-Type':'application/json; charset=x-unsupported' });
+  assert.equal(charset.status, 415);
+  assert.equal(charset.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await charset.json(), { error:'Invalid JSON request.' });
+  const encoding = await request('PUT', '/api/admin/photo-comment', '{}',
+    { 'Content-Encoding':'unsupported-fixture' });
+  assert.equal(encoding.status, 415);
+  assert.equal(encoding.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await encoding.json(), { error:'Invalid JSON request.' });
+  const gallery = await request('POST', '/api/admin/permanent-gallery', 'SYNTHETIC');
+  assert.equal(gallery.status, 400);
+  assert.deepEqual(await gallery.json(), { error:'Invalid gallery request.' });
+  const denied = await request('PUT', '/api/admin/photo-comment', 'SYNTHETIC',
+    { Origin:'https://attacker.invalid' });
+  assert.equal(denied.status, 403);
+  assert.equal(noteReads, 0);
+  assert.equal(h.captured.commentExpected, undefined);
+  assert.deepEqual(forwarded, [], 'API parser failures must not reach the default error logger');
+  const nonApi = await request('POST', '/synthetic-non-api', 'SYNTHETIC');
+  assert.equal(nonApi.status, 598);
+  assert.deepEqual(forwarded, ['entity.parse.failed'], 'unrelated parser errors retain their existing path');
+  const valid = await request('POST', '/api/admin/private-photo-notes/review',
+    JSON.stringify({ includePrivateComments:true }));
+  assert.equal(valid.status, 200);
+  assert.equal(noteReads, 1);
+  assert.deepEqual(await valid.json(), { format:'lumina-private-photo-notes-v1', entries:{} });
+});

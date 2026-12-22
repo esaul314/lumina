@@ -231,12 +231,16 @@ function createApplication() {
       }
     }));
   app.use(express.json());
-  // Private search terms may appear in JSON parser diagnostics; never forward them.
+  // ponytail: parser diagnostics can contain submitted private text; stop them before default logging.
   app.use((error, req, res, next) => {
     const path = req.path.toLowerCase().replace(/\/+$/, '');
-    if (req.method !== 'POST' || !['/api/admin/permanent-gallery', '/api/admin/permanent-gallery-selection'].includes(path)) return next(error);
+    const gallery = req.method === 'POST' && ['/api/admin/permanent-gallery', '/api/admin/permanent-gallery-selection'].includes(path);
+    const apiParserError = path.startsWith('/api/') && ['entity.parse.failed', 'entity.too.large',
+      'charset.unsupported', 'encoding.unsupported'].includes(error?.type);
+    if (!gallery && !apiParserError) return next(error);
     res.setHeader('Cache-Control', 'no-store');
-    return res.status(error?.status === 413 ? 413 : 400).json({error:'Invalid gallery request.'});
+    const status = error?.status === 413 ? 413 : !gallery && error?.status === 415 ? 415 : 400;
+    return res.status(status).json({error:gallery ? 'Invalid gallery request.' : 'Invalid JSON request.'});
   });
 
   // Serve client built static production files
