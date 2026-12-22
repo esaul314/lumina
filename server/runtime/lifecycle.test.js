@@ -996,3 +996,107 @@ test('required writer owner preserves existing inode across contention and crash
   assert.deepEqual({ dev: final.dev, ino: final.ino, data: fs.readFileSync(lock, 'utf8') },
     { dev: initial.dev, ino: initial.ino, data: 'fixture-lock' });
 });
+
+function cooldownFixture() {
+  let time = 1700000000000, active = true, audio = false, inhibited = false, listening = true;
+  const state = displayFixture(), exits = [], scheduled = [];
+  const kiosk = createKioskControlRuntime({ state, log: quiet, getPort: () => 0,
+    now: () => time, isActive: () => active, isServerListening: () => listening,
+    setTimeoutImpl: callback => { scheduled.push(callback); return scheduled.length - 1; }, clearTimeoutImpl: () => {},
+    setCpuGovernor: async () => {}, launchChromiumKiosk: (_port, _mode, onExit) => {
+      exits.push(onExit); return { kill() { onExit(); return true; } };
+    } });
+  const makeIdle = (getIdleTime = async () => 2000) => createIdleDaemonRuntime({
+    state, log: quiet, getRuntimeContext: kiosk.getRuntimeContext, getIdleTime,
+    isAudioPlaying: async () => audio, isSessionInhibited: async () => inhibited,
+    launchKioskBrowser: kiosk.launchKioskBrowser, killKioskBrowser: kiosk.killKioskBrowser
+  });
+  const crash = async () => {
+    assert.equal(kiosk.launchKioskBrowser(), true);
+    await flush();
+    assert.equal(typeof exits.at(-1), 'function');
+    exits.at(-1)(); await flush();
+  };
+  return { state, exits, scheduled, kiosk, makeIdle, crash, advance: delta => { time += delta; },
+    setAudio: value => { audio = value; }, setInhibited: value => { inhibited = value; },
+    setListening: value => { listening = value; }, dispose: () => { active = false; } };
+}
+
+test('automatic kiosk cooldown expires at its deadline while idle guards remain authoritative', async () => {
+  const f = cooldownFixture(), idle = f.makeIdle();
+  for (let i = 0; i < 3; i++) { await f.crash(); if (i < 2) f.advance(1000); }
+  assert.equal(f.kiosk.getRuntimeContext().launchBlocked, true);
+  f.advance(59999);
+  assert.equal(f.kiosk.getRuntimeContext().launchBlocked, true);
+  assert.equal(f.kiosk.launchKioskBrowser(), false);
+  for (let i = 0; i < 3; i++) await idle.tick();
+  assert.equal(f.exits.length, 3, 'idle must not relaunch before the deadline');
+  f.advance(1);
+  assert.equal(f.kiosk.getRuntimeContext().launchBlocked, false, 'the elapsed deadline must release the observable block');
+  f.setAudio(true); await idle.tick();
+  f.setAudio(false); f.setInhibited(true); await idle.tick();
+  assert.equal(f.exits.length, 3, 'audio and inhibition still prevent automatic launch');
+  f.setInhibited(false);
+  for (let i = 0; i < 3; i++) await idle.tick();
+  await flush();
+  assert.equal(f.exits.length, 4, 'the ordinary idle policy can launch again');
+  assert.equal(f.kiosk.isBrowserRunning(), true);
+  await f.kiosk.killKioskBrowser(true);
+});
+
+test('kiosk cooldown starts a new protected failure batch after an allowed retry', async () => {
+  const f = cooldownFixture();
+  for (let i = 0; i < 3; i++) await f.crash();
+  f.advance(60000);
+  await f.crash();
+  assert.equal(f.kiosk.getRuntimeContext().launchBlocked, false, 'one new failure must not inherit the old batch');
+  await f.crash();
+  assert.equal(f.kiosk.getRuntimeContext().launchBlocked, false);
+  await f.crash();
+  assert.equal(f.kiosk.getRuntimeContext().launchBlocked, true, 'three new failures start another cooldown');
+  f.advance(59999);
+  assert.equal(f.kiosk.getRuntimeContext().launchBlocked, true);
+  f.advance(1);
+  assert.equal(f.kiosk.getRuntimeContext().launchBlocked, false);
+});
+
+test('idle poll crossing a kiosk cooldown deadline discards its stale blocked observation', async () => {
+  const f = cooldownFixture(), entered = deferred(), release = deferred();
+  for (let i = 0; i < 3; i++) await f.crash();
+  f.advance(59999);
+  const idle = f.makeIdle(() => { entered.resolve(); return release.promise; });
+  const pending = idle.tick(); await entered.promise;
+  f.advance(1); release.resolve(2000);
+  assert.equal(await pending, null, 'the expired block makes the old poll stale');
+  assert.equal(f.exits.length, 3);
+});
+
+test('terminal kiosk cannot relaunch merely because its cooldown elapsed', async () => {
+  const f = cooldownFixture();
+  for (let i = 0; i < 3; i++) await f.crash();
+  f.advance(60000); f.dispose();
+  assert.equal(f.kiosk.getRuntimeContext().launchBlocked, false);
+  assert.equal(f.kiosk.launchKioskBrowser(), false);
+  await flush();
+  assert.equal(f.exits.length, 3);
+});
+
+test('kiosk cooldown defers an expired retry until the server listens', async () => {
+  const f = cooldownFixture();
+  for (let i = 0; i < 3; i++) await f.crash();
+  f.advance(60000); f.setListening(false);
+  assert.equal(f.kiosk.launchKioskBrowser(), false);
+  assert.equal(f.exits.length, 3);
+  assert.equal(f.scheduled.length, 1);
+  f.setListening(true); f.scheduled[0](); await flush();
+  assert.equal(f.exits.length, 4);
+  f.exits.at(-1)(); await flush();
+  assert.equal(f.kiosk.getRuntimeContext().launchBlocked, false, 'the admitted retry begins a fresh failure batch');
+});
+
+test('kiosk cooldown retains the existing consecutive-failure policy across long gaps', async () => {
+  const f = cooldownFixture();
+  for (let i = 0; i < 3; i++) { await f.crash(); if (i < 2) f.advance(3600000); }
+  assert.equal(f.kiosk.getRuntimeContext().launchBlocked, true,
+    'no new elapsed-time definition of rapid failures is introduced');
+});
