@@ -918,6 +918,37 @@ test('scheduled pools keep distinct names and restore the original selection', a
 });
 
 
+// Await readiness or report an early child failure without hiding stderr.
+function waitForRequiredWriter(holder) {
+  return new Promise((resolve, reject) => {
+    let output = '', errors = '';
+    const cleanup = () => {
+      holder.stdout.off('data', onData);
+      holder.stderr.off('data', onErrorData);
+      holder.off('close', onClose);
+      holder.off('error', onError);
+    };
+    const onData = chunk => {
+      output += chunk.toString();
+      if (output.split('\n').includes('locked')) { cleanup(); resolve(); }
+    };
+    const onErrorData = chunk => { errors = (errors + chunk.toString()).slice(-2048); };
+    const onClose = (code, signal) => { cleanup(); reject(new Error('Writer fixture exited before readiness: ' + (signal || code) + ': ' + errors)); };
+    const onError = error => { cleanup(); reject(error); };
+    holder.stdout.on('data', onData);
+    holder.stderr.on('data', onErrorData);
+    holder.once('close', onClose);
+    holder.once('error', onError);
+  });
+}
+
+test('required writer owner fixture reports early holder exit', async () => {
+  const { spawn } = require('node:child_process');
+  const holder = spawn(process.execPath, ['-e', "process.stderr.write('synthetic holder failure'); process.exit(12);"],
+    { stdio: ['ignore', 'pipe', 'pipe'] });
+  await assert.rejects(waitForRequiredWriter(holder), /synthetic holder failure/);
+});
+
 test('required writer owner refuses to recreate a lock held after unlink', { timeout: 15000 }, async t => {
   const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
   const { spawn, spawnSync } = require('node:child_process'), { once } = require('node:events');
@@ -930,10 +961,10 @@ test('required writer owner refuses to recreate a lock held after unlink', { tim
     catch (error) { if (error.code === 'ENOENT') process.exit(42); console.error(error.message); process.exit(7); }`;
   const holder = spawn(process.execPath, ['-e', holderCode, modulePath, lock], { stdio: ['pipe', 'pipe', 'pipe'] });
   t.after(async () => {
-    if (holder.exitCode === null && holder.signalCode === null) { holder.kill('SIGKILL'); await once(holder, 'exit'); }
+    if (holder.exitCode === null && holder.signalCode === null) { const exited = once(holder, 'exit'); holder.kill('SIGKILL'); await exited; }
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  assert.match((await once(holder.stdout, 'data'))[0].toString(), /locked/);
+  await waitForRequiredWriter(holder);
   fs.unlinkSync(lock); // Synthetic fault: the first process still holds its original inode.
   const contender = spawnSync(process.execPath, ['-e', contenderCode, modulePath, lock], { encoding: 'utf8', timeout: 5000 });
   assert.deepEqual({ status: contender.status, exists: fs.existsSync(lock) }, { status: 42, exists: false },
@@ -952,10 +983,10 @@ test('required writer owner preserves existing inode across contention and crash
   const contenderCode = 'try { require(process.argv[1]).acquireWriterOwnership(process.argv[2], { existingOnly: true }); process.exit(0); } catch (error) { if (/writer ownership unavailable/i.test(error.message)) process.exit(7); console.error(error.message); process.exit(8); }';
   const holder = spawn(process.execPath, ['-e', holderCode, modulePath, lock], { stdio: ['pipe', 'pipe', 'pipe'] });
   t.after(async () => {
-    if (holder.exitCode === null && holder.signalCode === null) { holder.kill('SIGKILL'); await once(holder, 'exit'); }
+    if (holder.exitCode === null && holder.signalCode === null) { const exited = once(holder, 'exit'); holder.kill('SIGKILL'); await exited; }
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  assert.match((await once(holder.stdout, 'data'))[0].toString(), /locked/);
+  await waitForRequiredWriter(holder);
   const attempt = () => spawnSync(process.execPath, ['-e', contenderCode, modulePath, lock], { encoding: 'utf8', timeout: 5000 });
   assert.equal(attempt().status, 7, 'a cooperating contender must be refused while the original owner holds the inode');
   const exited = once(holder, 'exit');

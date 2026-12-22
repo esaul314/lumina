@@ -337,8 +337,11 @@ Startup then requires both absolute owner paths in the project `.env`, matching
 effective values, and the existing lock file; it refuses instead of recreating
 a missing lock. An inherited flag supplied only to `launch.sh` or `npm run
 server` cannot be passed to a delegated service and is refused: configure the
-service itself instead. Without this opt-in, the supported unconfigured mode and
-existing launcher behavior remain unchanged.
+service itself instead. A flag kept only in the project environment file is not
+independent of that file, and the launcher does not read it before delegation.
+A start request for an already-running service does not repeat startup admission.
+Without this opt-in, the supported unconfigured mode and existing launcher
+behavior remain unchanged.
 
 This requirement is not a general writer fence: direct processes without it,
 writers that ignore the lock, or a valid but replaced lock inode remain outside

@@ -15,7 +15,10 @@ const ENV_PATH = path.join(rootDir, '.env');
 if (process.env.DOTENV_KEY && fs.existsSync(`${ENV_PATH}.vault`)) {
   throw new Error('Encrypted .env.vault is no longer supported; migrate its values to a private .env before starting Lumina.');
 }
+// ponytail: retain the raw flag before dotenv can truncate a native environment value.
+const inheritedOwnerRequirement = process.env.LUMINA_REQUIRE_MANUAL_OWNER;
 const loadedEnvironment = dotenv.config({ path: ENV_PATH, encoding: 'utf8', override: false, fast: false, debug: false, quiet: true });
+const initialOwnerRequirement = inheritedOwnerRequirement ?? loadedEnvironment?.parsed?.LUMINA_REQUIRE_MANUAL_OWNER;
 /** @param {unknown} error */
 const isMissingFile = error => error !== null && typeof error === 'object' && 'code' in error && error.code === 'ENOENT';
 // ponytail: only actual absence is an environment-only setup, not a dangling link.
@@ -109,6 +112,7 @@ function persistEnvVars(entries) {
 module.exports = {
   ENV_PATH,
   declaredOwnerSettings,
+  initialOwnerRequirement,
   readEnvVar,
   persistEnvVars,
   upsertEnvVarInContent

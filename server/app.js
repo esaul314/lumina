@@ -6,9 +6,10 @@
  */
 function createApplication() {
   // Load the existing dotenv boundary before deciding whether ownership is required.
-  const { readEnvVar, persistEnvVars, declaredOwnerSettings } = require('./config/env.js');
+  const { readEnvVar, persistEnvVars, declaredOwnerSettings, initialOwnerRequirement } = require('./config/env.js');
   const ownerRequirement = process.env.LUMINA_REQUIRE_MANUAL_OWNER;
-  if (ownerRequirement !== undefined && ownerRequirement !== '1') {
+  if ((initialOwnerRequirement !== undefined && initialOwnerRequirement !== ownerRequirement) ||
+      (ownerRequirement !== undefined && ownerRequirement !== '1')) {
     throw new Error('Invalid manual-feed owner requirement.');
   }
   if (ownerRequirement === '1') {
