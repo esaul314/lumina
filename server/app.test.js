@@ -6327,6 +6327,7 @@ test('application disposal suppresses a replacement already requested during ord
   const off = h.captured.routes.dispatchCommand({ type: 'set-screensaver-active', payload: { active: false } });
   await flush(); assert.equal(kills, 1);
   await h.captured.routes.dispatchCommand({ type: 'set-screensaver-active', payload: { active: true } });
+  assert.equal(h.captured.domain.getDisplayContext().manualOverride, true, 'newer manual-on is established before disposal');
   const stopping = app.stopServer();
   closes[0]();
   const { browserRunning, manualOverride } = h.captured.domain.getDisplayContext();
