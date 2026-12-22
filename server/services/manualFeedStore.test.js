@@ -84,8 +84,8 @@ const schemaSnapshot = db => ({
 
 // Build an already-marked synthetic store with one altered constraint separator.
 const storeWithConstraintSeparator = (t, separator) => {
-  const source = new DatabaseSync(':memory:'), candidate = new DatabaseSync(':memory:');
-  t.after(() => { source.close(); candidate.close(); });
+  const source = new DatabaseSync(':memory:'); t.after(() => source.close());
+  const candidate = new DatabaseSync(':memory:'); t.after(() => candidate.close());
   initializeManualFeedStore(source);
   const rows = source.prepare("SELECT name, sql FROM sqlite_master WHERE type='table' AND name IN ('manual_feeds','manual_feed_members')").all();
   const ddl = Object.fromEntries(rows.map(({name, sql}) => [name, sql]));
@@ -161,8 +161,9 @@ test('private opener preserves an unowned lookalike SQLite database', t => {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'manual-feeds.sqlite3');
   const db = new DatabaseSync(file);
-  db.exec("CREATE TABLE sqliteXforeign (value TEXT); INSERT INTO sqliteXforeign VALUES ('fixture')");
-  db.close(); fs.chmodSync(file, 0o600);
+  try { db.exec("CREATE TABLE sqliteXforeign (value TEXT); INSERT INTO sqliteXforeign VALUES ('fixture')"); }
+  finally { db.close(); }
+  fs.chmodSync(file, 0o600);
   const before = fs.readFileSync(file);
   assert.throws(() => { const store = openPrivateManualFeedStore(dir); store.close(); }, /not empty/);
   assert.deepEqual(fs.readFileSync(file), before, 'refusal must not rewrite the database');

@@ -19,7 +19,7 @@ const schemaV1 = {
         PRIMARY KEY (feed_id, ordinal), UNIQUE (feed_id, source, source_id)
       )`
 };
-// SQLite treats non-ASCII whitespace as identifier text, not SQL spacing.
+// Collapse only SQLite ASCII whitespace; Unicode spaces may be identifier text.
 const normalizeDdl = value => value.replace(/[ \t\r\n\f]+/gu, ' ').replace(/^ | $/gu, '');
 
 // ponytail: one literal-prefix query keeps SQLite internals without hiding lookalike names.
