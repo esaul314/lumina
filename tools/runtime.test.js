@@ -21,7 +21,7 @@ const fixture = (t, version = 'v' + pin) => {
     fs.writeFileSync(target, '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
     return target;
   };
-  const node = writeExecutable('node', 'if [ "$1" = "--version" ]; then printf "%s\\n" "$LUMINA_TEST_NODE_VERSION"; exit 0; fi\nexit 90');
+  const node = writeExecutable('node', 'if [ "$1" = "--version" ]; then printf "%s\\n" "$LUMINA_TEST_NODE_VERSION"; exit 0; fi\nif [ -n "$LUMINA_TEST_FLAG_FILE" ]; then printf "%s" "$LUMINA_REQUIRE_MANUAL_OWNER" > "$LUMINA_TEST_FLAG_FILE"; fi\nexit 90');
   writeExecutable('systemctl', [
     'case "$*" in',
     '  "--user show lumina.service -p WorkingDirectory --value")',
@@ -44,7 +44,7 @@ const fixture = (t, version = 'v' + pin) => {
     ...process.env, HOME: directory, XDG_CONFIG_HOME: config,
     PATH: bin + ':/usr/bin:/bin', NODE_BIN: node,
     LUMINA_TEST_NODE_VERSION: version, LUMINA_TEST_CTL_LOG: controlLog,
-    LUMINA_MANUAL_FEEDS_DIR: '', LUMINA_WRITER_LOCK_FILE: '', INVOCATION_ID: '',
+    LUMINA_MANUAL_FEEDS_DIR: '', LUMINA_WRITER_LOCK_FILE: '', LUMINA_REQUIRE_MANUAL_OWNER: undefined, INVOCATION_ID: '',
     LUMINA_TEST_SERVICE: 'missing', LUMINA_TEST_WORKDIR: root
   };
   const run = (script, overrides = {}) => spawnSync('bash', [path.join(root, script)], {
@@ -53,7 +53,7 @@ const fixture = (t, version = 'v' + pin) => {
   const runServer = (overrides = {}) => spawnSync('/bin/sh', ['-c', JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts.server], {
     cwd: root, env: { ...env, ...overrides }, encoding: 'utf8', timeout: 5000
   });
-  return { directory, bin, node, unit, controlLog, run, runServer };
+  return { directory, bin, node, unit, controlLog, env, run, runServer };
 };
 
 test('npm registry lock entries identify the archive version they declare', () => {
@@ -368,4 +368,44 @@ test('core runner owns its temporary Google cache per invocation', t => {
   assert.equal(fs.existsSync(observations[1].owner), false, 'exception exit cleans the owned directory');
   assert.equal(fs.existsSync(observations[2].owner), true, 'failed cleanup leaves its owned directory visible');
   assert.equal(fs.readFileSync(legacy, 'utf8'), 'unrelated fixture');
+});
+
+
+test('managed launcher preserves explicit owner requirement instead of silently delegating', t => {
+  for (const flag of ['1', '', '0']) {
+    for (const entry of ['launcher', 'npm-server']) {
+      const f = fixture(t);
+      const overrides = { LUMINA_TEST_SERVICE: 'present', LUMINA_REQUIRE_MANUAL_OWNER: flag };
+      const result = entry === 'launcher' ? f.run('launch.sh', overrides) : f.runServer(overrides);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /owner requirement.*service/i);
+      assert.equal(fs.existsSync(f.controlLog), false);
+    }
+  }
+});
+
+test('managed launcher preserves its own service owner requirement', t => {
+  const f = fixture(t);
+  const result = f.run('launch.sh', { LUMINA_TEST_SERVICE: 'present', INVOCATION_ID: 'fixture-invocation',
+    LUMINA_TEST_SERVICE_INVOCATION: 'fixture-invocation', LUMINA_REQUIRE_MANUAL_OWNER: '1' });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /already listening on port 5000/);
+  assert.equal(fs.existsSync(f.controlLog), false);
+});
+
+
+test('managed launcher passes its service owner requirement to the daemon', t => {
+  const f = fixture(t), launcher = path.join(f.directory, 'launch.sh'), flagFile = path.join(f.directory, 'flag');
+  fs.copyFileSync(path.join(root, 'launch.sh'), launcher);
+  fs.writeFileSync(path.join(f.directory, '.nvmrc'), pin + '\n');
+  fs.writeFileSync(path.join(f.bin, 'ss'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const result = spawnSync('bash', [launcher], { cwd: f.directory, encoding: 'utf8', timeout: 5000,
+    env: { ...f.env, LUMINA_TEST_SERVICE: 'present', LUMINA_TEST_WORKDIR: fs.realpathSync(f.directory),
+      INVOCATION_ID: 'fixture-invocation', LUMINA_TEST_SERVICE_INVOCATION: 'fixture-invocation',
+      LUMINA_REQUIRE_MANUAL_OWNER: '1', LUMINA_TEST_FLAG_FILE: flagFile, XDG_RUNTIME_DIR: f.directory } });
+  assert.equal(result.error, undefined);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 90, result.stderr);
+  assert.equal(fs.readFileSync(flagFile, 'utf8'), '1');
+  assert.equal(fs.existsSync(f.controlLog), false);
 });

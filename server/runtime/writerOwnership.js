@@ -9,8 +9,9 @@ const { spawnSync } = require('node:child_process');
  * inode must remain stable and trusted; only cooperating writers are fenced.
  * No release method: stopped application work may still be in flight.
  * @param {string} lockPath
+ * @param {{ existingOnly?: boolean }} [options]
  */
-function acquireWriterOwnership(lockPath) {
+function acquireWriterOwnership(lockPath, { existingOnly = false } = {}) {
   if (process.platform !== 'linux' || !path.isAbsolute(lockPath) || typeof process.getuid !== 'function') {
     throw new Error('Writer ownership requires an absolute Linux lock path.');
   }
@@ -18,7 +19,8 @@ function acquireWriterOwnership(lockPath) {
   if (!directory.isDirectory() || directory.uid !== uid || (directory.mode & 0o022)) {
     throw new Error('Writer lock directory must be owned and not writable by others.');
   }
-  const fd = fs.openSync(lockPath, fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW, 0o600);
+  const flags = fs.constants.O_RDWR | fs.constants.O_NOFOLLOW | (existingOnly ? 0 : fs.constants.O_CREAT);
+  const fd = fs.openSync(lockPath, flags, 0o600);
   try {
     const file = fs.fstatSync(fd);
     if (!file.isFile() || file.uid !== uid || (file.mode & 0o077) || file.nlink !== 1) {

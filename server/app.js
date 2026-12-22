@@ -6,7 +6,22 @@
  */
 function createApplication() {
   // Load the existing dotenv boundary before deciding whether ownership is required.
-  const { readEnvVar, persistEnvVars, declaredOwnerSettings } = require('./config/env.js');
+  const { readEnvVar, persistEnvVars, declaredOwnerSettings, initialOwnerRequirement } = require('./config/env.js');
+  const ownerRequirement = process.env.LUMINA_REQUIRE_MANUAL_OWNER;
+  if ((initialOwnerRequirement !== undefined && initialOwnerRequirement !== ownerRequirement) ||
+      (ownerRequirement !== undefined && ownerRequirement !== '1')) {
+    throw new Error('Invalid manual-feed owner requirement.');
+  }
+  if (ownerRequirement === '1') {
+    const { isAbsolute } = require('path');
+    const ownerPaths = [
+      declaredOwnerSettings.LUMINA_WRITER_LOCK_FILE,
+      declaredOwnerSettings.LUMINA_MANUAL_FEEDS_DIR
+    ];
+    if (ownerPaths.some(value => typeof value !== 'string' || !value || value.includes('\0') || !isAbsolute(value))) {
+      throw new Error('Required manual-feed owner settings unavailable. Check project configuration.');
+    }
+  }
   // ponytail: a configured project owner cannot be silently changed by inheritance.
   if (Object.entries(declaredOwnerSettings).some(([key, value]) => value && process.env[key] !== value)) {
     throw new Error('Project owner settings conflict with the inherited environment. Stop the existing owner and review the project configuration.');
@@ -17,7 +32,11 @@ function createApplication() {
     throw new Error('Manual feeds require a shared writer lock.');
   }
   // All writers and backup must use the same stable inode.
-  if (lockPath) require('./runtime/writerOwnership.js').acquireWriterOwnership(lockPath);
+  if (lockPath) {
+    require('./runtime/writerOwnership.js').acquireWriterOwnership(
+      lockPath, ownerRequirement === '1' ? { existingOnly: true } : undefined
+    );
+  }
   const express = require('express');
   const compression = require('compression');
   const { BROTLI_PARAM_QUALITY } = require('node:zlib').constants;
