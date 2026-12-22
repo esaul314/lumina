@@ -724,6 +724,7 @@ function createApplication() {
     emitStateSync: emitKioskStateSync,
     getPort: () => PORT,
     isServerListening: () => server.listening,
+    isActive: () => lifecycle !== 'stopped',
     notifyActivity: () => notifyIdleActivity(),
     setCpuGovernor,
     launchChromiumKiosk
@@ -969,7 +970,9 @@ function createApplication() {
   };
 
   const dispatchRemoteCommand = createActiveCategoryDispatcher({
-    dispatchCommand,
+    dispatchCommand: (command, env) => lifecycle === 'stopped'
+      ? Promise.reject(new Error('Application is stopped.'))
+      : dispatchCommand(command, env),
     save: (categories) => {
       if (process.env.NODE_ENV === 'test') return;
       try {
