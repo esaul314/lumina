@@ -7,13 +7,15 @@ const { createRequire } = require('node:module');
 const vm = require('node:vm');
 const path = require('node:path');
 
-function fixture(killResult = true, onExit = () => {}, extraEnv = {}) {
+function fixture(killResult = true, onExit = () => {}, extraEnv = {}, { throwAt = [] } = {}) {
   const filename = path.join(__dirname, 'system.js');
   const nativeRequire = createRequire(filename);
   const children = [], launches = [];
   let exits = 0;
   const fakeSpawn = (executable, args, options) => {
+    const attempt = launches.length;
     launches.push({ executable, args, ...options });
+    if (throwAt.includes(attempt)) throw new Error('synthetic synchronous spawn failure');
     const child = new EventEmitter();
     child.kill = signal => typeof killResult === 'function' ? killResult(child, signal) : killResult;
     children.push(child);
@@ -323,4 +325,56 @@ test('a held restoration never gates a newer actual adapter launch', async () =>
     assert.deepEqual(calls, ['performance', 'schedutil', 'performance']);
     const cleanup = h.set(false); h.close(1); await cleanup;
   } finally { release(); }
+});
+
+test('a synchronous later fallback failure tries the next adapter', () => {
+  const f = fixture(true, () => {}, {}, { throwAt:[1] });
+  assert.doesNotThrow(() => f.children[0].emit('close', 1, null));
+  assert.equal(f.launches.length, 3);
+  assert.equal(f.children.length, 2);
+  assert.equal(f.exits, 0);
+  f.children[1].emit('close', 0, null);
+  assert.equal(f.exits, 1);
+});
+
+test('exhausted synchronous later fallback failures release the actual kiosk owner once', async () => {
+  const { createKioskControlRuntime } = require('../runtime/kioskControl.js');
+  const state = { screensaverActive:true }; let adapter;
+  const owner = createKioskControlRuntime({ state, getPort:()=>4567, isServerListening:()=>true,
+    setCpuGovernor:async()=>{}, log:{ log(){}, warn(){}, error(){} },
+    launchChromiumKiosk:(_port,_mode,onExit)=>{
+      adapter = fixture(true, onExit, {}, { throwAt:[1, 2] }); return adapter.kiosk;
+    } });
+  assert.equal(owner.launchKioskBrowser(), true);
+  await new Promise(setImmediate);
+  assert.doesNotThrow(() => adapter.children[0].emit('close', 1, null));
+  await new Promise(setImmediate);
+  assert.equal(adapter.launches.length, 3);
+  assert.equal(adapter.exits, 1);
+  assert.equal(owner.isBrowserRunning(), false);
+  assert.equal(state.screensaverActive, false);
+});
+
+test('an initial synchronous spawn throw is caught by the kiosk owner', async () => {
+  const { createKioskControlRuntime } = require('../runtime/kioskControl.js');
+  const state = { screensaverActive:true }; let callbacks = 0;
+  const owner = createKioskControlRuntime({ state, getPort:()=>4567, isServerListening:()=>true,
+    setCpuGovernor:async()=>{}, log:{ log(){}, warn(){}, error(){} },
+    launchChromiumKiosk:(_port,_mode,onExit)=>{
+      const adapter = fixture(true, ()=>{callbacks++;onExit();}, {}, { throwAt:[0] });
+      return adapter.kiosk;
+    } });
+  assert.equal(owner.launchKioskBrowser(), true);
+  await new Promise(setImmediate);
+  assert.equal(callbacks, 0, 'no callback occurs before a proxy can be returned');
+  assert.equal(owner.isBrowserRunning(), false);
+  assert.equal(state.screensaverActive, false);
+});
+
+test('dismissal still prevents a later fallback even when it would throw', () => {
+  const f = fixture(true, () => {}, {}, { throwAt:[1] });
+  assert.equal(f.kiosk.kill('SIGTERM'), true);
+  assert.doesNotThrow(() => f.children[0].emit('close', 1, null));
+  assert.equal(f.launches.length, 1);
+  assert.equal(f.exits, 1);
 });
