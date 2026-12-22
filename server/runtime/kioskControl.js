@@ -24,6 +24,8 @@ function createKioskControlRuntime({
   emitStateSync = () => {},
   getPort,
   isServerListening = () => false,
+  // Caller supplies a synchronous, nonthrowing, terminal lifetime predicate.
+  isActive = () => true,
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
   retryDelayMs = 1000,
@@ -71,7 +73,7 @@ function createKioskControlRuntime({
   const readPort = () => typeof getPort === 'function' ? getPort() : getPort;
   const getRuntimeContext = () => projectKioskRuntimeContext(runtimeState);
   const setManualOverride = (value) => {
-    runtimeState.manualOverride = Boolean(value);
+    runtimeState.manualOverride = Boolean(value) && isActive();
     return runtimeState.manualOverride;
   };
   const setBrowserRunning = (value) => {
@@ -149,8 +151,8 @@ function createKioskControlRuntime({
     const generation = launchGeneration;
     void requestCpuPolicy('performance');
     return Promise.resolve().then(() => {
-      if (generation !== launchGeneration || !runtimeState.browserRunning) {
-        // The cancelling stop already queued its restore behind this request.
+      if (!isActive() || generation !== launchGeneration || !runtimeState.browserRunning) {
+        // Disposal or a newer stop invalidates this not-yet-spawned child.
         return null;
       }
       let child;
@@ -168,10 +170,13 @@ function createKioskControlRuntime({
         restoreCpuPolicy();
         if (pendingStop) settleStop(pendingStop);
         // A newer manual-on wins, but only after the old child really closed.
-        if (runtimeState.manualOverride) {
+        if (runtimeState.manualOverride && isActive()) {
           launchKioskBrowser(true);
           publishActivity(true);
-        } else publishActivity(false);
+        } else {
+          setManualOverride(false);
+          publishActivity(false);
+        }
       };
       child = launchChromiumKiosk?.(readPort(), 'tv', onExit) ?? null;
       kioskProcess = child;
@@ -184,6 +189,7 @@ function createKioskControlRuntime({
   };
 
   function launchKioskBrowser(forceManual = false) {
+    if (!isActive()) return false;
     if (forceManual) {
       setManualOverride(true);
       runtimeState.launchBlocked = false;

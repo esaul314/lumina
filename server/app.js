@@ -110,6 +110,7 @@ function createApplication() {
   const rootDir = path.join(__dirname, '..');
   /** @type {'constructed' | 'running' | 'stopped'} */
   let lifecycle = 'constructed';
+  const isApplicationActive = () => lifecycle !== 'stopped';
   /** @type {Promise<void> | null} */
   let stopping = null;
   /** @type {Set<ReturnType<typeof setTimeout>>} */
@@ -724,6 +725,7 @@ function createApplication() {
     emitStateSync: emitKioskStateSync,
     getPort: () => PORT,
     isServerListening: () => server.listening,
+    isActive: isApplicationActive,
     notifyActivity: () => notifyIdleActivity(),
     setCpuGovernor,
     launchChromiumKiosk
@@ -968,7 +970,7 @@ function createApplication() {
     }
   };
 
-  const dispatchRemoteCommand = createActiveCategoryDispatcher({
+  const dispatchWithSelectionPersistence = createActiveCategoryDispatcher({
     dispatchCommand,
     save: (categories) => {
       if (process.env.NODE_ENV === 'test') return;
@@ -983,6 +985,10 @@ function createApplication() {
       }
     }
   });
+  /** @type {typeof dispatchWithSelectionPersistence} */
+  const dispatchRemoteCommand = (command, env) => isApplicationActive()
+    ? dispatchWithSelectionPersistence(command, env)
+    : Promise.reject(new Error('Application is stopped.'));
 
   const poolScheduleRuntime = createPoolScheduleRuntime({
     state: screensaverState,

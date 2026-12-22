@@ -6224,3 +6224,158 @@ test('assembled private notes review enforces the real access boundary', async t
   assert.equal(reads, 1);
   assert.equal(fs.readFileSync(jsonPath, 'utf8'), raw);
 });
+
+
+test('application disposal refuses a late manual-on while the owned kiosk is closing', async t => {
+  const { createKioskControlRuntime } = require('./runtime/kioskControl.js');
+  const state = { currentCategory: 'A', photosList: [], widgets: {}, poolPolicies: {},
+    searchKeywords: { A: [] }, feedConfigs: {}, excludedKeywords: [], screensaverActive: false };
+  const closes = [], timers = []; let kills = 0;
+  const h = appFixture('production', { initialState: state, realDispatcher: true,
+    kioskFactory: options => createKioskControlRuntime({ ...options, log: quiet,
+      setCpuGovernor: async () => {}, stopTimeoutMs: 1000, retryDelayMs: 1100,
+      setTimeoutImpl: (fn, delay) => { const timer = { fn, delay, cleared: false }; timers.push(timer); return timer; },
+      clearTimeoutImpl: timer => { timer.cleared = true; },
+      launchChromiumKiosk: (_port, _mode, onExit) => { closes.push(onExit); return { kill() { kills++; return true; } }; } }) });
+  const app = h.exports.createApplication();
+  t.after(async () => { for (const close of closes) close(); await app.stopServer(); });
+  app.startServer();
+  h.captured.domain.launchKioskBrowser(true); await flush();
+  assert.equal(closes.length, 1);
+  const stopping = app.stopServer(); await flush();
+  assert.equal(kills, 1, 'the owned child is signalled before accepting its close');
+  const lateOn = { type: 'set-screensaver-active', payload: { active: true } };
+  await assert.rejects(h.captured.routes.dispatchCommand(lateOn), /stopped/i);
+  await assert.rejects(h.captured.sockets.dispatchCommand(lateOn), /stopped/i);
+  await assert.rejects(h.captured.routes.dispatchCommand({ type: 'select-categories', payload: { categories: ['A'] } }), /stopped/i);
+  closes[0](); await stopping; await flush();
+  const { browserRunning, manualOverride } = h.captured.domain.getDisplayContext();
+  assert.deepEqual({ launches: closes.length, browserRunning, manualOverride, active: state.screensaverActive },
+    { launches: 1, browserRunning: false, manualOverride: false, active: false },
+    'disposal must not retain active intent or create a replacement child');
+  assert.equal(timers.filter(timer => timer.delay === 1100 && !timer.cleared).length, 0, 'disposal must not schedule a retry');
+});
+
+test('application disposal cancels a kiosk launch queued before the child exists', async t => {
+  const { createKioskControlRuntime } = require('./runtime/kioskControl.js');
+  const state = { screensaverActive: false }; let launches = 0;
+  const h = appFixture('production', { initialState: state,
+    kioskFactory: options => createKioskControlRuntime({ ...options, log: quiet,
+      setCpuGovernor: async () => {},
+      launchChromiumKiosk: (_port, _mode, onExit) => { launches++; return { kill() { onExit(); return true; } }; } }) });
+  const app = h.exports.createApplication(); t.after(() => app.stopServer());
+  app.startServer();
+  h.captured.domain.launchKioskBrowser(true);
+  await app.stopServer(); await flush();
+  assert.equal(launches, 0, 'a queued launch must not spawn after disposal begins');
+  assert.equal(h.captured.domain.getDisplayContext().browserRunning, false);
+});
+
+
+test('application disposal rejects a new kiosk launch before cleanup microtasks run', async t => {
+  const { createKioskControlRuntime } = require('./runtime/kioskControl.js');
+  let launches = 0;
+  const h = appFixture('production', { initialState: { screensaverActive: false },
+    kioskFactory: options => createKioskControlRuntime({ ...options, log: quiet, setCpuGovernor: async () => {},
+      launchChromiumKiosk: (_port, _mode, onExit) => { launches++; return { kill() { onExit(); return true; } }; } }) });
+  const app = h.exports.createApplication(); t.after(() => app.stopServer());
+  app.startServer();
+  const stopping = app.stopServer();
+  assert.equal(h.captured.domain.launchKioskBrowser(true), false, 'disposal closes launch admission synchronously');
+  await stopping; await flush();
+  assert.equal(launches, 0);
+  assert.equal(h.captured.domain.getDisplayContext().manualOverride, false);
+});
+
+test('failed application disposal retains its kiosk for retry without accepting a new manual-on', async t => {
+  const { createKioskControlRuntime } = require('./runtime/kioskControl.js');
+  const state = { currentCategory: 'A', photosList: [], widgets: {}, poolPolicies: {},
+    searchKeywords: { A: [] }, feedConfigs: {}, excludedKeywords: [], screensaverActive: false };
+  let kills = 0, launches = 0, close;
+  const h = appFixture('production', { initialState: state, realDispatcher: true,
+    kioskFactory: options => createKioskControlRuntime({ ...options, log: quiet, setCpuGovernor: async () => {},
+      setTimeoutImpl: () => ({}), clearTimeoutImpl: () => {},
+      launchChromiumKiosk: (_port, _mode, onExit) => { launches++; close = onExit; return { kill() {
+        if (++kills === 1) return false;
+        onExit(); return true;
+      } }; } }) });
+  const app = h.exports.createApplication();
+  t.after(async () => { close?.(); await app.stopServer(); });
+  app.startServer(); h.captured.domain.launchKioskBrowser(true); await flush();
+  await assert.rejects(app.stopServer(), /cleanup incomplete/i);
+  assert.equal(h.captured.domain.getDisplayContext().browserRunning, true);
+  await assert.rejects(h.captured.routes.dispatchCommand({ type: 'set-screensaver-active', payload: { active: true } }), /stopped/i);
+  await app.stopServer(); await flush();
+  assert.equal(kills, 2, 'retry reaches the same owned child');
+  assert.equal(launches, 1, 'failed disposal must not admit a replacement');
+  assert.equal(h.captured.domain.getDisplayContext().browserRunning, false);
+});
+
+
+test('application disposal suppresses a replacement already requested during ordinary kiosk off', async t => {
+  const { createKioskControlRuntime } = require('./runtime/kioskControl.js');
+  const state = { currentCategory: 'A', photosList: [], widgets: {}, poolPolicies: {},
+    searchKeywords: { A: [] }, feedConfigs: {}, excludedKeywords: [], screensaverActive: false };
+  const closes = []; let kills = 0;
+  const h = appFixture('production', { initialState: state, realDispatcher: true,
+    kioskFactory: options => createKioskControlRuntime({ ...options, log: quiet, setCpuGovernor: async () => {},
+      setTimeoutImpl: () => ({}), clearTimeoutImpl: () => {},
+      launchChromiumKiosk: (_port, _mode, onExit) => { closes.push(onExit); return { kill() { kills++; return true; } }; } }) });
+  const app = h.exports.createApplication();
+  t.after(async () => { for (const close of closes) close(); await app.stopServer(); });
+  app.startServer(); h.captured.domain.launchKioskBrowser(true); await flush();
+  const off = h.captured.routes.dispatchCommand({ type: 'set-screensaver-active', payload: { active: false } });
+  await flush(); assert.equal(kills, 1);
+  await h.captured.routes.dispatchCommand({ type: 'set-screensaver-active', payload: { active: true } });
+  assert.equal(h.captured.domain.getDisplayContext().manualOverride, true, 'newer manual-on is established before disposal');
+  const stopping = app.stopServer();
+  closes[0]();
+  const { browserRunning, manualOverride } = h.captured.domain.getDisplayContext();
+  const published = h.effects.filter(([kind, event]) => kind === 'emit' && event === 'state-sync').at(-1)?.[2]?.runtime;
+  assert.deepEqual({ browserRunning, manualOverride, active: state.screensaverActive,
+    publishedRunning: published?.browserRunning, publishedManual: published?.manualOverride, publishedActive: published?.screensaverActive },
+  { browserRunning: false, manualOverride: false, active: false, publishedRunning: false, publishedManual: false, publishedActive: false },
+  'disposal must publish inactive state rather than schedule a replacement');
+  await Promise.all([off, stopping]); await flush();
+  assert.equal(closes.length, 1);
+});
+
+
+test('application disposal rejects a stale pre-listen kiosk retry before cleanup', async t => {
+  const { createKioskControlRuntime } = require('./runtime/kioskControl.js');
+  const timers = []; let launches = 0;
+  const h = appFixture('production', { initialState: { screensaverActive: false },
+    kioskFactory: options => createKioskControlRuntime({ ...options, log: quiet, setCpuGovernor: async () => {},
+      setTimeoutImpl: (fn, delay) => { const timer = { fn, delay, cleared: false }; timers.push(timer); return timer; },
+      clearTimeoutImpl: timer => { timer.cleared = true; },
+      launchChromiumKiosk: () => { launches++; return { kill() { return true; } }; } }) });
+  const app = h.exports.createApplication(); t.after(() => app.stopServer());
+  assert.equal(h.captured.domain.launchKioskBrowser(true), false);
+  assert.equal(timers.length, 1, 'pre-listen launch scheduled one retry');
+  const stopping = app.stopServer();
+  timers[0].fn();
+  assert.equal(timers.length, 1, 'a retry delivered after disposal cannot reschedule itself');
+  await stopping;
+  assert.equal(launches, 0);
+  assert.equal(h.captured.domain.getDisplayContext().manualOverride, false);
+});
+
+test('remote command admission rejects after disposal before dispatch or selection save', async t => {
+  let dispatched = 0, saved = 0;
+  const h = appFixture('production', { manualDispatch: async () => {
+    dispatched++; return { snapshot: { playback: { selectedCategories: ['B'] } } };
+  }, activeCategoryWriter: () => { saved++; } });
+  const app = h.exports.createApplication(); t.after(() => app.stopServer());
+  app.startServer();
+  const selection = { type: 'select-categories', payload: { categories: ['B'] } };
+  await h.captured.routes.dispatchCommand(selection);
+  assert.deepEqual({ dispatched, saved }, { dispatched: 1, saved: 1 });
+  let inspected = 0;
+  const lateSelection = { get type() { inspected++; return 'select-categories'; }, payload: { categories: ['B'] } };
+  const stopping = app.stopServer();
+  const route = h.captured.routes.dispatchCommand(lateSelection);
+  const socket = h.captured.sockets.dispatchCommand(lateSelection);
+  await Promise.all([assert.rejects(route, /stopped/i), assert.rejects(socket, /stopped/i), stopping]);
+  assert.deepEqual({ inspected, dispatched, saved }, { inspected: 0, dispatched: 1, saved: 1 },
+    'disposal rejects before the selection decorator, dispatch or save');
+});
