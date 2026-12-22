@@ -3881,6 +3881,37 @@ test('manual feed catalog leaves an unrecognized store untouched', async t => {
   assert.equal(response.status,503);
 });
 
+test('manual feed preview refuses a foreign lookalike database without changing it', async t => {
+  const os = require('node:os'), { randomUUID } = require('node:crypto'), { DatabaseSync } = require('node:sqlite');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-foreign-schema-'));
+  let app;
+  t.after(async () => { try { await app?.stopServer(); } finally { fs.rmSync(directory, {recursive:true, force:true}); } });
+  const file = path.join(directory, 'manual-feeds.sqlite3'), db = new DatabaseSync(file);
+  try { db.exec("CREATE TABLE sqliteXforeign (value TEXT); INSERT INTO sqliteXforeign VALUES ('fixture')"); }
+  finally { db.close(); }
+  fs.chmodSync(file, 0o600);
+  const before = fs.readFileSync(file);
+  app = appFixture('test', { realTransport:true, realApp:true, port:0,
+    extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'} }).exports.createApplication();
+  await new Promise(resolve => app.server.listen(0, resolve));
+  const origin = 'http://127.0.0.1:' + app.server.address().port;
+  const response = await fetch(origin + '/api/admin/manual-feeds/preview', {
+    method:'POST', headers:{Origin:origin, 'Content-Type':'application/json'},
+    body:JSON.stringify({requestId:randomUUID(),name:'Fixture feed',members:[{source:'google',id:'fixture'}]})
+  });
+  assert.equal(response.status, 503);
+  const body = await response.text();
+  assert.equal(JSON.parse(body).code, 'unconfirmed');
+  assert(!body.includes('sqliteXforeign') && !body.includes('fixture'), 'private database details remain private');
+  assert.deepEqual(fs.readFileSync(file), before, 'failed preview must not rewrite the foreign database');
+  const reopened = new DatabaseSync(file, {readOnly:true});
+  try {
+    assert.equal(reopened.prepare('SELECT value FROM sqliteXforeign').get().value, 'fixture');
+    assert.equal(reopened.prepare('PRAGMA application_id').get().application_id, 0);
+    assert.equal(reopened.prepare('PRAGMA user_version').get().user_version, 0);
+  } finally { reopened.close(); }
+});
+
 test('configured unavailable manual store fails closed; unconfigured app does not mount it', async t => {
   const missing=path.join(require('node:os').tmpdir(),'missing-lumina-'+require('node:crypto').randomUUID());
   for (const extraEnv of [{},{LUMINA_MANUAL_FEEDS_DIR:missing,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}]) {
