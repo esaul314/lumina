@@ -10,7 +10,7 @@ const path = require('node:path');
 function fixture(killResult = true, onExit = () => {}, extraEnv = {}, { throwAt = [], syntheticHost = false, onSpawn = () => {} } = {}) {
   const filename = path.join(__dirname, 'system.js');
   const nativeRequire = createRequire(filename);
-  const children = [], launches = [], warnings = [];
+  const children = [], launches = [], warnings = [], errors = [];
   let exits = 0;
   const fakeSpawn = (executable, args, options) => {
     const attempt = launches.length;
@@ -32,11 +32,11 @@ function fixture(killResult = true, onExit = () => {}, extraEnv = {}, { throwAt 
       : nativeRequire(name),
     process: { env: { ...extraEnv, NODE_ENV: 'production' } },
     ...(syntheticHost ? { Date: class extends Date { static now() { return 1000; } } } : {}),
-    console: { log() {}, warn(...args) { warnings.push(args.map(String).join(' ')); }, error() {} }
+    console: { log() {}, warn(...args) { warnings.push(args.map(String).join(' ')); }, error(...args) { errors.push(args.map(String).join(' ')); } }
   };
   vm.runInNewContext(readFileSync(filename, 'utf8'), sandbox, { filename });
   const kiosk = module.exports.launchChromiumKiosk(4567, 'tv', () => { exits++; onExit(); });
-  return { kiosk, children, launches, warnings, sourceEnv: sandbox.process.env, get exits() { return exits; } };
+  return { kiosk, children, launches, warnings, errors, sourceEnv: sandbox.process.env, get exits() { return exits; } };
 }
 
 test('kiosk launches omit server credentials but retain the display environment', () => {
@@ -337,6 +337,9 @@ test('a synchronous later fallback failure tries the next adapter', () => {
   const f = fixture(true, () => {}, {}, { throwAt:[1], syntheticHost:true });
   assert.doesNotThrow(() => f.children[0].emit('close', 1, null));
   assert.equal(f.launches.length, 3);
+  assert.deepEqual(f.launches.map(({ executable }) => executable), ['chromium-browser', 'chromium-browser', 'chromium'],
+    'fallback order and executables must remain exact');
+  assert.equal(f.launches[2].env.WAYLAND_DISPLAY, 'wayland-0');
   assert.equal(f.children.length, 2);
   assert.equal(f.launches[1].env.XAUTHORITY, '/synthetic-home/.Xauthority');
   assert.equal(f.exits, 0);
@@ -347,7 +350,7 @@ test('a synchronous later fallback failure tries the next adapter', () => {
 test('exhausted synchronous later fallback failures release the actual kiosk owner once', async () => {
   const { createKioskControlRuntime } = require('../runtime/kioskControl.js');
   const state = { screensaverActive:true }; let adapter;
-  const owner = createKioskControlRuntime({ state, getPort:()=>4567, isServerListening:()=>true,
+  const owner = createKioskControlRuntime({ state, getPort:()=>4567, isServerListening:()=>true, now:()=>1000,
     setCpuGovernor:async()=>{}, log:{ log(){}, warn(){}, error(){} },
     launchChromiumKiosk:(_port,_mode,onExit)=>{
       adapter = fixture(true, onExit, {}, { throwAt:[1, 2], syntheticHost:true }); return adapter.kiosk;
@@ -360,6 +363,8 @@ test('exhausted synchronous later fallback failures release the actual kiosk own
   const finalWarning = adapter.warnings.find(line => line.includes('Wayland fallback (chromium)') && line.includes('failed to spawn'));
   assert.ok(finalWarning);
   assert.doesNotMatch(finalWarning, /trying the next fallback/, 'the final failure must not promise another fallback');
+  assert.equal(adapter.errors.filter(line => line.includes('All Chromium kiosk launch attempts failed.')).length, 1,
+    'exhaustion must be logged once');
   assert.equal(adapter.exits, 1);
   assert.equal(owner.isBrowserRunning(), false);
   assert.equal(state.screensaverActive, false);
@@ -368,7 +373,7 @@ test('exhausted synchronous later fallback failures release the actual kiosk own
 test('an initial synchronous spawn throw is caught by the kiosk owner', async () => {
   const { createKioskControlRuntime } = require('../runtime/kioskControl.js');
   const state = { screensaverActive:true }; let callbacks = 0, spawnAttempts = 0;
-  const owner = createKioskControlRuntime({ state, getPort:()=>4567, isServerListening:()=>true,
+  const owner = createKioskControlRuntime({ state, getPort:()=>4567, isServerListening:()=>true, now:()=>1000,
     setCpuGovernor:async()=>{}, log:{ log(){}, warn(){}, error(){} },
     launchChromiumKiosk:(_port,_mode,onExit)=>{
       const adapter = fixture(true, ()=>{callbacks++;onExit();}, {}, { throwAt:[0], syntheticHost:true, onSpawn:()=>{spawnAttempts++;} });
