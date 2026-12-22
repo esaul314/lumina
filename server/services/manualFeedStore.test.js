@@ -82,6 +82,36 @@ const schemaSnapshot = db => ({
   objects: db.prepare('SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name').all().map(row => ({...row}))
 });
 
+// Build an already-marked synthetic store with one altered constraint separator.
+const storeWithConstraintSeparator = (t, separator) => {
+  const source = new DatabaseSync(':memory:'), candidate = new DatabaseSync(':memory:');
+  t.after(() => { source.close(); candidate.close(); });
+  initializeManualFeedStore(source);
+  const rows = source.prepare("SELECT name, sql FROM sqlite_master WHERE type='table' AND name IN ('manual_feeds','manual_feed_members')").all();
+  const ddl = Object.fromEntries(rows.map(({name, sql}) => [name, sql]));
+  const changed = ddl.manual_feeds.replace('name TEXT NOT NULL', `name TEXT NOT${separator}NULL`);
+  assert.notEqual(changed, ddl.manual_feeds, 'fixture must change the intended constraint');
+  candidate.exec(`${changed}; ${ddl.manual_feed_members}; PRAGMA application_id=0x4c4d4644; PRAGMA user_version=1;`);
+  return candidate;
+};
+
+for (const [label, separator] of [['nonbreaking space', '\u00a0'], ['line separator', '\u2028']]) {
+  test(`owned schema refuses ${label} masquerading as SQL whitespace`, t => {
+    const db = storeWithConstraintSeparator(t, separator), before = schemaSnapshot(db);
+    assert.equal(db.prepare('PRAGMA table_info(manual_feeds)').all().find(column => column.name === 'name').notnull, 0);
+    assert.throws(() => initializeManualFeedStore(db), /Unsupported manual feed database schema/);
+    assert.deepEqual(schemaSnapshot(db), before);
+  });
+}
+
+test('owned schema accepts SQLite SQL whitespace in its constraints', t => {
+  for (const separator of ['\t', '\n', '\r', '\f']) {
+    const db = storeWithConstraintSeparator(t, separator);
+    assert.equal(db.prepare('PRAGMA table_info(manual_feeds)').all().find(column => column.name === 'name').notnull, 1);
+    assert.doesNotThrow(() => initializeManualFeedStore(db));
+  }
+});
+
 for (const [label, ddl, query] of [
   ['table', "CREATE TABLE sqliteXforeign (value TEXT); INSERT INTO sqliteXforeign VALUES ('fixture')", 'SELECT value FROM sqliteXforeign'],
   ['view', "CREATE VIEW SQLITEXforeign AS SELECT 'fixture' AS value", 'SELECT value FROM SQLITEXforeign']

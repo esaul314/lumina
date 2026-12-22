@@ -19,7 +19,8 @@ const schemaV1 = {
         PRIMARY KEY (feed_id, ordinal), UNIQUE (feed_id, source, source_id)
       )`
 };
-const normalizeDdl = value => value.replace(/\s+/gu, ' ').trim();
+// SQLite treats non-ASCII whitespace as identifier text, not SQL spacing.
+const normalizeDdl = value => value.replace(/[ \t\r\n\f]+/gu, ' ').replace(/^ | $/gu, '');
 
 // ponytail: one literal-prefix query keeps SQLite internals without hiding lookalike names.
 /** @param {import('node:sqlite').DatabaseSync} db */
