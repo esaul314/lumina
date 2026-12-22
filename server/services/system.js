@@ -250,7 +250,7 @@ function launchChromiumKiosk(port, mode = 'tv', onUnexpectedExit) {
     } catch (error) {
       // The owner catches an initial throw before the proxy exists.
       if (index === 0) throw error;
-      console.warn(`System Service: Kiosk browser (${name}) failed to spawn; trying the next fallback.`);
+      console.warn(`System Service: Kiosk browser (${name}) failed to spawn.`);
       runCommandWithFallback(cmds, index + 1);
       return;
     }
