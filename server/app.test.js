@@ -6564,8 +6564,9 @@ test('required manual owner refuses a missing real lock with a dotenv-only flag'
 });
 
 test('assembled API JSON failures stay generic and do not reach the default logger', async t => {
-  let noteReads = 0;
+  let noteReads = 0, dispatches = 0;
   const h = appFixture('test', { realEnvironment:true, realApp:true, realTransport:true, port:0,
+    manualDispatch:()=>{ dispatches++; },
     curationCodec:{ exportPrivatePhotoNotes:()=>{ noteReads++; return '{"format":"lumina-private-photo-notes-v1","entries":{}}'; } } });
   const application = h.exports.createApplication();
   const forwarded = [];
@@ -6589,15 +6590,21 @@ test('assembled API JSON failures stay generic and do not reach the default logg
     ['POST', '/api/admin/private-photo-notes/review'],
     ['POST', '/api/admin/local-pools/export'],
     ['PUT', '/API/ADMIN/PHOTO-COMMENT/'],
-    ['POST', '/api/environment/settings']
+    ['POST', '/api/environment/settings'],
+    ['POST', '/api'],
+    ['POST', '/API/']
   ]) {
     const response = await request(method, path, 'SYNTHETIC');
-    assert.equal(response.status, 400);
+    assert.equal(response.status, 400, method + ' ' + path);
     assert.equal(response.headers.get('cache-control'), 'no-store');
     assert.deepEqual(await response.json(), { error:'Invalid JSON request.' });
   }
-  const oversized = await request('PUT', '/api/admin/photo-comment',
-    '{"comment":"' + 'X'.repeat(105 * 1024) + '"}');
+  const objectError = await request('PUT', '/api/admin/photo-comment', '{"comment":SYNTHETIC}');
+  assert.equal(objectError.status, 400);
+  assert.equal(objectError.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await objectError.json(), { error:'Invalid JSON request.' });
+  const oversizedBody = '{"comment":"' + 'X'.repeat(105 * 1024) + '"}';
+  const oversized = await request('PUT', '/api/admin/photo-comment', oversizedBody);
   assert.equal(oversized.status, 413);
   assert.equal(oversized.headers.get('cache-control'), 'no-store');
   assert.deepEqual(await oversized.json(), { error:'Invalid JSON request.' });
@@ -6614,12 +6621,28 @@ test('assembled API JSON failures stay generic and do not reach the default logg
   const gallery = await request('POST', '/api/admin/permanent-gallery', 'SYNTHETIC');
   assert.equal(gallery.status, 400);
   assert.deepEqual(await gallery.json(), { error:'Invalid gallery request.' });
+  const galleryOversized = await request('POST', '/api/admin/permanent-gallery', oversizedBody);
+  assert.equal(galleryOversized.status, 413);
+  assert.equal(galleryOversized.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await galleryOversized.json(), { error:'Invalid gallery request.' });
+  const galleryCharset = await request('POST', '/api/admin/permanent-gallery', '{}',
+    { 'Content-Type':'application/json; charset=x-unsupported' });
+  assert.equal(galleryCharset.status, 400);
+  assert.equal(galleryCharset.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await galleryCharset.json(), { error:'Invalid gallery request.' });
   const denied = await request('PUT', '/api/admin/photo-comment', 'SYNTHETIC',
     { Origin:'https://attacker.invalid' });
   assert.equal(denied.status, 403);
   assert.equal(noteReads, 0);
+  assert.equal(dispatches, 0, 'invalid requests do not reach the command dispatcher');
   assert.equal(h.captured.commentExpected, undefined);
   assert.deepEqual(forwarded, [], 'API parser failures must not reach the default error logger');
+  const corrupt = await request('PUT', '/api/admin/photo-comment', 'SYNTHETIC',
+    { 'Content-Encoding':'gzip' });
+  assert.equal(corrupt.status, 598, 'unrecognized transport errors keep their existing path');
+  assert.equal(forwarded.length, 1);
+  assert.notEqual(forwarded[0], 'entity.parse.failed');
+  forwarded.length = 0;
   const nonApi = await request('POST', '/synthetic-non-api', 'SYNTHETIC');
   assert.equal(nonApi.status, 598);
   assert.deepEqual(forwarded, ['entity.parse.failed'], 'unrelated parser errors retain their existing path');

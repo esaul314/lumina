@@ -235,7 +235,7 @@ function createApplication() {
   app.use((error, req, res, next) => {
     const path = req.path.toLowerCase().replace(/\/+$/, '');
     const gallery = req.method === 'POST' && ['/api/admin/permanent-gallery', '/api/admin/permanent-gallery-selection'].includes(path);
-    const apiParserError = path.startsWith('/api/') && ['entity.parse.failed', 'entity.too.large',
+    const apiParserError = (path === '/api' || path.startsWith('/api/')) && ['entity.parse.failed', 'entity.too.large',
       'charset.unsupported', 'encoding.unsupported'].includes(error?.type);
     if (!gallery && !apiParserError) return next(error);
     res.setHeader('Cache-Control', 'no-store');
