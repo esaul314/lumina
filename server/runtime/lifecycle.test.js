@@ -1012,8 +1012,10 @@ function cooldownFixture() {
     launchKioskBrowser: kiosk.launchKioskBrowser, killKioskBrowser: kiosk.killKioskBrowser
   });
   const crash = async () => {
+    const previousAttempts = exits.length;
     assert.equal(kiosk.launchKioskBrowser(), true);
     await flush();
+    assert.equal(exits.length, previousAttempts + 1, 'each accepted launch owns a new exit callback');
     assert.equal(typeof exits.at(-1), 'function');
     exits.at(-1)(); await flush();
   };
@@ -1034,7 +1036,7 @@ test('automatic kiosk cooldown expires at its deadline while idle guards remain 
   f.advance(1);
   assert.equal(f.kiosk.getRuntimeContext().launchBlocked, false, 'the elapsed deadline must release the observable block');
   f.setAudio(true); await idle.tick();
-  f.setAudio(false); f.setInhibited(true); await idle.tick();
+  f.setAudio(false); f.setInhibited(true); for (let i = 0; i < 3; i++) await idle.tick();
   assert.equal(f.exits.length, 3, 'audio and inhibition still prevent automatic launch');
   f.setInhibited(false);
   for (let i = 0; i < 3; i++) await idle.tick();
@@ -1081,14 +1083,16 @@ test('terminal kiosk cannot relaunch merely because its cooldown elapsed', async
   assert.equal(f.exits.length, 3);
 });
 
-test('kiosk cooldown defers an expired retry until the server listens', async () => {
-  const f = cooldownFixture();
+test('expired automatic cooldown waits for a fresh idle decision after the server listens', async () => {
+  const f = cooldownFixture(), idle = f.makeIdle();
   for (let i = 0; i < 3; i++) await f.crash();
   f.advance(60000); f.setListening(false);
   assert.equal(f.kiosk.launchKioskBrowser(), false);
   assert.equal(f.exits.length, 3);
-  assert.equal(f.scheduled.length, 1);
-  f.setListening(true); f.scheduled[0](); await flush();
+  assert.equal(f.scheduled.length, 0, 'automatic attempts do not schedule a stale retry');
+  f.setListening(true);
+  for (let i = 0; i < 3; i++) await idle.tick();
+  await flush();
   assert.equal(f.exits.length, 4);
   f.exits.at(-1)(); await flush();
   assert.equal(f.kiosk.getRuntimeContext().launchBlocked, false, 'the admitted retry begins a fresh failure batch');
@@ -1099,4 +1103,115 @@ test('kiosk cooldown retains the existing consecutive-failure policy across long
   for (let i = 0; i < 3; i++) { await f.crash(); if (i < 2) f.advance(3600000); }
   assert.equal(f.kiosk.getRuntimeContext().launchBlocked, true,
     'no new elapsed-time definition of rapid failures is introduced');
+});
+
+test('default kiosk cooldown is not shortened or revived by wall-clock jumps', () => {
+  const { spawnSync } = require('node:child_process');
+  const program = `
+    const assert = require('node:assert/strict');
+    const { createKioskControlRuntime } = require(${JSON.stringify(require.resolve('./kioskControl.js'))});
+    let wall = 1700000000000;
+    Date.now = () => wall;
+    const exits = [];
+    const kiosk = createKioskControlRuntime({
+      state: { screensaverActive:true }, log: { log(){}, warn(){}, error(){} },
+      isServerListening: () => true, setCpuGovernor: async () => {},
+      launchChromiumKiosk: (_port, _mode, onExit) => {
+        exits.push(onExit); return { kill(){onExit();} };
+      }
+    });
+    (async () => {
+      for (let i = 0; i < 3; i++) {
+        assert.equal(kiosk.launchKioskBrowser(), true); await new Promise(setImmediate);
+        assert.equal(exits.length, i + 1); exits[i](); await new Promise(setImmediate);
+      }
+      assert.equal(kiosk.getRuntimeContext().launchBlocked, true);
+      wall += 3600000;
+      assert.equal(kiosk.getRuntimeContext().launchBlocked, true, 'forward wall-clock jump cannot end cooldown');
+      wall -= 7200000;
+      assert.equal(kiosk.getRuntimeContext().launchBlocked, true, 'rollback cannot change elapsed guard');
+    })().catch(error => { console.error(error); process.exitCode = 1; });
+  `;
+  const child = spawnSync(process.execPath, ['-e', program], { encoding:'utf8', timeout:10000 });
+  assert.equal(child.status, 0, child.stderr || child.error?.message);
+});
+
+test('automatic retry after a non-listening server must recheck newer activity', async () => {
+  const f = cooldownFixture(); let idleMs = 2000;
+  const idle = f.makeIdle(async () => idleMs);
+  for (let i = 0; i < 3; i++) await f.crash();
+  f.advance(60000); f.setListening(false);
+  for (let i = 0; i < 3; i++) await idle.tick();
+  assert.equal(f.exits.length, 3, 'the non-listening server cannot launch');
+  idleMs = 0; await idle.tick();
+  f.setListening(true);
+  for (const callback of f.scheduled) callback();
+  await flush();
+  assert.equal(f.exits.length, 3, 'a queued automatic attempt cannot bypass newer activity');
+  assert.equal(f.scheduled.length, 0, 'automatic retries belong to the next idle decision');
+  idleMs = 2000;
+  for (let i = 0; i < 3; i++) await idle.tick();
+  await flush();
+  assert.equal(f.exits.length, 4, 'a fresh eligible idle observation can launch');
+  f.exits.at(-1)(); await flush();
+  assert.equal(f.kiosk.getRuntimeContext().launchBlocked, false, 'the admitted retry starts a fresh failure batch');
+});
+
+test('explicit manual launch still retries after the server begins listening', async () => {
+  const f = cooldownFixture();
+  for (let i = 0; i < 3; i++) await f.crash();
+  f.setListening(false);
+  assert.equal(f.kiosk.launchKioskBrowser(true), false);
+  assert.equal(f.scheduled.length, 1);
+  f.setListening(true); f.scheduled[0](); await flush();
+  assert.equal(f.exits.length, 4);
+  assert.equal(f.kiosk.isManualOverride(), true);
+  await f.kiosk.killKioskBrowser(true);
+});
+
+test('third kiosk crash arms cooldown before reentrant state publication', async () => {
+  const state = { ...displayFixture(), screensaverActive:true }, exits = [], attempts = [];
+  let reenter = false, kiosk;
+  kiosk = createKioskControlRuntime({ state, log:quiet, isServerListening:()=>true,
+    emitStateSync:()=>{ if (reenter) attempts.push(kiosk.launchKioskBrowser()); },
+    setCpuGovernor:async()=>{}, launchChromiumKiosk:(_port,_mode,onExit)=>{
+      exits.push(onExit); return { kill(){ onExit(); return true; } };
+    } });
+  for (let i = 0; i < 3; i++) {
+    state.screensaverActive = true;
+    assert.equal(kiosk.launchKioskBrowser(), true); await flush();
+    assert.equal(exits.length, i + 1);
+    if (i === 2) reenter = true;
+    exits[i](); await flush();
+  }
+  assert.deepEqual(attempts, [false], 'publication cannot launch before the guard is armed');
+  assert.equal(exits.length, 3);
+});
+
+test('display intent invalidates an older idle poll across a complete kiosk cooldown', async () => {
+  const state = displayFixture(), entered = deferred(), blocked = deferred(), exits = [];
+  let time = 1700000000000, idle;
+  const kiosk = createKioskControlRuntime({ state, log:quiet, now:()=>time,
+    isServerListening:()=>true, notifyActivity:()=>idle?.notifyActivity(),
+    setCpuGovernor:async()=>{}, launchChromiumKiosk:(_port,_mode,onExit)=>{
+      exits.push(onExit); return { kill(){onExit();return true;} };
+    } });
+  idle = createIdleDaemonRuntime({ state, log:quiet, getRuntimeContext:kiosk.getRuntimeContext,
+    getIdleTime:()=>{entered.resolve();return blocked.promise;},
+    isAudioPlaying:async()=>false, isSessionInhibited:async()=>false,
+    launchKioskBrowser:kiosk.launchKioskBrowser, killKioskBrowser:kiosk.killKioskBrowser });
+  const oldPoll = idle.tick(); await entered.promise;
+  await displayDispatcher(state, kiosk, idle).dispatchCommand({ type:'set-screensaver-active', payload:{active:true} });
+  await flush(); assert.equal(exits.length, 1);
+  exits[0](); await flush();
+  for (let i = 1; i < 3; i++) {
+    assert.equal(kiosk.launchKioskBrowser(), true); await flush();
+    assert.equal(exits.length, i + 1); exits[i](); await flush();
+  }
+  assert.equal(kiosk.getRuntimeContext().launchBlocked, true);
+  time += 60000;
+  assert.equal(kiosk.getRuntimeContext().launchBlocked, false);
+  blocked.resolve(2000);
+  assert.equal(await oldPoll, null, 'the display intent invalidates the old eligibility sample');
+  assert.equal(exits.length, 3);
 });
