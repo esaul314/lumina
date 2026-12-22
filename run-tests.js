@@ -314,10 +314,16 @@ function createSocketHarness(extraEnv = {}, configure = configureSockets) {
     'Liminal Spaces': [{ url: 'port-1', title: 'Hallway' }]
   };
 
+  const { publicSnapshot } = require('./server/domain/snapshot.js');
+  const statePublisher = require('./server/statePublisher.js').createStatePublisher({
+    io, readSnapshot: () => publicSnapshot(state)
+  });
   configure({
     io,
     state,
     collections,
+    statePublisher,
+    broadcastStateSync: () => statePublisher.broadcast(publicSnapshot(state)),
     combineFeedsBalanced: (categories) => categories.map((category, index) => ({
       url: `${category}-${index}`,
       title: category,

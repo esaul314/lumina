@@ -8,6 +8,8 @@ const { createRequire } = require('node:module');
 const { compileFunction } = require('node:vm');
 const { Server } = require('socket.io');
 const { io: connect } = require('../client/node_modules/socket.io-client');
+const { publicSnapshot } = require('./domain/snapshot.js');
+const { createStatePublisher } = require('./statePublisher.js');
 
 const filename = path.join(__dirname, 'sockets.js');
 const nativeRequire = createRequire(filename);
@@ -27,14 +29,24 @@ function loadSockets(refresh) {
   return module.exports;
 }
 
+const withFixtureTransport = options => {
+  const io = options.io ?? { emit() {} };
+  const publisher = options.statePublisher ?? createStatePublisher({ io, readSnapshot: () => publicSnapshot(options.state) });
+  return { ...options, io, statePublisher: publisher,
+    broadcastStateSync: options.broadcastStateSync ?? (() => publisher.broadcast(publicSnapshot(options.state))) };
+};
+const fixtureSockets = refresh => options => loadSockets(refresh)(withFixtureTransport(options));
+
 test('connected socket omits internal library but retains active public snapshot', async t => {
   const photo={url:'/api/google-photos/media/fixture',googleBaseUrl:'SYNTHETIC_SECRET',rating:7};
   const library={collections:{pool:[{url:'internal-only'}]},photosList:[photo]};
   const state={library,photosList:[photo],activePhoto:photo,currentCategory:'pool',theme:'fixture-theme',
     config:{theme:'fixture-theme'},widgets:{},searchKeywords:{pool:[]},feedConfigs:{},poolPolicies:{},excludedKeywords:[]};
   const collections={pool:[photo]},server=http.createServer(),io=new Server(server);
-  const dispatcher=require('./domain/dispatch.js').createDomainDispatcher({state,collections,io});
-  loadSockets(async()=> '')({io,state,collections,getLocalIpAddresses:()=>[],port:0,dispatchCommand:dispatcher.dispatchCommand});
+  const publisher=createStatePublisher({io,readSnapshot:()=>publicSnapshot(state)});
+  const dispatcher=require('./domain/dispatch.js').createDomainDispatcher({state,collections,io,publishSnapshot:publisher.broadcast});
+  fixtureSockets(async()=> '')({io,state,collections,statePublisher:publisher,broadcastStateSync:dispatcher.broadcastStateSync,
+    getLocalIpAddresses:()=>[],port:0,dispatchCommand:dispatcher.dispatchCommand});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const client=connect(`http://127.0.0.1:${server.address().port}`,{autoConnect:false,reconnection:false});
   t.after(async()=>{client.disconnect();await new Promise(resolve=>io.close(resolve));});
@@ -47,10 +59,22 @@ test('connected socket omits internal library but retains active public snapshot
   const nextSync=new Promise(resolve=>client.once('state-sync',resolve));
   dispatcher.broadcastStateSync();const next=await nextSync;
   assert.equal(Object.hasOwn(next,'library'),false);
-  assert.equal(next.photosList[0].rating,7);assert.equal(next.config.theme,'fixture-theme');
+  assert.equal(next.photoListUnchanged,true);assert.equal(next.photoListRevision,snapshot.photoListRevision);
+  assert.equal(snapshot.photosList[0].rating,7);assert.equal(next.config.theme,'fixture-theme');
   assert.doesNotMatch(JSON.stringify(next),/SYNTHETIC_SECRET|internal-only/);
   assert.equal(state.library.collections.pool[0].googleBaseUrl,'SYNTHETIC_SECRET');
   assert.equal(collections.pool[0].googleBaseUrl,'SYNTHETIC_SECRET');
+
+  state.photosList=[{...state.photosList[0],rating:8}];
+  collections.pool[0]={...collections.pool[0],rating:8};
+  const fullSync=new Promise(resolve=>client.once('state-sync',resolve));
+  dispatcher.broadcastStateSync();const full=await fullSync;
+  assert.equal(full.photosList[0].rating,8);
+  assert.equal(Object.hasOwn(full,'library'),false);
+  assert.equal(full.config.theme,'fixture-theme');
+  assert.notEqual(full.photoListRevision,snapshot.photoListRevision);
+  assert.equal(Object.hasOwn(full,'photoListUnchanged'),false);
+  assert.doesNotMatch(JSON.stringify(full),/SYNTHETIC_SECRET|internal-only/);
 });
 
 test('snapshot recovery replies only to the requesting admitted socket', async t => {
@@ -60,7 +84,7 @@ test('snapshot recovery replies only to the requesting admitted socket', async t
     searchKeywords:{pool:[]},feedConfigs:{},poolPolicies:{},excludedKeywords:[]};
   const before = JSON.stringify(state), calls = [], receivedByOther = [];
   const server = http.createServer(), io = new Server(server);
-  loadSockets(async () => '')({io,state,getLocalIpAddresses:()=>[],port:0,
+  fixtureSockets(async () => '')({io,state,getLocalIpAddresses:()=>[],port:0,
     dispatchCommand:async command => { calls.push(command); }});
   io.on('connection', socket => socket.on('fixture-barrier', acknowledge => acknowledge()));
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
@@ -96,7 +120,7 @@ test('unauthenticated legacy photo request cannot disclose a provider URL', asyn
   const refresh = async id => { calls.push(id); return fixtureUrl; };
   const server = http.createServer();
   const io = new Server(server);
-  loadSockets(refresh)({
+  fixtureSockets(refresh)({
     io, state: {}, collections: {}, getLocalIpAddresses: () => [], port: 0,
     dispatchCommand: async () => {}, refreshGooglePhotoUrl: refresh
   });
@@ -127,7 +151,7 @@ test('unauthenticated legacy photo request cannot disclose a provider URL', asyn
 test('retired credential socket events cannot dispatch or acknowledge secret writes', async t => {
   const commands = [], responses = [], registered = [];
   const server = http.createServer(), io = new Server(server);
-  loadSockets(async () => '')({
+  fixtureSockets(async () => '')({
     io, state: {}, getLocalIpAddresses: () => [], port: 0,
     dispatchCommand: async command => { commands.push(command); }
   });
@@ -152,7 +176,7 @@ test('retired credential socket events cannot dispatch or acknowledge secret wri
 test('retired widget socket cannot change state while photo metadata still dispatches', async t => {
   const commands = [], listeners = [];
   const server = http.createServer(), io = new Server(server);
-  loadSockets(async () => '')({io, state: {}, getLocalIpAddresses: () => [], port: 0,
+  fixtureSockets(async () => '')({io, state: {}, getLocalIpAddresses: () => [], port: 0,
     dispatchCommand: async command => { commands.push(command); }});
   io.on('connection', socket => {
     listeners.push(socket.listenerCount('toggle-widget'));
@@ -167,6 +191,35 @@ test('retired widget socket cannot change state while photo metadata still dispa
   await new Promise((resolve, reject) => client.timeout(2000).emit('fixture-barrier', error => error ? reject(error) : resolve()));
   assert.deepEqual(listeners, [0]);
   assert.deepEqual(commands.map(command => command.type), ['report-photo-metadata']);
+});
+
+test('socket setup rejects a missing revisioned publisher before registering listeners', () => {
+  const registrations = [], io = { on: (...args) => registrations.push(args), emit() {} };
+  assert.throws(() => loadSockets(async () => '')({
+    io, state: {}, getLocalIpAddresses: () => [], port: 0, dispatchCommand: async () => {},
+    broadcastStateSync() {}
+  }), /publisher.*required/i);
+  assert.deepEqual(registrations, []);
+});
+
+test('socket setup rejects an incomplete revisioned publisher before registering listeners', () => {
+  for (const publisher of [{ connect() {} }, { send() {} }]) {
+    const registrations = [], io = { on: (...args) => registrations.push(args), emit() {} };
+    assert.throws(() => loadSockets(async () => '')({
+      io, state: {}, getLocalIpAddresses: () => [], port: 0, dispatchCommand: async () => {},
+      statePublisher: publisher, broadcastStateSync() {}
+    }), /publisher.*required/i);
+    assert.deepEqual(registrations, []);
+  }
+});
+
+test('socket setup rejects a missing synchronized broadcaster before registering listeners', () => {
+  const registrations = [], io = { on: (...args) => registrations.push(args), emit() {} };
+  assert.throws(() => loadSockets(async () => '')({
+    io, state: {}, getLocalIpAddresses: () => [], port: 0, dispatchCommand: async () => {},
+    statePublisher: { connect() {}, send() {} }
+  }), /broadcast.*required/i);
+  assert.deepEqual(registrations, []);
 });
 
 test('socket setup rejects a missing dispatcher before registering any listener', () => {
@@ -205,7 +258,7 @@ test('category REST reports failed save and an identical retry persists', async 
 
 test('obsolete mutation sockets cannot dispatch', async t => {
   const calls=[],registered=[],server=http.createServer(),io=new Server(server);
-  loadSockets(async()=> '')({io,state:{},collections:{},getLocalIpAddresses:()=>[],port:0,
+  fixtureSockets(async()=> '')({io,state:{},collections:{},getLocalIpAddresses:()=>[],port:0,
     dispatchCommand:async command=>{calls.push(command);}});
   io.on('connection',socket=>{
     registered.push(...['change-category','set-active-photo','trigger-recrawl','trigger-vision-analysis','add-category','delete-category','update-excluded-keywords','set-screensaver-active','update-keywords','update-pool-policy','update-feed-config','toggle-auto-location','update-manual-location','change-unrated-playback-weight','change-scale-mode','toggle-split-portrait','change-split-crop','rate-photo','set-photo-crop','set-photo-prevent-pairing','next-photo','prev-photo'].map(event=>socket.listenerCount(event)));
@@ -284,7 +337,7 @@ test('retired media-failure event cannot reach a notifier or dispatch', async t 
   const notifications = [], commands = [];
   const server = http.createServer();
   const io = new Server(server);
-  loadSockets(async () => '')({
+  fixtureSockets(async () => '')({
     io, state: {}, getLocalIpAddresses: () => [], port: 0,
     dispatchCommand: command => { commands.push(command); },
     notifyMediaFailure: (...args) => { notifications.push(args); }
@@ -310,8 +363,10 @@ test('viewport telemetry rejects invalid dimensions and ratios without broadcast
   const state = {};
   const server = http.createServer();
   const io = new Server(server);
-  loadSockets(async () => '')({
-    io, state, getLocalIpAddresses: () => [], port: 0,
+  const publisher = createStatePublisher({ io, readSnapshot: () => publicSnapshot(state) });
+  fixtureSockets(async () => '')({
+    io, state, statePublisher: publisher, getLocalIpAddresses: () => [], port: 0,
+    broadcastStateSync: () => publisher.broadcast(publicSnapshot(state)),
     dispatchCommand: async () => {}, resolveTvDisplayInfo: async () => null
   });
   io.on('connection', socket => socket.on('fixture-barrier', acknowledge => setImmediate(acknowledge)));
@@ -474,31 +529,55 @@ test('configured socket and dispatcher share the snapshot publisher', async t =>
   const dispatcher=require('./domain/dispatch.js').createDomainDispatcher({
     state,collections,io,publishSnapshot:publisher.broadcast
   });
-  loadSockets(async () => '')({io,state,getLocalIpAddresses:()=>[],port:0,statePublisher:publisher,
-    dispatchCommand:dispatcher.dispatchCommand,broadcastStateSync:dispatcher.broadcastStateSync});
+  fixtureSockets(async () => '')({io,state,getLocalIpAddresses:()=>[],port:0,statePublisher:publisher,
+    resolveTvDisplayInfo:async()=>null,dispatchCommand:dispatcher.dispatchCommand,broadcastStateSync:dispatcher.broadcastStateSync});
   io.on('connection',socket=>socket.on('fixture-barrier',acknowledge=>acknowledge()));
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const url=`http://127.0.0.1:${server.address().port}`;
   const first=connect(url,{autoConnect:false,reconnection:false});
   const second=connect(url,{autoConnect:false,reconnection:false});
   t.after(async()=>{first.disconnect();second.disconnect();await new Promise(resolve=>io.close(resolve));});
-  const next=client=>new Promise(resolve=>client.once('state-sync',(packet,request)=>resolve({packet,request})));
-  let a=next(first),b=next(second);first.connect();second.connect();
-  assert.equal((await a).packet.photosList[0].rating,7);
-  assert.equal((await b).packet.photosList[0].rating,7);
-  a=next(first);b=next(second);dispatcher.broadcastStateSync();
-  for(const {packet} of [await a,await b]) {
+  const next=client=>new Promise((resolve,reject)=>{
+    const onSync=(packet,request)=>{clearTimeout(timer);resolve({packet,request});};
+    const timer=setTimeout(()=>{client.off('state-sync',onSync);reject(new Error('state-sync timed out'));},5000);
+    client.once('state-sync',onSync);
+  });
+  let paired=Promise.all([next(first),next(second)]);first.connect();second.connect();
+  const [{packet:initialFirst},{packet:initialSecond}]=await paired;
+  assert.equal(initialFirst.photosList[0].rating,7);
+  assert.equal(initialSecond.photosList[0].rating,7);
+  assert.equal(typeof initialFirst.photoListRevision,'string');
+  assert.ok(initialFirst.photoListRevision);
+  assert.equal(initialSecond.photoListRevision,initialFirst.photoListRevision);
+  paired=Promise.all([next(first),next(second)]);dispatcher.broadcastStateSync();
+  for(const {packet} of await paired) {
     assert.equal(packet.photoListUnchanged,true);
+    assert.equal(packet.photoListRevision,initialFirst.photoListRevision);
     assert.equal(Object.hasOwn(packet,'photosList'),false);
   }
   const unsolicited=[];
   second.on('state-sync',packet=>unsolicited.push(packet));
-  a=next(first);first.emit('request-state-sync',42);
-  const recovered=await a;
+  const recovery=next(first);first.emit('request-state-sync',42);
+  const recovered=await recovery;
   assert.equal(recovered.request,42);
   assert.equal(recovered.packet.photosList[0].rating,7);
+  assert.equal(recovered.packet.photoListRevision,initialFirst.photoListRevision);
+  assert.equal(Object.hasOwn(recovered.packet,'photoListUnchanged'),false);
   await second.timeout(2000).emitWithAck('fixture-barrier');
   assert.deepEqual(unsolicited,[],'recovery remains requester-only');
+
+  paired=Promise.all([next(first),next(second)]);
+  first.emit('report-tv-viewport',{width:1920,height:1080});
+  const viewportPackets=await paired;
+  assert.equal(state.tvViewport.width,1920);
+  assert.equal(state.tvViewport.height,1080);
+  for(const {packet} of viewportPackets) {
+    assert.equal(packet.photoListRevision,initialFirst.photoListRevision);
+    assert.equal(packet.photoListUnchanged,true);
+    assert.equal(packet.tvViewport?.width,1920);
+    assert.equal(packet.tvViewport?.height,1080);
+    assert.deepEqual(packet.tvViewport,publicSnapshot(state).tvViewport);
+  }
 });
 
 test('publisher preserves nullish send failures and retries a full snapshot', () => {

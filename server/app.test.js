@@ -9,6 +9,9 @@ const { createRequire } = require('node:module');
 const tags = Object.freeze({ isNight: false, isRain: true, isSunny: false, isCloudy: true, isSnowy: false });
 const photos = count => Array.from({ length: count }, (_, i) => ({ url: `photo-${i}`, title: `Title ${i}` }));
 const quiet = { log() {}, warn() {}, error() {} };
+const fixtureStatePublisher = (io, state) => require('./statePublisher.js').createStatePublisher({
+  io, readSnapshot: () => require('./domain/snapshot.js').publicSnapshot(state)
+});
 // ponytail: reuse the existing client projection directly rather than duplicate its logic.
 const loadJobStatus = () => import('data:text/javascript,' + encodeURIComponent(
   fs.readFileSync(path.join(__dirname, '../client/src/state/jobStatus.js'), 'utf8')
@@ -745,11 +748,13 @@ test('socket registration forwards photo metadata but not retired consent comman
   const filename = path.join(__dirname, 'sockets.js'), fixture = { exports: {} };
   compileFunction(fs.readFileSync(filename, 'utf8'), ['module', 'require', 'console'], { filename })(
     fixture, createRequire(filename), quiet);
-  const listeners = new Map(), dispatched = [];
+  const listeners = new Map(), dispatched = [], broadcasts = [];
   let connect;
+  const state = {}, io = { on: (_event, handler) => { connect = handler; }, emit() {} };
   fixture.exports({
-    io: { on: (_event, handler) => { connect = handler; }, emit() {} },
-    state: {}, getLocalIpAddresses: () => [], port: 0,
+    io, state, statePublisher: fixtureStatePublisher(io, state),
+    broadcastStateSync: () => broadcasts.push('state-sync'),
+    getLocalIpAddresses: () => [], port: 0,
     dispatchCommand: command => { dispatched.push(command); }
   });
   connect({ id: 'fixture', on: (event, handler) => listeners.set(event, handler), emit() {} });
@@ -761,6 +766,7 @@ test('socket registration forwards photo metadata but not retired consent comman
   assert.deepEqual(dispatched, [
     { type: 'report-photo-metadata', payload: { url: '/fixture/photo', orientation: 'landscape', width: 800, height: 600 } }
   ]);
+  assert.deepEqual(broadcasts, []);
 });
 
 test('actual socket registration contains ignored listener promises; old boundary exits Node', () => {
@@ -775,7 +781,7 @@ test('actual socket registration contains ignored listener promises; old boundar
     const commands = nativeRequire('./domain/commands.js');
     const policySpec = commands.SOCKET_COMMAND_LISTENER_SPECS.find(spec => spec.event === 'report-photo-metadata');
     assert.ok(policySpec);
-    const failure = new Error('Fixture socket failure'), logs = [], emitted = [], listeners = new Map();
+    const failure = new Error('Fixture socket failure'), logs = [], emitted = [], broadcasts = [], listeners = new Map();
     const mode = process.argv[1], negative = process.argv[2] === 'old';
     const spec = { ...policySpec,
       ...(mode === 'decode' ? { decode: () => { throw failure; } } : {}),
@@ -789,9 +795,13 @@ test('actual socket registration contains ignored listener promises; old boundar
       : ['./services/googlePhotos.js', './services/system.js'].includes(name)
         ? {} : nativeRequire(name),
       { log() {}, error: (...args) => logs.push(args) });
+    const state = {}, io = { on: (_event, connected) => connected({ id: 'fixture', on: (event, handler) => listeners.set(event, handler), emit: (...args) => emitted.push(args) }) };
+    const statePublisher = nativeRequire('./statePublisher.js').createStatePublisher({
+      io, readSnapshot: () => nativeRequire('./domain/snapshot.js').publicSnapshot(state)
+    });
     moduleFixture.exports({
-      io: { on: (_event, connected) => connected({ id: 'fixture', on: (event, handler) => listeners.set(event, handler), emit: (...args) => emitted.push(args) }) },
-      state: {}, collections: {}, getLocalIpAddresses: () => [], port: 0,
+      io, state, statePublisher, broadcastStateSync: () => broadcasts.push('state-sync'),
+      collections: {}, getLocalIpAddresses: () => [], port: 0,
       dispatchCommand: () => mode === 'null' ? Promise.reject(null) : mode === 'dispatch' ? Promise.reject(failure) : Promise.resolve({})
     });
     // Deliberately ignore the promise, just like Socket.IO/EventEmitter.
@@ -802,6 +812,7 @@ test('actual socket registration contains ignored listener promises; old boundar
       assert.equal(logs[0][1], mode === 'null' ? 'null' : failure.message);
       assert.equal(emitted.some(([event]) => event === 'state-sync'), true, 'initial sync only');
       assert.equal(emitted.length, 2, 'no success emitted after failure');
+      assert.deepEqual(broadcasts, []);
       process.stdout.write('survived');
     }, 25);
   `;
@@ -1017,7 +1028,8 @@ async function withBadgeFixture(run, { raw, rawText, disabledWriter = false, old
     name => ['./services/googlePhotos.js', './services/system.js'].includes(name) ? {} : createRequire(socketsFile)(name), socketConsole);
   let connection;
   const listeners = new Map(), socketEvents = [];
-  sockets.exports({ ...h.captured.sockets, statePublisher: undefined, io: { on: (_event, callback) => { connection = callback; }, emit() {} },
+  const io = { on: (_event, callback) => { connection = callback; }, emit() {} };
+  sockets.exports({ ...h.captured.sockets, io, statePublisher: fixtureStatePublisher(io, h.state),
     dispatchCommand: dispatcher.dispatchCommand, broadcastStateSync: dispatcher.broadcastStateSync });
   connection({ id: 'badge-fixture', on: (event, listener) => listeners.set(event, listener), emit: (...args) => socketEvents.push(args) });
   server = http.createServer(app);
@@ -1122,7 +1134,7 @@ test('retired consent socket is ignored while unconditional REST revoke remains 
     sockets, name => name === './services/system.js' ? {} : require('node:module').createRequire(socketFile)(name), quiet);
   const server = http.createServer(), io = new Server(server);
   const dispatcher = require('./domain/dispatch.js').createDomainDispatcher(f.h.captured.domain);
-  sockets.exports({ ...f.h.captured.sockets, io, statePublisher: undefined, dispatchCommand: dispatcher.dispatchCommand,
+  sockets.exports({ ...f.h.captured.sockets, io, statePublisher: fixtureStatePublisher(io, f.h.state), dispatchCommand: dispatcher.dispatchCommand,
     broadcastStateSync: dispatcher.broadcastStateSync });
   io.on('connection', socket => socket.on('fixture-barrier', ack => setImmediate(ack)));
   let client;
@@ -1166,7 +1178,7 @@ test('retired Vision socket update is ignored while guarded REST model remains u
     sockets, name => name === './services/system.js' ? {} : require('node:module').createRequire(socketFile)(name), quiet);
   const server = http.createServer(), io = new Server(server);
   const dispatcher = require('./domain/dispatch.js').createDomainDispatcher(f.h.captured.domain);
-  sockets.exports({ ...f.h.captured.sockets, io, statePublisher: undefined, dispatchCommand: dispatcher.dispatchCommand,
+  sockets.exports({ ...f.h.captured.sockets, io, statePublisher: fixtureStatePublisher(io, f.h.state), dispatchCommand: dispatcher.dispatchCommand,
     broadcastStateSync: dispatcher.broadcastStateSync });
   io.on('connection', socket => socket.on('fixture-barrier', ack => setImmediate(ack)));
   let client;
@@ -3507,7 +3519,7 @@ test('unauthenticated fallback enables fail closed across HTTP and socket transp
     const dispatcher = require('./domain/dispatch.js').createDomainDispatcher(f.h.captured.domain);
     {
       const server = http.createServer(), io = new Server(server); servers.push({server, io});
-      sockets.exports({ ...f.h.captured.sockets, io, statePublisher: undefined, dispatchCommand: dispatcher.dispatchCommand,
+      sockets.exports({ ...f.h.captured.sockets, io, statePublisher: fixtureStatePublisher(io, f.h.state), dispatchCommand: dispatcher.dispatchCommand,
         broadcastStateSync: dispatcher.broadcastStateSync });
       io.on('connection', socket => socket.on('fixture-barrier', ack => setImmediate(ack)));
       await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

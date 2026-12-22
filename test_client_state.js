@@ -747,9 +747,17 @@ async function runClientStateTests({
       height: 2160
     });
     assert.strictEqual(typeof telemetryHarness.state.tvViewport.updatedAt, 'number');
+    const initial = telemetryHarness.socketEmits.find(([event]) => event === 'state-sync')[1];
+    const [event, packet] = telemetryHarness.ioEmits.findLast(([name]) => name === 'state-sync');
+    const { photoListRevision, photoListUnchanged, ...withoutList } = packet;
+    assert.strictEqual(event, 'state-sync');
+    assert.strictEqual(typeof initial.photoListRevision, 'string');
+    assert.strictEqual(photoListRevision, initial.photoListRevision);
+    assert.strictEqual(photoListUnchanged, true);
+    assert.strictEqual(Object.hasOwn(packet, 'photosList'), false);
     assert.deepStrictEqual(
-      JSON.parse(JSON.stringify(telemetryHarness.ioEmits.findLast(([event]) => event === 'state-sync'))),
-      JSON.parse(JSON.stringify(['state-sync', require('./server/domain/snapshot.js').publicSnapshot(telemetryHarness.state)]))
+      JSON.parse(JSON.stringify({ ...withoutList, photosList: initial.photosList })),
+      JSON.parse(JSON.stringify(require('./server/domain/snapshot.js').publicSnapshot(telemetryHarness.state)))
     );
   });
 

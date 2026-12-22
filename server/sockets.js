@@ -1,7 +1,6 @@
 // @ts-check
 
 const { getHostDisplayInfo } = require('./services/system.js');
-const { publicSnapshot } = require('./domain/snapshot.js');
 const {
   SOCKET_COMMAND_LISTENER_SPECS,
 } = require('./domain/commands.js');
@@ -118,24 +117,16 @@ module.exports = function configureSockets({
 }) {
   // ponytail: all socket mutations share the application's persistence dispatcher.
   if (typeof dispatchCommand !== 'function') throw new TypeError('Socket command dispatcher is required');
-
-  const broadcast = () => {
-    if (typeof broadcastStateSync === 'function') {
-      return broadcastStateSync();
-    }
-
-    if (statePublisher) statePublisher.broadcast(publicSnapshot(state));
-    else io.emit('state-sync', publicSnapshot(state));
-  };
+  if (typeof statePublisher?.connect !== 'function' || typeof statePublisher?.send !== 'function') {
+    throw new TypeError('Socket state publisher is required');
+  }
+  if (typeof broadcastStateSync !== 'function') throw new TypeError('Socket state broadcaster is required');
   io.on('connection', (socket) => {
     console.log('Device connected to Lumina network:', socket.id);
 
     // ponytail: the same public snapshot serves connect and a read-only recovery.
-    const sendSnapshot = request => statePublisher ? statePublisher.send(socket, request)
-      : socket.emit('state-sync', publicSnapshot(state),
-        ...(Number.isSafeInteger(request) && request > 0 ? [request] : []));
-    if (statePublisher) statePublisher.connect(socket);
-    else sendSnapshot();
+    const sendSnapshot = request => statePublisher.send(socket, request);
+    statePublisher.connect(socket);
     socket.on('request-state-sync', sendSnapshot);
     socket.emit('ip-info', {
       localIps: getLocalIpAddresses(),
@@ -172,7 +163,7 @@ module.exports = function configureSockets({
               }
             }
 
-            broadcast();
+            broadcastStateSync();
           }
         })
       },
