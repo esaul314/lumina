@@ -1,18 +1,19 @@
 // @ts-check
 
+const { performance } = require('node:perf_hooks');
+
 /**
  * @typedef {object} KioskRuntimeState
  * @property {boolean} browserRunning Whether the kiosk process is running.
  * @property {boolean} manualOverride Whether activation was explicitly requested.
- * @property {boolean} launchBlocked Whether crash-loop policy blocks new launches.
  *
- * @typedef {KioskRuntimeState} KioskRuntimeContext
+ * @typedef {KioskRuntimeState & {launchBlocked: boolean}} KioskRuntimeContext
  */
 
 /**
  * Project the observable kiosk flags without exposing the mutable runtime record.
  *
- * @param {KioskRuntimeState} runtimeState
+ * @param {KioskRuntimeContext} runtimeState
  * @returns {KioskRuntimeContext}
  */
 function projectKioskRuntimeContext({ browserRunning, manualOverride, launchBlocked }) {
@@ -26,6 +27,7 @@ function createKioskControlRuntime({
   isServerListening = () => false,
   // Caller supplies a synchronous, nonthrowing, terminal lifetime predicate.
   isActive = () => true,
+  now = () => performance.now(),
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
   retryDelayMs = 1000,
@@ -37,9 +39,12 @@ function createKioskControlRuntime({
 }) {
   const runtimeState = {
     browserRunning: false,
-    manualOverride: false,
-    launchBlocked: false
+    manualOverride: false
   };
+  const MAX_CONSECUTIVE_FAILURES = 3;
+  const FAILURE_COOLDOWN_MS = 60000; // 1 minute pause on crash loop
+  let consecutiveFailures = 0;
+  let cooldownUntil = 0;
   let pendingLaunchRetry = null;
   let kioskProcess = null;
   let dismissalRequested = false;
@@ -71,7 +76,10 @@ function createKioskControlRuntime({
   };
 
   const readPort = () => typeof getPort === 'function' ? getPort() : getPort;
-  const getRuntimeContext = () => projectKioskRuntimeContext(runtimeState);
+  // ponytail: the deadline itself is the single source of cooldown truth.
+  const getRuntimeContext = () => projectKioskRuntimeContext({
+    ...runtimeState, launchBlocked: now() < cooldownUntil
+  });
   const setManualOverride = (value) => {
     runtimeState.manualOverride = Boolean(value) && isActive();
     return runtimeState.manualOverride;
@@ -99,26 +107,20 @@ function createKioskControlRuntime({
     emitStateSafely();
     return true;
   };
-  const MAX_RAPID_FAILURES = 3;
-  const FAILURE_COOLDOWN_MS = 60000; // 1 minute pause on crash loop
-  let consecutiveFailures = 0;
-  let cooldownUntil = 0;
-
   const handleUnexpectedExit = () => {
     kioskProcess = null;
     setBrowserRunning(false);
+    consecutiveFailures += 1;
+    if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+      cooldownUntil = now() + FAILURE_COOLDOWN_MS;
+      log.error(`System Service: Kiosk browser crashed ${consecutiveFailures} times consecutively. Cooling down launch retries for ${FAILURE_COOLDOWN_MS / 1000}s to prevent CPU thrashing.`);
+    }
     if (!resetManualOverrideOnUnexpectedExit() && state.screensaverActive) {
       // ponytail: report the failed display; the existing idle policy owns any retry.
       state.screensaverActive = false;
       emitStateSafely();
     }
     restoreCpuPolicy();
-    consecutiveFailures += 1;
-    if (consecutiveFailures >= MAX_RAPID_FAILURES) {
-      cooldownUntil = Date.now() + FAILURE_COOLDOWN_MS;
-      runtimeState.launchBlocked = true;
-      log.error(`System Service: Kiosk browser crashed ${consecutiveFailures} times consecutively. Cooling down launch retries for ${FAILURE_COOLDOWN_MS / 1000}s to prevent CPU thrashing.`);
-    }
     return true;
   };
   const publishActivity = (active, force = false) => {
@@ -133,7 +135,7 @@ function createKioskControlRuntime({
     if (error) attempt.reject(error);
     else attempt.resolve(true);
   };
-  const scheduleDeferredLaunch = (forceManual = false) => {
+  const scheduleDeferredLaunch = () => {
     if (pendingLaunchRetry !== null) {
       return pendingLaunchRetry;
     }
@@ -143,7 +145,7 @@ function createKioskControlRuntime({
     pendingLaunchRetry = setTimeoutImpl(() => {
       if (generation !== launchGeneration) return;
       pendingLaunchRetry = null;
-      launchKioskBrowser(forceManual);
+      launchKioskBrowser(true);
     }, retryDelayMs);
     return pendingLaunchRetry;
   };
@@ -192,7 +194,6 @@ function createKioskControlRuntime({
     if (!isActive()) return false;
     if (forceManual) {
       setManualOverride(true);
-      runtimeState.launchBlocked = false;
       consecutiveFailures = 0;
       cooldownUntil = 0;
     }
@@ -201,16 +202,21 @@ function createKioskControlRuntime({
       return false;
     }
 
-    if (runtimeState.launchBlocked || Date.now() < cooldownUntil) {
-      log.warn(`System Service: Kiosk browser launch suppressed due to crash-loop cooldown (active until ${new Date(cooldownUntil).toISOString()}).`);
+    const remainingCooldownMs = cooldownUntil - now();
+    if (remainingCooldownMs > 0) {
+      log.warn(`System Service: Kiosk browser launch suppressed due to crash-loop cooldown (${Math.ceil(remainingCooldownMs / 1000)}s remaining).`);
       return false;
     }
-
     if (!isServerListening()) {
-      scheduleDeferredLaunch(forceManual);
+      // ponytail: a fresh idle poll, not a stale timer, owns automatic retries.
+      if (forceManual) scheduleDeferredLaunch();
       return false;
     }
 
+    if (cooldownUntil) {
+      cooldownUntil = 0;
+      consecutiveFailures = 0;
+    }
     clearLaunchRetry();
     log.log('Lumina System Idle: Spawning Fullscreen Kiosk Screensaver...');
     setBrowserRunning(true);
@@ -225,7 +231,6 @@ function createKioskControlRuntime({
 
     clearLaunchRetry();
     launchGeneration += 1;
-    runtimeState.launchBlocked = false;
     consecutiveFailures = 0;
     cooldownUntil = 0;
     if (!kioskProcess) {
