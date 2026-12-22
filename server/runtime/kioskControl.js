@@ -24,6 +24,7 @@ function createKioskControlRuntime({
   emitStateSync = () => {},
   getPort,
   isServerListening = () => false,
+  // Caller supplies a synchronous, nonthrowing, terminal lifetime predicate.
   isActive = () => true,
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,

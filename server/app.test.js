@@ -6329,8 +6329,48 @@ test('application disposal suppresses a replacement already requested during ord
   await h.captured.routes.dispatchCommand({ type: 'set-screensaver-active', payload: { active: true } });
   const stopping = app.stopServer();
   closes[0]();
-  assert.equal(h.captured.domain.getDisplayContext().browserRunning, false, 'disposal must not schedule a replacement on close');
-  assert.equal(state.screensaverActive, false);
+  const { browserRunning, manualOverride } = h.captured.domain.getDisplayContext();
+  const published = h.effects.filter(([kind, event]) => kind === 'emit' && event === 'state-sync').at(-1)?.[2]?.runtime;
+  assert.deepEqual({ browserRunning, manualOverride, active: state.screensaverActive,
+    publishedRunning: published?.browserRunning, publishedManual: published?.manualOverride, publishedActive: published?.screensaverActive },
+  { browserRunning: false, manualOverride: false, active: false, publishedRunning: false, publishedManual: false, publishedActive: false },
+  'disposal must publish inactive state rather than schedule a replacement');
   await Promise.all([off, stopping]); await flush();
   assert.equal(closes.length, 1);
+});
+
+
+test('application disposal rejects a stale pre-listen kiosk retry before cleanup', async t => {
+  const { createKioskControlRuntime } = require('./runtime/kioskControl.js');
+  const timers = []; let launches = 0;
+  const h = appFixture('production', { initialState: { screensaverActive: false },
+    kioskFactory: options => createKioskControlRuntime({ ...options, log: quiet, setCpuGovernor: async () => {},
+      setTimeoutImpl: (fn, delay) => { const timer = { fn, delay, cleared: false }; timers.push(timer); return timer; },
+      clearTimeoutImpl: timer => { timer.cleared = true; },
+      launchChromiumKiosk: () => { launches++; return { kill() { return true; } }; } }) });
+  const app = h.exports.createApplication(); t.after(() => app.stopServer());
+  assert.equal(h.captured.domain.launchKioskBrowser(true), false);
+  assert.equal(timers.length, 1, 'pre-listen launch scheduled one retry');
+  const stopping = app.stopServer();
+  timers[0].fn();
+  assert.equal(timers.length, 1, 'a retry delivered after disposal cannot reschedule itself');
+  await stopping;
+  assert.equal(launches, 0);
+  assert.equal(h.captured.domain.getDisplayContext().manualOverride, false);
+});
+
+test('remote command admission rejects after disposal before dispatch or selection save', async t => {
+  let dispatched = 0, saved = 0;
+  const h = appFixture('production', { manualDispatch: async () => {
+    dispatched++; return { snapshot: { playback: { selectedCategories: ['B'] } } };
+  }, activeCategoryWriter: () => { saved++; } });
+  const app = h.exports.createApplication(); t.after(() => app.stopServer());
+  app.startServer();
+  const selection = { type: 'select-categories', payload: { categories: ['B'] } };
+  await h.captured.routes.dispatchCommand(selection);
+  assert.deepEqual({ dispatched, saved }, { dispatched: 1, saved: 1 });
+  await app.stopServer();
+  await assert.rejects(h.captured.routes.dispatchCommand(selection), /stopped/i);
+  await assert.rejects(h.captured.sockets.dispatchCommand(selection), /stopped/i);
+  assert.deepEqual({ dispatched, saved }, { dispatched: 1, saved: 1 }, 'rejected commands neither dispatch nor save');
 });
