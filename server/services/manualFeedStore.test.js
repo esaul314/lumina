@@ -75,6 +75,75 @@ test('refuses an unknown database version or nonempty unowned database', t => {
 });
 
 
+// Observe the full schema and ownership markers, including SQLite internal objects.
+const schemaSnapshot = db => ({
+  version: db.prepare('PRAGMA user_version').get().user_version,
+  applicationId: db.prepare('PRAGMA application_id').get().application_id,
+  objects: db.prepare('SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name').all().map(row => ({...row}))
+});
+
+for (const [label, ddl, query] of [
+  ['table', "CREATE TABLE sqliteXforeign (value TEXT); INSERT INTO sqliteXforeign VALUES ('fixture')", 'SELECT value FROM sqliteXforeign'],
+  ['view', "CREATE VIEW SQLITEXforeign AS SELECT 'fixture' AS value", 'SELECT value FROM SQLITEXforeign']
+]) {
+  test(`unowned lookalike SQLite ${label} is refused without mutation`, t => {
+    const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+    db.exec(ddl);
+    const before = schemaSnapshot(db), value = db.prepare(query).get().value;
+    assert.throws(() => initializeManualFeedStore(db), /not empty/);
+    assert.deepEqual(schemaSnapshot(db), before);
+    assert.equal(db.prepare(query).get().value, value);
+  });
+}
+
+for (const [kind, ddl] of [
+  ['table', "CREATE TABLE sqliteXextra (value TEXT); INSERT INTO sqliteXextra VALUES ('fixture')"],
+  ['view', 'CREATE VIEW sqliteXextra AS SELECT id FROM manual_feeds'],
+  ['index', 'CREATE INDEX sqliteXextra ON manual_feeds (name)'],
+  ['trigger', 'CREATE TRIGGER sqliteXextra AFTER INSERT ON manual_feeds BEGIN SELECT 1; END']
+]) {
+  test(`owned store with lookalike SQLite ${kind} is refused without mutation`, t => {
+    const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+    const store = initializeManualFeedStore(db), created = store.create(sample(), allowFixtureSources);
+    const saved = store.read(created.id);
+    assert(db.prepare("SELECT name FROM sqlite_master WHERE name GLOB 'sqlite_autoindex_*'").all().length > 0);
+    assert.deepEqual(initializeManualFeedStore(db).read(created.id), saved, 'SQLite internal indexes remain accepted');
+    db.exec(ddl);
+    const before = schemaSnapshot(db);
+    assert.throws(() => initializeManualFeedStore(db), /Unsupported manual feed database schema/);
+    assert.deepEqual(schemaSnapshot(db), before);
+    assert.deepEqual(store.read(created.id), saved, 'existing feed data remains available');
+    if (kind === 'table') assert.equal(db.prepare('SELECT value FROM sqliteXextra').get().value, 'fixture');
+  });
+}
+
+test('an empty database with SQLite internal sequence metadata remains usable', t => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  db.exec('CREATE TABLE temporary_fixture (id INTEGER PRIMARY KEY AUTOINCREMENT); DROP TABLE temporary_fixture');
+  assert(db.prepare("SELECT name FROM sqlite_master WHERE name = 'sqlite_sequence'").get());
+  const store = initializeManualFeedStore(db), created = store.create(sample(), allowFixtureSources);
+  assert.deepEqual(initializeManualFeedStore(db).read(created.id), store.read(created.id));
+});
+
+test('private opener preserves an unowned lookalike SQLite database', t => {
+  const { openPrivateManualFeedStore } = require('./manualFeedStore.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-manual-schema-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'manual-feeds.sqlite3');
+  const db = new DatabaseSync(file);
+  db.exec("CREATE TABLE sqliteXforeign (value TEXT); INSERT INTO sqliteXforeign VALUES ('fixture')");
+  db.close(); fs.chmodSync(file, 0o600);
+  const before = fs.readFileSync(file);
+  assert.throws(() => { const store = openPrivateManualFeedStore(dir); store.close(); }, /not empty/);
+  assert.deepEqual(fs.readFileSync(file), before, 'refusal must not rewrite the database');
+  const reopened = new DatabaseSync(file, {readOnly:true});
+  try {
+    assert.equal(reopened.prepare('SELECT value FROM sqliteXforeign').get().value, 'fixture');
+    assert.equal(reopened.prepare('PRAGMA user_version').get().user_version, 0);
+    assert.equal(reopened.prepare('PRAGMA application_id').get().application_id, 0);
+  } finally { reopened.close(); }
+});
+
 test('two database owners serialize and an identical retry observes the committed feed', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-manual-owner-'));
   const file = path.join(dir, 'fixture.db');

@@ -21,6 +21,10 @@ const schemaV1 = {
 };
 const normalizeDdl = value => value.replace(/\s+/gu, ' ').trim();
 
+// ponytail: one literal-prefix query keeps SQLite internals without hiding lookalike names.
+/** @param {import('node:sqlite').DatabaseSync} db */
+const schemaObjects = db => db.prepare("SELECT type, name, sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'").all();
+
 /** @param {unknown} value */
 const normalizeManualName = value => {
   if (typeof value !== 'string') return null;
@@ -86,7 +90,7 @@ const initializeManualFeedStore = db => {
       // claimed this database after the initial observations.
       if (db.prepare('PRAGMA user_version').get().user_version !== 0
         || db.prepare('PRAGMA application_id').get().application_id !== 0) throw new Error('Manual feed database changed.');
-      const objects = db.prepare("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").all();
+      const objects = schemaObjects(db);
       if (objects.length) throw new Error('Manual feed database is not empty.');
       db.exec(`${schemaV1.manual_feeds}; ${schemaV1.manual_feed_members};
       PRAGMA application_id = 0x4c4d4644;
@@ -100,7 +104,7 @@ const initializeManualFeedStore = db => {
     throw new Error('Unsupported manual feed database version.');
   }
   // ponytail: compare the owned DDL, not a second schema or hash ledger.
-  const objects = db.prepare("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").all();
+  const objects = schemaObjects(db);
   if (objects.length !== Object.keys(schemaV1).length || objects.some(object =>
     object.type !== 'table' || typeof object.name !== 'string' || !Object.hasOwn(schemaV1, object.name)
       || typeof object.sql !== 'string' || normalizeDdl(object.sql) !== normalizeDdl(schemaV1[object.name]))) {
