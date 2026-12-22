@@ -44,7 +44,7 @@ const fixture = (t, version = 'v' + pin) => {
     ...process.env, HOME: directory, XDG_CONFIG_HOME: config,
     PATH: bin + ':/usr/bin:/bin', NODE_BIN: node,
     LUMINA_TEST_NODE_VERSION: version, LUMINA_TEST_CTL_LOG: controlLog,
-    LUMINA_MANUAL_FEEDS_DIR: '', LUMINA_WRITER_LOCK_FILE: '', INVOCATION_ID: '',
+    LUMINA_MANUAL_FEEDS_DIR: '', LUMINA_WRITER_LOCK_FILE: '', LUMINA_REQUIRE_MANUAL_OWNER: undefined, INVOCATION_ID: '',
     LUMINA_TEST_SERVICE: 'missing', LUMINA_TEST_WORKDIR: root
   };
   const run = (script, overrides = {}) => spawnSync('bash', [path.join(root, script)], {
@@ -368,4 +368,27 @@ test('core runner owns its temporary Google cache per invocation', t => {
   assert.equal(fs.existsSync(observations[1].owner), false, 'exception exit cleans the owned directory');
   assert.equal(fs.existsSync(observations[2].owner), true, 'failed cleanup leaves its owned directory visible');
   assert.equal(fs.readFileSync(legacy, 'utf8'), 'unrelated fixture');
+});
+
+
+test('managed launcher preserves explicit owner requirement instead of silently delegating', t => {
+  for (const flag of ['1', '', '0']) {
+    for (const entry of ['launcher', 'npm-server']) {
+      const f = fixture(t);
+      const overrides = { LUMINA_TEST_SERVICE: 'present', LUMINA_REQUIRE_MANUAL_OWNER: flag };
+      const result = entry === 'launcher' ? f.run('launch.sh', overrides) : f.runServer(overrides);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /owner requirement.*service/i);
+      assert.equal(fs.existsSync(f.controlLog), false);
+    }
+  }
+});
+
+test('managed launcher preserves its own service owner requirement', t => {
+  const f = fixture(t);
+  const result = f.run('launch.sh', { LUMINA_TEST_SERVICE: 'present', INVOCATION_ID: 'fixture-invocation',
+    LUMINA_TEST_SERVICE_INVOCATION: 'fixture-invocation', LUMINA_REQUIRE_MANUAL_OWNER: '1' });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /already listening on port 5000/);
+  assert.equal(fs.existsSync(f.controlLog), false);
 });

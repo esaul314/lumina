@@ -328,6 +328,24 @@ existing owner paths rather than creating a second store. If a configured manual
 feed owner is unavailable, review stops before opening Google; check its paths
 and permissions. Other unavailable local review data can also prevent review.
 
+An installation that must always use its existing manual-feed owner can opt in
+to a startup requirement. After verifying the project declarations and existing
+private lock, set `LUMINA_REQUIRE_MANUAL_OWNER=1` in the **service's own
+environment**, independently of the project `.env`; ensure other service
+environment sources do not override it. The value must be exactly `1` when set.
+Startup then requires both absolute owner paths in the project `.env`, matching
+effective values, and the existing lock file; it refuses instead of recreating
+a missing lock. An inherited flag supplied only to `launch.sh` or `npm run
+server` cannot be passed to a delegated service and is refused: configure the
+service itself instead. Without this opt-in, the supported unconfigured mode and
+existing launcher behavior remain unchanged.
+
+This requirement is not a general writer fence: direct processes without it,
+writers that ignore the lock, or a valid but replaced lock inode remain outside
+its guarantee. Do not delete or recreate a missing lock blindly; inspect the
+existing owner and configuration. A managed service configured to restart on
+failure may keep retrying until the underlying problem is corrected.
+
 The project is evolving. Manual feeds are still under development, and
 server-initiated Vision analysis is currently restricted. See the
 [roadmap](ROADMAP.md) for what is released, in progress, or deferred.

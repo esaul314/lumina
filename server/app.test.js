@@ -6379,3 +6379,110 @@ test('remote command admission rejects after disposal before dispatch or selecti
   assert.deepEqual({ inspected, dispatched, saved }, { inspected: 0, dispatched: 1, saved: 1 },
     'disposal rejects before the selection decorator, dispatch or save');
 });
+
+
+// Required-owner mode is an explicit deployment expectation, not the default.
+for (const [name, contents, inherited] of [
+  ['absent dotenv', null, {}],
+  ['empty dotenv', '', {}],
+  ['manual directory only', 'LUMINA_MANUAL_FEEDS_DIR=/fixture/feeds\n', {}],
+  ['lock only', 'LUMINA_WRITER_LOCK_FILE=/fixture/owner.lock\n', {}],
+  ['blank lock', 'LUMINA_WRITER_LOCK_FILE=\nLUMINA_MANUAL_FEEDS_DIR=/fixture/feeds\n', {}],
+  ['blank manual directory', 'LUMINA_WRITER_LOCK_FILE=/fixture/owner.lock\nLUMINA_MANUAL_FEEDS_DIR=\n', {}],
+  ['relative lock', 'LUMINA_WRITER_LOCK_FILE=relative.lock\nLUMINA_MANUAL_FEEDS_DIR=/fixture/feeds\n', {}],
+  ['relative manual directory', 'LUMINA_WRITER_LOCK_FILE=/fixture/owner.lock\nLUMINA_MANUAL_FEEDS_DIR=relative-feeds\n', {}],
+  ['inherited pair without project declarations', null, { LUMINA_WRITER_LOCK_FILE: '/fixture/owner.lock', LUMINA_MANUAL_FEEDS_DIR: '/fixture/feeds' }],
+  ['malformed lock declaration', 'LUMINA_WRITER_LOCK_FILE /fixture/owner.lock\nLUMINA_MANUAL_FEEDS_DIR=/fixture/feeds\n', {}],
+  ['NUL in lock declaration', 'LUMINA_WRITER_LOCK_FILE="/fixture/owner\0lock"\nLUMINA_MANUAL_FEEDS_DIR=/fixture/feeds\n', {}]
+]) {
+  test(`required manual owner refuses ${name} before owner admission and snapshot`, t => {
+    const os = require('node:os'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-required-owner-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const dotenvFile = path.join(dir, '.env');
+    if (contents !== null) fs.writeFileSync(dotenvFile, contents, { mode: 0o600 });
+    let admissions = 0, reads = 0;
+    const h = appFixture('production', { dotenvFile, extraEnv: { LUMINA_REQUIRE_MANUAL_OWNER: '1', ...inherited },
+      writerOwner: () => { admissions++; },
+      snapshotLoader: () => { reads++; throw new Error('snapshot must remain unread'); } });
+    assert.throws(() => h.exports.createApplication(), /required manual-feed owner settings/i);
+    assert.equal(admissions, 0);
+    assert.equal(reads, 0);
+  });
+}
+
+for (const flag of ['', '0', 'true', 'unexpected']) {
+  test(`required manual owner rejects invalid explicit flag ${JSON.stringify(flag)} before admission`, t => {
+    const os = require('node:os'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-required-flag-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const dotenvFile = path.join(dir, '.env');
+    fs.writeFileSync(dotenvFile, 'LUMINA_WRITER_LOCK_FILE=/fixture/owner.lock\nLUMINA_MANUAL_FEEDS_DIR=/fixture/feeds\n');
+    let admissions = 0, reads = 0;
+    const h = appFixture('production', { dotenvFile, extraEnv: { LUMINA_REQUIRE_MANUAL_OWNER: flag },
+      writerOwner: () => { admissions++; },
+      snapshotLoader: () => { reads++; throw new Error('snapshot must remain unread'); } });
+    assert.throws(() => h.exports.createApplication(), /invalid manual-feed owner requirement/i);
+    assert.equal(admissions, 0); assert.equal(reads, 0);
+  });
+}
+
+test('required manual owner passes the declared lock in existing-only mode before snapshot', t => {
+  const os = require('node:os'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-required-matching-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dotenvFile = path.join(dir, '.env');
+  fs.writeFileSync(dotenvFile, 'LUMINA_WRITER_LOCK_FILE=/fixture/owner.lock\nLUMINA_MANUAL_FEEDS_DIR=/fixture/feeds\n');
+  const reached = new Error('fixture snapshot reached'); let admission, reads = 0;
+  const h = appFixture('production', { dotenvFile, extraEnv: { LUMINA_REQUIRE_MANUAL_OWNER: '1' },
+    writerOwner: (lock, options) => { admission = { lock, options }; },
+    snapshotLoader: () => { reads++; throw reached; } });
+  assert.throws(() => h.exports.createApplication(), error => error === reached);
+  assert.deepEqual(admission, { lock: '/fixture/owner.lock', options: { existingOnly: true } });
+  assert.equal(reads, 1);
+});
+
+test('required manual owner remains optional for an unconfigured project', t => {
+  const os = require('node:os'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-optional-owner-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const reached = new Error('fixture snapshot reached'); let admissions = 0;
+  const h = appFixture('production', { dotenvFile: path.join(dir, '.env'),
+    writerOwner: () => { admissions++; }, snapshotLoader: () => { throw reached; } });
+  assert.throws(() => h.exports.createApplication(), error => error === reached);
+  assert.equal(admissions, 0);
+});
+
+
+for (const conflict of [false, true]) {
+  test('required manual owner handles inherited configuration ' + (conflict ? 'conflict' : 'match'), t => {
+    const os = require('node:os'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-required-inherited-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const dotenvFile = path.join(dir, '.env');
+    fs.writeFileSync(dotenvFile, 'LUMINA_WRITER_LOCK_FILE=/fixture/owner.lock\nLUMINA_MANUAL_FEEDS_DIR=/fixture/feeds\n');
+    const reached = new Error('fixture snapshot reached'); let admissions = 0;
+    const h = appFixture('production', { dotenvFile,
+      extraEnv: { LUMINA_REQUIRE_MANUAL_OWNER: '1', LUMINA_WRITER_LOCK_FILE: conflict ? '/fixture/other.lock' : '/fixture/owner.lock',
+        LUMINA_MANUAL_FEEDS_DIR: '/fixture/feeds' },
+      writerOwner: () => { admissions++; }, snapshotLoader: () => { throw reached; } });
+    if (conflict) {
+      assert.throws(() => h.exports.createApplication(), /owner settings conflict/i);
+      assert.equal(admissions, 0);
+    } else {
+      assert.throws(() => h.exports.createApplication(), error => error === reached);
+      assert.equal(admissions, 1);
+    }
+  });
+}
+
+
+test('required manual owner refuses a missing real lock before snapshot', t => {
+  const os = require('node:os'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-required-real-lock-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const lock = path.join(dir, 'owner.lock'), feeds = path.join(dir, 'feeds');
+  const dotenvFile = path.join(dir, '.env');
+  fs.writeFileSync(dotenvFile, 'LUMINA_WRITER_LOCK_FILE=' + lock + '\nLUMINA_MANUAL_FEEDS_DIR=' + feeds + '\n');
+  const { acquireWriterOwnership } = require('./runtime/writerOwnership.js');
+  let reads = 0;
+  const h = appFixture('production', { dotenvFile, extraEnv: { LUMINA_REQUIRE_MANUAL_OWNER: '1' },
+    writerOwner: acquireWriterOwnership, snapshotLoader: () => { reads++; throw new Error('snapshot must remain unread'); } });
+  assert.throws(() => h.exports.createApplication(), error => error.code === 'ENOENT');
+  assert.equal(reads, 0);
+  assert.equal(fs.existsSync(lock), false);
+});
