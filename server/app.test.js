@@ -6518,7 +6518,7 @@ function nativeRequiredOwnerProbe(dotenvFile, inherited = {}, realOwner = false)
       app.createApplication();
       process.stdout.write('unexpected-success');
     } catch (error) {
-      if (error.code === 'ENOENT') process.stdout.write('missing-lock');
+      if (error.code === 'ENOENT' && error.path === path.join(path.dirname(dotenvFile), 'owner.lock')) process.stdout.write('missing-lock');
       else if (/invalid manual-feed owner requirement/i.test(error.message)) process.stdout.write('invalid');
       else if (error.message === 'fixture admitted') process.stdout.write('admitted');
       else { console.error(error); process.exitCode = 1; }
@@ -6547,3 +6547,18 @@ for (const [name, value, inherited, expected] of [
     assert.equal(result.stdout, expected);
   });
 }
+
+
+test('required manual owner refuses a missing real lock with a dotenv-only flag', t => {
+  const os = require('node:os'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-dotenv-required-lock-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const lock = path.join(dir, 'owner.lock'), dotenvFile = path.join(dir, '.env');
+  fs.writeFileSync(dotenvFile, 'LUMINA_REQUIRE_MANUAL_OWNER=1\nLUMINA_WRITER_LOCK_FILE=' + lock +
+    '\nLUMINA_MANUAL_FEEDS_DIR=' + path.join(dir, 'feeds') + '\n');
+  const result = nativeRequiredOwnerProbe(dotenvFile, {}, true);
+  assert.equal(result.error, undefined);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'missing-lock');
+  assert.equal(fs.existsSync(lock), false);
+});

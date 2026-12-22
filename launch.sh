@@ -34,7 +34,7 @@ if [[ -z "${LUMINA_MANUAL_FEEDS_DIR:-}" || -z "${LUMINA_WRITER_LOCK_FILE:-}" ]];
         echo "Set both manual-feed owner settings for a direct launch, or neither to use the service." >&2
         exit 1
       fi
-      if [[ -v LUMINA_REQUIRE_MANUAL_OWNER ]]; then
+      if [[ -n "${LUMINA_REQUIRE_MANUAL_OWNER+x}" ]]; then
         echo "Owner requirement cannot be passed through service start; configure it in the service." >&2
         exit 1
       fi
