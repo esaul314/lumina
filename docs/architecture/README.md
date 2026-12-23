@@ -35,6 +35,10 @@ they do not represent two concurrent backends. The container view is unchanged.
 Arrows describe runtime use/dependency, including injected callbacks; they are not
 all static imports. AR-1 removed a fallback static back-reference and AR-2 supplied its callback from the vision-job module; the unused fallback is subsequently retired in the current source.
 Views deliberately omit some startup wiring/read-model details for readability.
+The current-view boot caption still mentions a lazy default facade. The tracked
+application source now uses an explicit factory; its responsibilities still fit
+the same component. Neither view proves multi-instance isolation or that any
+particular installation runs this source.
 
 The TV and admin/remote are roles of ONE React bundle in different browsers.
 Browser-local timers, preload state and UI drafts are not duplicate durable domain
@@ -51,7 +55,7 @@ The historical audit found one strongly connected set: `app.js -> sockets.js -> 
 
 | Responsibility | Actual source and important qualification |
 | --- | --- |
-| Composition and startup | `server.js`, `server/app.js`: app imports 32 relative application modules; bare import defers app dependencies; createApplication assembles snapshot/state/adapters. Idempotent startServer acquires resources; retryable stopServer disposes timers/pollers/history/transport/tracked kiosk, and the native entrypoint owns process signals. |
+| Composition and startup | `server.js` is inert on import. When run directly it constructs an application through `server/app.js`'s exported `createApplication`, which loads adapters and may acquire the configured writer lock. `startServer` initiates listening and starts runtime work after the listener is ready; retryable `stopServer` disposes tracked resources and joins concurrent calls. The native entrypoint handles process signals. |
 | Transport | `server/routes.js`, `server/sockets.js`: durable command adapters plus deliberate source-local read/auth/media and telemetry endpoints. Photo-curation reads invoke an injected saved-collection reader; occurrence-curation routes invoke an injected workflow that reads persistence and commits before publishing state. |
 | Command/effect shell | `server/domain/dispatch.js` plus `snapshot.js` helpers `replaceCollections`, `applyDomainState`, `syncLegacySnapshot`: mutate caller-owned collections/legacy state, run ordered effects and emit events. Dispatch receives concrete collection/env writers through existing dependencies; it still mutates, awaits effects and emits. No direct I/O import does NOT make these helpers pure. |
 | Functional core | Reducers, selectors, deterministic policy/codecs and `snapshot.js` projections `buildDomainState`/`buildSnapshot`, NOT its mutable application helpers. Relative non-dispatch domain imports in this candidate stay in domain/utilities; this excludes built-in imports and is not a purity proof. For example, occurrenceCuration imports node:crypto and creates a process-local observation key at module load. Time/RNG defaults and caller callbacks require explicit deterministic inputs. |
@@ -68,9 +72,30 @@ The existing scanner's 13,393-line largest-file flag is the test runner.
 Its 22 state-path references include fixtures/pure modules, not 22 demonstrated
 shadow ledgers; its Python-only control-flow score does not analyze JavaScript.
 
-The app module now imports without loading adapters, opening history or scheduling resources. Explicit construction is still effectful: config/environment reads, snapshot normalization and source-adapter directory creation are deferred, not called pure. One lazy default facade preserves existing callers; separate factories are not qualified multi-instance hosting. Startup owns history/polling/listening. Stop attempts all owned teardown, joins concurrent calls and permits cleanup retries after errors. Disposal is terminal per constructed instance; a fresh constructor/native process is simpler than an in-process Socket.IO reattachment layer. Small in-memory handle sets/generation tokens prevent stale work; they are not persistent runtime ledgers. Previously dispatched adapter effects are not transactionally cancelled/rolled back; the native process/unit owns final interruption.
+The app module imports without loading adapters, opening history or scheduling
+resources. Explicit construction is still effectful: config/environment reads,
+snapshot normalization and source-adapter directory creation are deferred, not
+called pure. The module exports an explicit factory rather than a lazy default
+facade. Separate factory calls are not qualified multi-instance hosting;
+module-level state remains. Startup owns history/polling/listening. Stop attempts
+owned teardown, joins concurrent calls and permits cleanup retries after errors.
+An acquired writer lock remains held for the process lifetime and coordinates
+only cooperating writers using the same stable inode; it does not guarantee a
+restart handoff. Disposal is terminal per constructed instance; a fresh
+constructor/native process is simpler than an in-process Socket.IO reattachment
+layer. Small in-memory handle sets/generation tokens prevent stale work; they are
+not persistent runtime ledgers. Previously dispatched adapter effects are not
+transactionally cancelled/rolled back; the native process/unit owns final
+interruption.
 
 Concrete persistence is now supplied by composition, not hidden dispatcher imports. Writers/thenables finish before flags/later effects/events; callers await completed dispatch rather than rely on mid-flight microtiming. The dispatcher and snapshot application helpers remain effectful shells despite their domain paths and bounded import dependencies.
+
+The private-note owner is separate from playback state, not a universal privacy
+boundary. The public snapshot redacts known fields but can preserve unfiltered
+state and photo metadata. Ordinary pool export preserves saved metadata: opting
+out excludes the separate note section, not arbitrary metadata or image links.
+Explicit Gallery note search returns the normalized search query and match
+information to the requester. These source boundaries are not a whole-codebase privacy audit.
 
 Static acyclicity alone is insufficient: injected callbacks, mutation, ambient
 time/randomness and import-time effects require behavior tests and inspection.
