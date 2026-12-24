@@ -315,6 +315,14 @@ input/diff inspection. Record that mapping instead of silently editing history.
   handoff. The selected category and host/provider adapters remain injected.
   This is not a native service restart, crash or backup/restore, cross-writer
   safety, real provider recovery or physical playback.
+- `node --test --test-name-pattern='^mixed manual-feed exact create retry survives fresh app processes$' server/app.test.js`
+  exercises mixed-source create, a deliberately discarded successful response,
+  explicit identical retry with an injected unavailable Google owner, and cold
+  reopen across three orderly Linux processes using disposable JSON/SQLite and
+  the same cooperating lock. It verifies ordered membership, disabled playback,
+  conflict on changed requests and preserved local metadata. This simulates the
+  client discarding a response, not a real TCP loss, crash, provider, independent
+  writer, backup/restore or physical-client journey.
 - New modules need direct compiler coverage when the existing graph omits them.
   Distinguish new diagnostics from newly reachable existing/imported errors.
 - Review coherent risk/acceptance boundaries, not each commit. Passing checks
