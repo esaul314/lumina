@@ -102,12 +102,12 @@ const PHOTO_EDIT_COMMANDS = new Set(['rate-photo', 'set-photo-crop', 'set-photo-
 
 /**
  * Ordinary commands capture a snapshot before effects; callbacks and state-sync may
- * subsequently change the shell. A display intent returns only its effect result:
- * it never rebuilds unrelated feed state to manufacture a snapshot.
+ * subsequently change the shell. A display intent or private comment returns
+ * only its effect result; neither rebuilds unrelated feed state for a snapshot.
  * Reducer, snapshot and emitted photos preserve raw active URL values; dispatch
  * does not validate or serialize them before handing them to the emitter.
  *
- * @typedef {{ reducerResult: ReducerResult, snapshot: Snapshot, effectResults: EffectResult[], curation?: {url?:unknown,capability?:unknown,conflict?:unknown,editable?:unknown} } | { displayIntent: true, effectResults: EffectResult[] }} DispatchResult
+ * @typedef {{ reducerResult: ReducerResult, snapshot: Snapshot, effectResults: EffectResult[], curation?: {url?:unknown,capability?:unknown,conflict?:unknown,editable?:unknown} } | { displayIntent: true, effectResults: EffectResult[] } | { privateComment: true, effectResults: EffectResult[] }} DispatchResult
  */
 
 const callIfFunction = (handler, ...args) => (
@@ -400,6 +400,13 @@ function createDomainDispatcher({
   async function dispatchCommand(command, env = {}) {
     if (!command) {
       return null;
+    }
+
+    if (command.type === 'set-photo-comment' && command.payload) {
+      // ponytail: a private text effect does not need an unrelated playback snapshot.
+      /** @type {Effect} */
+      const effect = {type:'save-photo-comment', payload:command.payload};
+      return {privateComment:true, effectResults:await interpretEffects([effect])};
     }
 
     if (command.type === 'mark-photo-broken') callIfFunction(onBrokenPhotoReport, command.payload?.url);
