@@ -7313,3 +7313,49 @@ test('assembled API JSON failures stay generic and do not reach the default logg
   assert.equal(noteReads, 1);
   assert.deepEqual(await valid.json(), { format:'lumina-private-photo-notes-v1', entries:{} });
 });
+
+
+test('application shutdown requests bounded CPU policy drain from the kiosk owner', async () => {
+  const calls = [];
+  const kioskRuntime = { getRuntimeContext: () => ({}),
+    killKioskBrowser: (...args) => { calls.push(args); return Promise.resolve(true); } };
+  const h = appFixture('production', { kioskRuntime }), app = h.exports.createApplication();
+  await app.stopServer();
+  assert.deepEqual(calls, [[true, { awaitCpuPolicy: true }]]);
+});
+
+
+test('application shutdown waits for the real kiosk owner while other cleanup proceeds', async () => {
+  let release, kiosk, onExit;
+  const held = new Promise(resolve => { release = resolve; }), calls = [];
+  const { createKioskControlRuntime } = require('./runtime/kioskControl.js');
+  const h = appFixture('production', { kioskFactory: options => {
+    kiosk = createKioskControlRuntime({ ...options, isServerListening: () => true, log: quiet,
+      setCpuGovernor: profile => { calls.push(profile); return profile === 'schedutil' ? held : Promise.resolve(); },
+      launchChromiumKiosk: (_port, _mode, exit) => { onExit = exit; return { kill() { onExit(); return true; } }; } });
+    return kiosk;
+  } });
+  const app = h.exports.createApplication();
+  try {
+    app.startServer(); kiosk.launchKioskBrowser(true); await new Promise(setImmediate);
+    let settled = false;
+    const stopping = app.stopServer().then(() => { settled = true; });
+    await new Promise(setImmediate);
+    assert.deepEqual(calls, ['performance', 'schedutil']);
+    assert.equal(h.calls.includes('http.close'), true, 'other owned resources close while policy work is pending');
+    assert.equal(settled, false, 'native application teardown must await the bounded policy drain');
+    release(); await stopping;
+  } finally { release(); }
+});
+
+
+test('application shutdown reports a rejected CPU policy drain while closing other resources', async () => {
+  const failure = new Error('CPU policy drain timed out; work may still be running.');
+  const kioskRuntime = { getRuntimeContext: () => ({}), killKioskBrowser: () => Promise.reject(failure) };
+  const h = appFixture('production', { kioskRuntime }), app = h.exports.createApplication();
+  app.startServer();
+  await assert.rejects(app.stopServer(), error => error instanceof AggregateError && error.errors.includes(failure));
+  for (const name of ['idle.stop', 'pool.stop', 'sensor.stop', 'io.close', 'http.close']) {
+    assert.equal(h.calls.includes(name), true, name);
+  }
+});

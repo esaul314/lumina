@@ -6,6 +6,26 @@ replacement for the candidate-verification policy in CONVENTIONS.md. For a norma
 committed PR, the commit and its test/review results are usually enough; use this
 helper when uncommitted or isolated inputs need binding.
 
+## Terminal kiosk CPU-policy drain
+
+Ordinary kiosk dismissal and a later launch do not wait for CPU-policy work.
+During terminal application shutdown, after the owned kiosk closes, the same
+serialized policy owner is allowed up to five seconds to settle its latest work.
+A timeout is reported as incomplete cleanup; in-flight or queued work may still
+continue afterward. Even a settled queue does not prove the governor changed,
+and this deadline is not a whole-service shutdown guarantee. A failed kiosk
+close retains the existing ownership and failure behavior.
+
+Run the following with the normal isolated fixture setup:
+
+~~~sh
+node --test server/runtime/lifecycle.test.js server/services/system.kiosk.test.js server/app.test.js
+~~~
+
+The synthetic controls cover held operations, the real deadline and concurrent
+cleanup; they do not operate a real governor, prove the cause of a systemd
+warning, or test a physical display.
+
 ## Frontend-only publication
 
 For a reviewed frontend-only release, use the pinned Node runtime and run:

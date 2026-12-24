@@ -1215,3 +1215,103 @@ test('display intent invalidates an older idle poll across a complete kiosk cool
   assert.equal(await oldPoll, null, 'the display intent invalidates the old eligibility sample');
   assert.equal(exits.length, 3);
 });
+
+
+test('terminal CPU policy drain waits for an already-pending restore without delaying ordinary off', async () => {
+  const restore = deferred(), calls = []; let onExit;
+  const kiosk = createKioskControlRuntime({ state: {}, getPort: () => 0, isServerListening: () => true, log: quiet,
+    setCpuGovernor: profile => { calls.push(profile); return profile === 'schedutil' ? restore.promise : Promise.resolve(); },
+    launchChromiumKiosk: (_p, _m, exit) => { onExit = exit; return { kill() { onExit(); return true; } }; } });
+  try {
+    kiosk.launchKioskBrowser(true); await flush();
+    assert.equal(await kiosk.killKioskBrowser(true), true);
+    await flush();
+    assert.deepEqual(calls, ['performance', 'schedutil']);
+    let settled = false;
+    const stopping = Promise.resolve(kiosk.killKioskBrowser(true, { awaitCpuPolicy: true })).then(value => { settled = true; return value; });
+    await flush();
+    assert.equal(settled, false, 'terminal shutdown must wait for the existing policy operation');
+    restore.resolve();
+    assert.equal(await stopping, false);
+  } finally { restore.resolve(); }
+});
+
+test('terminal CPU policy drain follows a held performance request through the latest restore', async () => {
+  const performance = deferred(), restore = deferred(), calls = []; let onExit;
+  const kiosk = createKioskControlRuntime({ state: {}, getPort: () => 0, isServerListening: () => true, log: quiet,
+    setCpuGovernor: profile => { calls.push(profile); return profile === 'performance' ? performance.promise : restore.promise; },
+    launchChromiumKiosk: (_p, _m, exit) => { onExit = exit; return { kill() { onExit(); return true; } }; } });
+  try {
+    kiosk.launchKioskBrowser(true); await flush();
+    let settled = false;
+    const stopping = Promise.resolve(kiosk.killKioskBrowser(true, { awaitCpuPolicy: true })).then(value => { settled = true; return value; });
+    await flush();
+    assert.equal(settled, false, 'terminal shutdown must not outrun the held performance operation');
+    performance.resolve(); await flush();
+    assert.deepEqual(calls, ['performance', 'schedutil']);
+    assert.equal(settled, false, 'terminal shutdown must also await the subsequent restore');
+    restore.resolve();
+    assert.equal(await stopping, true);
+  } finally { performance.resolve(); restore.resolve(); }
+});
+
+test('terminal CPU policy drain times out explicitly and clears its timer', async () => {
+  const restore = deferred(), timers = clock(); let onExit;
+  const kiosk = createKioskControlRuntime({ state: {}, getPort: () => 0, isServerListening: () => true, log: quiet,
+    setTimeoutImpl: timers.set, clearTimeoutImpl: timers.clear, cpuDrainTimeoutMs: 25,
+    setCpuGovernor: profile => profile === 'schedutil' ? restore.promise : Promise.resolve(),
+    launchChromiumKiosk: (_p, _m, exit) => { onExit = exit; return { kill() { onExit(); return true; } }; } });
+  try {
+    kiosk.launchKioskBrowser(true); await flush();
+    const stopping = Promise.resolve(kiosk.killKioskBrowser(true, { awaitCpuPolicy: true }));
+    await flush();
+    assert.equal(timers.callbacks.length, 2, 'the terminal drain owns a deadline after kiosk close');
+    timers.callbacks[1]();
+    await assert.rejects(stopping, /CPU policy.*timed out/i);
+    assert.equal(timers.cleared.has(1), true);
+    assert.equal(kiosk.isBrowserRunning(), false);
+  } finally { restore.resolve(); }
+});
+
+test('terminal CPU policy drain with no pending work creates no deadline', async () => {
+  const timers = clock();
+  const kiosk = createKioskControlRuntime({ state: {}, getPort: () => 0, isServerListening: () => true, log: quiet,
+    setTimeoutImpl: timers.set, clearTimeoutImpl: timers.clear, setCpuGovernor: async () => {} });
+  assert.equal(await kiosk.killKioskBrowser(true, { awaitCpuPolicy: true }), false);
+  assert.deepEqual(timers.callbacks, []);
+});
+
+
+test('terminal CPU policy drain preserves a failed kiosk stop without starting restoration', async () => {
+  const timers = clock(), calls = []; let onExit;
+  const kiosk = createKioskControlRuntime({ state: {}, getPort: () => 0, isServerListening: () => true, log: quiet,
+    setTimeoutImpl: timers.set, clearTimeoutImpl: timers.clear,
+    setCpuGovernor: profile => { calls.push(profile); return Promise.resolve(); },
+    launchChromiumKiosk: (_p, _m, exit) => { onExit = exit; return { kill() { return false; } }; } });
+  kiosk.launchKioskBrowser(true); await flush();
+  await assert.rejects(kiosk.killKioskBrowser(true, { awaitCpuPolicy: true }), /termination was not confirmed/);
+  assert.equal(kiosk.isBrowserRunning(), true);
+  assert.deepEqual(calls, ['performance']);
+  assert.equal(timers.callbacks.length, 1, 'failed child termination must not start a policy-drain deadline');
+  assert.equal(timers.cleared.has(0), true);
+  onExit(); await flush();
+});
+
+test('terminal CPU policy drain uses a real bounded deadline without cancelling the held operation', async () => {
+  const restore = deferred(), calls = []; let onExit, restored = false;
+  const kiosk = createKioskControlRuntime({ state: {}, getPort: () => 0, isServerListening: () => true, log: quiet,
+    cpuDrainTimeoutMs: 30,
+    setCpuGovernor: async profile => { calls.push(profile); if (profile === 'schedutil') { await restore.promise; restored = true; } },
+    launchChromiumKiosk: (_p, _m, exit) => { onExit = exit; return { kill() { onExit(); return true; } }; } });
+  try {
+    kiosk.launchKioskBrowser(true); await flush();
+    const started = performance.now();
+    await assert.rejects(kiosk.killKioskBrowser(true, { awaitCpuPolicy: true }), /CPU policy.*timed out/i);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed >= 20 && elapsed < 2000, 'real deadline elapsed ' + elapsed + 'ms');
+    assert.deepEqual(calls, ['performance', 'schedutil']);
+    assert.equal(restored, false, 'timeout must not pretend the underlying operation completed');
+    restore.resolve(); await flush();
+    assert.equal(restored, true, 'timeout does not cancel the underlying operation');
+  } finally { restore.resolve(); }
+});
