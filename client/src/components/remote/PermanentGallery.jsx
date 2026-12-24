@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { permanentGalleryRequest, readPermanentGallery, readGalleryQuery, readGallerySelectionPreview, galleryThumbnailUrl, localGoogleThumbnailPath, galleryWallhavenPageUrl, emptyGallerySelection, updateGallerySelection, isOtherGalleryObservation, GALLERY_SELECTION_LIMIT, findCurationEntry, readCurationResult } from '../../state/permanentGallery.js';
+import { permanentGalleryRequest, readPermanentGallery, readGalleryQuery, readGallerySelectionPreview, galleryThumbnailUrl, localGoogleThumbnailPath, galleryWallhavenPageUrl, emptyGallerySelection, updateGallerySelection, isOtherGalleryObservation, galleryObservationSourceLabel, GALLERY_SELECTION_LIMIT, findCurationEntry, readCurationResult } from '../../state/permanentGallery.js';
 import './permanentGallery.css';
 import PhotoCommentEditor from './PhotoCommentEditor';
 import PhotoCurationEditor from './PhotoCurationEditor';
@@ -786,7 +786,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
         <ol className="gallery-selection-review" aria-label="Selected observations">
           {selection.items.map((photo, index) => <li key={photo.url}>
             <p>{photo.title}</p>
-            <small>{photo.observedScope}</small>
+            <small>{galleryObservationSourceLabel(photo)}</small>
             <details><summary>Saved details</summary>
               <small>Pool: {photo.pool} · {photo.author || 'Attribution unavailable'} · Saved score: {photo.scoreState === 'scored' ? photo.savedScore : photo.scoreState ?? 'unknown'} · Membership: {photo.membership ?? 'unknown'}{photo.exclusions.length > 0 && ` · ${photo.exclusions.join(' · ')}`}</small>
             </details>

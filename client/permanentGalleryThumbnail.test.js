@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { galleryThumbnailUrl, localGoogleThumbnailPath, galleryWallhavenPageUrl, emptyGallerySelection, updateGallerySelection, isOtherGalleryObservation, readGalleryQuery, permanentGalleryRequest } from './src/state/permanentGallery.js';
+import { galleryThumbnailUrl, localGoogleThumbnailPath, galleryWallhavenPageUrl, emptyGallerySelection, updateGallerySelection, isOtherGalleryObservation, galleryObservationSourceLabel, readGalleryQuery, permanentGalleryRequest } from './src/state/permanentGallery.js';
 
 test('thumbnail projection changes only the known Unsplash display variant', () => {
   const base = 'https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?q=80&w=2560&auto=format&fit=crop';
@@ -79,6 +79,21 @@ test('selection warns when the source changes within the same combined view', ()
   assert.equal(selection.items[0].observedScopeId,'local:Scenic','the original observation is not silently changed');
   assert.equal(reselected.items[0].observedScopeId,'google-cache');
   assert.equal(isOtherGalleryObservation(reselected.items[0],google,'all-saved'),false);
+});
+
+test('combined-view source captions use the retained source and pool pair', () => {
+  const selected={observedViewScopeId:'all-saved',observedScope:'All saved sources',pool:'Google Photos'};
+  assert.equal(galleryObservationSourceLabel({...selected,observedScopeId:'local:Google Photos'}),'Google Photos · local pool');
+  assert.equal(galleryObservationSourceLabel({...selected,observedScopeId:'google-cache'}),'Google Photos · retained cache');
+  assert.equal(galleryObservationSourceLabel({...selected,observedScopeId:'local:Other'}),'Source not identified');
+  assert.equal(galleryObservationSourceLabel({...selected,observedScopeId:'google-cache',pool:'Other'}),'Source not identified');
+  assert.equal(galleryObservationSourceLabel({...selected,observedScopeId:undefined}),'Source not identified');
+  assert.equal(galleryObservationSourceLabel({...selected,pool:'',observedScopeId:'local:'}),'Source not identified');
+  assert.equal(galleryObservationSourceLabel({...selected,pool:'  ',observedScopeId:'local:  '}),'Source not identified');
+  assert.equal(galleryObservationSourceLabel({...selected,pool:undefined,observedScopeId:'google-cache'}),'Source not identified');
+  const pool='Café / Gallery · 2';
+  assert.equal(galleryObservationSourceLabel({...selected,pool,observedScopeId:'local:'+pool}),pool+' · local pool');
+  assert.equal(galleryObservationSourceLabel({...selected,observedViewScopeId:undefined,observedScope:'My saved feed'}),'My saved feed');
 });
 
 test('local Google thumbnail checks never fall back to an external or media URL', () => {
