@@ -721,3 +721,55 @@ test('private key scanner agrees with the parser tree on varied synthetic docume
     assert.equal(actual,expected,'synthetic document ' + index + ': ' + raw);
   }
 });
+
+
+test('private scanner skips quoted tokens instead of decoding them in the scanner', () => {
+  const {compileFunction} = require('node:vm');
+  const {createRequire} = require('node:module');
+  const filename = require.resolve('../config/collectionsCodec.js');
+  const localRequire = createRequire(filename), parser = localRequire('jsonc-parser');
+  const module = {exports:{}};
+  const guardedScanner = (text,...args) => {
+    const scanner = parser.createScanner(text,...args);
+    return {...scanner,scan() {
+      assert.notEqual(text.charCodeAt(scanner.getPosition()),0x22,'quoted tokens must not be decoded by the scanner');
+      return scanner.scan();
+    }};
+  };
+  compileFunction(fs.readFileSync(filename,'utf8'),['require','module','exports'],{filename})(
+    name => name === 'jsonc-parser' ? {...parser,createScanner:guardedScanner} : localRequire(name),
+    module, module.exports
+  );
+  const raw = '{"feeds":{},"opaque":"' + 'x'.repeat(3000) + '","privatePhotoComments":{"version":1,"entries":{"url:fixture":"Known"}}}';
+  assert.equal(module.exports.readPrivateCommentSnapshot(Buffer.from(raw)).privatePhotoComments.entries['url:fixture'],'Known');
+});
+
+test('private review reads near-limit escaped opaque strings without rewriting', () => fixture(({jsonPath,store}) => {
+  const prefix = '{"feeds":{},"opaque":"', suffix = '","privatePhotoComments":{"version":1,"entries":{"url:fixture":"Known"}}}';
+  const repeat = Math.floor((8 * 1024 * 1024 - Buffer.byteLength(prefix + suffix) - 1) / 2);
+  const raw = prefix + '\\n'.repeat(repeat) + suffix;
+  assert.ok(Buffer.byteLength(raw) < 8 * 1024 * 1024);
+  fs.writeFileSync(jsonPath,raw);
+  assert.equal(store.readForReview({url:'fixture'}).comment,'Known');
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),raw);
+}));
+
+test('private string boundaries respect consecutive backslash parity', () => {
+  const {readPrivateCommentSnapshot} = require('../config/collectionsCodec.js');
+  for (const value of ['"', '\\"', '\\\\"', '\\\\\\"', 'ends\\', 'colon: " and braces {}']) {
+    const snapshot = {feeds:{},privatePhotoComments:{version:1,entries:{'url:fixture':value}}};
+    const raw = ' ' + JSON.stringify(snapshot);
+    assert.deepEqual(readPrivateCommentSnapshot(Buffer.from(raw)),snapshot);
+  }
+});
+
+
+test('escaped quoted private keys compare after decoding across slash parities', () => {
+  const {readPrivateCommentSnapshot} = require('../config/collectionsCodec.js');
+  for (let count = 0; count < 20; count++) {
+    const key = 'url:fixture' + '\\'.repeat(count) + '"tail';
+    const first = JSON.stringify(key), second = first.replace('"url:','"\\u0075rl:');
+    const raw = '{"privatePhotoComments":{"version":1,"entries":{' + first + ':"First",' + second + ':"Last"}}}';
+    assert.throws(() => readPrivateCommentSnapshot(Buffer.from(raw)),/unavailable/,'slash count ' + count);
+  }
+});

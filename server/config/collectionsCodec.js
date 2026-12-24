@@ -583,18 +583,42 @@ function hasDistinctPrivateCommentKeys(text) {
   // Only private objects need key sets; arrays and unrelated nesting need a depth.
   /** @type {(null|string|Set<string>)[]} */ const privateKeys = [];
   let depth = 0, privateDepth = 0, rootKey = '', property = '', seenOwner = false;
-  while (true) {
-    let position = scanner.getPosition();
+  /** @param {number} position */
+  const skipWhitespace = position => {
     let code = text.charCodeAt(position);
     while (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) {
       code = text.charCodeAt(++position);
+    }
+    return position;
+  };
+  /** @param {number} start */
+  const closingQuote = start => {
+    let end = text.indexOf('"', start + 1);
+    while (end !== -1) {
+      let previous = end - 1;
+      while (previous > start && text.charCodeAt(previous) === 0x5c) previous--;
+      if ((end - previous - 1) % 2 === 0) return end;
+      end = text.indexOf('"', end + 1);
+    }
+    return -1;
+  };
+  while (true) {
+    const position = skipWhitespace(scanner.getPosition());
+    if (text.charCodeAt(position) === 0x22) {
+      // Native JSON.parse already validated syntax; avoid decoding unneeded values.
+      const end = closingQuote(position);
+      if (end < 0) return false;
+      if (text.charCodeAt(skipWhitespace(end + 1)) === 0x3a && (depth === 1 || privateDepth)) {
+        property = JSON.parse(text.slice(position, end + 1));
+      }
+      scanner.setPosition(end + 1);
+      continue;
     }
     if (position !== scanner.getPosition()) scanner.setPosition(position);
     const token = scanner.scan();
     if (token === SyntaxKind.EOF) break;
     if (scanner.getTokenError() !== ScanError.None) return false;
-    if (token === SyntaxKind.StringLiteral && (depth === 1 || privateDepth)) property = scanner.getTokenValue();
-    else if (token === SyntaxKind.ColonToken) {
+    if (token === SyntaxKind.ColonToken) {
       if (depth === 1) {
         if (property === 'privatePhotoComments' && seenOwner) return false;
         if (property === 'privatePhotoComments') seenOwner = true;
