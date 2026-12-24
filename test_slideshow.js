@@ -6976,6 +6976,59 @@ const unavailableSavedFeedCase = ['unavailable saved feed explains how to check 
 
 const galleryCases = [
   unavailableSavedFeedCase,
+  ['all-saved source change keeps selected observation explicit', async ({page,fixture}) => {
+    const remote=await page.context().newPage(), writes=[];
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library',{exact:true}).selectOption('all-saved');
+      const local=gallery.getByRole('checkbox',{name:'Select Local fixture',exact:true});
+      await local.check();
+      remote.on('request',request=>{
+        const pathname=new URL(request.url()).pathname;
+        if (!['GET','HEAD'].includes(request.method()) && !pathname.startsWith('/socket.io/')) writes.push(request.method()+' '+pathname);
+      });
+      const saved=fixture.readRawPersistedFixture();
+      await gallery.getByText('More options',{exact:true}).click();
+      const refresh=gallery.getByRole('button',{name:'Refresh collection',exact:true});
+      fixture.collections.Fixture[0].title='Local fixture refreshed';
+      await refresh.click();
+      const sameSource=gallery.getByRole('checkbox',{name:'Select Local fixture refreshed',exact:true});
+      await expect(sameSource).toBeEnabled();
+      await expect(sameSource).toBeChecked();
+      await expect(sameSource).not.toHaveAccessibleDescription(/same URL/i);
+
+      // Replace only the synthetic in-memory owner; the saved fixture is untouched.
+      fixture.collections.Fixture=[];
+      await refresh.click();
+      const current=gallery.getByRole('checkbox',{name:'Select Google fixture',exact:true});
+      await expect(current).toBeEnabled();
+      await expect(current).toBeChecked();
+      await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+      await expect(gallery.getByRole('list',{name:'Selected observations'})).toContainText('Local fixture');
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      await expect(current).toHaveAccessibleDescription(/Selected from Fixture.*local pool.*same URL.*uncheck.*select again/i);
+      await expect(gallery.locator('.gallery-selection')).toContainText('different library or source');
+      const blankSource=async route=>{
+        const response=await route.fetch(),body=await response.json();
+        body.scopes=body.scopes.map(scope=>scope.id==='local:Fixture'?{...scope,label:'   '}:scope);
+        await route.fulfill({response,json:body});
+      };
+      await remote.route('**/api/admin/permanent-gallery?*',blankSource);
+      await refresh.click();
+      await expect(current).toHaveAccessibleDescription(/Selected from All saved sources.*same URL/i);
+      await remote.unroute('**/api/admin/permanent-gallery?*',blankSource);
+      await current.uncheck();await current.check();
+      await expect(current).not.toHaveAccessibleDescription(/same URL/i);
+      await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+      await expect(gallery.getByRole('list',{name:'Selected observations'})).toContainText('Google fixture');
+      assert.equal(fixture.readRawPersistedFixture(),saved);
+      assert.deepEqual(writes,[]);
+    } finally {await remote.close();}
+  }, [{...photo('same-owner-url'),title:'Local fixture',loved:true}],
+  {googlePhotos:[{...photo('same-owner-url'),title:'Google fixture',source:'google_photos'}]}],
   ['Google missing-local view avoids automatic image fetch and exposes date clues', async ({ page, fixture }) => {
     const remote = await page.context().newPage(); let mediaRequests = 0, mediaMode = 'fail';
     const dayRequests=[];
@@ -17437,7 +17490,11 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_POLISH==='1'){await runIndoorPolish(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_REFRESH==='1'){await runIndoorRefresh(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SPARKLINE==='1'){await runIndoorSparkline(browser);return;}
-    if(process.env.LUMINA_TEST_ONLY_SELECTION==='1'){await runSelectionGallery(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_SELECTION==='1'){
+      await runSelectionGallery(browser);
+      const [name,run,photos,options]=galleryCases.find(([label])=>label==='all-saved source change keeps selected observation explicit');
+      await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);return;
+    }
     if(process.env.LUMINA_TEST_ONLY_CURATION==='1'){await runCurationGallery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_ORIENTATION==='1'){await runGalleryOrientation(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_ADDED==='1'){await runGalleryAddedSort(browser);return;}

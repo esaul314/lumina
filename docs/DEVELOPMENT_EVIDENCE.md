@@ -24,6 +24,20 @@ It retains prior assets; newly added assets may also remain after a failed switc
 The backend is not restarted. Temporary files are cleaned on ordinary exit; SIGKILL
 can leave them behind. The directory lock coordinates cooperating publishers only.
 
+## Gallery selected-source cue
+
+A temporary selection retains its original source observation. If a card with
+the same URL later represents a different source in the combined all-saved
+view, Gallery shows the existing explicit uncheck/reselect hint; it does not
+infer image identity or change the selected source automatically.
+
+Run `node --test client/permanentGalleryThumbnail.test.js` and the isolated
+`LUMINA_TEST_ONLY_SELECTION=1` browser journey. The journey checks both
+cross-library and same-view source changes with synthetic observations. After
+the initial selection it checks for unchanged fixture-file bytes and no
+non-Socket.IO HTTP mutations; it does not establish absence of socket mutations,
+real-provider behavior or physical-device behavior.
+
 ## Batch Undo outcome snapshots
 
 During or after a session-only batch Undo, the curator can explicitly download a
