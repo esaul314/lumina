@@ -419,6 +419,8 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
     get reportedViewport() { return reportedViewport; },
     saveLegacy: () => writerModule.exports.saveCuratedCollections(collections, state), readPersisted: () => JSON.parse(fs.readFileSync(commentPath, 'utf8')),
     writePersistedFixture: value => fs.writeFileSync(commentPath, JSON.stringify(value)),
+    readRawPersistedFixture: () => fs.readFileSync(commentPath, 'utf8'),
+    writeRawPersistedFixture: value => fs.writeFileSync(commentPath, value),
     readPersistedWidgets: () => fixtureCodec.loadCollectionsSnapshot({ jsonPath: commentPath,
       defaultCollections: {}, defaultState: {}, buildFeedConfigsFromKeywords: () => ({}) }).persistedState.widgets,
     readPersistedPolicy: () => fixtureCodec.loadCollectionsSnapshot({ jsonPath: commentPath,
@@ -2134,6 +2136,69 @@ const savedNoteNavigationCase = async ({ page, fixture }) => {
   } finally { if (release) release(); await remote.close(); }
 };
 const commentCases = [
+  ['ambiguous note owner retains a draft across Direct and Gallery', async ({ page, fixture }) => {
+    const remote = await page.context().newPage();
+    let saveRequests = 0;
+    remote.on('request', request => {
+      if (request.method() === 'PUT' && new URL(request.url()).pathname === '/api/admin/photo-comment') saveRequests++;
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await openComment(remote);
+      const direct = remote.getByRole('region', { name: 'Private photo comment', exact: true });
+      const directText = direct.getByRole('textbox', { name: 'Private photo comment', exact: true });
+      await expect(directText).toBeEnabled();
+      const draft = 'A retained fixture draft';
+      await directText.fill(draft);
+      const original = fixture.readRawPersistedFixture();
+      const key = 'url:' + fixture.collections.Fixture[0].url;
+      const owner = value => '"privatePhotoComments":' + JSON.stringify({version:1,entries:{[key]:value}});
+      const ambiguous = original.slice(0,-1) + ',' + owner('FIRST_PRIVATE_SENTINEL') + ',' + owner('LAST_PRIVATE_SENTINEL') + '}';
+      fixture.writeRawPersistedFixture(ambiguous);
+      const [failedSave] = await Promise.all([
+        remote.waitForResponse(response => new URL(response.url()).pathname === '/api/admin/photo-comment' && response.request().method() === 'PUT'),
+        direct.getByRole('button', {name:'Save comment',exact:true}).click()
+      ]);
+      assert.equal(failedSave.status(),500);
+      assert.match(failedSave.headers()['cache-control'] || '',/no-store/);
+      assert.doesNotMatch(await failedSave.text(),/FIRST_PRIVATE_SENTINEL|LAST_PRIVATE_SENTINEL/);
+      await expect(direct.getByRole('status')).toHaveText('Comment save not confirmed');
+      await expect(directText).toHaveValue(draft);
+      assert.equal(fixture.readRawPersistedFixture(),ambiguous);
+      assert.equal(saveRequests,1,'the failed save is not automatically replayed');
+
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery = remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      const [failedRead] = await Promise.all([
+        remote.waitForResponse(response => new URL(response.url()).pathname === '/api/admin/photo-comment' && response.request().method() === 'GET'),
+        gallery.getByRole('button',{name:'Open a',exact:true}).click()
+      ]);
+      assert.equal(failedRead.status(),500);
+      assert.match(failedRead.headers()['cache-control'] || '',/no-store/);
+      assert.doesNotMatch(await failedRead.text(),/FIRST_PRIVATE_SENTINEL|LAST_PRIVATE_SENTINEL/);
+      const dialog = remote.getByRole('dialog',{name:'Collection image inspector'});
+      const editor = dialog.getByRole('region',{name:'Private photo comment',exact:true});
+      const text = editor.getByRole('textbox',{name:'Private photo comment',exact:true});
+      await expect(editor.getByRole('status')).toHaveText('Unable to load comment');
+      if (!await editor.locator('details').evaluate(element => element.open)) await editor.locator('summary').click();
+      await expect(text).toBeVisible();
+      await expect(text).toHaveValue(draft);
+      await expect(editor.getByRole('button',{name:'Save comment',exact:true})).toBeDisabled();
+      assert.equal(fixture.readRawPersistedFixture(),ambiguous);
+      assert.equal(saveRequests,1,'navigating and rereading do not retry the save');
+
+      fixture.writeRawPersistedFixture(original);
+      await editor.getByRole('button',{name:'Retry loading comment',exact:true}).click();
+      await expect(editor.getByRole('status')).toHaveText('Unsaved comment');
+      await expect(text).toHaveValue(draft);
+      await editor.getByRole('button',{name:'Save comment',exact:true}).click();
+      await expect(editor.getByRole('status')).toHaveText('Comment saved');
+      assert.equal(saveRequests,2,'only the deliberate retry sends another save');
+      assert.equal(fixture.commentStore.read(fixture.collections.Fixture[0]).comment,draft);
+    } finally { await remote.close(); }
+  }],
   ['saved-note review refuses failed, malformed and oversized responses', savedNoteFailuresCase],
   ['saved-note review discards delayed results on photo navigation', savedNoteNavigationCase, portraitPhotos().filter(row => !row.url.includes('broken'))],
   ['explicit saved-note review copies only to an empty draft', savedNoteRecoveryCase],
