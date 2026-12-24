@@ -76,7 +76,12 @@ body:has(.permanent-gallery-dialog[open]) { overflow: hidden; }
 .permanent-gallery-expanded nav > button:first-child { grid-column: 1; }
 .permanent-gallery-expanded nav .gallery-image-position { margin: 0; text-align: right; font-size: .85rem; }
 @media (min-width: 600px) { .permanent-gallery-expanded nav { grid-template-columns: auto 1fr auto auto; } }
-@media (max-height: 400px) { .permanent-gallery-expanded { padding: 8px; } .permanent-gallery-expanded > small { display: none; } }
+@media (max-height: 400px) {
+  /* Let the controls scroll away so the image remains visible in a short viewport. */
+  .permanent-gallery-expanded { padding: 8px; overflow-y: auto; }
+  .gallery-detail-content { flex: 1 0 auto; overflow: visible; }
+  .permanent-gallery-expanded > small { display: none; }
+}
 .permanent-gallery-expanded button { padding: 8px; }
 .permanent-gallery-expanded > small { flex-shrink: 0; }
 .gallery-attribution { color: #d7e7ef; }
