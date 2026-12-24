@@ -521,8 +521,10 @@ const initializeManualFeedStore = db => {
 const openPrivateManualFeedStore = (directory, {existingOnly = false} = {}) => {
   if (typeof existingOnly !== 'boolean' || typeof directory !== 'string' || !path.isAbsolute(directory)) throw new Error('Unsafe manual feed directory.');
   const root = fs.lstatSync(directory), uid = process.getuid?.();
-  if (!root.isDirectory() || root.isSymbolicLink() || typeof uid !== 'number'
-    || root.uid !== uid || (root.mode & 0o777) !== 0o700) throw new Error('Unsafe manual feed directory.');
+  /** @param {import('node:fs').Stats} stat */
+  const safeDirectory = stat => stat.isDirectory() && !stat.isSymbolicLink() && typeof uid === 'number'
+    && stat.uid === uid && (stat.mode & 0o777) === 0o700;
+  if (!safeDirectory(root)) throw new Error('Unsafe manual feed directory.');
   const file = path.join(directory, 'manual-feeds.sqlite3');
   /** @param {import('node:fs').Stats} stat */
   const safeFile = stat => stat.isFile() && stat.nlink === 1 && stat.uid === uid && (stat.mode & 0o077) === 0;
@@ -565,7 +567,20 @@ const openPrivateManualFeedStore = (directory, {existingOnly = false} = {}) => {
     sidecars.forEach(checkOptional);
     const ownedDatabase = database, ownedDescriptor = descriptor;
     let closed = false;
-    return { ...store, close: () => {
+    const assertCurrentFile = () => {
+      try {
+        if (closed) throw new Error('Closed.');
+        const parent = fs.lstatSync(directory), held = fs.fstatSync(ownedDescriptor), visible = fs.lstatSync(file);
+        if (!safeDirectory(parent) || parent.dev !== root.dev || parent.ino !== root.ino
+          || !safeFile(held) || !safeFile(visible) || held.dev !== opened.dev || held.ino !== opened.ino
+          || visible.dev !== opened.dev || visible.ino !== opened.ino) throw new Error('Changed.');
+      } catch { throw new Error('Manual feed owner unavailable.'); }
+    };
+    /** @param {(...args:any[]) => any} operation @returns {(...args:any[]) => any} */
+    const withCurrentFile = operation => (...args) => { assertCurrentFile(); return operation(...args); };
+    const guarded = /** @type {typeof store} */ (Object.fromEntries(
+      Object.entries(store).map(([name,operation]) => [name,withCurrentFile(operation)])));
+    return { ...guarded, close: () => {
       if (closed) return;
       closed = true;
       try { ownedDatabase.close(); } finally { fs.closeSync(ownedDescriptor); }
