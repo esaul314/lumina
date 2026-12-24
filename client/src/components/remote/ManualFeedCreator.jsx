@@ -119,7 +119,7 @@ const validMovePosition = ({position,from,total}) => {
   return Number.isSafeInteger(value) && value >= 1 && value <= total && value !== from;
 };
 
-function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, onObserved, onRenamed, onDeleted, onDuplicate, duplicateLocked, refresh, catalogRequest, catalogRevision, items, eligible, addEligible, localEligible, batchEligible, active, currentKey, selectionEpoch, localChoiceRef }) {
+function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, onObserved, onRenamed, onDeleted, onDeletionUnconfirmed, beginDeletion, endDeletion, onDuplicate, duplicateLocked, refresh, catalogRequest, catalogRevision, items, eligible, addEligible, localEligible, batchEligible, active, currentKey, selectionEpoch, localChoiceRef }) {
   const [status, setStatus] = useState('');
   const [showCacheCheck, setShowCacheCheck] = useState(false);
   const [referenceIssues, setReferenceIssues] = useState(null);
@@ -223,6 +223,11 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     } catch { setStatus('Feed could not be reviewed. Refresh and try again.'); }
   });
   const deleteFeed = () => perform(async () => {
+    if (!beginDeletion(feed.id)) {
+      setDeleteRevision(null);
+      setStatus('A deletion for this feed is already awaiting confirmation. Wait before trying again.');
+      return;
+    }
     try {
       const result = await request(path, {method:'DELETE',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({expectedRevision:deleteRevision})});
@@ -232,8 +237,9 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     } catch {
       setDeleteRevision(null);
       setStatus('Deletion not confirmed. Choose a different restart category, then refresh and review before trying again.');
+      onDeletionUnconfirmed(feed);
       await refresh();
-    }
+    } finally { endDeletion(feed.id); }
   });
   const reviewMembership = mode => perform(async () => {
     const key = selectionKey(items), actionEpoch = reviewEpoch.current, selectionGeneration=selectionEpoch.current;
@@ -778,8 +784,9 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
 export default function ManualFeedCreator({ items, active = true, selectedCategories = [], onPlayManual, onStopManual, fallbackCategory, onCatalogRefresh }) {
   const [catalog, setCatalog] = useState(null);
   const [catalogError, setCatalogError] = useState(false);
+  const [deletionNotices, setDeletionNotices] = useState({items:[], overflow:false});
   const [catalogRevision, setCatalogRevision] = useState(0);
-  const catalogRequest = useRef(0);
+  const catalogRequest = useRef(0), pendingDeletions = useRef(new Set()), savedFeedsSummary = useRef(null);
   const [name, setName] = useState('');
   const [state, setState] = useState({ kind: 'idle' });
   const [retryNotice, setRetryNotice] = useState('');
@@ -853,8 +860,25 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
   const onRenamed = (id, name) => setCatalog(current => current && ({ ...current,
     feeds: current.feeds.map(feed => feed.id === id ? { ...feed, name } : feed) }));
 
-  const onDeleted = id => setCatalog(current => current && ({ ...current,
-    feeds: current.feeds.filter(feed => feed.id !== id) }));
+  const beginDeletion = id => {
+    if (pendingDeletions.current.has(id)) return false;
+    pendingDeletions.current.add(id); return true;
+  };
+  const endDeletion = id => pendingDeletions.current.delete(id);
+  const rememberDeletion = ({id,name}) => setDeletionNotices(current => {
+    const others = current.items.filter(item => item.id !== id);
+    return {items:[...others.slice(-199),{id,name}], overflow:current.overflow || others.length >= 200};
+  });
+  const dismissDeletion = id => setDeletionNotices(current => ({
+    ...current, items:current.items.filter(item => item.id !== id)
+  }));
+  const focusSavedFeeds = event => {
+    if (document.activeElement === event.currentTarget) savedFeedsSummary.current?.focus();
+  };
+  const onDeleted = id => {
+    dismissDeletion(id);
+    setCatalog(current => current && ({ ...current, feeds:current.feeds.filter(feed => feed.id !== id) }));
+  };
 
   const googleEligible = items.length > 0 && items.length <= 200 && items.every(item => validSelectionScope(item.observedScopeId));
   const localEligible = items.length === 1 && isLocalScope(items[0].observedScopeId);
@@ -1060,14 +1084,22 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
     <p>Permanent photos are protected from normal age and size retention. Neither protection prevents explicit removal or unavailable sources. If references or the local source cannot be checked safely, a crawl may stop; review saved feeds before retrying. After a rollback, refresh this page: an older backend may use earlier cleanup rules even if this page remains open. Google cache cleanup does not delete the original Google photo.</p>
     {localEligible && <p>Adding a local photo may add a persistent reference even if you discard the preview. Removing or reordering a reference does not assign one or delete the photo.</p>}
     {preparesLocal && !localEligible && <p>Preparing photos may assign persistent references; some references may already have been saved even if you discard or retry. Photos are not deleted.</p>}
-    <details><summary>Saved manual feeds</summary>
+    {deletionNotices.items.map(({id,name}) => <div key={id}>
+      <p role="status">Deletion of “{name}” was not confirmed. It may have completed; the current saved-feed list cannot prove what happened. Check saved feeds before trying again. This notice lasts only in the open Gallery.</p>
+      <button type="button" aria-label={`Dismiss deletion notice for ${name}`} onClick={event => {focusSavedFeeds(event); dismissDeletion(id);}}>Dismiss</button>
+    </div>)}
+    {deletionNotices.overflow && <div>
+      <p role="status">Other deletions were also not confirmed. Their names are not retained here; check saved feeds before trying again.</p>
+      <button type="button" onClick={event => {focusSavedFeeds(event); setDeletionNotices(current => ({...current, overflow:false}));}}>Dismiss additional deletion reminder</button>
+    </div>}
+    <details><summary ref={savedFeedsSummary}>Saved manual feeds</summary>
       <button type="button" onClick={refresh}>Refresh saved feeds</button>
       {catalogError && <p role="alert">Feed list could not be refreshed; the previous list may be stale.</p>}
       {!catalog.complete && <p>Only the first 200 saved feeds are shown.</p>}
       {!catalog.feeds.length ? <p>No saved feeds in this list.</p> : <ul>
         {catalog.feeds.map(feed => <ManualFeedControl key={feed.id} feed={feed}
           selected={selectedCategories.includes(`manual:${feed.id}`)} onPlay={onPlayManual} onStop={onStopManual}
-          fallbackCategory={selectedCategories.length <= 1 ? fallbackCategory : null} onObserved={onObserved} onRenamed={onRenamed} onDeleted={onDeleted}
+          fallbackCategory={selectedCategories.length <= 1 ? fallbackCategory : null} onObserved={onObserved} onRenamed={onRenamed} onDeleted={onDeleted} onDeletionUnconfirmed={rememberDeletion} beginDeletion={beginDeletion} endDeletion={endDeletion}
           onDuplicate={duplicate} duplicateLocked={locked || state.kind === 'duplicate'} refresh={refresh} catalogRequest={catalogRequest} catalogRevision={catalogRevision} items={items} eligible={googleEligible} addEligible={eligible} localEligible={localEligible} batchEligible={preparesLocal && !localEligible} active={active} currentKey={currentKey} selectionEpoch={selectionEpoch} localChoiceRef={localChoiceRef} />)}
       </ul>}
     </details>

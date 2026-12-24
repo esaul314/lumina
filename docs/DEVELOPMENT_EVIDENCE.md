@@ -307,6 +307,21 @@ input/diff inspection. Record that mapping instead of silently editing history.
   broader `LUMINA_TEST_ONLY_DISPLAY_PREFERENCES=1` selection includes this case
   alongside existing persistence, layout and filter journeys. These tests do not
   establish cross-client serialization, real-provider behavior or physical TV paint.
+- After an isolated frontend build, `LUMINA_TEST_ONLY_MANUAL_DELETE_NOTICE=1`
+  selects the synthetic saved-feed deletion notice journey. It checks a refused
+  deletion, a successful fixture deletion whose browser response is replaced by
+  a 503, failed/list refresh, two retained notices, confirmed deletion, review
+  navigation and keyboard dismissal. Only the observed requests and synthetic
+  sources are checked; it is not a real lost TCP response, provider, physical
+  client or assistive-technology test. The notice is in-memory for the open
+  Gallery; the current list cannot establish the earlier request's outcome.
+- `LUMINA_TEST_ONLY_MANUAL_DELETE_RACES=1` selects a separate synthetic
+  partial-catalogue/reappearance and held-DELETE/remount journey. It checks
+  that an unresolved notice remains visible after reappearance, a second DELETE
+  is not sent while the first browser request is pending in the same mounted
+  Gallery, and one confirmed fixture deletion leaves the Google-scope source
+  projection unchanged. This is not a cross-tab lock, server-side cancellation,
+  real provider, physical-client or assistive-technology test.
 - `node --test --test-name-pattern='^local reference recovery persists across fresh app processes$' server/app.test.js`
   exercises the assembled local-feed HTTP journey in four orderly, separate
   Node processes on Linux with /usr/bin/flock, using one disposable JSON/SQLite owner and real writer
