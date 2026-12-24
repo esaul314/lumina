@@ -398,6 +398,111 @@ test('existing-only private observation does not create or initialize a store', 
   try { assert.deepEqual(observed.read(made.id).members, sample().members); } finally { observed.close(); }
 });
 
+
+for (const suffix of ['-wal','-shm','-journal']) {
+  for (const existingOnly of [false,true]) {
+    test(`private ${existingOnly ? 'observation' : 'owner'} preserves an orphaned ${suffix} sidecar`, t => {
+      const {openPrivateManualFeedStore}=require('./manualFeedStore.js');
+      const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-manual-orphan-'));
+      const file=path.join(dir,'manual-feeds.sqlite3'), sidecar=file+suffix;
+      const bytes=Buffer.from('private fixture sidecar '+suffix);
+      t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+      fs.writeFileSync(sidecar,bytes,{mode:0o600});
+      let unexpected;
+      try { assert.throws(()=>{unexpected=openPrivateManualFeedStore(dir,{existingOnly});},/sidecar|unavailable|ENOENT/i); }
+      finally { unexpected?.close(); }
+      assert.equal(fs.existsSync(file),false,'no replacement database is created');
+      assert.deepEqual(fs.readFileSync(sidecar),bytes,'orphaned bytes stay intact');
+      assert.equal(fs.statSync(sidecar).mode & 0o777,0o600);
+    });
+  }
+}
+
+
+test('private owner never replaces a database created during absence checking', t => {
+  const {openPrivateManualFeedStore}=require('./manualFeedStore.js');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-manual-create-race-'));
+  const file=path.join(dir,'manual-feeds.sqlite3'), bytes=Buffer.from('other owner fixture');
+  const open=fs.openSync;
+  let injected=false, unexpected;
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  t.mock.method(fs,'openSync',(target,flags,mode)=>{
+    if (target===file && (flags & fs.constants.O_EXCL) && !injected) {
+      injected=true;
+      const descriptor=open(file,fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL,0o600);
+      try { fs.writeSync(descriptor,bytes); } finally { fs.closeSync(descriptor); }
+    }
+    return open(target,flags,mode);
+  });
+  try { assert.throws(()=>{unexpected=openPrivateManualFeedStore(dir);},{code:'EEXIST'}); }
+  finally { unexpected?.close(); }
+  assert.equal(injected,true);
+  assert.deepEqual(fs.readFileSync(file),bytes,'the competing file remains untouched');
+});
+
+
+test('private owner rechecks for sidecars after observing a missing database', t => {
+  const {openPrivateManualFeedStore}=require('./manualFeedStore.js');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-manual-sidecar-race-'));
+  const file=path.join(dir,'manual-feeds.sqlite3'), sidecar=file+'-wal', bytes=Buffer.from('late sidecar fixture');
+  const open=fs.openSync;
+  let injected=false;
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  t.mock.method(fs,'openSync',(target,flags,mode)=>{
+    if (target===file && !(flags & fs.constants.O_CREAT) && !injected) {
+      injected=true;
+      const descriptor=open(sidecar,fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL,0o600);
+      try { fs.writeSync(descriptor,bytes); } finally { fs.closeSync(descriptor); }
+    }
+    return open(target,flags,mode);
+  });
+  assert.throws(()=>openPrivateManualFeedStore(dir),/sidecar/i);
+  assert.equal(injected,true);
+  assert.equal(fs.existsSync(file),false);
+  assert.deepEqual(fs.readFileSync(sidecar),bytes);
+});
+
+test('private owner reads an existing database with a live SQLite WAL', t => {
+  const {openPrivateManualFeedStore}=require('./manualFeedStore.js');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-manual-live-wal-'));
+  const file=path.join(dir,'manual-feeds.sqlite3');
+  const initial=openPrivateManualFeedStore(dir), first=initial.create(sample(),allowFixtureSources);
+  initial.close();
+  const writer=new DatabaseSync(file);
+  t.after(()=>{writer.close();fs.rmSync(dir,{recursive:true,force:true});});
+  writer.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0');
+  const writerStore=initializeManualFeedStore(writer);
+  const next=writerStore.create({...sample(),requestId:'1d850243-3496-41ed-872b-33845b0980e2',name:'WAL fixture'},allowFixtureSources);
+  assert.equal(fs.existsSync(file+'-wal'),true,'the healthy WAL exists alongside its database');
+  for (const existingOnly of [true,false]) {
+    const owner=openPrivateManualFeedStore(dir,{existingOnly});
+    try {
+      assert.deepEqual(owner.read(first.id).members,sample().members);
+      assert.deepEqual(owner.read(next.id).members,sample().members);
+    } finally {owner.close();}
+  }
+});
+
+
+test('private owner permits an existing database with an active rollback journal', t => {
+  const {openPrivateManualFeedStore}=require('./manualFeedStore.js');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-manual-live-journal-'));
+  const file=path.join(dir,'manual-feeds.sqlite3');
+  const initial=openPrivateManualFeedStore(dir), first=initial.create(sample(),allowFixtureSources);
+  initial.close();
+  const writer=new DatabaseSync(file);
+  t.after(()=>{writer.close();fs.rmSync(dir,{recursive:true,force:true});});
+  writer.exec("PRAGMA journal_mode=DELETE; BEGIN IMMEDIATE; UPDATE manual_feeds SET name='uncommitted'");
+  try {
+    assert.equal(fs.existsSync(file+'-journal'),true,'the journal belongs to an existing database');
+    for (const existingOnly of [true,false]) {
+      const owner=openPrivateManualFeedStore(dir,{existingOnly});
+      try { assert.equal(owner.read(first.id).name,first.name,'uncommitted writer changes are not observed'); }
+      finally { owner.close(); }
+    }
+  } finally { writer.exec('ROLLBACK'); }
+});
+
 test('private owner refuses unsafe directories without changing their permissions', t => {
   const { openPrivateManualFeedStore } = require('./manualFeedStore.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-manual-dir-'));

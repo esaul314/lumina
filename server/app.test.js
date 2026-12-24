@@ -4725,6 +4725,29 @@ test('app local retention reports an uncertain publication without replay',async
   assert.equal(writes,1,'an uncertain publication is never replayed');
 });
 
+
+test('manual-feed HTTP read preserves an orphaned SQLite sidecar', async t => {
+  const os=require('node:os'), directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-manual-http-orphan-'));
+  const file=path.join(directory,'manual-feeds.sqlite3'),sidecar=file+'-wal';
+  const marker=Buffer.from('PRIVATE_ORPHAN_FIXTURE');
+  fs.writeFileSync(sidecar,marker,{mode:0o600});
+  const h=appFixture('test',{realTransport:true,realApp:true,port:0,
+    extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}});
+  const app=h.exports.createApplication();
+  t.after(async()=>{await app.stopServer();fs.rmSync(directory,{recursive:true,force:true});});
+  await new Promise(resolve=>app.server.listen(0,resolve));
+  const origin='http://127.0.0.1:'+app.server.address().port;
+  for (const suffix of ['/75f2a975-826c-4cb2-8813-f30c94ff7031','']) {
+    const response=await fetch(origin+'/api/admin/manual-feeds'+suffix);
+    assert.equal(response.status,503);
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    const body=await response.text();
+    assert.doesNotMatch(body,/PRIVATE_ORPHAN_FIXTURE|lumina-manual-http-orphan|sidecar/i);
+    assert.equal(fs.existsSync(file),false,'neither read creates a replacement database');
+    assert.deepEqual(fs.readFileSync(sidecar),marker,'neither read changes the orphaned bytes');
+  }
+});
+
 test('application observes manual reference inventory without creating an absent store', async t => {
   const os=require('node:os'),{randomUUID}=require('node:crypto');
   const {openPrivateManualFeedStore}=require('./services/manualFeedStore.js');

@@ -541,12 +541,14 @@ const openPrivateManualFeedStore = (directory, {existingOnly = false} = {}) => {
   let descriptor;
   let database;
   try {
+    const flags = fs.constants.O_RDWR | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
     try {
-      descriptor = fs.openSync(file, fs.constants.O_RDWR | (existingOnly ? 0 : fs.constants.O_CREAT)
-        | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK, 0o600);
+      descriptor = fs.openSync(file, flags);
     } catch (error) {
-      if (existingOnly && error?.code === 'ENOENT' && !sidecars.some(checkOptional)) return null;
-      throw error;
+      if (error?.code !== 'ENOENT') throw error;
+      if (sidecars.some(checkOptional)) throw new Error('Manual feed database unavailable: orphaned SQLite sidecars.');
+      if (existingOnly) return null;
+      descriptor = fs.openSync(file, flags | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
     }
     const opened = fs.fstatSync(descriptor), visible = fs.lstatSync(file);
     if (!safeFile(opened) || !safeFile(visible) || opened.dev !== visible.dev || opened.ino !== visible.ino) {
