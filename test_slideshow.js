@@ -62,7 +62,7 @@ function createFixtureCodec(directory, control = {}) {
 
 async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, strictPhotoEdits = false, strictPoolDeletion = false, manualFeeds = false, googlePhotos = [], reviewFixture = null, observeActivePhoto = false, emptyPlayback = false, batchUndoEnabled = false, collectionLoadFailed = false, slideshowInterval = INTERVAL } = {}) {
   const app = express();
-  const recoveryControl = { hold:false, started:false, completed:0, release:null };
+  const recoveryControl = { hold:false, started:false, completed:0, release:null, pickerCreated:0 };
   const server = http.createServer(app);
   // Clock jumps must not simulate Socket.IO heartbeat failure.
   const io = new Server(server, { pingInterval: 1000000000, pingTimeout: 1000000000 });
@@ -283,7 +283,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
   compileFunction(fs.readFileSync(routesPath, 'utf8'), ['module', 'require'], { filename: routesPath })(
     routeModule, name => name === './services/googlePhotos.js' ? { getCachedMediaItems: () => googlePhotos,
       getGoogleAuthorizationEpoch: () => 0,
-      createPickerSessionUsingSavedAuthorization: async () => ({id:'fixture-session',pickerUri:'https://photos.google.com/picker/fixture'}),
+      createPickerSessionUsingSavedAuthorization: async () => { recoveryControl.pickerCreated++; return {id:'fixture-session',pickerUri:'https://photos.google.com/picker/fixture'}; },
       getPickerSession: async () => ({mediaItemsSet:true}),
       recoverSelectedGooglePhotosMedia: async () => { recoveryControl.started=true; if (recoveryControl.hold) await new Promise(resolve=>{recoveryControl.release=resolve;}); recoveryControl.completed++; return [{id:'fixture',filename:'fixture-photo.jpg',localStatus:'nonempty'}]; },
       deletePickerSession: async () => {}, ...(reviewFixture?.service ?? {}) }
@@ -6566,7 +6566,7 @@ async function runGooglePickerSetupUX(browser) {
       await remote.getByRole('button',{name:'Switch to TV View'}).click();await held.fulfill({status:200,json:{success:true}});held=null;await remote.clock.runFor(32);
       assert.equal(login,2,'late success after owner unmount must not navigate');
     } finally {if(held)await held.abort().catch(()=>{});await remote.close();}
-  });
+  },landscapePhotos(),{reviewFixture:pickerReviewFixture});
   console.log('PASS: Google Picker setup validation, labels, pending lock and isolated authorization boundary');
 }
 
@@ -7446,6 +7446,21 @@ const galleryCases = [
       assert.equal(refreshes,0,'failed announcement must not hide its warning behind a refresh');
     } finally {await remote.close();}
   }],
+  ['unconfigured no-cleanup directs to reviewed selection before Picker', async ({page,fixture}) => {
+    const remote=await page.context().newPage();
+    try {
+      await remote.setViewportSize({width:320,height:850});
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Focus Google Photos Picker',exact:true}).click();
+      const action=remote.getByRole('button',{name:'Choose new photos without cleanup'});
+      const [popup]=await Promise.all([remote.waitForEvent('popup'),action.click()]);
+      await expect(remote.getByRole('alert').filter({hasText:'requires a manual-feed inventory'})).toContainText('Choose photos with review');
+      await expect.poll(()=>popup.isClosed()).toBe(true);
+      assert.equal(fixture.recoveryControl.pickerCreated,0);assert.equal(fixture.recoveryControl.started,false);
+      await expect(remote.getByRole('button',{name:'Choose photos with review'})).toBeVisible();
+      assert.equal(await remote.locator('.image-feeds-google').evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+    } finally {await remote.close();}
+  }, undefined, {reviewFixture:unconfiguredPickerReviewFixture}],
   ['unavailable Google review closes the blank popup before provider selection', async ({page,fixture}) => {
     const remote=await page.context().newPage();
     try {
@@ -17437,7 +17452,7 @@ async function main() {
       await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);return;
     }
     if (process.env.LUMINA_TEST_ONLY_GOOGLE_REVIEW === '1') {
-      const names=new Set(['unavailable Google review closes the blank popup before provider selection','reviewed Google selection discloses unchecked manual feeds','private Picker review adds new items and explicitly compares overlaps']);
+      const names=new Set(['unconfigured no-cleanup directs to reviewed selection before Picker','unavailable Google review closes the blank popup before provider selection','reviewed Google selection discloses unchecked manual feeds','private Picker review adds new items and explicitly compares overlaps']);
       const selected=galleryCases.filter(([name])=>names.has(name));assert.equal(selected.length,names.size);
       for (const [name,run,photos,options] of selected) {await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);}
       return;
