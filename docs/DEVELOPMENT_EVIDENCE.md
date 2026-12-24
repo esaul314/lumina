@@ -124,6 +124,19 @@ checks the publisher and pure decoder. These fixtures do not establish actual
 network traffic, physical-TV performance, independent-writer safety or a durable
 photo identity; compare the full and compact emissions in the relevant environment.
 
+## Private notes and routine cleanup
+
+The shared Direct Control and Gallery comment editor explains that a comment
+alone may not protect a photo from routine cleanup. Permanent protects eligible
+photos from age and size cleanup; it does not prevent explicit removal or prove
+provider availability. If a photo is removed, its saved note remains in the
+private collection owner. Reviewing it via “Find a saved note” requires another
+accessible photo editor and an available note store and review reader, subject
+to the existing reader and size limits. No note is moved or saved automatically,
+and cleanup policy is unchanged. The
+`LUMINA_TEST_ONLY_GALLERY_COMMENTS=1` journey exercises both editors and
+the accessible help; existing saved-note recovery journeys cover explicit review.
+
 ## Google cache observation
 
 Feed projection and existing-local-media lookup read the Google cache without

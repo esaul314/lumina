@@ -123,7 +123,7 @@ function PhotoCommentEditor({ url, session, paused = false }) {
       </summary>
       <div id={`${id}-editor`}>
         <label htmlFor={id}>Private photo comment</label>
-        <p id={`${id}-help`}>Plain text for local curation; not shown on the TV. Session drafts survive navigation, not reload or closing this admin. Cancel discards local edits and reloads latest; it cannot undo an uncertain successful write.</p>
+        <p id={`${id}-help`}>Plain text for local curation; not shown on the TV. Session drafts survive navigation, not reload or closing this admin. Cancel discards local edits and reloads latest; it cannot undo an uncertain successful write. A comment alone may not protect a photo from routine cleanup. Mark it Permanent where available to protect against age and size cleanup. If the photo is removed, try Find a saved note from another photo.</p>
         {loaded && !entry.saved && <small>No saved comment</small>}
         <textarea id={id} aria-describedby={`${id}-help ${id}-count`} maxLength={2000} rows={3}
           value={entry?.draft ?? ''} disabled={paused || !loaded || saving}
