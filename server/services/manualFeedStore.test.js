@@ -503,6 +503,65 @@ test('private owner permits an existing database with an active rollback journal
   } finally { writer.exec('ROLLBACK'); }
 });
 
+
+test('private owner recovers a hot rollback journal on disposable working copies',
+  {skip:process.platform !== 'linux',timeout:45000}, t => {
+    const {randomUUID}=require('node:crypto'),{spawnSync}=require('node:child_process');
+    const {openPrivateManualFeedStore}=require('./manualFeedStore.js');
+    const root=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-manual-hot-journal-'));
+    t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+    const raw=path.join(root,'raw');fs.mkdirSync(raw,{mode:0o700});
+    const file=path.join(raw,'manual-feeds.sqlite3'),journal=file+'-journal';
+    const owner=openPrivateManualFeedStore(raw),expected=[];
+    try {
+      for (let index=0;index<10;index++) {
+        const members=Array.from({length:200},(_,n)=>({source:'google',id:`fixture-${index}-${n}`}));
+        const created=owner.create({requestId:randomUUID(),name:`Fixture ${index}`,members},allowFixtureSources);
+        expected.push({id:created.id,name:created.name,members,playbackEnabled:false});
+      }
+    } finally {owner.close();}
+    // A small cache encourages dirty-page spill before the uncommitted writer exits.
+    const script=`
+      const fs=require('node:fs'),{DatabaseSync}=require('node:sqlite');
+      const db=new DatabaseSync(process.argv[1]);
+      db.exec("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA cache_size=5; PRAGMA cache_spill=ON; BEGIN IMMEDIATE; UPDATE manual_feed_members SET source_id=source_id || '-pending'");
+      fs.writeSync(1,'transaction updated\\n');
+      process.kill(process.pid,'SIGKILL');
+    `;
+    const child=spawnSync(process.execPath,['-e',script,file],{encoding:'utf8',timeout:30000,killSignal:'SIGKILL'});
+    assert.equal(child.error,undefined);
+    assert.equal(child.stdout,'transaction updated\n','the child reached the intended uncommitted update');
+    assert.equal(child.signal,'SIGKILL');
+    const rawFile=fs.readFileSync(file),rawJournal=fs.readFileSync(journal);
+    assert.deepEqual(rawJournal.subarray(0,8),Buffer.from([0xd9,0xd5,0x05,0xf9,0x20,0xa1,0x63,0xd7]),
+      'the rollback journal has a hot-journal header');
+    const workingCopy=name=>{
+      const dir=path.join(root,name);fs.mkdirSync(dir,{mode:0o700});
+      fs.copyFileSync(file,path.join(dir,'manual-feeds.sqlite3'));
+      fs.copyFileSync(journal,path.join(dir,'manual-feeds.sqlite3-journal'));
+      return dir;
+    };
+    const readOnly=workingCopy('read-only');
+    assert.throws(()=>{
+      const db=new DatabaseSync(path.join(readOnly,'manual-feeds.sqlite3'),{readOnly:true});
+      try { db.prepare('SELECT COUNT(*) AS count FROM manual_feed_members').get(); }
+      finally { db.close(); }
+    },/readonly|read.only/i,'a read-only connection cannot recover this hot journal');
+    for (const existingOnly of [true,false]) {
+      const dir=workingCopy(existingOnly?'observation':'owner');
+      const recovered=openPrivateManualFeedStore(dir,{existingOnly});
+      try {
+        assert.equal(recovered.list().feeds.length,expected.length);
+        for (const feed of expected) assert.deepEqual(recovered.read(feed.id),feed);
+      } finally { recovered.close(); }
+      const db=new DatabaseSync(path.join(dir,'manual-feeds.sqlite3'),{readOnly:true});
+      try { assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok'); }
+      finally { db.close(); }
+    }
+    assert.deepEqual(fs.readFileSync(file),rawFile,'raw fixture database bytes match the post-crash snapshot');
+    assert.deepEqual(fs.readFileSync(journal),rawJournal,'raw fixture journal bytes match the post-crash snapshot');
+  });
+
 test('private owner refuses unsafe directories without changing their permissions', t => {
   const { openPrivateManualFeedStore } = require('./manualFeedStore.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-manual-dir-'));
