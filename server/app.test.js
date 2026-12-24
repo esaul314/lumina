@@ -6444,17 +6444,39 @@ test('local reference process recovery worker', {skip:process.platform !== 'linu
       assert.equal(fs.realpathSync(database),database);
     } catch (error) {
       if (error?.code !== 'ENOENT') throw error;
-      assert.equal(phase,'create','only the first phase may create the fixture database');
+      assert(['create','mixed-create'].includes(phase),'only a first phase may create the fixture database');
     }
     storeCalls++;return manualStore.openPrivateManualFeedStore(actual,...options);
   }};
   const assertContended = () => {
+    const named = fs.statSync(lock);
+    const held = fs.readdirSync('/proc/self/fd').some(fd => {
+      try {
+        const stat = fs.statSync('/proc/self/fd/'+fd);
+        return stat.dev === named.dev && stat.ino === named.ino
+          && fs.readFileSync('/proc/self/fdinfo/'+fd,'utf8').split('\n')
+            .some(line=>line.includes('FLOCK') && line.includes('WRITE'));
+      } catch (error) {
+        if (error?.code === 'ENOENT') return false;
+        throw error;
+      }
+    });
+    assert(held,'the worker holds an exclusive flock on the fixture inode');
     const contender = spawnSync('/usr/bin/flock',['--nonblock','--conflict-exit-code','73',lock,'/usr/bin/true'],
       {encoding:'utf8',timeout:5000,killSignal:'SIGKILL'});
     assert.equal(contender.error,undefined);assert.equal(contender.signal,null);
     assert.equal(contender.status,73,'the active fixture owner holds the lock');
   };
   const url = 'https://fixture.invalid/same-photo', note = 'PRIVATE-SYNTHETIC-NOTE';
+  const googleId = 'synthetic-google', googleBase = 'https://lh3.googleusercontent.com/synthetic-only?fixture=1';
+  let googleReads = 0;
+  const googleIdentityReader = options => {
+    if (!phase.startsWith('mixed-')) return [];
+    googleReads++;
+    if (phase === 'mixed-retry') throw new Error('synthetic Google owner unavailable');
+    const google = require('./services/googlePhotosCache.js').normalizeCachedMediaItem({id:googleId,googleBaseUrl:googleBase});
+    return [{...google,...(options?.includeSourceAliases ? {identitySourceUrls:[googleBase]} : {})}];
+  };
   // The selected category is injected fixture input, not evidence of persisted selection.
   const selected = input.first ? 'manual:'+input.first : 'A';
   const persist = operation => {
@@ -6467,7 +6489,7 @@ test('local reference process recovery worker', {skip:process.platform !== 'linu
     extraEnv:{LUMINA_MANUAL_FEEDS_DIR:manual,LUMINA_WRITER_LOCK_FILE:lock},writerOwner:owner,manualStoreAdapter:storeAdapter,
     snapshotLoader:options=>codec.loadCollectionsSnapshot({...options,jsonPath}),
     activeCategoriesLoader:options=>normalizeActiveCategories({categories:[selected]},options.availableCategories,options.fallbackCategory,options.retainUnavailable),
-    googleIdentityReader:()=>[],
+    googleIdentityReader,
     curationCodec:{
       prepareLocalReference:(options,selection)=>persist(()=>codec.prepareLocalReference({...options,jsonPath},selection)),
       readPhotoCuration:options=>codec.readPhotoCuration({...options,jsonPath}),
@@ -6494,6 +6516,48 @@ test('local reference process recovery worker', {skip:process.platform !== 'linu
   };
   const members = feed => feed.members.map(member=>[member.reference,member.status]);
   const phases = {
+    'mixed-create': async () => {
+      const prepared = await post('/prepare-local-selection',{scope:'local:A',url});
+      assert.equal(prepared.status,200);assert.equal(prepared.body.reference.source,'local');
+      const beforeCreate = fs.readFileSync(jsonPath);
+      const request = {requestId:randomUUID(),name:'Mixed retry fixture',
+        members:[{source:'google',id:googleId},prepared.body.reference]};
+      const preview = await post('/preview',request);
+      assert.equal(preview.status,200);assert.equal(preview.body.canCreate,true);
+      assert.deepEqual(preview.body.members.map(member=>member.reference),request.members);
+      const reviewed = {...request,expected:preview.body.revision};
+      // Model a client that discards a successful response after the server commits.
+      const response = await fetch(base,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(reviewed)});
+      assert.equal(response.status,201);await response.arrayBuffer();
+      assert.deepEqual(fs.readFileSync(jsonPath),beforeCreate);
+      return {request:reviewed};
+    },
+    'mixed-retry': async () => {
+      const fresh = {requestId:randomUUID(),name:'Fresh outage fixture',members:input.request.members};
+      const beforePreview = googleReads, preview = await post('/preview',fresh);
+      assert.equal(preview.status,200);assert.equal(preview.body.canCreate,false);
+      assert.deepEqual(preview.body.members.map(member=>member.status),['unavailable','resolved']);
+      assert(googleReads > beforePreview,'fresh preview observes the unavailable Google owner');
+      const beforeRetry = googleReads, retry = await post('',input.request);
+      assert.equal(retry.status,200);assert.equal(retry.body.reconciled,true);
+      assert.equal(retry.body.id,input.id);assert.equal(retry.body.playbackEnabled,false);
+      assert.equal(googleReads,beforeRetry,'exact committed retry does not re-read the Google owner');
+      const renamed = await post('',{...input.request,name:'Changed fixture name'});
+      const reordered = await post('',{...input.request,members:[...input.request.members].reverse()});
+      for (const conflict of [renamed,reordered]) {
+        assert.equal(conflict.status,409);assert.equal(conflict.body.code,'request-conflict');
+      }
+      assert.equal(googleReads,beforeRetry);
+    },
+    'mixed-verify': async () => {
+      const listing = await get('');
+      assert.equal(listing.status,200);assert.equal(listing.body.feeds.length,1);
+      assert.equal(listing.body.feeds[0].id,input.id);assert.equal(listing.body.feeds[0].playbackEnabled,false);
+      const feed = await readFeed(input.id);
+      assert.equal(feed.name,input.request.name,'rejected renames do not modify the committed feed');
+      assert.deepEqual(members(feed),input.request.members.map(reference=>[reference,'resolved']));
+      assert.equal(feed.playbackEnabled,false);
+    },
     create: async () => {
       const prepared = await post('/prepare-local-selection',{scope:'local:A',url});
       assert.equal(prepared.status,200);
@@ -6561,18 +6625,10 @@ test('local reference process recovery worker', {skip:process.platform !== 'linu
   t.diagnostic('LOCAL_RECOVERY_RECEIPT '+JSON.stringify(output));
 });
 
-test('local reference recovery persists across fresh app processes', {skip:process.platform !== 'linux' || localRecoveryWorkerLaunch,timeout:180000}, t => {
-  const os = require('node:os'), {spawnSync} = require('node:child_process');
-  const codec = require('./config/collectionsCodec.js');
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(),'lumina-local-process-'));
-  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
-  fs.mkdirSync(path.join(directory,'manual'),{mode:0o700});
-  const url = 'https://fixture.invalid/same-photo', note = 'PRIVATE-SYNTHETIC-NOTE';
-  const jsonPath = path.join(directory,'collections.json'), lock = path.join(directory,'owner.lock');
-  fs.writeFileSync(jsonPath,JSON.stringify({feeds:{A:[{url,title:'Original fixture',rating:8,loved:true}]},
-    privatePhotoComments:{version:1,entries:{['url:'+url]:note}}}),{mode:0o600});
+const createLocalRecoveryRunner = directory => {
+  const {spawnSync} = require('node:child_process'), lock = path.join(directory,'owner.lock');
   let identity;
-  const run = (phase,input) => {
+  return (phase,input) => {
     const environment = {...process.env,LUMINA_LOCAL_RECOVERY_WORKER:'1',LUMINA_LOCAL_RECOVERY_PHASE:phase,
       LUMINA_LOCAL_RECOVERY_DIR:directory,LUMINA_LOCAL_RECOVERY_INPUT:JSON.stringify(input)};
     for (const key of ['NODE_TEST_CONTEXT','NODE_OPTIONS','NODE_V8_COVERAGE',...localRecoveryProxyVariables]) delete environment[key];
@@ -6595,6 +6651,19 @@ test('local reference recovery persists across fresh app processes', {skip:proce
     assert.equal(contender.status,0,'process exit releases the existing fixture lock');
     return result;
   };
+};
+
+test('local reference recovery persists across fresh app processes', {skip:process.platform !== 'linux' || localRecoveryWorkerLaunch,timeout:180000}, t => {
+  const os = require('node:os');
+  const codec = require('./config/collectionsCodec.js');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(),'lumina-local-process-'));
+  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  fs.mkdirSync(path.join(directory,'manual'),{mode:0o700});
+  const url = 'https://fixture.invalid/same-photo', note = 'PRIVATE-SYNTHETIC-NOTE';
+  const jsonPath = path.join(directory,'collections.json');
+  fs.writeFileSync(jsonPath,JSON.stringify({feeds:{A:[{url,title:'Original fixture',rating:8,loved:true}]},
+    privatePhotoComments:{version:1,entries:{['url:'+url]:note}}}),{mode:0o600});
+  const run = createLocalRecoveryRunner(directory);
   const first = run('create',{});
   const common = {first:first.first,second:first.second,original:first.original};
   run('reopen',common);
@@ -6611,6 +6680,37 @@ test('local reference recovery persists across fresh app processes', {skip:proce
   const replaced = run('replace',common);
   run('verify',{...common,replacement:replaced.replacement});
   assert.equal(JSON.parse(fs.readFileSync(jsonPath)).privatePhotoComments.entries['url:'+url],note);
+});
+
+
+test('mixed manual-feed exact create retry survives fresh app processes', {skip:process.platform !== 'linux' || localRecoveryWorkerLaunch,timeout:180000}, t => {
+  const os = require('node:os'), {DatabaseSync} = require('node:sqlite');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(),'lumina-local-process-'));
+  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  fs.mkdirSync(path.join(directory,'manual'),{mode:0o700});
+  const url = 'https://fixture.invalid/same-photo', note = 'PRIVATE-SYNTHETIC-NOTE';
+  const jsonPath = path.join(directory,'collections.json');
+  fs.writeFileSync(jsonPath,JSON.stringify({feeds:{A:[{url,title:'Mixed local fixture',rating:8,loved:true}]},
+    privatePhotoComments:{version:1,entries:{['url:'+url]:note}}}),{mode:0o600});
+  const run = createLocalRecoveryRunner(directory), created = run('mixed-create',{});
+  const afterCreate = fs.readFileSync(jsonPath), database = path.join(directory,'manual/manual-feeds.sqlite3');
+  const db = new DatabaseSync(database,{readOnly:true});
+  let id;
+  try {
+    const feeds = db.prepare('SELECT id,playback_enabled FROM manual_feeds').all();
+    assert.equal(feeds.length,1);id=feeds[0].id;assert.equal(feeds[0].playback_enabled,0);
+    const stored = db.prepare('SELECT source,source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(id);
+    assert.deepEqual(stored.map(row=>[row.source,row.source_id]),created.request.members.map(member=>[member.source,member.id]));
+  } finally {db.close();}
+  const common = {id,request:created.request};
+  run('mixed-retry',common);assert.deepEqual(fs.readFileSync(jsonPath),afterCreate);
+  run('mixed-verify',common);assert.deepEqual(fs.readFileSync(jsonPath),afterCreate);
+  const reopened = new DatabaseSync(database,{readOnly:true});
+  try {assert.equal(reopened.prepare('SELECT count(*) n FROM manual_feeds').get().n,1);}
+  finally {reopened.close();}
+  const saved = JSON.parse(afterCreate);
+  assert.equal(saved.feeds.A[0].rating,8);
+  assert.equal(saved.privatePhotoComments.entries['url:'+url],note);
 });
 
 test('private notes projection uses the application collection owner', () => {
