@@ -155,6 +155,14 @@ export const isOtherGalleryObservation = (selected, photo, scope) => Boolean(sel
   (selected.observedViewScopeId ?? selected.observedScopeId) !== scope
   || (scope === 'all-saved' && selected.observedScopeId !== photo.sourceScopeId)
 ));
+// A source caption describes the retained observation, not current availability.
+/** @param {Pick<GalleryObservation,'observedViewScopeId'|'observedScopeId'|'observedScope'|'pool'>} observation */
+export const galleryObservationSourceLabel = ({observedViewScopeId,observedScopeId,observedScope,pool}) => {
+  if (observedViewScopeId !== 'all-saved') return observedScope;
+  if (typeof pool === 'string' && pool.trim() && observedScopeId === 'local:' + pool) return `${pool} · local pool`;
+  return observedScopeId === 'google-cache' && pool === 'Google Photos'
+    ? 'Google Photos · retained cache' : 'Source not identified';
+};
 /**
  * @param {GallerySelection} selection
  * @param {{type:'add', photos:ReadonlyArray<unknown>, scope:string, scopeId?:string}|{type:'remove', url:string}|{type:'clear'}} action

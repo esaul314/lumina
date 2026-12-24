@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { galleryObservationSourceLabel } from '../../state/permanentGallery.js';
 import { formatCacheSummary, formatReferenceSummary, readReferenceSummary, validStoredReferences, manualFeedRetryKey, encodeManualFeedRetry, decodeManualFeedRetry, nextBatchAdditionUndo, parseManualPreviewRevision } from '../../state/manualFeedSummary.js';
 
 const endpoint = '/api/admin/manual-feeds';
@@ -253,6 +254,7 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         if (current.members.length >= 200) { setStatus('This feed has reached the 200-photo limit.'); return; }
         setMembershipReview({mode:'add-batch',key,selectionGeneration,revision:control.revision,total:current.members.length,
           items:items.map(({observedScopeId,observedScope,title,url}) => ({observedScopeId,observedScope,title,url})),
+          sourceLabels:items.map(galleryObservationSourceLabel),
           present:current.members.map(({reference}) => referenceKey(reference))});
         return;
       }
@@ -298,9 +300,9 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
     let added = 0, skipped = 0, total = review.total, revision = review.revision, stopped = false;
     // ponytail: the stage also identifies an add whose result is unconfirmed.
     let currentIndex = -1, stage = 'idle', lastAddition = null;
-    const rows = review.items.map(({title,observedScope,observedScopeId}) => ({
+    const rows = review.items.map(({title,observedScopeId},index) => ({
       title:typeof title === 'string' && title.trim() ? title : 'Untitled photo',
-      scope:typeof observedScope === 'string' && observedScope.trim() ? observedScope
+      scope:typeof review.sourceLabels?.[index] === 'string' && review.sourceLabels[index].trim() ? review.sourceLabels[index]
         : observedScopeId === 'google-cache' ? 'Google Photos' : 'Local pool', status:'not-attempted'
     }));
     const mark = (index, status) => { rows[index] = {...rows[index],status}; setBatchResult([...rows]); };
