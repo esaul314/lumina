@@ -12255,6 +12255,91 @@ async function runGalleryInspector(browser) {
   console.log('PASS: photo-first Gallery inspector persistent navigation, held page retry/close, exact context and nonmutating empty recovery');
 }
 
+// A bounded shared observer is a hint gate, not a new photo or persistence owner.
+async function runGalleryVisibility(browser) {
+  const photos=[{...photo('visibility-first'),title:'Visibility first',loved:true},
+    {...photo('visibility-old'),title:'Visibility old',loved:true}];
+  await withFixture(browser,async ({page,fixture})=>{
+    fixture.collections.Fixture=photos;
+    fixture.collections.Other=[{...photo('visibility-new'),title:'Visibility new',loved:false}];
+    const before=JSON.stringify(fixture.collections), writes=fixture.persistence.collections.length;
+    for (const mode of ['controlled','missing','construct-error','observe-error']) {
+      const remote=await page.context().newPage(), requests=[];
+      remote.on('request',request=>{
+        const path=new URL(request.url()).pathname;
+        if(path.startsWith('/fixtures/visibility-')) requests.push(path);
+      });
+      try {
+        await remote.setViewportSize({width:320,height:720});
+        await remote.addInitScript(mode=>{
+          window.__visibilityObservers=[];
+          if(mode==='missing') { window.IntersectionObserver=undefined; return; }
+          window.IntersectionObserver=class {
+            constructor(callback,options) {
+              if(mode==='construct-error') throw new Error('synthetic observer construction failure');
+              this.callback=callback;this.options=options;this.targets=new Set();this.disconnected=false;
+              window.__visibilityObservers.push(this);
+            }
+            observe(target) { if(mode==='observe-error') throw new Error('synthetic observe failure');this.targets.add(target); }
+            unobserve(target) { this.targets.delete(target); }
+            disconnect() { this.disconnected=true;this.targets.clear(); }
+            fire(target,isIntersecting=true) { this.callback([{target,isIntersecting}],this); }
+          };
+        },mode);
+        await remote.goto(fixture.url+'/?mode=remote');
+        await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+        await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+        const gallery=remote.locator('.permanent-gallery');
+        const first=gallery.getByRole('button',{name:'Open Visibility first',exact:true});
+        const firstImage=first.getByRole('img',{name:'Visibility first',exact:true});
+        await expect(first).toBeVisible();
+        if(mode!=='controlled') {
+          await expect(firstImage).toHaveAttribute('src','/fixtures/visibility-first.svg');
+          await expect.poll(()=>requests.includes('/fixtures/visibility-first.svg')).toBe(true);
+          continue;
+        }
+        await expect.poll(()=>remote.evaluate(()=>window.__visibilityObservers[0]?.targets.size)).toBe(2);
+        assert.equal(await remote.evaluate(()=>window.__visibilityObservers.length),1,'one observer owns this Gallery');
+        assert.equal(await remote.evaluate(()=>window.__visibilityObservers[0].options.rootMargin),'600px 0px');
+        assert.equal(await firstImage.getAttribute('src'),null,'the unadmitted image has no source');
+        await first.focus();await expect(first).toBeFocused();
+        assert.deepEqual(requests,[],'keyboard focus alone does not start an unadmitted image');
+        await first.evaluate(element=>{
+          const slot=element.querySelector('.gallery-media'), observer=window.__visibilityObservers[0];
+          observer.fire(slot,false);
+        });
+        assert.equal(await firstImage.getAttribute('src'),null,'a non-intersection does not admit the image');
+        await first.evaluate(element=>window.__visibilityObservers[0].fire(element.querySelector('.gallery-media')));
+        await expect(firstImage).toHaveAttribute('src','/fixtures/visibility-first.svg');
+        await expect.poll(()=>requests.filter(path=>path==='/fixtures/visibility-first.svg').length).toBe(1);
+        assert.equal(await first.evaluate(element=>window.__visibilityObservers[0].targets.has(element.querySelector('.gallery-media'))),false,'admitted slot is unobserved');
+        const old=gallery.getByRole('button',{name:'Open Visibility old',exact:true});
+        await old.evaluate(element=>{window.__staleSlot=element.querySelector('.gallery-media');window.__staleObserver=window.__visibilityObservers[0];});
+        await gallery.getByLabel('Library').selectOption('local:Other');
+        const next=gallery.getByRole('button',{name:'Open Visibility new',exact:true});
+        await expect(next).toBeVisible();
+        await expect(old).toHaveCount(0);
+        await remote.evaluate(()=>window.__staleObserver.fire(window.__staleSlot));
+        await remote.waitForTimeout(100);
+        assert.equal(requests.includes('/fixtures/visibility-old.svg'),false,'a removed card ignores an old observer callback');
+        const nextImage=next.getByRole('img',{name:'Visibility new',exact:true});
+        assert.equal(await nextImage.getAttribute('src'),null,'new cards wait for their own observation');
+        await next.evaluate(element=>window.__visibilityObservers[0].fire(element.querySelector('.gallery-media')));
+        await expect(nextImage).toHaveAttribute('src','/fixtures/visibility-new.svg');
+        await expect.poll(()=>requests.includes('/fixtures/visibility-new.svg')).toBe(true);
+        await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+        assert.equal(await remote.evaluate(()=>window.__staleObserver.disconnected),true,'closing Gallery disconnects the observer');
+        await remote.evaluate(()=>window.__staleObserver.fire(window.__staleSlot));
+        await remote.waitForTimeout(100);
+        assert.equal(requests.includes('/fixtures/visibility-old.svg'),false,'a callback after teardown cannot request the removed image');
+      } finally {await remote.close();}
+    }
+    assert.equal(JSON.stringify(fixture.collections),before,'visibility never mutates photos');
+    assert.equal(fixture.persistence.collections.length,writes,'visibility never writes collections');
+  },landscapePhotos());
+  console.log('PASS: shared Gallery visibility admission, stale callbacks, keyboard focus and native fallbacks');
+}
+
 // Synthetic loopback measurements are diagnostic, not a physical-client budget.
 async function runGalleryLargePerformance(browser) {
   await withFixture(browser,async ({page,fixture})=>{
@@ -17782,6 +17867,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_GALLERY_ORIENTATION==='1'){await runGalleryOrientation(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_ADDED==='1'){await runGalleryAddedSort(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SCOPES==='1'){await runScopedGallery(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_VISIBILITY==='1'){await runGalleryVisibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_PERFORMANCE==='1'){await runGalleryLargePerformance(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BROWSE==='1'){await runGalleryExperience(browser);return;}
     if(process.env.LUMINA_GALLERY_PROTOTYPES==='1'){await runGalleryPrototypes(browser);return;}
@@ -17871,6 +17957,7 @@ async function main() {
     await runGalleryUx(browser);
     await runGalleryExperience(browser);
     await runGalleryThumbnails(browser);
+    await runGalleryVisibility(browser);
     await runGalleryImageRetry(browser);
     await runGalleryInspector(browser);
     await runScenicPoolCreation(browser);
