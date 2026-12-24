@@ -580,25 +580,45 @@ const safeJsonDocument = (raw, managedOnly = false) => {
 /** @param {string} text */
 function hasDistinctPrivateCommentKeys(text) {
   const scanner = createScanner(text, true);
-  /** @type {{isPrivate:boolean,key:string,keys:Set<string>|null}[]} */ const stack = [];
-  let property = '', seenOwner = false, token;
-  while ((token = scanner.scan()) !== SyntaxKind.EOF) {
+  // Only private objects need key sets; arrays and unrelated nesting need a depth.
+  /** @type {(null|string|Set<string>)[]} */ const privateKeys = [];
+  let depth = 0, privateDepth = 0, rootKey = '', property = '', seenOwner = false;
+  while (true) {
+    let position = scanner.getPosition();
+    let code = text.charCodeAt(position);
+    while (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) {
+      code = text.charCodeAt(++position);
+    }
+    if (position !== scanner.getPosition()) scanner.setPosition(position);
+    const token = scanner.scan();
+    if (token === SyntaxKind.EOF) break;
     if (scanner.getTokenError() !== ScanError.None) return false;
-    const parent = stack[stack.length - 1];
-    if (token === SyntaxKind.StringLiteral) property = scanner.getTokenValue();
+    if (token === SyntaxKind.StringLiteral && (depth === 1 || privateDepth)) property = scanner.getTokenValue();
     else if (token === SyntaxKind.ColonToken) {
-      if (stack.length === 1) {
+      if (depth === 1) {
         if (property === 'privatePhotoComments' && seenOwner) return false;
         if (property === 'privatePhotoComments') seenOwner = true;
-        parent.key = property;
-      } else if (parent.isPrivate && parent.keys) {
-        if (parent.keys.has(property)) return false;
-        parent.keys.add(property);
+        rootKey = property;
+      } else if (privateDepth) {
+        const index = privateKeys.length - 1, previous = privateKeys[index];
+        if (previous === null) privateKeys[index] = property;
+        else if (typeof previous === 'string') {
+          if (previous === property) return false;
+          privateKeys[index] = new Set([previous, property]);
+        } else {
+          if (previous.has(property)) return false;
+          previous.add(property);
+        }
       }
     } else if (token === SyntaxKind.OpenBraceToken || token === SyntaxKind.OpenBracketToken) {
-      const isPrivate = Boolean(parent?.isPrivate || stack.length === 1 && parent?.key === 'privatePhotoComments');
-      stack.push({isPrivate,key:'',keys:isPrivate && token === SyntaxKind.OpenBraceToken ? new Set() : null});
-    } else if (token === SyntaxKind.CloseBraceToken || token === SyntaxKind.CloseBracketToken) stack.pop();
+      if (depth === 1 && rootKey === 'privatePhotoComments') privateDepth = depth + 1;
+      depth++;
+      if (privateDepth && token === SyntaxKind.OpenBraceToken) privateKeys.push(null);
+    } else if (token === SyntaxKind.CloseBraceToken || token === SyntaxKind.CloseBracketToken) {
+      if (privateDepth && token === SyntaxKind.CloseBraceToken) privateKeys.pop();
+      if (privateDepth === depth) privateDepth = 0;
+      depth--;
+    }
   }
   return true;
 }

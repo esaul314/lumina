@@ -651,3 +651,73 @@ test('private reads reject invalid UTF-8 and a leading BOM without modifying dat
     }
   }
 }));
+
+
+test('private scanner skips JSON whitespace before calling the token scanner', () => {
+  const {compileFunction} = require('node:vm');
+  const {createRequire} = require('node:module');
+  const filename = require.resolve('../config/collectionsCodec.js');
+  const localRequire = createRequire(filename), parser = localRequire('jsonc-parser');
+  const module = {exports:{}};
+  const guardedScanner = (text,...args) => {
+    const scanner = parser.createScanner(text,...args);
+    return {...scanner,scan() {
+      const code = text.charCodeAt(scanner.getPosition());
+      assert.ok(![0x20,0x09,0x0a,0x0d].includes(code),'whitespace must be skipped without token allocation');
+      return scanner.scan();
+    }};
+  };
+  compileFunction(fs.readFileSync(filename,'utf8'),['require','module','exports'],{filename})(
+    name => name === 'jsonc-parser' ? {...parser,createScanner:guardedScanner} : localRequire(name),
+    module, module.exports
+  );
+  const raw = '{\n' + ' '.repeat(3000) + '"feeds":{}, "privatePhotoComments": {"version":1,"entries":{"url:fixture":"Known"}} }';
+  assert.equal(module.exports.readPrivateCommentSnapshot(Buffer.from(raw)).privatePhotoComments.entries['url:fixture'],'Known');
+});
+
+test('private review can read valid notes with near-limit whitespace without rewriting', () => fixture(({jsonPath,store}) => {
+  const prefix = '{"feeds":{},', suffix = '"privatePhotoComments":{"version":1,"entries":{"url:fixture":"Known"}}}';
+  const raw = prefix + ' '.repeat(8 * 1024 * 1024 - Buffer.byteLength(prefix + suffix) - 1) + suffix;
+  assert.ok(Buffer.byteLength(raw) < 8 * 1024 * 1024);
+  fs.writeFileSync(jsonPath,raw);
+  assert.equal(store.readForReview({url:'fixture'}).comment,'Known');
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),raw);
+}));
+
+
+test('private key scanner agrees with the parser tree on varied synthetic documents', () => {
+  const {parseTree} = require('jsonc-parser');
+  const {readPrivateCommentSnapshot} = require('../config/collectionsCodec.js');
+  let seed = 1729;
+  const next = n => ((seed = (Math.imul(seed,1664525) + 1013904223) >>> 0) % n);
+  const keys = ['', 'x', '__proto__', 'url:a', '😀', 'q"r', 'line\n', 'privatePhotoComments'];
+  const keyText = key => key === 'x' && next(2) ? '"\\u0078"' : JSON.stringify(key);
+  const item = depth => {
+    if (!depth || next(4) === 0) return ['null','true','0','1e400',JSON.stringify('value:"{}:,😀')][next(5)];
+    if (next(2) === 0) return '[' + Array.from({length:next(4)},() => item(depth - 1)).join(',') + ']';
+    const seen = [];
+    return '{' + Array.from({length:next(5)},() => {
+      const key = seen.length && next(4) === 0 ? seen[next(seen.length)] : keys[next(keys.length)];
+      seen.push(key);
+      return keyText(key) + ':' + item(depth - 1);
+    }).join(',') + '}';
+  };
+  const treeOK = node => {
+    if (node.type === 'object') {
+      const names = (node.children || []).map(property => property.children[0].value);
+      if (new Set(names).size !== names.length) return false;
+    }
+    return (node.children || []).every(treeOK);
+  };
+  for (let index = 0; index < 5000; index++) {
+    const raw = '{"extension":' + item(4) + ',"privatePhotoComments":' + item(4) +
+      (next(8) === 0 ? ',"\\u0070rivatePhotoComments":{}' : '') + ',"extension":' + item(2) + '}';
+    const errors = [], tree = parseTree(raw,errors);
+    assert.deepEqual(errors,[]);
+    const owners = tree.children.filter(property => property.children[0].value === 'privatePhotoComments');
+    const expected = owners.length < 2 && (!owners.length || treeOK(owners[0].children[1]));
+    let actual = true;
+    try { readPrivateCommentSnapshot(Buffer.from(raw)); } catch { actual = false; }
+    assert.equal(actual,expected,'synthetic document ' + index + ': ' + raw);
+  }
+});
