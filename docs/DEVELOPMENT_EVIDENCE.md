@@ -267,6 +267,14 @@ input/diff inspection. Record that mapping instead of silently editing history.
   `LUMINA_SLIDESHOW_CASE` selects named slideshow/gallery cases by substring;
   it runs every match and fails if there are none. Clear other focused-selector
   variables first: earlier `LUMINA_TEST_ONLY_*` branches can take precedence.
+- After an isolated frontend build, `LUMINA_TEST_ONLY_BLUE_LIGHT_ACK=1`
+  selects the Remote blue-light acknowledgement journey. It intercepts malformed
+  and mismatched synthetic receipts, exercises an already-committed fixture write
+  with an unconfirmed receipt and deliberate retry, and observes the request's
+  timeout signal and absence of replay during 30 seconds of fixture time. The
+  broader `LUMINA_TEST_ONLY_DISPLAY_PREFERENCES=1` selection includes this case
+  alongside existing persistence, layout and filter journeys. These tests do not
+  establish cross-client serialization, real-provider behavior or physical TV paint.
 - New modules need direct compiler coverage when the existing graph omits them.
   Distinguish new diagnostics from newly reachable existing/imported errors.
 - Review coherent risk/acceptance boundaries, not each commit. Passing checks
