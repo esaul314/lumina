@@ -4,6 +4,43 @@ const { writeCollectionsFile, serializeWithOpaqueExtensions, readPrivateCommentS
 const { getMutationGeneration, invalidateMutationGeneration } = require('../config/atomicFile.js');
 const { photoCommentKey, normalizePhotoComment, comparePhotoComment, readPhotoComments, withPhotoComment } = require('../domain/photoComments.js');
 const { readBoundedRegularFile } = require('../utils/readBoundedRegularFile.js');
+const { getPhotoByUrl } = require('../domain/selectors.js');
+const { getRootRelativeGoogleProxyId } = require('../domain/googlePhotoProxy.js');
+const { ambiguousManualIds } = require('./googlePhotosCache.js');
+const { isDeepStrictEqual } = require('node:util');
+
+/** Observe the existing owners without changing notes, cache or source rows.
+ * Google IDs must be canonical and unique in the later strict observation;
+ * agreement does not establish account identity or fence independent writers.
+ * @param {{collections: Record<string, Array<Record<string, unknown>>>, googlePhotos: typeof import('./googlePhotos.js')}} owners
+ * @param {string} url
+ */
+function inspectPhotoCommentSource({ collections, googlePhotos }, url) {
+  const missing = () => ({photo:null, status:'missing'});
+  const unavailable = () => ({photo:null, status:'unavailable'});
+  const local = getPhotoByUrl(collections, url), key = photoCommentKey({url});
+  const id = key?.startsWith('google:') ? key.slice(7) : '';
+  try {
+    // Use the browser URL algorithm before classifying a same-origin proxy route.
+    const origin = 'http://lumina.invalid', browserUrl = URL.canParse(url, origin) ? new URL(url, origin) : null;
+    const routedId = browserUrl?.origin === origin ? getRootRelativeGoogleProxyId(browserUrl.pathname + browserUrl.search) : '';
+    // ponytail: a local URL needs no Google cache unless its browser route is a Google proxy.
+    if (local && !id) return routedId ? unavailable() : {photo:local, status:'available'};
+    // Do not use codec trimming when the browser may interpret different characters.
+    if (id && (id !== id.trim() || url !== url.trim() || id !== routedId)) return unavailable();
+    const visible = googlePhotos.getCachedMediaItems({readOnly:true, includeUnavailable:true}, {bounded:true, ...(id ? {uniqueId:id} : {})});
+    const photo = local ?? getPhotoByUrl({}, url, {'Google Photos':visible});
+    if (!id) return photo ? {photo, status:'available'} : missing();
+    // The browse projection hides duplicate IDs; the strict observation runs last.
+    const identity = googlePhotos.getCachedMediaItemsForIdentity({requireUnambiguousDocument:true});
+    if (ambiguousManualIds(identity).has(id)) return unavailable();
+    const visibleRow = visible.find(row => row?.id === id);
+    const identityRow = identity.find(row => row?.id === id);
+    if (!visibleRow && !identityRow && !local) return missing();
+    if (!visibleRow || !identityRow || !isDeepStrictEqual(visibleRow, identityRow)) return unavailable();
+    return photo ? {photo, status:'available'} : missing();
+  } catch { return unavailable(); }
+}
 
 /** Local-only metadata in the existing collection file, never live photo rows.
  * Synchronous read/merge/rename avoids interleaving with other in-process writers.
@@ -75,4 +112,4 @@ function createPhotoCommentStore({ jsonPath, fsImpl = fs }) {
   };
 }
 
-module.exports = { createPhotoCommentStore };
+module.exports = { createPhotoCommentStore, inspectPhotoCommentSource };

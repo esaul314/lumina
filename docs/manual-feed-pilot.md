@@ -24,8 +24,19 @@ and unresolved or ambiguous references can prevent use for playback.
 Private notes used alongside the pilot live in the existing collections file,
 not in the manual-feed database. If that file has invalid UTF-8 or duplicate
 private-note keys, note reads and saves refuse rather than choosing a value.
-Preserve the file and resolve or restore the ambiguity before editing. This
-check does not establish photo identity or fence uncooperative writers.
+Preserve the file and resolve or restore the ambiguity before editing.
+Admin note reads and saves for Google-keyed photos also require the existing
+non-deduplicated cache observation to be available, the selected ID to be unique
+and canonical, and the browser's proxy route to identify the same ID as the note
+key. A root-relative local-looking exact URL that normalizes to a Google proxy
+is refused rather than assumed to be a local note. The note-only raw-cache
+check rejects files over 8 MiB, invalid UTF-8, duplicate object properties and
+numeric spellings not preserved by JSON serialization. A problem anywhere in
+that raw cache can therefore make Google-keyed notes unavailable, while
+unrelated exact-URL local notes remain available. Preserve the original cache
+and notes while reviewing the issue. These checks do not prove photo or account
+identity, coordinate independent writers, or determine whether a previous
+uncertain save completed.
 
 ## Opt-in and ownership
 

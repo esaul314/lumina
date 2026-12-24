@@ -61,7 +61,7 @@ function createApplication() {
     normalizeActiveCategories,
     saveActiveCategories
   } = require('./config/activeCategories.js');
-  const { createPhotoCommentStore } = require('./services/photoComments.js');
+  const { createPhotoCommentStore, inspectPhotoCommentSource } = require('./services/photoComments.js');
   const { sameGoogleSource, googleSourceKey, getGooglePhotoMediaItemId, getRootRelativeGoogleProxyId, getPossibleGoogleProxyId } = require('./domain/googlePhotoProxy.js');
   // ponytail: the same strict alias observation protects recovery and local preparation.
   const googleOwnersForUrl = (url, rows) => rows.flatMap(row => [
@@ -76,7 +76,6 @@ function createApplication() {
     buildBalancedFeed,
     photoVisibilityExclusion,
     filterPhotosForTime,
-    getPhotoByUrl,
     selectSmartPhotoFromFeed,
     isTimeInSchedule
   } = require('./domain/selectors.js');
@@ -999,7 +998,7 @@ function createApplication() {
     savePhotoComment: ({ url, comment, expected, generation }) => {
       requireLoadedCollection();
       if (typeof generation !== 'string' || !/^[a-f0-9]{64}$/.test(generation)) throw new Error('Reload the comment before saving.');
-      const photo = getPhotoByUrl(curatedCollections, url, { 'Google Photos': googlePhotos.getCachedMediaItems({ readOnly: true, includeUnavailable: true }) });
+      const {photo} = inspectPhotoCommentSource({collections:curatedCollections, googlePhotos}, url);
       if (!photo) throw new Error('Photo identity no longer available.');
       return photoComments.write(photo, comment, expected, generation);
     },

@@ -17,6 +17,30 @@ function harness(overrides = {}) {
   return { state, collections, events, dispatcher };
 }
 
+test('private comment effect avoids unrelated runtime state and preserves the exact receipt', async () => {
+  const blocked = deferred(), entered = deferred(), received = [];
+  const receipt = {key:'url:fixture', comment:'Synthetic note', generation:'a'.repeat(64)};
+  const h = harness({
+    getRuntimeContext: () => { throw new Error('Unrelated cache unavailable'); },
+    savePhotoComment: payload => { received.push(payload); entered.resolve(); return blocked.promise; }
+  });
+  const beforeState = structuredClone(h.state), beforeCollections = structuredClone(h.collections);
+  const payload = {url:'fixture', comment:'Synthetic note', expected:'', generation:'a'.repeat(64)};
+  const pending = h.dispatcher.dispatchCommand({type:'set-photo-comment', payload});
+  await Promise.race([entered.promise, pending]);
+  assert.deepEqual(h.state, beforeState); assert.deepEqual(h.collections, beforeCollections); assert.deepEqual(h.events, []);
+  blocked.resolve(receipt);
+  const result = await pending;
+  assert.equal(received.length, 1); assert.equal(received[0], payload); assert.equal(result.effectResults[0].value, receipt);
+  assert.deepEqual(h.state, beforeState); assert.deepEqual(h.collections, beforeCollections); assert.deepEqual(h.events, []);
+  const failure = new Error('Private note write failed');
+  const rejected = harness({getRuntimeContext: () => { throw new Error('Unrelated cache unavailable'); },
+    savePhotoComment: () => { throw failure; }});
+  const rejectedState = structuredClone(rejected.state), rejectedCollections = structuredClone(rejected.collections);
+  await assert.rejects(rejected.dispatcher.dispatchCommand({type:'set-photo-comment',payload}), error => error === failure);
+  assert.deepEqual(rejected.state, rejectedState); assert.deepEqual(rejected.collections, rejectedCollections); assert.deepEqual(rejected.events, []);
+});
+
 test('pool creation commits before applying memory and reports later effect failure as uncertain', async () => {
   const order = [], failure = new Error('crawl failed');
   const h = harness({
