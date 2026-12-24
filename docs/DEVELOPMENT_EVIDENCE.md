@@ -275,6 +275,14 @@ input/diff inspection. Record that mapping instead of silently editing history.
   broader `LUMINA_TEST_ONLY_DISPLAY_PREFERENCES=1` selection includes this case
   alongside existing persistence, layout and filter journeys. These tests do not
   establish cross-client serialization, real-provider behavior or physical TV paint.
+- `node --test --test-name-pattern='^local reference recovery persists across fresh app processes$' server/app.test.js`
+  exercises the assembled local-feed HTTP journey in four orderly, separate
+  Node processes on Linux with /usr/bin/flock, using one disposable JSON/SQLite owner and real writer
+  lock. It checks healthy reopen, a different same-URL fixture row, explicit
+  replacement in only one of two feeds, private-note preservation and lock
+  handoff. The selected category and host/provider adapters remain injected.
+  This is not a native service restart, crash or backup/restore, cross-writer
+  safety, real provider recovery or physical playback.
 - New modules need direct compiler coverage when the existing graph omits them.
   Distinguish new diagnostics from newly reachable existing/imported errors.
 - Review coherent risk/acceptance boundaries, not each commit. Passing checks
