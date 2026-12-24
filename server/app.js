@@ -373,13 +373,18 @@ function createApplication() {
     const manualDirectory = process.env.LUMINA_MANUAL_FEEDS_DIR;
     const { openPrivateManualFeedStore, isManualFeedId } = require('./services/manualFeedStore.js');
     isManualCategory = value => typeof value === 'string' && value.startsWith('manual:') && isManualFeedId(value.slice(7));
+    const selectedManualIds = () => [...new Set(splitCategorySelection(screensaverState.currentCategory)
+      .filter(isManualCategory).map(category => category.slice(7)))];
+    const manualOwnerUnavailable = () => Object.assign(new Error('Manual feed owner unavailable.'), {code:'owner-unavailable'});
     const { createManualFeedService } = require('./services/manualFeedService.js');
     const { createManualFeedRouter } = require('./manualFeedRoutes.js');
     let owner;
     const getManualFeedOwner = ({ existingOnly = false } = {}) => {
       if (lifecycle === 'stopped') throw new Error('Manual feeds unavailable.');
       if (owner) return owner;
-      const store = openPrivateManualFeedStore(manualDirectory, { existingOnly });
+      const selected = selectedManualIds();
+      const store = openPrivateManualFeedStore(manualDirectory, { existingOnly: existingOnly || selected.length > 0 });
+      if (!store && selected.length) throw manualOwnerUnavailable();
       if (!store) return null;
       try {
         owner = createManualFeedService({ store, inspectCachedMedia: id => googlePhotos.inspectLocalMedia(id),
@@ -469,12 +474,30 @@ function createApplication() {
         throw error;
       }
     };
+    // Selected feed IDs must exist before a consumer can act on the inventory.
+    /** @param {NonNullable<ReturnType<typeof openPrivateManualFeedStore>>} store
+     * @param {(...args:any[]) => any} callback @param {string[]} selected */
+    const withSelectedManualInventory = (store, callback, selected) => {
+      if (!selected.length) return store.withReferenceInventory(callback);
+      let unavailable = false;
+      const result = store.withReferenceInventory(
+        /** @param {unknown} inventory @param {{read:(id:string) => unknown}} reader */
+        (inventory, reader) => {
+          try { unavailable = selected.some(id => !reader.read(id)); }
+          catch { unavailable = true; }
+          if (!unavailable) return callback(inventory, reader);
+        });
+      if (unavailable) throw manualOwnerUnavailable();
+      return result;
+    };
     // Observe without creating a store. The absent case is synchronous and
     // relies on the existing single-process writer owner, not a SQLite lock.
     withManualReferenceInventory = callback => {
-      if (manualFeedStore) return manualFeedStore.withReferenceInventory(callback);
+      const selected = selectedManualIds();
+      if (manualFeedStore) return withSelectedManualInventory(manualFeedStore, callback, selected);
       const existing = openPrivateManualFeedStore(manualDirectory, {existingOnly:true});
       if (!existing) {
+        if (selected.length) throw manualOwnerUnavailable();
         let admitted = true;
         const reader = {
           list: () => { if (!admitted) throw new Error('Reference admission ended.'); return {feeds:[],complete:true}; },
@@ -489,7 +512,7 @@ function createApplication() {
           return result;
         } finally { admitted = false; }
       }
-      try { return existing.withReferenceInventory(callback); }
+      try { return withSelectedManualInventory(existing, callback, selected); }
       finally { existing.close(); }
     };
     readManualProjection = selectedIds => {

@@ -4679,6 +4679,211 @@ test('app local retention rechecks a feed created during a held crawl and protec
   assert.deepEqual(store.list().feeds.map(feed=>feed.memberCount),[1]);
 });
 
+
+test('missing selected manual-feed store must stop synthetic retention before publication',async t=>{
+  const os=require('node:os'),{randomUUID}=require('node:crypto');
+  const {openPrivateManualFeedStore}=require('./services/manualFeedStore.js');
+  const {normalizeActiveCategories}=require('./config/activeCategories.js');
+  const {crawlAllCollections}=require('./services/crawler.js'),{executeRecrawlPass}=require('./jobs/recrawl.js');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-missing-selected-feed-'));
+  let app,setupStore;
+  t.after(async()=>{try {await app?.stopServer();setupStore?.close();} finally {fs.rmSync(directory,{recursive:true,force:true});}});
+  const id=randomUUID(),collections={A:[{url:'https://example.test/old.jpg',category:'A',
+    localReferenceId:id,rating:8,loved:false,addedAt:'2026-11-01T00:00:00.000Z'}]};
+  const file=path.join(directory,'manual-feeds.sqlite3'),retained=path.join(directory,'fixture-retained.sqlite3');
+  const store=setupStore=openPrivateManualFeedStore(directory);
+  const feed=store.create({requestId:randomUUID(),name:'Fixture',members:[{source:'local',id}]},()=>true);
+  const control=store.readPlaybackControl(feed.id);store.setPlaybackControl(feed.id,true,control.revision,()=>true);
+  store.close();fs.renameSync(file,retained);
+  const sourcePath=path.join(directory,'collections-fixture.json'),original=JSON.stringify({feeds:collections});
+  fs.writeFileSync(sourcePath,original);
+  let published=0,saved;
+  const category='manual:'+feed.id,policy={A:{retentionDays:1,maxPhotos:12}},config={A:{}};
+  const activeCategoriesLoader=options=>normalizeActiveCategories({categories:[category]},options.availableCategories,options.fallbackCategory,options.retainUnavailable);
+  const h=appFixture('production',{realPlayback:true,activeCategoriesLoader,googleIdentityReader:()=>[],
+    extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
+    snapshotLoader:()=>({collections,persistedState:{widgets:{},feedConfigs:config,searchKeywords:{},poolPolicies:policy,excludedKeywords:[]}}),
+    collectionWriter:rows=>{published++;saved=structuredClone(rows);fs.writeFileSync(sourcePath,JSON.stringify({feeds:rows}));},
+    crawlFn:(rows,configs,keywords,excluded,policies,_clock,options)=>crawlAllCollections(rows,configs,keywords,excluded,policies,
+      ()=>new Date('2026-12-04T00:00:00Z'),{...options,fetchImpl:()=>assert.fail('no provider request')})});
+  app=h.exports.createApplication();
+  assert.equal(app.screensaverState.currentCategory,category);
+  assert.equal(fs.existsSync(file),false);
+  const before=structuredClone(collections),opts={...h.captured.recrawl,categories:['A'],
+    buildActiveFeed:(_categories,rows)=>rows.A,triggerImageAnalysisBackground:async()=>{}};
+  try { await assert.rejects(executeRecrawlPass(opts),/references could not be checked/); }
+  finally {
+    if (published) t.diagnostic('Synthetic baseline published '+published+' write(s); referenced row present: '+Boolean(saved?.A?.some(row=>row.localReferenceId===id)));
+  }
+  assert.equal(published,0);
+  assert.deepEqual(collections,before);
+  assert.equal(fs.readFileSync(sourcePath,'utf8'),original);
+  assert.equal(fs.existsSync(file),false,'a missing store is not silently recreated');
+  assert.ok(fs.existsSync(retained),'the displaced fixture store remains intact');
+  app.screensaverState.currentCategory='A';
+  assert.deepEqual(h.captured.routes.withManualReferenceInventory(value=>value),
+    {status:'available',complete:true,localIds:[],googleIds:[]},'deselection removes the evidence, not the missing membership');
+  assert.equal(fs.existsSync(file),false);
+});
+
+
+for (const action of ['list','detail','preview']) {
+  test(`missing selected manual-feed store must not be recreated by HTTP ${action}`,async t=>{
+    const os=require('node:os'),{randomUUID}=require('node:crypto');
+    const {normalizeActiveCategories}=require('./config/activeCategories.js');
+    const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-missing-selected-http-'));
+    let app;
+    t.after(async()=>{try {await app?.stopServer();} finally {fs.rmSync(directory,{recursive:true,force:true});}});
+    const id=randomUUID(),category='manual:'+id,file=path.join(directory,'manual-feeds.sqlite3');
+    const activeCategoriesLoader=options=>normalizeActiveCategories({categories:[category]},options.availableCategories,options.fallbackCategory,options.retainUnavailable);
+    const h=appFixture('production',{realApp:true,realTransport:true,realPlayback:true,port:0,activeCategoriesLoader,googleIdentityReader:()=>[],
+      extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}});
+    app=h.exports.createApplication();
+    await new Promise(resolve=>app.server.listen(0,resolve));
+    assert.equal(app.screensaverState.currentCategory,category);
+    const origin='http://127.0.0.1:'+app.server.address().port,base=origin+'/api/admin/manual-feeds';
+    const response=action==='preview'
+      ? await fetch(base+'/preview',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},
+        body:JSON.stringify({requestId:randomUUID(),name:'Fixture',members:[{source:'google',id:'synthetic'}]})})
+      : await fetch(base+(action==='detail'?'/'+id:''));
+    const body=await response.text();
+    if (response.status!==503) t.diagnostic('Synthetic HTTP '+action+' status '+response.status+'; replacement store created: '+fs.existsSync(file));
+    assert.equal(response.status,503);
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    assert.doesNotMatch(body,/lumina-missing-selected-http|sqlite3/i);
+    assert.equal(fs.existsSync(file),false,'a read must not create a replacement store');
+    assert.deepEqual(h.captured.routes.readManualGallery('permanent'),{scopes:[],photos:[],unavailable:true});
+  });
+}
+
+test('a selected manual ID missing from an existing store must stop inventory admission',async t=>{
+  const os=require('node:os'),{randomUUID}=require('node:crypto');
+  const {openPrivateManualFeedStore}=require('./services/manualFeedStore.js');
+  const {normalizeActiveCategories}=require('./config/activeCategories.js');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-missing-selected-id-'));
+  let app,setupStore;
+  t.after(async()=>{try {await app?.stopServer();setupStore?.close();} finally {fs.rmSync(directory,{recursive:true,force:true});}});
+  const store=setupStore=openPrivateManualFeedStore(directory),reference=randomUUID();
+  const feed=store.create({requestId:randomUUID(),name:'Present fixture',members:[{source:'local',id:reference}]},()=>true);
+  store.close();
+  const missing=randomUUID(),categories=['manual:'+feed.id,'manual:'+missing];
+  const activeCategoriesLoader=options=>normalizeActiveCategories({categories},options.availableCategories,options.fallbackCategory,options.retainUnavailable);
+  const h=appFixture('production',{realPlayback:true,activeCategoriesLoader,googleIdentityReader:()=>[],
+    extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}});
+  app=h.exports.createApplication();
+  assert.equal(app.screensaverState.currentCategory,categories.join(','));
+  let called=0;
+  assert.throws(()=>h.captured.routes.withManualReferenceInventory(()=>{called++;}),/unavailable|not confirmed/i);
+  assert.equal(called,0,'an incomplete selected owner cannot admit a publication');
+  assert.equal(fs.existsSync(path.join(directory,'manual-feeds.sqlite3')),true);
+});
+
+test('a newly observed store missing the selected ID refuses inventory admission',async t=>{
+  const os=require('node:os'),{randomUUID}=require('node:crypto');
+  const {openPrivateManualFeedStore}=require('./services/manualFeedStore.js');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-newly-observed-feed-'));
+  let app,store;
+  t.after(async()=>{try {await app?.stopServer();store?.close();} finally {fs.rmSync(directory,{recursive:true,force:true});}});
+  const h=appFixture('test',{extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}});
+  app=h.exports.createApplication();
+  assert.equal(fs.existsSync(path.join(directory,'manual-feeds.sqlite3')),false);
+  store=openPrivateManualFeedStore(directory);
+  store.create({requestId:randomUUID(),name:'Other fixture',members:[{source:'local',id:randomUUID()}]},()=>true);
+  store.close();
+  app.screensaverState.currentCategory='manual:'+randomUUID();
+  let called=false;
+  assert.throws(()=>h.captured.routes.withManualReferenceInventory(()=>{called=true;}),/unavailable|not confirmed/i);
+  assert.equal(called,false);
+});
+
+test('healthy selected manual feeds still admit their actual references',async t=>{
+  const os=require('node:os'),{randomUUID}=require('node:crypto');
+  const {openPrivateManualFeedStore}=require('./services/manualFeedStore.js');
+  const {normalizeActiveCategories}=require('./config/activeCategories.js');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-healthy-selected-id-'));
+  let app,setupStore;
+  t.after(async()=>{try {await app?.stopServer();setupStore?.close();} finally {fs.rmSync(directory,{recursive:true,force:true});}});
+  const store=setupStore=openPrivateManualFeedStore(directory),reference=randomUUID();
+  const feed=store.create({requestId:randomUUID(),name:'Healthy fixture',members:[{source:'local',id:reference}]},()=>true);
+  const unresolved=store.create({requestId:randomUUID(),name:'Unresolved fixture',members:[{source:'google',id:'unresolved-fixture'}]},()=>true);
+  store.close();
+  const categories=['manual:'+feed.id,'manual:'+unresolved.id];
+  const activeCategoriesLoader=options=>normalizeActiveCategories({categories},options.availableCategories,options.fallbackCategory,options.retainUnavailable);
+  const h=appFixture('production',{realPlayback:true,activeCategoriesLoader,googleIdentityReader:()=>[],
+    extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}});
+  app=h.exports.createApplication();
+  assert.equal(app.screensaverState.currentCategory,categories.join(','));
+  const inventory=h.captured.routes.withManualReferenceInventory(value=>value);
+  assert.deepEqual(inventory.localIds,[reference]);
+  assert.deepEqual(inventory.googleIds,['unresolved-fixture'],'disabled and unresolved members remain protected');
+  assert.throws(()=>h.captured.routes.withManualReferenceInventory(async()=>inventory),/synchronous|not confirmed/i);
+});
+
+
+test('a missing manual feed selected during a held crawl stops synthetic publication',async t=>{
+  const os=require('node:os'),{randomUUID}=require('node:crypto');
+  const {crawlAllCollections}=require('./services/crawler.js'),{executeRecrawlPass}=require('./jobs/recrawl.js');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-missing-selected-during-crawl-'));
+  let app;
+  t.after(async()=>{try {await app?.stopServer();} finally {fs.rmSync(directory,{recursive:true,force:true});}});
+  const collections={A:[{url:'https://example.test/old.jpg',category:'A',rating:8,loved:false,addedAt:'2026-11-01T00:00:00.000Z'}]};
+  const policy={A:{retentionDays:1,maxPhotos:12}},config={A:{reddit:{enabled:true,subreddits:['fixture']}}};
+  let finish,started,published=0;
+  const held=new Promise(resolve=>{finish=resolve;}),fetching=new Promise(resolve=>{started=resolve;});
+  const response={ok:true,status:200,json:async()=>({data:{children:[{data:{title:'Fixture',url:'https://example.test/new.jpg'}}]}})};
+  const h=appFixture('test',{extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
+    snapshotLoader:()=>({collections,persistedState:{widgets:{},feedConfigs:config,searchKeywords:{},poolPolicies:policy,excludedKeywords:[]}}),
+    collectionWriter:()=>{published++;},
+    crawlFn:(rows,configs,keywords,excluded,policies,_clock,options)=>crawlAllCollections(rows,configs,keywords,excluded,policies,
+      ()=>new Date('2026-12-04T00:00:00Z'),{...options,requestTimeoutMs:5000,fetchImpl:()=>{started();return held;}})});
+  app=h.exports.createApplication();
+  const opts={...h.captured.recrawl,categories:['A'],buildActiveFeed:(_categories,rows)=>rows.A,triggerImageAnalysisBackground:async()=>{}};
+  const run=executeRecrawlPass(opts),rejected=assert.rejects(run,/references could not be checked/);
+  await fetching;
+  app.screensaverState.currentCategory='manual:'+randomUUID();
+  finish(response);
+  try { await rejected; }
+  finally { if (published) t.diagnostic('Synthetic held crawl published '+published+' write(s) after the missing selection.'); }
+  assert.equal(published,0);
+  assert.equal(fs.existsSync(path.join(directory,'manual-feeds.sqlite3')),false);
+});
+
+
+for (const replacement of [false,true]) {
+  test(`a cached selected feed owner must notice its database was ${replacement?'replaced':'moved'}`,async t=>{
+    const os=require('node:os'),{randomUUID}=require('node:crypto');
+    const {openPrivateManualFeedStore}=require('./services/manualFeedStore.js');
+    const {normalizeActiveCategories}=require('./config/activeCategories.js');
+    const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-cached-manual-owner-'));
+    let app,setupStore;
+    t.after(async()=>{try {await app?.stopServer();setupStore?.close();} finally {fs.rmSync(directory,{recursive:true,force:true});}});
+    const file=path.join(directory,'manual-feeds.sqlite3'),retained=path.join(directory,'retained.sqlite3');
+    const store=setupStore=openPrivateManualFeedStore(directory);
+    const feed=store.create({requestId:randomUUID(),name:'Fixture',members:[{source:'google',id:'synthetic'}]},()=>true);
+    const control=store.readPlaybackControl(feed.id);store.setPlaybackControl(feed.id,true,control.revision,()=>true);store.close();
+    const category='manual:'+feed.id;
+    const activeCategoriesLoader=options=>normalizeActiveCategories({categories:[category]},options.availableCategories,options.fallbackCategory,options.retainUnavailable);
+    const h=appFixture('production',{realApp:true,realTransport:true,realPlayback:true,port:0,activeCategoriesLoader,
+      googleIdentityReader:()=>[{id:'synthetic',url:'/api/google-photos/media/synthetic?w=2560',rating:8}],
+      extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}});
+    app=h.exports.createApplication();
+    await new Promise(resolve=>app.server.listen(0,resolve));
+    assert.equal(app.screensaverState.currentCategory,category);
+    assert.equal(app.screensaverState.activePhoto.url,'/api/google-photos/media/synthetic?w=2560');
+    fs.renameSync(file,retained);
+    if (replacement) {const other=openPrivateManualFeedStore(directory);other.close();}
+    let admitted=false,inventoryError;
+    try {h.captured.routes.withManualReferenceInventory(()=>{admitted=true;});}
+    catch(error) {inventoryError=error;}
+    const response=await fetch('http://127.0.0.1:'+app.server.address().port+'/api/admin/manual-feeds');
+    if(response.status!==503 || admitted) t.diagnostic('Synthetic cached-owner list status '+response.status+'; inventory admitted: '+admitted+'; inventory error: '+Boolean(inventoryError));
+    assert.equal(response.status,503);
+    assert.equal(admitted,false);
+    assert.ok(inventoryError);
+    assert.ok(fs.existsSync(retained),'the displaced fixture remains intact');
+  });
+}
+
 test('app local retention refuses corrupt or busy feed owners before a crawl or publication',async t=>{
   const os=require('node:os'),{DatabaseSync}=require('node:sqlite');
   const {openPrivateManualFeedStore}=require('./services/manualFeedStore.js');

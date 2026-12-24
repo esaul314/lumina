@@ -562,6 +562,41 @@ test('private owner recovers a hot rollback journal on disposable working copies
     assert.deepEqual(fs.readFileSync(journal),rawJournal,'raw fixture journal bytes match the post-crash snapshot');
   });
 
+
+test('private owner refuses operations if its canonical database is moved or replaced', t => {
+  const {openPrivateManualFeedStore}=require('./manualFeedStore.js');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-manual-owner-identity-'));
+  let owner;
+  t.after(()=>{try {owner?.close();} finally {fs.rmSync(dir,{recursive:true,force:true});}});
+  const file=path.join(dir,'manual-feeds.sqlite3'),retained=path.join(dir,'retained.sqlite3');
+  owner=openPrivateManualFeedStore(dir);
+  const feed=owner.create(sample(),allowFixtureSources);
+  const before=owner.read(feed.id),revision=owner.readPlaybackControl(feed.id).revision;
+  const refuse=()=>{
+    assert.throws(()=>owner.list(),/unavailable/i);
+    assert.throws(()=>owner.read(feed.id),/unavailable/i);
+    assert.throws(()=>owner.rename(feed.id,'Changed fixture',revision,()=>true),/unavailable/i);
+    assert.throws(()=>owner.withReferenceInventory(()=>assert.fail('must not admit')),/unavailable/i);
+  };
+  fs.chmodSync(dir,0o755);
+  try { refuse(); } finally { fs.chmodSync(dir,0o700); }
+  fs.chmodSync(file,0o644);
+  try { refuse(); } finally { fs.chmodSync(file,0o600); }
+  fs.renameSync(file,retained);
+  refuse();
+  fs.writeFileSync(file,'replacement fixture',{mode:0o600});
+  refuse();
+  assert.equal(fs.readFileSync(file,'utf8'),'replacement fixture');
+  fs.unlinkSync(file);fs.renameSync(retained,file);
+  assert.deepEqual(owner.read(feed.id),before,'restoring the same fixture inode reopens the boundary');
+  fs.renameSync(file,retained);
+  assert.doesNotThrow(()=>owner.close(),'an invalid canonical path must not prevent close');
+  assert.throws(()=>owner.list(),/unavailable/i);
+  fs.renameSync(retained,file);
+  owner=openPrivateManualFeedStore(dir,{existingOnly:true});
+  assert.deepEqual(owner.read(feed.id),before,'guarded writes and close left the fixture membership intact');
+});
+
 test('private owner refuses unsafe directories without changing their permissions', t => {
   const { openPrivateManualFeedStore } = require('./manualFeedStore.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-manual-dir-'));
