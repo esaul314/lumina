@@ -1578,6 +1578,10 @@ module.exports = function configureRoutes({
     socket.on('google-photos-recovery-start', async (requestId, acknowledge) => {
       if (typeof acknowledge !== 'function' || typeof requestId !== 'string'
         || !/^[0-9a-f-]{36}$/i.test(requestId)) return;
+      // ponytail: use the reviewed path when feed references cannot be checked.
+      if (typeof withManualReferenceInventory !== 'function') {
+        acknowledge({ok:false,message:'The no-cleanup shortcut requires a manual-feed inventory. In Image Feeds, try “Choose photos with review”.'}); return;
+      }
       try {
         const ownerEpoch = googlePhotos.getGoogleAuthorizationEpoch();
         const session = await googlePhotos.createPickerSessionUsingSavedAuthorization();

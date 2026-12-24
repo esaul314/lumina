@@ -840,6 +840,33 @@ test('guarded legacy Picker reports review-required without exposing identity', 
       ...(recovery?{recoverMedia:failure}:{syncImpl:failure})});
   }
 });
+test('unconfigured no-cleanup shortcut directs to review before opening Picker', async () => {
+  for (const referenceInventory of [null, 'not-callable']) {
+    await withAuthServer(async f => {
+      const client=f.connect(),result=await client.start(recoveryRequest);
+      assert.equal(result.ok,false);assert.match(result.message,/manual-feed inventory.*Choose photos with review/);
+      assert.doesNotMatch(JSON.stringify(result),/PRIVATE|picker-session|fixture-id/);
+      assert.equal(f.calls.picker,0);assert.equal(f.intervalHandles.size,0);
+      assert.deepEqual(f.calls.recoveries,[]);assert.deepEqual(f.calls.recoveryEvents,[]);assert.deepEqual(client.events,[]);
+    },{referenceInventory,pickerReady:true});
+  }
+});
+
+test('unavailable configured inventory fails recovery without publication',()=>{
+  let reads=0,writes=0,downloads=0;
+  const referenceInventory=()=>{reads++;throw new Error('PRIVATE_INVENTORY_FIXTURE');};
+  return withAuthServer(async f=>{
+    const client=f.connect();assert.equal((await client.start(recoveryRequest)).ok,true);
+    await [...f.intervalHandles][0].callback();
+    assert.equal(client.events[0].payload.ok,false);
+    assert.match(client.events[0].payload.message,/could not be confirmed/);
+    assert.doesNotMatch(JSON.stringify(client.events),/PRIVATE_INVENTORY_FIXTURE/);
+    assert.equal(reads,1);assert.equal(writes,0);assert.equal(downloads,0);
+  },{pickerReady:true,referenceInventory,recoverMedia:async (_session,options)=>{
+    options.withReferenceInventory(()=>{writes++;});downloads++;return [];
+  }});
+});
+
 test('recovery is delivered only to the initiating socket', () => withAuthServer(async f => {
   const first = f.connect(), second = f.connect();
   const result = await first.start(recoveryRequest);
