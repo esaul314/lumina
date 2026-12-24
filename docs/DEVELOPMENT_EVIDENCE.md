@@ -24,6 +24,21 @@ It retains prior assets; newly added assets may also remain after a failed switc
 The backend is not restarted. Temporary files are cleaned on ordinary exit; SIGKILL
 can leave them behind. The directory lock coordinates cooperating publishers only.
 
+## Batch Undo outcome snapshots
+
+During or after a session-only batch Undo, the curator can explicitly download a
+human-readable, private, point-in-time results file. It distinguishes confirmed,
+conflicting, protected, unattempted, in-flight and unconfirmed inverse requests,
+and includes each intended prior value. An in-flight or unconfirmed restore may
+already have applied. The file does not update, prove image identity or authorize
+a write, and it is deliberately not an importable recovery report. Existing
+saved recovery reports describe the original batch rather than this Undo.
+
+Run `node --test client/batchRecovery.test.js` and the isolated
+`LUMINA_TEST_ONLY_GALLERY_BATCH_UNDO=1` browser journey with the intended
+frontend build. These use synthetic data; they do not prove current real-photo
+values, durable identity, independent-writer safety or physical-TV behavior.
+
 ## Current-photo edit guard
 
 Direct Control sends the observed slideshow revision and frame side with crop,

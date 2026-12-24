@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {decodeRecoveryReport,encodeRecoveryReport,reportOutcome,recoveryOwnership,sameRecoveryOwnership} from './src/state/batchRecovery.js';
+import {decodeRecoveryReport,encodeRecoveryReport,formatUndoResults,reportOutcome,recoveryOwnership,sameRecoveryOwnership} from './src/state/batchRecovery.js';
 const view = {target:{field:'rating',value:'7'},undo:{generation:'private-root-generation'},rows:[{url:'https://example.test/a',title:'A',status:'saved',undoBefore:'4',undoExpected:{generation:'private-undo-generation'},observed:{expected:{revision:'private-token'},batchGuard:{generation:'private-row-generation'},comment:'private-comment'}},{url:'https://example.test/b',title:'B',status:'unconfirmed'}]};
 test('recovery retains only explicit historical hints, never write tokens',()=>{
   const encoded=encodeRecoveryReport(view), result=decodeRecoveryReport(encoded);
@@ -94,4 +94,36 @@ test('v3 reports reject malformed or invented source-observation shapes',()=>{
     {kind:'unknown',locations:[]}]) {
     assert.throws(()=>decodeRecoveryReport(JSON.stringify({...report,rows:[{...row,ownership}]})));
   }
+});
+
+test('Undo results are an escaped private snapshot, never a write authorization',()=>{
+  const statuses=['restored','conflict','protected','unconfirmed','restoring',undefined,'new-unknown-status'];
+  const rows=statuses.map((undoStatus,index)=>({url:'https://example.test/'+index,title:index ? 'Photo '+index : 'Photo\nForged outcome',
+    undoBefore:index ? '4' : 'null',undoStatus,expected:'private-expected-token',observed:{comment:'private-comment',
+      batchGuard:{generation:'private-generation',capability:'private-capability'}}}));
+  rows.push({url:'https://example.test/same',title:'Already matched'});
+  const report=formatUndoResults({target:{field:'rating',value:'7'},rows,undo:{generation:'private-root-generation'}});
+  for (const message of ['historical snapshot','Store securely','not an importable recovery report','may have applied',
+    'URLs do not prove identity','Original batch target: score 7','Value before batch: unrated',
+    'Restore confirmed','Conflict: restore not confirmed','Not attempted: draft or save in progress',
+    'Unconfirmed: restore may have applied','In flight: restore may have applied','Not attempted',
+    'Status unavailable; review current value','No restore needed']) assert.ok(report.includes(message),message);
+  assert.match(report,/Photo\\nForged outcome/);
+  assert.doesNotMatch(report,/Photo\nForged outcome|private-expected-token|private-comment|private-generation|private-capability|private-root-generation/);
+  assert.throws(()=>decodeRecoveryReport(report),'an informational Undo snapshot is not an actionable recovery report');
+});
+test('Undo result text escapes line separators and direction controls',()=>{
+  const report=formatUndoResults({target:{field:'rating',value:'3'},rows:[{
+    title:'A\u2028Forged\u202e',url:'fixture:/\u0085photo',undoBefore:'2',undoStatus:'toString'}]});
+  assert.ok(report.includes('A\\u2028Forged\\u202e'));
+  assert.ok(report.includes('fixture:/\\u0085photo'));
+  assert.doesNotMatch(report,/[\u0085\u2028\u202e]/);
+  assert.match(report,/Status unavailable; review current value/);
+});
+test('Undo results describe membership values without exposing write preconditions',()=>{
+  const report=formatUndoResults({target:{field:'loved',value:'false'},rows:[
+    {url:'fixture:a',title:'A',undoBefore:'true',undoStatus:'restored',undoExpected:{revision:'private-revision'}}]});
+  assert.match(report,/Original batch target: not permanent/);
+  assert.match(report,/Value before batch: permanent/);
+  assert.doesNotMatch(report,/private-revision|undoExpected/);
 });

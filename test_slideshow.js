@@ -13453,6 +13453,13 @@ async function runGalleryBatchUndo(browser) {
     const review=async value=>{await batch.getByLabel('Batch score').selectOption(String(value));await batch.getByRole('button',{name:'Review selected ratings'}).click();await expect(batch.getByRole('status')).toContainText('Review the results');};
     const apply=async()=>{await batch.getByRole('button',{name:'Apply reviewed score'}).click();await expect(batch.getByRole('status')).toContainText('Batch stopped or finished');};
     const undo=()=>batch.getByRole('button',{name:'Undo 2 confirmed edits'});
+    const downloadUndo=async()=>{
+      const event=remote.waitForEvent('download');
+      await batch.getByRole('button',{name:'Download Undo results'}).click();
+      const download=await event;
+      assert.equal(download.suggestedFilename(),'lumina-batch-undo-results.txt');
+      return fs.readFileSync(await download.path(),'utf8');
+    };
     try {
       await remote.route('**/api/admin/photo-curation**',async route=>{
         const request=route.request(), target=new URL(request.url());
@@ -13496,6 +13503,12 @@ async function runGalleryBatchUndo(browser) {
       await undo().click();await expect(batch.getByRole('status')).toContainText('Undo stopped or finished');
       await expect(row('p2')).toContainText('Restore unconfirmed');await expect(row('p1')).toContainText('Not restored · not attempted');
       assert.equal(lost,1,'an unconfirmed undo is never replayed and stops later writes');assert.deepEqual(score(),[7,8]);
+      const beforeUnconfirmedDownload=writes.length, unconfirmed=await downloadUndo();
+      assert.match(unconfirmed,/Original batch target: score 7/);
+      assert.match(unconfirmed,/1\. "p1"[\s\S]*?Value before batch: score 8[\s\S]*?Undo: Not attempted/);
+      assert.match(unconfirmed,/2\. "p2"[\s\S]*?Value before batch: score 8[\s\S]*?Undo: Unconfirmed: restore may have applied/);
+      assert.doesNotMatch(unconfirmed,/generation|capability|revision|expected/);
+      assert.equal(writes.length,beforeUnconfirmedDownload,'downloading results never writes');
       await remote.unroute('**/api/admin/photo-curation');
       await review(9);await apply();assert.deepEqual(score(),[9,9]);await expect(undo()).toBeEnabled();
       let release,held=0;await remote.route('**/api/admin/photo-curation',async route=>{
@@ -13503,10 +13516,18 @@ async function runGalleryBatchUndo(browser) {
         await new Promise(resolve=>{release=resolve;});return route.fulfill({response});
       });
       await undo().click();await expect.poll(()=>typeof release).toBe('function');
+      const beforeInFlightDownload=writes.length, inFlight=await downloadUndo();
+      assert.match(inFlight,/1\. "p1"[\s\S]*?Undo: Not attempted/);
+      assert.match(inFlight,/2\. "p2"[\s\S]*?Undo: In flight: restore may have applied/);
+      assert.equal(writes.length,beforeInFlightDownload,'snapshotting an in-flight restore never repeats it');
       await batch.getByRole('button',{name:'Stop after current request'}).click();release();
       await expect(batch.getByRole('status')).toContainText('Undo stopped or finished');
       await expect(row('p1')).toContainText('Not restored · not attempted');await expect(row('p2')).toContainText('Restored');
+      const stopped=await downloadUndo();
+      assert.match(stopped,/1\. "p1"[\s\S]*?Undo: Not attempted/);
+      assert.match(stopped,/2\. "p2"[\s\S]*?Undo: Restore confirmed/);
       assert.equal(held,1,'Stop prevents the next undo request');assert.deepEqual(score(),[9,8]);
+      assert.equal(writes.length,beforeInFlightDownload,'downloading after Stop never replays a restore');
       await remote.unroute('**/api/admin/photo-curation');
       await review(6);let releaseFirst,initialWrites=0;
       await remote.route('**/api/admin/photo-curation',async route=>{
