@@ -344,6 +344,18 @@ independent-writer, physical-display or restore test.
 
 ## Repeat the source-backed sweep
 
+The bounded 2026-12-22 sweep inspected runtime source equivalent to the public
+revision below: the tracked `server/`, `client/src/`, `server.js` and `launch.sh`
+files matched the reviewed development revision. This maps source scope, not
+shared Git ancestry; it was not a provider, physical-display, independent-writer
+or restore audit. Count all reachable commits, including merges and documentation;
+roughly 50 is a review trigger, not a quality score or an emergency-release gate.
+
+```sh
+baseline=6ec0d25908fe9f322a0c24e03a3a6f9effa45ee7 # last source-backed sweep
+git merge-base --is-ancestor "$baseline" HEAD && git rev-list --count "$baseline"..HEAD
+```
+
 Revisit the source, ownership, effects and failure paths against this record and
 the C4 model during normal development, especially after substantial changes.
 Check the functional-core/effect-shell boundary, persistence owners, dependencies
