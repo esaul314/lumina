@@ -1025,3 +1025,28 @@ test('REST refuses a comment save when unrelated managed JSON is unsafe',()=>wit
   assert.equal(f.saved.length,1,'the route does not replay the write');
   assert.deepEqual(f.events,[]);
 }));
+
+
+test('ambiguous private note is unavailable over HTTP without exposing values or rewriting', () => withHttp(async f => {
+  const observed = (await f.request('GET',{url:a.url})).body;
+  const original = JSON.parse(fs.readFileSync(f.jsonPath,'utf8'));
+  const url = JSON.stringify('url:' + a.url);
+  const raw = '{"feeds":' + JSON.stringify(original.feeds) + ',"privatePhotoComments":{"version":1,"entries":{' +
+    url + ':"FIRST_PRIVATE_SENTINEL",' + url + ':"LAST_PRIVATE_SENTINEL"}}}';
+  fs.writeFileSync(f.jsonPath,raw);
+  const {getMutationGeneration} = require('../config/atomicFile.js');
+  const generationBefore = getMutationGeneration();
+  const result = await f.request('GET',{url:a.url});
+  assert.equal(result.status,500);
+  assert.match(result.cache || '',/no-store/);
+  assert.doesNotMatch(JSON.stringify(result.body),/FIRST_PRIVATE_SENTINEL|LAST_PRIVATE_SENTINEL/);
+  for (const comment of ['LAST_PRIVATE_SENTINEL','Different']) {
+    const save = await f.request('PUT',{url:a.url,comment,expected:observed.comment,generation:observed.generation});
+    assert.equal(save.status,500);
+    assert.match(save.cache || '',/no-store/);
+    assert.doesNotMatch(JSON.stringify(save.body),/FIRST_PRIVATE_SENTINEL|LAST_PRIVATE_SENTINEL/);
+    assert.equal(fs.readFileSync(f.jsonPath,'utf8'),raw);
+    assert.equal(getMutationGeneration(),generationBefore);
+    assert.deepEqual(f.events,[]);
+  }
+}));

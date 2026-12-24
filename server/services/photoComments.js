@@ -1,6 +1,6 @@
 // @ts-check
 const fs = require('node:fs');
-const { writeCollectionsFile, serializeWithOpaqueExtensions } = require('../config/collectionsCodec.js');
+const { writeCollectionsFile, serializeWithOpaqueExtensions, readPrivateCommentSnapshot } = require('../config/collectionsCodec.js');
 const { getMutationGeneration, invalidateMutationGeneration } = require('../config/atomicFile.js');
 const { photoCommentKey, normalizePhotoComment, comparePhotoComment, readPhotoComments, withPhotoComment } = require('../domain/photoComments.js');
 const { readBoundedRegularFile } = require('../utils/readBoundedRegularFile.js');
@@ -12,11 +12,7 @@ const { readBoundedRegularFile } = require('../utils/readBoundedRegularFile.js')
 function createPhotoCommentStore({ jsonPath, fsImpl = fs }) {
   const readDocument = () => {
     const raw = fsImpl.readFileSync(jsonPath);
-    const snapshot = JSON.parse(raw.toString('utf8'));
-    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
-      throw new Error('Collection snapshot is not a record.');
-    }
-    return { snapshot, raw };
+    return { snapshot: readPrivateCommentSnapshot(raw), raw };
   };
   const readSnapshot = () => readDocument().snapshot;
   /** @param {{url?: unknown} | null | undefined} photo */
@@ -34,9 +30,7 @@ function createPhotoCommentStore({ jsonPath, fsImpl = fs }) {
   const readReviewSnapshot = () => {
     const bytes = readBoundedRegularFile(jsonPath, {fsImpl,maxBytes:8 * 1024 * 1024,allowMissing:true});
     if (bytes === null) return {};
-    const snapshot = JSON.parse(new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(bytes));
-    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) throw new Error('Private comment owner unavailable.');
-    return snapshot;
+    return readPrivateCommentSnapshot(bytes);
   };
 
   return {
