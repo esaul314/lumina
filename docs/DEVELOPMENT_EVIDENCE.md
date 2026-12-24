@@ -299,6 +299,18 @@ input/diff inspection. Record that mapping instead of silently editing history.
   `LUMINA_SLIDESHOW_CASE` selects named slideshow/gallery cases by substring;
   it runs every match and fails if there are none. Clear other focused-selector
   variables first: earlier `LUMINA_TEST_ONLY_*` branches can take precedence.
+- `LUMINA_TEST_ONLY_REMOTE_CONNECTION_STATUS=1` selects the synthetic two-client
+  Remote status journey. It checks the connected and disconnected status,
+  keyboard focus and narrow header, then holds one successful settings receipt
+  while a second disconnected client changes the same fixture setting. The
+  first client can display an older value, so the disconnected status says
+  settings may be out of date. A held reconnect snapshot keeps that caution
+  until the existing fresh-state guard accepts a snapshot; the guard also
+  covers consent, so the caution can be conservative. The connected label is
+  not a global freshness guarantee. Observed writes are not replayed. This
+  does not order independent clients or establish real network, physical-device
+  or assistive-technology behavior. The initial HTTP-bootstrap status is covered by the existing
+  `LUMINA_TEST_ONLY_HTTP_REMOTE_STARTUP` journey.
 - After an isolated frontend build, `LUMINA_TEST_ONLY_BLUE_LIGHT_ACK=1`
   selects the Remote blue-light acknowledgement journey. It intercepts malformed
   and mismatched synthetic receipts, exercises an already-committed fixture write

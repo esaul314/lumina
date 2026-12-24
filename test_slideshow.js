@@ -4815,6 +4815,92 @@ async function runLostSettingsSync(browser) {
   console.log('PASS: a lost settings refresh remains visibly unconfirmed without replay');
 }
 
+async function runRemoteLiveStatus(browser) {
+  const fixture = await createFixture(landscapePhotos(), {actualStateRoute:true, observeActivePhoto:true});
+  const contexts=[];
+  let release=()=>{}, responseHeld=false, firstStatus, firstWrites=0, secondWrites=0, errors=0;
+  let failure, hasFailure=false;
+  try {
+    const open = async width => {
+      const context = await browser.newContext({viewport:{width,height:800}});
+      contexts.push(context);
+      context.on('page', page => page.on('pageerror', () => errors++));
+      await context.route('**/*', route => new URL(route.request().url()).origin===fixture.url
+        ? route.continue() : route.abort());
+      const page = await context.newPage();
+      page.setDefaultTimeout(12000);
+      await page.goto(fixture.url+'/?mode=remote');
+      await expect.poll(() => page.evaluate(() => window.__socket?.connected)).toBe(true);
+      await page.getByRole('button',{name:'System',exact:true}).click();
+      await expect.poll(() => page.evaluate(() => window.__state?.slideshowInterval)).toBe(120000);
+      return {context,page};
+    };
+    const first=await open(320), second=await open(375);
+    const a=first.page, b=second.page, target=fixture.url+'/api/state';
+    const status=page => page.locator('header.remote-header').getByRole('status');
+    await expect(status(a)).toHaveText('LIVE UPDATES CONNECTED');
+    await expect(status(b)).toHaveText('LIVE UPDATES CONNECTED');
+    a.on('request', request => { if (request.url()===target && request.method()==='PATCH') firstWrites++; });
+    b.on('request', request => { if (request.url()===target && request.method()==='PATCH') secondWrites++; });
+    const minute=a.getByRole('button',{name:'1m',exact:true});
+    await minute.focus();
+    await a.evaluate(() => window.__socket.disconnect());
+    await b.evaluate(() => window.__socket.disconnect());
+    await expect.poll(() => a.evaluate(() => window.__socket.connected)).toBe(false);
+    await expect.poll(() => b.evaluate(() => window.__socket.connected)).toBe(false);
+    await expect(status(a)).toHaveText('LIVE UPDATES DISCONNECTED — SETTINGS MAY BE OUT OF DATE');
+    await expect(status(b)).toHaveText('LIVE UPDATES DISCONNECTED — SETTINGS MAY BE OUT OF DATE');
+    await expect(minute).toBeFocused();
+    for (const page of [a,b]) {
+      assert.equal(await page.locator('header.remote-header').evaluate(header => header.scrollWidth<=header.clientWidth),true,
+        'the connection status fits the narrow header');
+    }
+    await a.route(target,async route => {
+      if (route.request().method()!=='PATCH') return route.continue();
+      const response=await route.fetch({maxRedirects:0}); firstStatus=response.status();
+      await new Promise(resolve => { release=resolve; responseHeld=true; });
+      await route.fulfill({response}).catch(() => {});
+    });
+    await minute.press('Enter'); await expect.poll(() => responseHeld).toBe(true);
+    assert.equal(firstStatus,200); assert.equal(fixture.state.slideshowInterval,60000);
+    await b.getByRole('button',{name:'5m',exact:true}).click();
+    await expect(b.getByText('Current: 5 minutes',{exact:true})).toBeVisible();
+    assert.equal(fixture.state.slideshowInterval,300000);
+    const firstReply=a.waitForResponse(response => response.url()===target && response.request().method()==='PATCH');
+    release(); release=()=>{}; await firstReply;
+    await expect(a.getByText('Current: 1 minutes',{exact:true})).toBeVisible();
+    await expect(status(a)).toHaveText('LIVE UPDATES DISCONNECTED — SETTINGS MAY BE OUT OF DATE');
+    assert.equal(firstWrites,1); assert.equal(secondWrites,1);
+    await a.unroute(target);
+    fixture.holdTargetedSync(true);
+    const beforeReconnect=fixture.connectionCount;
+    await a.evaluate(() => window.__socket.connect());
+    await expect.poll(() => a.evaluate(() => window.__socket.connected)).toBe(true);
+    await expect.poll(() => fixture.connectionCount).toBeGreaterThan(beforeReconnect);
+    await expect(a.getByText('Current: 1 minutes',{exact:true})).toBeVisible();
+    await expect(status(a)).toHaveText('LIVE UPDATES CONNECTED — SETTINGS MAY BE OUT OF DATE');
+    fixture.holdTargetedSync(false); fixture.broadcastStateSync();
+    await expect(a.getByText('Current: 5 minutes',{exact:true})).toBeVisible();
+    await expect(status(a)).toHaveText('LIVE UPDATES CONNECTED');
+    await a.waitForTimeout(350);
+    assert.equal(firstWrites,1); assert.equal(secondWrites,1); assert.equal(errors,0);
+  } catch (error) {
+    failure=error; hasFailure=true;
+  } finally {
+    release();
+    fixture.holdTargetedSync(false);
+    const closed=await Promise.allSettled(contexts.map(context => context.close()));
+    const [fixtureClosed]=await Promise.allSettled([Promise.resolve().then(() => fixture.close())]);
+    const failures=[...closed,fixtureClosed].filter(result => result.status==='rejected').map(result => result.reason);
+    if (failures.length) {
+      failure=new AggregateError(hasFailure ? [failure,...failures] : failures,'Remote status fixture cleanup failed');
+      hasFailure=true;
+    }
+  }
+  if (hasFailure) throw failure;
+  console.log('PASS: disconnected Remote status warns that settings may be stale');
+}
+
 async function runRemoteSettingsReceiptOrdering(browser) {
   await withFixture(browser, async ({page,fixture}) => {
     const remote=await page.context().newPage();
@@ -18070,6 +18156,7 @@ async function main() {
       console.log(`PASS: ${name}`);return;
     }
     if(process.env.LUMINA_TEST_ONLY_SCREEN_RECEIPT==='1'){await runRemoteScreenReceiptOrdering(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_REMOTE_CONNECTION_STATUS==='1'){await runRemoteLiveStatus(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_REMOTE_SETTINGS_RECEIPT==='1'){await runRemoteSettingsReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_LOST_SETTINGS_SYNC==='1'){await runLostSettingsSync(browser);await runRemoteSettingsReceiptOrdering(browser);await runRemoteScreenReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GENERAL_RANGE==='1'){await runGeneralRangeAccessibility(browser);return;}
