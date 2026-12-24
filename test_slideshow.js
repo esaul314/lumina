@@ -17552,6 +17552,253 @@ async function runMalformedFrameRecovery(browser) {
   }
 }
 
+async function runManualFeedDeletionNotice(browser) {
+  const rows=[{id:'delete-notice-photo',url:'/api/google-photos/media/delete-notice-photo?w=2560&h=1440',
+    title:'Synthetic delete photo',loved:true,rating:5}];
+  await withFixture(browser,async({page,fixture})=>{
+    const remote=await page.context().newPage();
+    try {
+      await remote.setViewportSize({width:320,height:800});
+      await remote.goto(fixture.url+'/?mode=remote');
+      const create=async name=>remote.evaluate(async name=>{
+        const payload={requestId:crypto.randomUUID(),name,members:[{source:'google',id:'delete-notice-photo'}]};
+        const post=body=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+        const preview=await fetch('/api/admin/manual-feeds/preview',post(payload));
+        if(!preview.ok)throw new Error('Synthetic preview failed');
+        const response=await fetch('/api/admin/manual-feeds',post({...payload,expected:(await preview.json()).revision}));
+        if(!response.ok)throw new Error('Synthetic feed creation failed');
+        return (await response.json()).id;
+      },name);
+      const control=await create('Synthetic retained'), first=await create('Synthetic lost A'),
+        second=await create('Synthetic lost B'), confirmed=await create('Synthetic confirmed');
+      const sourceBefore=structuredClone(rows), counts=Object.fromEntries([control,first,second,confirmed].map(id=>[id,0]));
+      remote.on('request',request=>{
+        const url=new URL(request.url());
+        if(request.method()!=='DELETE' || url.origin!==fixture.url)return;
+        const match=url.pathname.match(/^\/api\/admin\/manual-feeds\/([^/]+)$/);
+        if(match && Object.hasOwn(counts,match[1]))counts[match[1]]++;
+      });
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByText('Saved manual feeds').click();
+      const card=name=>creator.getByRole('listitem').filter({hasText:name});
+      const review=async name=>{
+        const feed=card(name);
+        await feed.getByText('Delete saved feed').click();
+        await feed.getByRole('button',{name:'Review deletion of '+name}).click();
+        return feed;
+      };
+      const retained=await review('Synthetic retained'), controlPath=fixture.url+'/api/admin/manual-feeds/'+control;
+      const refuse=route=>route.request().method()==='DELETE'
+        ? route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({code:'unconfirmed'})})
+        : route.continue();
+      await remote.route(controlPath,refuse);
+      const [refused]=await Promise.all([
+        remote.waitForResponse(r=>r.request().method()==='DELETE' && new URL(r.url()).origin===fixture.url && new URL(r.url()).pathname.endsWith('/'+control)),
+        retained.getByRole('button',{name:'Confirm deletion of Synthetic retained'}).click()
+      ]);
+      assert.equal(refused.status(),503);
+      await expect(retained.getByRole('status')).toContainText('Deletion not confirmed');
+      await remote.unroute(controlPath,refuse);
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds WHERE id=?').get(control).n,1);
+
+      const loseAfterCommit=async(name,id)=>{
+        const feed=await review(name), pattern=fixture.url+'/api/admin/manual-feeds/'+id;
+        let upstream;
+        const replace=async route=>{
+          if(route.request().method()!=='DELETE')return route.continue();
+          const result=await route.fetch({maxRedirects:0});upstream=result.status();
+          return route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({code:'unconfirmed'})});
+        };
+        await remote.route(pattern,replace);
+        const [response]=await Promise.all([
+          remote.waitForResponse(r=>r.request().method()==='DELETE' && new URL(r.url()).origin===fixture.url && new URL(r.url()).pathname.endsWith('/'+id)),
+          feed.getByRole('button',{name:'Confirm deletion of '+name}).click()
+        ]);
+        assert.equal(upstream,200);assert.equal(response.status(),503);
+        await remote.unroute(pattern,replace);
+        assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds WHERE id=?').get(id).n,0);
+        return feed;
+      };
+
+      const listPath=fixture.url+'/api/admin/manual-feeds';
+      const unavailable=route=>route.request().method()==='GET'
+        ? route.fulfill({status:503,contentType:'application/json',body:'{}'}) : route.continue();
+      await remote.route(listPath,unavailable);
+      const firstCard=await loseAfterCommit('Synthetic lost A',first);
+      await expect(firstCard.getByRole('status')).toContainText('Deletion not confirmed');
+      await expect(creator.getByText('Feed list could not be refreshed; the previous list may be stale.')).toBeVisible();
+      await remote.unroute(listPath,unavailable);
+      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
+      await expect(firstCard).toHaveCount(0);
+      const notice=name=>creator.getByRole('status').filter({hasText:'Deletion of “'+name+'” was not confirmed'});
+      await expect(notice('Synthetic lost A')).toBeVisible();
+      await expect(notice('Synthetic lost A')).toContainText('may have completed');
+      await expect(notice('Synthetic lost A')).toContainText('current saved-feed list cannot prove');
+      const secondCard=await loseAfterCommit('Synthetic lost B',second);
+      await expect(secondCard).toHaveCount(0);
+      await expect(notice('Synthetic lost A')).toBeVisible();
+      await expect(notice('Synthetic lost B')).toBeVisible();
+
+      const normal=await review('Synthetic confirmed');
+      const [success]=await Promise.all([
+        remote.waitForResponse(r=>r.request().method()==='DELETE' && new URL(r.url()).origin===fixture.url && new URL(r.url()).pathname.endsWith('/'+confirmed)),
+        normal.getByRole('button',{name:'Confirm deletion of Synthetic confirmed'}).click()
+      ]);
+      assert.equal(success.status(),200);await expect(normal).toHaveCount(0);
+      await expect(notice('Synthetic confirmed')).toHaveCount(0);
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await expect(notice('Synthetic lost A')).toBeVisible();
+      await expect(notice('Synthetic lost B')).toBeVisible();
+      const dismiss=creator.getByRole('button',{name:'Dismiss deletion notice for Synthetic lost A'});
+      await dismiss.focus();await expect(dismiss).toBeFocused();await dismiss.press('Space');
+      await expect(notice('Synthetic lost A')).toHaveCount(0);
+      await expect(creator.getByText('Saved manual feeds',{exact:true})).toBeFocused();
+      await expect(notice('Synthetic lost B')).toBeVisible();
+      await remote.waitForTimeout(350);
+      assert.deepEqual(Object.values(counts),[1,1,1,1],'no delete is automatically replayed during observation');
+      assert.deepEqual(rows,sourceBefore);
+    } finally {await remote.close();}
+  },landscapePhotos(),{manualFeeds:true,googlePhotos:rows});
+  console.log('PASS: unconfirmed manual-feed deletion remains visible after card removal');
+}
+
+async function runManualFeedDeletionRaces(browser) {
+  const rows=[{id:'delete-race-photo',url:'/api/google-photos/media/delete-race-photo?w=2560&h=1440',
+    title:'Synthetic race photo',loved:true,rating:6}];
+  await withFixture(browser,async({page,fixture})=>{
+    const remote=await page.context().newPage(), held=[];
+    try {
+      await remote.setViewportSize({width:320,height:800});
+      await remote.goto(fixture.url+'/?mode=remote');
+      const readSource=()=>remote.evaluate(async()=>{
+        const response=await fetch('/api/admin/permanent-gallery?page=1&pageSize=24&scope=google-cache',{cache:'no-store'});
+        if(!response.ok)throw new Error('Synthetic source read failed');
+        const {status,photos}=await response.json();return {status,photos};
+      });
+      const create=async name=>remote.evaluate(async name=>{
+        const payload={requestId:crypto.randomUUID(),name,members:[{source:'google',id:'delete-race-photo'}]};
+        const post=body=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+        const preview=await fetch('/api/admin/manual-feeds/preview',post(payload));
+        if(!preview.ok)throw new Error('Synthetic preview failed');
+        const response=await fetch('/api/admin/manual-feeds',post({...payload,expected:(await preview.json()).revision}));
+        if(!response.ok)throw new Error('Synthetic feed creation failed');
+        return (await response.json()).id;
+      },name);
+      const reappearing=await create('Synthetic reappearing'), pending=await create('Synthetic pending'),
+        confirmed=await create('Synthetic source check');
+      const sourceBefore=await readSource();
+      assert.equal(sourceBefore.status,'available');assert.equal(sourceBefore.photos.length,1);
+      assert.equal(sourceBefore.photos[0].title,'Synthetic race photo');
+      const counts=Object.fromEntries([reappearing,pending,confirmed].map(id=>[id,0]));
+      remote.on('request',request=>{
+        const url=new URL(request.url());
+        if(request.method()!=='DELETE' || url.origin!==fixture.url)return;
+        const match=url.pathname.match(/^\/api\/admin\/manual-feeds\/([^/]+)$/);
+        if(match && Object.hasOwn(counts,match[1]))counts[match[1]]++;
+      });
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByText('Saved manual feeds').click();
+      const card=name=>creator.getByRole('listitem').filter({hasText:name});
+      const notice=name=>creator.getByRole('status').filter({hasText:'Deletion of “'+name+'” was not confirmed'});
+      const review=async name=>{
+        const feed=card(name);
+        await feed.getByText('Delete saved feed').click();
+        await feed.getByRole('button',{name:'Review deletion of '+name}).click();
+        return feed;
+      };
+      const listPath=fixture.url+'/api/admin/manual-feeds';
+      const omit=id=>{
+        let reads=0;
+        const handler=async route=>{
+          if(route.request().method()!=='GET')return route.continue();
+          const upstream=await route.fetch({maxRedirects:0}), data=await upstream.json();reads++;
+          assert.equal(upstream.status(),200);
+          data.feeds=data.feeds.filter(feed=>feed.id!==id);data.complete=false;
+          return route.fulfill({response:upstream,json:data});
+        };
+        return {handler,reads:()=>reads};
+      };
+      const first=await review('Synthetic reappearing'), omitFirst=omit(reappearing);
+      await remote.route(listPath,omitFirst.handler);
+      const firstPath=fixture.url+'/api/admin/manual-feeds/'+reappearing;
+      const refuse=route=>route.request().method()==='DELETE'
+        ? route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({code:'unconfirmed'})})
+        : route.continue();
+      await remote.route(firstPath,refuse);
+      const [firstResponse]=await Promise.all([
+        remote.waitForResponse(r=>r.request().method()==='DELETE' && new URL(r.url()).origin===fixture.url && new URL(r.url()).pathname.endsWith('/'+reappearing)),
+        first.getByRole('button',{name:'Confirm deletion of Synthetic reappearing'}).click()
+      ]);
+      assert.equal(firstResponse.status(),503);
+      await expect.poll(omitFirst.reads).toBeGreaterThan(0);
+      await expect(first).toHaveCount(0);
+      await expect(notice('Synthetic reappearing')).toBeVisible();
+      await remote.unroute(listPath,omitFirst.handler);await remote.unroute(firstPath,refuse);
+      const [restored]=await Promise.all([
+        remote.waitForResponse(r=>r.request().method()==='GET' && new URL(r.url()).origin===fixture.url && new URL(r.url()).pathname==='/api/admin/manual-feeds' && r.ok()),
+        creator.getByRole('button',{name:'Refresh saved feeds'}).click()
+      ]);
+      assert((await restored.json()).feeds.some(feed=>feed.id===reappearing));
+      await expect(card('Synthetic reappearing')).toBeVisible();
+      await expect(notice('Synthetic reappearing')).toBeVisible();
+
+      const pendingCard=await review('Synthetic pending'), pendingPath=fixture.url+'/api/admin/manual-feeds/'+pending;
+      const hold=route=>{if(route.request().method()==='DELETE'){held.push(route);return;}return route.continue();};
+      await remote.route(pendingPath,hold);
+      await pendingCard.getByRole('button',{name:'Confirm deletion of Synthetic pending'}).click();
+      await expect.poll(()=>held.length).toBe(1);
+      const omitPending=omit(pending);await remote.route(listPath,omitPending.handler);
+      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
+      await expect.poll(omitPending.reads).toBeGreaterThan(0);
+      await expect(pendingCard).toHaveCount(0);
+      await remote.unroute(listPath,omitPending.handler);
+      await creator.getByRole('button',{name:'Refresh saved feeds'}).click();
+      await expect(card('Synthetic pending')).toBeVisible();
+      const remounted=await review('Synthetic pending');
+      await remounted.getByRole('button',{name:'Confirm deletion of Synthetic pending'}).click();
+      await expect(remounted.getByRole('status')).toContainText('A deletion for this feed is already awaiting confirmation');
+      assert.equal(held.length,1,'a remounted card must not send a second DELETE while the first is pending');
+      await held[0].fulfill({status:503,contentType:'application/json',body:JSON.stringify({code:'unconfirmed'})});
+      await expect(notice('Synthetic pending')).toBeVisible();
+      await remote.unroute(pendingPath,hold);
+      const normal=await review('Synthetic source check');
+      const [success]=await Promise.all([
+        remote.waitForResponse(r=>r.request().method()==='DELETE' && new URL(r.url()).origin===fixture.url && new URL(r.url()).pathname.endsWith('/'+confirmed)),
+        normal.getByRole('button',{name:'Confirm deletion of Synthetic source check'}).click()
+      ]);
+      assert.equal(success.status(),200);await expect(normal).toHaveCount(0);
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds WHERE id=?').get(confirmed).n,0);
+      assert.deepEqual(await readSource(),sourceBefore,'source API projection remains unchanged');
+      assert.deepEqual(Object.values(counts),[1,1,1],'no second DELETE was sent during this observation');
+      const retry=await review('Synthetic reappearing');
+      await expect(notice('Synthetic reappearing')).toBeVisible();
+      const [confirmedRetry]=await Promise.all([
+        remote.waitForResponse(r=>r.request().method()==='DELETE' && new URL(r.url()).origin===fixture.url && new URL(r.url()).pathname.endsWith('/'+reappearing)),
+        retry.getByRole('button',{name:'Confirm deletion of Synthetic reappearing'}).click()
+      ]);
+      assert.equal(confirmedRetry.status(),200);await expect(retry).toHaveCount(0);
+      await expect(notice('Synthetic reappearing')).toHaveCount(0);
+      assert.equal(counts[reappearing],2,'the second request was an explicit confirmed retry');
+      assert.deepEqual(await readSource(),sourceBefore,'confirmed retry leaves source projection unchanged');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds WHERE id=?').get(reappearing).n,0);
+      assert.deepEqual(Object.values(counts),[2,1,1],'only the explicitly retried feed received a second DELETE');
+    } finally {
+      for(const route of held)await route.abort().catch(()=>{});
+      await remote.close();
+    }
+  },landscapePhotos(),{manualFeeds:true,googlePhotos:rows});
+  console.log('PASS: unconfirmed deletion survives reappearance and same-feed remount');
+}
+
 async function main() {
   const browser = await chromium.launch({
     executablePath: process.env.LUMINA_CHROMIUM_PATH || '/usr/bin/chromium-browser',
@@ -17871,6 +18118,8 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_GOOGLE_MISSING_REPLACEMENT==='1'){await runGoogleMissingReplacement(browser);await runGoogleReplacementSourceGuards(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MISSING_GOOGLE_CLEANUP==='1'){await runMissingGoogleCleanup(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_MANUAL_FEEDS==='1'){await runGalleryManualFeeds(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_MANUAL_DELETE_NOTICE==='1'){await runManualFeedDeletionNotice(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_MANUAL_DELETE_RACES==='1'){await runManualFeedDeletionRaces(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_COMMENT_PRESENCE==='1'){await runGalleryCommentPresence(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SCORE_RANGE==='1'){await runGalleryScoreRange(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_IMAGE_RETRY==='1'){await runGalleryImageRetry(browser);return;}
@@ -18046,6 +18295,8 @@ async function main() {
     await runIndoorPolish(browser);
     await runWeatherPanelContinuity(browser);
     await runWeatherReceiptRaces(browser);
+    await runManualFeedDeletionNotice(browser);
+    await runManualFeedDeletionRaces(browser);
     await runGalleryComments(browser);
     await runGalleryBatchUndo(browser);
     await runLocalPoolMetadataExport(browser);
