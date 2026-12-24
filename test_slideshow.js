@@ -7092,6 +7092,48 @@ const unavailableSavedFeedCase = ['unavailable saved feed explains how to check 
 }, undefined, {manualFeeds:true}];
 
 const galleryCases = [
+  ['short-viewport inspector keeps the whole image reachable', async ({page,fixture}) => {
+    const title='A deliberately long synthetic title for the short viewport inspector';
+    fixture.collections.Zoom=[{...photo('zoom-short'),title,loved:true},{...photo('zoom-other'),loved:true}];
+    const before=structuredClone(fixture.collections),remote=await page.context().newPage();
+    try {
+      await remote.setViewportSize({width:320,height:200});
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library',{exact:true}).selectOption('local:Zoom');
+      const selection=gallery.getByRole('checkbox',{name:'Select '+title,exact:true});
+      const open=gallery.getByRole('button',{name:'Open '+title,exact:true});
+      await selection.focus();await remote.keyboard.press('Space');await expect(selection).toBeChecked();
+      await open.focus();await remote.keyboard.press('Enter');
+      const detail=gallery.getByRole('region',{name:'Expanded collection image'});
+      await expect(detail.getByRole('heading')).toBeFocused();
+      const media=detail.locator('.gallery-media'),image=media.locator('img');
+      await expect.poll(()=>image.evaluate(el=>el.complete&&el.naturalWidth)).toBe(640);
+      await media.evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest'}));
+      const visible=await media.evaluate(el=>{
+        const frame=el.getBoundingClientRect();
+        let top=Math.max(0,frame.top),bottom=Math.min(innerHeight,frame.bottom);
+        for(let ancestor=el.parentElement;ancestor;ancestor=ancestor.parentElement){
+          if(!['auto','scroll','hidden','clip'].includes(getComputedStyle(ancestor).overflowY))continue;
+          const bounds=ancestor.getBoundingClientRect();
+          top=Math.max(top,bounds.top+ancestor.clientTop);
+          bottom=Math.min(bottom,bounds.top+ancestor.clientTop+ancestor.clientHeight);
+        }
+        return {height:frame.height,visible:Math.max(0,bottom-top),fit:getComputedStyle(el.querySelector('img')).objectFit};
+      });
+      assert(visible.height>=100&&visible.visible>=visible.height-1&&visible.fit==='contain',
+        'the whole contained image can be seen after scrolling at a short viewport');
+      assert(await remote.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth),
+        'short viewport does not overflow horizontally');
+      const back=detail.getByRole('button',{name:'Back to Gallery',exact:true});
+      await back.focus();await expect(back).toBeInViewport({ratio:0.95});
+      await remote.keyboard.press('Enter');await expect(detail).toHaveCount(0);
+      await remote.clock.runFor(32);await expect(open).toBeFocused();await expect(selection).toBeChecked();
+      assert.deepEqual(fixture.collections,before);assert.equal(fixture.persistence.collections.length,0);
+    } finally {await remote.close();}
+  }],
   unavailableSavedFeedCase,
   ['all-saved review and batch identify the retained source', async ({page,fixture}) => {
     const {randomUUID}=require('node:crypto');
