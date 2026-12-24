@@ -2841,11 +2841,19 @@ function projectCachedMediaItems(rawItems, { includeUnavailable = false, preserv
  * Unchanged rows and test-mode reads never write. Existence-check and write
  * failures propagate. File access and warnings remain in this service shell.
  *
+ * A bounded private observation is opt-in, read-only, and refuses unsafe
+ * raw documents instead of using the ordinary missing/unreadable empty fallback.
+ *
+ * @param {{readOnly?:boolean,includeUnavailable?:boolean,preserveMembership?:boolean}} [options]
+ * @param {{bounded?:boolean,uniqueId?:string}} [readPolicy]
  * @returns {Array<import('./googlePhotosCache.js').GooglePhotoMediaItem & {id: string; url: string}>}
  * Newly projected, source-local render rows with stable ids and proxy URLs.
  */
-function getCachedMediaItems({ readOnly = false, includeUnavailable = false, preserveMembership = false } = {}) {
-  const rawItems = readCachedMediaItemsRaw();
+function getCachedMediaItems({ readOnly = false, includeUnavailable = false, preserveMembership = false } = {}, { bounded = false, uniqueId } = {}) {
+  if (bounded && !readOnly) throw new Error('A bounded cache observation must be read-only.');
+  if (uniqueId !== undefined && (!bounded || typeof uniqueId !== 'string' || !uniqueId || uniqueId !== uniqueId.trim())) throw new Error('A bounded identity is required.');
+  const rawItems = bounded ? JSON.parse(readBoundedCacheText()) : readCachedMediaItemsRaw();
+  if (uniqueId && ambiguousManualIds(rawItems).has(uniqueId)) throw new Error('Google photo cache unavailable.');
   const normalizedItems = projectCachedMediaItems(rawItems, {includeUnavailable, preserveMembership:readOnly && preserveMembership});
 
   if (!readOnly && JSON.stringify(rawItems) !== JSON.stringify(normalizedItems) && process.env.NODE_ENV !== 'test') {
@@ -2883,10 +2891,25 @@ function projectCachedIdentityRows(raw, { preserveMembership = false, includeSou
  * selection. Missing/unreadable cache, non-array input and unnormalizable rows
  * are errors; no repair write or provider request occurs. Duplicate IDs remain
  * for the caller to reject; an observed row is not proof of cached bytes.
- * @param {{preserveMembership?: boolean, includeSourceAliases?: boolean}} [options]
+ * Private note admission may request bounded, unambiguous raw JSON without
+ * changing the existing observation used by other callers.
+ * @param {{preserveMembership?: boolean, includeSourceAliases?: boolean, requireUnambiguousDocument?: boolean}} [options]
  */
 function getCachedMediaItemsForIdentity(options = {}) {
-  return projectCachedIdentityRows(JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8')), options);
+  if (!options.requireUnambiguousDocument) {
+    return projectCachedIdentityRows(JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8')), options);
+  }
+  return projectCachedIdentityRows(JSON.parse(readBoundedCacheText()), options);
+}
+
+// Both note-owner projections must observe the same raw-JSON safety rules.
+function readBoundedCacheText() {
+  const bytes = readBoundedRegularFile(CACHE_PATH, {fsImpl:fs, maxBytes:8 * 1024 * 1024});
+  if (bytes === null) throw new Error('Google photo cache unavailable.');
+  const text = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(bytes);
+  // ponytail: reuse the curation writer's admission; never repair this owner here.
+  if (!safeCurationCache(text)) throw new Error('Google photo cache unavailable.');
+  return text;
 }
 
 /** Bounded saved IDs for a private recovery hint; this does not prove identity. */

@@ -4410,6 +4410,148 @@ for(const shape of ['duplicate keys','unsafe integer']){
 }
 
 
+test('private Google note inspection refuses ambiguous raw cache identity fields',t=>{
+  const f=fixture(t), {inspectPhotoCommentSource}=require('./photoComments.js');
+  const url=require('./googlePhotosCache.js').buildGooglePhotoProxyUrl('OWNER');
+  const local={url:'https://fixture.invalid/local.jpg'}, owners={collections:{Local:[local]},googlePhotos:f};
+  const row='{"id":"OWNER","googleBaseUrl":"https://fixture.invalid/a"}';
+  const variants=[
+    '[{"id":"OWNER","id":"OTHER","googleBaseUrl":"https://fixture.invalid/b"},'+row+']',
+    '[{"id":"OWNER","'+String.fromCharCode(92)+'u0069d":"OTHER","googleBaseUrl":"https://fixture.invalid/b"},'+row+']',
+    '[{"id":"OWNER","id":"OWNER","googleBaseUrl":"https://fixture.invalid/a"}]'
+  ];
+  fs.writeFileSync(f.cache,'['+row+']');
+  assert.equal(inspectPhotoCommentSource(owners,url).status,'available','ordinary retained owner remains available');
+  for(const raw of variants) {
+    fs.writeFileSync(f.cache,raw);
+    assert.equal(inspectPhotoCommentSource(owners,url).status,'unavailable',raw);
+    assert.equal(inspectPhotoCommentSource(owners,local.url).status,'available','local notes do not need the Google cache');
+    assert.equal(fs.readFileSync(f.cache,'utf8'),raw,'inspection never repairs the cache');
+  }
+  assert.equal(f.calls.length,0,'inspection never contacts the provider');
+});
+
+test('private Google note refuses ambiguous first bytes even if the cache changes before recheck',t=>{
+  let cachePath, observed=0;
+  const safe='[{"id":"OWNER","googleBaseUrl":"https://fixture.invalid/a"}]';
+  const f=fixture(t,{ioEffects:{lstatSync:(perform,file)=>{
+    if(file===cachePath && ++observed===3) fs.writeFileSync(cachePath,safe);
+    return perform();
+  }}});
+  cachePath=f.cache;
+  const {inspectPhotoCommentSource}=require('./photoComments.js');
+  const url=require('./googlePhotosCache.js').buildGooglePhotoProxyUrl('OWNER');
+  const raw='[{"id":"OTHER","id":"OWNER","googleBaseUrl":"https://fixture.invalid/a"}]';
+  fs.writeFileSync(cachePath,raw);
+  assert.equal(inspectPhotoCommentSource({collections:{},googlePhotos:f},url).status,'unavailable');
+  assert.equal(observed,2,'the first raw observation is refused before a later read');
+  assert.equal(fs.readFileSync(cachePath,'utf8'),raw);
+  assert.equal(f.calls.length,0);
+});
+
+test('private Google note refuses duplicate first rows even if the cache changes before recheck',t=>{
+  let cachePath, observed=0;
+  const safe='[{"id":"OWNER","googleBaseUrl":"https://fixture.invalid/a"}]';
+  const f=fixture(t,{ioEffects:{lstatSync:(perform,file)=>{
+    if(file===cachePath && ++observed===3) fs.writeFileSync(cachePath,safe);
+    return perform();
+  }}});
+  cachePath=f.cache;
+  const {inspectPhotoCommentSource}=require('./photoComments.js');
+  const url=require('./googlePhotosCache.js').buildGooglePhotoProxyUrl('OWNER');
+  const raw='[{"id":"OWNER","googleBaseUrl":"https://fixture.invalid/a"},'+
+    '{"id":"OWNER","googleBaseUrl":"https://fixture.invalid/b"}]';
+  fs.writeFileSync(cachePath,raw);
+  assert.equal(inspectPhotoCommentSource({collections:{},googlePhotos:f},url).status,'unavailable');
+  assert.equal(observed,2,'the ambiguous first row inventory is refused before a later read');
+  assert.equal(fs.readFileSync(cachePath,'utf8'),raw);
+  assert.equal(f.calls.length,0);
+});
+
+for (const issue of ['oversized','symlink','fifo']) {
+  test('private Google note refuses '+issue+' cache before any browse read',t=>{
+    let cachePath;
+    const f=fixture(t,{ioEffects:{readFileSync:(perform,file)=>{
+      if(issue==='fifo' && file===cachePath && fs.lstatSync(file).isFIFO()) throw new Error('Blocked synthetic FIFO read');
+      return perform();
+    }}});
+    cachePath=f.cache;
+    const {inspectPhotoCommentSource}=require('./photoComments.js');
+    const url=require('./googlePhotosCache.js').buildGooglePhotoProxyUrl('OWNER');
+    if(issue==='oversized') fs.writeFileSync(f.cache,'[{"id":"OWNER","extra":"'+'x'.repeat(8*1024*1024)+'"}]');
+    else if(issue==='symlink') {
+      const target=path.join(f.directory,'synthetic-target.json');
+      fs.renameSync(f.cache,target);fs.symlinkSync(target,f.cache);
+    } else {
+      fs.unlinkSync(f.cache);require('node:child_process').execFileSync('mkfifo',['--',f.cache]);
+    }
+    const before=f.io.length;
+    assert.equal(inspectPhotoCommentSource({collections:{},googlePhotos:f},url).status,'unavailable');
+    const reads=f.io.slice(before).filter(([operation,file])=>file===f.cache && ['readFileSync','openSync','readSync'].includes(operation));
+    assert.deepEqual(reads,[],'unsafe cache is refused before opening or reading its content');
+    assert.equal(f.calls.length,0);
+  });
+}
+
+test('bounded Google cache observations remain strictly read-only',t=>{
+  const f=fixture(t),raw='[{"id":"OWNER","googleBaseUrl":"https://fixture.invalid/a"}]';
+  fs.writeFileSync(f.cache,raw);
+  assert.throws(()=>f.getCachedMediaItems({readOnly:false},{bounded:true}),/read-only/);
+  assert.deepEqual(f.getCachedMediaItems({readOnly:true,includeUnavailable:true},{bounded:true}).map(row=>row.id),['OWNER']);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),raw);
+  assert.equal(f.io.filter(([operation])=>['writeFileSync','renameSync','unlinkSync'].includes(operation)).length,0);
+  assert.equal(f.calls.length,0);
+});
+
+test('bounded Google cache checks only the requested row identity before deduplication',t=>{
+  const f=fixture(t),raw=JSON.stringify([
+    {id:'OWNER',googleBaseUrl:'https://fixture.invalid/a'},
+    {id:'OTHER',googleBaseUrl:'https://fixture.invalid/b'},
+    {id:'OTHER',googleBaseUrl:'https://fixture.invalid/c'}
+  ]);
+  fs.writeFileSync(f.cache,raw);
+  assert.deepEqual(f.getCachedMediaItems({readOnly:true,includeUnavailable:true},{bounded:true,uniqueId:'OWNER'}).map(row=>row.id),['OWNER','OTHER']);
+  assert.throws(()=>f.getCachedMediaItems({readOnly:true,includeUnavailable:true},{bounded:true,uniqueId:'OTHER'}),/unavailable/);
+  assert.throws(()=>f.getCachedMediaItems({readOnly:true,includeUnavailable:true},{uniqueId:'OWNER'}),/bounded/);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),raw);assert.equal(f.calls.length,0);
+});
+
+test('bounded Google cache rejects a padded selected identity before reading',t=>{
+  const f=fixture(t),raw=JSON.stringify([{id:'OWNER',googleBaseUrl:'https://fixture.invalid/a'},
+    {id:'OWNER',googleBaseUrl:'https://fixture.invalid/b'}]);
+  fs.writeFileSync(f.cache,raw);const before=f.io.length;
+  assert.throws(()=>f.getCachedMediaItems({readOnly:true,includeUnavailable:true},{bounded:true,uniqueId:' OWNER '}),/identity/);
+  assert.deepEqual(f.io.slice(before).filter(([operation,file])=>file===f.cache && ['readFileSync','openSync','readSync'].includes(operation)),[]);
+  assert.equal(fs.readFileSync(f.cache,'utf8'),raw);assert.equal(f.calls.length,0);
+});
+
+test('private Google note raw-cache admission is bounded and leaves other consumers unchanged',t=>{
+  const f=fixture(t), {inspectPhotoCommentSource}=require('./photoComments.js');
+  const url=require('./googlePhotosCache.js').buildGooglePhotoProxyUrl('OWNER');
+  const local={url:'https://fixture.invalid/local.jpg'}, owners={collections:{Local:[local]},googlePhotos:f};
+  const opaque='[{"id":"OWNER","googleBaseUrl":"https://fixture.invalid/a","extra":{"x":1,"x":2}}]';
+  fs.writeFileSync(f.cache,opaque);
+  assert.equal(f.getCachedMediaItemsForIdentity().length,1,'other callers retain their existing observation');
+  assert.equal(inspectPhotoCommentSource(owners,url).status,'unavailable','opaque duplicate properties fail the note-only raw check');
+  assert.equal(fs.readFileSync(f.cache,'utf8'),opaque);
+  const malformed=Buffer.concat([Buffer.from('[{"id":"OWNER","googleBaseUrl":"https://fixture.invalid/a","extra":"'),
+    Buffer.from([0xff]),Buffer.from('"}]')]);
+  const oversized='[{"id":"OWNER","googleBaseUrl":"https://fixture.invalid/a","extra":"'+'x'.repeat(8*1024*1024)+'"}]';
+  const nested='[{"id":"OWNER","googleBaseUrl":"https://fixture.invalid/a","extra":'+
+    '['.repeat(5000)+'0'+']'.repeat(5000)+'}]';
+  for(const raw of [malformed,oversized]) {
+    fs.writeFileSync(f.cache,raw); const before=fs.readFileSync(f.cache);
+    assert.equal(inspectPhotoCommentSource(owners,url).status,'unavailable');
+    assert.equal(inspectPhotoCommentSource(owners,local.url).status,'available');
+    assert.deepEqual(fs.readFileSync(f.cache),before,'refusal never rewrites the cache');
+  }
+  fs.writeFileSync(f.cache,nested);
+  assert.ok(['available','unavailable'].includes(inspectPhotoCommentSource(owners,url).status),'deep valid input must not crash the owner');
+  assert.equal(inspectPhotoCommentSource(owners,local.url).status,'available');
+  assert.equal(fs.readFileSync(f.cache,'utf8'),nested);
+  assert.equal(f.calls.length,0);
+});
+
 test('Google cache safety validator rejects ambiguous JSON while allowing safe nested values',t=>{
   const exposing=source.replace('module.exports = {','module.exports = { safeCurationCache,');
   assert.notEqual(exposing,source);const f=fixture(t,{serviceSource:exposing});
