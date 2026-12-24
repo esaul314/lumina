@@ -3629,8 +3629,11 @@ test('assembled app routes a recovery result only to its initiating socket', { t
     name=>name==='./services/googlePhotos.js'?google:name==='./services/weather.js'?{}:nativeRequire(name));
   let repairWrites = 0;
   const googleAdapter = {getCachedMediaItems: options => { if (!options?.readOnly) repairWrites++; return []; }};
-  const h=appFixture('test',{realTransport:true,realApp:true,realDispatcher:true,port:0,routeAdapter:routeModule.exports,googleAdapter});
-  const instance=h.exports.createApplication(); t.after(()=>instance.stopServer());
+  const directory=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'lumina-socket-recovery-'));
+  let instance;t.after(async()=>{try {await instance?.stopServer();} finally {fs.rmSync(directory,{recursive:true,force:true});}});
+  const h=appFixture('test',{realTransport:true,realApp:true,realDispatcher:true,port:0,routeAdapter:routeModule.exports,googleAdapter,
+    extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}});
+  instance=h.exports.createApplication();
   await new Promise(resolve=>instance.server.listen(0,'127.0.0.1',resolve));
   const url=`http://127.0.0.1:${instance.server.address().port}`;
   const a=connect(url,{transports:['websocket'],extraHeaders:{Origin:url}}), b=connect(url,{transports:['websocket'],extraHeaders:{Origin:url}});

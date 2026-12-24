@@ -146,9 +146,12 @@ their source before publication. Missing either Google client credential leads
 to setup guidance, not a mock exchange or cache sync. Authorization returns to
 reviewed selection instead of implicitly starting Quick import. Quick import
 requires complete non-mock credentials and a non-mock token immediately before
-Picker; without a manual-feed owner it is refused. Explicit configured Quick
-import still applies retention and can clean old files; recovery keeps its
-existing contract. Playback hides unavailable and
+Picker. Both Quick import and the no-cleanup shortcut require a callable
+manual-feed inventory owner; otherwise they direct the user to reviewed
+selection before starting Picker. A callable owner can still fail later, so the
+start check does not guarantee inventory availability. Explicit configured Quick
+import still applies retention and can clean old files; configured no-cleanup
+recovery keeps its existing contract. Playback hides unavailable and
 duplicate rows in its projection. Other or direct legacy cache writers can still
 normalize data; this is not durable identity or independent-writer fencing.
 
