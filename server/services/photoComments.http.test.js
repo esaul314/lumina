@@ -12,22 +12,34 @@ const { createRequire } = require('node:module');
 const { createDomainDispatcher } = require('../domain/dispatch.js');
 const { decodePhotoCommentCommand } = require('../domain/commands.js');
 const { createPhotoCommentStore } = require('./photoComments.js');
-const { buildGooglePhotoProxyUrl, mergeSyncedMediaItems, normalizeCachedMediaItem } = require('./googlePhotosCache.js');
+const { buildGooglePhotoProxyUrl, mergeSyncedMediaItems, normalizeCachedMediaItem, dedupeMediaItemsById } = require('./googlePhotosCache.js');
 const { loadCollectionsSnapshot, saveCollectionsSnapshot, readPhotoCuration, commitPhotoCuration } = require('../config/collectionsCodec.js');
 
 const a = { url: 'https://images.example.test/a.jpg', title: 'Caption', rating: 7 };
 const g = { id: 'picker-id', url: buildGooglePhotoProxyUrl('picker-id'), googleBaseUrl: 'signed', rating: 6 };
 const routesPath = path.join(__dirname, '../routes.js');
-function loadRoutes(googleRows, reads = []) {
+function loadRoutes(googleRows, reads = [], identity, dedupeCache = false) {
   const module = { exports: {} }, nativeRequire = createRequire(routesPath);
   compileFunction(fs.readFileSync(routesPath, 'utf8'), ['module', 'require'], { filename: routesPath })(
     module, name => name === './services/googlePhotos.js'
-      ? { getCachedMediaItems: (options) => { reads.push(options); return structuredClone(googleRows); } }
+      ? {
+          getCachedMediaItems: (options) => {
+            reads.push(options);
+            if (identity.browseUnavailable) throw new Error('Synthetic browse owner unavailable');
+            return dedupeCache ? dedupeMediaItemsById(googleRows.map(normalizeCachedMediaItem).filter(Boolean)) : structuredClone(googleRows);
+          },
+          getCachedMediaItemsForIdentity: () => {
+            identity.calls++;
+            if (identity.unavailable) throw new Error('Synthetic identity owner unavailable');
+            const rows = structuredClone(identity.rows ?? googleRows);
+            return dedupeCache ? rows.map(normalizeCachedMediaItem) : rows;
+          }
+        }
       : name === './services/weather.js' ? {} : nativeRequire(name)
   );
   return module.exports;
 }
-async function withHttp(run, { missingWriter = false, missingReader = false, failWrite = false, snapshotPath = null, persistRatings = false, uniqueInitial = false, googleRows = [structuredClone(g)], storeFactory = createPhotoCommentStore, curationFailure = false, curationCommit = commitPhotoCuration, missingCurationWriter = false, emitFailure = false } = {}) {
+async function withHttp(run, { missingWriter = false, missingReader = false, failWrite = false, snapshotPath = null, persistRatings = false, uniqueInitial = false, googleRows = [structuredClone(g)], storeFactory = createPhotoCommentStore, curationFailure = false, curationCommit = commitPhotoCuration, missingCurationWriter = false, emitFailure = false, dedupeCache = false } = {}) {
   const dir = snapshotPath ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-comments-http-'));
   const jsonPath = snapshotPath ?? path.join(dir, 'collections.json');
   const collections = fs.existsSync(jsonPath)
@@ -37,7 +49,7 @@ async function withHttp(run, { missingWriter = false, missingReader = false, fai
     searchKeywords: {}, feedConfigs: {}, poolPolicies: {}, excludedKeywords: [], manualLocation: {} };
   if (!fs.existsSync(jsonPath)) fs.writeFileSync(jsonPath, JSON.stringify({ feeds: collections }));
   const store = storeFactory({ jsonPath });
-  const events = [], saved = [], cacheReads = [];
+  const events = [], saved = [], cacheReads = [], identity = {calls:0, unavailable:false};
   const failures = {write:curationFailure, emit:emitFailure, afterRename:false, renames:0};
   const curationOptions = url => ({jsonPath, collections, externalCollections:{'Google Photos':googleRows},
     googleProxy:typeof url === 'string' && url.startsWith('/api/google-photos/'),
@@ -67,7 +79,7 @@ async function withHttp(run, { missingWriter = false, missingReader = false, fai
     } } : {})
   });
   const app = require('express')(); app.use(require('express').json());
-  loadRoutes(googleRows, cacheReads)({ app, state, collections, io, port: 0, getWeatherData: () => null, setWeatherData() {},
+  loadRoutes(googleRows, cacheReads, identity, dedupeCache)({ app, state, collections, io, port: 0, getWeatherData: () => null, setWeatherData() {},
     dispatchCommand: dispatcher.dispatchCommand,
     readPhotoCuration:url => readPhotoCuration({...curationOptions(url),url}).current,
     ...(!missingReader ? { readPhotoComment: photo => store.read(photo) } : {})
@@ -87,7 +99,7 @@ async function withHttp(run, { missingWriter = false, missingReader = false, fai
       });
       return { status: response.status, body: await response.json(), cache: response.headers.get('cache-control') };
     };
-    await run({ request, state, collections, store, jsonPath, events, saved, dispatcher, origin, googleRows, cacheReads, failures, curationOptions, sockets, io });
+    await run({ request, state, collections, store, jsonPath, events, saved, dispatcher, origin, googleRows, cacheReads, identity, failures, curationOptions, sockets, io });
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
@@ -134,6 +146,216 @@ test('Google and duplicate-pool photos share comments without injecting them int
   }
   assert.equal(f.store.read(f.collections.B[0]).comment, 'PRIVATE-SENTINEL');
 }));
+
+test('Google notes refuse a duplicated retained ID without leaking or rewriting the note', () => withHttp(async f => {
+  const first = (await f.request('GET', {url:g.url})).body;
+  assert.equal((await f.request('PUT', {url:g.url, comment:'PRIVATE-ORIGINAL', expected:first.comment, generation:first.generation})).status, 200);
+  const observed = (await f.request('GET', {url:g.url})).body;
+  const before = fs.readFileSync(f.jsonPath);
+  const saved = f.saved.length;
+  f.googleRows.push({...structuredClone(g), googleBaseUrl:'https://other.synthetic.invalid/image'});
+  const duplicate = structuredClone(f.googleRows);
+  const read = await f.request('GET', {url:g.url});
+  const write = await f.request('PUT', {url:g.url, comment:'PRIVATE-REPLACEMENT', expected:observed.comment, generation:observed.generation});
+  assert.equal(read.status, 503); assert.equal(write.status, 503);
+  assert.equal(read.cache, 'no-store'); assert.equal(write.cache, 'no-store');
+  for (const result of [read, write]) assert.doesNotMatch(JSON.stringify(result.body), /PRIVATE-ORIGINAL|PRIVATE-REPLACEMENT/);
+  assert.deepEqual(fs.readFileSync(f.jsonPath), before);
+  assert.equal(f.saved.length, saved); assert.deepEqual(f.googleRows, duplicate); assert.deepEqual(f.events, []);
+  f.googleRows.pop();
+  const recovered = await f.request('GET', {url:g.url});
+  assert.equal(recovered.status, 200); assert.equal(recovered.body.comment, 'PRIVATE-ORIGINAL');
+  assert.equal((await f.request('PUT', {url:g.url, comment:'Deliberate retry', expected:recovered.body.comment, generation:recovered.body.generation})).status, 200);
+}, {dedupeCache:true}));
+
+test('unavailable Google note identity does not block unrelated local notes', () => withHttp(async f => {
+  const observed = (await f.request('GET', {url:g.url})).body;
+  const before = fs.readFileSync(f.jsonPath);
+  f.identity.unavailable = true;
+  f.identity.browseUnavailable = true;
+  const read = await f.request('GET', {url:g.url});
+  const write = await f.request('PUT', {url:g.url, comment:'PRIVATE-DRAFT', expected:observed.comment, generation:observed.generation});
+  assert.equal(read.status, 503); assert.equal(write.status, 503);
+  assert.doesNotMatch(JSON.stringify([read.body, write.body]), /PRIVATE-DRAFT/);
+  assert.deepEqual(fs.readFileSync(f.jsonPath), before); assert.deepEqual(f.saved, []);
+  const calls = f.identity.calls;
+  const local = await f.request('GET', {url:a.url});
+  assert.equal(local.status, 200);
+  assert.equal((await f.request('PUT', {url:a.url, comment:'Local note', expected:local.body.comment, generation:local.body.generation})).status, 200);
+  assert.equal(f.identity.calls, calls, 'local note does not require the Google identity owner');
+}, {dedupeCache:true}));
+
+test('a malformed exact local URL retains note access without a Google cache', () => withHttp(async f => {
+  const url='http://[malformed', photo={url,title:'Synthetic legacy local row'};
+  f.collections.A.push(photo);f.identity.browseUnavailable=true;f.identity.unavailable=true;
+  const read=await f.request('GET',{url});
+  assert.equal(read.status,200);assert.equal(read.body.comment,'');
+  const write=await f.request('PUT',{url,comment:'Local recovery note',expected:read.body.comment,generation:read.body.generation});
+  assert.equal(write.status,200);assert.equal(f.store.read(photo).comment,'Local recovery note');
+  assert.equal(f.identity.calls,0,'an unrelated unavailable Google owner is not consulted');
+}));
+
+test('Google note lookup distinguishes an unavailable owner from a missing photo', () => withHttp(async f => {
+  const observed = (await f.request('GET', {url:g.url})).body;
+  const before = fs.readFileSync(f.jsonPath);
+  f.identity.rows = [];
+  const missingOwner = await f.request('GET', {url:g.url});
+  const write = await f.request('PUT', {url:g.url, comment:'PRIVATE-DRAFT', expected:observed.comment, generation:observed.generation});
+  assert.equal(missingOwner.status, 503); assert.equal(write.status, 503);
+  assert.doesNotMatch(JSON.stringify([missingOwner.body, write.body]), /PRIVATE-DRAFT/);
+  assert.deepEqual(fs.readFileSync(f.jsonPath), before); assert.deepEqual(f.saved, []);
+  f.identity.rows = [structuredClone(g)];
+  f.googleRows.length = 0;
+  assert.equal((await f.request('GET', {url:g.url})).status, 503, 'a vanished browse projection is not a known missing photo');
+  f.identity.rows = [];
+  assert.equal((await f.request('GET', {url:g.url})).status, 404);
+  f.identity.unavailable = true;
+  assert.equal((await f.request('GET', {url:g.url})).status, 503, 'an unreadable owner is not a known missing photo');
+}, {dedupeCache:true}));
+
+test('Google note lookup refuses inconsistent browse and strict source observations', () => withHttp(async f => {
+  const observed = (await f.request('GET', {url:g.url})).body;
+  const before = fs.readFileSync(f.jsonPath);
+  f.identity.rows = [{...structuredClone(g), googleBaseUrl:'https://changed.synthetic.invalid/image'}];
+  const read = await f.request('GET', {url:g.url});
+  const write = await f.request('PUT', {url:g.url, comment:'PRIVATE-DRAFT', expected:observed.comment, generation:observed.generation});
+  assert.equal(read.status, 503); assert.equal(write.status, 503);
+  assert.doesNotMatch(JSON.stringify([read.body, write.body]), /PRIVATE-DRAFT/);
+  assert.deepEqual(fs.readFileSync(f.jsonPath), before); assert.deepEqual(f.saved, []);
+}, {dedupeCache:true}));
+
+test('noncanonical Google note ID is refused without affecting saved bytes', () => {
+  const id = ' picker-id ', url = buildGooglePhotoProxyUrl(id), googleRows = [{...structuredClone(g), id, url}];
+  return withHttp(async f => {
+    const before = fs.readFileSync(f.jsonPath);
+    const read = await f.request('GET', {url});
+    const write = await f.request('PUT', {url, comment:'PRIVATE-DRAFT', expected:'', generation:require('../config/atomicFile.js').getMutationGeneration()});
+    assert.equal(read.status, 503); assert.equal(write.status, 503);
+    assert.doesNotMatch(JSON.stringify([read.body, write.body]), /PRIVATE-DRAFT/);
+    assert.deepEqual(fs.readFileSync(f.jsonPath), before); assert.deepEqual(f.saved, []);
+  }, {googleRows, dedupeCache:true});
+});
+
+test('Google note identity refuses a curated proxy URL whose rendered owner differs', () => {
+  const id = 'picker-id/', url = '/api/google-photos/media/picker-id/';
+  const different = {...structuredClone(g), id, url:buildGooglePhotoProxyUrl(id)};
+  const duplicate = {...structuredClone(g), googleBaseUrl:'https://different.synthetic.invalid/image'};
+  return withHttp(async f => {
+    f.collections.A.push({url, title:'Synthetic trailing slash'});
+    f.store.write({url}, 'PRIVATE-TRAILING', '');
+    const before = fs.readFileSync(f.jsonPath);
+    const read = await f.request('GET', {url});
+    const write = await f.request('PUT', {url, comment:'PRIVATE-DRAFT', expected:'PRIVATE-TRAILING',
+      generation:require('../config/atomicFile.js').getMutationGeneration()});
+    assert.equal(read.status, 503); assert.equal(write.status, 503);
+    assert.equal(read.cache, 'no-store'); assert.equal(write.cache, 'no-store');
+    assert.doesNotMatch(JSON.stringify([read.body, write.body]), /PRIVATE-TRAILING|PRIVATE-DRAFT/);
+    assert.deepEqual(fs.readFileSync(f.jsonPath), before); assert.deepEqual(f.saved, []);
+    assert.equal((await f.request('GET', {url:a.url})).status, 200);
+  }, {googleRows:[different, structuredClone(g), duplicate], dedupeCache:true});
+});
+
+test('Google note identity refuses non-ASCII outer whitespace with different browser routing', () => withHttp(async f => {
+  const base = '/api/google-photos/media/picker-id';
+  const urls = ['\u00a0' + base, base + '\u00a0'];
+  f.store.write({url:urls[0]}, 'PRIVATE-WHITESPACE', '');
+  const before=fs.readFileSync(f.jsonPath);
+  assert.notEqual(new URL(urls[0], 'http://fixture.invalid').pathname, base);
+  assert.notEqual(new URL(urls[1], 'http://fixture.invalid').pathname, base);
+  for(const url of urls) {
+    f.collections.A.push({url});
+    const read=await f.request('GET',{url});
+    const write=await f.request('PUT',{url,comment:'PRIVATE-DRAFT',expected:'PRIVATE-WHITESPACE',
+      generation:require('../config/atomicFile.js').getMutationGeneration()});
+    assert.equal(read.status,503);assert.equal(write.status,503);
+    assert.equal(read.cache,'no-store');assert.equal(write.cache,'no-store');
+    assert.doesNotMatch(JSON.stringify([read.body,write.body]),/PRIVATE-WHITESPACE|PRIVATE-DRAFT/);
+    assert.deepEqual(fs.readFileSync(f.jsonPath),before);
+  }
+  assert.equal((await f.request('GET',{url:g.url})).status,200,'ordinary canonical Google URL remains readable');
+  assert.deepEqual(f.saved,[]);
+}, {dedupeCache:true}));
+
+test('local-looking note URL is refused when browser normalization reaches an ambiguous Google route', () => {
+  const url='/api/google-photos/./media/picker-id';
+  const duplicate={...structuredClone(g),googleBaseUrl:'https://different.synthetic.invalid/image'};
+  return withHttp(async f => {
+    f.collections.A.push({url,title:'Synthetic proxy alias'});
+    f.store.write({url},'PRIVATE-ALIAS','');
+    const before=fs.readFileSync(f.jsonPath);
+    assert.equal(new URL(url,'http://fixture.invalid').pathname,'/api/google-photos/media/picker-id');
+    const read=await f.request('GET',{url});
+    const write=await f.request('PUT',{url,comment:'PRIVATE-DRAFT',expected:'PRIVATE-ALIAS',
+      generation:require('../config/atomicFile.js').getMutationGeneration()});
+    assert.equal(read.status,503);assert.equal(write.status,503);
+    assert.equal(read.cache,'no-store');assert.equal(write.cache,'no-store');
+    assert.doesNotMatch(JSON.stringify([read.body,write.body]),/PRIVATE-ALIAS|PRIVATE-DRAFT/);
+    assert.deepEqual(fs.readFileSync(f.jsonPath),before);assert.deepEqual(f.saved,[]);
+    assert.equal((await f.request('GET',{url:a.url})).status,200);
+  },{googleRows:[structuredClone(g),duplicate],dedupeCache:true});
+});
+
+test('C0-wrapped local note URLs cannot evade browser proxy detection', () => {
+  const base='/api/google-photos/./media/picker-id';
+  const duplicate={...structuredClone(g),googleBaseUrl:'https://different.synthetic.invalid/image'};
+  return withHttp(async f => {
+    for(const [index,url] of ['\u001f'+base,base+'\u001f'].entries()) {
+      const note='PRIVATE-CONTROL-'+index;
+      f.collections.A.push({url,title:'Synthetic proxy alias'});
+      f.store.write({url},note,'');
+      const before=fs.readFileSync(f.jsonPath);
+      assert.equal(new URL(url,'http://fixture.invalid').pathname,'/api/google-photos/media/picker-id');
+      const read=await f.request('GET',{url});
+      const write=await f.request('PUT',{url,comment:'PRIVATE-DRAFT',expected:note,
+        generation:require('../config/atomicFile.js').getMutationGeneration()});
+      assert.equal(read.status,503);assert.equal(write.status,503);
+      assert.equal(read.cache,'no-store');assert.equal(write.cache,'no-store');
+      assert.doesNotMatch(JSON.stringify([read.body,write.body]),/PRIVATE-CONTROL|PRIVATE-DRAFT/);
+      assert.deepEqual(fs.readFileSync(f.jsonPath),before);assert.deepEqual(f.saved,[]);
+    }
+    assert.equal((await f.request('GET',{url:a.url})).status,200);
+  },{googleRows:[structuredClone(g),duplicate],dedupeCache:true});
+});
+
+test('non-ASCII proxy-alias paths follow the actual browser route', () => withHttp(async f => {
+  const proxy='/api/google-photos/./media/\u00a0', notProxy='/api/google-photos/./media/OWNER/\u00a0';
+  f.collections.A.push({url:proxy},{url:notProxy});
+  f.store.write({url:proxy},'PRIVATE-PROXY','');f.store.write({url:notProxy},'PRIVATE-LOCAL','');
+  f.identity.browseUnavailable=true;f.identity.unavailable=true;
+  assert.equal(new URL(proxy,'http://fixture.invalid').pathname,'/api/google-photos/media/%C2%A0');
+  assert.equal(new URL(notProxy,'http://fixture.invalid').pathname,'/api/google-photos/media/OWNER/%C2%A0');
+  const before=fs.readFileSync(f.jsonPath), blocked=await f.request('GET',{url:proxy});
+  const write=await f.request('PUT',{url:proxy,comment:'PRIVATE-DRAFT',expected:'PRIVATE-PROXY',
+    generation:require('../config/atomicFile.js').getMutationGeneration()});
+  assert.equal(blocked.status,503);assert.equal(write.status,503);
+  assert.doesNotMatch(JSON.stringify([blocked.body,write.body]),/PRIVATE-PROXY|PRIVATE-DRAFT/);
+  const local=await f.request('GET',{url:notProxy});
+  assert.equal(local.status,200);assert.equal(local.body.comment,'PRIVATE-LOCAL');
+  assert.deepEqual(fs.readFileSync(f.jsonPath),before);assert.deepEqual(f.saved,[]);assert.equal(f.identity.calls,0);
+}, {dedupeCache:true}));
+
+test('noncanonical Google note identity is refused before any cache observation', () => {
+  const id=' picker-id ',url=buildGooglePhotoProxyUrl(id),googleRows=[{...structuredClone(g),id,url}];
+  return withHttp(async f => {
+    const before=fs.readFileSync(f.jsonPath);
+    const read=await f.request('GET',{url});
+    const write=await f.request('PUT',{url,comment:'PRIVATE-DRAFT',expected:'',
+      generation:require('../config/atomicFile.js').getMutationGeneration()});
+    assert.equal(read.status,503);assert.equal(write.status,503);
+    assert.equal(f.cacheReads.length,0);assert.equal(f.identity.calls,0);
+    assert.deepEqual(fs.readFileSync(f.jsonPath),before);assert.deepEqual(f.saved,[]);
+  },{googleRows,dedupeCache:true});
+});
+
+test('unrelated duplicate Google IDs do not block a unique note owner', () => {
+  const other = {...structuredClone(g), id:'other-id', url:buildGooglePhotoProxyUrl('other-id')};
+  return withHttp(async f => {
+    const read = await f.request('GET', {url:g.url});
+    assert.equal(read.status, 200);
+    assert.equal((await f.request('PUT', {url:g.url, comment:'Unique note', expected:read.body.comment, generation:read.body.generation})).status, 200);
+    assert.ok(f.identity.calls >= 2);
+  }, {googleRows:[structuredClone(g), other, {...other,googleBaseUrl:'https://different.synthetic.invalid/image'}], dedupeCache:true});
+});
 
 test('invalid or unknown photo requests refuse before any persistence', () => withHttp(async f => {
   for (const method of ['GET', 'PUT']) {

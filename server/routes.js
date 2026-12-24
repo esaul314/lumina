@@ -10,6 +10,7 @@ const { randomBytes, randomUUID, timingSafeEqual, createHash } = require('crypto
 const { isDeepStrictEqual } = require('node:util');
 const { resolveActiveLocation, fetchWeatherForecast } = require('./services/weather.js');
 const googlePhotos = require('./services/googlePhotos.js');
+const { inspectPhotoCommentSource } = require('./services/photoComments.js');
 const { buildWeatherDataSnapshot, weatherLocationKey } = require('./runtime/environmentRefresh.js');
 const {
   decodeAddPoolCommand,
@@ -1835,9 +1836,11 @@ module.exports = function configureRoutes({
     res.setHeader('Cache-Control', 'no-store');
     return handler(req, res);
   };
-  const knownCommentPhoto = url => getPhotoByUrl(collections, url, {
-    [GOOGLE_PHOTOS_CATEGORY]: googlePhotos.getCachedMediaItems({ readOnly: true, includeUnavailable: true })
-  });
+  const inspectCommentPhoto = url => inspectPhotoCommentSource({collections, googlePhotos}, url);
+  /** @param {string} status */
+  const commentPhotoFailure = status => status === 'unavailable'
+    ? createRouteFailure(503, 'Google photo source is unavailable or ambiguous. Check saved sources before editing the note.')
+    : status === 'missing' ? createRouteFailure(404, 'Photo URL not found.') : null;
   app.get('/api/admin/photo-occurrence', privateCommentRoute(createAsyncRoute(async (req, res) => {
     const url = req.query.url;
     if (typeof url !== 'string' || !url.trim() || url.length > 8192) return sendError(res,400,'A bounded exact photo URL is required.');
@@ -1870,10 +1873,10 @@ module.exports = function configureRoutes({
   app.get('/api/admin/photo-comment', privateCommentRoute(createAsyncRoute(async (req, res) => {
     const url = req.query.url;
     if (typeof url !== 'string' || !url.trim()) return sendError(res, 400, 'A photo URL is required.');
-    const photo = knownCommentPhoto(url);
-    if (!photo) return sendError(res, 404, 'Photo URL not found.');
+    const observed = inspectCommentPhoto(url), failure = commentPhotoFailure(observed.status);
+    if (failure) return sendError(res, failure.status, failure.error);
     if (typeof readPhotoComment !== 'function') return sendError(res, 503, 'Comment reader unavailable.');
-    return res.json(await readPhotoComment(photo));
+    return res.json(await readPhotoComment(observed.photo));
   })));
   // ponytail: old pages retain their draft but cannot submit an unguarded edit.
   app.patch('/api/admin/photo-comment', privateCommentRoute((_req, res) =>
@@ -1890,7 +1893,7 @@ module.exports = function configureRoutes({
     },
     effectType: 'save-photo-comment',
     status: 200,
-    guards: [({ command }) => knownCommentPhoto(command.payload.url) ? null : createRouteFailure(404, 'Photo URL not found.')],
+    guards: [({ command }) => commentPhotoFailure(inspectCommentPhoto(command.payload.url).status)],
     isSubmitted: submission => typeof submission?.comment === 'string' && typeof submission?.generation === 'string'
       && /^[a-f0-9]{64}$/.test(submission.generation),
     missingSubmissionMessage: 'Guarded comment writer unavailable.',

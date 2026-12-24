@@ -32,7 +32,7 @@ function loadIsolated(filename, dependencies, globals = {}, onImport = () => {},
 }
 // App is executed with closed fixture imports, fake timers and the actual vision
 // job module. No private config load, history DB, provider or service is touched.
-function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport = false, port, collectionWriter, weatherService = {}, sentimentService = {}, environmentRefreshFactory, initialState, snapshotLoader, environmentSettings, environmentRead, historyStore, curationCodec = {}, consoleSink = quiet, visionRestriction, realApp = false, realEnvironment = false, initialEcowitt, extraEnv = {}, googleIdentityReader, googleCacheInspector, googleAdapter, routeAdapter, activeCategoriesLoader, activeCategoryWriter, activeCategoryRead, manualDispatch, realPlayback = false, realDispatcher = false, recrawlModule, crawlFn, visionAnalyze, writerOwner = () => {}, envOnConfigImport = {}, dotenvFile, kioskRuntime, kioskFactory, idleFactory, manualStoreAdapter } = {}) {
+function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport = false, port, collectionWriter, weatherService = {}, sentimentService = {}, environmentRefreshFactory, initialState, snapshotLoader, environmentSettings, environmentRead, historyStore, curationCodec = {}, consoleSink = quiet, visionRestriction, realApp = false, realEnvironment = false, initialEcowitt, extraEnv = {}, googleIdentityReader, googleCacheInspector, googleAdapter, routeAdapter, activeCategoriesLoader, activeCategoryWriter, activeCategoryRead, manualDispatch, realPlayback = false, realDispatcher = false, recrawlModule, crawlFn, visionAnalyze, writerOwner = () => {}, envOnConfigImport = {}, dotenvFile, kioskRuntime, kioskFactory, idleFactory, manualStoreAdapter, commentStore } = {}) {
   const captured = {}, timers = [], intervals = [], effects = [], calls = [], imports = [], history = [];
   const hit = name => { calls.push(name); failAt[name]?.(); };
   const state = initialState ?? {};
@@ -83,7 +83,7 @@ function appFixture(mode, { historyEnabled = false, failAt = {}, realTransport =
       createImageAnalysisRunner: options => { captured.runnerOptions = options; captured.runner = vision.createImageAnalysisRunner({ ...options, analysisRestricted: visionRestriction ?? options.analysisRestricted }); return captured.runner; },
       createVisionAnalysisJobService: capture('manual', fakeJob)
     },
-    './services/photoComments.js': { createPhotoCommentStore: capture('comments', { read: () => ({ key: 'url:fixture', comment: '', precondition:'exact-comment-v1', generation:'a'.repeat(64) }), write: (_photo, comment, expected, generation) => { assert.equal(typeof expected,'string'); captured.commentExpected=expected; captured.commentGeneration=generation; return { key: 'url:fixture', comment, generation }; } }) },
+    './services/photoComments.js': { inspectPhotoCommentSource: require('./services/photoComments.js').inspectPhotoCommentSource, createPhotoCommentStore: capture('comments', commentStore ?? { read: () => ({ key: 'url:fixture', comment: '', precondition:'exact-comment-v1', generation:'a'.repeat(64) }), write: (_photo, comment, expected, generation) => { assert.equal(typeof expected,'string'); captured.commentExpected=expected; captured.commentGeneration=generation; return { key: 'url:fixture', comment, generation }; } }) },
     './config/state.js': { screensaverState: state, buildFeedConfigsFromKeywords: () => ({}) },
     './config/collections.js': { defaultCuratedCollections: collections, saveCuratedCollections: collectionWriter ?? ((...args) => effects.push(['persist', ...args])) },
     './config/collectionsCodec.js': { hasDuplicateCollectionUrls:require('./config/collectionsCodec.js').hasDuplicateCollectionUrls,
@@ -680,6 +680,120 @@ test('composition binds private comments to the existing file and known-photo ef
   assert.deepEqual(h.captured.routes.readPhotoComment({ url: 'photo-0' }), { key: 'url:fixture', comment: '', precondition:'exact-comment-v1', generation });
   assert.equal(h.captured.commentExpected,'');assert.equal(h.captured.commentGeneration,generation);assert.deepEqual(h.captured.googleReadOptions,{readOnly:true,includeUnavailable:true});
   assert.deepEqual(h.effects, []);
+});
+
+for (const issue of ['duplicate', 'unavailable', 'unique']) {
+  test('direct comment command checks Google owner: ' + issue, async t => {
+    const os = require('node:os'), { createPhotoCommentStore } = require('./services/photoComments.js');
+    const { normalizeCachedMediaItem } = require('./services/googlePhotosCache.js');
+    const { getMutationGeneration } = require('./config/atomicFile.js');
+    const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-direct-note-owner-'));
+    const jsonPath=path.join(directory,'collections.json'), id='synthetic-google-note';
+    const row=normalizeCachedMediaItem({id,googleBaseUrl:'https://fixture.invalid/source-a'}), url=row.url;
+    const original=JSON.stringify({feeds:{A:photos(1)},privatePhotoComments:{version:1,entries:{['google:'+id]:'Original note'}}});
+    fs.writeFileSync(jsonPath,original);
+    let app, identityReads=0;
+    t.after(async()=>{try { if (app) await app.stopServer(); } finally { fs.rmSync(directory,{recursive:true,force:true}); }});
+    const google={
+      isGooglePhotoProxyUrl:value=>Boolean(require('./domain/googlePhotoProxy.js').getGooglePhotoMediaItemId(value)),
+      getCachedMediaItems:()=>[row],
+      getCachedMediaItemsForIdentity:()=>{
+        identityReads++;
+        if (issue==='unavailable') throw new Error('Synthetic identity unavailable');
+        return issue==='unique' ? [row] : [row,{...row,googleBaseUrl:'https://fixture.invalid/source-b'}];
+      }
+    };
+    const h=appFixture('test',{realDispatcher:true,googleAdapter:google,commentStore:createPhotoCommentStore({jsonPath})});
+    app=h.exports.createApplication();
+    const events=h.effects.filter(([kind])=>kind==='emit').length;
+    const command={type:'set-photo-comment',payload:{url,comment:'Synthetic replacement',expected:'Original note',generation:getMutationGeneration()}};
+    if (issue==='unique') {
+      const result=await h.captured.actualDispatcher.dispatchCommand(command);
+      assert.equal(result.effectResults[0].value.comment,'Synthetic replacement');
+      assert.equal(JSON.parse(fs.readFileSync(jsonPath,'utf8')).privatePhotoComments.entries['google:'+id],'Synthetic replacement');
+    } else {
+      await assert.rejects(h.captured.actualDispatcher.dispatchCommand(command),/identity|unavailable|ambiguous/i);
+      assert.equal(fs.readFileSync(jsonPath,'utf8'),original);
+    }
+    assert.equal(h.effects.filter(([kind])=>kind==='emit').length,events);
+    assert.ok(identityReads>0,'the direct writer consults the strict identity owner');
+  });
+}
+
+test('Google comment owner is rechecked between HTTP admission and the write effect', async t => {
+  const os=require('node:os'), {createPhotoCommentStore}=require('./services/photoComments.js');
+  const {normalizeCachedMediaItem}=require('./services/googlePhotosCache.js');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-note-recheck-'));
+  const jsonPath=path.join(directory,'collections.json'), id='synthetic-recheck';
+  const row=normalizeCachedMediaItem({id,googleBaseUrl:'https://fixture.invalid/source-a'}), url=row.url;
+  const original=JSON.stringify({feeds:{A:photos(1)},privatePhotoComments:{version:1,entries:{['google:'+id]:'Original note'}}});
+  fs.writeFileSync(jsonPath,original);
+  let app, changing=false, identityReads=0;
+  t.after(async()=>{try { if (app) await app.stopServer(); } finally { fs.rmSync(directory,{recursive:true,force:true}); }});
+  const google={
+    isGooglePhotoProxyUrl:value=>Boolean(require('./domain/googlePhotoProxy.js').getGooglePhotoMediaItemId(value)),
+    getCachedMediaItems:()=>[row],
+    getCachedMediaItemsForIdentity:()=>{
+      identityReads++;
+      return changing && identityReads===2 ? [row,{...row,googleBaseUrl:'https://fixture.invalid/source-b'}] : [row];
+    }
+  };
+  const routeFile=path.join(__dirname,'routes.js'), routeNative=createRequire(routeFile), routeModule={exports:{}};
+  compileFunction(fs.readFileSync(routeFile,'utf8'),['module','require'],{filename:routeFile})(
+    routeModule,name=>name==='./services/googlePhotos.js'?google:name==='./services/weather.js'?{}:routeNative(name));
+  const h=appFixture('test',{realTransport:true,realApp:true,realDispatcher:true,realPlayback:true,port:0,
+    googleAdapter:google,commentStore:createPhotoCommentStore({jsonPath}),routeAdapter:options=>routeModule.exports(options)});
+  app=h.exports.createApplication();
+  await new Promise(resolve=>app.server.listen(0,resolve));
+  const origin='http://127.0.0.1:'+app.server.address().port;
+  const read=await fetch(origin+'/api/admin/photo-comment?url='+encodeURIComponent(url),{headers:{Origin:origin}});
+  assert.equal(read.status,200);const observed=await read.json();
+  changing=true;identityReads=0;
+  const response=await fetch(origin+'/api/admin/photo-comment',{method:'PUT',headers:{Origin:origin,'Content-Type':'application/json'},
+    body:JSON.stringify({url,comment:'Synthetic replacement',expected:observed.comment,generation:observed.generation})});
+  assert.equal(response.status,500);assert.equal(identityReads,2);
+  assert.doesNotMatch(await response.text(),/Original note|Synthetic replacement/);
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),original);
+});
+
+test('local comment save survives an unrelated unavailable Google cache through the real app', async t => {
+  const os = require('node:os'), { createPhotoCommentStore } = require('./services/photoComments.js');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(),'lumina-local-note-owner-'));
+  const jsonPath = path.join(directory,'collections.json'), initial = photos(1), collections = {A:initial};
+  const original = {feeds:structuredClone(collections), extension:{keep:'fixture'}};
+  fs.writeFileSync(jsonPath, JSON.stringify(original));
+  let unavailable = false, reads = 0, app;
+  const google = {
+    isGooglePhotoProxyUrl: url => Boolean(require('./domain/googlePhotoProxy.js').getGooglePhotoMediaItemId(url)),
+    getCachedMediaItems: () => { reads++; if (unavailable) throw new Error('Synthetic Google cache unavailable'); return []; },
+    getCachedMediaItemsForIdentity: () => { if (unavailable) throw new Error('Synthetic Google cache unavailable'); return []; }
+  };
+  const routeFile = path.join(__dirname,'routes.js'), routeNative = createRequire(routeFile), routeModule = {exports:{}};
+  compileFunction(fs.readFileSync(routeFile,'utf8'),['module','require'],{filename:routeFile})(
+    routeModule, name => name === './services/googlePhotos.js' ? google : name === './services/weather.js' ? {} : routeNative(name));
+  const state = {currentCategory:'A', photosList:initial, activePhoto:initial[0], widgets:{}, searchKeywords:{A:[]},
+    feedConfigs:{}, poolPolicies:{}, excludedKeywords:[], manualLocation:{}};
+  const h = appFixture('test',{realTransport:true,realApp:true,realDispatcher:true,realPlayback:true,port:0,initialState:state,
+    snapshotLoader:()=>({collections,persistedState:{}}),commentStore:createPhotoCommentStore({jsonPath}),
+    googleAdapter:google,routeAdapter:options=>routeModule.exports(options)});
+  app = h.exports.createApplication();
+  t.after(async () => { try { await app.stopServer(); } finally { fs.rmSync(directory,{recursive:true,force:true}); } });
+  await new Promise(resolve => app.server.listen(0,resolve));
+  const origin='http://127.0.0.1:'+app.server.address().port;
+  const stateBefore=structuredClone(h.state), collectionsBefore=structuredClone(app.curatedCollections);
+  const eventsBefore=h.effects.filter(([kind])=>kind==='emit').length, readsBefore=reads;
+  unavailable = true;
+  const read=await fetch(origin+'/api/admin/photo-comment?url=photo-0',{headers:{Origin:origin}});
+  assert.equal(read.status,200); const observed=await read.json();
+  const write=await fetch(origin+'/api/admin/photo-comment',{method:'PUT',headers:{Origin:origin,'Content-Type':'application/json'},
+    body:JSON.stringify({url:'photo-0',comment:'Synthetic note',expected:observed.comment,generation:observed.generation})});
+  assert.equal(write.status,200); assert.equal((await write.json()).comment,'Synthetic note');
+  const saved=JSON.parse(fs.readFileSync(jsonPath,'utf8'));
+  assert.equal(saved.privatePhotoComments.entries['url:photo-0'],'Synthetic note');
+  assert.deepEqual(saved.feeds,original.feeds); assert.deepEqual(saved.extension,original.extension);
+  assert.deepEqual(h.state,stateBefore); assert.deepEqual(app.curatedCollections,collectionsBefore);
+  assert.equal(h.effects.filter(([kind])=>kind==='emit').length,eventsBefore);
+  assert.equal(reads,readsBefore,'local note reads and writes do not consult the Google cache');
 });
 
 // Reuse real composition adapters, command decoder/reducer and route registration.
