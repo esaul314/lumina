@@ -40,6 +40,13 @@ requires **both** of these settings for every cooperating Lumina launch path:
   service user and not writable by other users. The lock file must be a private,
   singly linked regular file owned by that user.
 
+Under the supported cooperating-writer lock, if the main database is observed
+missing while a SQLite WAL, SHM or rollback journal remains, Lumina refuses to
+create a replacement store. Preserve the whole directory and investigate or
+restore from a coherent recovery point; do not remove sidecars merely to make
+the feed list appear empty. This check is not atomic against programs ignoring
+the lock. It does not prove a sidecar is valid or recoverable, or repair data.
+
 The writer lock requires Linux and `/usr/bin/flock`. The application obtains
 it before loading its state and holds it until the process exits, even if the
 application is stopped within that process. Do not remove or replace the lock
