@@ -64,3 +64,35 @@ export const decodeRecoveryReport = encoded => {
     url:row.url,title:row.title,outcome:report.version === 1 ? row.saved ? 'saved' : 'review' : row.outcome,ownership:null
   }))};
 };
+
+// An Undo snapshot is informational only; it carries no reusable write authority.
+const undoLabels = {
+  restored:'Restore confirmed',
+  conflict:'Conflict: restore not confirmed',
+  protected:'Not attempted: draft or save in progress',
+  unconfirmed:'Unconfirmed: restore may have applied',
+  restoring:'In flight: restore may have applied'
+};
+const valueLabel = (field,value) => field === 'rating' ? value === 'null' ? 'unrated' : `score ${value}`
+  : value === 'true' ? 'permanent' : 'not permanent';
+const undoLabel = row => row.undoBefore === undefined ? 'No restore needed'
+  : row.undoStatus === undefined ? 'Not attempted'
+    : Object.hasOwn(undoLabels,row.undoStatus) ? undoLabels[row.undoStatus] : 'Status unavailable; review current value';
+const quote = value => JSON.stringify(String(value ?? '')).replace(/[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u206f]/g,
+  char => `\\u${char.charCodeAt(0).toString(16).padStart(4,'0')}`);
+export const formatUndoResults = ({target,rows}) => [
+  'Lumina batch Undo - historical snapshot',
+  'Private: contains image URLs, titles and curation values. Store securely.',
+  'This snapshot does not update or confirm current values. It is not an importable recovery report.',
+  'An in-flight or unconfirmed restore may have applied. Review current curation before any manual edit.',
+  'URLs do not prove identity. No edits are automatically replayed.',
+  `Original batch target: ${valueLabel(target.field,target.value)}`,
+  ...rows.flatMap((row,index)=>[
+    '',
+    `${index + 1}. ${quote(row.title)}`,
+    `   Image URL: ${quote(row.url)}`,
+    ...(row.undoBefore === undefined ? [] : [`   Value before batch: ${valueLabel(target.field,row.undoBefore)}`]),
+    `   Undo: ${undoLabel(row)}`
+  ]),
+  ''
+].join('\n');

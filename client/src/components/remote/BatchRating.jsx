@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getPhotoCuration, setPhotoCuration } from '../../api/luminaClient.js';
-import { decodeRecoveryReport, encodeRecoveryReport, MAX_RECOVERY_REPORT_LENGTH, recoveryKey, reportOutcome, recoveryOwnership, sameRecoveryOwnership } from '../../state/batchRecovery.js';
+import { decodeRecoveryReport, encodeRecoveryReport, formatUndoResults, MAX_RECOVERY_REPORT_LENGTH, recoveryKey, reportOutcome, recoveryOwnership, sameRecoveryOwnership } from '../../state/batchRecovery.js';
 import { curationBusy, curationSavedValue, findCurationEntry, readCurationResult } from '../../state/permanentGallery.js';
 
 const LIMIT = 20;
@@ -68,6 +68,11 @@ const batchRowLabel = (row, phase, field) => {
     ? `${label} · earlier save unconfirmed` : label;
 };
 const replaceRow = (rows, index, next) => rows.map((row, position) => position === index ? next : row);
+const downloadFile = (contents, name, type) => {
+  const url=URL.createObjectURL(new Blob([contents],{type}));
+  try { Object.assign(document.createElement('a'),{href:url,download:name}).click(); }
+  finally { setTimeout(()=>URL.revokeObjectURL(url),1000); }
+};
 const isConfirmedConflict = (error, url) => {
   if (error.status !== 409) return false;
   try { readCurationResult(error.payload?.latest, url); return true; }
@@ -265,14 +270,17 @@ export default function BatchRating({items: selection, session, active, onUpdate
     } catch { if (mounted.current && request === fileRead.current) setStorageNotice('Recovery report unavailable or invalid.'); }
   };
   const downloadReport = () => {
-    let objectUrl;
     try {
       const encoded=encodeRecoveryReport(viewRef.current);
-      objectUrl=URL.createObjectURL(new Blob([encoded],{type:'application/json'}));
-      Object.assign(document.createElement('a'),{href:objectUrl,download:'lumina-batch-recovery.json'}).click();
+      downloadFile(encoded,'lumina-batch-recovery.json','application/json');
       setStorageNotice('Download requested. Keep the report file private.' + reportWarning(decodeRecoveryReport(encoded)));
     } catch { setStorageNotice('Recovery report could not be downloaded.'); }
-    finally { if (objectUrl) setTimeout(()=>URL.revokeObjectURL(objectUrl),1000); }
+  };
+  const downloadUndoResults = () => {
+    try {
+      downloadFile(formatUndoResults(viewRef.current),'lumina-batch-undo-results.txt','text/plain;charset=utf-8');
+      setStorageNotice('Undo results download requested. Keep the file private.');
+    } catch { setStorageNotice('Undo results could not be downloaded.'); }
   };
   const clearReport = () => {
     try { sessionStorage.removeItem(recoveryKey); setStorageNotice('Recovery report cleared.'); }
@@ -309,7 +317,10 @@ export default function BatchRating({items: selection, session, active, onUpdate
       <p role="status">{batchMessage(view, changed(view.key))}</p>
       <ol>{view.rows.map(row=><li key={row.url}>{row.title} · {batchRowLabel(row, view.phase, field)}{view.undoAttempted && row.undoBefore !== undefined ? ` · ${undoLabels[row.undoStatus ?? 'waiting']}` : ''}</li>)}</ol>
       {view.undo && <button type="button" disabled={running || changed(view.key) || view.target.field !== field || view.target.value !== value} onClick={undoBatch}>Undo {view.rows.filter(row=>row.undoBefore !== undefined).length} confirmed edits</button>}
-      {view.undoAttempted && <p>Previously saved or downloaded recovery reports describe the original batch, not this Undo.</p>}
+      {view.undoAttempted && <>
+        <p>Previously saved or downloaded recovery reports describe the original batch, not this Undo. Downloading Undo results keeps a private, non-importable snapshot of links, titles, previous values and outcomes. An in-flight or unconfirmed restore may have applied; review current curation before editing.</p>
+        <button type="button" onClick={downloadUndoResults}>Download Undo results</button>
+      </>}
       {!view.undoAttempted && ['applying','done','stopped'].includes(view.phase) && view.target && <>
         <button type="button" onClick={saveReport}>Save recovery report</button>
         <button type="button" onClick={downloadReport}>Download report file</button>
