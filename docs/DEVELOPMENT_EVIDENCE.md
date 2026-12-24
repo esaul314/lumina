@@ -45,11 +45,11 @@ real-provider behavior or physical-device behavior.
 
 One shared observer admits each mounted thumbnail when its reserved slot comes
 within a 600px viewport margin. An admitted thumbnail stays available while its
-card remains mounted; the expanded inspector still requests its original image
-immediately. If observation is unavailable or fails, Gallery falls back to the
-browser's native lazy-loading behavior. The gate does not cancel started requests:
-a margin, a previously admitted card or a thumbnail fallback can still request an
-offscreen original. Source suppression and explicit image retry remain separate.
+card remains mounted; the unsuppressed inspector assigns its original image URL
+eagerly. If the observer API is unavailable, its construction fails or a slot
+cannot be observed, Gallery falls back to native lazy loading. The gate does not
+cancel started requests: a margin, a previously admitted card or a thumbnail
+fallback can still request an offscreen original. Source suppression and explicit image retry remain separate.
 
 Run the isolated `LUMINA_TEST_ONLY_GALLERY_VISIBILITY=1` and
 `LUMINA_TEST_ONLY_GALLERY_PERFORMANCE=1` browser journeys, plus

@@ -12319,6 +12319,7 @@ async function runGalleryVisibility(browser) {
         const next=gallery.getByRole('button',{name:'Open Visibility new',exact:true});
         await expect(next).toBeVisible();
         await expect(old).toHaveCount(0);
+        assert.equal(await remote.evaluate(()=>window.__staleObserver.targets.has(window.__staleSlot)),false,'removed slot is unobserved');
         await remote.evaluate(()=>window.__staleObserver.fire(window.__staleSlot));
         await remote.waitForTimeout(100);
         assert.equal(requests.includes('/fixtures/visibility-old.svg'),false,'a removed card ignores an old observer callback');
