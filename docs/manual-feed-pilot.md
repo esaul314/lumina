@@ -40,6 +40,27 @@ requires **both** of these settings for every cooperating Lumina launch path:
   service user and not writable by other users. The lock file must be a private,
   singly linked regular file owned by that user.
 
+For an installation that must always use this pilot, set
+`LUMINA_REQUIRE_MANUAL_OWNER=1` in the service configuration, independently of
+the project `.env`. For systemd, it can go in an existing user-unit drop-in:
+
+```ini
+[Service]
+Environment=LUMINA_REQUIRE_MANUAL_OWNER=1
+```
+
+Establish the configured owner and its stable lock first. This expectation
+requires both nonempty absolute owner paths in the project `.env`, rejects
+conflicting inherited settings, and refuses a missing lock rather than creating
+one, before loading the snapshot. An `EnvironmentFile=` assignment can override
+`Environment=`, and `UnsetEnvironment=` can remove it. After the next managed
+start, verify that the server process inherited `LUMINA_REQUIRE_MANUAL_OWNER=1`;
+a manager configuration readback alone does not prove this. Reloading unit
+configuration affects future starts, not a running process. If startup is
+refused, inspect the owner and preserve the data and lock; do not recreate a
+missing lock just to make startup succeed. This is not a fence for unconfigured
+or uncooperative writers and cannot identify a valid but wrong lock.
+
 Under the supported cooperating-writer lock, if the main database is observed
 missing while a SQLite WAL, SHM or rollback journal remains, Lumina refuses to
 create a replacement store. Preserve the whole directory and investigate or

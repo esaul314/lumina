@@ -144,6 +144,7 @@ lumina/
   Current REST environment/history/export behavior remains in routes/services
   and regression tests. Retire obsolete legacy interfaces. Weather uses local configuration, optional
   geolocation and its documented fallback. Secrets remain private configuration.
+  See [manual-feed ownership](./docs/manual-feed-pilot.md#opt-in-and-ownership) for launch requirements.
 - **UI and styling:** preserve mobile/TV modes, immutable Image Feeds panel
   preferences and transient focus semantics. Pointer drag reordering remains
   deferred where it conflicts with crop gestures. CSS themes and particle/weather
