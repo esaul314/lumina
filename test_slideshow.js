@@ -13328,6 +13328,7 @@ async function runGalleryComments(browser) {
     fixture.commentStore.write(first,'Saved private note','');
     const before=JSON.stringify(fixture.collections),remote=await page.context().newPage();let other;
     const title=i=>'Comment '+String(i).padStart(3,'0');
+    const cleanupGuidance = /A comment alone may not protect a photo from routine cleanup\. Mark it Permanent where available to protect against age and size cleanup\. If the photo is removed, try Find a saved note from another photo\./;
     try{
       await remote.goto(fixture.url+'/?mode=remote');
       await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
@@ -13343,6 +13344,8 @@ async function runGalleryComments(browser) {
       await open(1);await expect(editor.locator('summary')).toHaveText('View/edit comment');await expect(text).not.toBeVisible();
       for(const width of [320,375,1280]){
         await remote.setViewportSize({width,height:850});await expand();
+        await expect(text).toHaveAccessibleDescription(cleanupGuidance);
+        await expect(editor.locator('p[id$="-help"]')).toContainText('Find a saved note');
         assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'comment controls fit inspector');
         for(const control of await editor.locator('button,summary').all()){const box=await control.boundingBox();assert(box.width>=44&&box.height>=44,await control.innerText()+JSON.stringify(box));}
         await remote.screenshot({path:path.join(captureDirectory,'gallery-comment-'+width+'.png')});
@@ -13367,6 +13370,12 @@ async function runGalleryComments(browser) {
       await open(1);await expand();await expect(text).toHaveValue('First retained draft');await remote.keyboard.press('Escape');
       await remote.getByRole('button',{name:'Direct Control',exact:true}).click();await openComment(remote);
       const direct=remote.getByRole('textbox',{name:'Private photo comment',exact:true});await expect(direct).toHaveValue('First retained draft');
+      for(const width of [320,375,1280]){
+        await remote.setViewportSize({width,height:850});
+        await expect(direct).toHaveAccessibleDescription(cleanupGuidance);
+        await expect(remote.locator('.photo-comment-disclosure p[id$="-help"]')).toContainText('Find a saved note');
+        assert(await remote.locator('.photo-comment-disclosure').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'comment controls fit Direct Control');
+      }
       await remote.getByRole('button',{name:'Cancel edits',exact:true}).click();await expect(direct).toHaveValue('Saved first comment');
       await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();await remote.getByRole('button',{name:'Gallery',exact:true}).click();await open(1);await expand();
       await text.fill('My draft before conflict');
