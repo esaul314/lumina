@@ -7111,7 +7111,10 @@ const galleryCases = [
       await expect(detail.getByRole('heading')).toBeFocused();
       const media=detail.locator('.gallery-media'),image=media.locator('img');
       await expect.poll(()=>image.evaluate(el=>el.complete&&el.naturalWidth)).toBe(640);
-      await media.evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest'}));
+      const bounds=await detail.boundingBox(),startScroll=await detail.evaluate(el=>el.scrollTop);
+      await remote.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
+      await remote.mouse.wheel(0,140);
+      await expect.poll(()=>detail.evaluate(el=>el.scrollTop)).toBeGreaterThan(startScroll);
       const visible=await media.evaluate(el=>{
         const frame=el.getBoundingClientRect();
         let top=Math.max(0,frame.top),bottom=Math.min(innerHeight,frame.bottom);
@@ -7127,8 +7130,12 @@ const galleryCases = [
         'the whole contained image can be seen after scrolling at a short viewport');
       assert(await remote.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth),
         'short viewport does not overflow horizontally');
+      const widths=await detail.evaluate(el=>[el,el.querySelector('.gallery-detail-content')]
+        .map(item=>({client:item.clientWidth,scroll:item.scrollWidth})));
+      assert(widths.every(item=>item.scroll<=item.client+1),'inspector content does not overflow horizontally');
       const back=detail.getByRole('button',{name:'Back to Gallery',exact:true});
-      await back.focus();await expect(back).toBeInViewport({ratio:0.95});
+      await remote.keyboard.press('Shift+Tab');await remote.keyboard.press('Shift+Tab');
+      await expect(back).toBeFocused();await expect(back).toBeInViewport({ratio:0.95});
       await remote.keyboard.press('Enter');await expect(detail).toHaveCount(0);
       await remote.clock.runFor(32);await expect(open).toBeFocused();await expect(selection).toBeChecked();
       assert.deepEqual(fixture.collections,before);assert.equal(fixture.persistence.collections.length,0);
