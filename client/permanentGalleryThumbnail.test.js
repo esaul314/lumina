@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { galleryThumbnailUrl, localGoogleThumbnailPath, galleryWallhavenPageUrl, emptyGallerySelection, updateGallerySelection, readGalleryQuery, permanentGalleryRequest } from './src/state/permanentGallery.js';
+import { galleryThumbnailUrl, localGoogleThumbnailPath, galleryWallhavenPageUrl, emptyGallerySelection, updateGallerySelection, isOtherGalleryObservation, readGalleryQuery, permanentGalleryRequest } from './src/state/permanentGallery.js';
 
 test('thumbnail projection changes only the known Unsplash display variant', () => {
   const base = 'https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?q=80&w=2560&auto=format&fit=crop';
@@ -58,6 +58,27 @@ test('selection retains canonical scope separately from its display label', () =
   const second = updateGallerySelection(duplicate, { type: 'add', photos: [{ ...photo, url: '/local' }],
     scope: 'Local', scopeId: 'local:Scenic' });
   assert.deepEqual(second.items.map(item => item.observedScopeId), ['google-cache', 'local:Scenic']);
+});
+
+test('selection warns when the source changes within the same combined view', () => {
+  const local={url:'/fixture',title:'Local',pool:'Scenic',sourceScopeId:'local:Scenic',exclusions:[]};
+  const google={...local,title:'Google',pool:'Google Photos',sourceScopeId:'google-cache'};
+  const selection=updateGallerySelection(emptyGallerySelection(),{
+    type:'add',photos:[local],scope:'All saved sources',scopeId:'all-saved'
+  });
+  const selected=selection.items[0];
+  assert.equal(selected.observedScopeId,'local:Scenic');
+  assert.equal(isOtherGalleryObservation(selected,local,'all-saved'),false);
+  assert.equal(isOtherGalleryObservation(selected,google,'all-saved'),true);
+  assert.equal(isOtherGalleryObservation(selected,local,'local:Scenic'),true);
+  assert.equal(isOtherGalleryObservation(undefined,google,'all-saved'),false);
+  const removed=updateGallerySelection(selection,{type:'remove',url:google.url});
+  const reselected=updateGallerySelection(removed,{
+    type:'add',photos:[google],scope:'All saved sources',scopeId:'all-saved'
+  });
+  assert.equal(selection.items[0].observedScopeId,'local:Scenic','the original observation is not silently changed');
+  assert.equal(reselected.items[0].observedScopeId,'google-cache');
+  assert.equal(isOtherGalleryObservation(reselected.items[0],google,'all-saved'),false);
 });
 
 test('local Google thumbnail checks never fall back to an external or media URL', () => {

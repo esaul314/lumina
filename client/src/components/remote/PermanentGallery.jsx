@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { permanentGalleryRequest, readPermanentGallery, readGalleryQuery, readGallerySelectionPreview, galleryThumbnailUrl, localGoogleThumbnailPath, galleryWallhavenPageUrl, emptyGallerySelection, updateGallerySelection, GALLERY_SELECTION_LIMIT, findCurationEntry, readCurationResult } from '../../state/permanentGallery.js';
+import { permanentGalleryRequest, readPermanentGallery, readGalleryQuery, readGallerySelectionPreview, galleryThumbnailUrl, localGoogleThumbnailPath, galleryWallhavenPageUrl, emptyGallerySelection, updateGallerySelection, isOtherGalleryObservation, GALLERY_SELECTION_LIMIT, findCurationEntry, readCurationResult } from '../../state/permanentGallery.js';
 import './permanentGallery.css';
 import PhotoCommentEditor from './PhotoCommentEditor';
 import PhotoCurationEditor from './PhotoCurationEditor';
@@ -451,10 +451,8 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
   // ponytail: the existing URL key retains its first observation, including its source scope.
   const selectedByUrl = new Map(selection.items.map(photo => [photo.url, photo]));
   const onPageCount = readyPage ? page.photos.filter(photo => selectedByUrl.has(photo.url)).length : null;
-  const otherScopeOnPage = readyPage && page.photos.some(photo => {
-    const selectedObservation = selectedByUrl.get(photo.url);
-    return selectedObservation && (selectedObservation.observedViewScopeId ?? selectedObservation.observedScopeId) !== page.scope;
-  });
+  const otherScopeOnPage = readyPage && page.photos.some(photo =>
+    isOtherGalleryObservation(selectedByUrl.get(photo.url),photo,page.scope));
   const observedScope = page?.scopes?.find(scope => scope.id === request.scope)?.label ?? request.scope;
   const addObserved = photos => {
     if (readyPage) setSelection(previous => updateGallerySelection(previous, { type: 'add', photos, scope: observedScope, scopeId: request.scope }));
@@ -656,7 +654,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
         }}>Review selection</button>
         {!reviewOpen && <button disabled={!selection.items.length} onClick={clearSelection}>Clear selection</button>}
       </div>
-      {otherScopeOnPage && <small>Matching URLs may have been selected in a different library; check the cards below.</small>}
+      {otherScopeOnPage && <small>Matching URLs may have been selected in a different library or source; check the cards below.</small>}
       {selection.notice && <div role="status" className="gallery-selection-notice">{selection.notice}</div>}
     </section>
     {readyPage && page.scope === 'slideshow' && <p>This slideshow list is a snapshot and may change between reads. To add images to a saved feed, select them in their source library.</p>}
@@ -683,7 +681,9 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
             const entry=findCurationEntry(curationSession[0],photo.url);
             const cue=quickRatingCue(entry), score=quickRatingScore(photo);
             const selectedObservation=selectedByUrl.get(photo.url);
-            const selectionFromElsewhere=readyPage && selectedObservation && (selectedObservation.observedViewScopeId ?? selectedObservation.observedScopeId) !== page.scope;
+            const selectionFromElsewhere=readyPage && isOtherGalleryObservation(selectedObservation,photo,page.scope);
+            const selectedSource=page.scopes?.find(scope=>scope.id===selectedObservation?.observedScopeId)?.label?.trim()
+              || selectedObservation?.observedScope?.trim() || 'an unknown library';
             const pendingSource = photo.sourceReviewPending === true && (page.scope === 'google-cache'
               || (page.scope === 'all-saved' && photo.sourceScopeId === 'google-cache'));
             return <li key={photo.url}>
@@ -709,7 +709,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
                 <span aria-hidden="true">★</span> {score}{cue&&<span aria-hidden="true"> · !</span>}
               </button>
             </div>
-            {selectionFromElsewhere && <small id={`${quickId}-selection-${index}`}>Selected from {selectedObservation.observedScope || 'an unknown library'}. The same URL appears in this library; uncheck, then select again to use this observation.</small>}
+            {selectionFromElsewhere && <small id={`${quickId}-selection-${index}`}>Selected from {selectedSource}. The same URL appears here and may represent a different observation; uncheck, then select again to use this one.</small>}
             {quickUrl===photo.url && readyPage && <div id={`${quickId}-rating-${index}`}>
               <PhotoCurationEditor url={photo.url} session={curationSession} quickGallery
                 onSaved={url=>refreshCuration(url,{quick:true})} onReview={()=>openImage(index)} />

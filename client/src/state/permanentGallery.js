@@ -149,6 +149,12 @@ export const readGallerySelectionPreview = (data, expected) => {
 export const GALLERY_SELECTION_LIMIT = 200;
 /** @returns {GallerySelection} */
 export const emptyGallerySelection = () => ({ items: [], notice: '' });
+// Same URL does not establish that two source observations are the same image.
+/** @param {GalleryObservation|undefined} selected @param {GalleryPhoto} photo @param {string} scope */
+export const isOtherGalleryObservation = (selected, photo, scope) => Boolean(selected && (
+  (selected.observedViewScopeId ?? selected.observedScopeId) !== scope
+  || (scope === 'all-saved' && selected.observedScopeId !== photo.sourceScopeId)
+));
 /**
  * @param {GallerySelection} selection
  * @param {{type:'add', photos:ReadonlyArray<unknown>, scope:string, scopeId?:string}|{type:'remove', url:string}|{type:'clear'}} action
