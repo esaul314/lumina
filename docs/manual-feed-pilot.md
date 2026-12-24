@@ -21,6 +21,12 @@ there can be at most 200 saved feeds. Removing a feed removes its references,
 not the underlying photos, ratings or comments. Current source restrictions
 and unresolved or ambiguous references can prevent use for playback.
 
+Private notes used alongside the pilot live in the existing collections file,
+not in the manual-feed database. If that file has invalid UTF-8 or duplicate
+private-note keys, note reads and saves refuse rather than choosing a value.
+Preserve the file and resolve or restore the ambiguity before editing. This
+check does not establish photo identity or fence uncooperative writers.
+
 ## Opt-in and ownership
 
 The pilot is disabled when `LUMINA_MANUAL_FEEDS_DIR` is unset. Enabling it
