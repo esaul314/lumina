@@ -4643,6 +4643,17 @@ test('app local retention rechecks a feed created during a held crawl and protec
   const duplicateOutput={A:[...collections.A,{url:collections.A[0].url}]};
   assert.throws(()=>h.captured.recrawl.withCrawlPublication(collections,duplicateOutput,()=>assert.fail('no duplicate publication')),/crawl was not saved/);
   assert.equal(persisted,0);assert.equal(fs.readFileSync(sourcePath,'utf8'),original);
+  const twoPools={...collections,B:[{url:'https://example.test/other.jpg',category:'B',rating:6}]};
+  const twoPoolBytes=JSON.stringify({feeds:twoPools});fs.writeFileSync(sourcePath,twoPoolBytes);
+  let safePublication=0;
+  h.captured.recrawl.withCrawlPublication(twoPools,{B:twoPools.B},()=>{safePublication++;});
+  assert.equal(safePublication,1,'an unrelated pool remains writable');
+  const alias={B:[...twoPools.B,{url:'https://example.test/alias.jpg',category:'B',localReferenceId:id}]};
+  const beforeAlias=structuredClone(twoPools);let aliasPublication=0;
+  assert.throws(()=>h.captured.recrawl.withCrawlPublication(twoPools,alias,()=>{aliasPublication++;}),/crawl was not saved/);
+  assert.equal(aliasPublication,0,'an alias cannot reach the writer');
+  assert.deepEqual(twoPools,beforeAlias);assert.equal(fs.readFileSync(sourcePath,'utf8'),twoPoolBytes);
+  fs.writeFileSync(sourcePath,original);
   const categorySource=JSON.parse(original);categorySource.feeds.A[0].category='Legacy';
   fs.writeFileSync(sourcePath,JSON.stringify(categorySource));collections.A[0].category='Legacy';
   const categoryBefore=structuredClone(collections),categoryBytes=fs.readFileSync(sourcePath,'utf8');

@@ -803,6 +803,18 @@ test('crawl publication guard rejects a lost or ambiguous referenced local occur
   assert.deepEqual(untouched,before,'reference observations do not mutate inputs');
 });
 
+test('crawl publication refuses referenced IDs introduced into changed pools',()=>{
+  const {preservesReferencedCrawlRows}=require('../domain/crawlRebase.js');
+  const original={url:'source',localReferenceId:'referenced'},other={url:'other'};
+  const current={A:[original],B:[other]}, before=structuredClone(current);
+  const duplicate={B:[other,{url:'different',localReferenceId:'referenced'}]};
+  const adoption={B:[other,{url:'replacement',localReferenceId:'missing'}]};
+  assert.equal(preservesReferencedCrawlRows(current,duplicate,['referenced']),false,'an alias of an untouched referenced row is refused');
+  assert.equal(preservesReferencedCrawlRows(current,adoption,['missing']),false,'a missing reference cannot be silently adopted');
+  assert.equal(preservesReferencedCrawlRows(current,{B:[other,{url:'new'}]},['referenced']),true,'an unrelated update remains allowed');
+  assert.deepEqual(current,before,'checking a candidate does not mutate current rows');
+});
+
 test('lowered crawl target does not publish a shrink without growth; age expiry still runs', async () => {
   const rows = Array.from({ length: 24 }, (_, i) => ({ url: 'https://example.test/' + i, addedAt: '2026-11-25T00:00:00Z' }));
   const input = { A: rows.concat({ url: 'old', addedAt: '2000-01-01' }) };

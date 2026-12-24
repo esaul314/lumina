@@ -81,8 +81,8 @@ const groupCrawlReferences = (pools, ids) => Map.groupBy(
 );
 
 /** Refuse a crawl that drops, changes or ambiguously aliases a currently
- * referenced local occurrence. Only affected pools are compared; the reference
- * identity remains source-qualified and no row is reconstructed here.
+ * referenced local occurrence. References introduced by an affected pool must
+ * already occur in an affected input; no identity or row is reconstructed here.
  * @param {CrawlCollections} current @param {CrawlCollections} updated
  * @param {string[]} referenceIds @returns {boolean} */
 const preservesReferencedCrawlRows = (current, updated, referenceIds) => {
@@ -91,10 +91,12 @@ const preservesReferencedCrawlRows = (current, updated, referenceIds) => {
   const changes = Object.entries(updated);
   if (!Object.values(current).every(Array.isArray)
     || !changes.every(([pool, rows]) => Object.hasOwn(current, pool) && Array.isArray(rows))) return false;
-  const affected = groupCrawlReferences(changes.map(([pool]) => [pool, current[pool]]), new Set(referenceIds));
-  const ids = new Set(affected.keys());
-  const present = groupCrawlReferences(Object.entries(current), ids);
-  const retained = groupCrawlReferences(changes, ids);
+  const references = new Set(referenceIds);
+  const affected = groupCrawlReferences(changes.map(([pool]) => [pool, current[pool]]), references);
+  const retained = groupCrawlReferences(changes, references);
+  // ponytail: a crawl cannot adopt or alias a reference from an unaffected pool.
+  if ([...retained.keys()].some(id => !affected.has(id))) return false;
+  const present = groupCrawlReferences(Object.entries(current), new Set(affected.keys()));
   return [...affected].every(([id, rows]) => {
     const next = retained.get(id);
     return rows.length === 1 && present.get(id)?.length === 1 && next?.length === 1
