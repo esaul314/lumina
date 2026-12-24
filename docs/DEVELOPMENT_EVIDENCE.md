@@ -41,6 +41,22 @@ the initial selection it checks for unchanged fixture-file bytes and no
 non-Socket.IO HTTP mutations; it does not establish absence of socket mutations,
 real-provider behavior or physical-device behavior.
 
+## Gallery thumbnail visibility
+
+One shared observer admits each mounted thumbnail when its reserved slot comes
+within a 600px viewport margin. An admitted thumbnail stays available while its
+card remains mounted; the unsuppressed inspector assigns its original image URL
+eagerly. If the observer API is unavailable, its construction fails or a slot
+cannot be observed, Gallery falls back to native lazy loading. The gate does not
+cancel started requests: a margin, a previously admitted card or a thumbnail
+fallback can still request an offscreen original. Source suppression and explicit image retry remain separate.
+
+Run the isolated `LUMINA_TEST_ONLY_GALLERY_VISIBILITY=1` and
+`LUMINA_TEST_ONLY_GALLERY_PERFORMANCE=1` browser journeys, plus
+`LUMINA_TEST_ONLY_GALLERY_THUMBNAILS=1` and
+`LUMINA_TEST_ONLY_GALLERY_IMAGE_RETRY=1` for image recovery. These use synthetic
+fixtures and do not measure real-provider bytes, LAN or physical-client behavior.
+
 ## Batch Undo outcome snapshots
 
 During or after a session-only batch Undo, the curator can explicitly download a

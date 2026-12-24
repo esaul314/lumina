@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { permanentGalleryRequest, readPermanentGallery, readGalleryQuery, readGallerySelectionPreview, galleryThumbnailUrl, localGoogleThumbnailPath, galleryWallhavenPageUrl, emptyGallerySelection, updateGallerySelection, isOtherGalleryObservation, galleryObservationSourceLabel, GALLERY_SELECTION_LIMIT, findCurationEntry, readCurationResult } from '../../state/permanentGallery.js';
 import './permanentGallery.css';
 import PhotoCommentEditor from './PhotoCommentEditor';
@@ -175,19 +175,64 @@ function PendingGoogleSourceDecision({ photo, onRefresh }) {
   </section>;
 }
 
+// ponytail: one observer admits each mounted thumbnail once; no image cache or extra store.
+function useThumbnailObserver() {
+  const pending = useRef(new Map()), observer = useRef(null), unavailable = useRef(false);
+  useEffect(() => {
+    let active = true;
+    try {
+      const next = new IntersectionObserver(entries => {
+        if (!active) return;
+        entries.filter(entry => entry.isIntersecting).forEach(({target}) => {
+          const show = pending.current.get(target);
+          if (!show) return;
+          pending.current.delete(target);
+          observer.current?.unobserve(target);
+          show();
+        });
+      }, {rootMargin:'600px 0px'});
+      observer.current = next;
+      unavailable.current = false;
+      pending.current.forEach((_, node) => next.observe(node));
+      return () => { active = false; observer.current = null; next.disconnect(); };
+    } catch {
+      active = false;
+      observer.current?.disconnect();
+      observer.current = null;
+      unavailable.current = true;
+      const waiting = [...pending.current.values()];
+      pending.current.clear();
+      waiting.forEach(show => show());
+    }
+  }, []);
+  return useCallback((node, show) => {
+    if (!node || unavailable.current || typeof IntersectionObserver !== 'function') { show(); return; }
+    pending.current.set(node, show);
+    try { observer.current?.observe(node); }
+    catch { pending.current.delete(node); show(); }
+    return () => { pending.current.delete(node); observer.current?.unobserve(node); };
+  }, []);
+}
+
 // Image failure is presentation state, never the slideshow's broken-photo effect.
-function GalleryImage({ photo, expanded = false, onRetry, onRecovered, recoveredPhoto, suppressSource = false }) {
+function GalleryImage({ photo, expanded = false, onRetry, onRecovered, recoveredPhoto, suppressSource = false, observeThumbnail }) {
   // ponytail: a fresh gallery observation retries a failed image without a counter or timer.
   const [failedPhoto, setFailedPhoto] = useState(null);
   const [retrying, setRetrying] = useState(false);
   const [explicitPhoto, setExplicitPhoto] = useState(null);
+  const [admitted, setAdmitted] = useState(expanded), slot = useRef(null);
   // A successful explicit inspector retry also gives its failed thumbnail one fresh attempt.
   useEffect(() => { if (!expanded && recoveredPhoto?.photo === photo) setFailedPhoto(null); }, [expanded, photo, recoveredPhoto]);
   const source = expanded ? photo.url : galleryThumbnailUrl(photo.url);
   const retryImage = () => { onRetry?.(); setRetrying(true); setFailedPhoto(null); setExplicitPhoto(photo); };
   // A deliberate retry applies only to this observation; a refresh stays request-free.
   const suppressed = suppressSource && explicitPhoto !== photo;
-  return <div className={`gallery-media${expanded ? ' gallery-media-expanded' : ''}`}>
+  useEffect(() => {
+    if (expanded || admitted || suppressed) return;
+    if (!observeThumbnail) { setAdmitted(true); return; }
+    return observeThumbnail(slot.current, () => setAdmitted(true));
+  }, [expanded, admitted, suppressed, observeThumbnail]);
+  return <div ref={slot} className={`gallery-media${expanded ? ' gallery-media-expanded' : ''}`}>
     {suppressed ? (expanded ? <div className="gallery-image-unavailable">
       <span>Local file missing or empty when checked</span>
       {photo.sourceReviewPending ? <small>Resolve the pending source decision before retrying.</small> : <>
@@ -198,7 +243,7 @@ function GalleryImage({ photo, expanded = false, onRetry, onRecovered, recovered
       <span role="status">Image unavailable</span>
       <small>Browser caching or source availability may prevent recovery.</small>
       <button type="button" onClick={retryImage}>Retry image</button>
-    </div> : <span role="status">Image unavailable</span>) : <img src={source} alt={photo.title} loading={expanded ? 'eager' : 'lazy'}
+    </div> : <span role="status">Image unavailable</span>) : <img src={expanded || admitted ? source : undefined} alt={photo.title} loading={expanded ? 'eager' : 'lazy'}
         referrerPolicy="no-referrer" onLoad={() => {
           if (retrying) { setRetrying(false); onRecovered?.(photo); }
         }} onError={event => {
@@ -230,6 +275,7 @@ const emptyGalleryMessage = (total, scope) => {
 };
 
 function GalleryBrowser({ commentSession, curationSession, recoverySession, recoveryPending, scopeRequest, selectedCategories, onPlayManual, onStopManual, fallbackCategory }) {
+  const observeThumbnail = useThumbnailObserver();
   const [request, setRequest] = useState({ page: 1, focus: Boolean(scopeRequest), scope: scopeRequest?.scope ?? 'permanent', ...defaultQuery, ...(scopeRequest?.source ? {source:scopeRequest.source} : {}) });
   const lastScopeRequest = useRef(scopeRequest);
   const [result, setResult] = useState({ status: 'loading' });
@@ -690,7 +736,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
             <button ref={node => { thumbnails.current[index] = node; }} onClick={() => openImage(index)}
               disabled={busy} aria-label={controlName('Open',photo,index)} aria-expanded={selected === index}
               aria-describedby={describesSort || pendingSource || missingLocalView ? `${quickId}-sort-${index}` : undefined}>
-              <GalleryImage photo={photo} recoveredPhoto={recoveredPhoto} suppressSource={missingLocalView} /><span className="gallery-card-title"><span title={photo.title}>{photo.title}</span></span>
+              <GalleryImage photo={photo} recoveredPhoto={recoveredPhoto} suppressSource={missingLocalView} observeThumbnail={observeThumbnail} /><span className="gallery-card-title"><span title={photo.title}>{photo.title}</span></span>
             </button>
             <div className="gallery-card-actions">
               <label className="gallery-select-image">
