@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { DatabaseSync, backup } = require('node:sqlite');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
-const { initializeManualFeedStore, decodeCreate } = require('./manualFeedStore.js');
+const { initializeManualFeedStore, decodeCreate, decodeGoogleMembers } = require('./manualFeedStore.js');
 
 const requestId = '75f2a975-826c-4cb2-8813-f30c94ff7031';
 const allowFixtureSources = () => true;
@@ -51,6 +51,29 @@ test('invalid requests never create feeds or members', t => {
   }
   assert.equal(db.prepare('SELECT count(*) AS count FROM manual_feeds').get().count, 0);
   assert.equal(db.prepare('SELECT count(*) AS count FROM manual_feed_members').get().count, 0);
+});
+
+test('Google membership decoding preserves bounded, distinct, source-qualified references', () => {
+  const references = Array.from({ length: 200 }, (_, index) => ({ source: 'google', id: 'g-' + index }));
+  const before = structuredClone(references), decoded = decodeGoogleMembers(references);
+  assert.deepEqual(decoded, references);
+  assert.notStrictEqual(decoded, references);
+  assert.notStrictEqual(decoded[0], references[0]);
+  assert.deepEqual(references, before);
+  assert.deepEqual(decodeGoogleMembers([references[0]]), [references[0]]);
+
+  const invalid = [null, {}, [], [...references, { source: 'google', id: 'overflow' }],
+    [null], [{ source: 'local', id: 'g-0' }], [references[0], references[0]],
+    [{ source: 'google', id: ' g-0' }], [{ source: 'google', id: 'g-0', url: 'extra' }]];
+  for (const value of invalid) assert.equal(decodeGoogleMembers(value), null);
+});
+
+test('creation distinguishes identical IDs belonging to different sources', () => {
+  const members = [{ source: 'local', id: 'same' }, { source: 'google', id: 'same' }];
+  const input = { ...sample(), members }, before = structuredClone(input);
+  assert.deepEqual(decodeCreate(input).members, members);
+  assert.deepEqual(input, before);
+  assert.equal(decodeCreate({ ...input, members: [members[0], members[0]] }), null);
 });
 
 test('a later member failure rolls back the feed and earlier members', t => {
@@ -474,6 +497,22 @@ test('read refuses malformed or gapped persisted references rather than silently
   assert.throws(() => store.read(created.id), /Manual feed data is invalid/, 'an empty damaged feed is not silently accepted');
   db.prepare("INSERT INTO manual_feed_members (feed_id, ordinal, source, source_id) VALUES (?, 0, 'local', ' ')").run(created.id);
   assert.throws(() => store.read(created.id), /Manual feed data is invalid/, 'malformed stored reference is not returned');
+});
+
+test('read refuses invalid stored names and playback flags without modifying them', t => {
+  const { db, store } = fixture(t), created = store.create(sample(), allowFixtureSources);
+  const updateName = db.prepare('UPDATE manual_feeds SET name = ? WHERE id = ?');
+  for (const name of ['  ', 'x'.repeat(81)]) {
+    updateName.run(name, created.id);
+    assert.throws(() => store.read(created.id), /Manual feed data is invalid/);
+    assert.equal(db.prepare('SELECT name FROM manual_feeds WHERE id = ?').get(created.id).name, name);
+  }
+  updateName.run('  Valid name  ', created.id);
+  assert.equal(store.read(created.id).name, '  Valid name  ');
+  db.exec('PRAGMA ignore_check_constraints = ON');
+  db.prepare('UPDATE manual_feeds SET playback_enabled = 2 WHERE id = ?').run(created.id);
+  assert.throws(() => store.read(created.id), /Manual feed data is invalid/);
+  assert.equal(db.prepare('SELECT playback_enabled FROM manual_feeds WHERE id = ?').get(created.id).playback_enabled, 2);
 });
 
 test('enabled-feed snapshot is ordered and refuses a truncated inventory without retaining a transaction', t => {
