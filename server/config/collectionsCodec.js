@@ -1,7 +1,7 @@
 // @ts-check
 
 const fs = require('fs');
-const { parseTree, visit } = require('jsonc-parser');
+const { parseTree, visit, createScanner, SyntaxKind, ScanError } = require('jsonc-parser');
 if (typeof parseTree !== 'function' || typeof visit !== 'function') throw new Error('Collection JSON parser unavailable.');
 const { writeAtomicFile: writeCollectionsFile, getMutationGeneration, invalidateMutationGeneration } = require('./atomicFile.js');
 const { normalizeKeywordEntries } = require('../utils/keywordSpecs.js');
@@ -391,17 +391,22 @@ const managedSnapshotKeys = new Set(['unratedPlaybackWeight', 'lastUpdated', 'la
 
 const isOwnedSnapshotKey = key => managedSnapshotKeys.has(key) || key === 'privatePhotoComments';
 
+// ponytail: exact canonical JSON has no duplicate keys or lossy numeric tokens.
+/** @param {string | null} text @param {unknown} snapshot */
+function isCanonicalSnapshot(text, snapshot) {
+  if (!text?.startsWith('{\n')) return false;
+  try {
+    const canonical = JSON.stringify(snapshot, null, 2);
+    return typeof canonical === 'string' && (text === canonical || text === canonical + '\n');
+  } catch { return false; }
+}
+
 // ponytail: all collection writers share the existing opaque-extension boundary.
 function serializeWithOpaqueExtensions(currentBytes, current, next) {
   let currentText = null;
   try { if (currentBytes !== null) currentText = new TextDecoder('utf-8', {fatal:true}).decode(currentBytes); }
   catch { throw Object.assign(new Error('Cannot safely preserve collection fields; saved data cannot be rewritten.'), {code:'UNSAFE_COLLECTIONS_DOCUMENT'}); }
-  // ponytail: exact canonical JSON has no duplicate keys or lossy numeric tokens.
-  let canonical = null;
-  try { if (currentText?.startsWith('{\n')) canonical = JSON.stringify(current, null, 2); }
-  catch { /* Fall back to the existing bounded refusal for unstringifiable input. */ }
-  const canonicalMatch = typeof canonical === 'string' && (currentText === canonical || currentText === `${canonical}\n`);
-  if (currentText !== null && !canonicalMatch && !safeJsonDocument(currentBytes, true)) {
+  if (currentText !== null && !isCanonicalSnapshot(currentText, current) && !safeJsonDocument(currentBytes, true)) {
     throw Object.assign(new Error('Cannot safely preserve collection fields; saved data cannot be rewritten.'), {code:'UNSAFE_COLLECTIONS_DOCUMENT'});
   }
   const unownedKeys = Object.keys(current).filter(key => !isOwnedSnapshotKey(key));
@@ -570,6 +575,50 @@ const safeJsonDocument = (raw, managedOnly = false) => {
     return seen && rootObject && valid && stack.length === 0;
   } catch { return false; }
 };
+
+// JSON.parse establishes syntax first; this iterative scan only checks private key ownership.
+/** @param {string} text */
+function hasDistinctPrivateCommentKeys(text) {
+  const scanner = createScanner(text, true);
+  /** @type {{isPrivate:boolean,key:string,keys:Set<string>|null}[]} */ const stack = [];
+  let property = '', seenOwner = false, token;
+  while ((token = scanner.scan()) !== SyntaxKind.EOF) {
+    if (scanner.getTokenError() !== ScanError.None) return false;
+    const parent = stack[stack.length - 1];
+    if (token === SyntaxKind.StringLiteral) property = scanner.getTokenValue();
+    else if (token === SyntaxKind.ColonToken) {
+      if (stack.length === 1) {
+        if (property === 'privatePhotoComments' && seenOwner) return false;
+        if (property === 'privatePhotoComments') seenOwner = true;
+        parent.key = property;
+      } else if (parent.isPrivate && parent.keys) {
+        if (parent.keys.has(property)) return false;
+        parent.keys.add(property);
+      }
+    } else if (token === SyntaxKind.OpenBraceToken || token === SyntaxKind.OpenBracketToken) {
+      const isPrivate = Boolean(parent?.isPrivate || stack.length === 1 && parent?.key === 'privatePhotoComments');
+      stack.push({isPrivate,key:'',keys:isPrivate && token === SyntaxKind.OpenBraceToken ? new Set() : null});
+    } else if (token === SyntaxKind.CloseBraceToken || token === SyntaxKind.CloseBracketToken) stack.pop();
+  }
+  return true;
+}
+
+// Bound pretty-print amplification; large reads go straight to the iterative scanner.
+const CANONICAL_NOTE_READ_LIMIT = 2048;
+// Private reads reject ambiguous note ownership without judging opaque extensions.
+/** @param {Buffer} raw */
+function readPrivateCommentSnapshot(raw) {
+  try {
+    const text = new TextDecoder('utf-8', {fatal:true,ignoreBOM:true}).decode(raw);
+    const snapshot = JSON.parse(text);
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)
+      || !(raw.length <= CANONICAL_NOTE_READ_LIMIT && isCanonicalSnapshot(text, snapshot))
+        && !hasDistinctPrivateCommentKeys(text)) {
+      throw new Error('Invalid private comment owner.');
+    }
+    return snapshot;
+  } catch { throw new Error('Private photo comments unavailable.'); }
+}
 const safeRecoveryDocument = raw => safeJsonDocument(raw);
 const preservesRecoveryFields = (feeds, normalizeFeeds) => {
   const normalized = occurrenceRuntimeFeeds(feeds, normalizeFeeds);
@@ -995,6 +1044,7 @@ function exportPrivatePhotoNotes(options) {
 module.exports = {
   exportLocalPoolMetadata,
   exportPrivatePhotoNotes,
+  readPrivateCommentSnapshot,
   readPhotoCuration,
   isValidLocalReferenceTree,
   isSafeCrawlSnapshot,

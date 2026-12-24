@@ -496,3 +496,158 @@ test('saved-note fetch requests the explicit private-note projection', async t =
   assert.deepEqual(JSON.parse(request.options.body),{includePrivateComments:true});
   assert.equal(released,1);
 });
+
+
+for (const [label, comments] of [
+  ['duplicate comment owner', '"privatePhotoComments":{"version":1,"entries":{"url:fixture":"FIRST_PRIVATE_SENTINEL"}},"privatePhotoComments":{"version":1,"entries":{"url:fixture":"LAST_PRIVATE_SENTINEL"}}'],
+  ['duplicate version', '"privatePhotoComments":{"version":1,"version":1,"entries":{}}'],
+  ['duplicate entries owner', '"privatePhotoComments":{"version":1,"entries":{},"entries":{}}'],
+  ['escaped duplicate note', '"privatePhotoComments":{"version":1,"entries":{"url:fixture":"FIRST_PRIVATE_SENTINEL","url:\\u0066ixture":"LAST_PRIVATE_SENTINEL"}}'],
+  ['duplicate nested metadata', '"privatePhotoComments":{"version":1,"entries":{},"extension":{"key":1,"key":2}}'],
+  ['duplicate metadata in array', '"privatePhotoComments":{"version":1,"entries":{},"extension":[{"key":1,"key":2}]}'],
+  ['escaped duplicate owner', '"privatePhotoComments":{"version":1,"entries":{}},"\\u0070rivatePhotoComments":{"version":1,"entries":{}}']
+]) {
+  test('ambiguous private comments fail closed: ' + label, () => fixture(({jsonPath,store}) => {
+    const selected = {url:'fixture'};
+    const raw = '{"feeds":{},' + comments + '}';
+    fs.writeFileSync(jsonPath,raw);
+    for (const read of [() => store.read(selected), () => store.readForReview(selected),
+      () => store.keys(), () => store.entries(), () => store.reviewKeys(),
+      () => store.write(selected,'LAST_PRIVATE_SENTINEL','FIRST_PRIVATE_SENTINEL'),
+      () => store.write(selected,'new','LAST_PRIVATE_SENTINEL')]) {
+      assert.throws(read, error => {
+        assert.doesNotMatch(String(error.message), /FIRST_PRIVATE_SENTINEL|LAST_PRIVATE_SENTINEL/);
+        return true;
+      });
+      assert.equal(fs.readFileSync(jsonPath,'utf8'),raw, 'refusal must not rewrite the document');
+    }
+  }));
+}
+
+test('private comment reads ignore ambiguity in unrelated opaque fields', () => fixture(({jsonPath,store}) => {
+  const raw = '{"extension":{"duplicate":1,"duplicate":2},"feeds":{},"privatePhotoComments":{"version":1.0,"entries":{"url:fixture":"Known"}}}';
+  fs.writeFileSync(jsonPath,raw);
+  assert.equal(store.read({url:'fixture'}).comment,'Known');
+  assert.equal(store.readForReview({url:'fixture'}).comment,'Known');
+  assert.deepEqual([...store.keys()],['url:fixture']);
+  assert.deepEqual([...store.reviewKeys()],['url:fixture']);
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),raw);
+}));
+
+
+test('canonical private comment reads retain notes without rewriting', () => fixture(({jsonPath,store}) => {
+  const original = {feeds:{A:[{url:'fixture'}]},privatePhotoComments:{version:1,entries:{'url:fixture':'Known'}}};
+  for (const suffix of ['', '\n']) {
+    const raw = JSON.stringify(original,null,2) + suffix;
+    fs.writeFileSync(jsonPath,raw);
+    assert.equal(store.read({url:'fixture'}).comment,'Known');
+    assert.equal(store.readForReview({url:'fixture'}).comment,'Known');
+    assert.equal(fs.readFileSync(jsonPath,'utf8'),raw);
+  }
+}));
+
+
+test('canonical notes skip the scanner while other documents retain ambiguity checks', () => {
+  const {compileFunction} = require('node:vm');
+  const {createRequire} = require('node:module');
+  const filename = require.resolve('../config/collectionsCodec.js');
+  const localRequire = createRequire(filename), parser = localRequire('jsonc-parser');
+  let scans = 0;
+  const module = {exports:{}};
+  compileFunction(fs.readFileSync(filename,'utf8'),['require','module','exports'],{filename})(
+    name => name === 'jsonc-parser' ? {...parser,createScanner(...args){scans++;return parser.createScanner(...args);}} : localRequire(name),
+    module, module.exports
+  );
+  const snapshot = {feeds:{},privatePhotoComments:{version:1,entries:{'url:fixture':'Known'}}};
+  const decode = module.exports.readPrivateCommentSnapshot;
+  assert.deepEqual(decode(Buffer.from(JSON.stringify(snapshot,null,2) + '\n')),snapshot);
+  assert.equal(scans,0,'canonical data should reuse the existing fast path');
+  assert.deepEqual(decode(Buffer.from(JSON.stringify(snapshot))),snapshot);
+  assert.equal(scans,1,'noncanonical data must scan JSON tokens');
+  assert.throws(() => decode(Buffer.from('{"privatePhotoComments":{"version":1,"entries":{"url:fixture":"first","url:fixture":"last"}}}')));
+  assert.equal(scans,2,'duplicate-key refusal must scan JSON tokens');
+});
+
+
+test('deeply nested unrelated opaque data does not hide valid private notes', () => fixture(({jsonPath,store}) => {
+  const raw = '{"feeds":{},"privatePhotoComments":{"version":1,"entries":{"url:fixture":"Known"}},"extension":' +
+    '['.repeat(50000) + '0' + ']'.repeat(50000) + '}';
+  fs.writeFileSync(jsonPath,raw);
+  assert.equal(store.read({url:'fixture'}).comment,'Known');
+  assert.equal(store.readForReview({url:'fixture'}).comment,'Known');
+  assert.deepEqual([...store.keys()],['url:fixture']);
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),raw);
+}));
+
+
+test('noncanonical notes accept valid JSON scalar spellings and unrelated duplicates', () => fixture(({jsonPath,store}) => {
+  const raw = '{"feeds":{},"privatePhotoComments":{"version":1e0,"entries":{"url:fixture":"N\\u006fte"},"extra":1e400},"extension":{"x":1,"x":2}}';
+  fs.writeFileSync(jsonPath,raw);
+  assert.equal(store.read({url:'fixture'}).comment,'Note');
+  assert.equal(store.readForReview({url:'fixture'}).comment,'Note');
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),raw);
+}));
+
+test('deep private metadata is scanned iteratively and duplicate keys fail closed', () => fixture(({jsonPath,store}) => {
+  const prefix = '{"feeds":{},"privatePhotoComments":{"version":1,"entries":{},"extra":';
+  const raw = prefix + '['.repeat(50000) + '{"same":1,"same":2}' + ']'.repeat(50000) + '}}';
+  fs.writeFileSync(jsonPath,raw);
+  assert.throws(() => store.read({url:'fixture'}),/unavailable/);
+  assert.throws(() => store.readForReview({url:'fixture'}),/unavailable/);
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),raw);
+}));
+
+
+test('missing scanner refuses only note reads that require it', () => {
+  const {compileFunction} = require('node:vm');
+  const {createRequire} = require('node:module');
+  const filename = require.resolve('../config/collectionsCodec.js');
+  const localRequire = createRequire(filename), parser = localRequire('jsonc-parser');
+  const module = {exports:{}};
+  compileFunction(fs.readFileSync(filename,'utf8'),['require','module','exports'],{filename})(
+    name => name === 'jsonc-parser' ? {...parser,createScanner:undefined} : localRequire(name),
+    module, module.exports
+  );
+  const snapshot = {feeds:{},privatePhotoComments:{version:1,entries:{}}};
+  assert.deepEqual(module.exports.readPrivateCommentSnapshot(Buffer.from(JSON.stringify(snapshot,null,2))),snapshot);
+  assert.throws(() => module.exports.readPrivateCommentSnapshot(Buffer.from(JSON.stringify(snapshot))),/unavailable/);
+});
+
+
+test('large pretty-looking private reads do not invoke the pretty serializer', () => {
+  const {compileFunction} = require('node:vm');
+  const {createRequire} = require('node:module');
+  const filename = require.resolve('../config/collectionsCodec.js'), localRequire = createRequire(filename);
+  let serializations = 0;
+  const json = {parse:JSON.parse, stringify(...args){serializations++;return JSON.stringify(...args);}};
+  const module = {exports:{}};
+  compileFunction(fs.readFileSync(filename,'utf8'),['require','module','exports','JSON'],{filename})(
+    localRequire,module,module.exports,json
+  );
+  const raw = '{\n"feeds":{},"privatePhotoComments":{"version":1,"entries":{"url:fixture":"Known"},"extra":' +
+    '['.repeat(10000) + '0' + ']'.repeat(10000) + '}}';
+  const result = module.exports.readPrivateCommentSnapshot(Buffer.from(raw));
+  assert.equal(result.privatePhotoComments.entries['url:fixture'],'Known');
+  assert.equal(serializations,0,'large inputs must not be pretty-printed during reads');
+});
+
+test('pretty-looking duplicate private keys still fail closed', () => fixture(({jsonPath,store}) => {
+  const raw = '{\n  "feeds": {},\n  "privatePhotoComments": {\n    "version": 1,\n    "entries": {"url:fixture":"FIRST_PRIVATE_SENTINEL","url:\\u0066ixture":"LAST_PRIVATE_SENTINEL"}\n  }\n}';
+  fs.writeFileSync(jsonPath,raw);
+  assert.throws(() => store.read({url:'fixture'}),/unavailable/);
+  assert.throws(() => store.readForReview({url:'fixture'}),/unavailable/);
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),raw);
+}));
+
+test('private reads reject invalid UTF-8 and a leading BOM without modifying data', () => fixture(({jsonPath,store}) => {
+  const valid = Buffer.from('{"feeds":{},"privatePhotoComments":{"version":1,"entries":{}}}');
+  const invalid = Buffer.concat([Buffer.from('{"feeds":{},"extension":"'),Buffer.from([0xff]),Buffer.from('"}')]);
+  for (const bytes of [invalid, Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),valid])]) {
+    fs.writeFileSync(jsonPath,bytes);
+    for (const read of [() => store.read({url:'fixture'}),() => store.readForReview({url:'fixture'}),
+      () => store.keys(),() => store.entries(),() => store.reviewKeys(),() => store.write({url:'fixture'},'new','')]) {
+      assert.throws(read);
+      assert.deepEqual(fs.readFileSync(jsonPath),bytes);
+    }
+  }
+}));
