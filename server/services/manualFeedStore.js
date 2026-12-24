@@ -36,19 +36,17 @@ const normalizeManualName = value => {
 /** Normalize only a proposed feed definition; never infer source identity.
  * @param {unknown} input */
 const decodeCreate = input => {
-  if (!isRecord(input) || !isManualFeedId(input.requestId)) return null;
-  if (!Array.isArray(input.members) || input.members.length < 1 || input.members.length > 200) return null;
-  if (Object.keys(input).some(key => !['name', 'members', 'requestId'].includes(key))) return null;
+  if (!isRecord(input) || !isManualFeedId(input.requestId)
+    || !Array.isArray(input.members) || input.members.length < 1 || input.members.length > 200
+    || Object.keys(input).some(key => !['name', 'members', 'requestId'].includes(key))) return null;
   const name = normalizeManualName(input.name);
   if (!name) return null;
   const members = input.members.map(member => {
     if (!isManualReference(member)) return null;
     return { source: member.source, id: member.id };
   });
-  if (members.some(member => !member)) return null;
-  // ponytail: compare source-qualified references, not IDs across sources.
-  const uniqueReferences = new Set(members.map(member => JSON.stringify(member)));
-  if (uniqueReferences.size !== members.length) return null;
+  if (members.some(member => !member)
+    || new Set(members.map(member => JSON.stringify(member))).size !== members.length) return null;
   return { requestId: input.requestId, name, nameKey: name.toLowerCase(), members };
 };
 
@@ -61,9 +59,8 @@ const hasDistinctIds = members => new Set(members.map(member => member.id)).size
 /** Bounded, distinct Google references for explicit membership edits.
  * @param {unknown} value */
 const decodeGoogleMembers = value => {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 200) return null;
-  if (!value.every(isGoogleReference)) return null;
-  if (!hasDistinctIds(value)) return null;
+  if (!Array.isArray(value) || value.length < 1 || value.length > 200
+    || !value.every(isGoogleReference) || !hasDistinctIds(value)) return null;
   return value.map(({ id }) => ({ source: 'google', id }));
 };
 
@@ -76,12 +73,11 @@ const decodeEditableMembers = value => decodeGoogleMembers(value)
 /** Reviewed, source-qualified references and strictly increasing original positions.
  * @param {unknown} value */
 const decodeRestoreEntries = value => {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 200) return null;
-  if (value.some(entry => !isRecord(entry) || Object.keys(entry).some(key => !['member','position'].includes(key))
-    || !Number.isSafeInteger(entry.position) || entry.position < 1 || entry.position > 200)) return null;
+  if (!Array.isArray(value) || value.length < 1 || value.length > 200
+    || value.some(entry => !isRecord(entry) || Object.keys(entry).some(key => !['member','position'].includes(key))
+      || !Number.isSafeInteger(entry.position) || entry.position < 1 || entry.position > 200)) return null;
   const members = decodeEditableMembers(value.map(entry => entry.member));
-  if (!members) return null;
-  if (value.some((entry,index) => index > 0 && entry.position <= value[index - 1].position)) return null;
+  if (!members || value.some((entry,index) => index > 0 && entry.position <= value[index - 1].position)) return null;
   return members.map((member,index) => ({member,position:value[index].position}));
 };
 
@@ -170,11 +166,10 @@ const initializeManualFeedStore = db => {
     if (!feed) return null;
     const rows = db.prepare('SELECT ordinal, source, source_id AS id FROM manual_feed_members WHERE feed_id = ? ORDER BY ordinal LIMIT 201').all(id);
     const members = rows.map(row => ({ source: row.source, id: row.id }));
-    const invalidData = 'Manual feed data is invalid.';
     if (rows.length < 1 || rows.length > 200 || rows.some((row, index) => row.ordinal !== index)
-      || members.some(member => !isManualReference(member))) throw new Error(invalidData);
-    if (typeof feed.name !== 'string' || !feed.name.trim() || feed.name.length > 80
-      || !(feed.playback_enabled === 0 || feed.playback_enabled === 1)) throw new Error(invalidData);
+      || members.some(member => !isManualReference(member))
+      || typeof feed.name !== 'string' || !feed.name.trim() || feed.name.length > 80
+      || !(feed.playback_enabled === 0 || feed.playback_enabled === 1)) throw new Error('Manual feed data is invalid.');
     return { id: feed.id, name: feed.name, playbackEnabled: feed.playback_enabled === 1, members };
   };
 
