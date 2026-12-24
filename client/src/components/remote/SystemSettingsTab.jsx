@@ -134,17 +134,8 @@ function GeneralSettingsTab({
   const layoutSave = useLayoutSave(actions, state);
   const badgeSave = useBadgeSave();
   const locationSave = useBadgeSave('weatherLocation');
-  const [filterSave, setFilterSave] = useState({ pending: false, retry: null });
-  const saveFilter = async (enabled) => {
-    setFilterSave({ pending: true, retry: null });
-    try {
-      await patchState({ widgets: { blueLightFilter: enabled } });
-      setFilterSave({ pending: false, retry: null });
-    } catch {
-      // Keep the exact requested value: memory may already have changed on failure.
-      setFilterSave({ pending: false, retry: enabled });
-    }
-  };
+  // ponytail: share the widget receipt and explicit retry boundary.
+  const filterSave = useBadgeSave('blueLightFilter');
   return (
     <>
       <form className="remote-card unrated-playback-control" onSubmit={saveWeight}>
@@ -176,13 +167,13 @@ function GeneralSettingsTab({
                 <div className="toggle-label">Blue light filter</div>
                 <div className="toggle-desc">Manual warm tint on TV only; previews stay original</div>
                 <span role="status">{filterSave.pending ? 'Saving…' : filterSave.retry !== null ? 'Save not confirmed' : ''}</span>
-                {filterSave.retry !== null && <button type="button" onClick={() => saveFilter(filterSave.retry)}>Retry save</button>}
+                {filterSave.retry !== null && <button type="button" onClick={() => filterSave.save(filterSave.retry)}>Retry save</button>}
               </div>
             </div>
             <button type="button" role="switch" aria-label="Blue light filter"
               aria-checked={state.widgets.blueLightFilter === true} disabled={filterSave.pending}
               className="switch-wrapper" style={{ padding: 0, border: 0, background: 'transparent', minWidth: 44, minHeight: 44 }}
-              onClick={() => saveFilter(state.widgets.blueLightFilter !== true)}>
+              onClick={() => filterSave.save(state.widgets.blueLightFilter !== true)}>
               <span className={`switch-slider ${state.widgets.blueLightFilter === true ? 'checked' : ''}`}></span>
             </button>
           </div>

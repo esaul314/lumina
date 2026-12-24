@@ -2636,6 +2636,123 @@ const environmentTrendCases = [
 ];
 
 const blueLightCases = [
+  ['unconfirmed blue-light receipts keep an explicit retry', async ({page,fixture}) => {
+    const remote = await page.context().newPage();
+    await remote.addInitScript(() => {
+      const fetchOriginal = window.fetch.bind(window);
+      const timeoutOriginal = AbortSignal.timeout.bind(AbortSignal), deadlines = new WeakMap();
+      AbortSignal.timeout = ms => {
+        const signal = timeoutOriginal(ms);
+        deadlines.set(signal,ms);
+        return signal;
+      };
+      window.__blueLightSignals = [];
+      window.fetch = (input,options) => {
+        if (typeof input === 'string' && new URL(input,window.location.href).pathname === '/api/state'
+          && options?.method === 'PATCH' && Object.hasOwn(JSON.parse(options.body).widgets ?? {},'blueLightFilter')) {
+          const observation = {signal:options.signal, deadline:deadlines.get(options.signal), aborts:0};
+          observation.signal?.addEventListener('abort',() => { observation.aborts++; });
+          window.__blueLightSignals.push(observation);
+        }
+        return fetchOriginal(input,options);
+      };
+    });
+    await remote.setViewportSize({width:320,height:740});
+    await remote.goto(fixture.url+'/?mode=remote');
+    await remote.getByRole('button',{name:'System',exact:true}).click();
+    const control = remote.getByRole('switch',{name:'Blue light filter',exact:true});
+    const row = remote.locator('.blue-light-control');
+    const status = row.getByRole('status');
+    const requested = [], outcomes = [];
+    const saved = fixture.readRawPersistedFixture(), writes = fixture.persistence.collections.length;
+    await expect(control).toHaveAttribute('aria-checked','false');
+    let responseBody;
+    remote.on('request', request => {
+      if (request.method() === 'PATCH' && new URL(request.url()).pathname === '/api/state') {
+        requested.push(request.postDataJSON().widgets.blueLightFilter);
+      }
+    });
+    await remote.route('**/api/state', route => route.request().method() === 'PATCH'
+      ? route.fulfill({status:200,contentType:'application/json',body:responseBody})
+      : route.continue());
+    for (const body of ['{', JSON.stringify({widgets:{blueLightFilter:false}})]) {
+      responseBody = body;
+      const received = remote.waitForResponse(response =>
+        new URL(response.url()).pathname === '/api/state' && response.request().method() === 'PATCH');
+      await control.click();
+      await received;
+      await expect(control).toBeEnabled();
+      outcomes.push(await status.textContent());
+      assert.equal(fixture.state.widgets.blueLightFilter,false);
+      assert.equal(fixture.readRawPersistedFixture(),saved);
+      assert.equal(fixture.persistence.collections.length,writes);
+    }
+    assert.deepEqual(requested,[true,true], 'unconfirmed responses do not replay the write');
+    assert.deepEqual(outcomes,['Save not confirmed','Save not confirmed']);
+    const retry = row.getByRole('button',{name:'Retry save',exact:true});
+    await expect(retry).toBeVisible();
+    await remote.unroute('**/api/state');
+    await retry.click();
+    await expect(control).toHaveAttribute('aria-checked','true');
+    await expect(status).toHaveText('');
+    assert.equal(fixture.readPersisted().widgets.blueLightFilter,true);
+    assert.deepEqual(requested,[true,true,true], 'only a deliberate retry reaches the fixture');
+
+    // The fixture commits false, but its acknowledgement is lost or malformed.
+    await remote.route('**/api/state', async route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      const result = await route.fetch();
+      assert.equal(result.status(),200);
+      await route.fulfill({status:200,contentType:'application/json',body:'{'});
+    });
+    await control.click();
+    await expect(status).toHaveText('Save not confirmed');
+    await expect(control).toHaveAttribute('aria-checked','false');
+    assert.equal(fixture.readPersisted().widgets.blueLightFilter,false);
+    assert.deepEqual(requested,[true,true,true,false], 'a lost acknowledgement is not replayed');
+    await remote.unroute('**/api/state');
+    await retry.click();
+    await expect(status).toHaveText('');
+    assert.equal(fixture.readPersisted().widgets.blueLightFilter,false);
+    assert.deepEqual(requested,[true,true,true,false,false], 'retry preserves the exact false value');
+
+    // Two immediate clicks cannot overlap; a stalled request times out without replay.
+    let held;
+    await remote.route('**/api/state', route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      held = route;
+    });
+    await remote.clock.resume();
+    const started = process.hrtime.bigint();
+    await remote.evaluate(() => {
+      const button = document.querySelector('.blue-light-control [role=switch]');
+      button.click(); button.click();
+    });
+    await expect.poll(() => Boolean(held)).toBe(true);
+    const lastSignal = () => remote.evaluate(() => {
+      const observation = window.__blueLightSignals.at(-1);
+      return {present:observation?.signal instanceof AbortSignal, deadline:observation?.deadline,
+        aborted:observation?.signal?.aborted, aborts:observation?.aborts, reason:observation?.signal?.reason?.name ?? null};
+    });
+    await expect(control).toBeDisabled();
+    await expect(status).toHaveText('Saving…');
+    assert.deepEqual(await lastSignal(),{present:true,deadline:15000,aborted:false,aborts:0,reason:null});
+    await expect.poll(lastSignal,{timeout:25000}).toEqual({present:true,deadline:15000,aborted:true,aborts:1,reason:'TimeoutError'});
+    const elapsedMs = Number(process.hrtime.bigint()-started)/1e6;
+    assert.ok(elapsedMs >= 14000 && elapsedMs < 25000, 'native timeout uses the real deadline');
+    await expect(status).toHaveText('Save not confirmed');
+    await remote.clock.fastForward(30000);
+    assert.equal(fixture.readPersisted().widgets.blueLightFilter,false);
+    assert.deepEqual(requested,[true,true,true,false,false,true], 'timeout does not replay or overlap');
+    await held.abort().catch(() => {});
+    await remote.unroute('**/api/state');
+    await retry.click();
+    await expect(control).toHaveAttribute('aria-checked','true');
+    await expect(status).toHaveText('');
+    assert.equal(fixture.readPersisted().widgets.blueLightFilter,true);
+    assert.deepEqual(requested,[true,true,true,false,false,true,true]);
+    await remote.close();
+  }],
   ['manual filter syncs durably, retries and covers TV composition without changing preview or bytes', async ({ page, fixture }) => {
     const root = page.locator('.lumina-tv-container');
     const filter = () => root.evaluate(el => getComputedStyle(el).filter);
@@ -17562,6 +17679,10 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_PHOTO_EDIT_SAVE==='1'){await runPhotoEditSaveSafety(browser);await runDeckPhotoControlAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_WEATHER_LOCATION_SAVE==='1'){for(const [name,run,options] of weatherCases){await withFixture(browser,run,landscapePhotos(),options);console.log(`PASS: ${name}`);}await runWeatherLocationSaveSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_WIDGET_SWITCHES==='1'){await runWidgetSwitchAccessibility(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_BLUE_LIGHT_ACK==='1'){
+      const [name,run,photos]=blueLightCases.find(([label])=>label==='unconfirmed blue-light receipts keep an explicit retry');
+      await withFixture(browser,run,photos);console.log('PASS: '+name);return;
+    }
     if(process.env.LUMINA_TEST_ONLY_DISPLAY_PREFERENCES==='1'){for(const [name,run] of unratedPlaybackCases){await withFixture(browser,run);console.log(`PASS: ${name}`);}for(const [name,run,photos] of blueLightCases){await withFixture(browser,run,photos);console.log(`PASS: ${name}`);}return;}
     if(process.env.LUMINA_TEST_ONLY_WIDGET_ADJACENT==='1'){for(const [name,run,options] of weatherCases){await withFixture(browser,run,landscapePhotos(),options);console.log(`PASS: ${name}`);}for(const [name,run,photos] of blueLightCases){await withFixture(browser,run,photos);console.log(`PASS: ${name}`);}await runNewsMoodSettings(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_NEWS_MOOD==='1'){await runNewsMoodSettings(browser);return;}
