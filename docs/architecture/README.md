@@ -31,14 +31,12 @@ and the intended removal reviewable.
 
 CURRENT describes the source after callback injection, vision extraction, lifecycle and concrete writer injection (AR-1–AR-4), qualified in release 1.0.3, and the later deployed removal of the no-dispatch socket fallback. The private manual-feed store and its service/route boundary are also represented; it is a separate optional SQLite file, not the sensor-history database. AR-5 test navigation and the selected provider repairs are also accepted. The target is a reference responsibility view, not another runtime module queue; AR-1–AR-4 runtime bridge work is accepted at the documented source boundary.
 Both component sets share one modeled daemon to make responsibility views comparable;
-they do not represent two concurrent backends. The container view is unchanged.
+they do not represent two concurrent backends. The container boundaries remain the same.
 Arrows describe runtime use/dependency, including injected callbacks; they are not
 all static imports. AR-1 removed a fallback static back-reference and AR-2 supplied its callback from the vision-job module; the unused fallback is subsequently retired in the current source.
 Views deliberately omit some startup wiring/read-model details for readability.
-The current-view boot caption still mentions a lazy default facade. The tracked
-application source now uses an explicit factory; its responsibilities still fit
-the same component. Neither view proves multi-instance isolation or that any
-particular installation runs this source.
+The current boot component uses an explicit factory. Neither view proves
+multi-instance isolation or that any particular installation runs this source.
 
 The TV and admin/remote are roles of ONE React bundle in different browsers.
 Browser-local timers, preload state and UI drafts are not duplicate durable domain
@@ -60,8 +58,8 @@ The historical audit found one strongly connected set: `app.js -> sockets.js -> 
 | Command/effect shell | `server/domain/dispatch.js` plus `snapshot.js` helpers `replaceCollections`, `applyDomainState`, `syncLegacySnapshot`: mutate caller-owned collections/legacy state, run ordered effects and emit events. Dispatch receives concrete collection/env writers through existing dependencies; it still mutates, awaits effects and emits. No direct I/O import does NOT make these helpers pure. |
 | Functional core | Reducers, selectors, deterministic policy/codecs and `snapshot.js` projections `buildDomainState`/`buildSnapshot`, NOT its mutable application helpers. Relative non-dispatch domain imports in this candidate stay in domain/utilities; this excludes built-in imports and is not a purity proof. For example, occurrenceCuration imports node:crypto and creates a process-local observation key at module load. Time/RNG defaults and caller callbacks require explicit deterministic inputs. |
 | Workflows | `server/jobs`, `server/runtime`, `server/services/manualFeedService.js`: existing jobs, refresh, idle/kiosk, schedules and manual-feed orchestration; image-analysis execution has one home in jobs/visionAnalysis, with concrete effects supplied by app. |
-| External adapters | `server/services` excluding history and manual-feed owners: network/device/desktop effects. Google Photos also owns its separate cache JSON and local media files and invokes an injected manual-feed inventory callback for guarded sync; the crawler and Google sync use shared domain retention policy. Crawler failure policy bounds Unsplash/Reddit/Wallhaven/Art Institute, including the shared Wallhaven keyless-fallback path. Unsplash retains accepted partial-query results after later request/JSON/deadline failure; other providers retain explicit limits. |
-| Persistence | `server/config` codecs/writers (excluding the state singleton), `server/services/sensorHistory.js`, the optional `server/services/manualFeedStore.js` SQLite owner, and Google Photos source cache. Keep source-specific formats and atomic file replacement; read/merge/write is not serialized across processes. |
+| External adapters | `server/services` excluding history, private-note and manual-feed owners: network/device/desktop effects. Google Photos also owns its separate cache JSON and local media files and invokes an injected manual-feed inventory callback for guarded sync; the crawler and Google sync use shared domain retention policy. Crawler failure policy bounds Unsplash/Reddit/Wallhaven/Art Institute, including the shared Wallhaven keyless-fallback path. Unsplash retains accepted partial-query results after later request/JSON/deadline failure; other providers retain explicit limits. |
+| Persistence | `server/config` codecs/writers (excluding the state singleton), `server/services/sensorHistory.js`, the local `server/services/photoComments.js` owner, the optional `server/services/manualFeedStore.js` SQLite owner, and Google Photos source cache. Keep source-specific formats and atomic file replacement; read/merge/write is not serialized against independent writers, while a configured lock coordinates cooperating participants. |
 | State owner | Existing shell-owned display state/collections and necessary runtime caches; the optional manual-feed SQLite store owns its persisted feed membership. Domain and client snapshots are projections, not new authoritative stores. |
 | Client boundary | `App.jsx` normalizes live snapshots; API/hooks interpret requests; `client/src/state` literal imports stay within that directory. |
 
@@ -342,17 +340,49 @@ These changes fit the existing components and relationships; no new service,
 database or diagram is implied. This source comparison is not a real-provider,
 independent-writer, physical-display or restore test.
 
+### Source-backed sweep through frontend 1.1.335
+
+The bounded comparison from public source `6ec0d259` through `d24c213`
+covered the changed composition, reference-retention, private-note, Gallery,
+Undo and Remote settings seams. Its 52 reachable commits include merges and
+documentation; the count triggers review, not a quality score. Source-only
+independent review and focused follow-ups found no reason for another runtime
+component, database or service. The boot caption and local note-owner
+classification are corrected in the existing model.
+
+A configured manual-feed inventory checks selected feed IDs during admission.
+The crawl snapshots local reference IDs before network I/O, then rechecks the
+inventory before publication and refuses a result that drops, changes or
+ambiguously aliases an affected referenced row. Missing or unsafe owners can
+stop a crawl; an absent store is treated as empty only without a selected manual
+feed. The crawl publication callback and writer are synchronous: a writer
+failure stops the subsequent in-memory assignment, while later refresh or
+broadcast failures
+do not roll a successful write back. JSON replacement and SQLite admission are
+not a cross-store transaction or a fence against independent writers.
+
+Private notes remain a separate logical owner in the collection JSON, not a
+playback field or a new database. The ordinary note reader and bounded explicit
+review reader have different availability limits. The user-initiated Undo text
+download may contain image links, titles and prior values; it is a sensitive
+point-in-time report, not an importable recovery file or proof of current state.
+The separate original-batch recovery JSON is an optional hint, not write authority.
+A note can outlive a removed photo. These boundaries are not universal redaction,
+durable photo identity, or proof that a real provider, physical display or
+independent restore works. Existing slice tests and runtime evidence retain
+their own scopes; the review did not run them again.
+
 ## Repeat the source-backed sweep
 
-The bounded 2026-12-22 sweep inspected runtime source equivalent to the public
-revision below: the tracked `server/`, `client/src/`, `server.js` and `launch.sh`
-files matched the reviewed development revision. This maps source scope, not
-shared Git ancestry; it was not a provider, physical-display, independent-writer
-or restore audit. Count all reachable commits, including merges and documentation;
-roughly 50 is a review trigger, not a quality score or an emergency-release gate.
+The latest bounded sweep inspected the public runtime revision below. The
+2026-12-22 development sweep covered source equivalent to `6ec0d259`, not
+the later revision; equivalent files did not imply shared Git ancestry. Neither
+review was a provider, physical-display, independent-writer or restore audit.
+Count all reachable commits, including merges and documentation; roughly 50 is
+a review trigger, not a quality score or an emergency-release gate.
 
 ```sh
-baseline=6ec0d25908fe9f322a0c24e03a3a6f9effa45ee7 # last source-backed sweep
+baseline=d24c213d8c89269cc3cd5c85064836409f418c89 # last source-backed sweep
 git merge-base --is-ancestor "$baseline" HEAD && git rev-list --count "$baseline"..HEAD
 ```
 
