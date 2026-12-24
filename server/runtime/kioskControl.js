@@ -32,6 +32,7 @@ function createKioskControlRuntime({
   clearTimeoutImpl = clearTimeout,
   retryDelayMs = 1000,
   stopTimeoutMs = 3000,
+  cpuDrainTimeoutMs = 5000,
   notifyActivity = () => {},
   setCpuGovernor,
   launchChromiumKiosk,
@@ -52,7 +53,9 @@ function createKioskControlRuntime({
   let launchGeneration = 0;
 
   // ponytail: one real writer plus the latest desired policy; never queue stale work.
-  let cpuWork = null, desiredCpuPolicy = null;
+  /** @type {Promise<void> | null} */
+  let cpuWork = null;
+  let desiredCpuPolicy = null;
   const requestCpuPolicy = profile => {
     desiredCpuPolicy = profile;
     if (cpuWork) return;
@@ -69,6 +72,22 @@ function createKioskControlRuntime({
     });
   };
   const restoreCpuPolicy = () => { void requestCpuPolicy('schedutil'); };
+  // ponytail: terminal shutdown may wait for the existing writer, never for ordinary display changes.
+  const waitForCpuPolicy = async () => {
+    if (!cpuWork) return;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let timer;
+    try {
+      await Promise.race([
+        (async () => { while (cpuWork) await cpuWork; })(),
+        new Promise((_, reject) => {
+          timer = setTimeoutImpl(() => reject(new Error('CPU policy drain timed out; work may still be running.')), cpuDrainTimeoutMs);
+        })
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeoutImpl(timer);
+    }
+  };
   // Publication must not prevent child cleanup or escape a child event callback.
   const emitStateSafely = () => {
     try { emitStateSync(); }
@@ -225,7 +244,7 @@ function createKioskControlRuntime({
     return true;
   }
 
-  function killKioskBrowser(forceManual = false) {
+  function beginKioskStop(forceManual = false) {
     notifyActivity();
     if (forceManual) setManualOverride(false);
 
@@ -260,6 +279,13 @@ function createKioskControlRuntime({
     // has already published the final state instead.
     if (kioskProcess) publishActivity(true, true);
     return attempt.promise;
+  }
+
+  function killKioskBrowser(forceManual = false, { awaitCpuPolicy = false } = {}) {
+    const result = beginKioskStop(forceManual);
+    return awaitCpuPolicy
+      ? Promise.resolve(result).then(async value => { await waitForCpuPolicy(); return value; })
+      : result;
   }
 
   return {

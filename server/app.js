@@ -1171,7 +1171,7 @@ function createApplication() {
       () => idleDaemonRuntime.stop(),
       () => poolScheduleRuntime.stop(),
       () => sensorPlatform.stop(),
-      () => kioskControlRuntime.killKioskBrowser(true),
+      () => kioskControlRuntime.killKioskBrowser(true, { awaitCpuPolicy: true }),
       () => { if (sensorHistoryStore) { sensorHistoryStore.close(); sensorHistoryStore = null; } },
       () => { if (manualFeedStore) { manualFeedStore.close(); manualFeedStore = null; } },
       () => server.removeListener('error', onServerError),
