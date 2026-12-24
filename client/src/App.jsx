@@ -332,6 +332,9 @@ function App() {
     </button>
   );
 
+  const liveStatus = snapshot.httpBootstrap ? 'WAITING FOR LIVE UPDATES...'
+    : `LIVE UPDATES ${connected ? 'CONNECTED' : 'DISCONNECTED'}${connected && freshSnapshot ? '' : ' — SETTINGS MAY BE OUT OF DATE'}`;
+
   return (
     <div className={`lumina-app lumina-app--${deviceMode} ${deviceMode === 'remote' ? `theme-${state.theme.toLowerCase().replace(' ', '-')}` : ''}`} style={{
       position: 'relative', 
@@ -346,7 +349,7 @@ function App() {
             <h1>LUMINA LINK</h1>
             <div className="remote-status">
               <div className={`status-dot ${connected && !snapshot.httpBootstrap ? 'connected' : 'disconnected'}`} />
-              <span>{snapshot.httpBootstrap ? 'WAITING FOR LIVE UPDATES...' : connected ? 'CONNECTED TO TV DASHBOARD' : 'SEARCHING FOR TV CLIENT...'}</span>
+              <span role="status">{liveStatus}</span>
             </div>
           </div>
         )}
