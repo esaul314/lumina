@@ -6976,6 +6976,140 @@ const unavailableSavedFeedCase = ['unavailable saved feed explains how to check 
 
 const galleryCases = [
   unavailableSavedFeedCase,
+  ['all-saved review and batch identify the retained source', async ({page,fixture}) => {
+    const {randomUUID}=require('node:crypto');
+    const {initializeManualFeedStore}=require('./server/services/manualFeedStore.js');
+    const localId=randomUUID();
+    fixture.collections['Google Photos']=[{...photo('source-label-local'),title:'Local source fixture',localReferenceId:localId}];
+    fixture.writePersistedFixture({feeds:fixture.collections});
+    const sourceBefore=JSON.stringify(fixture.readPersisted().feeds['Google Photos']);
+    const store=initializeManualFeedStore(fixture.manualDb);
+    const target=store.create({requestId:randomUUID(),name:'Source labels target',
+      members:[{source:'google',id:'source-label-existing'}]},()=>true);
+    const remote=await page.context().newPage(), guardedRequests=[], preparations=[];
+    try {
+      await remote.setViewportSize({width:320,height:850});
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library',{exact:true}).selectOption('all-saved');
+      const local=gallery.getByRole('checkbox',{name:'Select Local source fixture',exact:true});
+      const google=gallery.getByRole('checkbox',{name:'Select Google source fixture',exact:true});
+      await local.focus();await remote.keyboard.press('Space');await expect(local).toBeChecked();
+      await google.check();
+      await gallery.getByText('More options',{exact:true}).click();
+      const refresh=gallery.getByRole('button',{name:'Refresh collection',exact:true});
+      const localRows=fixture.collections['Google Photos'];
+      delete fixture.collections['Google Photos'];
+      const refreshed=remote.waitForResponse(response=>new URL(response.url()).pathname==='/api/admin/permanent-gallery'
+        && new URL(response.url()).searchParams.get('scope')==='all-saved' && response.ok());
+      await refresh.click();await refreshed;
+      await expect(google).toBeEnabled();await expect(local).toHaveCount(0);
+      await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+      const review=gallery.getByRole('list',{name:'Selected observations'});
+      const localReview=review.getByRole('listitem').filter({hasText:'Local source fixture'});
+      const googleReview=review.getByRole('listitem').filter({hasText:'Google source fixture'});
+      await expect(localReview.locator('small').first()).toHaveText('Google Photos · local pool');
+      await expect(googleReview.locator('small').first()).toHaveText('Google Photos · retained cache');
+      assert(await review.evaluate(element=>element.scrollWidth<=element.clientWidth+1),'source labels fit the narrow review');
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      const summary=creator.getByText('Saved manual feeds',{exact:true});
+      if (!await summary.locator('..').evaluate(element=>element.open)) await summary.click();
+      const control=creator.getByRole('listitem').filter({hasText:'Source labels target'});
+      const reviewAdd=control.getByRole('button',{name:'Review adding selection to Source labels target'});
+      remote.on('request',request=>{
+        const path=new URL(request.url()).pathname;
+        if(request.method()==='POST' && (path.endsWith('/members') || path.endsWith('/resolve-google-selection'))) guardedRequests.push(path);
+        if(request.method()==='POST' && path.endsWith('/prepare-local-selection')) preparations.push(path);
+      });
+      let heldControl;
+      const holdControl=route=>{heldControl=route;};
+      await remote.route('**/api/admin/manual-feeds/*/playback',holdControl);
+      await reviewAdd.click();await expect.poll(()=>Boolean(heldControl)).toBe(true);
+      await gallery.getByRole('button',{name:'Remove selection 2',exact:true}).click();
+      await heldControl.continue();await remote.unroute('**/api/admin/manual-feeds/*/playback',holdControl);
+      await expect(control.getByRole('status')).toContainText('Selection changed. Review it again.');
+      await expect(control.getByRole('button',{name:'Add reviewed photos'})).toHaveCount(0);
+      assert.deepEqual(guardedRequests,[]);assert.deepEqual(preparations,[]);
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(target.id).n,1);
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      await google.check();
+      await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+      await reviewAdd.click();await expect(control).toContainText('2 selected photos');
+      await control.getByRole('button',{name:'Add reviewed photos'}).click();
+      await expect(control.getByRole('status')).toContainText('0 confirmed added');
+      const results=control.getByRole('list',{name:'Batch results'}).locator('li');
+      await expect(results.filter({hasText:'Local source fixture'})).toContainText('Google Photos · local pool');
+      await expect(results.filter({hasText:'Google source fixture'})).toContainText('Google Photos · retained cache');
+      await expect(results.filter({hasText:'Google source fixture'})).toContainText('Not attempted');
+      assert.deepEqual(guardedRequests,[]);assert.equal(preparations.length,1);
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feed_members WHERE feed_id=?').get(target.id).n,1);
+      fixture.collections['Google Photos']=localRows;
+      await reviewAdd.click();await expect(control).toContainText('2 selected photos');
+      await control.getByRole('button',{name:'Add reviewed photos'}).click();
+      await expect(control.getByRole('status')).toContainText('2 added, 0 already in this feed');
+      await expect(results.filter({hasText:'Local source fixture'})).toContainText('Google Photos · local pool');
+      await expect(results.filter({hasText:'Google source fixture'})).toContainText('Google Photos · retained cache');
+      const members=fixture.manualDb.prepare('SELECT source,source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(target.id);
+      assert.deepEqual(members.map(row=>[row.source,row.source_id]),
+        [['google','source-label-existing'],['local',localId],['google','source-label-google']]);
+      assert.equal(JSON.stringify(fixture.readPersisted().feeds['Google Photos']),sourceBefore);
+
+      await gallery.getByRole('button',{name:'Clear selection',exact:true}).click();
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      const noCatalogueReads=[];
+      const noCatalogue=async route=>{
+        const response=await route.fetch(),body=await response.json();
+        noCatalogueReads.push(new URL(route.request().url()).pathname);
+        body.scopes=[];
+        await route.fulfill({response,json:body});
+      };
+      await remote.route('**/api/admin/permanent-gallery?*',noCatalogue);
+      await remote.route('**/api/admin/permanent-gallery-selection?*',noCatalogue);
+      await refresh.click();
+      const search=gallery.getByRole('searchbox',{name:'Search images',exact:true});
+      await search.fill('source fixture');await search.press('Enter');
+      await expect(gallery.locator('.gallery-results-heading')).toContainText('2 matching');
+      await gallery.getByRole('button',{name:'Preview all matching images',exact:true}).click();
+      const preview=gallery.getByRole('region',{name:'Matching image preview'});
+      await expect(preview).toContainText('2 observed matches');
+      await preview.getByRole('button',{name:'Add previewed matches to selection',exact:true}).click();
+      assert(noCatalogueReads.includes('/api/admin/permanent-gallery'));
+      assert(noCatalogueReads.includes('/api/admin/permanent-gallery-selection'));
+      await remote.unroute('**/api/admin/permanent-gallery?*',noCatalogue);
+      await remote.unroute('**/api/admin/permanent-gallery-selection?*',noCatalogue);
+      await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+      await expect(localReview.locator('small').first()).toHaveText('Google Photos · local pool');
+      await expect(googleReview.locator('small').first()).toHaveText('Google Photos · retained cache');
+
+      await gallery.getByRole('button',{name:'Clear selection',exact:true}).click();
+      await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+      await gallery.getByRole('button',{name:'Reset search and filters',exact:true}).click();
+      const blankGoogle=async route=>{
+        const response=await route.fetch(),body=await response.json();
+        body.scopes=body.scopes.map(scope=>scope.id==='google-cache'?{...scope,label:'   '}:scope);
+        await route.fulfill({response,json:body});
+      };
+      await remote.route('**/api/admin/permanent-gallery?*',blankGoogle);
+      await gallery.getByLabel('Library',{exact:true}).selectOption('google-cache');
+      await gallery.getByRole('checkbox',{name:'Select Blank first fixture',exact:true}).check();
+      await remote.unroute('**/api/admin/permanent-gallery?*',blankGoogle);
+      await gallery.getByLabel('Library',{exact:true}).selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+      if (!await summary.locator('..').evaluate(element=>element.open)) await summary.click();
+      await reviewAdd.click();await expect(control).toContainText('2 selected photos');
+      await control.getByRole('button',{name:'Add reviewed photos'}).click();
+      await expect(control.getByRole('status')).toContainText('2 added, 0 already in this feed');
+      await expect(results.filter({hasText:'Blank first fixture'})).toContainText('Google Photos — Added');
+      await expect(results.filter({hasText:'a ·'})).toContainText('Fixture · local pool — Added');
+    } finally {await remote.close();}
+  }, undefined, {manualFeeds:true,googlePhotos:[
+    {id:'source-label-existing',url:'/api/google-photos/media/source-label-existing?w=2560',title:'Existing fixture'},
+    {id:'source-label-google',url:'/api/google-photos/media/source-label-google?w=2560',title:'Google source fixture'},
+    {id:'source-label-extra-one',url:'/api/google-photos/media/source-label-extra-one?w=2560',title:'Blank first fixture'}
+  ]}],
   ['all-saved source change keeps selected observation explicit', async ({page,fixture}) => {
     const remote=await page.context().newPage(), writes=[];
     try {
@@ -17492,8 +17626,12 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_SPARKLINE==='1'){await runIndoorSparkline(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SELECTION==='1'){
       await runSelectionGallery(browser);
-      const [name,run,photos,options]=galleryCases.find(([label])=>label==='all-saved source change keeps selected observation explicit');
-      await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);return;
+      const names=['all-saved source change keeps selected observation explicit','all-saved review and batch identify the retained source'];
+      for(const name of names){
+        const [,run,photos,options]=galleryCases.find(([label])=>label===name);
+        await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);
+      }
+      return;
     }
     if(process.env.LUMINA_TEST_ONLY_CURATION==='1'){await runCurationGallery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_ORIENTATION==='1'){await runGalleryOrientation(browser);return;}

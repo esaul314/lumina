@@ -29,7 +29,10 @@ can leave them behind. The directory lock coordinates cooperating publishers onl
 A temporary selection retains its original source observation. If a card with
 the same URL later represents a different source in the combined all-saved
 view, Gallery shows the existing explicit uncheck/reselect hint; it does not
-infer image identity or change the selected source automatically.
+infer image identity or change the selected source automatically. Selection
+review and manual-feed batch results label the retained source observation,
+including local pools whose names match provider names. These captions do not
+confirm present availability or photo identity.
 
 Run `node --test client/permanentGalleryThumbnail.test.js` and the isolated
 `LUMINA_TEST_ONLY_SELECTION=1` browser journey. The journey checks both
