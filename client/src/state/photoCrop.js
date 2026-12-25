@@ -24,9 +24,26 @@ export function getDefaultPhotoCropPercent(scaleMode) {
  * Convert the UI crop percentage into the interpolation weight used by the
  * preview projections.
  *
- * @param {PhotoCropPercent} cropPercent
+ * @param {PhotoCropPercent|undefined} cropPercent
  * @returns {number}
  */
 export function getPhotoCropBlend(cropPercent) {
-  return cropPercent / DEFAULT_COVER_CROP_PERCENT;
+  return cropPercent === undefined ? NaN : cropPercent / DEFAULT_COVER_CROP_PERCENT;
+}
+
+/**
+ * Interpolate the displayed image dimensions from contain to cover and beyond.
+ * Callers supply their own frame dimensions, aspect ratio and crop defaults.
+ *
+ * @param {{imageRatio:number, frameWidth:number, frameHeight:number, cropPercent:number|undefined}} input
+ * @returns {{width:number, height:number}}
+ */
+export function getPhotoCropDimensions({imageRatio, frameWidth, frameHeight, cropPercent}) {
+  const frameRatio = frameWidth / frameHeight;
+  if (imageRatio < frameRatio) {
+    const height = frameHeight + (frameWidth / imageRatio - frameHeight) * getPhotoCropBlend(cropPercent);
+    return {width: height * imageRatio, height};
+  }
+  const width = frameWidth + (frameHeight * imageRatio - frameWidth) * getPhotoCropBlend(cropPercent);
+  return {width, height: width / imageRatio};
 }

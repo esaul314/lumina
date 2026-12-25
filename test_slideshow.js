@@ -17549,6 +17549,68 @@ async function runDashboardFallbackAccess(browser) {
   console.log('PASS: Dashboard fallback keyboard, real HTTP mutation and uncertain response');
 }
 
+async function runCropPreviewGeometry(browser) {
+  const photos=portraitPhotos().filter(row=>!row.url.includes('broken')).slice(0,2)
+    .map((row,index)=>({...row,cropPercent:index ? 75 : 25,cropPositionY:index ? 80 : 20}));
+  await withFixture(browser,async({page,fixture})=>{
+    const remote=await page.context().newPage();
+    try {
+      await remote.setViewportSize({width:320,height:850});
+      await remote.goto(fixture.url+'/?mode=remote');
+      const left=remote.getByRole('button',{name:'Select left photo',exact:true});
+      const right=remote.getByRole('button',{name:'Select right photo',exact:true});
+      await expect(left).toBeVisible();await expect(right).toBeVisible();
+      const observe=locator=>locator.evaluate(element=>{
+        const frame=element.parentElement.parentElement;
+        const size=element.style.backgroundSize.match(/^(\d+)px (\d+)px$/);
+        return {size:size ? size.slice(1).map(Number) : null,
+          position:getComputedStyle(element).backgroundPositionY,
+          frameWidth:parseFloat(frame.style.width),frameHeight:parseFloat(frame.style.height)};
+      });
+      const expected=({frameWidth,frameHeight},crop)=>{
+        const width=(frameWidth-18)/2,height=frameHeight-12,ratio=640/960;
+        const displayedHeight=height+(width/ratio-height)*(crop/100);
+        return [Math.round(displayedHeight*ratio),Math.round(displayedHeight)];
+      };
+      const verify=async(locator,crop,position)=>{
+        await expect.poll(async()=>{
+          const result=await observe(locator);
+          if (!result.size || !Number.isFinite(result.frameWidth) || !Number.isFinite(result.frameHeight)) return false;
+          const target=expected(result,crop);
+          // The frame's CSS size is rounded; the calculation uses its unrounded size.
+          return result.position===`${position}%` && result.size.every((value,index)=>Math.abs(value-target[index])<=1);
+        },{message:`split preview crop ${crop}, position ${position}`}).toBe(true);
+      };
+      await verify(left,25,20);await verify(right,75,80);
+      const leftRange=remote.getByRole('slider',{name:'Photo crop/zoom (Left Photo)',exact:true});
+      await leftRange.fill('65');await verify(left,65,20);await verify(right,75,80);
+      await remote.clock.runFor(40);
+      await expect.poll(()=>fixture.state.activePhoto?.cropPercent).toBe(65);
+      await right.press('Enter');
+      const rightRange=remote.getByRole('slider',{name:'Photo crop/zoom (Right Photo)',exact:true});
+      await rightRange.fill('35');await verify(right,35,80);await verify(left,65,20);
+      await remote.clock.runFor(40);
+      await expect.poll(()=>fixture.state.activeSecondPhoto?.cropPercent).toBe(35);
+      const box=await right.boundingBox();assert(box && box.height>40);
+      const frameHeight=await remote.locator('.swipe-pad').evaluate(element=>{
+        const {width,height}=element.getBoundingClientRect(), viewport=window.__state?.tvViewport;
+        const tvWidth=Number(viewport?.width),tvHeight=Number(viewport?.height);
+        const ratio=tvWidth>0 && tvHeight>0 ? tvWidth/tvHeight : 16/9;
+        return width/height>ratio ? height : width/ratio;
+      });
+      const expectedPosition=Math.max(0,Math.min(100,Math.round(80-(20/frameHeight)*100*0.8)));
+      assert.notEqual(expectedPosition,80,'the synthetic drag must change position');
+      await remote.mouse.move(box.x+box.width/2,box.y+box.height/2);
+      await remote.mouse.down();await expect(right).toHaveCSS('cursor','grabbing');
+      await remote.mouse.move(box.x+box.width/2,box.y+box.height/2+20);
+      await expect.poll(async()=>(await observe(right)).position).toBe(`${expectedPosition}%`);
+      await verify(left,65,20);
+      await remote.mouse.up();
+    } finally {await remote.close();}
+  },photos,{actualStateRoute:true});
+  console.log('PASS: split preview preserves selected/unselected crop size and drag position');
+}
+
 async function runSplitSyncCurrent(browser) {
   const photos=[...portraitPhotos().filter(row=>!row.url.includes('broken')),{...photo('landscape'),height:480}];
   await withFixture(browser,async({fixture,page})=>{
@@ -19928,6 +19990,7 @@ async function main() {
       }
       return;
     }
+    if(process.env.LUMINA_TEST_ONLY_CROP_PREVIEW_GEOMETRY==='1'){await runCropPreviewGeometry(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SPLIT_SYNC==='1'){await runSplitSyncCurrent(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SPLIT_CROP_SAVE==='1'){await runSplitCropSave(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DASHBOARD_LAYOUT==='1'){await runDashboardLayoutSave(browser);return;}

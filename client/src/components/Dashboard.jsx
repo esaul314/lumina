@@ -20,6 +20,7 @@ import {
   getPhotoCropState,
   isSplitFrameActive
 } from '../state/frameSelectors';
+import { getPhotoCropDimensions } from '../state/photoCrop.js';
 import { toCssImageUrl } from '../state/cssImage.js';
 import { formatClockParts } from '../state/clock.js';
 import { convertPressure, convertTemperature, projectIndoorSparkline, updateIndoorEnvironment, matchIndoorHistoryLocation, clearIndoorHistory, formatEnvironmentMetric, projectForecastDays } from '../state/environmentHistory.js';
@@ -828,13 +829,12 @@ function Dashboard({ state, socket, setClientState, connectionInfo, fallbackAvai
   const currentThemeClass = `theme-${state.theme.toLowerCase().replace(' ', '-')}`;
 
   const getSingleImageStyle = (url, w, h, slideCropPercent, slideCropPositionY) => {
-    let R_i = 1.5;
+    let imageRatio = 1.5;
     if (w && h) {
-      R_i = w / h;
+      imageRatio = w / h;
     }
     const containerWidth = dimensions.width;
     const containerHeight = dimensions.height;
-    const R_c = containerWidth / containerHeight;
 
     const { cropPercent: liveCropPercent, cropPositionY: liveCropPositionY } = getPhotoCropState(
       state,
@@ -847,37 +847,24 @@ function Dashboard({ state, socket, setClientState, connectionInfo, fallbackAvai
     const defaultP = state.scaleMode === 'contain' ? 0 : 100;
     const P = liveCropPercent !== undefined ? liveCropPercent : defaultP;
 
-    let wDisp, hDisp;
-    if (R_i < R_c) {
-      // Image is taller/narrower than the container
-      const hContain = containerHeight;
-      const hCover = containerWidth / R_i;
-      hDisp = hContain + (hCover - hContain) * (P / 100);
-      wDisp = hDisp * R_i;
-    } else {
-      // Image is wider/shorter than the container
-      const wContain = containerWidth;
-      const wCover = containerHeight * R_i;
-      wDisp = wContain + (wCover - wContain) * (P / 100);
-      hDisp = wDisp / R_i;
-    }
-
+    const {width: displayWidth, height: displayHeight} = getPhotoCropDimensions({
+      imageRatio, frameWidth: containerWidth, frameHeight: containerHeight, cropPercent: P
+    });
     return {
       backgroundImage: toCssImageUrl(url),
-      backgroundSize: `${Math.round(wDisp)}px ${Math.round(hDisp)}px`,
+      backgroundSize: `${Math.round(displayWidth)}px ${Math.round(displayHeight)}px`,
       backgroundPosition: `center ${P_y}%`,
       backgroundRepeat: 'no-repeat'
     };
   };
 
   const getSplitImageStyle = (url, w, h, slideCropPercent, slideCropPositionY) => {
-    let R_i = 0.667;
+    let imageRatio = 0.667;
     if (w && h) {
-      R_i = w / h;
+      imageRatio = w / h;
     }
     const halfWidth = (dimensions.width - 48) / 2;
     const halfHeight = dimensions.height - 32;
-    const R_c = halfWidth / halfHeight;
 
     const { cropPercent: liveCropPercent, cropPositionY: liveCropPositionY } = getPhotoCropState(
       state,
@@ -889,24 +876,12 @@ function Dashboard({ state, socket, setClientState, connectionInfo, fallbackAvai
 
     const P = liveCropPercent !== undefined ? liveCropPercent : (state.splitCropPercent !== undefined ? state.splitCropPercent : 50);
 
-    let wDisp, hDisp;
-    if (R_i < R_c) {
-      // Image is taller/narrower than the container
-      const hContain = halfHeight;
-      const hCover = halfWidth / R_i;
-      hDisp = hContain + (hCover - hContain) * (P / 100);
-      wDisp = hDisp * R_i;
-    } else {
-      // Image is wider/shorter than the container
-      const wContain = halfWidth;
-      const wCover = halfHeight * R_i;
-      wDisp = wContain + (wCover - wContain) * (P / 100);
-      hDisp = wDisp / R_i;
-    }
-
+    const {width: displayWidth, height: displayHeight} = getPhotoCropDimensions({
+      imageRatio, frameWidth: halfWidth, frameHeight: halfHeight, cropPercent: P
+    });
     return {
       backgroundImage: toCssImageUrl(url),
-      backgroundSize: `${Math.round(wDisp)}px ${Math.round(hDisp)}px`,
+      backgroundSize: `${Math.round(displayWidth)}px ${Math.round(displayHeight)}px`,
       backgroundPosition: `center ${P_y}%`,
       backgroundRepeat: 'no-repeat'
     };

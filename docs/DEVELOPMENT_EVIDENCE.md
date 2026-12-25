@@ -26,6 +26,21 @@ The synthetic controls cover held operations, the real deadline and concurrent
 cleanup; they do not operate a real governor, prove the cause of a systemd
 warning, or test a physical display.
 
+## Crop geometry
+
+TV single/split rendering and the corresponding Remote and Rating Deck previews
+share a pure contain-to-cover dimension calculation. Each view still supplies
+its own frame, crop default and vertical position and formats its own CSS; the
+shared calculation does not make preview and TV layouts pixel-identical.
+
+Run `node --test client/photoCrop.test.js` and the isolated
+`LUMINA_TEST_ONLY_SPLIT_SYNC=1`, `LUMINA_TEST_ONLY_SPLIT_CROP_SAVE=1`,
+`LUMINA_TEST_ONLY_DECK_CROP_HANDOFF=1` and
+`LUMINA_TEST_ONLY_CROP_PREVIEW_GEOMETRY=1` browser journeys against the intended
+frontend build. The latter checks both split sides and drag position, allowing one
+pixel for rounded frame dimensions. These use synthetic images and do not verify
+physical-TV paint.
+
 ## Frontend-only publication
 
 For a reviewed frontend-only release, use the pinned Node runtime and run:

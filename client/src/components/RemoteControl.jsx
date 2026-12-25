@@ -29,7 +29,7 @@ import {
 } from '../state/frameSelectors';
 import {
   getDefaultPhotoCropPercent,
-  getPhotoCropBlend
+  getPhotoCropDimensions
 } from '../state/photoCrop';
 import { toCssImageUrl } from '../state/cssImage.js';
 import {
@@ -695,19 +695,18 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
     const photoObj = findPhotoByUrl(state, url, isSecond ? secondPhoto : primaryPhoto);
     const cachedDims = photoObj ? remoteDimensionsCache.current[photoObj.url] : null;
 
-    let R_i = 0.667;
+    let imageRatio = 0.667;
     if (cachedDims && cachedDims.w && cachedDims.h) {
-      R_i = cachedDims.w / cachedDims.h;
+      imageRatio = cachedDims.w / cachedDims.h;
     } else {
       const isPortrait = isSecond ? true : ((frameOrientation === 'portrait') || activePhotoOrientation === 'portrait');
-      R_i = isPortrait ? 0.667 : 1.5;
+      imageRatio = isPortrait ? 0.667 : 1.5;
     }
     const padWidth = tvPreviewDimensions.width;
     const padHeight = tvPreviewDimensions.height;
 
     const halfWidth = (padWidth - ((SPLIT_PREVIEW_PADDING * 2) + SPLIT_PREVIEW_GAP)) / 2;
     const halfHeight = padHeight - (SPLIT_PREVIEW_PADDING * 2);
-    const R_c = halfWidth / halfHeight;
 
     const { cropPercent, cropPositionY } = getPhotoCropState(
       state,
@@ -724,22 +723,12 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
       ? currentDragY
       : cropPositionY;
 
-    let wDisp, hDisp;
-    if (R_i < R_c) {
-      const hContain = halfHeight;
-      const hCover = halfWidth / R_i;
-      hDisp = hContain + (hCover - hContain) * getPhotoCropBlend(P);
-      wDisp = hDisp * R_i;
-    } else {
-      const wContain = halfWidth;
-      const wCover = halfHeight * R_i;
-      wDisp = wContain + (wCover - wContain) * getPhotoCropBlend(P);
-      hDisp = wDisp / R_i;
-    }
-
+    const {width: displayWidth, height: displayHeight} = getPhotoCropDimensions({
+      imageRatio, frameWidth: halfWidth, frameHeight: halfHeight, cropPercent: P
+    });
     return {
       backgroundImage: toCssImageUrl(url),
-      backgroundSize: `${Math.round(wDisp)}px ${Math.round(hDisp)}px`,
+      backgroundSize: `${Math.round(displayWidth)}px ${Math.round(displayHeight)}px`,
       backgroundPosition: `center ${P_y}%`,
       backgroundRepeat: 'no-repeat',
       borderRadius: '8px',
@@ -752,16 +741,14 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
     if (!photoObj) return {};
     const cachedDims = remoteDimensionsCache.current[photoObj.url];
 
-    let R_i = 1.5;
+    let imageRatio = 1.5;
     if (cachedDims && cachedDims.w && cachedDims.h) {
-      R_i = cachedDims.w / cachedDims.h;
+      imageRatio = cachedDims.w / cachedDims.h;
     } else {
-      R_i = (frameOrientation === 'portrait' || activePhotoOrientation === 'portrait') ? 0.667 : 1.5;
+      imageRatio = (frameOrientation === 'portrait' || activePhotoOrientation === 'portrait') ? 0.667 : 1.5;
     }
     const padWidth = tvPreviewDimensions.width;
     const padHeight = tvPreviewDimensions.height;
-
-    const R_c = padWidth / padHeight;
 
     const P = activePhotoCrop;
 
@@ -771,22 +758,12 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
       ? currentDragY
       : cropPositionY;
 
-    let wDisp, hDisp;
-    if (R_i < R_c) {
-      const hContain = padHeight;
-      const hCover = padWidth / R_i;
-      hDisp = hContain + (hCover - hContain) * getPhotoCropBlend(P);
-      wDisp = hDisp * R_i;
-    } else {
-      const wContain = padWidth;
-      const wCover = padHeight * R_i;
-      wDisp = wContain + (wCover - wContain) * getPhotoCropBlend(P);
-      hDisp = wDisp / R_i;
-    }
-
+    const {width: displayWidth, height: displayHeight} = getPhotoCropDimensions({
+      imageRatio, frameWidth: padWidth, frameHeight: padHeight, cropPercent: P
+    });
     return {
       backgroundImage: toCssImageUrl(url),
-      backgroundSize: `${Math.round(wDisp)}px ${Math.round(hDisp)}px`,
+      backgroundSize: `${Math.round(displayWidth)}px ${Math.round(displayHeight)}px`,
       backgroundPosition: `center ${P_y}%`,
       backgroundRepeat: 'no-repeat',
       backgroundColor: '#0c0a0f'
@@ -797,17 +774,15 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
     if (!photo) return {};
     const cachedDims = remoteDimensionsCache.current[photo.url];
 
-    let R_i = 1.5;
+    let imageRatio = 1.5;
     if (cachedDims && cachedDims.w && cachedDims.h) {
-      R_i = cachedDims.w / cachedDims.h;
+      imageRatio = cachedDims.w / cachedDims.h;
     } else {
       const isPortrait = remoteOrientationCache.current[photo.url] === 'portrait';
-      R_i = isPortrait ? 0.667 : 1.5;
+      imageRatio = isPortrait ? 0.667 : 1.5;
     }
     const padWidth = frameDimensions?.width || DEFAULT_TV_PREVIEW_DIMENSIONS.width;
     const padHeight = frameDimensions?.height || DEFAULT_TV_PREVIEW_DIMENSIONS.height;
-
-    const R_c = padWidth / padHeight;
 
     const defaultP = getDefaultPhotoCropPercent(state.scaleMode);
     const P = photo.cropPercent !== undefined ? photo.cropPercent : defaultP;
@@ -815,22 +790,12 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
       ? currentDragY
       : (photo.cropPositionY !== undefined ? photo.cropPositionY : 50);
 
-    let wDisp, hDisp;
-    if (R_i < R_c) {
-      const hContain = padHeight;
-      const hCover = padWidth / R_i;
-      hDisp = hContain + (hCover - hContain) * getPhotoCropBlend(P);
-      wDisp = hDisp * R_i;
-    } else {
-      const wContain = padWidth;
-      const wCover = padHeight * R_i;
-      wDisp = wContain + (wCover - wContain) * getPhotoCropBlend(P);
-      hDisp = wDisp / R_i;
-    }
-
+    const {width: displayWidth, height: displayHeight} = getPhotoCropDimensions({
+      imageRatio, frameWidth: padWidth, frameHeight: padHeight, cropPercent: P
+    });
     return {
       backgroundImage: `linear-gradient(rgba(0,0,0,0.3), rgba(0,0,0,0.6)), ${toCssImageUrl(photo.url)}`,
-      backgroundSize: `${Math.round(wDisp)}px ${Math.round(hDisp)}px`,
+      backgroundSize: `${Math.round(displayWidth)}px ${Math.round(displayHeight)}px`,
       backgroundPosition: `center ${P_y}%`,
       backgroundRepeat: 'no-repeat',
       backgroundColor: '#0c0a0f'
