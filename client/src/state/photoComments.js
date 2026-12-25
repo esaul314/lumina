@@ -1,11 +1,11 @@
 // @ts-check
 // Pure session projections; RemoteControl owns the only in-memory draft list.
 export const COMMENT_DRAFT_LIMIT = 32;
-/** @typedef {{url:string,key?:string,saved?:string,draft:string,status:string,error:string,expanded:boolean,request?:unknown,saveRequest?:unknown,latest?:string,generation?:string,latestGeneration?:string}} CommentEntry */
+/** @typedef {{url:string,key?:string,saved?:string,draft:string,status:string,error:string,expanded:boolean,uncertain?:boolean,request?:unknown,saveRequest?:unknown,latest?:string,generation?:string,latestGeneration?:string}} CommentEntry */
 /** @param {ReadonlyArray<CommentEntry>} entries @param {string} url */
 export const findCommentEntry = (entries, url) => entries.find(entry => entry.url === url);
 /** @param {CommentEntry} entry */
-const protectedEntry = entry => entry.status === 'saving' || entry.latest !== undefined || Boolean(entry.error) && entry.saved !== undefined
+const protectedEntry = entry => entry.status === 'saving' || entry.uncertain || entry.latest !== undefined || Boolean(entry.error) && entry.saved !== undefined
   || entry.saved !== undefined && entry.draft !== entry.saved;
 /** @param {ReadonlyArray<CommentEntry>} entries @param {string} url */
 export const canRetainComment = (entries, url) => Boolean(findCommentEntry(entries, url))
@@ -73,13 +73,13 @@ const resolveRead = (entry, action) => {
 const resolveSave = (entry, action) => {
   if (!matchesRequest(entry, action, 'saveRequest')) return entry;
   if (action.type === 'save-error') {
-    return { ...entry, status: 'ready', saveRequest: undefined, error: action.error ?? 'Comment not saved.' };
+    return { ...entry, status: 'ready', saveRequest: undefined, uncertain: true, error: action.error ?? 'Comment not saved.' };
   }
   const { result } = action;
   if (!result || result.key !== entry.key) return entry;
   return action.type === 'conflict'
     ? { ...entry, status: 'ready', saveRequest: undefined, latest: result.comment, latestGeneration: result.generation, error: 'Saved state changed since review. Review the latest comment.' }
-    : { ...entry, status: 'ready', saveRequest: undefined, saved: result.comment, generation: result.generation, latest: undefined, latestGeneration: undefined, error: '',
+    : { ...entry, status: 'ready', saveRequest: undefined, saved: result.comment, generation: result.generation, latest: undefined, latestGeneration: undefined, uncertain: false, error: '',
       draft: entry.draft === action.draft ? result.comment : entry.draft };
 };
 
@@ -94,15 +94,15 @@ const commentTransitions = {
   edit: (entry, action) => entry.status !== 'saving' && typeof action.draft === 'string' && action.draft.length <= 2000
     ? { ...entry, draft: action.draft } : entry,
   // A deliberate recovery fills only an empty, confirmed draft; it never saves.
-  'recover-draft': (entry, action) => entry.status === 'ready' && !entry.error && entry.latest === undefined
+  'recover-draft': (entry, action) => entry.status === 'ready' && !entry.error && !entry.uncertain && entry.latest === undefined
     && entry.draft === '' && typeof entry.saved === 'string'
     && typeof action.draft === 'string' && action.draft.length > 0 && action.draft.length <= 2000
     && action.draft.trim() === action.draft ? { ...entry, draft: action.draft } : entry,
   expanded: (entry, action) => ({ ...entry, expanded: action.expanded === true }),
-  cancel: entry => ({ ...entry, draft: entry.saved ?? '', status: 'loading', request: undefined, error: '' }),
+  cancel: entry => ({ ...entry, draft: entry.saved ?? '', status: 'loading', request: undefined, uncertain: false, error: '' }),
   reconcile: (entry, action) => entry.latest === undefined || !entry.latestGeneration ? entry : {
     ...entry, saved: entry.latest, generation: entry.latestGeneration, draft: action.draft === 'keep' ? entry.draft : entry.latest,
-    latest: undefined, latestGeneration: undefined, error: ''
+    latest: undefined, latestGeneration: undefined, uncertain: false, error: ''
   },
   saving: (entry, action) => ({ ...entry, status: 'saving', saveRequest: action.request, error: '' }),
   saved: resolveSave,

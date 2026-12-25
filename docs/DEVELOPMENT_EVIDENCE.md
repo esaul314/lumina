@@ -150,6 +150,24 @@ Run `node --test client/batchRecovery.test.js` and the isolated
 frontend build. These use synthetic data; they do not prove current real-photo
 values, durable identity, independent-writer safety or physical-TV behavior.
 
+## Photo-edit draft unload warning
+
+While Remote remains open, changed private comments and curation, individual-row
+edits and unconfirmed or in-flight photo saves ask supported browsers for the
+native leave-page warning. The browser controls whether a warning appears; it
+does not save or persist drafts. Switching to TV View still closes Remote and
+discards its drafts without a page-unload prompt. The warning does not cover
+other forms, temporary Gallery selections or every mobile lifecycle event.
+An unconfirmed comment write remains unresolved through later reads until the
+user explicitly cancels/reconciles it or a save is confirmed. A still-changed
+draft may instead show “Unsaved comment.” A read is only a current observation;
+cancelling cannot undo a write that may have applied.
+
+Run `LUMINA_TEST_ONLY_PHOTO_DRAFT_RELOAD=1 node test_slideshow.js` against the
+intended frontend build. The synthetic Chromium fixture exercises both dismiss
+and proceed, clean and edited states, failed and confirmed writes, tab navigation
+and individual-row edits. It is not a physical-device or browser-compatibility test.
+
 ## Current-photo edit guard
 
 Direct Control sends the observed slideshow revision and frame side with crop,

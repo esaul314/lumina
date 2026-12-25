@@ -187,7 +187,7 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
           ? <p>Saving updates this retained Google cache item in Lumina—not Google Photos. A rating alone does not prevent normal cleanup.</p>
           : compactDeck ? <p>Saving updates all local copies with this URL. Eligible Google photos save only in Lumina’s cache; other external or mixed sources are read-only. A rating alone does not prevent normal cleanup.</p>
             : <p>Saving updates all matching local copies, or one eligible retained Google cache item in Lumina—not Google Photos. Other external or mixed sources remain read-only. A rating alone does not prevent normal cleanup.</p>}
-        {!compactDeck && <p>Up to 16 session drafts survive Gallery, Direct Control and Rating Deck navigation; reload clears them.</p>}
+        {!compactDeck && <p>Up to 16 drafts survive Remote tab navigation. Reloading or switching to TV View clears them; your browser may warn before reload.</p>}
         {saved&&!saved.editable&&<p role="alert">{saved.reason}</p>}
         {saved&&!compactDeck&&<p>{saved.owner === 'google' ? 'One retained Google cache item.' : `${saved.count} matching saved local occurrences · showing ${saved.occurrences.length}. Row positions are observations and can change; saves affect all matching rows.`}</p>}
         <label htmlFor={`${id}-rating`}>Saved score</label>
@@ -203,7 +203,7 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
         {compactDeck ? <>
           <small>Score 1 bans playback and may advance the active image. Removing membership does not delete the photo.</small>
           <details className="deck-curation-help"><summary>Save details{saved ? (saved.owner === 'google' ? ' · Google cache' : ` · ${saved.count} local copies`) : ''}</summary>
-            <p>Up to 16 session drafts survive Gallery, Direct Control and Rating Deck navigation, including closing the gallery. Reloading the page clears them. Local row positions are observations and can change.</p>
+            <p>Up to 16 drafts survive Remote tab navigation, including closing the gallery. Reloading or switching to TV View clears them; your browser may warn before reload. Local row positions are observations and can change.</p>
             <small>Unrating does not repair a broken image or change global playback weight. Provider facts and exclusions stay read-only.</small>
             {saved&&<small>{saved.owner === 'google' ? 'One retained Google cache item.' : `Showing ${saved.occurrences.length} of ${saved.count} matching saved local occurrences.`}</small>}
             {saved&&<CurationOccurrences occurrences={saved.occurrences} />}
