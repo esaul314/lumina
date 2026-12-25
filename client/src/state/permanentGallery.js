@@ -199,6 +199,110 @@ export const updateGallerySelection = (selection, action) => {
   };
 };
 
+// A pair is only a temporary review draft; selecting it does not save a link.
+/** @typedef {{local:GalleryObservation|null, google:GalleryObservation|null, notice:string}} PhotoLinkDraft */
+/** @returns {PhotoLinkDraft} */
+export const emptyPhotoLinkDraft = () => ({local:null, google:null, notice:''});
+/**
+ * @param {PhotoLinkDraft} draft
+ * @param {{type:'capture', photo:unknown, scope:string, scopeId:string}|{type:'remove', source:'local'|'google'}|{type:'clear'}} action
+ * @returns {PhotoLinkDraft}
+ */
+export const updatePhotoLinkDraft = (draft, action) => {
+  const unchanged = () => ({...draft, notice:'Cannot use this source observation. Draft unchanged.'});
+  if (action.type === 'clear') return {...emptyPhotoLinkDraft(), notice:'Link draft cleared; no link saved.'};
+  if (action.type === 'remove') return action.source === 'local' || action.source === 'google'
+    ? {...draft, [action.source]:null, notice:'Observation removed; no link saved.'} : unchanged();
+  if (action.type !== 'capture' || typeof action.scope !== 'string' || !action.scope.trim()
+    || typeof action.scopeId !== 'string') return unchanged();
+  const observation = updateGallerySelection(emptyGallerySelection(), {
+    type:'add', photos:[action.photo], scope:action.scope, scopeId:action.scopeId
+  }).items[0];
+  if (!observation || observation.url.length > 8192 || observation.url.trim() !== observation.url
+    || (isRecord(action.photo) && action.photo.sourceScopeId !== undefined
+      && action.photo.sourceScopeId !== observation.observedScopeId)) return unchanged();
+  const source = observation.pool.trim() && observation.observedScopeId === 'local:' + observation.pool ? 'local'
+    : observation.pool === 'Google Photos' && observation.observedScopeId === 'google-cache' ? 'google' : null;
+  return source ? {...draft, [source]:observation, notice:'Observation selected for review; no link saved.'} : unchanged();
+};
+
+// Generate a version-4 ID with browser-provided secure randomness, including on HTTP origins.
+/** @param {{randomUUID?:()=>string,getRandomValues?:(bytes:Uint8Array)=>Uint8Array}|null|undefined} random @returns {string|null} */
+export const createPhotoLinkId = random => {
+  try {
+    if (typeof random?.randomUUID === 'function') return random.randomUUID();
+    if (typeof random?.getRandomValues !== 'function') return null;
+    const bytes = random.getRandomValues(new Uint8Array(16));
+    const VERSION_MASK=0x0f, VERSION_FOUR=0x40, VARIANT_MASK=0x3f, RFC_VARIANT=0x80;
+    bytes[6] = (bytes[6] & VERSION_MASK) | VERSION_FOUR;
+    bytes[8] = (bytes[8] & VARIANT_MASK) | RFC_VARIANT;
+    const text = Array.from(bytes, byte => byte.toString(16).padStart(2,'0')).join('');
+    return `${text.slice(0,8)}-${text.slice(8,12)}-${text.slice(12,16)}-${text.slice(16,20)}-${text.slice(20)}`;
+  } catch { return null; }
+};
+
+// The link session is temporary; uncertain writes remain visible across Remote tabs.
+/** @typedef {{draft:PhotoLinkDraft,epoch:number,phase:string,prepared:any,preview:any,approved:boolean,attempt:any,links:any,sourceStatuses:Record<string,{status:string,descriptions:any}>,revision:string|null,removeId:string|null,unlinkVerified:boolean,pendingFromUncertain:boolean,notice:string}} PhotoLinkSession */
+/** @returns {PhotoLinkSession} */
+export const emptyPhotoLinkSession = () => ({draft:emptyPhotoLinkDraft(),epoch:0,phase:'idle',prepared:null,
+  preview:null,approved:false,attempt:null,links:null,sourceStatuses:{},revision:null,removeId:null,unlinkVerified:false,pendingFromUncertain:false,notice:''});
+/** @param {PhotoLinkSession} state */
+export const photoLinkBusy = state => ['checking','preparing','reviewing','saving','listing','removing'].includes(state.phase);
+/** @param {PhotoLinkSession} state */
+export const photoLinkUncertain = state => state.pendingFromUncertain
+  || ['prepare-uncertain','save-uncertain','unlink-uncertain'].includes(state.phase);
+/** @param {PhotoLinkSession} state */
+export const canChangePhotoLinkDraft = state => !photoLinkBusy(state) && !photoLinkUncertain(state);
+/** @param {PhotoLinkSession} state @param {Parameters<typeof updatePhotoLinkDraft>[1]} action @returns {PhotoLinkSession} */
+export const changePhotoLinkDraft = (state, action) => !canChangePhotoLinkDraft(state) ? state : {
+  ...state,draft:updatePhotoLinkDraft(state.draft,action),epoch:state.epoch+1,phase:'idle',prepared:null,
+  preview:null,approved:false,attempt:null,removeId:null,notice:''
+};
+/** @param {PhotoLinkSession} state */
+export const photoLinkAtRisk = state => Boolean(['preparing','saving','removing'].includes(state.phase) || photoLinkUncertain(state)
+  || state.attempt || state.removeId && state.phase === 'listing'
+  || state.phase !== 'saved' && (state.draft.local || state.draft.google));
+
+/** @param {PhotoLinkSession} state @param {{type:'open'|'verify'|'cancel',id:string,revision:string|null,value?:boolean}} action @param {boolean} pending */
+export const changePhotoLinkReview = (state, action, pending) => {
+  if (pending || photoLinkBusy(state) || photoLinkUncertain(state) || action.revision !== state.revision) return state;
+  if (action.type === 'open' && Array.isArray(state.links) && state.links.some(item => item.id === action.id))
+    return {...state,removeId:action.id,unlinkVerified:false};
+  if (state.removeId !== action.id) return state;
+  if (action.type === 'verify') return {...state,unlinkVerified:Boolean(action.value)};
+  if (action.type === 'cancel') return {...state,removeId:null,unlinkVerified:false};
+  return state;
+};
+/** @param {PhotoLinkSession} state @param {boolean} pending */
+export const dismissPhotoLinkUncertainty = (state, pending) => {
+  if (pending || photoLinkBusy(state) || !photoLinkUncertain(state)) return state;
+  return {...state,phase:'idle',attempt:null,removeId:null,unlinkVerified:false,preview:null,prepared:null,approved:false,
+    notice:state.phase==='prepare-uncertain'?'Unconfirmed details dismissed. Check the local reference before preparing it again.'
+      :'Unconfirmed details dismissed. Check saved links before making another change.'};
+};
+/** Install a checked list without carrying prior unlink approval to its revision.
+ * @param {PhotoLinkSession} state @param {{revision:string|null,links:any[]}} data @param {string} previous */
+export const applyPhotoLinkList = (state, data, previous) => {
+  const next={...state,links:data.links,revision:data.revision,sourceStatuses:{},unlinkVerified:false,
+    removeId:previous==='unlink-uncertain'?state.removeId:null};
+  if (previous==='prepare-uncertain') return {...next,phase:previous,
+    notice:'Saved links loaded. Local reference preparation is still unconfirmed; check the local reference before retrying.'};
+  if (previous==='save-uncertain') {
+    const candidate=state.attempt?.link;
+    const found=candidate && data.links.some(item=>item.id===candidate.id
+      && item.local.id===candidate.local.id && item.google.id===candidate.google.id);
+    return {...next,phase:previous,notice:found
+      ?'Matching link is present, but the exact source observation is not confirmed. Retry the identical request if appropriate.'
+      :'The link is not in this observation; the earlier save may still have applied.'};
+  }
+  if (previous==='unlink-uncertain') {
+    const present=data.links.some(item=>item.id===state.removeId);
+    return {...next,phase:previous,notice:present?'The link is still listed; the earlier removal is unconfirmed.'
+      :'The link is not currently listed; the removal outcome is not established.'};
+  }
+  return {...next,phase:previous==='saved'?'saved':state.preview?'ready':state.prepared?'local-ready':'idle',notice:'Saved links loaded.'};
+};
+
 // One bounded admin-session owner spans gallery and Direct Control, never browser storage.
 /** @typedef {{rating?:number|null,loved?:boolean}} CurationDraft */
 /** @typedef {{pool:string,position?:number,savedScore:number|null,scoreState:string,membership:string}} CurationOccurrence */

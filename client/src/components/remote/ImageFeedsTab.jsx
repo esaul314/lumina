@@ -197,6 +197,8 @@ function ImageFeedsTab({
   curationSession,
   recoverySession,
   recoveryPending,
+  linkSession,
+  linkPending,
   state,
   socket,
   actions,
@@ -508,7 +510,7 @@ function ImageFeedsTab({
 
   return (
     <div className="image-feeds-page">
-      <PermanentGallery commentSession={commentSession} curationSession={curationSession} recoverySession={recoverySession} recoveryPending={recoveryPending}
+      <PermanentGallery commentSession={commentSession} curationSession={curationSession} recoverySession={recoverySession} recoveryPending={recoveryPending} linkSession={linkSession} linkPending={linkPending}
         selectedCategories={selectedCategories}
         onPlayManual={id => actions.selectCategoriesConfirmed([`manual:${id}`], state)}
         onStopManual={id => {

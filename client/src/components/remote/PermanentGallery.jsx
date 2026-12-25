@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { permanentGalleryRequest, readPermanentGallery, readGalleryQuery, readGallerySelectionPreview, galleryThumbnailUrl, localGoogleThumbnailPath, galleryWallhavenPageUrl, emptyGallerySelection, updateGallerySelection, isOtherGalleryObservation, galleryObservationSourceLabel, GALLERY_SELECTION_LIMIT, findCurationEntry, readCurationResult } from '../../state/permanentGallery.js';
+import { flushSync } from 'react-dom';
+import { permanentGalleryRequest, readPermanentGallery, readGalleryQuery, readGallerySelectionPreview, galleryThumbnailUrl, localGoogleThumbnailPath, galleryWallhavenPageUrl, emptyGallerySelection, updateGallerySelection, isOtherGalleryObservation, galleryObservationSourceLabel, GALLERY_SELECTION_LIMIT, findCurationEntry, readCurationResult, changePhotoLinkDraft, canChangePhotoLinkDraft, photoLinkUncertain } from '../../state/permanentGallery.js';
 import './permanentGallery.css';
 import PhotoCommentEditor from './PhotoCommentEditor';
 import PhotoCurationEditor from './PhotoCurationEditor';
 import ManualFeedCreator from './ManualFeedCreator';
 import BatchRating from './BatchRating';
+import PhotoLinkPanel from './PhotoLinkPanel';
 import { getPhotoCuration, setPhotoCuration } from '../../api/luminaClient.js';
 
 // One bounded Gallery-session recovery retains an uncertain submission across navigation.
@@ -274,7 +276,7 @@ const emptyGalleryMessage = (total, scope) => {
   return 'This stored collection is empty.';
 };
 
-function GalleryBrowser({ commentSession, curationSession, recoverySession, recoveryPending, scopeRequest, selectedCategories, onPlayManual, onStopManual, fallbackCategory }) {
+function GalleryBrowser({ commentSession, curationSession, recoverySession, recoveryPending, linkSession, linkPending, scopeRequest, selectedCategories, onPlayManual, onStopManual, fallbackCategory }) {
   const observeThumbnail = useThumbnailObserver();
   const [request, setRequest] = useState({ page: 1, focus: Boolean(scopeRequest), scope: scopeRequest?.scope ?? 'permanent', ...defaultQuery, ...(scopeRequest?.source ? {source:scopeRequest.source} : {}) });
   const lastScopeRequest = useRef(scopeRequest);
@@ -705,6 +707,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
       {otherScopeOnPage && <small>Matching URLs may have been selected in a different library or source; check the cards below.</small>}
       {selection.notice && <div role="status" className="gallery-selection-notice">{selection.notice}</div>}
     </section>
+    <PhotoLinkPanel session={linkSession} pending={linkPending} />
     {readyPage && page.scope === 'slideshow' && <p>This slideshow list is a snapshot and may change between reads. To add images to a saved feed, select them in their source library.</p>}
     <div className="gallery-results-heading">
       <h3 ref={heading} tabIndex={-1} aria-label="Gallery results">Photos</h3>
@@ -807,6 +810,11 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
           The page address is derived from the saved image link; it may be unavailable or show different content.</p>}
         <p>{selectedPhoto.pool}{selectedPhoto.exclusions.length > 0 && ` · ${selectedPhoto.exclusions.join(' · ')}`}</p>
       </details>
+      <button type="button" disabled={!readyPage || page.scope !== request.scope || !canChangePhotoLinkDraft(linkSession[0])} onClick={() => {
+        if (readyPage && page.scope === request.scope && !linkPending.current)
+          flushSync(()=>linkSession[1](old=>changePhotoLinkDraft(old,{type:'capture',photo:selectedPhoto,scope:observedScope,scopeId:request.scope})));
+      }}>Use this observation for a link</button>
+      {linkSession[0].draft.notice && <p role="status">{linkSession[0].draft.notice}</p>}
       {selectedPhoto.sourceReviewPending && <PendingGoogleSourceDecision key={selectedPhoto.url} photo={selectedPhoto} onRefresh={() => refreshCuration(selectedPhoto.url)} />}
       <BrokenPhotoRecovery key={selectedPhoto.url} photo={selectedPhoto} session={recoverySession} pending={recoveryPending} />
       <PhotoCurationEditor url={selectedPhoto.url} session={curationSession} onSaved={refreshCuration} />
@@ -849,12 +857,13 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
   </div>;
 }
 
-export default function PermanentGallery({ commentSession, curationSession, recoverySession, recoveryPending, selectedCategories, onPlayManual, onStopManual, fallbackCategory, children }) {
+export default function PermanentGallery({ commentSession, curationSession, recoverySession, recoveryPending, linkSession, linkPending, selectedCategories, onPlayManual, onStopManual, fallbackCategory, children }) {
   const [open, setOpen] = useState(false);
   const [scopeRequest, setScopeRequest] = useState(null);
   const hintId = useId();
   const openScope = (scope, source) => { setScopeRequest({ scope, ...(source ? {source} : {}) }); setOpen(true); };
   return <><section className="permanent-gallery">
+    {photoLinkUncertain(linkSession[0]) && <p role="alert">A photo-link action is unconfirmed and may have completed. Open Gallery and Photo links to review it.</p>}
     <button className="permanent-gallery-toggle" aria-expanded={open} aria-controls="permanent-gallery-content"
       aria-label="Gallery" aria-describedby={open ? undefined : hintId}
       onClick={() => { if (open) setScopeRequest(null); setOpen(!open); }}>
@@ -864,6 +873,6 @@ export default function PermanentGallery({ commentSession, curationSession, reco
       </svg>
     </button>
     {!open && <p id={hintId} className="gallery-toggle-hint">Browse libraries</p>}
-    {open && <div id="permanent-gallery-content"><GalleryBrowser commentSession={commentSession} curationSession={curationSession} recoverySession={recoverySession} recoveryPending={recoveryPending} scopeRequest={scopeRequest} selectedCategories={selectedCategories} onPlayManual={onPlayManual} onStopManual={onStopManual} fallbackCategory={fallbackCategory} /></div>}
+    {open && <div id="permanent-gallery-content"><GalleryBrowser commentSession={commentSession} curationSession={curationSession} recoverySession={recoverySession} recoveryPending={recoveryPending} linkSession={linkSession} linkPending={linkPending} scopeRequest={scopeRequest} selectedCategories={selectedCategories} onPlayManual={onPlayManual} onStopManual={onStopManual} fallbackCategory={fallbackCategory} /></div>}
   </section>{children?.(open, openScope)}</>;
 }

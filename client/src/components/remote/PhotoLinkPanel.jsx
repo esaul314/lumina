@@ -1,0 +1,174 @@
+import { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { requestJson } from '../../api/jsonClient.js';
+import { applyPhotoLinkList, changePhotoLinkDraft, changePhotoLinkReview, createPhotoLinkId, dismissPhotoLinkUncertainty, photoLinkBusy, photoLinkUncertain } from '../../state/permanentGallery.js';
+
+const base = '/api/admin/photo-links', manual = '/api/admin/manual-feeds';
+const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+const token = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const revision = value => value === null || uuid(value);
+const reference = (value, source) => value && value.source === source && typeof value.id === 'string'
+  && value.id.length > 0 && value.id.length <= 1024 && value.id.trim() === value.id && (source !== 'local' || uuid(value.id));
+const label = value => typeof value === 'string' && value.length <= 400 && Boolean(value.trim());
+const validDescriptions = value => label(value?.local?.title) && label(value?.local?.pool) && label(value?.google?.title);
+const request = (path, method = 'GET', body) => requestJson(path, {
+  method, body, requireJson:true, redirect:'error', signal:AbortSignal.timeout(15000)
+});
+const validList = data => data?.capability === 'photo-links-v1' && revision(data.revision)
+  && Array.isArray(data.links) && data.links.length <= 10000 && (data.revision !== null || data.links.length === 0)
+  && data.links.every(item=>uuid(item?.id) && reference(item.local,'local') && reference(item.google,'google'))
+  && new Set(data.links.map(item=>item.id)).size === data.links.length;
+const validPreview = data => data?.capability === 'photo-link-preview-v1' && data.status === 'ready'
+  && revision(data.revision) && [data.localExpected,data.googleExpected,data.sourcePairFingerprint].every(token)
+  && validDescriptions(data.descriptions);
+const preparedReference = data => data?.capability === 'local-selection-v1' && reference(data.reference,'local')
+  && token(data.sourceExpected) ? {reference:data.reference,sourceExpected:data.sourceExpected} : null;
+
+export default function PhotoLinkPanel({session, pending}) {
+  const [state,setState]=session, [page,setPage]=useState(0), listHeading=useRef(null);
+  const {draft,phase,prepared,preview,links,notice}=state;
+  const busy=photoLinkBusy(state), uncertain=photoLinkUncertain(state);
+  useEffect(()=>{if(notice==='Link removed.')listHeading.current?.focus();},[notice]);
+  // ponytail: commit discrete choices before another action can use their old render.
+  const applyImmediately = update => {if(!pending.current)flushSync(()=>setState(update));};
+  const change = action => applyImmediately(old=>changePhotoLinkDraft(old,action));
+  const run = async (nextPhase, work, success, failure, extra={}) => {
+    if (pending.current) return;
+    const epoch=state.epoch;pending.current=true;
+    try {
+      flushSync(()=>setState(old=>old.epoch===epoch ? {...old,...extra,pendingFromUncertain:photoLinkUncertain(old),phase:nextPhase,notice:''} : old));
+      const result=await work();
+      flushSync(()=>setState(old=>old.epoch === epoch ? {...success(old,result),pendingFromUncertain:false} : old));
+    } catch (error) {
+      flushSync(()=>setState(old=>old.epoch === epoch ? {...failure(old,error),pendingFromUncertain:false} : old));
+    } finally { pending.current=false; }
+  };
+  const localRequest = async existingOnly => {
+    const data=await request(manual+'/prepare-local-selection','POST',{scope:draft.local.observedScopeId,url:draft.local.url,
+      ...(existingOnly ? {existingOnly:true} : {})});
+    const result=preparedReference(data);if(!result)throw new Error('Unconfirmed local reference.');return result;
+  };
+  const checkLocal = () => {
+    const wasUncertain=phase==='prepare-uncertain';
+    return run('checking',()=>localRequest(true),
+      (old,result)=>({...old,phase:'local-ready',prepared:result,notice:'Local reference checked. No link saved.'}),
+      (old,error)=>error?.status===409 && !wasUncertain
+        ? {...old,phase:'needs-local',notice:'No safe existing local reference was confirmed.'}
+        : {...old,phase:wasUncertain?'prepare-uncertain':'idle',notice:'Local reference could not be checked. Review the photo before trying again.'});
+  };
+  const prepareLocal = () => run('preparing',()=>localRequest(false),
+    (old,result)=>({...old,phase:'local-ready',prepared:result,notice:'Local reference prepared. No link saved.'}),
+    old=>({...old,phase:'prepare-uncertain',notice:'Preparation was not confirmed; a local reference may have been saved. Check it before trying again.'}));
+  const review = () => run('reviewing',async()=>{
+    const google=await request(manual+'/resolve-google-selection','POST',{
+      observations:[{scope:draft.google.observedScopeId,url:draft.google.url}]
+    });
+    if(google?.capability!=='google-selection-v1' || !Array.isArray(google.members) || google.members.length!==1
+      || !reference(google.members[0],'google')) throw new Error('Google reference unavailable.');
+    const current=await request(base+'/preview','POST',{local:prepared.reference,google:google.members[0]});
+    if(!validPreview(current) || current.localExpected!==prepared.sourceExpected) throw new Error('Source changed.');
+    return {...current,google:google.members[0]};
+  },(old,result)=>({...old,phase:'ready',preview:result,approved:false,notice:'Review the current source records before saving.'}),
+    old=>({...old,phase:'idle',prepared:null,preview:null,approved:false,notice:'The pair could not be safely reviewed. Check the local reference and try again.'}));
+  const sendAttempt = (attempt, wasUncertain = false) => run('saving',async()=>{
+    const data=await request(base,'POST',attempt);
+    if(data?.capability!=='photo-link-save-v1' || data.id!==attempt.link.id
+      || !['created','existing'].includes(data.status) || !uuid(data.revision)) throw new Error('Unconfirmed link.');
+    return data;
+  },(old,result)=>({...old,phase:'saved',attempt:null,preview:null,approved:false,links:null,
+    notice:result.status==='existing'?'The identical link is present; its writer is not established.':'Link saved.'}),
+    (old,error)=>!wasUncertain && error?.status===409 && ['conflict','duplicate','full','source-changed'].includes(error?.payload?.code)
+      ? {...old,phase:'idle',attempt:null,preview:null,prepared:null,approved:false,
+        notice:'The sources or link list changed. Check and review the pair again.'}
+      : {...old,phase:'save-uncertain',attempt,notice:'Link save was not confirmed and may have completed. Check saved links before doing anything else.'}, {attempt});
+  const save = () => {
+    if(!preview || !state.approved || !prepared) return;
+    const id=createPhotoLinkId(globalThis.crypto);
+    if(!uuid(id)) {setState(old=>({...old,notice:'A secure link ID could not be created. No link was saved.'}));return;}
+    const attempt={link:{id,local:prepared.reference,google:preview.google,
+      sourcePairFingerprint:preview.sourcePairFingerprint},expected:preview.revision,
+      localExpected:preview.localExpected,googleExpected:preview.googleExpected};
+    return sendAttempt(attempt);
+  };
+  const showLinks = () => {
+    if(pending.current) return;
+    setPage(0);
+    const previous=phase;
+    return run('listing',async()=>{const data=await request(base);if(!validList(data))throw new Error('Invalid link list.');return data;},
+      (old,data)=>applyPhotoLinkList(old,data,previous),
+      old=>({...old,links:null,sourceStatuses:{},removeId:previous==='unlink-uncertain'?old.removeId:null,unlinkVerified:false,
+        phase:uncertain?previous:previous==='saved'?'saved':old.preview?'ready':old.prepared?'local-ready':'idle',
+        notice:uncertain?'Saved links could not be read. The earlier change is still unconfirmed and may have completed.'
+          :'Saved links could not be read. No change was made.'}),
+      {sourceStatuses:{},...(previous!=='unlink-uncertain' ? {removeId:null,unlinkVerified:false} : {})});
+  };
+  const checkStatus = id => {
+    const previous=phase, previousNotice=notice, sourceStatuses={...state.sourceStatuses};
+    delete sourceStatuses[id];
+    return run('listing',async()=>{
+      const data=await request(base+'/'+encodeURIComponent(id)+'/status');
+      if(data?.capability!=='photo-link-status-v1' || data.id!==id || !['observed','needs-review'].includes(data.status)
+        || (data.descriptions!==null && !validDescriptions(data.descriptions))
+        || (data.status==='observed' && !data.descriptions)) throw new Error('Invalid source status.');
+      return {status:data.status,descriptions:data.descriptions};
+    },(old,status)=>({...old,phase:previous,notice:previousNotice,sourceStatuses:{...old.sourceStatuses,[id]:status}}),
+    old=>({...old,phase:previous,notice:[previousNotice,'Source status could not be checked. No link was changed.'].filter(Boolean).join(' ')}),
+    {sourceStatuses});
+  };
+  const unlink = () => {
+    const id=state.removeId, expected=state.revision, observed=state.sourceStatuses[id];
+    if(!uuid(id) || (!(observed?.status==='observed' && validDescriptions(observed.descriptions)) && !state.unlinkVerified)) return;
+    return run('removing',async()=>{
+      const data=await request(base+'/'+encodeURIComponent(id),'DELETE',{expected});
+      if(data?.capability!=='photo-link-remove-v1' || data.id!==id || !['removed','missing'].includes(data.status)
+        || !uuid(data.revision)) throw new Error('Unconfirmed unlink.');
+      return data;
+    },old=>({...old,phase:old.prepared?'local-ready':'idle',preview:null,approved:false,links:null,removeId:null,unlinkVerified:false,notice:'Link removed.'}),
+      (old,error)=>error?.status===409 && error?.payload?.code==='conflict' ? {...old,phase:'idle',links:null,removeId:null,notice:'The link list changed. Show saved links again.'}
+        : {...old,phase:'unlink-uncertain',notice:'Link removal was not confirmed and may have completed. Check saved links.'});
+  };
+  const dismiss = () => applyImmediately(old=>dismissPhotoLinkUncertainty(old,pending.current));
+  const changeReview = action => applyImmediately(old=>changePhotoLinkReview(old,action,pending.current));
+  const currentPage=Math.min(page,Math.max(0,Math.ceil((links?.length ?? 0)/20)-1));
+  const visible=links?.slice(currentPage*20,currentPage*20+20) ?? [];
+  return <details className="gallery-photo-links">
+    <summary>Photo links</summary>
+    <p>Choose one local and one retained Google observation in their inspectors. A link is your assertion, not proof of identity. It does not copy notes or ratings, protect media from cleanup, or confirm provider access.</p>
+    <p>Local: {draft.local ? `${draft.local.title} · ${draft.local.pool}` : 'Not selected'}{draft.local && <button type="button" disabled={busy||uncertain} onClick={()=>change({type:'remove',source:'local'})}>Remove local choice</button>}</p>
+    <p>Google: {draft.google ? draft.google.title : 'Not selected'}{draft.google && <button type="button" disabled={busy||uncertain} onClick={()=>change({type:'remove',source:'google'})}>Remove Google choice</button>}</p>
+    {draft.local && draft.google && !prepared && !busy && !['save-uncertain','unlink-uncertain'].includes(phase)
+      && <button type="button" onClick={checkLocal}>Check local reference</button>}
+    {phase==='needs-local' && <p>A reference may be added to the local photo even if you never save the link. Ambiguous or unsupported photos are refused. <button type="button" onClick={prepareLocal}>Prepare local reference</button></p>}
+    {prepared && draft.google && !preview && !busy && !uncertain && <button type="button" onClick={review}>Review pair</button>}
+    {preview && phase==='ready' && <section aria-label="Review photo link">
+      <p>Current local record: {preview.descriptions.local.title} · {preview.descriptions.local.pool}. Current Google record: {preview.descriptions.google.title}.</p>
+      <p>These labels may have changed since selection and do not prove that the photos are the same. Review the source photos before confirming.</p>
+      <label><input type="checkbox" checked={state.approved} onChange={event=>{const approved=event.target.checked;applyImmediately(old=>old.phase==='ready'?{...old,approved}:old);}} /> I identify these observations as the same photo</label>
+      <button type="button" disabled={!state.approved} onClick={save}>Save link</button>
+    </section>}
+    {notice && <p role={uncertain?'alert':'status'}>{notice}</p>}
+    {phase==='save-uncertain' && state.attempt && <button type="button" onClick={()=>sendAttempt(state.attempt,true)}>Retry identical save</button>}
+    {uncertain && <button type="button" disabled={busy} onClick={dismiss}>Dismiss uncertainty after review</button>}
+    <h4 ref={listHeading} tabIndex={-1}>Saved photo links</h4>
+    <p>Source reference IDs identify records, not confirmed photos. Earlier links may need review or have unavailable sources.</p>
+    <button type="button" disabled={busy} onClick={showLinks}>{uncertain?'Check saved links':'Show saved links'}</button>
+    {links && <><p>{links.length} saved link{links.length===1?'':'s'}.</p>
+      <ol aria-label="Saved photo links">{visible.map(item=><li key={item.id}>
+        <p>Local reference: <code>{item.local.id}</code><br />Google reference: <code>{item.google.id}</code></p>
+        <button type="button" disabled={busy} onClick={()=>checkStatus(item.id)}>Check source status</button>
+        {state.sourceStatuses[item.id] && <><p role="status">{state.sourceStatuses[item.id].status==='needs-review'
+          ? 'Needs review: a source changed or is unavailable.'
+          : 'Sources observed at the last check; this does not prove photo or account identity.'}</p>
+          {state.sourceStatuses[item.id].descriptions && <p>Current local record: {state.sourceStatuses[item.id].descriptions.local.title} · {state.sourceStatuses[item.id].descriptions.local.pool}. Current Google record: {state.sourceStatuses[item.id].descriptions.google.title}.</p>}</>}
+        <button type="button" disabled={busy||uncertain} onClick={()=>changeReview({type:'open',id:item.id,revision:state.revision})}>Review unlink</button>
+        {state.removeId===item.id && !uncertain && <div><p>Remove this link only? Photo records, notes and ratings stay unchanged.</p>
+          {state.sourceStatuses[item.id]?.descriptions && <p>Last checked local: {state.sourceStatuses[item.id].descriptions.local.title} · {state.sourceStatuses[item.id].descriptions.local.pool}. Google: {state.sourceStatuses[item.id].descriptions.google.title}.</p>}
+          {!(state.sourceStatuses[item.id]?.status==='observed' && state.sourceStatuses[item.id]?.descriptions) && <label><input type="checkbox" checked={state.unlinkVerified} onChange={event=>changeReview({type:'verify',id:item.id,revision:state.revision,value:event.target.checked})} /> I verified these exact source reference IDs</label>}
+          <button type="button" disabled={busy || (!(state.sourceStatuses[item.id]?.status==='observed' && state.sourceStatuses[item.id]?.descriptions) && !state.unlinkVerified)} onClick={unlink}>Confirm unlink</button>
+          <button type="button" disabled={busy} onClick={()=>changeReview({type:'cancel',id:item.id,revision:state.revision})}>Cancel unlink</button></div>}
+      </li>)}</ol>
+      <nav aria-label="Saved link pages"><button type="button" disabled={busy||currentPage<=0} onClick={()=>{if(!pending.current)setPage(currentPage-1);}}>Previous links</button>
+        <button type="button" disabled={busy||(currentPage+1)*20>=links.length} onClick={()=>{if(!pending.current)setPage(currentPage+1);}}>Next links</button></nav>
+    </>}
+  </details>;
+}
