@@ -451,7 +451,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
       inspectorHistory.current = null;
     };
   }, []);
-  const changeContext = patch => { changeQuickUrl(null); loadGallery({ ...patch, page: 1, expand: undefined }); };
+  const changeContext = (patch, focus = true) => { changeQuickUrl(null); loadGallery({ ...patch, page: 1, expand: undefined }, false, focus); };
   const inspectorClosing = inspectorHistory.current === 'closing';
   const unavailable = ['unknown', 'unavailable'].includes(page?.status);
   const inspectorLabel = inspectorClosing ? 'Returning to Gallery'
@@ -578,12 +578,14 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
       <form onSubmit={event => { event.preventDefault(); changeContext({ q: draftQuery }); }}>
         <label>Search images<input type="search" placeholder={request.privateCommentSearch ? 'Private comments' : request.privateCrawlSearch ? 'Recorded crawl query' : 'Title, author, pool or source'} maxLength={200} value={draftQuery} onChange={event => setDraftQuery(event.target.value)} /></label>
         <button type="submit" aria-label="Search images">Search</button>
-        <label className="gallery-search-option"><input type="checkbox" checked={request.privateCommentSearch} onChange={event => {
-          setDraftQuery(''); changeContext({q:'', privateCommentSearch:event.target.checked, privateCrawlSearch:false});
-        }} />Search private comments</label>
-        <label className="gallery-search-option"><input type="checkbox" checked={request.privateCrawlSearch} onChange={event => {
-          setDraftQuery(''); changeContext({q:'', privateCrawlSearch:event.target.checked, privateCommentSearch:false});
-        }} />Search recorded crawl queries</label>
+        <div className="gallery-search-options">
+          <label className="gallery-search-option"><input type="checkbox" checked={request.privateCommentSearch} onChange={event => {
+            setDraftQuery(''); changeContext({q:'', privateCommentSearch:event.target.checked, privateCrawlSearch:false}, false);
+          }} />Search private comments</label>
+          <label className="gallery-search-option"><input type="checkbox" checked={request.privateCrawlSearch} onChange={event => {
+            setDraftQuery(''); changeContext({q:'', privateCrawlSearch:event.target.checked, privateCommentSearch:false}, false);
+          }} />Search recorded crawl queries</label>
+        </div>
       </form>
     </div>
     {!busy && inventoryUnavailable && !page.scope.startsWith('manual:') && <p role="alert">{inventoryMessage}</p>}
