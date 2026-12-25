@@ -160,3 +160,55 @@ test('overlapping setting observations retain uncertainty and supersede only ear
   const inOrder=finishStatePatchObservation(c,1);
   assert.deepEqual(inOrder.map(({id,overlapped,superseded})=>[id,overlapped,superseded]),[[2,false,false],[3,true,false]]);
 });
+
+
+test('navigation receipts require JSON success and respect an aborted signal without replay', async t => {
+  const {nextPhoto,prevPhoto}=await import('./src/api/luminaClient.js');
+  const oldWindow=globalThis.window,oldFetch=globalThis.fetch;
+  t.after(()=>{globalThis.window=oldWindow;globalThis.fetch=oldFetch;});
+  globalThis.window={location:{port:'5000',protocol:'http:',hostname:'localhost',origin:'http://localhost:5000'}};
+  const calls=[];
+  const respond=(value,contentType='application/json')=>async (url,options)=>{
+    calls.push([new URL(url).pathname,options.method,options.redirect]);
+    return {ok:true,status:200,headers:{get:()=>contentType},json:async()=>{
+      if (value instanceof Error) throw value;
+      return value;
+    }};
+  };
+  for (const action of [nextPhoto,prevPhoto]) {
+    for (const reply of [new Error('interrupted JSON'),{},null,{success:false},{success:'true'}]) {
+      globalThis.fetch=respond(reply); await assert.rejects(action());
+    }
+    globalThis.fetch=respond({success:true},'text/html'); await assert.rejects(action());
+    globalThis.fetch=respond({success:true,activePhoto:null});
+    assert.deepEqual(await action(),{success:true,activePhoto:null});
+  }
+  const controller=new AbortController();
+  globalThis.fetch=async (url,options)=>{
+    calls.push([new URL(url).pathname,options.method,options.redirect]);
+    return {ok:true,status:200,headers:{get:()=> 'application/json'},json:async()=>{
+      controller.abort(new Error('synthetic deadline'));
+      return {success:true};
+    }};
+  };
+  await assert.rejects(nextPhoto({signal:controller.signal}),/synthetic deadline/);
+  assert.equal(calls.length,15,'each explicit attempt makes one request');
+  assert.ok(calls.every(([,method,redirect])=>method==='POST' && redirect==='error'));
+  assert.equal(calls.filter(([path])=>path==='/api/photos/next').length,8);
+  assert.equal(calls.filter(([path])=>path==='/api/photos/prev').length,7);
+});
+
+
+test('other JSON requests retain their existing redirect default', async t => {
+  const {patchState}=await import('./src/api/luminaClient.js');
+  const oldWindow=globalThis.window,oldFetch=globalThis.fetch;
+  t.after(()=>{globalThis.window=oldWindow;globalThis.fetch=oldFetch;});
+  globalThis.window={location:{port:'5000',protocol:'http:',hostname:'localhost',origin:'http://localhost:5000'}};
+  let options;
+  globalThis.fetch=async (_url,request)=>{
+    options=request;
+    return {ok:true,status:200,headers:{get:()=> 'application/json'},json:async()=>({success:true})};
+  };
+  await patchState({theme:'fixture'});
+  assert.equal(Object.hasOwn(options,'redirect'),false);
+});
