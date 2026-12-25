@@ -3,6 +3,8 @@ import { useLayoutEffect, useId, useRef, useState } from 'react';
 import { getPhotoCuration, setPhotoCuration, getPhotoOccurrences, setPhotoOccurrence } from '../../api/luminaClient.js';
 import { canRetainCuration, curationSavedValue, findCurationEntry, readCurationResult, updateCurationEntries, CURATION_DRAFT_LIMIT, curationBusy, curationReady, canReconcileCuration, canCancelCuration } from '../../state/permanentGallery.js';
 
+const UNSAVED_CURATION='Unsaved curation';
+
 // ponytail: the same rating domain serves individual, quick and full curation.
 const ScoreOptions = ({ unchanged }) => <>
   <option value="unchanged">{unchanged}</option><option value="null">Unrated</option>
@@ -149,12 +151,16 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
   const value=field=>entry&&Object.hasOwn(entry.draft,field)?String(entry.draft[field]):curationSavedValue(saved,field);
   const status=blocked?`Curation draft limit ${CURATION_DRAFT_LIMIT} reached. Save or cancel a retained draft.`
     : saving?'Saving curation…':(entry?.status==='loading'||entry?.request!==undefined)?'Loading saved curation…':entry?.uncertain?'Curation not confirmed':entry?.latest?'Curation conflict · draft retained'
-      :entry?.error?'Curation not confirmed':dirty?'Unsaved curation':saved?.editable?'Curation saved locally':saved?.reason??'';
+      :entry?.error?'Curation not confirmed':dirty?UNSAVED_CURATION:saved?.editable?'Curation saved locally':saved?.reason??'';
   if (quickGallery) {
     const otherDraft=Boolean(entry && Object.keys(entry.draft).some(field=>field!=='rating')
       || entry?.occurrence?.dirty || entry?.occurrence?.uncertain || entry?.occurrence?.busy);
     const quickEditable=editable && !otherDraft, quickRetry=retryOriginal && !otherDraft;
     const ratingDraft=Boolean(entry && Object.hasOwn(entry.draft,'rating'));
+    const draftScore=entry?.draft.rating;
+    const quickStatus=ratingDraft && status===UNSAVED_CURATION
+      ? `${status}. Draft score: ${draftScore ?? 'unrated'}.${draftScore === 1 ? ' If saved, score 1 bans playback.' : ''}`
+      : status;
     const quickDisabled=busy||(!quickEditable&&!quickRetry)||!ratingDraft;
     const quickLabel=quickRetry ? 'Retry save' : 'Save';
     const observation=entry?.latest ?? saved;
@@ -172,7 +178,7 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
         </button>
       </div>}
       {saved?.editable && !unavailable && <small>{saved.owner === 'google' ? 'Saved in Lumina’s Google cache' : 'All matching local copies'} · 1 bans playback. A score alone does not prevent Lumina’s routine age and size cleanup; open the image and save it as Permanent to protect it.</small>}
-      <div role="status" aria-live="polite" className="photo-comment-status">{unavailable && status === unavailable.reason ? '' : status}</div>
+      <div role="status" aria-live="polite" className="photo-comment-status">{unavailable && status === unavailable.reason ? '' : quickStatus}</div>
       {unavailable&&<p role="alert">{unavailable.reason || 'This photo is read-only in quick rating.'}</p>}
       {otherDraft&&<p role="alert">Other edits are retained in the inspector; review them before a quick save.</p>}
       {(unavailable||otherDraft||entry?.latest||entry?.uncertain||entry?.error||blocked)&&<button type="button" className="remote-btn" onClick={onReview}>Review in inspector</button>}

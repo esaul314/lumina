@@ -58,6 +58,19 @@ Run the isolated `LUMINA_TEST_ONLY_MANUAL_CATALOG_DEADLINE=1` and
 synthetic responses and native timeout signals; they are not real-network or
 physical-client tests.
 
+## Quick Gallery rating draft feedback
+
+The compact rating editor includes the current draft score in its existing polite
+status. An unrated draft is named explicitly; score 1 warns that saving it bans
+playback. This is draft feedback, not a save confirmation or an automatic write.
+Polite announcements can be coalesced by assistive technology.
+
+Run `LUMINA_TEST_ONLY_QUICK_RATING_DRAFT_FEEDBACK=1 node test_slideshow.js` and
+`LUMINA_TEST_ONLY_GALLERY_QUICK_RATING=1 node test_slideshow.js` against the
+intended frontend build. The synthetic journeys cover draft changes, no write
+before Save, conflicts and deliberate retry; they are not physical-device or
+screen-reader compatibility tests.
+
 ## Gallery selected-source cue
 
 A temporary selection retains its original source observation. Permanent and
