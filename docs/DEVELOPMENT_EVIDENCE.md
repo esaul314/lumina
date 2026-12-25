@@ -161,6 +161,13 @@ different observed photo without that selection precondition. The guard does not
 order socket/REST snapshots, cover comments, fence independent writers, or detect
 secondary-photo A→B→A when the primary revision does not change.
 
+The Rating Deck crop debounce belongs to the mounted Remote, so switching its
+internal tabs no longer cancels the latest pending crop. Leaving Remote cancels
+an unsent timer; an already-sent request may still complete, and reloading can
+interrupt work. The `LUMINA_TEST_ONLY_DECK_CROP_HANDOFF=1` synthetic browser
+journey checks coalescing, tab-switch delivery, failure/retry and Remote exit; it
+is not an independent-writer or physical-client guarantee.
+
 If Remote receives a photo hint without its full snapshot, it pauses guarded
 current-photo controls (not comments or off-screen Rating Deck edits) and requests
 the existing public snapshot once on the same socket. It does not disconnect an

@@ -5350,6 +5350,46 @@ async function runGeneralRangeAccessibility(browser) {
   console.log('PASS: General range controls preserve exact bounds, actions and conditional visibility');
 }
 
+async function runDeckCropHandoff(browser) {
+  for (const scenario of ['stay','switch','failure','leave-remote']) {
+    console.log('STEP crop handoff '+scenario);
+    await withFixture(browser,async({page,fixture})=>{
+      const remote=await page.context().newPage(),patches=[];
+      remote.on('request',request=>{if(new URL(request.url()).pathname==='/api/photos' && request.method()==='PATCH') patches.push(request.postDataJSON());});
+      try {
+        if(scenario==='failure') await remote.route('**/api/photos',route=>route.request().method()==='PATCH'
+          ? route.fulfill({status:503,body:'synthetic unavailable'}) : route.continue());
+        await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+        const deck=remote.locator('.image-feeds-rating');await expect(deck.locator('.image-feeds-rating-preview')).toContainText('p1');
+        const selected=fixture.state.photosList.find(photo=>photo.title==='p1').url;
+        const read=()=>fixture.readPersisted().feeds.Fixture.find(photo=>photo.url===selected).cropPercent;
+        const before=read(),crop=deck.getByRole('slider',{name:'Photo crop/zoom (Rating Deck)',exact:true});
+        await expect(crop).toBeVisible();await crop.fill('63');await crop.dispatchEvent('input');
+        await crop.fill('67');await crop.dispatchEvent('input');await expect(crop).toHaveValue('67');
+        assert.equal(patches.length,0,'both changes remain inside the debounce window');
+        if(scenario==='switch'||scenario==='failure') {
+          await remote.getByRole('button',{name:'Direct Control',exact:true}).click();await expect(deck).toHaveCount(0);
+        } else if(scenario==='leave-remote') {
+          await remote.getByRole('button',{name:/Switch to TV View/}).click();await expect(remote.locator('.lumina-remote-container')).toHaveCount(0);
+        }
+        await remote.waitForTimeout(100);await remote.clock.runFor(40);
+        if(scenario==='leave-remote') {
+          await remote.waitForTimeout(300);assert.equal(patches.length,0,'leaving Remote cancels the unsent timer');assert.equal(read(),before);
+        } else if(scenario==='failure') {
+          const retry=remote.getByRole('button',{name:'Retry photo crop save',exact:true});await expect(retry).toBeVisible();
+          await remote.waitForTimeout(200);assert.equal(patches.length,1,'failure does not replay automatically');assert.equal(read(),before);
+          await remote.unroute('**/api/photos');await retry.click();await expect.poll(read).toBe(67);assert.equal(patches.length,2);
+        } else {
+          await expect.poll(read).toBe(67);
+          assert.equal(patches.length,1,'only the latest crop is sent');
+          assert.equal(patches[0].url,selected);assert.equal(patches[0].cropPercent,67);
+        }
+      } finally {await remote.close();}
+    },portraitPhotos().filter(photo=>!photo.url.includes('broken')),{actualStateRoute:true});
+  }
+  console.log('PASS: Rating Deck crop survives tab switch, coalesces, reports failure and cancels on Remote exit');
+}
+
 async function runDeckPhotoControlAccessibility(browser) {
   await withFixture(browser, async ({page,fixture}) => {
     const remote=await page.context().newPage(), patches=[];
@@ -18966,6 +19006,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_REMOTE_SETTINGS_RECEIPT==='1'){await runRemoteSettingsReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_LOST_SETTINGS_SYNC==='1'){await runLostSettingsSync(browser);await runRemoteSettingsReceiptOrdering(browser);await runRemoteScreenReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GENERAL_RANGE==='1'){await runGeneralRangeAccessibility(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_DECK_CROP_HANDOFF==='1'){await runDeckCropHandoff(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DECK_PHOTO_ACCESS==='1'){await runDeckPhotoControlAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MOOD_CHOICE==='1'){await runMoodChoiceAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DIRECT_COMMENT_SYNC === '1') { await runDirectCommentPending(browser); return; }
