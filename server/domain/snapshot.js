@@ -56,6 +56,7 @@ const { GOOGLE_SOURCE_UNDO } = require('./googleSourceReview.js');
  * @property {boolean} [browserRunning]
  * @property {boolean} [manualOverride]
  * @property {boolean} [collectionLoadFailed]
+ * @property {boolean} [collectionWriteUncertain]
  * @property {Record<string, unknown>} [weather]
  * @property {CollectionsState} [externalCollections]
  */
@@ -153,6 +154,7 @@ function buildDomainState(legacyState, collections, runtimeOverrides = {}) {
       browserRunning: Boolean(runtimeOverrides.browserRunning),
       manualOverride: Boolean(runtimeOverrides.manualOverride),
       collectionLoadFailed: Boolean(runtimeOverrides.collectionLoadFailed),
+      collectionWriteUncertain: Boolean(runtimeOverrides.collectionWriteUncertain),
       newsSentiment: { ...(legacyState.newsSentiment || {}) },
       physicalWeather: { ...(legacyState.physicalWeather || {}) },
       weather: runtimeOverrides.weather ? { ...runtimeOverrides.weather } : null

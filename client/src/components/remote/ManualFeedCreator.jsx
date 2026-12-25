@@ -3,6 +3,8 @@ import { galleryObservationSourceLabel } from '../../state/permanentGallery.js';
 import { formatCacheSummary, formatReferenceSummary, readReferenceSummary, validStoredReferences, manualFeedRetryKey, encodeManualFeedRetry, decodeManualFeedRetry, nextBatchAdditionUndo, parseManualPreviewRevision } from '../../state/manualFeedSummary.js';
 
 const endpoint = '/api/admin/manual-feeds';
+const localReferenceRestartMessage = 'A local photo reference may have been saved, but could not be confirmed. Local collection saves are paused. Preserve drafts, check storage, and restart Lumina before reviewing again.';
+const localReferenceFailure = error => error?.code === 'local-reference-restart-required' ? localReferenceRestartMessage : null;
 const selectionKey = items => JSON.stringify(items.map(({ observedScopeId, url }) => [observedScopeId, url]));
 const referenceKey = reference => JSON.stringify([reference.source,reference.id]);
 const validMembers = (members, count) => Array.isArray(members) && members.length === count
@@ -23,7 +25,13 @@ const request = async (path, options = {}) => {
   const read = options.method === undefined || options.method === 'GET';
   const response = await fetch(path, { cache:'no-store', ...options,
     ...(read ? {signal:boundedReadSignal(options.signal)} : {}) });
-  if (!response.ok) throw new Error('Request unconfirmed.');
+  if (!response.ok) {
+    if (path === endpoint + '/prepare-local-selection' && response.status === 503
+      && response.headers?.get('X-Lumina-Local-Reference') === 'restart-required') {
+      throw Object.assign(new Error(localReferenceRestartMessage), {code:'local-reference-restart-required'});
+    }
+    throw new Error('Request unconfirmed.');
+  }
   return response.json();
 };
 
@@ -38,6 +46,8 @@ const readFeedControl = async (id, signal) => {
 
 // ponytail: keep preview failure choices separate from the effectful preparation.
 const previewFailureMessage = (error, current, preparesLocal, duplicate, mixed) => {
+  const recovery = localReferenceFailure(error);
+  if (recovery) return recovery;
   if (error?.code === 'source-changed') return error.message;
   if (!current) return `Selection changed. Review it and preview again.${preparesLocal ? ' Some photo references may already have been saved.' : ''}`;
   if (!duplicate && preparesLocal) return 'Local preparation or preview was not confirmed. Check the photos before retrying; some photo references may already have been saved.'
@@ -299,11 +309,11 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       setMembershipReview({mode, key, selectionGeneration, revision:control.revision, members, removedEntries,
         other:selectedMembers.length - members.length, total, sourceExpected:prepared?.sourceExpected,
         localChoice:choiceState,manualSources,sourceConfirmed:false});
-    } catch { setStatus(localEligible && mode === 'add'
+    } catch (error) { setStatus(localReferenceFailure(error) ?? (localEligible && mode === 'add'
       ? 'Local preparation or review was not confirmed. Its reference may already have been saved; refresh and review before trying again.'
       : localEligible && (mode === 'remove' || mode === 'move')
         ? 'Could not review this local photo. It must already have a saved reference; refresh and try again.'
-        : 'Could not review this selection. Refresh the feed and try again.'); }
+        : 'Could not review this selection. Refresh the feed and try again.')); }
   });
   const addSelectedBatch = async review => {
     const controller = new AbortController(), present = new Set(review.present);
@@ -354,10 +364,10 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
       if (!stopped && lastAddition) setLastUndo(lastAddition);
       setStatus(stopped ? `${added} confirmed added, ${skipped} already in this feed. Remaining photos, if any, were not attempted. Refresh and review again; references may have been saved.`
         : `${added} added, ${skipped} already in this feed. Original photos are unchanged.`);
-    } catch {
+    } catch (error) {
       if (stage === 'adding') mark(currentIndex,'unconfirmed');
       else if (stage === 'preparing') mark(currentIndex,notAdded(currentIndex));
-      setStatus(`${added} confirmed added, ${skipped} already in this feed. ${stage === 'adding' ? 'The current photo may have been added. ' : ''}Remaining photos, if any, were not attempted. Refresh and review again; references may have been saved.`);
+      setStatus(`${added} confirmed added, ${skipped} already in this feed. ${stage === 'adding' ? 'The current photo may have been added. ' : ''}Remaining photos, if any, were not attempted. ${localReferenceFailure(error) ?? 'Refresh and review again; references may have been saved.'}`);
     } finally {
       batchAbort.current = null; setMembershipReview(null); void refresh();
     }
@@ -585,9 +595,9 @@ function ManualFeedControl({ feed, selected, onPlay, onStop, fallbackCategory, o
         total:current.count,replacement,title:items[0].title,
         ...(occurrence ? {localRow:{pool:items[0].observedScopeId.slice(6),position:occurrence.index + 1}} : {}),
         ...(local ? {sourceExpected:prepared.sourceExpected} : {observation:{scope:items[0].observedScopeId,url:items[0].url}})});
-    } catch {
-      setStatus(local ? 'Replacement review not confirmed. A photo reference may already have been saved; refresh and review before trying again.'
-        : 'Replacement review not confirmed. Refresh and review before trying again.');
+    } catch (error) {
+      setStatus(localReferenceFailure(error) ?? (local ? 'Replacement review not confirmed. A photo reference may already have been saved; refresh and review before trying again.'
+        : 'Replacement review not confirmed. Refresh and review before trying again.'));
     }
   });
   const replaceMissing = () => perform(async () => {

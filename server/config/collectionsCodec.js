@@ -11,6 +11,11 @@ const { readPhotoComments } = require('../domain/photoComments.js');
 const { normalizePoolPolicy } = require('../domain/poolRetention.js');
 const { readBoundedRegularFile } = require('../utils/readBoundedRegularFile.js');
 
+const LOCAL_REFERENCE_WRITE_UNCONFIRMED = 'LOCAL_REFERENCE_WRITE_UNCONFIRMED';
+/** @param {unknown} error */
+const isUnconfirmedReferenceWrite = error => Boolean(error && typeof error === 'object'
+  && 'code' in error && error.code === LOCAL_REFERENCE_WRITE_UNCONFIRMED);
+
 /** Persisted photo metadata stays open to source-specific fields. */
 /** @typedef {Record<string, unknown>} PersistedPhoto */
 
@@ -963,7 +968,7 @@ function assignLocalReference(options, request) {
   try { if (!require('node:util').isDeepStrictEqual(JSON.parse(updated),expected)) throw new Error('Mismatch'); }
   catch { throw new Error('Reference assignment could not be safely serialized.'); }
   try { writeCollectionsFile(options.jsonPath,updated,options.fsImpl ?? fs); }
-  catch { throw new Error('Reference assignment not confirmed. Reload and review.'); }
+  catch { throw Object.assign(new Error('Reference assignment not confirmed. Reload and review.'), {code:LOCAL_REFERENCE_WRITE_UNCONFIRMED}); }
   return {status:'assigned',collections};
 }
 
@@ -1020,9 +1025,16 @@ function prepareLocalReference(options, selection) {
       savedExpected:observeSavedDocument(raw)};
     let result;
     try { result = assignLocalReference({...options,referenceInventory},request); }
-    catch {
+    catch (firstError) {
       // The same observation and ID may reconcile a rename whose acknowledgement was lost.
-      result = assignLocalReference({...options,referenceInventory},request);
+      try { result = assignLocalReference({...options,referenceInventory},request); }
+      catch (secondError) {
+        if (isUnconfirmedReferenceWrite(firstError) || isUnconfirmedReferenceWrite(secondError)) {
+          return {status:'unconfirmed'};
+        }
+        throw secondError;
+      }
+      if (!result && isUnconfirmedReferenceWrite(firstError)) return {status:'unconfirmed'};
     }
     return result ? {...result,reference:{source:'local',id:request.id}} : null;
   });
