@@ -1,0 +1,103 @@
+// Real application composition with a disposable root, lock and cache; no live data or provider.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { compileFunction } = require('node:vm');
+const { createRequire } = require('node:module');
+
+const appPath = path.join(__dirname, 'app.js');
+const local = {source:'local', id:'00000000-0000-4000-8000-000000000101'};
+const google = {source:'google', id:'synthetic-google'};
+const linkId = '00000000-0000-4000-8000-000000000202';
+
+test('assembled owner reviews, links and unlinks without changing notes or sources', {timeout:20000}, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'lumina-link-app-'));
+  const serverDir = path.join(root,'server'), ownerDir = path.join(root,'owner');
+  fs.mkdirSync(serverDir);fs.mkdirSync(ownerDir,{mode:0o700});
+  const jsonPath = path.join(root,'curated_collections.json'), cache = path.join(ownerDir,'google.json');
+  const sourceUrl = 'https://fixture.invalid/local.jpg';
+  const defaults = Object.fromEntries(['Scenic Nature','Cosmic Space','Abstract Art','Liminal Spaces','AI Creations']
+    .map((pool,index)=>[pool,[{url:`https://fixture.invalid/seed-${index}`,title:`Fixture ${index}`}]]));
+  const initial = {feeds:{...defaults,A:[{url:sourceUrl,title:'Fixture',rating:6,localReferenceId:local.id}]},
+    privatePhotoComments:{version:1,entries:{['url:'+sourceUrl]:'PRIVATE-NOTE'}}};
+  fs.writeFileSync(jsonPath,JSON.stringify(initial));
+  fs.writeFileSync(cache,JSON.stringify([{id:google.id,googlePickerSessionId:'PRIVATE-SESSION'}]));
+  const envKeys = ['NODE_ENV','LUMINA_WRITER_LOCK_FILE','LUMINA_MANUAL_FEEDS_DIR','LUMINA_GOOGLE_PHOTOS_CACHE_PATH','LUMINA_REQUIRE_MANUAL_OWNER'];
+  const previous = Object.fromEntries(envKeys.map(key=>[key,process.env[key]]));
+  process.env.NODE_ENV = 'test';
+  process.env.LUMINA_WRITER_LOCK_FILE = path.join(ownerDir,'owner.lock');
+  process.env.LUMINA_MANUAL_FEEDS_DIR = path.join(ownerDir,'manual');
+  process.env.LUMINA_GOOGLE_PHOTOS_CACHE_PATH = cache;
+  delete process.env.LUMINA_REQUIRE_MANUAL_OWNER;
+  const nativeFetch = global.fetch;let origin = '', providerCalls = 0, app;
+  global.fetch = (url,options) => {
+    if (String(url).startsWith(origin+'/')) return nativeFetch(url,options);
+    providerCalls++;throw new Error('Unexpected external request');
+  };
+  t.after(async()=>{
+    global.fetch = nativeFetch;
+    if (app?.server?.listening) await new Promise(resolve=>app.io.close(resolve));
+    for (const key of envKeys) previous[key] === undefined ? delete process.env[key] : process.env[key] = previous[key];
+    fs.rmSync(root,{recursive:true,force:true});
+  });
+  const actualRequire = createRequire(appPath), mod = {exports:{}};
+  const requireFixture = name => name === './services/system.js'
+    ? {getGnomeIdleTime:async()=>0,isAudioPlaying:async()=>false,isSessionInhibited:async()=>false,
+      launchChromiumKiosk:()=>{throw new Error('Unexpected display launch');},setCpuGovernor:async()=>{}}
+    : actualRequire(name);
+  compileFunction(fs.readFileSync(appPath,'utf8'),['module','require','__dirname'],{filename:appPath})(mod,requireFixture,serverDir);
+  app = mod.exports.createApplication();
+  await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));
+  origin = 'http://127.0.0.1:'+app.server.address().port;
+  const request = async (method,suffix='',body) => {
+    const response = await fetch(origin+'/api/admin/photo-links'+suffix,{method,headers:{Origin:origin,
+      ...(body === undefined ? {} : {'Content-Type':'application/json'})},
+      ...(body === undefined ? {} : {body:JSON.stringify(body)})});
+    const text=await response.text();
+    return {status:response.status,body:response.headers.get('content-type')?.includes('application/json') ? JSON.parse(text) : null,raw:text};
+  };
+  const empty=await request('GET');assert.equal(empty.status,200);assert.deepEqual(empty.body.links,[]);
+  const codec=actualRequire('./config/collectionsCodec.js');
+  const normalize=feeds=>Object.fromEntries(Object.entries(feeds).map(([pool,rows])=>[pool,app.tagPhotosWithKeywords(rows,pool==='Cosmic Space')]));
+  const options={jsonPath,collections:app.curatedCollections,normalizeFeeds:normalize};
+  const snapshot=codec.readPhotoCuration({...options,url:'__local_collection_check__'}).snapshot;
+  assert.deepEqual(codec.occurrenceRuntimeFeeds(app.curatedCollections,normalize),codec.occurrenceRuntimeFeeds(snapshot.feeds,normalize),'synthetic runtime and saved collections agree');
+  const cacheRows=actualRequire('./services/googlePhotos.js').getCachedMediaItemsForIdentity({requireUnambiguousDocument:true,preserveMembership:true,includeSourceAliases:true});
+  assert.ok(actualRequire('./domain/photoLinks.js').observePhotoLinkSources(local,google,{local:{status:'available',collections:app.curatedCollections},google:{status:'available',items:cacheRows}}),'both synthetic source references resolve');
+  const cleanLocal=fs.readFileSync(jsonPath,'utf8');
+  const idProperty=`"localReferenceId":"${local.id}"`;
+  const ambiguousLocal=cleanLocal.replace(idProperty,`"localReferenceId":"00000000-0000-4000-8000-000000000999",${idProperty}`);
+  assert.notEqual(ambiguousLocal,cleanLocal);assert.deepEqual(JSON.parse(ambiguousLocal),JSON.parse(cleanLocal));
+  fs.writeFileSync(jsonPath,ambiguousLocal);
+  assert.equal((await request('POST','/preview',{local,google})).status,409,'ambiguous raw local identity is unavailable');
+  assert.equal(fs.readFileSync(jsonPath,'utf8'),ambiguousLocal);fs.writeFileSync(jsonPath,cleanLocal);
+  const cleanCache=fs.readFileSync(cache,'utf8');
+  fs.writeFileSync(cache,JSON.stringify([{id:google.id,googlePickerSessionId:'PRIVATE-SESSION',url:'/api/google-photos/media/different-id'}]));
+  assert.equal((await request('POST','/preview',{local,google})).status,409,'conflicting raw Google alias is unavailable');
+  fs.writeFileSync(cache,cleanCache);
+  const preview=await request('POST','/preview',{local,google});assert.equal(preview.status,200);
+  assert.deepEqual(preview.body.descriptions,{local:{title:'Fixture',pool:'A'},google:{title:'Untitled photo'}});
+  const input={link:{id:linkId,local,google,sourcePairFingerprint:preview.body.sourcePairFingerprint},
+    expected:preview.body.revision,localExpected:preview.body.localExpected,googleExpected:preview.body.googleExpected};
+  const linked=await request('POST','',input);assert.equal(linked.status,201);assert.equal(linked.body.status,'created');
+  const saved=JSON.parse(fs.readFileSync(jsonPath));
+  assert.deepEqual(saved.feeds,initial.feeds);assert.deepEqual(saved.privatePhotoComments,initial.privatePhotoComments);
+  assert.doesNotMatch(JSON.stringify([preview.body,linked.body]),/PRIVATE-NOTE|PRIVATE-SESSION|fixture\.invalid/);
+  const status=await request('GET','/'+linkId+'/status');assert.equal(status.body.status,'observed');
+  assert.deepEqual(status.body.descriptions,{local:{title:'Fixture',pool:'A'},google:{title:'Untitled photo'}});
+  assert.doesNotMatch(JSON.stringify(status.body),/PRIVATE-NOTE|PRIVATE-SESSION|fixture\.invalid/);
+  fs.writeFileSync(cache,'[{"id":"synthetic-google","googlePickerSessionId":"old","googlePickerSessionId":"new"}]');
+  const unavailable=await request('POST','/preview',{local,google});assert.equal(unavailable.status,503);
+  assert.equal((await request('GET','/'+linkId+'/status')).body.status,'needs-review');
+  assert.equal((await request('GET')).body.links.length,1);
+  const beforeUnlink=fs.readFileSync(jsonPath,'utf8');
+  const ambiguousBeforeUnlink=beforeUnlink.replace(idProperty,`"localReferenceId":"00000000-0000-4000-8000-000000000999",${idProperty}`);
+  assert.notEqual(ambiguousBeforeUnlink,beforeUnlink);fs.writeFileSync(jsonPath,ambiguousBeforeUnlink);
+  const removed=await request('DELETE','/'+linkId,{expected:linked.body.revision});assert.equal(removed.status,200);
+  assert.ok(fs.readFileSync(jsonPath,'utf8').includes(`"localReferenceId":"00000000-0000-4000-8000-000000000999",${idProperty}`),'unlink preserves the ambiguous raw source');
+  const after=JSON.parse(fs.readFileSync(jsonPath));
+  assert.deepEqual(after.feeds,initial.feeds);assert.deepEqual(after.privatePhotoComments,initial.privatePhotoComments);
+  assert.deepEqual(after.privateObservationLinks.links,[]);assert.equal(providerCalls,0);
+});
