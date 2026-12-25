@@ -15,8 +15,14 @@ const isManualScope = scope => typeof scope === 'string' && scope.startsWith('ma
   && validId(scope.slice('manual:'.length));
 const validSelectionScope = scope => scope === 'google-cache' || isManualScope(scope);
 const isLocalScope = scope => typeof scope === 'string' && scope.startsWith('local:') && scope.length > 6;
+const boundedReadSignal = signal => {
+  const deadline = AbortSignal.timeout(15_000);
+  return signal ? AbortSignal.any([signal,deadline]) : deadline;
+};
 const request = async (path, options = {}) => {
-  const response = await fetch(path, { cache:'no-store', ...options });
+  const read = options.method === undefined || options.method === 'GET';
+  const response = await fetch(path, { cache:'no-store', ...options,
+    ...(read ? {signal:boundedReadSignal(options.signal)} : {}) });
   if (!response.ok) throw new Error('Request unconfirmed.');
   return response.json();
 };
@@ -802,8 +808,7 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
       ? {kind:'error',message:'Selection changed. Review the local rows again.'} : current);
   }, [key,active]);
   const readCatalog = async signal => {
-    const deadline = AbortSignal.timeout(15_000);
-    const response = await fetch(endpoint, { cache: 'no-store', signal:signal ? AbortSignal.any([signal,deadline]) : deadline });
+    const response = await fetch(endpoint, { cache: 'no-store', signal:boundedReadSignal(signal) });
     if (response.status === 404) return null; // Pilot not enabled on this server.
     if (!response.ok) throw new Error('Manual feeds unavailable.');
     const data = await response.json();

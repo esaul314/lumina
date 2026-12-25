@@ -17638,6 +17638,129 @@ async function runMalformedFrameRecovery(browser) {
   }
 }
 
+async function runManualFeedReadDeadlines(browser) {
+  const rows=[{id:'read-deadline-photo',url:'/api/google-photos/media/read-deadline-photo?w=2560&h=1440',
+    title:'Synthetic read photo',loved:true,rating:5}];
+  const fixture = await createFixture(landscapePhotos(),{manualFeeds:true,googlePhotos:rows});
+  const context = await browser.newContext(), held = [];
+  try {
+    await context.route('**/*',route=>new URL(route.request().url()).origin === fixture.url
+      ? route.continue() : route.abort());
+    const remote = await context.newPage();
+    try {
+      await remote.setViewportSize({width:320,height:800});
+      await remote.addInitScript(()=>{
+        const nativeFetch = window.fetch;
+        window.__feedReadSignals = [];
+        window.fetch = function(input,options = {}) {
+          const url = new URL(typeof input === 'string' ? input : input.url,location.href);
+          if (url.pathname.startsWith('/api/admin/manual-feeds/')
+            || url.pathname === '/api/admin/photo-occurrence') {
+            const signal = options.signal, observation = {path:url.pathname,method:options.method ?? 'GET',signal,aborts:0};
+            signal?.addEventListener('abort',()=>{observation.aborts++;});
+            window.__feedReadSignals.push(observation);
+          }
+          return nativeFetch.call(this,input,options);
+        };
+      });
+      await remote.goto(fixture.url+'/?mode=remote');
+      const id = await remote.evaluate(async()=>{
+        const payload={requestId:crypto.randomUUID(),name:'Synthetic review feed',members:[{source:'google',id:'read-deadline-photo'}]};
+        const post=body=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+        const preview=await fetch('/api/admin/manual-feeds/preview',post(payload));
+        if(!preview.ok)throw Error('Synthetic preview failed');
+        const response=await fetch('/api/admin/manual-feeds',post({...payload,expected:(await preview.json()).revision}));
+        if(!response.ok)throw Error('Synthetic feed creation failed');
+        return (await response.json()).id;
+      });
+      const before=fixture.readRawPersistedFixture(),eventCount=fixture.events.length;
+      const members=fixture.manualDb.prepare('SELECT ordinal,source,source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(id);
+      let controlReads=0,detailReads=0,patches=0,holdControl=true,holdDetail=true;
+      const itemPath=fixture.url+'/api/admin/manual-feeds/'+id, controlPath=itemPath+'/playback';
+      await remote.route(controlPath,route=>{
+        if(route.request().method()==='GET') {
+          controlReads++;
+          if(holdControl){holdControl=false;held.push(route);return;}
+        }
+        return route.continue();
+      });
+      await remote.route(itemPath,route=>{
+        if(route.request().method()==='GET') {
+          detailReads++;
+          if(holdDetail){holdDetail=false;held.push(route);return;}
+        } else if(route.request().method()==='PATCH') { patches++;held.push(route);return; }
+        return route.continue();
+      });
+      const signal = (pathname,method='GET')=>remote.evaluate(({pathname,method})=>{
+        const current=window.__feedReadSignals.filter(item=>item.path===pathname && item.method===method).at(-1);
+        return {present:current?.signal instanceof AbortSignal,aborted:current?.signal?.aborted ?? false,
+          aborts:current?.aborts ?? 0,reason:current?.signal?.reason?.name ?? null};
+      },{pathname,method});
+      const waiting={present:true,aborted:false,aborts:0,reason:null};
+      const timedOut={present:true,aborted:true,aborts:1,reason:'TimeoutError'};
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      const toggle=remote.getByRole('button',{name:'Gallery',exact:true});await toggle.click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByText('Saved manual feeds',{exact:true}).click();
+      const card=creator.getByRole('listitem').filter({hasText:'Synthetic review feed'});
+      const rename=card.getByRole('button',{name:'Rename Synthetic review feed'});
+      await rename.click();await expect.poll(()=>held.length).toBe(1);
+      const controlRoute=new URL(controlPath).pathname, itemRoute=new URL(itemPath).pathname;
+      assert.deepEqual(await signal(controlRoute),waiting,'control read has a deadline signal');
+      await expect.poll(()=>signal(controlRoute),{timeout:30000}).toEqual(timedOut);
+      await expect(card.getByRole('status')).toContainText('Feed name could not be read');
+      await expect(rename).toBeEnabled();await held[0].abort().catch(()=>{});
+      await remote.waitForTimeout(300);assert.equal(controlReads,1,'control read is not replayed');
+      await rename.click();await expect.poll(()=>held.length).toBe(2);
+      assert.deepEqual(await signal(itemRoute),waiting,'feed detail read has a deadline signal');
+      await expect.poll(()=>signal(itemRoute),{timeout:30000}).toEqual(timedOut);
+      await expect(card.getByRole('status')).toContainText('Feed name could not be read');
+      await expect(rename).toBeEnabled();await held[1].abort().catch(()=>{});
+      await remote.waitForTimeout(300);assert.equal(detailReads,1,'detail read is not replayed');
+      assert.equal(patches,0,'read timeouts never send a rename');
+
+      await rename.click();
+      const input=card.getByLabel('New name for Synthetic review feed');
+      await expect(input).toBeVisible();await input.fill('Synthetic renamed feed');
+      await card.getByRole('button',{name:'Save name'}).click();
+      await expect.poll(()=>held.length).toBe(3);
+      assert.deepEqual(await signal(itemRoute,'PATCH'),{present:false,aborted:false,aborts:0,reason:null},
+        'the read deadline does not alter the mutation signal');
+      await remote.waitForTimeout(300);assert.equal(patches,1,'rename is not replayed');
+      assert.equal(fixture.manualDb.prepare('SELECT name FROM manual_feeds WHERE id=?').get(id).name,'Synthetic review feed');
+      await held[2].continue();
+      await expect(creator.getByRole('button',{name:'Rename Synthetic renamed feed'})).toBeVisible();
+      assert.equal(fixture.manualDb.prepare('SELECT name FROM manual_feeds WHERE id=?').get(id).name,'Synthetic renamed feed');
+      assert.equal(controlReads,3);assert.equal(detailReads,2);assert.equal(patches,1);
+
+      // An existing caller cancellation must still reach its combined GET signal.
+      await gallery.getByRole('button',{name:'Back to photos'}).click();
+      await gallery.getByLabel('Library',{exact:true}).selectOption('local:Fixture');
+      await gallery.getByRole('checkbox',{name:'Select a',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      await remote.route('**/api/admin/photo-occurrence?*',route=>{held.push(route);});
+      await creator.getByRole('button',{name:'Review matching local rows'}).click();
+      await expect.poll(()=>held.length).toBe(4);
+      assert.deepEqual(await signal('/api/admin/photo-occurrence'),waiting);
+      await toggle.click();
+      await expect.poll(()=>signal('/api/admin/photo-occurrence')).toEqual({
+        present:true,aborted:true,aborts:1,reason:'AbortError'
+      });
+      await held[3].abort().catch(()=>{});
+
+      assert.deepEqual(fixture.manualDb.prepare('SELECT ordinal,source,source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(id),members);
+      assert.equal(fixture.readRawPersistedFixture(),before);assert.equal(fixture.events.length,eventCount);
+      assert.deepEqual(fixture.errors,[]);
+    } finally {
+      for(const route of held)await route.abort().catch(()=>{});
+      await remote.close();
+    }
+  } finally {await context.close();await fixture.close();}
+  console.log('PASS: manual-feed read deadlines preserve deliberate retries and write signals');
+}
+
 async function runManualFeedCatalogDeadline(browser) {
   const fixture = await createFixture(landscapePhotos(), {manualFeeds:true});
   const context = await browser.newContext();
@@ -18343,6 +18466,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_GOOGLE_MISSING_REPLACEMENT==='1'){await runGoogleMissingReplacement(browser);await runGoogleReplacementSourceGuards(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MISSING_GOOGLE_CLEANUP==='1'){await runMissingGoogleCleanup(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_MANUAL_FEEDS==='1'){await runGalleryManualFeeds(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_MANUAL_READ_DEADLINES==='1'){await runManualFeedReadDeadlines(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MANUAL_CATALOG_DEADLINE==='1'){await runManualFeedCatalogDeadline(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MANUAL_DELETE_NOTICE==='1'){await runManualFeedDeletionNotice(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MANUAL_DELETE_RACES==='1'){await runManualFeedDeletionRaces(browser);return;}
@@ -18521,6 +18645,7 @@ async function main() {
     await runIndoorPolish(browser);
     await runWeatherPanelContinuity(browser);
     await runWeatherReceiptRaces(browser);
+    await runManualFeedReadDeadlines(browser);
     await runManualFeedCatalogDeadline(browser);
     await runManualFeedDeletionNotice(browser);
     await runManualFeedDeletionRaces(browser);
