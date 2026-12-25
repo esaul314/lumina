@@ -8,7 +8,8 @@ Preview reflects current metadata and visibility filters, not future availabilit
 
 
 Preparing a local photo can save a reference before a feed is created. If that
-save remains unconfirmed, it may already have succeeded. Lumina pauses local
+save or its publication to the running app remains unconfirmed, it may already
+have succeeded. Lumina pauses local
 collection and private-note saves for the current process; preserve any drafts,
 check storage, restart Lumina and review the selection again. Other manual-feed
 and Google-cache operations are separate and may still change. The existing

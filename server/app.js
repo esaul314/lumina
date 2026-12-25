@@ -458,7 +458,16 @@ function createApplication() {
               collectionWriteUncertain = true;
               throw new Error('Local reference save unconfirmed.');
             }
-            if (prepared) curatedCollections[selection.scope.slice(6)] = prepared.collections[selection.scope.slice(6)];
+            if (prepared) {
+              try {
+                const pool = selection.scope.slice(6), rows = prepared.collections[pool];
+                curatedCollections[pool] = rows;
+                if (curatedCollections[pool] !== rows) throw new Error('Local reference publication unconfirmed.');
+              } catch (error) {
+                collectionWriteUncertain = true;
+                throw error;
+              }
+            }
             return prepared;
           });
           let result;

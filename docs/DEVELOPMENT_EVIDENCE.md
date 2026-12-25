@@ -97,8 +97,8 @@ For unconfirmed local-reference preparation, run the focused
 `node --test --test-name-pattern='unconfirmed local reference pauses|local preparation reports uncertainty|local preparation does not report|explicit local preparation retries' server/app.test.js server/config/collectionsCodec.occurrence.test.js`
 and `LUMINA_TEST_ONLY_LOCAL_REFERENCE_UNCERTAIN=1 node test_slideshow.js`
 against an isolated candidate build. Synthetic controls cover the attempted save,
-failed reconciliation, paused local saves, fresh-app review and warning without
-replay. The existing exact-assignment retry remains in place. They do not prove
+failed reconciliation or runtime publication, paused local saves, fresh-app
+review and warning without replay. The existing exact-assignment retry remains in place. They do not prove
 independent-writer safety, a real disk failure, or a production restore.
 
 ## Gallery disclosure label
