@@ -5350,6 +5350,172 @@ async function runGeneralRangeAccessibility(browser) {
   console.log('PASS: General range controls preserve exact bounds, actions and conditional visibility');
 }
 
+async function runDeckCastReceipt(browser) {
+  for (const scenario of ['success','uncommitted','committed','malformed','mismatch']) {
+    console.log('STEP deck cast '+scenario);
+    await withFixture(browser,async({page,fixture})=>{
+      const remote=await page.context().newPage(), requests=[];
+      remote.on('request',request=>{
+        if (new URL(request.url()).pathname==='/api/photos/preview' && request.method()==='POST') requests.push(request.postDataJSON());
+      });
+      try {
+        if(scenario==='uncommitted') {
+          fixture.state.photosList.find(photo=>photo.title==='p2').title='p2 '+('W'.repeat(100));
+          fixture.broadcastStateSync();
+        }
+        if (scenario!=='success') await remote.route('**/api/photos/preview',async route=>{
+          if(route.request().method()!=='POST') return route.continue();
+          if(scenario==='committed') {
+            const response=await route.fetch();assert.equal(response.status(),200);
+          }
+          if(scenario==='malformed') return route.fulfill({status:200,contentType:'application/json',body:'{invalid'});
+          if(scenario==='mismatch') return route.fulfill({status:200,contentType:'application/json',
+            body:JSON.stringify({success:true,activePhoto:{url:'/fixtures/different.svg'}})});
+          return route.fulfill({status:503,body:'synthetic unconfirmed response'});
+        });
+        await remote.goto(fixture.url+'/?mode=remote');
+        await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+        const deck=remote.locator('.image-feeds-rating');
+        await expect(deck.locator('.image-feeds-rating-preview')).toContainText('p1');
+        const before=fixture.state.activePhoto.url;
+        await deck.getByRole('button',{name:'Next',exact:true}).click();
+        await expect(deck.locator('.image-feeds-rating-preview')).toContainText('p2');
+        const target=fixture.state.photosList.find(photo=>photo.title.startsWith('p2')).url;
+        const cast=deck.getByRole('button',{name:/Cast to TV/});
+        const success=scenario==='success' ? remote.waitForResponse(response=>
+          new URL(response.url()).pathname==='/api/photos/preview'&&response.status()===200) : null;
+        await cast.click();
+        const warning=deck.locator('.deck-cast-notice');
+        if(scenario==='success') {
+          await success;await expect.poll(()=>fixture.state.activePhoto.url).toBe(target);
+          await expect(cast).toHaveAttribute('aria-busy','false');
+          await expect(warning).toHaveCount(0);
+        } else {
+          await expect.poll(()=>fixture.state.activePhoto.url).toBe(scenario==='committed'?target:before);
+          await expect(warning).toBeVisible({timeout:3000});
+          await expect(warning).toContainText('may already be on the TV');
+          if(scenario==='uncommitted') await expect(warning).toContainText('W'.repeat(100));
+          for (const width of [320,375]) {
+            await remote.setViewportSize({width,height:850});
+            for(const element of [warning,cast]) {
+              await expect(element).toBeVisible();
+              assert(await element.evaluate((el,viewport)=>{const box=el.getBoundingClientRect();return box.width>0&&box.height>0&&box.left>=-1&&box.right<=viewport+1&&el.scrollWidth<=el.clientWidth+1;},width),
+                'cast notice and control fit the narrow viewport');
+            }
+          }
+          await remote.waitForTimeout(250);assert.equal(requests.length,1,'uncertain cast is never replayed automatically');
+          await remote.unroute('**/api/photos/preview');
+          if(scenario==='committed') {
+            await remote.route('**/api/photos/preview',route=>route.fulfill({status:404,body:'synthetic refusal'}));
+            const refused=remote.waitForResponse(response=>new URL(response.url()).pathname==='/api/photos/preview'&&response.status()===404);
+            await cast.click();await refused;await expect(cast).toHaveAttribute('aria-busy','false');
+            await expect(warning).toBeVisible();await remote.waitForTimeout(250);
+            assert.equal(requests.length,2,'a refused retry is not repeated automatically');
+            await remote.unroute('**/api/photos/preview');
+          }
+          const retried=remote.waitForResponse(response=>new URL(response.url()).pathname==='/api/photos/preview'&&response.status()===200);
+          await cast.click();await retried;await expect.poll(()=>fixture.state.activePhoto.url).toBe(target);
+          await expect(cast).toHaveAttribute('aria-busy','false');
+          await expect(deck.locator('.deck-cast-notice')).toHaveCount(0);
+        }
+        assert.equal(requests.length,scenario==='success'?1:scenario==='committed'?3:2);
+        assert(requests.every(request=>request.url===target));
+      } finally {await remote.close();}
+    },portraitPhotos().filter(photo=>!photo.url.includes('broken')),{actualStateRoute:true});
+  }
+  for(const scenario of ['selection-change','tab-switch']) {
+    console.log('STEP deck cast '+scenario);
+    await withFixture(browser,async({page,fixture})=>{
+      const remote=await page.context().newPage(),requests=[];let held;
+      remote.on('request',request=>{
+        if(new URL(request.url()).pathname==='/api/photos/preview'&&request.method()==='POST') requests.push(request.postDataJSON());
+      });
+      try {
+        await remote.route('**/api/photos/preview',route=>{held=route;});
+        await remote.goto(fixture.url+'/?mode=remote');
+        await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+        let deck=remote.locator('.image-feeds-rating');
+        await deck.getByRole('button',{name:'Next',exact:true}).click();
+        await expect(deck.locator('.image-feeds-rating-preview')).toContainText('p2');
+        let cast=deck.getByRole('button',{name:/Cast to TV/});
+        await cast.focus();await remote.keyboard.press('Enter');await expect.poll(()=>Boolean(held)).toBe(true);
+        await expect(cast).toBeFocused();await expect(cast).toHaveAttribute('aria-disabled','true');
+        if(scenario==='selection-change') {
+          await deck.getByRole('button',{name:'Next',exact:true}).click();
+          await expect(deck.locator('.image-feeds-rating-preview')).toContainText('p3');
+        } else {
+          await remote.getByRole('button',{name:'Direct Control',exact:true}).click();
+          await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+          deck=remote.locator('.image-feeds-rating');cast=deck.getByRole('button',{name:/Cast to TV/});
+          await expect(cast).toHaveAttribute('aria-disabled','true');
+          await cast.dispatchEvent('click');await remote.waitForTimeout(250);assert.equal(requests.length,1,'remount cannot start an overlapping cast');
+          await remote.getByRole('button',{name:'Direct Control',exact:true}).click();
+        }
+        await held.fulfill({status:503,body:'synthetic unconfirmed response'});held=null;
+        if(scenario==='tab-switch') {
+          await expect(remote.locator('.remote-cast-notice')).toBeVisible();
+          await expect(remote.locator('.remote-cast-notice')).toContainText('p2');
+          await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+          deck=remote.locator('.image-feeds-rating');
+        }
+        const warning=deck.locator('.deck-cast-notice');
+        await expect(warning).toBeVisible();await expect(warning).toContainText('p2');
+        await expect(remote.locator('.remote-cast-notice')).toContainText('p2');
+        assert.equal(requests.length,1);
+      } finally {if(held)await held.abort().catch(()=>{});await remote.close();}
+    },portraitPhotos().filter(photo=>!photo.url.includes('broken')),{actualStateRoute:true});
+  }
+  await withFixture(browser,async({page,fixture})=>{
+    const remote=await page.context().newPage(),requests=[];let held;
+    remote.on('request',request=>{
+      if(new URL(request.url()).pathname==='/api/photos/preview'&&request.method()==='POST') requests.push(request.postDataJSON());
+    });
+    try {
+      await remote.route('**/api/photos/preview',route=>{
+        if(route.request().method()==='POST') {held=route;return;}
+        return route.continue();
+      });
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      const deck=remote.locator('.image-feeds-rating');
+      await deck.getByRole('button',{name:'Next',exact:true}).click();
+      await expect(deck.locator('.image-feeds-rating-preview')).toContainText('p2');
+      const target=fixture.state.photosList.find(photo=>photo.title==='p2').url;
+      await remote.clock.resume();
+      await remote.evaluate(()=>{
+        const timeout=AbortSignal.timeout.bind(AbortSignal), timers=[];
+        AbortSignal.timeout=ms=>{const signal=timeout(ms);timers.push({ms,signal});return signal;};
+        const send=window.fetch.bind(window);
+        window.fetch=(input,init)=>{
+          if(new URL(input,location.href).pathname==='/api/photos/preview') {
+            const signal=init?.signal, delay=timers.find(item=>item.signal===signal)?.ms;
+            window.__castProbe={delay,initiallyAborted:signal?.aborted,aborted:false,reason:null};
+            signal?.addEventListener('abort',()=>{window.__castProbe.aborted=signal.aborted;window.__castProbe.reason=signal.reason?.name;});
+          }
+          return send(input,init);
+        };
+      });
+      const cast=deck.getByRole('button',{name:/Cast to TV/}),started=Date.now();
+      await cast.focus();await remote.keyboard.press('Enter');await expect.poll(()=>Boolean(held)).toBe(true);
+      await expect(cast).toBeFocused();await expect(cast).toHaveAttribute('aria-disabled','true');
+      await expect(cast).toHaveAttribute('aria-busy','true');
+      await cast.dispatchEvent('click');await remote.waitForTimeout(250);assert.equal(requests.length,1,'pending cast cannot be repeated');
+      assert.deepEqual(await remote.evaluate(()=>window.__castProbe),{delay:15000,initiallyAborted:false,aborted:false,reason:null});
+      await expect(deck.locator('.deck-cast-notice')).toBeVisible({timeout:25000});
+      const elapsed=Date.now()-started;
+      assert(elapsed>=14500&&elapsed<25000,'native timeout elapsed in real time: '+elapsed);
+      assert.deepEqual(await remote.evaluate(()=>window.__castProbe),{delay:15000,initiallyAborted:false,aborted:true,reason:'TimeoutError'});
+      assert.equal(requests.length,1,'timed-out cast is not replayed');
+      await held.abort().catch(()=>{});held=null;await remote.unroute('**/api/photos/preview');
+      const retried=remote.waitForResponse(response=>new URL(response.url()).pathname==='/api/photos/preview'&&response.status()===200);
+      await expect(cast).toBeEnabled();await cast.click();await retried;await expect.poll(()=>fixture.state.activePhoto.url).toBe(target);
+      await expect(cast).toHaveAttribute('aria-busy','false');
+      assert.equal(requests.length,2,'retry follows an explicit click');
+    } finally {if(held)await held.abort().catch(()=>{});await remote.close();}
+  },portraitPhotos().filter(photo=>!photo.url.includes('broken')),{actualStateRoute:true});
+  console.log('PASS: deck cast reports uncertain receipts without automatic replay');
+}
+
 async function runDeckCropHandoff(browser) {
   for (const scenario of ['stay','switch','failure','leave-remote']) {
     console.log('STEP crop handoff '+scenario);
@@ -19006,6 +19172,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_REMOTE_SETTINGS_RECEIPT==='1'){await runRemoteSettingsReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_LOST_SETTINGS_SYNC==='1'){await runLostSettingsSync(browser);await runRemoteSettingsReceiptOrdering(browser);await runRemoteScreenReceiptOrdering(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GENERAL_RANGE==='1'){await runGeneralRangeAccessibility(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_DECK_CAST_RECEIPT==='1'){await runDeckCastReceipt(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DECK_CROP_HANDOFF==='1'){await runDeckCropHandoff(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DECK_PHOTO_ACCESS==='1'){await runDeckPhotoControlAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MOOD_CHOICE==='1'){await runMoodChoiceAccessibility(browser);return;}

@@ -119,6 +119,23 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
     (expected, snapshot) => { if (remoteMounted.current) applyOfflinePhotoSnapshot(expected, snapshot); },
     (expected, url, patch) => { if (remoteMounted.current) applyConfirmedPhotoPatch(expected, url, patch); });
   const photoBlocked = photoPending || actions.photoEditFailures.some(failure => failure.selectionChanged);
+  const [deckCast, setDeckCast] = useState({ status: 'idle', title: '' });
+  const deckCastPending = useRef(false);
+  const castDeckPhoto = async photo => {
+    if (deckCastPending.current) return;
+    deckCastPending.current = true;
+    const title = typeof photo.title === 'string' && photo.title.trim() ? photo.title.trim() : 'Untitled photo';
+    setDeckCast({ status: 'pending', title });
+    try {
+      const confirmed = await actions.setActivePhoto(photo);
+      if (remoteMounted.current) setDeckCast({ status: confirmed ? 'idle' : 'unconfirmed', title });
+    } catch {
+      if (remoteMounted.current) setDeckCast({ status: 'unconfirmed', title });
+    } finally { deckCastPending.current = false; }
+  };
+  const deckCastNotice = deckCast.status === 'unconfirmed'
+    ? `Cast not confirmed for ${deckCast.title}. The requested photo may already be on the TV; check before trying again.`
+    : '';
 
   // 2. Active Photo Orientation & Secondary Split Pairing Sync Hook
   const { 
@@ -808,6 +825,12 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
 
   return (
     <div className={`lumina-remote-container theme-${state.theme.toLowerCase().replace(' ', '-')}`}>
+      <div role="status" aria-live="polite" className="remote-cast-notice"
+        style={activeTab === 'photos'
+          ? { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clipPath: 'inset(50%)' }
+          : { overflowWrap: 'anywhere' }}>
+        {deckCastNotice}
+      </div>
       {state.collectionLoadFailed && <div role="alert"><p>Saved local photo collection could not be loaded at startup. Displayed local photos and settings may be defaults. Local collection saves are blocked until the load problem is resolved and Lumina is restarted. Google cache and manual feeds are separate and may still change.</p></div>}
       {state.collectionWriteUncertain && <div role="alert"><p>A local photo reference may have been saved, but could not be confirmed. Local collection saves are paused. Preserve drafts, check storage, and restart Lumina before reviewing again. Google cache and manual feeds are separate and may still change.</p></div>}
       {photoPending && <div>
@@ -934,6 +957,9 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
           galleryIndex={galleryIndex}
           setGalleryIndex={setGalleryIndex}
           deckCropTimeoutRef={deckCropTimeoutRef}
+          deckCast={deckCast}
+          castDeckPhoto={castDeckPhoto}
+          deckCastNotice={deckCastNotice}
           imageStatus={imageStatus}
           retryImage={retryImage}
           handleDragStart={handleDragStart}

@@ -215,6 +215,9 @@ function ImageFeedsTab({
   galleryIndex,
   setGalleryIndex,
   deckCropTimeoutRef,
+  deckCast,
+  castDeckPhoto,
+  deckCastNotice,
   imageStatus,
   retryImage,
   handleDragStart,
@@ -1008,8 +1011,14 @@ function ImageFeedsTab({
                   </button>
                   <button 
                     className="remote-btn" 
-                    onClick={() => actions.setActivePhoto(photo)}
-                    style={{ flex: 1.2, padding: '8px 0', fontSize: '0.85rem', borderColor: 'var(--accent-color)', background: 'rgba(255,255,255,0.03)' }}
+                    onClick={() => { void castDeckPhoto(photo); }}
+                    aria-disabled={deckCast.status === 'pending'}
+                    aria-busy={deckCast.status === 'pending'}
+                    style={{
+                      flex: 1.2, padding: '8px 0', fontSize: '0.85rem',
+                      borderColor: 'var(--accent-color)', background: 'rgba(255,255,255,0.03)',
+                      opacity: deckCast.status === 'pending' ? 0.6 : 1
+                    }}
                   >
                     📺 Cast to TV
                   </button>
@@ -1021,6 +1030,7 @@ function ImageFeedsTab({
                     Next <ChevronRight size={16} />
                   </button>
                 </div>
+                {deckCastNotice && <p className="deck-cast-notice" style={{ overflowWrap: 'anywhere' }}>{deckCastNotice}</p>}
 
                 <div className="photo-curation-controls">
                   <p className="direct-curation-context">Editing deck photo: {photo.title || 'Untitled photo'}</p>
