@@ -71,6 +71,13 @@ const hasSourceScope = photo => isGalleryPhoto(photo) && (
   || (photo.sourceScopeId === 'google-cache' && photo.pool === 'Google Photos')
 );
 
+// Permanent may also be read from an older server; an absent tag stays unqualified.
+/** @param {unknown} scope */
+const combinedSourceScope = scope => scope === 'all-saved' || scope === 'permanent';
+/** @param {unknown} scope @returns {(photo:GalleryPhoto)=>boolean} */
+const validSourceScope = scope => photo => !combinedSourceScope(scope)
+  || (scope === 'permanent' && photo.sourceScopeId === undefined) || hasSourceScope(photo);
+
 /** @param {unknown} data */
 export const readPermanentGallery = data => {
   const count = isRecord(data) ? data.matching ?? data.total : null;
@@ -112,7 +119,7 @@ export const readGalleryQuery = (data, request) => {
   if ((request.inSlideshow === 'only') !== (data.inSlideshow === 'only') || (data.inSlideshow !== undefined && data.inSlideshow !== 'only')) throw new Error('Slideshow list filter is unavailable on this server.');
   if (request.localFile === 'missing' && (data.localFile !== 'missing' || typeof data.unavailableLocalFiles !== 'number' || !Number.isSafeInteger(data.unavailableLocalFiles)
     || data.unavailableLocalFiles < 0)) throw new Error('Local cache status is unavailable.');
-  if (request.scope === 'all-saved' && !data.photos.every(hasSourceScope)) throw new Error('Gallery source observation is unavailable.');
+  if (combinedSourceScope(request.scope) && !data.photos.every(validSourceScope(request.scope))) throw new Error('Gallery source observation is unavailable.');
   if (!Array.isArray(data.addedYears) || !data.addedYears.every(year => typeof year === 'string' && /^[0-9]{4}$/.test(year))
     || new Set(data.addedYears).size !== data.addedYears.length) throw new Error('Lumina acquisition-year options are unavailable on this server.');
   const q = typeof request.q === 'string' ? request.q.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim() : '';
@@ -136,7 +143,7 @@ export const readGallerySelectionPreview = (data, expected) => {
     || typeof data.total !== 'number' || !Number.isSafeInteger(data.total) || data.total < data.matching
     || (data.manualFeedInventoryUnavailable !== undefined && typeof data.manualFeedInventoryUnavailable !== 'boolean')
     || !Array.isArray(data.photos) || data.photos.length !== data.matching || !data.photos.every(isGalleryPhoto)
-    || (expected.scope === 'all-saved' && !data.photos.every(hasSourceScope))
+    || !data.photos.every(validSourceScope(expected.scope))
     || (expected.localFile === 'missing' && (typeof data.unavailableLocalFiles !== 'number' || !Number.isSafeInteger(data.unavailableLocalFiles) || data.unavailableLocalFiles < 0))
     || new Set(data.photos.map(photo => photo.url)).size !== data.photos.length
     || Object.entries(expected).some(([key,value]) => data[key] !== value)) {
@@ -153,12 +160,12 @@ export const emptyGallerySelection = () => ({ items: [], notice: '' });
 /** @param {GalleryObservation|undefined} selected @param {GalleryPhoto} photo @param {string} scope */
 export const isOtherGalleryObservation = (selected, photo, scope) => Boolean(selected && (
   (selected.observedViewScopeId ?? selected.observedScopeId) !== scope
-  || (scope === 'all-saved' && selected.observedScopeId !== photo.sourceScopeId)
+  || (combinedSourceScope(scope) && photo.sourceScopeId !== undefined && selected.observedScopeId !== photo.sourceScopeId)
 ));
 // A source caption describes the retained observation, not current availability.
 /** @param {Pick<GalleryObservation,'observedViewScopeId'|'observedScopeId'|'observedScope'|'pool'>} observation */
 export const galleryObservationSourceLabel = ({observedViewScopeId,observedScopeId,observedScope,pool}) => {
-  if (observedViewScopeId !== 'all-saved') return observedScope;
+  if (!combinedSourceScope(observedViewScopeId)) return observedScope;
   if (typeof pool === 'string' && pool.trim() && observedScopeId === 'local:' + pool) return `${pool} · local pool`;
   return observedScopeId === 'google-cache' && pool === 'Google Photos'
     ? 'Google Photos · retained cache' : 'Source not identified';
@@ -173,15 +180,15 @@ export const updateGallerySelection = (selection, action) => {
   if (action.type === 'remove') return {
     items: selection.items.filter(photo => photo.url !== action.url), notice: 'Observation removed from temporary selection.'
   };
-  if (!action.photos.every(isGalleryPhoto) || (action.scopeId === 'all-saved' && !action.photos.every(hasSourceScope))) {
+  if (!action.photos.every(isGalleryPhoto) || !action.photos.every(validSourceScope(action.scopeId))) {
     return { ...selection, notice: 'Cannot select an invalid observed page. Selection unchanged.' };
   }
   const seen = new Set(selection.items.map(photo => photo.url));
   const additions = action.photos.filter(photo => seen.has(photo.url) ? false : (seen.add(photo.url), true))
     .map(({ url, title, pool, author, savedScore, scoreState, membership, exclusions, sourceScopeId }) => ({
       url, title, pool, author, savedScore, scoreState, membership, exclusions: [...exclusions], observedScope: action.scope,
-      ...(action.scopeId ? {observedScopeId:action.scopeId === 'all-saved' ? sourceScopeId : action.scopeId} : {}),
-      ...(action.scopeId === 'all-saved' ? {observedViewScopeId:action.scopeId} : {})
+      ...(action.scopeId ? {observedScopeId:combinedSourceScope(action.scopeId) && sourceScopeId ? sourceScopeId : action.scopeId} : {}),
+      ...(combinedSourceScope(action.scopeId) && sourceScopeId ? {observedViewScopeId:action.scopeId} : {})
     }));
   if (selection.items.length + additions.length > GALLERY_SELECTION_LIMIT) return {
     ...selection, notice: `Cannot add ${additions.length} images: limit ${GALLERY_SELECTION_LIMIT}. Selection unchanged.`

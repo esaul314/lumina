@@ -60,11 +60,13 @@ physical-client tests.
 
 ## Gallery selected-source cue
 
-A temporary selection retains its original source observation. If a card with
-the same URL later represents a different source in the combined all-saved
-view, Gallery shows the existing explicit uncheck/reselect hint; it does not
-infer image identity or change the selected source automatically. Selection
-review and manual-feed batch results label the retained source observation,
+A temporary selection retains its original source observation. Permanent and
+All saved rows carry their existing local-pool or Google-cache source when
+available. An untagged Permanent row remains unqualified rather than guessing.
+If a card with the same URL later represents a different source in either
+combined view, Gallery shows the existing explicit uncheck/reselect hint; it
+does not infer image identity or change the selected source automatically.
+Selection review and manual-feed batch results label the retained source,
 including local pools whose names match provider names. These captions do not
 confirm present availability or photo identity.
 
@@ -74,6 +76,12 @@ cross-library and same-view source changes with synthetic observations. After
 the initial selection it checks for unchanged fixture-file bytes and no
 non-Socket.IO HTTP mutations; it does not establish absence of socket mutations,
 real-provider behavior or physical-device behavior.
+
+Run `LUMINA_TEST_ONLY_PERMANENT_SELECTION_OWNER=1 node test_slideshow.js`
+against the intended build to exercise a synthetic Permanent-to-mixed-feed
+journey and a same-URL source change. Preview can assign a local reference;
+the feed is saved only after explicit confirmation. This does not prove durable
+identity, real-provider behavior or independent-writer safety.
 
 ## Gallery disclosure label
 
