@@ -134,7 +134,7 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], playbackPhoto
     .filter(photo => seen.has(photo.url) ? false : (seen.add(photo.url), true))
     .map(photo => ({
       url: photo.url, title: savedText(photo.title) ?? 'Untitled image', pool: String(pool),
-      ...(scope === 'all-saved' && sourceScopeId ? {sourceScopeId} : {}),
+      ...((scope === 'all-saved' || scope === 'permanent') && sourceScopeId ? {sourceScopeId} : {}),
       author: savedText(photo.author), savedScore: savedScore(photo.rating), scoreState: scoreState(photo.rating), membership: membershipState(photo.loved), sortTitle: savedText(photo.title),
       searchSource: savedText(photo.source), searchCrawl: privateCrawlSearch ? savedText(photo.queryKeyword) : null, recordedAddedAt: normalizeReliablePhotoAddedAt(photo.addedAt), rawCaptureTime: photo.createTime,
       sourceClass: sourceClass(photo.source),

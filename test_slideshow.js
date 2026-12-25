@@ -18330,6 +18330,81 @@ async function runManualFeedDeletionRaces(browser) {
   console.log('PASS: unconfirmed deletion survives reappearance and same-feed remount');
 }
 
+const permanentSelectionGoogle=[{id:'PERMANENT_G',url:'/api/google-photos/media/PERMANENT_G?w=2560',
+  title:'Permanent Google',source:'google_photos',loved:true,rating:6}];
+galleryCases.push(['Permanent selection creates a mixed manual feed with retained owners', async ({page,fixture}) => {
+  const remote=await page.context().newPage(), writes=[];
+  const before=fixture.readPersisted();before.fixtureExtension={keep:'synthetic'};fixture.writePersistedFixture(before);
+  const beforeLocal=structuredClone(before.feeds.Fixture),beforeGoogle=structuredClone(permanentSelectionGoogle);
+  remote.on('request',request=>{
+    const target=new URL(request.url());
+    if(target.pathname.startsWith('/api/admin/manual-feeds') && request.method()!=='GET') writes.push([request.method(),target.pathname]);
+  });
+  try {
+    await remote.setViewportSize({width:375,height:850});
+    await remote.goto(fixture.url+'/?mode=remote');
+    await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+    await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+    const gallery=remote.locator('.permanent-gallery');
+    await gallery.getByLabel('Library').selectOption('permanent');
+    await gallery.getByRole('checkbox',{name:'Select p1',exact:true}).check();
+    await gallery.getByRole('checkbox',{name:'Select Permanent Google',exact:true}).check();
+    await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+    const selected=gallery.getByLabel('Selected observations');
+    await expect(selected).toContainText('Fixture · local pool');
+    await expect(selected).toContainText('Google Photos · retained cache');
+    const creator=gallery.getByRole('region',{name:'Create manual feed'});
+    await creator.getByLabel('Feed name').fill('Permanent mixed fixture');
+    const prepare=creator.getByRole('button',{name:'Prepare local photos and preview',exact:true});
+    await expect(prepare).toBeEnabled();
+    assert.equal(writes.length,0,'selecting and opening review send no feed mutations');
+    await prepare.click();
+    await expect(creator.getByRole('status')).toContainText('2 selected');
+    assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,0,'preview does not create a feed');
+    await creator.getByRole('button',{name:'Save manual feed'}).click();
+    await expect(creator).toContainText('Permanent mixed fixture saved with playback disabled');
+    const feed=fixture.manualDb.prepare('SELECT id,playback_enabled FROM manual_feeds WHERE name=?').get('Permanent mixed fixture');
+    assert.equal(feed.playback_enabled,0);
+    const members=fixture.manualDb.prepare('SELECT source,source_id FROM manual_feed_members WHERE feed_id=? ORDER BY ordinal').all(feed.id);
+    const after=fixture.readPersisted(),{localReferenceId,...local}=after.feeds.Fixture[0];
+    assert.match(localReferenceId,/^[0-9a-f-]{36}$/);
+    assert.deepEqual(members.map(row=>[row.source,row.source_id]),[['local',localReferenceId],['google','PERMANENT_G']]);
+    assert.deepEqual(local,beforeLocal[0]);assert.deepEqual(after.fixtureExtension,{keep:'synthetic'});
+    assert.deepEqual(permanentSelectionGoogle,beforeGoogle);
+    assert.equal(writes.filter(([method,path])=>method==='POST' && path==='/api/admin/manual-feeds').length,1,'only the deliberate save creates a feed');
+  } finally {await remote.close();}
+},[{...photo('p1'),loved:true,rating:4}],{manualFeeds:true,googlePhotos:permanentSelectionGoogle}]);
+
+const permanentShadowGoogle=[{id:'SHADOW',url:'/fixtures/shared.svg',title:'Google shadow',source:'google_photos',loved:true}];
+galleryCases.push(['Permanent same-URL source change keeps the original selection explicit', async ({page,fixture}) => {
+  const remote=await page.context().newPage();
+  try {
+    await remote.goto(fixture.url+'/?mode=remote');
+    await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+    await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+    const gallery=remote.locator('.permanent-gallery');
+    await gallery.getByLabel('Library').selectOption('permanent');
+    await gallery.getByRole('checkbox',{name:'Select shared',exact:true}).check();
+    fixture.collections.Fixture[0].loved=false;fixture.saveLegacy();
+    await gallery.getByLabel('Library').selectOption('local:Fixture');
+    await gallery.getByLabel('Library').selectOption('permanent');
+    const check=gallery.getByRole('checkbox',{name:'Select Google shadow',exact:true});
+    await expect(check).toBeChecked();
+    const hint=gallery.getByText('Selected from Fixture · local pool.',{exact:false});
+    await expect(hint).toBeVisible();
+    assert.equal(await check.getAttribute('aria-describedby'),await hint.getAttribute('id'));
+    await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+    await expect(gallery.getByLabel('Selected observations')).toContainText('shared');
+    await expect(gallery.getByLabel('Selected observations')).toContainText('Fixture · local pool');
+    await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+    await check.uncheck();await check.check();
+    await expect(hint).toHaveCount(0);
+    await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+    await expect(gallery.getByLabel('Selected observations')).toContainText('Google shadow');
+    await expect(gallery.getByLabel('Selected observations')).toContainText('Google Photos · retained cache');
+  } finally {await remote.close();}
+},[{...photo('shared'),loved:true}],{googlePhotos:permanentShadowGoogle}]);
+
 async function main() {
   const browser = await chromium.launch({
     executablePath: process.env.LUMINA_CHROMIUM_PATH || '/usr/bin/chromium-browser',
@@ -18667,6 +18742,11 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_LOCAL_POOL_EXPORT==='1'){await runLocalPoolMetadataExport(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_BATCH_REPORT_OWNERS==='1'){await runGalleryBatchRecoveryOwnership(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BATCH_RATING==='1'){await runGalleryBatchRating(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_PERMANENT_SELECTION_OWNER==='1'){
+      const names=new Set(['Permanent selection creates a mixed manual feed with retained owners','Permanent same-URL source change keeps the original selection explicit']);
+      const selected=galleryCases.filter(([name])=>names.has(name));assert.equal(selected.length,names.size);
+      for(const [name,run,photos,options] of selected){await withFixture(browser,run,photos,options);console.log('PASS: '+name);}return;
+    }
     if(process.env.LUMINA_TEST_ONLY_CURATION_EDIT==='1'){await runGalleryCurationEdit(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_COMBINED_NOTE_FEED==='1'){await runMissingFeedAndNoteRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SAVED_NOTE==='1'){await runGallerySavedNoteRecovery(browser);return;}

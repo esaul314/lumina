@@ -13,11 +13,55 @@ test('permanent projection ignores feed selection, retains exclusions, exact ded
   const input = { collections, googlePhotos, excludedKeywords: ['hidden'], page: 1, pageSize: 24 };
   const first = projectPermanentGallery(input);
   assert.equal(first.total, 127); assert.equal(first.photos.length, 24);
-  assert.deepEqual(first.photos[0], { url: 'same', title: 'Hidden', pool: 'A', author: null, savedScore: 1, scoreState: 'scored', membership: 'true', exclusions: ['Banned rating', 'Marked broken', 'Excluded keyword'] });
+  assert.deepEqual(first.photos[0], { url: 'same', title: 'Hidden', pool: 'A', sourceScopeId: 'local:A', author: null, savedScore: 1, scoreState: 'scored', membership: 'true', exclusions: ['Banned rating', 'Marked broken', 'Excluded keyword'] });
   const last = projectPermanentGallery({ ...input, page: 999 });
   assert.equal(last.page, 6); assert.equal(last.photos.length, 7); assert.equal(last.photos.at(-1).url, 'google');
   assert.equal(JSON.stringify({ collections, googlePhotos }), before);
   assert.equal(projectPermanentGallery({ collections: {}, page: 3, pageSize: 24 }).page, 1);
+});
+
+test('Permanent projection retains first-loved source observations without inventing identity', async () => {
+  const collections={'Google Photos':[
+    {url:'shared',title:'Not permanent',loved:false},
+    {url:'shared',title:'Local winner',loved:true,comment:'PRIVATE_NOTE'},
+    {url:'local',title:'Local only',loved:true}
+  ],Other:[{url:'shared',title:'Later local',loved:true}]};
+  const googlePhotos=[{url:'shared',title:'Later Google',loved:true},
+    {url:'google',title:'Google only',loved:true,googleBaseUrl:'PRIVATE_URL'}];
+  const input={collections,googlePhotos,scope:'permanent',page:1,pageSize:24},before=structuredClone({collections,googlePhotos});
+  const result=projectPermanentGallery(input);
+  assert.deepEqual(result.photos.map(({url,sourceScopeId})=>[url,sourceScopeId]),[
+    ['shared','local:Google Photos'],['local','local:Google Photos'],['google','google-cache']
+  ]);
+  assert.equal(result.photos[0].title,'Local winner');
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE/);
+  assert.deepEqual({collections,googlePhotos},before);
+  const source=fs.readFileSync(path.join(__dirname,'../../client/src/state/permanentGallery.js'),'utf8');
+  const {readGalleryQuery,readGallerySelectionPreview,emptyGallerySelection,updateGallerySelection,isOtherGalleryObservation,galleryObservationSourceLabel}=
+    await import('data:text/javascript,'+encodeURIComponent(source));
+  const request={...galleryPageRequest({scope:'permanent'}),page:1};
+  assert.equal(readGalleryQuery(result,request),result);
+  const preview={...result,capability:'bounded-gallery-observation-v1',pageSize:200};
+  assert.equal(readGallerySelectionPreview(preview,{scope:'permanent'}),preview);
+  const selected=updateGallerySelection(emptyGallerySelection(),{
+    type:'add',photos:[result.photos[0],result.photos[2]],scope:'Permanent collection',scopeId:'permanent'
+  });
+  assert.deepEqual(selected.items.map(({observedScopeId,observedViewScopeId})=>[observedScopeId,observedViewScopeId]),[
+    ['local:Google Photos','permanent'],['google-cache','permanent']
+  ]);
+  assert.equal(galleryObservationSourceLabel(selected.items[0]),'Google Photos · local pool');
+  assert.equal(galleryObservationSourceLabel(selected.items[1]),'Google Photos · retained cache');
+  assert.equal(isOtherGalleryObservation(selected.items[0],result.photos[0],'permanent'),false);
+  assert.equal(isOtherGalleryObservation(selected.items[0],{...result.photos[0],sourceScopeId:'google-cache'},'permanent'),true);
+  const untagged={...result.photos[0]};delete untagged.sourceScopeId;
+  const legacy=updateGallerySelection(emptyGallerySelection(),{type:'add',photos:[untagged],scope:'Permanent collection',scopeId:'permanent'});
+  assert.equal(legacy.items[0].observedScopeId,'permanent','an absent source is never guessed');
+  assert.equal(legacy.items[0].observedViewScopeId,undefined);
+  assert.doesNotThrow(()=>readGalleryQuery({...result,photos:[untagged,...result.photos.slice(1)]},request));
+  const invalid={...result.photos[0],sourceScopeId:'local:Wrong'};
+  assert.throws(()=>readGalleryQuery({...result,photos:[invalid,...result.photos.slice(1)]},request),/source/i);
+  assert.throws(()=>readGallerySelectionPreview({...preview,photos:[invalid,...result.photos.slice(1)]},{scope:'permanent'}),/unavailable/i);
+  assert.deepEqual(updateGallerySelection(selected,{type:'add',photos:[invalid],scope:'Permanent collection',scopeId:'permanent'}).items,selected.items);
 });
 
 test('slideshow scope is a bounded snapshot without changing playback or source rows', () => {
