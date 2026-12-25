@@ -571,6 +571,33 @@ function createApplication() {
     }));
   }
 
+  // Reuse the configured writer owner; link reads never initialize the feed store.
+  if (lockPath && process.env.LUMINA_MANUAL_FEEDS_DIR) {
+    /** @type {any} */ let photoLinkRouter;
+    app.use('/api/admin/photo-links', (/** @type {any} */ req, /** @type {any} */ res, /** @type {any} */ next) => {
+      if (!photoLinkRouter) {
+        const { createPhotoLinkRouter } = require('./photoLinkRoutes.js');
+        const { createPhotoLinksStore, createPhotoLinksService } = require('./services/photoLinks.js');
+        const owner = createPhotoLinksService({
+          store:createPhotoLinksStore({jsonPath}),
+          confirmLocalCollection:() => localCollectionMatchesDisk(curatedCollections,true),
+          observeOwners:() => ({
+            local:collectionLoadFailed || collectionWriteUncertain ? {status:'unavailable'}
+              : {status:'available',collections:curatedCollections},
+            google:{status:'available',items:googlePhotos.getCachedMediaItemsForIdentity({
+              requireUnambiguousDocument:true, preserveMembership:true, includeSourceAliases:true
+            })}
+          })
+        });
+        const service = {...owner,
+          link:(/** @type {unknown} */ input) => { requireLoadedCollection(); return owner.link(input); },
+          unlink:(/** @type {unknown} */ id, /** @type {unknown} */ expected) => { requireLoadedCollection(); return owner.unlink(id, expected); }};
+        photoLinkRouter = createPhotoLinkRouter({service, accessMiddleware:access.middleware});
+      }
+      return photoLinkRouter(req, res, next);
+    });
+  }
+
   // Snapshot references before network I/O; recheck under admission at publication.
   const crawlCollections = withManualReferenceInventory
     ? (rows, configs, keywords, excluded, policies) => {
@@ -892,14 +919,15 @@ function createApplication() {
       rows.map(photo => photo.url === report.url ? Object.fromEntries(Object.entries(photo).filter(([key]) => !fields.has(key))) : photo)]));
   };
   // ponytail: reuse the existing local-owner comparison for private Picker review.
-  /** @param {import('./domain/types').CollectionsState} [collections] */
-  const localCollectionMatchesDisk = (collections = curatedCollections) => {
+  /** @param {import('./domain/types').CollectionsState} [collections] @param {boolean} [checkReferences] */
+  const localCollectionMatchesDisk = (collections = curatedCollections, checkReferences = false) => {
     if (collectionLoadFailed || collectionWriteUncertain) return false;
     const options = {jsonPath,collections,normalizeFeeds:normalizeLocalFeeds};
-    const {snapshot} = readPhotoCuration({...options,url:'__local_collection_check__'});
+    const {raw,snapshot} = readPhotoCuration({...options,url:'__local_collection_check__'});
     const runtime = occurrenceRuntimeFeeds(options.collections,options.normalizeFeeds);
     const saved = occurrenceRuntimeFeeds(snapshot.feeds,options.normalizeFeeds);
-    return Boolean(runtime && saved && require('node:util').isDeepStrictEqual(runtime,saved));
+    return Boolean(runtime && saved && require('node:util').isDeepStrictEqual(runtime,saved)
+      && (!checkReferences || isValidLocalReferenceTree(raw,snapshot.feeds)));
   };
   // A token observes the actual runtime occurrence, not just its editable
   // fields. Snapshot replacement is conservatively a conflict: the user can

@@ -394,7 +394,9 @@ const managedSnapshotKeys = new Set(['unratedPlaybackWeight', 'lastUpdated', 'la
   'widgets', 'searchKeywords', 'feedConfigs', 'poolPolicies', 'locationSettings', 'visionConfig',
   'scaleMode', 'splitPortrait', 'splitCropPercent', 'excludedKeywords']);
 
+/** @param {string} key */
 const isOwnedSnapshotKey = key => managedSnapshotKeys.has(key) || key === 'privatePhotoComments';
+const PHOTO_LINK_OWNER = 'privateObservationLinks';
 
 // ponytail: exact canonical JSON has no duplicate keys or lossy numeric tokens.
 /** @param {string | null} text @param {unknown} snapshot */
@@ -407,14 +409,15 @@ function isCanonicalSnapshot(text, snapshot) {
 }
 
 // ponytail: all collection writers share the existing opaque-extension boundary.
-function serializeWithOpaqueExtensions(currentBytes, current, next) {
+/** @param {Buffer|null} currentBytes @param {Record<string,unknown>} current @param {Record<string,unknown>} next @param {(key:string)=>boolean} isOwnedKey */
+function serializeWithOwnedKeys(currentBytes, current, next, isOwnedKey) {
   let currentText = null;
   try { if (currentBytes !== null) currentText = new TextDecoder('utf-8', {fatal:true}).decode(currentBytes); }
   catch { throw Object.assign(new Error('Cannot safely preserve collection fields; saved data cannot be rewritten.'), {code:'UNSAFE_COLLECTIONS_DOCUMENT'}); }
-  if (currentText !== null && !isCanonicalSnapshot(currentText, current) && !safeJsonDocument(currentBytes, true)) {
+  if (currentBytes !== null && !isCanonicalSnapshot(currentText, current) && !safeJsonDocument(currentBytes, true, isOwnedKey)) {
     throw Object.assign(new Error('Cannot safely preserve collection fields; saved data cannot be rewritten.'), {code:'UNSAFE_COLLECTIONS_DOCUMENT'});
   }
-  const unownedKeys = Object.keys(current).filter(key => !isOwnedSnapshotKey(key));
+  const unownedKeys = Object.keys(current).filter(key => !isOwnedKey(key));
   let unownedMembers = [];
   if (unownedKeys.length) {
     const errors = [];
@@ -422,7 +425,7 @@ function serializeWithOpaqueExtensions(currentBytes, current, next) {
     if (errors.length || tree?.type !== 'object' || !Array.isArray(tree.children)) throw new Error('Cannot safely preserve unknown collection fields.');
     const members = tree.children.filter(property => property.type === 'property' && property.children?.length === 2);
     if (members.length !== tree.children.length) throw new Error('Cannot safely preserve unknown collection fields.');
-    const unowned = members.filter(property => !isOwnedSnapshotKey(property.children[0].value));
+    const unowned = members.filter(property => !isOwnedKey(property.children[0].value));
     const found = new Set(unowned.map(property => property.children[0].value));
     if (unownedKeys.some(key => !found.has(key))) throw new Error('Cannot safely preserve unknown collection fields.');
     try {
@@ -454,6 +457,18 @@ function serializeWithOpaqueExtensions(currentBytes, current, next) {
   return serialized;
 }
 
+// Other writers preserve links as opaque data; only the link owner can replace them.
+/** @param {Buffer|null} currentBytes @param {Record<string,unknown>} current @param {Record<string,unknown>} next */
+function serializeWithOpaqueExtensions(currentBytes, current, next) {
+  const ownedNext = Object.fromEntries(Object.entries(next).filter(([key]) => key !== PHOTO_LINK_OWNER));
+  return serializeWithOwnedKeys(currentBytes, current, ownedNext, isOwnedSnapshotKey);
+}
+/** @param {Buffer|null} currentBytes @param {Record<string,unknown>} current @param {Record<string,unknown>} next */
+function serializePhotoLinks(currentBytes, current, next) {
+  const linkOwner = Object.hasOwn(next, PHOTO_LINK_OWNER) ? { [PHOTO_LINK_OWNER]: next[PHOTO_LINK_OWNER] } : {};
+  return serializeWithOwnedKeys(currentBytes, current, linkOwner, key => key === PHOTO_LINK_OWNER);
+}
+
 /** @param {{jsonPath:string,collections:CollectionSnapshot,state?:Record<string, unknown> | null,lastFeedUpdated?:number,
  * rejectDuplicateUrls?:boolean,previousCollections?:CollectionSnapshot,defaultCollections?:CollectionEntries,
  * normalizeFeeds?:(feeds:CollectionSnapshot)=>CollectionSnapshot}} options */
@@ -464,6 +479,7 @@ function saveCollectionsSnapshot({ jsonPath, collections, state, lastFeedUpdated
 
   // ponytail: even a refused snapshot may follow an in-memory change.
   invalidateMutationGeneration();
+  const saveGeneration = getMutationGeneration();
   // ponytail: retain private annotations in this existing store, not state/rows.
   const currentBytes = fs.existsSync(jsonPath) ? fs.readFileSync(jsonPath) : null;
   const currentText = currentBytes === null ? null : currentBytes.toString('utf8');
@@ -500,6 +516,9 @@ function saveCollectionsSnapshot({ jsonPath, collections, state, lastFeedUpdated
     ? { privatePhotoComments: current.privatePhotoComments } : {};
   const next = { ...buildPersistedSnapshot(collections, stateWithFeedTimestamp(state, persistedFeedTimestamp)), ...privateMetadata };
   const serialized = serializeWithOpaqueExtensions(currentBytes, current, next);
+  if (saveGeneration !== getMutationGeneration()) {
+    throw Object.assign(new Error('Saved collection changed during the save. Review before retrying.'), {code:'COLLECTION_PHOTOS_CHANGED'});
+  }
   writeCollectionsFile(jsonPath, serialized, fs);
 
 }
@@ -543,7 +562,8 @@ function readPhotoCuration({jsonPath, url, collections, state, externalCollectio
   return {snapshot, raw, current:guarded, recoverySafe};
 }
 // Broad saves reserialize managed fields, while opaque extensions retain their raw bytes.
-const safeJsonDocument = (raw, managedOnly = false) => {
+/** @param {Buffer} raw @param {boolean} [managedOnly] @param {(key:string)=>boolean} [isOwnedKey] */
+const safeJsonDocument = (raw, managedOnly = false, isOwnedKey = isOwnedSnapshotKey) => {
   try {
     const text = new TextDecoder('utf-8', {fatal:true}).decode(raw);
     let valid = true, seen = false, rootObject = false;
@@ -562,7 +582,7 @@ const safeJsonDocument = (raw, managedOnly = false) => {
       onObjectProperty(key) {
         const parent = stack[stack.length - 1];
         if (!parent?.object) { valid = false; return; }
-        parent.childChecked = parent.checked && !(managedOnly && stack.length === 1 && !isOwnedSnapshotKey(key));
+        parent.childChecked = parent.checked && !(managedOnly && stack.length === 1 && !isOwnedKey(key));
         if (parent.childChecked) {
           if (parent.keys?.has(key)) valid = false; else parent.keys?.add(key);
         }
@@ -582,8 +602,8 @@ const safeJsonDocument = (raw, managedOnly = false) => {
 };
 
 // JSON.parse establishes syntax first; this iterative scan only checks private key ownership.
-/** @param {string} text */
-function hasDistinctPrivateCommentKeys(text) {
+/** @param {string} text @param {string} ownerKey */
+function hasDistinctPrivateKeys(text, ownerKey) {
   const scanner = createScanner(text, true);
   // Only private objects need key sets; arrays and unrelated nesting need a depth.
   /** @type {(null|string|Set<string>)[]} */ const privateKeys = [];
@@ -625,8 +645,8 @@ function hasDistinctPrivateCommentKeys(text) {
     if (scanner.getTokenError() !== ScanError.None) return false;
     if (token === SyntaxKind.ColonToken) {
       if (depth === 1) {
-        if (property === 'privatePhotoComments' && seenOwner) return false;
-        if (property === 'privatePhotoComments') seenOwner = true;
+        if (property === ownerKey && seenOwner) return false;
+        if (property === ownerKey) seenOwner = true;
         rootKey = property;
       } else if (privateDepth) {
         const index = privateKeys.length - 1, previous = privateKeys[index];
@@ -640,7 +660,7 @@ function hasDistinctPrivateCommentKeys(text) {
         }
       }
     } else if (token === SyntaxKind.OpenBraceToken || token === SyntaxKind.OpenBracketToken) {
-      if (depth === 1 && rootKey === 'privatePhotoComments') privateDepth = depth + 1;
+      if (depth === 1 && rootKey === ownerKey) privateDepth = depth + 1;
       depth++;
       if (privateDepth && token === SyntaxKind.OpenBraceToken) privateKeys.push(null);
     } else if (token === SyntaxKind.CloseBraceToken || token === SyntaxKind.CloseBracketToken) {
@@ -653,21 +673,27 @@ function hasDistinctPrivateCommentKeys(text) {
 }
 
 // Bound pretty-print amplification; large reads go straight to the iterative scanner.
-const CANONICAL_NOTE_READ_LIMIT = 2048;
-// Private reads reject ambiguous note ownership without judging opaque extensions.
-/** @param {Buffer} raw */
-function readPrivateCommentSnapshot(raw) {
+const CANONICAL_PRIVATE_READ_LIMIT = 2048;
+// Private reads reject ambiguous owner keys without judging unrelated extensions.
+/** @param {Buffer} raw @param {string} ownerKey */
+function readPrivateSnapshot(raw, ownerKey) {
   try {
     const text = new TextDecoder('utf-8', {fatal:true,ignoreBOM:true}).decode(raw);
     const snapshot = JSON.parse(text);
     if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)
-      || !(raw.length <= CANONICAL_NOTE_READ_LIMIT && isCanonicalSnapshot(text, snapshot))
-        && !hasDistinctPrivateCommentKeys(text)) {
+      || !(raw.length <= CANONICAL_PRIVATE_READ_LIMIT && isCanonicalSnapshot(text, snapshot))
+        && !hasDistinctPrivateKeys(text, ownerKey)) {
       throw new Error('Invalid private comment owner.');
     }
     return snapshot;
-  } catch { throw new Error('Private photo comments unavailable.'); }
+  } catch {
+    throw new Error(ownerKey === PHOTO_LINK_OWNER ? 'Private photo links unavailable.' : 'Private photo comments unavailable.');
+  }
 }
+/** @param {Buffer} raw */
+const readPrivateCommentSnapshot = raw => readPrivateSnapshot(raw, 'privatePhotoComments');
+/** @param {Buffer} raw */
+const readPrivatePhotoLinkSnapshot = raw => readPrivateSnapshot(raw, PHOTO_LINK_OWNER);
 const safeRecoveryDocument = raw => safeJsonDocument(raw);
 const preservesRecoveryFields = (feeds, normalizeFeeds) => {
   const normalized = occurrenceRuntimeFeeds(feeds, normalizeFeeds);
@@ -711,6 +737,7 @@ function commitPhotoCuration(options, payload) {
   const { curationPatchRequest, decidePhotoCuration, patchCuratedRows, projectPhotoCuration, confirmCommittedPhotoCuration } = require('../domain/photoCuration.js');
   if (!curationPatchRequest(payload)) throw new Error('Invalid curation precondition or fields.');
   const context = {...options, recovery:payload.patch.isBroken === false};
+  const curationGeneration = getMutationGeneration();
   const {snapshot, raw, current, recoverySafe} = readPhotoCuration({...context, url:payload.url});
   if (context.recovery && payload.expected.generation !== current.expected.generation) return {...current,conflict:true};
   if (payload.capability === require('../domain/photoCuration.js').GENERATION_CAPABILITY
@@ -720,26 +747,31 @@ function commitPhotoCuration(options, payload) {
   const canReconcile = !context.recovery || matchingRecoveryFeeds(patchedRuntime,snapshot.feeds,options.normalizeFeeds)
     && preservesBroadSnapshot(snapshot,patchedRuntime,options.state);
   const recovered = recoverySafe && !current.editable && canReconcile && confirmCommittedPhotoCuration({...context,url:payload.url,persisted:snapshot.feeds},payload);
+  if (curationGeneration !== getMutationGeneration()) return {...current,conflict:true};
   if (recovered) return recovered; // Disk already committed; reconcile the planned memory without rewriting it.
   const decision = decidePhotoCuration(current, snapshot.feeds, payload);
-  if (decision === 'conflict') return {...current, conflict:true};
+  if (curationGeneration !== getMutationGeneration() || decision === 'conflict') return {...current, conflict:true};
   if (decision === 'confirmed') {
     // A confirmed same-value save is still a newer curator decision.
     invalidateMutationGeneration();
     return current.batchGuard ? {...current,batchGuard:{...current.batchGuard,generation:getMutationGeneration()}} : current;
   }
   const feeds = patchCuratedRows(snapshot.feeds, payload.url, payload.patch);
-  try { writeCollectionsFile(options.jsonPath, serializeWithOpaqueExtensions(raw, snapshot, {...snapshot, feeds}) + '\n', options.fsImpl ?? fs); }
-  catch {
+  try {
+    const serialized = serializeWithOpaqueExtensions(raw, snapshot, {...snapshot, feeds}) + '\n';
+    if (curationGeneration !== getMutationGeneration()) return {...current,conflict:true};
+    writeCollectionsFile(options.jsonPath, serialized, options.fsImpl ?? fs);
+  } catch {
     // If rename succeeded but its acknowledgement failed, confirm the exact
     // result immediately before another command can serialize stale runtime.
     if (context.recovery) {
       try {
+        const reconciliationGeneration = getMutationGeneration();
         const after = readPhotoCuration({...context,url:payload.url});
         const exact = after.recoverySafe && matchingRecoveryFeeds(patchedRuntime,after.snapshot.feeds,options.normalizeFeeds)
           && preservesBroadSnapshot(after.snapshot,patchedRuntime,options.state)
           && confirmCommittedPhotoCuration({...context,url:payload.url,persisted:after.snapshot.feeds},payload);
-        if (exact) return exact;
+        if (exact && reconciliationGeneration === getMutationGeneration()) return exact;
       } catch { /* Unconfirmed means keep the original request; never guess. */ }
     }
     throw new Error('Curation save not confirmed. Retry the identical edit before discarding its original observation.');
@@ -772,6 +804,7 @@ function commitOccurrenceCuration(options, payload) {
   if (process.env.NODE_ENV === 'test') throw new Error('Curation persistence is disabled in test mode.');
   const { planOccurrenceCuration, observeOccurrence } = require('../domain/occurrenceCuration.js');
   const { projectPhotoCuration } = require('../domain/photoCuration.js');
+  const occurrenceGeneration = getMutationGeneration();
   const {snapshot, raw, current} = readPhotoCuration({...options, url:payload.url});
   // The public adapter requires both tokens. This optional owner check keeps
   // legacy internal callers compatible while the public path fails closed.
@@ -782,16 +815,22 @@ function commitOccurrenceCuration(options, payload) {
     // Reconcile only the exact original observation and requested result.
     const original = projectPhotoCuration({...options, url:payload.url, persisted:options.collections});
     const planned = original.editable ? planOccurrenceCuration(options.collections, payload) : null;
-    return planned && require('node:util').isDeepStrictEqual(occurrenceRuntimeFeeds(planned, options.normalizeFeeds), normalized) ? planned : null;
+    return planned && require('node:util').isDeepStrictEqual(occurrenceRuntimeFeeds(planned, options.normalizeFeeds), normalized)
+      && occurrenceGeneration === getMutationGeneration() ? planned : null;
   }
   const planned = planOccurrenceCuration(options.collections, payload);
   const row = snapshot.feeds[payload.pool]?.[payload.index];
-  if (!planned || !row || row.url !== payload.url) return null;
-  if (require('node:util').isDeepStrictEqual(planned, options.collections)) return planned;
+  if (!planned || !row || row.url !== payload.url || occurrenceGeneration !== getMutationGeneration()) return null;
+  const unchanged = require('node:util').isDeepStrictEqual(planned, options.collections);
+  if (occurrenceGeneration !== getMutationGeneration()) return null;
+  if (unchanged) return planned;
   const feeds = {...snapshot.feeds, [payload.pool]:snapshot.feeds[payload.pool]
     .map((item,index) => index === payload.index ? {...item,...payload.patch} : item)};
-  try { writeCollectionsFile(options.jsonPath, serializeWithOpaqueExtensions(raw, snapshot, {...snapshot, feeds}) + '\n', options.fsImpl ?? fs); }
-  catch { throw new Error('Occurrence curation save not confirmed. Reload and review before another edit.'); }
+  try {
+    const serialized = serializeWithOpaqueExtensions(raw, snapshot, {...snapshot, feeds}) + '\n';
+    if (occurrenceGeneration !== getMutationGeneration()) return null;
+    writeCollectionsFile(options.jsonPath, serialized, options.fsImpl ?? fs);
+  } catch { throw new Error('Occurrence curation save not confirmed. Reload and review before another edit.'); }
   return planned;
 }
 
@@ -890,6 +929,7 @@ function assignLocalReference(options, request) {
     || options.referenceInventory.ids.some(id=>!isManualReference({source:'local',id}) || id===request.id)) return null;
   try { if (require('../services/googlePhotosCache.js').getGooglePhotoMediaItemId(request.url)) return null; }
   catch { return null; }
+  const assignmentGeneration = getMutationGeneration();
   const {snapshot,raw,current}=readPhotoCuration({...options,url:request.url});
   if (!Buffer.isBuffer(raw)) return null;
   let text;
@@ -915,6 +955,15 @@ function assignLocalReference(options, request) {
   const savedId=savedRow.localReferenceId, runtimeId=runtimeRow.localReferenceId;
   if ((savedId!==undefined && savedId!==request.id) || (runtimeId!==undefined && runtimeId!==request.id)
     || (savedId===undefined && runtimeId!==undefined)) return null;
+  // A dangling link still reserves its local ID, even if its photo is absent.
+  if (savedId === undefined) {
+    try {
+      const privateSnapshot = readPrivatePhotoLinkSnapshot(raw);
+      const links = require('../domain/photoLinks.js').readPhotoLinks(privateSnapshot.privateObservationLinks);
+      if (Object.hasOwn(privateSnapshot, PHOTO_LINK_OWNER) && links.revision === null
+        || links.links.some(link => link.local.id === request.id)) return null;
+    } catch { return null; }
+  }
   // A pre-existing ID anywhere else must not be adopted as this occurrence.
   if ((savedId===undefined && Object.values(snapshot.feeds).some(rows=>rows.some(row=>row.localReferenceId===request.id)))
     || (runtimeId===undefined && runtimeIds.has(request.id))) return null;
@@ -949,6 +998,8 @@ function assignLocalReference(options, request) {
   }
   const collections={...runtimeBefore,[request.pool]:runtimeBefore[request.pool].map((row,index)=>
     index===request.index ? {...row,localReferenceId:request.id} : row)};
+  // A synchronous callback may have published a newer in-process snapshot.
+  if (assignmentGeneration !== getMutationGeneration()) return null;
   if (savedId!==undefined) return {status:'confirmed',collections};
   const {modify,applyEdits}=require('jsonc-parser');
   if (typeof modify!=='function' || typeof applyEdits!=='function') throw new Error('Reference serializer unavailable.');
@@ -995,6 +1046,7 @@ function prepareLocalReference(options, selection) {
         .every(value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value))))
     || options?.externalSourcesComplete !== true || typeof options.withLocalReferenceInventory !== 'function') return null;
   return options.withLocalReferenceInventory(referenceInventory => {
+    const preparationGeneration = getMutationGeneration();
     const {snapshot, raw, current} = readPhotoCuration({...options, url:selection.url});
     if (!current.editable || !Buffer.isBuffer(raw)) return null;
     const matches = Object.entries(snapshot.feeds).flatMap(([pool,rows]) =>
@@ -1011,12 +1063,14 @@ function prepareLocalReference(options, selection) {
       || observeOccurrence(options.collections,target) !== occurrence.expected
       || observeOccurrence(snapshot.feeds,target) !== occurrence.savedExpected
       || observeSavedDocument(raw) !== occurrence.rawExpected)) return null;
+    if (preparationGeneration !== getMutationGeneration()) return null;
     // ponytail: an existing, unique ID can be reused after an interrupted flow.
     if (row.localReferenceId !== undefined) {
       const id = row.localReferenceId;
       const members = resolveManualMembers([{source:'local',id}], {local:{status:'available',collections:options.collections}});
       return isManualFeedId(id) && members[0]?.status === 'resolved'
         && members[0].observation.pool === pool && members[0].observation.position === index
+        && preparationGeneration === getMutationGeneration()
         ? {status:'confirmed',reference:{source:'local',id},collections:options.collections} : null;
     }
     // ponytail: removal observes existing identity; it must never assign one.
@@ -1101,6 +1155,7 @@ module.exports = {
   exportLocalPoolMetadata,
   exportPrivatePhotoNotes,
   readPrivateCommentSnapshot,
+  readPrivatePhotoLinkSnapshot,
   readPhotoCuration,
   isValidLocalReferenceTree,
   isSafeCrawlSnapshot,
@@ -1111,6 +1166,7 @@ module.exports = {
   buildPersistedSnapshot,
   writeCollectionsFile,
   serializeWithOpaqueExtensions,
+  serializePhotoLinks,
   assignLocalReference,
   prepareLocalReference,
   createInitialCollectionsSnapshot,

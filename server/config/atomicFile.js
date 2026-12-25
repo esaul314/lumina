@@ -11,6 +11,8 @@ const invalidateMutationGeneration = () => { mutationGeneration = randomBytes(32
 /** Publish only after the complete temporary write succeeds. Exclusive
  * creation uses a hard link so another creator's target is never replaced.
  * Other replacements do not serialize read-modify-write operations.
+ * The filesystem adapter must be synchronous and non-reentrant; production uses
+ * native fs. This function does not exclude independent writers.
  * @param {string} jsonPath @param {string} serialized
  * @param {typeof import('node:fs')} [fsImpl]
  * @param {{createOnly?: boolean, mode?: number}} [options]

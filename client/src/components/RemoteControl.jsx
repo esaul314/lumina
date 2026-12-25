@@ -4,6 +4,7 @@ import {
 } from 'lucide-react';
 import DirectControlTab from './remote/DirectControlTab';
 import ImageFeedsTab from './remote/ImageFeedsTab';
+import { emptyPhotoLinkSession, photoLinkAtRisk, photoLinkUncertain } from '../state/permanentGallery.js';
 import SystemSettingsTab from './remote/SystemSettingsTab';
 
 // Import our custom hooks
@@ -96,7 +97,9 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
   // One bounded private session survives panel/inspector unmounts, never browser storage.
   const commentSession = useState([]);
   const curationSession = useState([]);
-  const photoDraftAtRisk = commentSession[0].some(commentAtRisk) || curationSession[0].some(curationAtRisk);
+  const linkSession = useState(emptyPhotoLinkSession), linkPending = useRef(false);
+  const photoDraftAtRisk = commentSession[0].some(commentAtRisk) || curationSession[0].some(curationAtRisk)
+    || photoLinkAtRisk(linkSession[0]);
   useLayoutEffect(() => {
     photoDraftRisk.current = photoDraftAtRisk;
     if (!photoDraftAtRisk) return undefined;
@@ -844,6 +847,7 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
             onClick={() => { if (!photoPending || !failure.guarded) actions.retryPhotoEdit(failure); }}>Retry {failure.label.toLowerCase()} save</button>
         </>}
       </div>)}
+      {activeTab !== 'photos' && photoLinkUncertain(linkSession[0]) && <p role="alert">A photo-link action is unconfirmed and may have completed. Open Image Feeds, Gallery and Photo links to review it.</p>}
       {/* 2. Navigation Tabs */}
       <div style={{ display: 'flex', flexWrap: 'wrap', width: '100%', maxWidth: '480px', gap: '8px', marginBottom: '16px' }}>
         <button 
@@ -929,6 +933,8 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
           curationSession={curationSession}
           recoverySession={recoverySession}
           recoveryPending={recoveryPending}
+          linkSession={linkSession}
+          linkPending={linkPending}
           state={state}
           socket={socket}
           googleRecoveryStatus={googleRecoveryStatus}

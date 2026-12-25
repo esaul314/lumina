@@ -52,6 +52,30 @@ and notes while reviewing the issue. These checks do not prove photo or account
 identity, coordinate independent writers, or determine whether a previous
 uncertain save completed.
 
+## Explicit photo links
+
+With the manual-feed owner and cooperating writer lock configured, Gallery can
+link one local observation to one retained Google-cache observation. Choose
+both in their inspectors, check the local reference, review the current source
+labels and explicitly confirm the pair. Preparing a missing local reference is
+a separate explicit action and may persist an ID even if no link is saved.
+A link is your assertion, not proof that the photos or accounts are identical.
+It does not copy, merge, delete or split notes or ratings, change existing shared
+comment keys, protect media from cleanup, or guarantee provider access.
+
+Links retain source references and a deterministic source-pair fingerprint in
+the existing private collections file, not source URLs, notes or ratings. A
+fingerprint is not proof of identity or anonymity. The Google observation uses
+a strict, bounded cache read: an unavailable, ambiguous or over-8 MiB cache can
+prevent review or require a saved link to be reviewed. Saved links show reference
+IDs; check source status on demand to see current labels when available. Those
+labels are not proof of photo identity. If a source cannot be confirmed, verify
+the exact reference IDs before unlinking. Unavailable photo sources alone do not
+prevent unlinking, but the collection writer must still be healthy.
+If a save or unlink is unconfirmed, it may already have completed: check the
+saved links and use an identical retry only deliberately. Lumina does not
+automatically replay it.
+
 ## Opt-in and ownership
 
 The pilot is disabled when `LUMINA_MANUAL_FEEDS_DIR` is unset. Enabling it
