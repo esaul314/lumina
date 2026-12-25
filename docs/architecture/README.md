@@ -372,6 +372,41 @@ durable photo identity, or proof that a real provider, physical display or
 independent restore works. Existing slice tests and runtime evidence retain
 their own scopes; the review did not run them again.
 
+### Source-backed sweep through frontend 1.1.348
+
+The bounded comparison from `d24c213` through `bbec86a` covered 51 reachable
+commits, including merges and documentation. The system and container views
+still describe the existing service and stores; no new service, store, external
+dependency or authoritative state owner was found. The current component view now shows the existing
+private-note source guard's read of local Google-cache observations and the
+transport's direct use of that guard. The reverse component relationship is the
+separate Google-sync feed-inventory check; these arrows do not establish a static
+import cycle.
+
+Private-note admission uses existing local rows and, when needed, bounded
+read-only Google-cache projections plus the cache ambiguity helper. Invalid or
+inconsistent observations can make a note unavailable. These reads do not call
+the provider, prove account identity or form an atomic snapshot against an
+independent writer. Notes remain in the collections JSON; the private-comment
+command awaits its effect without rebuilding an unrelated playback snapshot.
+JSON replacement, Google cache, manual-feed SQLite and in-memory publication
+are not a cross-store transaction. When configured, the lock coordinates only
+cooperating writers using the same stable inode.
+
+Terminal application disposal may wait up to five seconds for the existing
+CPU-policy writer after the kiosk stop completes; ordinary display stops do not
+wait for that drain. A timeout reports work may still be running, not cancellation
+or proof of governor restoration. Gallery thumbnail admission, source captions,
+pending deletion notices and 15-second feed-read deadlines remain browser-local
+observations and effects, not new durable owners or proof of photo identity.
+The reviewed feed and batch controls do not automatically replay unconfirmed writes.
+
+This was a source-backed comparison, not a whole-codebase privacy audit, a
+real-provider or independent-writer test, a backup/restore rehearsal, a physical-TV
+check or a measured runtime performance improvement. One independent GPT-6.2
+Sol source review found the model relationship gap; its actual reasoning setting
+was not exposed, and it did not run tests or inspect live data.
+
 ## Repeat the source-backed sweep
 
 The latest bounded sweep inspected the public runtime revision below. The
@@ -382,7 +417,7 @@ Count all reachable commits, including merges and documentation; roughly 50 is
 a review trigger, not a quality score or an emergency-release gate.
 
 ```sh
-baseline=d24c213d8c89269cc3cd5c85064836409f418c89 # last source-backed sweep
+baseline=bbec86af6e9d2d8372cc39e66130c4248dcbd554 # last source-backed sweep
 git merge-base --is-ancestor "$baseline" HEAD && git rev-list --count "$baseline"..HEAD
 ```
 
