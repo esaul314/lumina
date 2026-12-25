@@ -18405,6 +18405,244 @@ galleryCases.push(['Permanent same-URL source change keeps the original selectio
   } finally {await remote.close();}
 },[{...photo('shared'),loved:true}],{googlePhotos:permanentShadowGoogle}]);
 
+galleryCases.push(['batch review discloses selected and reviewed local sources', async ({page,fixture}) => {
+  const remote=await page.context().newPage();
+  let writes=0;
+  remote.on('request',request=>{
+    if(request.method()==='PATCH' && new URL(request.url()).pathname==='/api/admin/photo-curation') writes++;
+  });
+  try {
+    await remote.setViewportSize({width:320,height:850});
+    await remote.goto(fixture.url+'/?mode=remote');
+    await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+    await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+    const gallery=remote.locator('.permanent-gallery'),batch=gallery.locator('.gallery-batch-rating');
+    const row=name=>batch.getByRole('listitem').filter({hasText:name+' ·'});
+    await gallery.getByLabel('Library').selectOption('local:Fixture');
+    for(const name of ['p1','p2']) await gallery.getByRole('checkbox',{name:'Select '+name,exact:true}).check();
+    const [first,second]=fixture.collections.Fixture;
+    fixture.collections.Fixture=[second];
+    fixture.collections.Other=[{...first,title:'Other owner fixture',rating:2}];
+    fixture.saveLegacy();
+    await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+    await batch.locator('summary').click();
+    await batch.getByLabel('Batch score').selectOption('7');
+    await batch.getByRole('button',{name:'Review selected ratings'}).click();
+    await expect(row('p1')).toContainText('Ready · 1 local copies');
+    await expect(row('p1')).toContainText('Selected from: Fixture · local pool');
+    await expect(row('p1')).toContainText('Last reviewed target: local pools "Other"');
+    await expect(row('p2')).toContainText('Selected from: Fixture · local pool');
+    await expect(row('p2')).toContainText('Last reviewed target: local pools "Fixture"');
+    await expect(batch.getByRole('button',{name:'Apply reviewed score'})).toBeEnabled();
+    assert.equal(writes,0,'review and disclosure do not apply edits');
+    assert.equal(fixture.readPersisted().feeds.Other[0].rating,2);
+    assert(await remote.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),'source labels wrap at 320px');
+  } finally {await remote.close();}
+},portraitPhotos().slice(0,2)]);
+
+galleryCases.push(['batch review labels Google targets and clears unavailable observations', async ({page,fixture}) => {
+  const url='/api/google-photos/media/BATCH_LABEL_G?w=2560&h=1440';
+  const google={id:'BATCH_LABEL_G',url,source:'google_photos',title:'Batch label Google',rating:4,loved:false};
+  const {projectGooglePhotoCuration}=require('./server/domain/photoCuration.js');
+  const remote=await page.context().newPage();let unavailable=false,writes=0;
+  try {
+    await remote.route('**/api/admin/photo-curation**',route=>{
+      const request=route.request(), target=new URL(request.url());
+      if(request.method()==='PATCH') writes++;
+      if(request.method()==='GET' && target.searchParams.get('url')===url && target.searchParams.get('allowGoogle')==='true')
+        return route.fulfill(unavailable ? {status:503,body:'unavailable'} : {status:200,contentType:'application/json',body:JSON.stringify(projectGooglePhotoCuration(url,google))});
+      return route.continue();
+    });
+    await remote.goto(fixture.url+'/?mode=remote');
+    await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+    await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+    const gallery=remote.locator('.permanent-gallery'),batch=gallery.locator('.gallery-batch-rating');
+    await gallery.getByLabel('Library').selectOption('google-cache');
+    await gallery.getByRole('checkbox',{name:'Select Batch label Google',exact:true}).check();
+    await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+    await batch.locator('summary').click();
+    await batch.getByRole('button',{name:'Review selected ratings'}).click();
+    const row=batch.getByRole('listitem').first();
+    await expect(row).toContainText('Selected from: Google Photos · retained cache');
+    await expect(row).toContainText('Last reviewed target: Google Photos · retained cache');
+    unavailable=true;
+    await batch.getByRole('button',{name:'Review selected ratings'}).click();
+    await expect(row).toContainText('Review unavailable');
+    await expect(row).not.toContainText('Last reviewed target:');
+    assert.equal(writes,0,'a source review or failed reread does not apply edits');
+    const report={version:3,target:{field:'rating',value:'7'},rows:[{url,title:google.title,outcome:'review',ownership:null}]};
+    await remote.evaluate(report=>sessionStorage.setItem('lumina.batchRecovery.v1',JSON.stringify(report)),report);
+    remote.once('dialog',dialog=>dialog.accept());
+    await batch.getByRole('button',{name:'Load recovery report'}).click();
+    await expect(row).toContainText('Selected from: not included in recovery report');
+    assert.equal(writes,0,'loading a report does not replay an edit');
+  } finally {await remote.close();}
+},landscapePhotos(),{googlePhotos:[{id:'BATCH_LABEL_G',url:'/api/google-photos/media/BATCH_LABEL_G?w=2560&h=1440',source:'google_photos',title:'Batch label Google',rating:4,loved:false}]}]);
+
+galleryCases.push(['batch review names an untagged Permanent source honestly', async ({page,fixture}) => {
+  const remote=await page.context().newPage();let writes=0;
+  try {
+    await remote.route('**/api/admin/permanent-gallery?*',async route=>{
+      const response=await route.fetch(),body=await response.json();
+      if(new URL(route.request().url()).searchParams.get('scope')==='permanent')
+        body.photos=body.photos.map(photo=>{const copy={...photo};delete copy.sourceScopeId;return copy;});
+      await route.fulfill({response,json:body});
+    });
+    remote.on('request',request=>{if(request.method()==='PATCH' && new URL(request.url()).pathname==='/api/admin/photo-curation')writes++;});
+    await remote.goto(fixture.url+'/?mode=remote');
+    await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+    await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+    const gallery=remote.locator('.permanent-gallery'),batch=gallery.locator('.gallery-batch-rating');
+    await gallery.getByLabel('Library').selectOption('permanent');
+    await gallery.getByRole('checkbox',{name:'Select p1',exact:true}).check();
+    await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+    await batch.locator('summary').click();
+    await batch.getByRole('button',{name:'Review selected ratings'}).click();
+    const row=batch.getByRole('listitem').first();
+    await expect(row).toContainText('Selected from: Source not identified');
+    await expect(row).toContainText('Last reviewed target: local pools');
+    assert.equal(writes,0,'unknown source review does not write');
+  } finally {await remote.close();}
+},[{...photo('p1'),loved:true,rating:4}]]);
+
+galleryCases.push(['batch review keeps Undo and remaining recovery after same-URL reselection', async ({page,fixture}) => {
+  const first=fixture.collections.Fixture[0];
+  fixture.collections.Other=[{...first,title:'Other undo fixture'}];
+  const saved=fixture.readPersisted();saved.feeds.Other=structuredClone(fixture.collections.Other);
+  fixture.writePersistedFixture(saved);
+  const remote=await page.context().newPage();let writes=0;
+  remote.on('request',request=>{if(request.method()==='PATCH' && new URL(request.url()).pathname==='/api/admin/photo-curation')writes++;});
+  try {
+    await remote.goto(fixture.url+'/?mode=remote');
+    await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+    await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+    const gallery=remote.locator('.permanent-gallery'),batch=gallery.locator('.gallery-batch-rating');
+    await gallery.getByLabel('Library').selectOption('local:Fixture');
+    await gallery.getByRole('checkbox',{name:'Select p1',exact:true}).check();
+    await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+    await batch.locator('summary').click();
+    await batch.getByLabel('Batch score').selectOption('7');
+    await batch.getByRole('button',{name:'Review selected ratings'}).click();
+    await batch.getByRole('button',{name:'Apply reviewed score'}).click();
+    await expect(batch.getByRole('status')).toContainText('Batch stopped or finished');
+    const undo=batch.getByRole('button',{name:'Undo 1 confirmed edits'});
+    await expect(undo).toBeEnabled();
+    await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+    await gallery.getByRole('checkbox',{name:'Select p1',exact:true}).uncheck();
+    await gallery.getByLabel('Library').selectOption('local:Other');
+    await gallery.getByRole('checkbox',{name:'Select Other undo fixture',exact:true}).check();
+    await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+    await expect(batch.getByRole('listitem').first()).toContainText('Selected from: Fixture · local pool (original)');
+    await expect(batch.getByRole('listitem').first()).toContainText('Current selection: Other · local pool');
+    await expect(undo).toBeEnabled();
+    await undo.click();
+    await expect(batch.getByRole('status')).toContainText('Undo stopped or finished');
+    assert.deepEqual([fixture.readPersisted().feeds.Fixture[0].rating,fixture.readPersisted().feeds.Other[0].rating],[first.rating,first.rating]);
+    assert.equal(writes,2,'one apply and one guarded undo were explicitly requested');
+    await batch.getByLabel('Batch score').selectOption('8');
+    await batch.getByRole('button',{name:'Review selected ratings'}).click();
+    await remote.route('**/api/admin/photo-curation',async route=>{
+      if(route.request().method()!=='PATCH')return route.continue();
+      await route.fetch();return route.fulfill({status:503,contentType:'application/json',body:'{"error":"unconfirmed"}'});
+    });
+    await batch.getByRole('button',{name:'Apply reviewed score'}).click();
+    await expect(batch.getByRole('listitem').first()).toContainText('Unconfirmed');
+    await remote.unroute('**/api/admin/photo-curation');
+    await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+    await gallery.getByRole('checkbox',{name:'Select Other undo fixture',exact:true}).uncheck();
+    await gallery.getByLabel('Library').selectOption('local:Fixture');
+    await gallery.getByRole('checkbox',{name:'Select p1',exact:true}).check();
+    await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+    const remaining=batch.getByRole('button',{name:'Review remaining items'});
+    await expect(remaining).toBeEnabled();await remaining.click();
+    await expect(batch.getByRole('listitem').first()).toContainText('Matched when reviewed');
+    await expect(batch.getByRole('listitem').first()).toContainText('Selected from: Other · local pool (original)');
+    await expect(batch.getByRole('listitem').first()).toContainText('Current selection: Fixture · local pool');
+    assert.equal(writes,3,'reselection and re-review never replay the unconfirmed write');
+  } finally {await remote.close();}
+},portraitPhotos().slice(0,1),{batchUndoEnabled:true}]);
+
+
+galleryCases.push(['batch review separates and bounds local target captions', async ({page,fixture}) => {
+  const first=fixture.collections.Fixture[0], longPool='Other, '+'O'.repeat(213);
+  fixture.collections[longPool]=[{...first,title:'Other caption fixture'}];
+  const saved=fixture.readPersisted();saved.feeds[longPool]=structuredClone(fixture.collections[longPool]);
+  fixture.writePersistedFixture(saved);
+  const remote=await page.context().newPage();let writes=0;
+  remote.on('request',request=>{if(request.method()==='PATCH' && new URL(request.url()).pathname==='/api/admin/photo-curation')writes++;});
+  try {
+    await remote.setViewportSize({width:320,height:850});
+    await remote.goto(fixture.url+'/?mode=remote');
+    await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+    await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+    const gallery=remote.locator('.permanent-gallery'),batch=gallery.locator('.gallery-batch-rating');
+    await gallery.getByLabel('Library').selectOption('local:Fixture');
+    await gallery.getByRole('checkbox',{name:'Select p1',exact:true}).check();
+    await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+    await batch.locator('summary').click();
+    await batch.getByRole('button',{name:'Review selected ratings'}).click();
+    const row=batch.getByRole('listitem').first();
+    await expect(row).toContainText('Ready · 2 local copies');
+    await expect(row).toContainText('Last reviewed target: local pools '+JSON.stringify('Fixture')+', '+JSON.stringify(longPool.slice(0,200))+' (may be shortened)');
+    assert.equal(await row.locator('bdi').count(),3,'the selected source and each target have isolated text direction');
+    assert(await remote.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),'long names wrap at 320px');
+    assert.equal(writes,0,'review does not apply edits');
+  } finally {await remote.close();}
+},portraitPhotos().slice(0,1)]);
+
+
+galleryCases.push(['batch review does not collapse truncated target names', async ({page,fixture}) => {
+  const first=fixture.collections.Fixture[0], prefix='P'.repeat(200);
+  for(const suffix of ['A','B']) fixture.collections[prefix+suffix]=[{...first,title:'Collision '+suffix}];
+  const saved=fixture.readPersisted();
+  for(const suffix of ['A','B']) saved.feeds[prefix+suffix]=structuredClone(fixture.collections[prefix+suffix]);
+  fixture.writePersistedFixture(saved);
+  const remote=await page.context().newPage();
+  try {
+    await remote.goto(fixture.url+'/?mode=remote');
+    await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+    await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+    const gallery=remote.locator('.permanent-gallery'),batch=gallery.locator('.gallery-batch-rating');
+    await gallery.getByLabel('Library').selectOption('local:Fixture');
+    await gallery.getByRole('checkbox',{name:'Select p1',exact:true}).check();
+    await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+    await batch.locator('summary').click();
+    await batch.getByRole('button',{name:'Review selected ratings'}).click();
+    const row=batch.getByRole('listitem').first();
+    await expect(row).toContainText('Ready · 3 local copies');
+    await expect(row).toContainText(JSON.stringify(prefix)+' (may be shortened), '+JSON.stringify(prefix)+' (may be shortened)');
+  } finally {await remote.close();}
+},portraitPhotos().slice(0,1)]);
+
+galleryCases.push(['batch review displays directional controls explicitly', async ({page,fixture}) => {
+  const first=fixture.collections.Fixture[0], a='A\u202eabc\u202c', b='B\u2067x\u2069';
+  fixture.collections[a]=[{...first,title:'Direction A'}];fixture.collections[b]=[{...first,title:'Direction B'}];
+  const saved=fixture.readPersisted();for(const name of [a,b])saved.feeds[name]=structuredClone(fixture.collections[name]);
+  fixture.writePersistedFixture(saved);
+  const remote=await page.context().newPage();
+  try {
+    await remote.goto(fixture.url+'/?mode=remote');
+    await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+    await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+    const gallery=remote.locator('.permanent-gallery'),batch=gallery.locator('.gallery-batch-rating');
+    await gallery.getByLabel('Library').selectOption('local:'+a);
+    await gallery.getByRole('checkbox',{name:'Select Direction A',exact:true}).check();
+    await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+    await batch.locator('summary').click();
+    await batch.getByRole('button',{name:'Review selected ratings'}).click();
+    let row=batch.getByRole('listitem').first();
+    await expect(row).toContainText('Selected from: A\\u202eabc\\u202c · local pool');
+    await gallery.getByRole('button',{name:'Back to photos',exact:true}).click();
+    await gallery.getByRole('checkbox',{name:'Select Direction A',exact:true}).uncheck();
+    await gallery.getByLabel('Library').selectOption('local:'+b);
+    await gallery.getByRole('checkbox',{name:'Select Direction B',exact:true}).check();
+    await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+    row=batch.getByRole('listitem').first();
+    await expect(row).toContainText('Current selection: B\\u2067x\\u2069 · local pool');
+    assert.doesNotMatch(await row.textContent(),/[\u202e\u202c\u2067\u2069]/,'captions do not contain invisible directional controls');
+  } finally {await remote.close();}
+},portraitPhotos().slice(0,1)]);
+
 async function main() {
   const browser = await chromium.launch({
     executablePath: process.env.LUMINA_CHROMIUM_PATH || '/usr/bin/chromium-browser',
@@ -18742,6 +18980,11 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_LOCAL_POOL_EXPORT==='1'){await runLocalPoolMetadataExport(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_BATCH_REPORT_OWNERS==='1'){await runGalleryBatchRecoveryOwnership(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BATCH_RATING==='1'){await runGalleryBatchRating(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_BATCH_SOURCE_LABELS==='1'){
+      const names=new Set(['batch review discloses selected and reviewed local sources','batch review labels Google targets and clears unavailable observations','batch review names an untagged Permanent source honestly','batch review keeps Undo and remaining recovery after same-URL reselection','batch review separates and bounds local target captions','batch review does not collapse truncated target names','batch review displays directional controls explicitly']);
+      const selected=galleryCases.filter(([name])=>names.has(name));assert.equal(selected.length,names.size);
+      for(const [name,run,photos,options] of selected){await withFixture(browser,run,photos,options);console.log('PASS: '+name);}return;
+    }
     if(process.env.LUMINA_TEST_ONLY_PERMANENT_SELECTION_OWNER==='1'){
       const names=new Set(['Permanent selection creates a mixed manual feed with retained owners','Permanent same-URL source change keeps the original selection explicit']);
       const selected=galleryCases.filter(([name])=>names.has(name));assert.equal(selected.length,names.size);

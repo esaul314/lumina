@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getPhotoCuration, setPhotoCuration } from '../../api/luminaClient.js';
 import { decodeRecoveryReport, encodeRecoveryReport, formatUndoResults, MAX_RECOVERY_REPORT_LENGTH, recoveryKey, reportOutcome, recoveryOwnership, sameRecoveryOwnership } from '../../state/batchRecovery.js';
-import { curationBusy, curationSavedValue, findCurationEntry, readCurationResult } from '../../state/permanentGallery.js';
+import { curationBusy, curationSavedValue, findCurationEntry, galleryObservationSourceLabel, readCurationResult } from '../../state/permanentGallery.js';
 
 const LIMIT = 20;
 const alreadyAccountedFor = status => ['saved','matching','reported'].includes(status);
@@ -67,6 +67,25 @@ const batchRowLabel = (row, phase, field) => {
   return row.previousOutcome === 'unconfirmed' && !['saved','reported'].includes(row.status)
     ? `${label} · earlier save unconfirmed` : label;
 };
+// These captions describe bounded observations, never a durable identity.
+/** @typedef {{url:string,title:string,status:string,sourceLabel?:string,sourceScopeId?:string|null,
+ * observed?:{editable:boolean,count:number,owner?:string,occurrences:{pool:string}[]},undoBefore?:string,
+ * undoStatus?:'restoring'|'restored'|'protected'|'conflict'|'unconfirmed'|'waiting'}} BatchDisplayRow */
+/** @param {string} value */
+const visibleSource = value => JSON.stringify(value).replace(/[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u206f]/g,
+  char => `\\u${char.charCodeAt(0).toString(16).padStart(4,'0')}`);
+/** @param {import('../../state/permanentGallery.js').GalleryObservation} item */
+const selectionSourceLabel = item => ['permanent','all-saved'].includes(item.observedScopeId ?? '') && !item.observedViewScopeId
+  ? 'Source not identified' : galleryObservationSourceLabel(item) || 'Source not identified';
+/** @param {BatchDisplayRow} row */
+const reviewedTarget = row => {
+  const observed = row.observed;
+  if (['waiting','needs-review','protected','unavailable'].includes(row.status)
+    || !observed?.editable || !observed.count || observed.count > LIMIT) return null;
+  return {google:observed.owner === 'google',pools:observed.occurrences.map(({pool}) => pool)};
+};
+/** @param {import('../../state/permanentGallery.js').GalleryObservation} item */
+const batchSelectionRow = item => ({url:item.url,title:item.title,sourceLabel:selectionSourceLabel(item),sourceScopeId:item.observedScopeId ?? null,status:'waiting'});
 const replaceRow = (rows, index, next) => rows.map((row, position) => position === index ? next : row);
 const downloadFile = (contents, name, type) => {
   const url=URL.createObjectURL(new Blob([contents],{type}));
@@ -120,7 +139,7 @@ export default function BatchRating({items: selection, session, active, onUpdate
     const key = selectionKey(items), target = remaining ? view.target : undefined;
     let rows = remaining ? view.rows.map(row => alreadyAccountedFor(row.status) ? {...row}
       : {...row,previousOutcome:reportOutcome(row),status:'needs-review'})
-      : items.map(({url,title}) => ({url,title,status:'waiting'}));
+      : items.map(batchSelectionRow);
     update({phase:'reviewing',key,target,rows:[...rows]});
     try {
       for (const [index,row] of rows.entries()) {
@@ -294,9 +313,9 @@ export default function BatchRating({items: selection, session, active, onUpdate
   const stopReview = () => { stop.current = true; fileRead.current++; };
   return <details className="gallery-batch-rating" onToggle={event => { if (!event.currentTarget.open) stopReview(); }}>
     <summary onClick={event => { if (event.currentTarget.parentElement.open) stopReview(); }}>Curate selected images</summary>
-    <p>Review up to {LIMIT} selected images before applying one change. Each save updates matching local copies or one retained Google-cache photo in Lumina, not Google Photos. Mixed or unclear owners stay read-only. Score 1 bans playback; a score alone does not prevent normal cleanup. Removing permanent membership does not delete photos or ratings.</p>
+    <p>Review up to {LIMIT} selected images before applying one change. Each save updates matching local copies or one retained Google-cache photo in Lumina, not Google Photos. Mixed or unclear owners stay read-only. Score 1 bans playback; a score alone does not prevent normal cleanup. Removing permanent membership does not delete photos or ratings. Applying can edit reviewed targets even when they differ from the selection source.</p>
     <p>Changes are separate, not atomic. A fully confirmed batch of eligible local or retained Google-cache items with known previous values may offer one session-only Undo; uncertain batches cannot be undone here. Google edits affect Lumina’s cache, not Google Photos. Undo is also separate and stops on conflict or an unconfirmed result. Another save, even unrelated, can prevent Undo. Stop or leaving this review prevents further requests after the current one. An in-flight save may finish; closing Gallery discards the on-screen report. Re-review unconfirmed saves before retrying.</p>
-    <p>Optional recovery stores image URLs, titles and source observations (including pool names and positions) in this browser tab, readable by same-origin scripts. It can survive a reload, not necessarily closing the tab. The report is a snapshot and does not update automatically. Saving again asks before replacing it. Clear it on shared devices. A downloaded report also contains these private links, titles, pool names, positions and edit outcomes; keep the file private. Reports use exact URLs, not durable photo identity. A changed source may show a different image; check the images before applying. A matching source observation does not prove identity. Opening a report never saves changes.</p>
+    <p>Optional recovery stores image URLs, titles and source observations (including pool names and positions) in this browser tab, readable by same-origin scripts. It can survive a reload, not necessarily closing the tab. The report is a snapshot and does not update automatically. Saving again asks before replacing it. Clear it on shared devices. A downloaded report also contains these private links, titles, pool names, positions and edit outcomes; keep the file private. Reports use exact URLs, not durable photo identity. A changed source may show a different image; check the images before applying. A matching source observation does not prove identity. Recovery reports do not include the original Gallery selection source. When the selection source is shown, compare it with the last reviewed target before applying; either can change. Opening a report never saves changes.</p>
     <button type="button" disabled={running || Boolean(view?.target)} onClick={loadReport}>Load recovery report</button>
     <button type="button" disabled={running} onClick={clearReport}>Clear recovery report</button>
     <label>Open recovery report file <input type="file" accept=".json,application/json" disabled={running || Boolean(view?.target)} onChange={openReportFile} /></label>
@@ -315,7 +334,15 @@ export default function BatchRating({items: selection, session, active, onUpdate
     {items.length > LIMIT && <p role="alert">Select at most {LIMIT} images for one review.</p>}
     {view && <>
       <p role="status">{batchMessage(view, changed(view.key))}</p>
-      <ol>{view.rows.map(row=><li key={row.url}>{row.title} · {batchRowLabel(row, view.phase, field)}{view.undoAttempted && row.undoBefore !== undefined ? ` · ${undoLabels[row.undoStatus ?? 'waiting']}` : ''}</li>)}</ol>
+      <ol>{view.rows.map(/** @param {BatchDisplayRow} row */ row=>{
+        const target=reviewedTarget(row), current=!recovered && items.find(/** @param {import('../../state/permanentGallery.js').GalleryObservation} item */ item=>item.url === row.url);
+        const currentSource=current && (current.observedScopeId ?? null) !== row.sourceScopeId ? selectionSourceLabel(current) : '';
+        return <li key={row.url}>{row.title} · {batchRowLabel(row, view.phase, field)}{view.undoAttempted && row.undoBefore !== undefined ? ` · ${undoLabels[row.undoStatus ?? 'waiting']}` : ''}
+          {row.sourceLabel ? <small> · Selected from: <bdi>{visibleSource(row.sourceLabel).slice(1,-1)}</bdi> (original)</small> : recovered && <small> · Selected from: not included in recovery report</small>}
+          {currentSource && <small> · Current selection: <bdi>{visibleSource(currentSource).slice(1,-1)}</bdi></small>}
+          {target && <small> · Last reviewed target: {target.google ? 'Google Photos · retained cache' : <>local pools {target.pools.map((pool,index)=><span key={index}>{index ? ', ' : ''}<bdi>{visibleSource(pool)}</bdi>{pool.length === 200 && ' (may be shortened)'}</span>)}</>}</small>}
+        </li>;
+      })}</ol>
       {view.undo && <button type="button" disabled={running || changed(view.key) || view.target.field !== field || view.target.value !== value} onClick={undoBatch}>Undo {view.rows.filter(row=>row.undoBefore !== undefined).length} confirmed edits</button>}
       {view.undoAttempted && <>
         <p>Previously saved or downloaded recovery reports describe the original batch, not this Undo. Downloading Undo results keeps a private, non-importable snapshot of links, titles, previous values and outcomes. An in-flight or unconfirmed restore may have applied; review current curation before editing.</p>
