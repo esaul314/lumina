@@ -153,6 +153,8 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
   const [selectedPhotoSide, setSelectedPhotoSide] = useState('left'); // 'left' | 'right'
   const [activePhotoCrop, setActivePhotoCrop] = useState(50);
   const cropTimeoutRef = useRef(null);
+  // ponytail: a deck edit outlives its tab, but not the Remote itself.
+  const deckCropTimeoutRef = useRef(null);
 
   const isSplitLayoutActive = isSplitFrameActive(state);
 
@@ -179,9 +181,10 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
     }
   }, [selectedPhoto?.url, selectedPhoto?.cropPercent, state.splitCropPercent, state.scaleMode, isSplitLayoutActive, selectedPhotoSide]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     return () => {
       if (cropTimeoutRef.current) clearTimeout(cropTimeoutRef.current.timer);
+      if (deckCropTimeoutRef.current) clearTimeout(deckCropTimeoutRef.current);
     };
   }, []);
 
@@ -930,6 +933,7 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
           handleResetPoolCreation={handleResetPoolCreation}
           galleryIndex={galleryIndex}
           setGalleryIndex={setGalleryIndex}
+          deckCropTimeoutRef={deckCropTimeoutRef}
           imageStatus={imageStatus}
           retryImage={retryImage}
           handleDragStart={handleDragStart}

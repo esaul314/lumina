@@ -214,6 +214,7 @@ function ImageFeedsTab({
   handleResetPoolCreation,
   galleryIndex,
   setGalleryIndex,
+  deckCropTimeoutRef,
   imageStatus,
   retryImage,
   handleDragStart,
@@ -343,7 +344,6 @@ function ImageFeedsTab({
   const [{ usable: usablePhotoCounts, stored: storedPhotoCounts }, setPoolPhotoCounts] = useState({ usable: {}, stored: {} });
   const policyDraftsRef = useRef({});
   const [localCrop, setLocalCrop] = useState(50);
-  const cropTimeoutRef = useRef(null);
   const ratingDeckPreviewContainerRef = useRef(null);
   const [ratingDeckPreviewBounds, setRatingDeckPreviewBounds] = useState(DEFAULT_TV_PREVIEW_DIMENSIONS);
   const panelStorage = getImageFeedsPanelStorage(typeof window === 'undefined' ? null : window);
@@ -374,14 +374,6 @@ function ImageFeedsTab({
       setLocalCrop(activeGalleryPhoto.cropPercent !== undefined ? activeGalleryPhoto.cropPercent : defaultP);
     }
   }, [activeGalleryPhoto?.url, activeGalleryPhoto?.cropPercent, state.scaleMode]);
-
-  useEffect(() => {
-    return () => {
-      if (cropTimeoutRef.current) {
-        clearTimeout(cropTimeoutRef.current);
-      }
-    };
-  }, []);
 
   useEffect(() => {
     if (!ratingDeckPreviewContainerRef.current) {
@@ -1056,10 +1048,11 @@ function ImageFeedsTab({
                       onChange={(e) => {
                         const val = parseInt(e.target.value, 10);
                         setLocalCrop(val);
-                        if (cropTimeoutRef.current) {
-                          clearTimeout(cropTimeoutRef.current);
+                        if (deckCropTimeoutRef.current) {
+                          clearTimeout(deckCropTimeoutRef.current);
                         }
-                        cropTimeoutRef.current = setTimeout(() => {
+                        deckCropTimeoutRef.current = setTimeout(() => {
+                          deckCropTimeoutRef.current = null;
                           actions.setPhotoCrop(photo.url, val);
                         }, 30); // 30ms debounce for real-time TV zoom
                       }}
