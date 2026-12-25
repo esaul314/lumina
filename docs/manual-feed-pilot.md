@@ -19,7 +19,10 @@ The Gallery can create and maintain saved feeds, preview eligibility, and
 control their use for playback. A feed can contain at most 200 references;
 there can be at most 200 saved feeds. Removing a feed removes its references,
 not the underlying photos, ratings or comments. Current source restrictions
-and unresolved or ambiguous references can prevent use for playback.
+and unresolved or ambiguous references can prevent use for playback. A pending
+Google source decision is shown only for a retained Google-cache observation,
+not a local row in a similarly named pool. This does not establish that two
+same-URL observations are the same photo or account.
 
 Private notes used alongside the pilot live in the existing collections file,
 not in the manual-feed database. If that file has invalid UTF-8 or duplicate
