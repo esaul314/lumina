@@ -1918,6 +1918,127 @@ const openComment = async page => {
   const details = page.locator('.photo-comment-disclosure');
   if (!await details.evaluate(element => element.open)) await details.locator('summary').click();
 };
+// Changing views is not a page unload; use the same photo-risk boundary explicitly.
+async function runPhotoDraftTvGuard(browser) {
+  await withFixture(browser, async ({ page, fixture }) => {
+    const remote = await page.context().newPage();
+    const dialogs = [];
+    let acceptDialog = false, held, writes = 0;
+    const onDialog = async dialog => {
+      dialogs.push({ type: dialog.type(), text: dialog.message() });
+      if (acceptDialog) await dialog.accept(); else await dialog.dismiss();
+    };
+    remote.on('dialog', onDialog);
+    const toTv = () => remote.getByRole('button', { name: /Switch to TV View/ });
+    const toRemote = () => remote.getByRole('button', { name: /Switch to Remote/ });
+    const direct = () => remote.getByRole('region', { name: 'Private photo comment', exact: true });
+    const comment = () => direct().getByRole('textbox', { name: 'Private photo comment', exact: true });
+    const openDirect = async () => { await openComment(remote); await expect(comment()).toBeEnabled(); };
+    const returnToRemote = async () => {
+      await expect(remote.locator('body')).toHaveClass(/mode-tv/);
+      await toRemote().click();
+      await expect(remote.locator('body')).toHaveClass(/mode-remote/);
+    };
+    const confirmSwitch = async accept => {
+      const before = dialogs.length;
+      acceptDialog = accept;
+      await toTv().focus();
+      await toTv().press('Enter');
+      await expect.poll(() => dialogs.length, { timeout: 4000 }).toBe(before + 1);
+      assert.equal(dialogs.at(-1).type, 'confirm');
+      assert.match(dialogs.at(-1).text, /unsaved|unconfirmed/i);
+      assert.match(dialogs.at(-1).text, /save.*(?:already|still)/i);
+      if (!accept) {
+        await expect(remote.locator('body')).toHaveClass(/mode-remote/);
+        await expect(toTv()).toBeFocused();
+      }
+    };
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await expect(toTv()).toBeEnabled();
+      await toTv().click(); // A clean mode switch needs no confirmation.
+      await returnToRemote();
+      assert.equal(dialogs.length, 0);
+      await openDirect();
+      const original = fixture.commentStore.read(fixture.collections.Fixture[0]).comment;
+      await remote.route('**/api/admin/photo-comment', route => {
+        if (route.request().method() !== 'PUT') return route.continue();
+        writes += 1;
+        held = route;
+      });
+      await comment().fill('Unsaved synthetic note');
+      await expect(direct().getByRole('status')).toHaveText('Unsaved comment');
+      await confirmSwitch(false);
+      await expect(comment()).toHaveValue('Unsaved synthetic note');
+      assert.equal(fixture.commentStore.read(fixture.collections.Fixture[0]).comment, original);
+      assert.equal(writes, 0, 'canceling the mode switch must not save');
+
+      await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+      const curation = remote.locator('.image-feeds-rating').getByRole('region', { name: 'Single-image curation', exact: true });
+      await expect(curation.getByRole('status')).toHaveText('Curation saved locally');
+      if (!await curation.locator('details').first().evaluate(element => element.open))
+        await curation.locator('summary').first().press('Enter');
+      const score = curation.getByLabel('Saved score', { exact: true });
+      await expect(score).toBeEnabled();
+      const oldScore = await score.inputValue(), storedScore = fixture.readPersisted().feeds.Fixture[0].rating;
+      await score.selectOption(oldScore === '8' ? '9' : '8');
+      await expect(curation.getByRole('status')).toHaveText('Unsaved curation');
+      await confirmSwitch(false); // A hidden note and visible curation remain local.
+      assert.equal(fixture.readPersisted().feeds.Fixture[0].rating, storedScore);
+      await remote.getByRole('button', { name: 'Direct Control', exact: true }).click();
+      await openDirect();
+      await expect(comment()).toHaveValue('Unsaved synthetic note');
+      await direct().getByRole('button', { name: 'Cancel edits', exact: true }).click();
+      await confirmSwitch(false); // Curation alone also protects the switch.
+      await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+      await curation.getByRole('button', { name: 'Cancel curation edits', exact: true }).click();
+      await toTv().click();
+      await returnToRemote(); // No warning after all drafts are canceled.
+      assert.equal(dialogs.length, 3);
+
+      await openDirect();
+      await comment().fill('Confirmed synthetic note');
+      await direct().getByRole('button', { name: 'Save comment', exact: true }).click();
+      await expect.poll(() => Boolean(held)).toBe(true);
+      await expect(direct().getByRole('status')).toHaveText('Saving comment…');
+      await confirmSwitch(false); // An already-sent request is not retried.
+      assert.equal(writes, 1);
+      await confirmSwitch(true); // Proceed while the one request is still held.
+      await expect(remote.locator('body')).toHaveClass(/mode-tv/);
+      await held.continue(); held = undefined;
+      await expect.poll(() => fixture.commentStore.read(fixture.collections.Fixture[0]).comment)
+        .toBe('Confirmed synthetic note');
+      await returnToRemote();
+      await openDirect();
+      await expect(comment()).toHaveValue('Confirmed synthetic note');
+      assert.equal(writes, 1, 'a late save is not replayed after returning');
+      await remote.unroute('**/api/admin/photo-comment');
+      await remote.route('**/api/admin/photo-comment', route => {
+        if (route.request().method() !== 'PUT') return route.continue();
+        writes += 1;
+        return route.fulfill({ status: 503, body: 'synthetic unconfirmed clear' });
+      });
+      await direct().getByRole('button', { name: 'Clear comment', exact: true }).click();
+      await expect(direct().getByRole('status')).toHaveText('Comment save not confirmed');
+      await confirmSwitch(false);
+      assert.equal(writes, 2, 'an unconfirmed write is not replayed');
+      await remote.unroute('**/api/admin/photo-comment');
+      await direct().getByRole('button', { name: 'Cancel edits', exact: true }).click();
+      await comment().fill('Discard only after confirmation');
+      await confirmSwitch(true);
+      await returnToRemote();
+      await openDirect();
+      await expect(comment()).toHaveValue('Confirmed synthetic note');
+      assert.equal(writes, 2);
+    } finally {
+      if (held) await held.abort().catch(() => {});
+      remote.off('dialog', onDialog);
+      await remote.close();
+    }
+  }, landscapePhotos());
+  console.log('PASS: Remote-to-TV photo draft confirmation');
+}
+
 // Exercise the browser's native unload prompt without persisting synthetic drafts.
 async function runPhotoDraftReloadGuard(browser) {
   await withFixture(browser, async ({ page, fixture }) => {
@@ -19669,6 +19790,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SAVED_NOTE==='1'){await runGallerySavedNoteRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_COMMENTS==='1'){await runGalleryComments(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_COMMENT_FRESH_OPEN==='1'){await runCleanCommentOpen(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_PHOTO_DRAFT_TV==='1'){await runPhotoDraftTvGuard(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_PHOTO_DRAFT_RELOAD==='1'){await runPhotoDraftReloadGuard(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SAVED_NOTE_RECOVERY==='1'){await withFixture(browser,savedNoteRecoveryCase);console.log('PASS: explicit saved-note review');return;}
     if(process.env.LUMINA_TEST_ONLY_SAVED_NOTE_FAILURES==='1'){await withFixture(browser,savedNoteFailuresCase);await withFixture(browser,savedNoteNavigationCase,portraitPhotos().filter(row=>!row.url.includes('broken')));console.log('PASS: saved-note failure and navigation guards');return;}

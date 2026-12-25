@@ -92,18 +92,22 @@ const curationAtRisk = entry => entry.status === 'saving' || !entry.confirmation
   || entry.occurrence?.uncertain || entry.occurrence?.dirty
     && [entry.occurrence.rating, entry.occurrence.loved].some(value => value && value !== 'unchanged');
 
-function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapshot, applyConfirmedPhotoPatch, connectionInfo, fallbackAvailable, fallbackConsent, photoPending = false, photoRequest = null, connected = false, markPhotoPending }) {
+function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapshot, applyConfirmedPhotoPatch, connectionInfo, fallbackAvailable, fallbackConsent, photoPending = false, photoRequest = null, connected = false, markPhotoPending, photoDraftRisk = { current: false } }) {
   // One bounded private session survives panel/inspector unmounts, never browser storage.
   const commentSession = useState([]);
   const curationSession = useState([]);
   const photoDraftAtRisk = commentSession[0].some(commentAtRisk) || curationSession[0].some(curationAtRisk);
   useLayoutEffect(() => {
+    photoDraftRisk.current = photoDraftAtRisk;
     if (!photoDraftAtRisk) return undefined;
     /** @param {BeforeUnloadEvent} event */
     const warn = event => { event.preventDefault(); event.returnValue = ''; };
     window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [photoDraftAtRisk]);
+    return () => {
+      photoDraftRisk.current = false;
+      window.removeEventListener('beforeunload', warn);
+    };
+  }, [photoDraftAtRisk, photoDraftRisk]);
   const recoverySession = useState(null), recoveryPending = useRef(false);
   const sourceSetupSession = useState({});
   const [activeTab, setActiveTab] = useState('controls'); // controls, settings, photos
