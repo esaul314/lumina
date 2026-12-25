@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useId, useRef, useState } from 'react';
 import { getPhotoComment, readSavedPhotoNotes, setPhotoComment } from '../../api/luminaClient.js';
 import { canRetainComment, findCommentEntry, readCommentConflict, readCommentResult, readSavedNotesResponse, updateCommentEntries, COMMENT_DRAFT_LIMIT } from '../../state/photoComments.js';
 
@@ -75,17 +75,25 @@ function SavedNoteReview({ entry, onUse }) {
 
 function PhotoCommentEditor({ url, session, paused = false }) {
   const id = useId();
+  const disclosure = useRef(/** @type {HTMLDetailsElement | null} */ (null));
   const [retry, setRetry] = useState(0);
   const [entries, setEntries] = session;
   const entry = findCommentEntry(entries, url);
   const blocked = !canRetainComment(entries, url);
   const update = action => setEntries(current => updateCommentEntries(current, {url,...action}));
-  useEffect(() => {
+  // Reset an untracked disclosure in place, preserving its focused summary.
+  // Start a clean reopen's read before its controls can become interactive.
+  useLayoutEffect(() => {
+    if (!blocked && disclosure.current?.open && !entry?.expanded) disclosure.current.open = false;
     if (blocked || entry?.status === 'saving') return;
     let active = true;
+    const signal = AbortSignal.timeout(15_000);
     const request = Symbol('comment read');
     update({type:'read',request});
-    getPhotoComment(url).then(readCommentResult).then(result => {
+    getPhotoComment(url, { signal }).then(value => {
+      if (signal.aborted) throw signal.reason;
+      return readCommentResult(value);
+    }).then(result => {
       if (active) update({type:'loaded',request,result});
     }).catch(error => { if (active) update({type:'read-error',request,error:error.message}); });
     return () => { active = false; };
@@ -96,9 +104,16 @@ function PhotoCommentEditor({ url, session, paused = false }) {
   const ready = entry?.status === 'ready';
   const dirty = loaded && entry.draft !== entry.saved;
   const conflict = entry?.latest !== undefined;
+  const editable = !paused && Boolean(entry?.expanded);
+  const canSave = editable && ready && !conflict;
+  /** @param {boolean} expanded */
+  const toggle = expanded => {
+    if (expanded && !entry?.expanded && loaded && !dirty && !conflict && !entry?.uncertain && !entry?.error && !saving && !blocked) setRetry(value => value + 1);
+    update({type:'expanded',expanded});
+  };
   const uncertaintyDescription = entry?.uncertain ? `${id}-uncertain` : undefined;
   const save = async comment => {
-    if (paused) return;
+    if (!canSave) return;
     const request = Symbol('comment save'), draft = entry.draft;
     update({type:'saving',request});
     try {
@@ -117,9 +132,11 @@ function PhotoCommentEditor({ url, session, paused = false }) {
     paused && 'Review the current photo before editing; any comment draft is kept.'
   ].filter(Boolean).join(' · ');
   return <section aria-label="Private photo comment">
-    <details key={url} className="photo-comment-disclosure" open={Boolean(entry?.expanded)}
-      onToggle={event => update({type:'expanded',expanded:event.currentTarget.open})}>
-      <summary aria-expanded={Boolean(entry?.expanded)} aria-controls={`${id}-editor`}>
+    <details key={url} ref={disclosure} className="photo-comment-disclosure" open={Boolean(entry?.expanded)}
+      onToggle={event => toggle(event.currentTarget.open)}>
+      <summary aria-expanded={Boolean(entry?.expanded)} aria-controls={`${id}-editor`} onClick={event => {
+        if (!blocked) { event.preventDefault(); toggle(!event.currentTarget.closest('details')?.open); }
+      }}>
         {loaded ? (entry.saved ? 'View/edit comment' : 'Add comment') : 'Private comment'}
       </summary>
       <div id={`${id}-editor`}>
@@ -127,21 +144,21 @@ function PhotoCommentEditor({ url, session, paused = false }) {
         <p id={`${id}-help`}>Plain text for local curation; not shown on the TV. Drafts survive Remote tabs, not reload or switching to TV View. Your browser may warn before reload; it does not save drafts. Cancel discards local edits and reloads latest; it cannot undo an uncertain successful write. A comment alone may not protect a photo from routine cleanup. Mark it Permanent where available to protect against age and size cleanup. If the photo is removed, try Find a saved note from another photo.</p>
         {loaded && !entry.saved && <small>No saved comment</small>}
         <textarea id={id} aria-describedby={`${id}-help ${id}-count`} maxLength={2000} rows={3}
-          value={entry?.draft ?? ''} disabled={paused || !loaded || saving}
+          value={entry?.draft ?? ''} disabled={!editable || !loaded || saving || entry?.status === 'loading' && !dirty}
           onChange={event => update({type:'edit',draft:event.target.value})} />
         <div id={`${id}-count`}>{entry?.draft?.length ?? 0}/2000</div>
         <div className="photo-comment-actions">
-          <button aria-describedby={uncertaintyDescription} className="remote-btn" disabled={paused || !dirty || !ready || conflict} onClick={() => save(entry.draft)}>Save comment</button>
-          <button aria-describedby={uncertaintyDescription} className="remote-btn" disabled={paused || !loaded || !ready || conflict || (!entry.saved && !entry.draft)} onClick={() => save('')}>Clear comment</button>
-          <button aria-describedby={uncertaintyDescription} className="remote-btn" disabled={paused || (!dirty && !entry?.error && !entry?.uncertain) || saving || conflict} onClick={() => { update({type:'cancel'}); setRetry(value => value + 1); }}>Cancel edits</button>
-          {entry?.status === 'error' && <button aria-describedby={uncertaintyDescription} className="remote-btn" disabled={paused} onClick={() => setRetry(value => value + 1)}>Retry loading comment</button>}
+          <button aria-describedby={uncertaintyDescription} className="remote-btn" disabled={!canSave || !dirty} onClick={() => save(entry.draft)}>Save comment</button>
+          <button aria-describedby={uncertaintyDescription} className="remote-btn" disabled={!canSave || !loaded || (!entry.saved && !entry.draft)} onClick={() => save('')}>Clear comment</button>
+          <button aria-describedby={uncertaintyDescription} className="remote-btn" disabled={!editable || (!dirty && !entry?.error && !entry?.uncertain) || saving || conflict} onClick={() => { update({type:'cancel'}); setRetry(value => value + 1); }}>Cancel edits</button>
+          {entry?.status === 'error' && <button aria-describedby={uncertaintyDescription} className="remote-btn" disabled={!editable} onClick={() => setRetry(value => value + 1)}>Retry loading comment</button>}
         </div>
-        {entry?.expanded && !paused && <SavedNoteReview entry={entry} onUse={draft => update({type:'recover-draft',draft})} />}
+        {editable && <SavedNoteReview entry={entry} onUse={draft => update({type:'recover-draft',draft})} />}
         {conflict && <div className="photo-comment-conflict">
           <p>Saved state changed since your review. Your draft is unchanged. Latest saved text:</p>
           <pre aria-label="Latest saved comment">{entry.latest || 'No saved comment'}</pre>
-          <button className="remote-btn" disabled={paused} onClick={() => update({type:'reconcile'})}>Use latest comment</button>
-          <button className="remote-btn" disabled={paused} onClick={() => update({type:'reconcile',draft:'keep'})}>Keep my draft against latest</button>
+          <button className="remote-btn" disabled={!editable} onClick={() => update({type:'reconcile'})}>Use latest comment</button>
+          <button className="remote-btn" disabled={!editable} onClick={() => update({type:'reconcile',draft:'keep'})}>Keep my draft against latest</button>
           <small>Review your text, then save explicitly. A newer edit can conflict again.</small>
         </div>}
       </div>

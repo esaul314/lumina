@@ -163,6 +163,16 @@ user explicitly cancels/reconciles it or a save is confirmed. A still-changed
 draft may instead show “Unsaved comment.” A read is only a current observation;
 cancelling cannot undo a write that may have applied.
 
+Opening a clean, previously loaded comment refreshes its observation before a
+new edit. Closing and reopening the disclosure for the same selected photo does
+not silently refresh a draft, conflict or unconfirmed write; navigating away and
+back may still read the latest value. A failed read disables Save and Clear until
+a deliberate retry; previously loaded text remains available as a local draft.
+An already-running first read is not restarted, and a later concurrent edit can
+still cause a guarded conflict.
+`LUMINA_TEST_ONLY_COMMENT_FRESH_OPEN=1` exercises these boundaries with
+synthetic data, including a delayed older response and an unconfirmed clear.
+
 Run `LUMINA_TEST_ONLY_PHOTO_DRAFT_RELOAD=1 node test_slideshow.js` against the
 intended frontend build. The synthetic Chromium fixture exercises both dismiss
 and proceed, clean and edited states, failed and confirmed writes, tab navigation

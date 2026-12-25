@@ -148,9 +148,9 @@ export async function readSavedPhotoNotes({ signal } = {}) {
   } finally { reader.releaseLock(); }
 }
 
-/** @param {string} url */
-export function getPhotoComment(url) {
-  return readJson(`/api/admin/photo-comment?url=${encodeURIComponent(url)}`);
+/** @param {string} url @param {{signal?:AbortSignal}} [options] */
+export function getPhotoComment(url, { signal } = {}) {
+  return requestJson(`/api/admin/photo-comment?url=${encodeURIComponent(url)}`, { requireJson: true, signal });
 }
 
 /** @param {string} url @param {string} comment @param {string} expected @param {string} generation */

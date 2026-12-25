@@ -2116,6 +2116,202 @@ async function runPhotoDraftReloadGuard(browser) {
   console.log('PASS: native reload guard protects photo drafts and pending saves without storing or replaying them');
 }
 
+// A new edit should start from a fresh comment observation after other curation.
+async function runCleanCommentOpen(browser) {
+  await withFixture(browser, async ({ page, fixture }) => {
+    const remote = await page.context().newPage();
+    let mode = 'normal', held, snapshot, reads = 0, writes = 0;
+    await remote.addInitScript(() => {
+      const original = window.fetch;
+      window.fetch = (input, options) => {
+        const url = typeof input === 'string' ? input : input.url;
+        if (new URL(url, location.href).pathname === '/api/admin/photo-comment' && options?.signal) {
+          window.__commentReadSignal = options.signal;
+        }
+        return original(input, options);
+      };
+    });
+    remote.on('request', request => {
+      if (request.method() === 'PUT' && new URL(request.url()).pathname === '/api/admin/photo-comment') writes++;
+    });
+    await remote.route('**/api/admin/photo-comment?*', async route => {
+      reads++;
+      if (mode === 'snapshot') { snapshot = { route, response: await route.fetch() }; return; }
+      if (mode === 'hold') { held = route; return; }
+      if (mode === 'fail') return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"Synthetic read unavailable"}' });
+      return route.continue();
+    });
+    const editor = remote.getByRole('region', { name: 'Private photo comment', exact: true });
+    const summary = editor.locator('summary');
+    const text = editor.getByRole('textbox', { name: 'Private photo comment', exact: true });
+    const status = editor.getByRole('status');
+    const save = editor.getByRole('button', { name: 'Save comment', exact: true });
+    const readOpenStates = () => remote.evaluate(() => window.__commentOpenStates);
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await expect(summary).toHaveText('Add comment');
+      const initialReads = reads, photo = fixture.collections.Fixture[0];
+      await remote.getByRole('button', { name: /^Set rating 8 for / }).click();
+      await expect.poll(() => fixture.readPersisted().feeds.Fixture[0].rating).toBe(8);
+      mode = 'hold';
+      await remote.evaluate(() => {
+        const details = document.querySelector('.photo-comment-disclosure');
+        window.__commentOpenStates = [];
+        const observer = new MutationObserver(() => {
+          if (details.open) window.__commentOpenStates.push(details.querySelector('textarea').disabled);
+        });
+        observer.observe(details, { attributes: true, attributeFilter: ['open'] });
+      });
+      await summary.press('Enter');
+      await expect.poll(readOpenStates).toEqual([true]);
+      await expect.poll(() => reads).toBe(initialReads + 1);
+      await expect.poll(() => Boolean(held)).toBe(true);
+      await expect(status).toHaveText('Refreshing comment…');
+      await expect(text).toBeDisabled();
+      assert.equal(writes, 0, 'opening and reading do not write');
+      await held.continue(); held = undefined; mode = 'normal';
+      await expect(text).toBeEnabled();
+
+      // A reopened editor must supersede an earlier captured but delayed read.
+      await summary.click();
+      await expect(summary).toHaveAttribute('aria-expanded', 'false');
+      mode = 'snapshot'; await summary.click();
+      await expect.poll(() => Boolean(snapshot)).toBe(true);
+      assert.equal(snapshot.response.headers()['cache-control'], 'no-store');
+      await summary.click();
+      await expect(summary).toHaveAttribute('aria-expanded', 'false');
+      await remote.getByRole('button', { name: /^Set rating 4 for / }).click();
+      await expect.poll(() => fixture.readPersisted().feeds.Fixture[0].rating).toBe(4);
+      mode = 'normal';
+      const beforeFreshReopen = reads;
+      const oldGeneration = (await snapshot.response.json()).generation;
+      const freshReply = remote.waitForResponse(response => response.request().method() === 'GET'
+        && new URL(response.url()).pathname === '/api/admin/photo-comment' && response.status() === 200);
+      await summary.click();
+      await expect.poll(() => reads).toBe(beforeFreshReopen + 1);
+      assert.notEqual((await (await freshReply).json()).generation, oldGeneration);
+      await expect(text).toBeEnabled();
+      const oldReply = remote.waitForResponse(response => response.request() === snapshot.route.request());
+      await snapshot.route.fulfill({ response: snapshot.response });
+      await (await oldReply).finished(); snapshot = undefined;
+      await remote.waitForTimeout(150);
+      await text.fill('Synthetic note after rating');
+      await save.click();
+      await expect(status).toHaveText('Comment saved');
+      assert.equal(fixture.commentStore.read(photo).comment, 'Synthetic note after rating');
+      assert.equal(writes, 1);
+
+      // Opening while the same photo is paused still starts its clean read.
+      await summary.click();
+      await expect(summary).toHaveAttribute('aria-expanded', 'false');
+      fixture.holdTargetedSync(true); fixture.holdBroadcastSync(true);
+      const hint = await remote.evaluate(() => ({ id:window.__socket.id,
+        photo:{...window.__state.currentFrame.primary,isBroken:true} }));
+      fixture.sendPhotoHint(hint.id, hint.photo);
+      const pending = remote.getByRole('status').filter({ hasText: 'Waiting for the current photo update' });
+      await expect(pending).toBeVisible();
+      mode = 'hold'; const beforePausedOpen = reads;
+      await summary.click();
+      await expect.poll(() => reads).toBe(beforePausedOpen + 1);
+      await expect.poll(() => Boolean(held)).toBe(true);
+      await expect(text).toBeDisabled();
+      await held.continue(); held = undefined; mode = 'normal';
+      fixture.holdTargetedSync(false); fixture.holdBroadcastSync(false); fixture.broadcastStateSync();
+      await expect(pending).toHaveCount(0);
+      await expect(text).toBeEnabled();
+      assert.equal(await remote.evaluate(() => window.__state.currentFrame.primary.url), photo.url);
+      assert.equal(writes, 1, 'a paused opening does not save');
+
+      // Reopening a dirty draft must not adopt a newer observation silently.
+      await text.fill('My retained synthetic draft');
+      await summary.click();
+      await expect(summary).toHaveAttribute('aria-expanded', 'false');
+      const beforeReopen = reads;
+      await summary.click();
+      await expect(text).toHaveValue('My retained synthetic draft');
+      await remote.waitForTimeout(150);
+      assert.equal(reads, beforeReopen, 'dirty reopen does not refresh behind the draft');
+      const observed = fixture.commentStore.read(photo);
+      fixture.commentStore.write(photo, 'Other synthetic note', observed.comment, observed.generation);
+      await save.click();
+      await expect(status).toHaveText('Comment conflict · draft retained');
+      await expect(text).toHaveValue('My retained synthetic draft');
+      assert.equal(fixture.commentStore.read(photo).comment, 'Other synthetic note');
+      assert.equal(writes, 2, 'conflicts do not auto-replay');
+      await editor.getByRole('button', { name: 'Use latest comment', exact: true }).click();
+      await expect(text).toHaveValue('Other synthetic note');
+
+      // A failed fresh read is explicit and a deliberate retry retains the note.
+      await summary.click(); mode = 'fail'; await summary.click();
+      await expect(status).toHaveText('Unable to load comment');
+      await expect(text).toHaveValue('Other synthetic note');
+      await expect(save).toBeDisabled();
+      await expect(editor.getByRole('button', { name: 'Clear comment', exact: true })).toBeDisabled();
+      mode = 'normal';
+      await editor.getByRole('button', { name: 'Retry loading comment', exact: true }).click();
+      await expect(status).toHaveText('Comment saved');
+      await expect(text).toHaveValue('Other synthetic note');
+
+      // A native reveal cannot clear a note before its toggle event runs.
+      await summary.click();
+      await expect(summary).toHaveAttribute('aria-expanded', 'false');
+      mode = 'hold';
+      const clearDisabled = await editor.evaluate(region => {
+        region.querySelector('details').open = true;
+        return [...region.querySelectorAll('button')].find(button => button.textContent === 'Clear comment').disabled;
+      });
+      assert.equal(clearDisabled, true, 'Clear remains disabled before expansion is acknowledged');
+      await expect.poll(() => Boolean(held)).toBe(true);
+      await held.continue(); held = undefined; mode = 'normal';
+      await expect(text).toBeEnabled();
+
+      // The native deadline ends an actually held read without replaying a write.
+      await remote.clock.resume();
+      await summary.click(); mode = 'hold';
+      const start = Date.now();
+      await summary.click();
+      await expect.poll(() => Boolean(held)).toBe(true);
+      await expect(status).toHaveText('Refreshing comment…');
+      await expect(status).toHaveText('Unable to load comment', { timeout: 25000 });
+      const elapsed = Date.now() - start;
+      assert(elapsed >= 14000 && elapsed < 25000, `native read timeout: ${elapsed}ms`);
+      assert.equal(await remote.evaluate(() => window.__commentReadSignal?.aborted), true);
+      assert.equal(await remote.evaluate(() => window.__commentReadSignal?.reason?.name), 'TimeoutError');
+      assert.equal(writes, 2);
+      await held.abort().catch(() => {}); held = undefined; mode = 'normal';
+      await editor.getByRole('button', { name: 'Retry loading comment', exact: true }).click();
+      await expect(status).toHaveText('Comment saved');
+      await expect(text).toHaveValue('Other synthetic note');
+
+      // A committed but unconfirmed clear is not silently adopted on reopen.
+      await remote.route('**/api/admin/photo-comment', async route => {
+        if (route.request().method() !== 'PUT') return route.continue();
+        const response = await route.fetch();
+        assert.equal(response.status(), 200);
+        return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"Synthetic lost acknowledgement"}' });
+      });
+      await editor.getByRole('button', { name: 'Clear comment', exact: true }).click();
+      await expect(status).toHaveText('Comment save not confirmed');
+      await expect(text).toHaveValue('Other synthetic note');
+      assert.equal(fixture.commentStore.read(photo).comment, '');
+      await summary.click();
+      await expect(summary).toHaveAttribute('aria-expanded', 'false');
+      const beforeUncertainReopen = reads;
+      await summary.click();
+      await expect(text).toHaveValue('Other synthetic note');
+      await expect(status).toHaveText('Comment save not confirmed');
+      await remote.waitForTimeout(150);
+      assert.equal(reads, beforeUncertainReopen, 'uncertain reopen does not adopt a later observation');
+      assert.equal(writes, 3, 'uncertain clear is not replayed');
+    } finally {
+      if (held) await held.abort().catch(() => {});
+      if (snapshot) await snapshot.route.abort().catch(() => {});
+      await remote.close();
+    }
+  });
+  console.log('PASS: clean comment opening refreshes safely after curation');
+}
+
 const savedNoteRecoveryCase = async ({ page, fixture }) => {
   const oldUrl = 'https://fixture.invalid/old-photo?access=synthetic';
   const oldKey = `url:${oldUrl}`;
@@ -14136,7 +14332,7 @@ async function runGalleryComments(browser) {
     const first={...fixture.collections.Fixture[0],title:'Comment 001',loved:true};
     fixture.collections.Notes=[first,...Array.from({length:63},(_,i)=>({...photo('comment-'+(i+2)),title:'Comment '+String(i+2).padStart(3,'0'),loved:true}))];
     fixture.commentStore.write(first,'Saved private note','');
-    const before=JSON.stringify(fixture.collections),remote=await page.context().newPage();let other;
+    const before=JSON.stringify(fixture.collections),remote=await page.context().newPage();let other, releaseCapacitySave;
     const title=i=>'Comment '+String(i).padStart(3,'0');
     const cleanupGuidance = /A comment alone may not protect a photo from routine cleanup\. Mark it Permanent where available to protect against age and size cleanup\. If the photo is removed, try Find a saved note from another photo\./;
     try{
@@ -14243,8 +14439,32 @@ async function runGalleryComments(browser) {
       await dialog.getByRole('button',{name:'Previous image',exact:true}).click();await expect(dialog.locator('h4')).toContainText(title(32));await expand();await expect(text).toHaveValue('Retained draft 32');await editor.getByRole('button',{name:'Cancel edits',exact:true}).click();await next(33);await expand();await expect(text).toHaveValue('');
       const privateState=await remote.evaluate(()=>JSON.stringify({local:Object.entries(localStorage),session:Object.entries(sessionStorage),history:history.state}));assert(!/Retained draft|Cold persistent comment|My deliberate/.test(privateState));
       assert.equal(await remote.locator('.photo-comment-disclosure').count(),1);assert.equal(JSON.stringify(fixture.collections),before);assert(!JSON.stringify(fixture.refreshSnapshot()).includes('Cold persistent comment'));assert(!(await page.locator('body').innerText()).includes('Cold persistent comment'));
+
+      // A pending save can free capacity while the next disclosure is open.
+      await text.fill('Retained draft 33');
+      await remote.route('**/api/admin/photo-comment', async route => {
+        if (route.request().method() !== 'PUT') return route.continue();
+        await new Promise(resolve => { releaseCapacitySave = resolve; });
+        return route.continue();
+      });
+      await save();
+      await expect(editor.getByRole('status')).toHaveText('Saving comment…');
+      await expect.poll(() => typeof releaseCapacitySave).toBe('function');
+      await next(34);
+      await expect(editor.getByRole('status')).toContainText('Comment draft limit 32 reached');
+      const disclosure = editor.locator('details'), summary = disclosure.locator('summary');
+      await summary.press('Enter'); await expect(text).toBeDisabled();
+      await expect(disclosure).toHaveJSProperty('open', true);
+      await expect(summary).toBeFocused();
+      releaseCapacitySave(); releaseCapacitySave = undefined;
+      await expect.poll(() => fixture.commentStore.read({url:'/fixtures/comment-33.svg'}).comment).toBe('Retained draft 33');
+      await expect(editor.getByRole('status')).not.toContainText('Comment draft limit 32 reached');
+      await expect(disclosure).toHaveJSProperty('open', false);
+      await expect(summary).toBeFocused();
+      await summary.press('Enter'); await expect(text).toBeEnabled();
+      await summary.press('Enter'); await expect(text).not.toBeVisible();
       fs.writeFileSync(path.join(captureDirectory,'gallery-comments.json'),JSON.stringify({scopesAndPages:true,sessionOwnerSharedWithDirect:true,cap32NoDirtyEviction:true,twoClientConflictAndDeliberateReconciliation:true,lostAckIdenticalRetry:true,lateReadAndAckIsolation:true,explicitCancelClearColdReload:true,noPrivateStorageOrSharedProjection:true},null,2));
-    }finally{await remote.close();await other?.close();}
+    }finally{releaseCapacitySave?.();await remote.close();await other?.close();}
   },portraitPhotos().filter(row=>!row.url.includes('broken')));
   console.log('PASS: gallery private comments across scopes/pages/Back/direct navigation, compact keyboard editor, conflict/lost-ack safety, bounded session drafts and cold persistence');
 }
@@ -19448,6 +19668,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_COMBINED_NOTE_FEED==='1'){await runMissingFeedAndNoteRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SAVED_NOTE==='1'){await runGallerySavedNoteRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_COMMENTS==='1'){await runGalleryComments(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_COMMENT_FRESH_OPEN==='1'){await runCleanCommentOpen(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_PHOTO_DRAFT_RELOAD==='1'){await runPhotoDraftReloadGuard(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SAVED_NOTE_RECOVERY==='1'){await withFixture(browser,savedNoteRecoveryCase);console.log('PASS: explicit saved-note review');return;}
     if(process.env.LUMINA_TEST_ONLY_SAVED_NOTE_FAILURES==='1'){await withFixture(browser,savedNoteFailuresCase);await withFixture(browser,savedNoteNavigationCase,portraitPhotos().filter(row=>!row.url.includes('broken')));console.log('PASS: saved-note failure and navigation guards');return;}
@@ -19561,6 +19782,7 @@ async function main() {
       console.log(`PASS: ${name}`);
     }
     console.log(`${commentCases.length} private comment browser regressions passed.`);
+    await runCleanCommentOpen(browser);
     for (const [name, run] of policyCases) {
       await withFixture(browser, run);
       console.log(`PASS: ${name}`);
