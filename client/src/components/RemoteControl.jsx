@@ -84,10 +84,26 @@ function formatTvPreviewMetaLabel(displayInfo, viewport) {
   return displayName;
 }
 
+/** @param {import('../state/photoComments.js').CommentEntry} entry */
+const commentAtRisk = entry => entry.status === 'saving' || entry.uncertain
+  || entry.saved !== undefined && entry.draft !== entry.saved;
+/** @param {{status:string,confirmation?:unknown,draft:object,occurrence?:{uncertain?:boolean,dirty?:boolean,rating?:string,loved?:string}}} entry */
+const curationAtRisk = entry => entry.status === 'saving' || !entry.confirmation && Object.keys(entry.draft).length > 0
+  || entry.occurrence?.uncertain || entry.occurrence?.dirty
+    && [entry.occurrence.rating, entry.occurrence.loved].some(value => value && value !== 'unchanged');
+
 function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapshot, applyConfirmedPhotoPatch, connectionInfo, fallbackAvailable, fallbackConsent, photoPending = false, photoRequest = null, connected = false, markPhotoPending }) {
   // One bounded private session survives panel/inspector unmounts, never browser storage.
   const commentSession = useState([]);
   const curationSession = useState([]);
+  const photoDraftAtRisk = commentSession[0].some(commentAtRisk) || curationSession[0].some(curationAtRisk);
+  useLayoutEffect(() => {
+    if (!photoDraftAtRisk) return undefined;
+    /** @param {BeforeUnloadEvent} event */
+    const warn = event => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [photoDraftAtRisk]);
   const recoverySession = useState(null), recoveryPending = useRef(false);
   const sourceSetupSession = useState({});
   const [activeTab, setActiveTab] = useState('controls'); // controls, settings, photos

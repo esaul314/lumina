@@ -1918,6 +1918,204 @@ const openComment = async page => {
   const details = page.locator('.photo-comment-disclosure');
   if (!await details.evaluate(element => element.open)) await details.locator('summary').click();
 };
+// Exercise the browser's native unload prompt without persisting synthetic drafts.
+async function runPhotoDraftReloadGuard(browser) {
+  await withFixture(browser, async ({ page, fixture }) => {
+    const remote = await page.context().newPage();
+    let held, heldRead, heldCommentRead, releaseSave, holdRead = false;
+    const reload = async (expected, accept = false) => {
+      const navigation = accept ? remote.waitForEvent('load', { timeout: 8000 }) : null;
+      const outcome = new Promise((resolve, reject) => {
+        let timer;
+        const cleanup = () => {
+          clearTimeout(timer);
+          remote.off('load', loaded);
+          remote.off('dialog', dialog);
+        };
+        const loaded = () => { cleanup(); resolve('loaded'); };
+        const dialog = async prompt => {
+          remote.off('load', loaded);
+          try { const type = prompt.type(); await (accept ? prompt.accept() : prompt.dismiss()); cleanup(); resolve(type); }
+          catch (error) { cleanup(); reject(error); }
+        };
+        timer = setTimeout(() => { cleanup(); reject(new Error('Reload produced no load or dialog')); }, 8000);
+        remote.once('load', loaded);
+        remote.once('dialog', dialog);
+      });
+      // The fixture pauses browser timers; a microtask triggers a genuine reload.
+      const settled = Promise.all([outcome, navigation]);
+      await remote.evaluate(() => { queueMicrotask(() => location.reload()); });
+      const [actual] = await settled;
+      assert.equal(actual, expected);
+    };
+    const direct = () => remote.getByRole('region', { name: 'Private photo comment', exact: true });
+    const comment = () => direct().getByRole('textbox', { name: 'Private photo comment', exact: true });
+    const openDirect = async () => { await openComment(remote); await expect(comment()).toBeEnabled(); };
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await openDirect();
+      await comment().click(); // Supply browser activation even for the clean control.
+      await reload('loaded'); // A viewed, unchanged note never prompts.
+      await openDirect();
+      const saved = fixture.commentStore.read(fixture.collections.Fixture[0]).comment;
+      await comment().fill('Unsaved synthetic note');
+      await expect(direct().getByRole('status')).toHaveText('Unsaved comment');
+      assert.equal(fixture.commentStore.read(fixture.collections.Fixture[0]).comment, saved);
+      await reload('beforeunload');
+      await expect(comment()).toHaveValue('Unsaved synthetic note');
+      assert.equal(fixture.commentStore.read(fixture.collections.Fixture[0]).comment, saved);
+
+      // Multiple draft owners survive Remote tab navigation; neither saves implicitly.
+      await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+      const deck = remote.locator('.image-feeds-rating');
+      const curation = deck.getByRole('region', { name: 'Single-image curation', exact: true });
+      await expect(curation.getByRole('status')).toHaveText('Curation saved locally');
+      if (!await curation.locator('details').first().evaluate(element => element.open))
+        await curation.locator('summary').first().press('Enter');
+      const score = curation.getByLabel('Saved score', { exact: true });
+      await expect(score).toBeEnabled();
+      const oldScore = await score.inputValue(), nextScore = oldScore === '8' ? '9' : '8';
+      const oldStored = fixture.readPersisted().feeds.Fixture[0].rating;
+      await score.selectOption(nextScore);
+      await expect(curation.getByRole('status')).toHaveText('Unsaved curation');
+      await reload('beforeunload');
+      await expect(score).toHaveValue(nextScore);
+      assert.equal(fixture.readPersisted().feeds.Fixture[0].rating, oldStored);
+      await remote.getByRole('button', { name: 'Direct Control', exact: true }).click();
+      await openDirect();
+      await direct().getByRole('button', { name: 'Cancel edits', exact: true }).click();
+      await expect(comment()).toHaveValue(saved);
+      await reload('beforeunload'); // The other draft still exists.
+      await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+      await expect(curation.getByRole('status')).toHaveText('Unsaved curation');
+      if (!await curation.locator('details').first().evaluate(element => element.open))
+        await curation.locator('summary').first().press('Enter');
+      fixture.persistence.fail = true;
+      await curation.getByRole('button', { name: 'Save curation', exact: true }).click();
+      await expect(curation.getByRole('status')).toHaveText('Curation not confirmed');
+      await reload('beforeunload');
+      assert.equal(fixture.readPersisted().feeds.Fixture[0].rating, oldStored);
+      fixture.persistence.fail = false;
+      await curation.getByRole('button', { name: 'Cancel curation edits', exact: true }).click();
+      await expect(curation.getByRole('status')).toHaveText('Curation saved locally');
+      await reload('loaded'); // Cancelling both removes the warning.
+
+      await openDirect();
+      await comment().fill('Draft deliberately discarded');
+      await reload('beforeunload', true);
+      await openDirect();
+      await expect(comment()).toHaveValue(saved); // Proceeding really discards it.
+      assert.equal(fixture.commentStore.read(fixture.collections.Fixture[0]).comment, saved);
+      await comment().fill('Saved synthetic note');
+      await direct().getByRole('button', { name: 'Save comment', exact: true }).click();
+      await expect(direct().getByRole('status')).toHaveText('Comment saved');
+      await reload('loaded'); // A confirmed save is not an unsaved draft.
+      await openDirect();
+      await expect(comment()).toHaveValue('Saved synthetic note');
+      let writes = 0;
+      await remote.route('**/api/admin/photo-comment', route => {
+        if (route.request().method() !== 'PUT') return route.continue();
+        writes++;
+        return route.fulfill({ status: 503, body: 'synthetic unconfirmed clear' });
+      });
+      await direct().getByRole('button', { name: 'Clear comment', exact: true }).click();
+      await expect(direct().getByRole('status')).toHaveText('Comment save not confirmed');
+      await reload('beforeunload'); // A failed clear retains its uncertainty, even with unchanged text.
+      assert.equal(writes, 1, 'reloading is not an automatic retry');
+      assert.equal(fixture.commentStore.read(fixture.collections.Fixture[0]).comment, 'Saved synthetic note');
+      await remote.unroute('**/api/admin/photo-comment');
+      await remote.route('**/api/admin/photo-comment?*', route => { heldCommentRead = route; });
+      await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+      await remote.getByRole('button', { name: 'Direct Control', exact: true }).click();
+      await expect.poll(() => Boolean(heldCommentRead)).toBe(true);
+      await expect(direct().getByRole('status')).toHaveText('Refreshing comment…');
+      await reload('beforeunload'); // Remounting does not erase an unresolved clear during a read.
+      await heldCommentRead.fulfill({ status: 503, body: 'synthetic failed reread' });
+      heldCommentRead = undefined;
+      await expect(direct().getByRole('status')).toHaveText('Unable to load comment');
+      const warning = 'A previous save may already have applied. Review before retrying or cancelling.';
+      await expect(direct().getByText(warning, { exact: true })).toBeVisible();
+      await expect(direct().getByRole('button', { name: 'Retry loading comment', exact: true })).toHaveAccessibleDescription(warning);
+      await expect(direct().getByRole('button', { name: 'Cancel edits', exact: true })).toHaveAccessibleDescription(warning);
+      await reload('beforeunload');
+      await remote.unroute('**/api/admin/photo-comment?*');
+      await direct().getByRole('button', { name: 'Retry loading comment', exact: true }).click();
+      await expect(direct().getByRole('status')).toHaveText('Comment save not confirmed');
+      await reload('beforeunload');
+      await direct().getByRole('button', { name: 'Cancel edits', exact: true }).click();
+      await expect(direct().getByRole('status')).toHaveText('Comment saved');
+      await remote.route('**/api/admin/photo-comment', route => {
+        if (route.request().method() !== 'PUT') return route.continue();
+        held = route;
+      });
+      await direct().getByRole('button', { name: 'Clear comment', exact: true }).click();
+      await expect.poll(() => Boolean(held)).toBe(true);
+      await expect(direct().getByRole('status')).toHaveText('Saving comment…');
+      await reload('beforeunload'); // A clear has no dirty text but is still in flight.
+      await held.continue(); held = undefined;
+      await expect(direct().getByRole('status')).toBeEmpty();
+      await remote.unroute('**/api/admin/photo-comment');
+      await reload('loaded');
+
+      // An individual observed-row edit shares the same session owner.
+      await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+      await expect(curation.getByRole('status')).toHaveText('Curation saved locally');
+      await curation.getByText('Edit one observed local row', { exact: true }).click();
+      await curation.getByRole('button', { name: 'Load / review individual rows', exact: true }).click();
+      const row = curation.getByLabel('Select observed row');
+      const rowScore = curation.getByLabel('Row score');
+      await expect(row).toBeEnabled();
+      await row.selectOption('0');
+      await reload('loaded'); // Merely selecting a row does not create a patch.
+      await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+      await expect(curation.getByRole('status')).toHaveText('Curation saved locally');
+      await curation.getByText('Edit one observed local row', { exact: true }).click();
+      await curation.getByRole('button', { name: 'Load / review individual rows', exact: true }).click();
+      await expect(row).toBeEnabled();
+      await row.selectOption('0');
+      await rowScore.selectOption('7');
+      await reload('beforeunload');
+      await expect(rowScore).toHaveValue('7');
+      await rowScore.selectOption('unchanged');
+      await reload('loaded'); // Returning every field to unchanged also clears the warning.
+
+      // A confirmed curation write awaiting a fresh read is not an unsaved draft.
+      await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+      await expect(curation.getByRole('status')).toHaveText('Curation saved locally');
+      if (!await curation.locator('details').first().evaluate(element => element.open))
+        await curation.locator('summary').first().press('Enter');
+      await remote.route('**/api/admin/photo-curation?*', route => holdRead ? (heldRead = route) : route.continue());
+      await remote.route('**/api/admin/photo-curation', async route => {
+        if (route.request().method() !== 'PATCH') return route.continue();
+        const response = await route.fetch();
+        await new Promise(resolve => { releaseSave = resolve; });
+        await route.fulfill({ response });
+      });
+      await score.selectOption('6');
+      await curation.getByRole('button', { name: 'Save curation', exact: true }).click();
+      await expect.poll(() => typeof releaseSave).toBe('function');
+      assert.equal(fixture.readPersisted().feeds.Fixture[0].rating, 6);
+      await remote.getByRole('button', { name: 'Direct Control', exact: true }).click();
+      await remote.getByRole('button', { name: 'Image Feeds', exact: true }).click();
+      await expect(curation.getByRole('status')).toHaveText('Saving curation…');
+      holdRead = true;
+      releaseSave(); releaseSave = undefined;
+      await expect.poll(() => Boolean(heldRead)).toBe(true);
+      await expect(curation.getByRole('status')).toHaveText('Loading saved curation…');
+      await reload('loaded');
+      assert.equal(fixture.readPersisted().feeds.Fixture[0].rating, 6);
+    } finally {
+      fixture.persistence.fail = false;
+      releaseSave?.();
+      if (heldCommentRead) await heldCommentRead.abort().catch(() => {});
+      if (heldRead) await heldRead.abort().catch(() => {});
+      if (held) await held.abort().catch(() => {});
+      await remote.close();
+    }
+  });
+  console.log('PASS: native reload guard protects photo drafts and pending saves without storing or replaying them');
+}
+
 const savedNoteRecoveryCase = async ({ page, fixture }) => {
   const oldUrl = 'https://fixture.invalid/old-photo?access=synthetic';
   const oldKey = `url:${oldUrl}`;
@@ -19250,6 +19448,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_COMBINED_NOTE_FEED==='1'){await runMissingFeedAndNoteRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SAVED_NOTE==='1'){await runGallerySavedNoteRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_COMMENTS==='1'){await runGalleryComments(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_PHOTO_DRAFT_RELOAD==='1'){await runPhotoDraftReloadGuard(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_SAVED_NOTE_RECOVERY==='1'){await withFixture(browser,savedNoteRecoveryCase);console.log('PASS: explicit saved-note review');return;}
     if(process.env.LUMINA_TEST_ONLY_SAVED_NOTE_FAILURES==='1'){await withFixture(browser,savedNoteFailuresCase);await withFixture(browser,savedNoteNavigationCase,portraitPhotos().filter(row=>!row.url.includes('broken')));console.log('PASS: saved-note failure and navigation guards');return;}
     if(process.env.LUMINA_TEST_ONLY_COMMENT_PORTRAIT==='1'){const [,run,photos]=commentCases.find(([name])=>name==='left/right selection keeps separate drafts and isolates delayed save responses');await withFixture(browser,run,photos);console.log('PASS: portrait draft isolation');return;}
