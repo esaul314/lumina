@@ -111,6 +111,7 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
   const recoverySession = useState(null), recoveryPending = useRef(false);
   const sourceSetupSession = useState({});
   const [activeTab, setActiveTab] = useState('controls'); // controls, settings, photos
+  const activeTabButton = useRef(/** @type {HTMLButtonElement | null} */ (null));
   const [categorySelection, setCategorySelection] = useState({ pending: false, message: '', error: false });
   const categorySelectionInFlight = useRef(false);
   const [googleClientId, setGoogleClientId] = useState('');
@@ -858,6 +859,12 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
         <button type="button" className="remote-btn" disabled={!connected}
           onClick={() => { if (socket.connected) socket.emit('request-state-sync', photoRequest); }}>Retry photo update</button>
       </div>}
+      {actions.navigationUnconfirmed && <div>
+        <p role="alert">Photo navigation not confirmed. The request may already have changed the TV; check the current photo before trying again. Lumina did not repeat it automatically. This notice is lost when you leave Remote.</p>
+        <button type="button" className="remote-btn" onClick={() => {
+          actions.dismissNavigationUnconfirmed(); activeTabButton.current?.focus();
+        }}>Dismiss navigation notice</button>
+      </div>}
       {actions.settingsSyncUncertain && <div role="alert">
         <p>A change may have been applied, or state observations disagreed; the latest value could not be confirmed at the time. Check settings or the screen before trying again; reconnect or reload if needed. Lumina did not retry it automatically. This notice is lost when you leave Remote.</p>
         <button type="button" className="remote-btn" onClick={actions.dismissSettingsSyncUncertain}>Dismiss settings notice</button>
@@ -875,6 +882,7 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
       {/* 2. Navigation Tabs */}
       <div style={{ display: 'flex', flexWrap: 'wrap', width: '100%', maxWidth: '480px', gap: '8px', marginBottom: '16px' }}>
         <button 
+          ref={activeTab === 'controls' ? activeTabButton : null}
           onClick={() => selectActiveTab('controls')}
           aria-pressed={activeTab === 'controls'}
           className="remote-btn" 
@@ -887,6 +895,7 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
           <Smartphone size={16} /> Direct Control
         </button>
         <button 
+          ref={activeTab === 'photos' ? activeTabButton : null}
           onClick={() => selectActiveTab('photos')}
           aria-pressed={activeTab === 'photos'}
           className="remote-btn" 
@@ -899,6 +908,7 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
           <ImageIcon size={16} /> Image Feeds
         </button>
         <button 
+          ref={activeTab === 'settings' ? activeTabButton : null}
           onClick={() => selectActiveTab('settings')}
           aria-pressed={activeTab === 'settings'}
           className="remote-btn" 

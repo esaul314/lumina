@@ -6600,6 +6600,104 @@ async function runManualPhotoSyncRetry(browser) {
   console.log('PASS: manual photo-sync retry uses the same request and connection');
 }
 
+// A recovered observation does not prove whether an unconfirmed advance happened.
+async function runNavigationUnconfirmedNotice(browser) {
+  await withFixture(browser, async ({ page, fixture }) => {
+    const remote = await page.context().newPage();
+    let nextCalls = 0, prevCalls = 0, replies = 0, heldAdvance;
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await expect.poll(() => remote.evaluate(() => Boolean(window.__socket?.connected))).toBe(true);
+      await expect.poll(() => remote.evaluate(() => window.__state?.slideshowRevision))
+        .toBe(fixture.state.slideshowRevision);
+      await remote.evaluate(() => {
+        window.__noticeSyncs = 0;
+        window.__socket.onAnyOutgoing(event => { if (event === 'request-state-sync') window.__noticeSyncs++; });
+      });
+      const syncs = () => remote.evaluate(() => window.__noticeSyncs);
+      const revision = () => remote.evaluate(() => window.__state?.slideshowRevision);
+      const pending = remote.getByText('Waiting for the current photo update. Finish any active review before reloading if this does not recover.', {exact:true});
+      const notice = remote.getByRole('alert').filter({hasText:'Photo navigation not confirmed'});
+      const dismissNotice = () => remote.getByRole('button',{name:'Dismiss navigation notice',exact:true});
+      await remote.route('**/api/photos/next', async route => {
+        nextCalls++;
+        await route.fetch(); // The fixture commits, but its acknowledgement is lost.
+        await route.fulfill({status:503, contentType:'application/json', body:'{"error":"synthetic acknowledgement unavailable"}'});
+        replies++;
+      });
+      const before = fixture.state.slideshowRevision, beforeSync = await syncs();
+      await remote.getByRole('button',{name:'Next',exact:true}).click();
+      await expect.poll(() => replies).toBe(1);
+      await expect.poll(() => fixture.state.slideshowRevision).not.toBe(before);
+      await expect.poll(syncs).toBeGreaterThan(beforeSync);
+      await expect.poll(revision).toBe(fixture.state.slideshowRevision);
+      await expect(pending).toHaveCount(0);
+      await expect(notice).toBeVisible();
+      await expect(notice.getByRole('button')).toHaveCount(0);
+      await expect(notice).toContainText('may already have changed');
+      assert.equal(nextCalls,1,'snapshot recovery never repeats Next');
+
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await expect(notice).toBeVisible(); // The notice belongs to the mounted Remote.
+      const dismiss = dismissNotice();
+      await dismiss.focus(); await dismiss.press('Enter');
+      await expect(notice).toHaveCount(0);
+      await expect(remote.getByRole('button',{name:'Image Feeds',exact:true})).toBeFocused();
+      await remote.getByRole('button',{name:'Direct Control',exact:true}).click();
+      await remote.route('**/api/photos/prev', route => {
+        prevCalls++;
+        return route.fulfill({status:503, contentType:'application/json', body:'{"error":"synthetic refusal"}'});
+      });
+      const beforeRefusal = fixture.state.slideshowRevision, beforePrevSync = await syncs();
+      await remote.getByRole('button',{name:'Prev',exact:true}).click();
+      await expect.poll(() => prevCalls).toBe(1);
+      await expect.poll(syncs).toBeGreaterThan(beforePrevSync);
+      await expect.poll(revision).toBe(beforeRefusal);
+      await expect(pending).toHaveCount(0);
+      await expect(notice).toBeVisible();
+      assert.equal(fixture.state.slideshowRevision,beforeRefusal,'the refused fixture request did not navigate');
+      assert.equal(nextCalls,1); assert.equal(prevCalls,1,'Prev is not replayed');
+      await dismissNotice().click();
+      await remote.unroute('**/api/photos/prev');
+      await remote.getByRole('button',{name:'Prev',exact:true}).click();
+      await expect.poll(() => fixture.state.slideshowRevision).not.toBe(beforeRefusal);
+      await expect(notice).toHaveCount(0); // A confirmed separate action has no error notice.
+      assert.equal(nextCalls,1);
+
+      await remote.unroute('**/api/photos/next');
+      let overlapCalls = 0, laterFailure = false;
+      await remote.route('**/api/photos/next', async route => {
+        const call = ++overlapCalls;
+        if (call > 2) return route.continue();
+        await route.fetch();
+        if (call === 1) { heldAdvance = route; return; }
+        await route.fulfill({status:503, contentType:'application/json', body:'{"error":"synthetic delayed acknowledgement"}'});
+        laterFailure = true;
+      });
+      await remote.getByRole('button',{name:'Next',exact:true}).click();
+      await expect.poll(() => Boolean(heldAdvance)).toBe(true);
+      await remote.getByRole('button',{name:'Next',exact:true}).click();
+      await expect.poll(() => laterFailure).toBe(true);
+      await expect(notice).toBeVisible();
+      const beforeSuccess = fixture.state.slideshowRevision;
+      await remote.getByRole('button',{name:'Next',exact:true}).click();
+      await expect.poll(() => fixture.state.slideshowRevision).not.toBe(beforeSuccess);
+      await expect(notice).toBeVisible(); // A later success does not resolve the older uncertainty.
+      await dismissNotice().click();
+      await expect(notice).toHaveCount(0);
+      await heldAdvance.fulfill({status:503, contentType:'application/json', body:'{"error":"synthetic late acknowledgement"}'});
+      heldAdvance = undefined;
+      await expect(notice).toBeVisible(); // A different late failure is not erased by dismissal.
+      assert.equal(overlapCalls,3,'overlapping actions are never replayed');
+    } finally {
+      if (heldAdvance) await heldAdvance.abort().catch(() => {});
+      await remote.close();
+    }
+  }, landscapePhotos().filter(item => !item.url.includes('broken')),
+  {observeActivePhoto:true,actualStateRoute:true});
+  console.log('PASS: unconfirmed navigation remains visible after photo recovery');
+}
+
 async function runDirectNavigationSync(browser) {
   await withFixture(browser, async ({page, fixture}) => {
     const remote = await page.context().newPage();
@@ -19455,6 +19553,7 @@ async function main() {
       console.log(`PASS: ${name}`);
       return;
     }
+    if (process.env.LUMINA_TEST_ONLY_NAVIGATION_NOTICE === '1') { await runNavigationUnconfirmedNotice(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_DIRECT_NAVIGATION_SYNC === '1') { await runDirectNavigationSync(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_FEED_CACHE_SCOPE === '1') {
       const [name, run, photos, options] = galleryCases.find(([label]) => label === 'stalled local-cache preview releases feed controls for retry');

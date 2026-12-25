@@ -49,6 +49,7 @@ const selectionPrecondition = expectedSelection => expectedSelection !== undefin
 export function useLuminaActions(setState, socket, markPhotoPending, observedSnapshot, applyOfflinePhotoSnapshot, applyConfirmedPhotoPatch) {
   const [photoEditFailures, setPhotoEditFailures] = useState([]);
   const [settingsSyncUncertain, setSettingsSyncUncertain] = useState(false);
+  const [navigationUnconfirmed, setNavigationUnconfirmed] = useState(false);
   const nextPhotoEditId = useRef(0);
   const nextSettingsId = useRef(0), pendingSettings = useRef([]);
   const requestPhotoState = onPending => {
@@ -75,7 +76,11 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
   };
   const navigate = async advance => {
     try { await advance({ signal: AbortSignal.timeout(15_000) }); }
-    catch (error) { requestPhotoState(markPhotoPending); throw error; }
+    catch (error) {
+      setNavigationUnconfirmed(true);
+      requestPhotoState(markPhotoPending);
+      throw error;
+    }
     await refreshPhotoState(markPhotoPending);
   };
 
@@ -195,6 +200,8 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
   return useMemo(() => ({
     settingsSyncUncertain,
     dismissSettingsSyncUncertain: () => setSettingsSyncUncertain(false),
+    navigationUnconfirmed,
+    dismissNavigationUnconfirmed: () => setNavigationUnconfirmed(false),
     photoEditFailures,
     retryPhotoEdit: ({ id, label, action, description, guarded }) => {
       if (guarded && photoEditFailures.some(failure => failure.selectionChanged)) return;
@@ -384,5 +391,5 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
         return { success: false };
       }
     }
-  }), [setState, socket, markPhotoPending, observedSnapshot, applyOfflinePhotoSnapshot, applyConfirmedPhotoPatch, photoEditFailures, settingsSyncUncertain]);
+  }), [setState, socket, markPhotoPending, observedSnapshot, applyOfflinePhotoSnapshot, applyConfirmedPhotoPatch, photoEditFailures, settingsSyncUncertain, navigationUnconfirmed]);
 }
