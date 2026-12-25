@@ -802,7 +802,8 @@ export default function ManualFeedCreator({ items, active = true, selectedCatego
       ? {kind:'error',message:'Selection changed. Review the local rows again.'} : current);
   }, [key,active]);
   const readCatalog = async signal => {
-    const response = await fetch(endpoint, { cache: 'no-store', signal });
+    const deadline = AbortSignal.timeout(15_000);
+    const response = await fetch(endpoint, { cache: 'no-store', signal:signal ? AbortSignal.any([signal,deadline]) : deadline });
     if (response.status === 404) return null; // Pilot not enabled on this server.
     if (!response.ok) throw new Error('Manual feeds unavailable.');
     const data = await response.json();
