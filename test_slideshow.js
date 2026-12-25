@@ -5387,7 +5387,7 @@ async function runDeckCropHandoff(browser) {
       } finally {await remote.close();}
     },portraitPhotos().filter(photo=>!photo.url.includes('broken')),{actualStateRoute:true});
   }
-  console.log('PASS: Rating Deck crop survives tab switch, coalesces, reports failure and cancels on Remote exit');
+  console.log('PASS: Rating Deck crop survives tab switch, coalesces, reports failure and cancels unsent work on Remote exit');
 }
 
 async function runDeckPhotoControlAccessibility(browser) {

@@ -181,7 +181,7 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
     }
   }, [selectedPhoto?.url, selectedPhoto?.cropPercent, state.splitCropPercent, state.scaleMode, isSplitLayoutActive, selectedPhotoSide]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     return () => {
       if (cropTimeoutRef.current) clearTimeout(cropTimeoutRef.current.timer);
       if (deckCropTimeoutRef.current) clearTimeout(deckCropTimeoutRef.current);
