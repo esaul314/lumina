@@ -182,6 +182,17 @@ and individual-row edits. `LUMINA_TEST_ONLY_PHOTO_DRAFT_TV=1` checks the
 separate view-switch confirmation, cancellation, deliberate discard and pending
 or unconfirmed saves. Neither is a physical-device or browser-compatibility test.
 
+## Unconfirmed Next/Previous
+
+A failed or timed-out Next/Previous request requests the existing current-photo
+observation and shows a session-local notice even after that observation succeeds.
+The action may already have changed the TV; check before trying again. Dismissal
+restores focus to the active Remote tab and never retries the action. Leaving
+Remote clears the notice; a sent request may still complete. A malformed 2xx
+response is not detected by this notice. Run
+`LUMINA_TEST_ONLY_NAVIGATION_NOTICE=1 node test_slideshow.js` against the intended
+frontend build for the synthetic committed/lost and refused-request controls.
+
 ## Current-photo edit guard
 
 Direct Control sends the observed slideshow revision and frame side with crop,
