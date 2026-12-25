@@ -14782,6 +14782,57 @@ async function runGalleryComments(browser) {
   console.log('PASS: gallery private comments across scopes/pages/Back/direct navigation, compact keyboard editor, conflict/lost-ack safety, bounded session drafts and cold persistence');
 }
 
+async function runGalleryQuickRatingDraftFeedback(browser) {
+  await withFixture(browser,async({page,fixture})=>{
+    const item={...photo('quick-draft'),title:'Draft score',loved:true,rating:7};
+    fixture.collections.Edits=[item];
+    fixture.saveLegacy();
+    const remote=await page.context().newPage();await remote.setViewportSize({width:320,height:800});
+    const writes=[];
+    remote.on('request',request=>{
+      if (request.method()==='PATCH' && new URL(request.url()).pathname==='/api/admin/photo-curation') writes.push(request);
+    });
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('local:Edits');
+      const card=gallery.getByRole('listitem').filter({hasText:'Draft score'});
+      const rate=card.getByRole('button',{name:/^Rating options for Draft score/});
+      await expect(rate).toContainText('7');
+      await rate.click();
+      const quick=card.getByRole('region',{name:'Quick photo rating'});
+      const score=quick.getByLabel('Score',{exact:true});
+      const status=quick.getByRole('status');
+      await expect(score).toBeEnabled();
+      for (const [selection,feedback] of [
+        ['8','Unsaved curation. Draft score: 8.'],
+        ['9','Unsaved curation. Draft score: 9.'],
+        ['null','Unsaved curation. Draft score: unrated.'],
+        ['1','Unsaved curation. Draft score: 1. If saved, score 1 bans playback.'],
+      ]) {
+        await score.selectOption(selection);
+        await expect(status).toHaveText(feedback);
+      }
+      assert.equal(await quick.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true,'draft feedback fits the narrow editor');
+      await score.selectOption('7');
+      await expect(status).toHaveText('Curation saved locally');
+      await score.selectOption('8');
+      await score.selectOption('unchanged');
+      await expect(score).toHaveValue('7');
+      await expect(status).toHaveText('Curation saved locally');
+      assert.equal(writes.length,0,'changing or clearing a draft sends no save');
+      await score.selectOption('8');
+      await quick.getByRole('button',{name:'Save',exact:true}).click();
+      await expect.poll(()=>fixture.readPersisted().feeds.Edits[0].rating).toBe(8);
+      await expect(status).toHaveText('Curation saved locally');
+      assert.equal(writes.length,1,'only the deliberate save sends a write');
+    } finally {await remote.close();}
+  },landscapePhotos(),{manualFeeds:true});
+  console.log('PASS: compact Gallery rating announces the current unsaved score without saving it');
+}
+
 async function runGalleryQuickRating(browser) {
   const googleRows=[{id:'quick-google',url:'/api/google-photos/media/quick-google?w=100',title:'Private Google',loved:true}];
   await withFixture(browser,async({page,fixture})=>{
@@ -19963,6 +20014,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_RECONCILE_GUARDS==='1'){await runCurationReconciliationGuards(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_PENDING_CURATION==='1'){await runPendingCurationRefresh(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_DIRECT_CURATION==='1'){await runDirectQuickRating(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_QUICK_RATING_DRAFT_FEEDBACK==='1'){await runGalleryQuickRatingDraftFeedback(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_QUICK_RATING==='1'){await runGalleryQuickRating(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GOOGLE_GALLERY_CURATION==='1'){await runGoogleGalleryCuration(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BATCH_UNDO==='1'){await runGalleryBatchUndo(browser);return;}
