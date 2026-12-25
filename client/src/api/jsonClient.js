@@ -9,7 +9,7 @@
  */
 
 /**
- * @typedef {{ method?: string, body?: unknown, requireJson?: boolean, signal?: AbortSignal }} JsonRequestOptions
+ * @typedef {{ method?: string, body?: unknown, requireJson?: boolean, signal?: AbortSignal, redirect?: RequestRedirect }} JsonRequestOptions
  */
 
 /**
@@ -74,13 +74,15 @@ export async function requestJson(path, {
   method = 'GET',
   body,
   requireJson = false,
-  signal
+  signal,
+  redirect
 } = {}) {
   const response = await fetch(`${getApiBaseUrl()}${path}`, {
     method,
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
-    ...(signal ? { signal } : {})
+    ...(signal ? { signal } : {}),
+    ...(redirect ? { redirect } : {})
   });
 
   if (requireJson && response.headers?.get && !isJsonContentType(response.headers.get('content-type'))) {

@@ -6600,6 +6600,100 @@ async function runManualPhotoSyncRetry(browser) {
   console.log('PASS: manual photo-sync retry uses the same request and connection');
 }
 
+// A misleading 2xx receipt is still an unconfirmed navigation.
+async function runNavigationReceiptNotice(browser) {
+  await withFixture(browser, async ({ page, fixture }) => {
+    const remote = await page.context().newPage();
+    let mode = 'html', nextCalls = 0, nextReplies = 0, prevCalls = 0, prevReplies = 0;
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await expect.poll(() => remote.evaluate(() => Boolean(window.__socket?.connected))).toBe(true);
+      await expect.poll(() => remote.evaluate(() => window.__state?.slideshowRevision))
+        .toBe(fixture.state.slideshowRevision);
+      await remote.evaluate(() => {
+        window.__receiptSyncs = 0;
+        window.__socket.removeAllListeners('photo-update');
+        window.__socket.onAnyOutgoing(event => { if (event === 'request-state-sync') window.__receiptSyncs++; });
+      });
+      const syncs = () => remote.evaluate(() => window.__receiptSyncs);
+      const revision = () => remote.evaluate(() => window.__state?.slideshowRevision);
+      const notice = remote.getByRole('alert').filter({hasText:'Photo navigation not confirmed'});
+      const dismiss = () => remote.getByRole('button',{name:'Dismiss navigation notice',exact:true});
+      await remote.route('**/api/photos/next', async route => {
+        nextCalls++;
+        const response = await route.fetch(); // The fixture commits before the receipt is replaced.
+        const body = await response.json();
+        assert.equal(body.success,true);
+        assert.equal(Object.hasOwn(body,'activePhoto'),true);
+        if (mode === 'html') await route.fulfill({status:200,contentType:'text/html',body:'<html>synthetic</html>'});
+        else await route.fulfill({status:200,contentType:'application/json',body:'{'});
+        nextReplies++;
+      });
+      for (const kind of ['html','malformed-json']) {
+        mode = kind;
+        const before = fixture.state.slideshowRevision, expectedReplies = nextReplies + 1;
+        await remote.getByRole('button',{name:'Next',exact:true}).click();
+        await expect.poll(() => nextReplies).toBe(expectedReplies);
+        await expect.poll(() => fixture.state.slideshowRevision).not.toBe(before);
+        await expect.poll(revision).toBe(fixture.state.slideshowRevision);
+        await expect(notice).toBeVisible();
+        await expect(notice).toContainText('may already have changed');
+        await dismiss().click();
+        await expect(notice).toHaveCount(0);
+      }
+      assert.equal(nextCalls,2,'malformed receipts never replay Next');
+
+      await remote.route('**/api/photos/prev', async route => {
+        prevCalls++;
+        if (prevCalls === 1) {
+          await route.fulfill({status:200,contentType:'application/json',body:'{"success":false}'});
+        } else {
+          const response = await route.fetch();
+          const body = await response.json();
+          assert.equal(body.success,true);
+          assert.equal(Object.hasOwn(body,'activePhoto'),true);
+          await route.fulfill({response});
+        }
+        prevReplies++;
+      });
+      const beforeRefusal = fixture.state.slideshowRevision;
+      await remote.getByRole('button',{name:'Prev',exact:true}).click();
+      await expect.poll(() => prevReplies).toBe(1);
+      await expect(notice).toBeVisible();
+      assert.equal(fixture.state.slideshowRevision,beforeRefusal,'the contradictory fixture response did not navigate');
+      await dismiss().click();
+      const beforeValidSync = await syncs();
+      await remote.getByRole('button',{name:'Prev',exact:true}).click();
+      await expect.poll(() => prevReplies).toBe(2);
+      await expect.poll(() => fixture.state.slideshowRevision).not.toBe(beforeRefusal);
+      await expect.poll(syncs).toBeGreaterThan(beforeValidSync);
+      await expect.poll(revision).toBe(fixture.state.slideshowRevision);
+      await expect(notice).toHaveCount(0);
+      assert.equal(prevCalls,2,'one Prev request is sent for each explicit click');
+      assert.equal(nextCalls,2);
+
+      await remote.unroute('**/api/photos/next');
+      let redirects = 0;
+      const beforeRedirect = fixture.count('next-photo');
+      await remote.route('**/api/photos/next*', async route => {
+        if (new URL(route.request().url()).searchParams.has('redirected')) return route.continue();
+        redirects++;
+        await route.fulfill({status:307,headers:{location:'/api/photos/next?redirected=1'}});
+      });
+      await remote.getByRole('button',{name:'Next',exact:true}).click();
+      await expect.poll(() => redirects).toBe(1);
+      await expect.poll(async () => fixture.count('next-photo') > beforeRedirect || await notice.isVisible()).toBe(true);
+      await remote.waitForTimeout(250);
+      assert.equal(fixture.count('next-photo'),beforeRedirect,'a redirect must not repeat the Next POST');
+      await expect(notice).toBeVisible();
+    } finally {
+      await remote.close();
+    }
+  }, landscapePhotos().filter(item => !item.url.includes('broken')),
+  {observeActivePhoto:true,actualStateRoute:true});
+  console.log('PASS: navigation rejects misleading 2xx and redirect receipts without replay');
+}
+
 // A recovered observation does not prove whether an unconfirmed advance happened.
 async function runNavigationUnconfirmedNotice(browser) {
   await withFixture(browser, async ({ page, fixture }) => {
@@ -19553,6 +19647,7 @@ async function main() {
       console.log(`PASS: ${name}`);
       return;
     }
+    if (process.env.LUMINA_TEST_ONLY_NAVIGATION_RECEIPTS === '1') { await runNavigationReceiptNotice(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_NAVIGATION_NOTICE === '1') { await runNavigationUnconfirmedNotice(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_DIRECT_NAVIGATION_SYNC === '1') { await runDirectNavigationSync(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_FEED_CACHE_SCOPE === '1') {

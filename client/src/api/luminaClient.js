@@ -71,16 +71,22 @@ export function previewPhoto(photo, { signal } = {}) {
   });
 }
 
-export function nextPhoto({ signal } = {}) {
-  return requestJson('/api/photos/next', {
-    method: 'POST', signal
-  });
+/** @param {string} path @param {{signal?: AbortSignal}} [options] */
+async function advancePhoto(path, { signal } = {}) {
+  const receipt = await requestJson(path, { method: 'POST', requireJson: true, signal, redirect: 'error' });
+  if (signal?.aborted) throw signal.reason;
+  if (receipt?.success !== true) throw new Error('Photo navigation not confirmed.');
+  return receipt;
 }
 
-export function prevPhoto({ signal } = {}) {
-  return requestJson('/api/photos/prev', {
-    method: 'POST', signal
-  });
+/** @param {{signal?: AbortSignal}} [options] */
+export function nextPhoto(options) {
+  return advancePhoto('/api/photos/next', options);
+}
+
+/** @param {{signal?: AbortSignal}} [options] */
+export function prevPhoto(options) {
+  return advancePhoto('/api/photos/prev', options);
 }
 
 export function createPool({ name, keywords }) {

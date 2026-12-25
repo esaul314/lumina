@@ -188,10 +188,11 @@ A failed or timed-out Next/Previous request requests the existing current-photo
 observation and shows a session-local notice even after that observation succeeds.
 The action may already have changed the TV; check before trying again. Dismissal
 restores focus to the active Remote tab and never retries the action. Leaving
-Remote clears the notice; a sent request may still complete. A malformed 2xx
-response is not detected by this notice. Run
-`LUMINA_TEST_ONLY_NAVIGATION_NOTICE=1 node test_slideshow.js` against the intended
-frontend build for the synthetic committed/lost and refused-request controls.
+Remote clears the notice; a sent request may still complete. Next/Previous also
+require a JSON success marker and reject redirects rather than following them.
+A success receipt does not prove which image the physical TV displayed. Run `LUMINA_TEST_ONLY_NAVIGATION_NOTICE=1 node test_slideshow.js`
+and `LUMINA_TEST_ONLY_NAVIGATION_RECEIPTS=1 node test_slideshow.js` against the
+intended frontend build for synthetic failure and misleading-receipt controls.
 
 ## Current-photo edit guard
 
