@@ -4,7 +4,7 @@
 .permanent-gallery button:disabled, .gallery-quick-controls button[aria-disabled="true"] { opacity: 0.45; cursor: default; }
 .permanent-gallery-toggle { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; }
 .permanent-gallery-toggle strong { font-size: 1.1rem; }
-.permanent-gallery-toggle > span { font-size: .85rem; color: #cbd5e1; }
+.gallery-toggle-hint { font-size: .85rem; color: #cbd5e1; }
 .permanent-gallery h3 { margin: 0; font-size: 1rem; }
 .permanent-gallery p { line-height: 1.5; margin: 6px 0; }
 .permanent-gallery nav { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }

@@ -850,10 +850,18 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
 export default function PermanentGallery({ commentSession, curationSession, recoverySession, recoveryPending, selectedCategories, onPlayManual, onStopManual, fallbackCategory, children }) {
   const [open, setOpen] = useState(false);
   const [scopeRequest, setScopeRequest] = useState(null);
+  const hintId = useId();
   const openScope = (scope, source) => { setScopeRequest({ scope, ...(source ? {source} : {}) }); setOpen(true); };
   return <><section className="permanent-gallery">
     <button className="permanent-gallery-toggle" aria-expanded={open} aria-controls="permanent-gallery-content"
-      aria-label="Gallery" onClick={() => { if (open) setScopeRequest(null); setOpen(!open); }}><strong>Gallery</strong><span>{open ? 'Hide' : 'Browse libraries'}</span></button>
+      aria-label="Gallery" aria-describedby={open ? undefined : hintId}
+      onClick={() => { if (open) setScopeRequest(null); setOpen(!open); }}>
+      <strong>Gallery</strong>
+      <svg aria-hidden="true" focusable="false" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+        <path d={open ? 'm6 15 6-6 6 6' : 'm6 9 6 6 6-6'} />
+      </svg>
+    </button>
+    {!open && <p id={hintId} className="gallery-toggle-hint">Browse libraries</p>}
     {open && <div id="permanent-gallery-content"><GalleryBrowser commentSession={commentSession} curationSession={curationSession} recoverySession={recoverySession} recoveryPending={recoveryPending} scopeRequest={scopeRequest} selectedCategories={selectedCategories} onPlayManual={onPlayManual} onStopManual={onStopManual} fallbackCategory={fallbackCategory} /></div>}
   </section>{children?.(open, openScope)}</>;
 }

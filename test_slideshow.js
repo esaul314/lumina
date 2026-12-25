@@ -8561,6 +8561,44 @@ const galleryUxGeometry = el => {
     controlsBeforeImages:[...el.querySelectorAll('button,select,input,summary')].filter(e=>!e.closest('.permanent-gallery-grid,.permanent-gallery-dialog')&&visible(e)&&rect(e).y<f.y).length};
 };
 
+async function runGalleryToggleLabel(browser) {
+  await withFixture(browser, async ({page, fixture}) => {
+    const remote = await page.context().newPage(), writes = [];
+    const original = structuredClone(fixture.collections);
+    remote.on('request', request => {
+      const url = new URL(request.url());
+      if (!['GET', 'HEAD'].includes(request.method()) && !url.pathname.startsWith('/socket.io/')) writes.push(url.pathname);
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await remote.getByRole('button', {name:'Image Feeds', exact:true}).click();
+      const gallery = remote.locator('.permanent-gallery');
+      const toggle = gallery.getByRole('button', {name:'Gallery', exact:true});
+      for (const width of [320, 375, 1280]) {
+        await remote.setViewportSize({width, height:800});
+        await expect(toggle).toHaveText('Gallery');
+        await expect(toggle).toHaveAccessibleDescription('Browse libraries');
+        await expect(toggle).toHaveAttribute('aria-expanded','false');
+        await expect(gallery.getByText('Browse libraries',{exact:true})).toBeVisible();
+        const box = await toggle.boundingBox();
+        assert(box.width >= 44 && box.height >= 44, 'Gallery toggle has a usable target');
+        await toggle.focus(); await toggle.press('Enter');
+        await expect(toggle).toHaveText('Gallery');
+        await expect(toggle).toHaveAttribute('aria-expanded','true');
+        await expect(gallery.getByText('Browse libraries',{exact:true})).toHaveCount(0);
+        await expect(gallery.getByLabel('Library',{exact:true})).toBeVisible();
+        assert(await gallery.evaluate(node => node.scrollWidth <= node.clientWidth + 1), 'Gallery does not overflow');
+        await toggle.press('Space'); await expect(toggle).toHaveAttribute('aria-expanded','false');
+        await expect(toggle).toBeFocused();
+      }
+      assert.deepEqual(writes, []);
+      assert.deepEqual(fixture.collections, original);
+      assert.equal(fixture.persistence.collections.length, 0);
+    } finally { await remote.close(); }
+  });
+  console.log('PASS: Gallery visible label, associated hint and keyboard disclosure');
+}
+
 async function runGalleryUx(browser) {
   const old=process.env.LUMINA_GALLERY_UX_OLD==='1',measurements=[];
   await withFixture(browser,async({page,fixture})=>{
@@ -18520,6 +18558,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_GALLERY_PERFORMANCE==='1'){await runGalleryLargePerformance(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BROWSE==='1'){await runGalleryExperience(browser);return;}
     if(process.env.LUMINA_GALLERY_PROTOTYPES==='1'){await runGalleryPrototypes(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_TOGGLE==='1'){await runGalleryToggleLabel(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_UX==='1'){await runGalleryUx(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_HEADER==='1'){await runHeaderCase(browser);return;}
     if (process.env.LUMINA_TEST_ONLY_NOOP_TIMER === '1') {
@@ -18603,6 +18642,7 @@ async function main() {
     }
     console.log(`${policyCases.length} pool policy browser regressions passed.`);
     await runHeaderCase(browser);
+    await runGalleryToggleLabel(browser);
     await runGalleryUx(browser);
     await runGalleryExperience(browser);
     await runGalleryThumbnails(browser);
