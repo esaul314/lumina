@@ -168,6 +168,12 @@ interrupt work. The `LUMINA_TEST_ONLY_DECK_CROP_HANDOFF=1` synthetic browser
 journey checks coalescing, tab-switch delivery, failure/retry and Remote exit; it
 is not an independent-writer or physical-client guarantee.
 
+The `LUMINA_TEST_ONLY_DECK_CAST_RECEIPT=1` synthetic browser journey checks a
+confirmed cast, failed and committed-but-unconfirmed replies, malformed or
+mismatched receipts, explicit retry, narrow layout, and a real-time request
+timeout. The warning does not automatically repeat a cast or establish what
+appeared on a physical display; a request can complete despite a failed reply.
+
 If Remote receives a photo hint without its full snapshot, it pauses guarded
 current-photo controls (not comments or off-screen Rating Deck edits) and requests
 the existing public snapshot once on the same socket. It does not disconnect an

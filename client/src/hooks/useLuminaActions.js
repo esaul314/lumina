@@ -248,12 +248,21 @@ export function useLuminaActions(setState, socket, markPhotoPending, observedSna
       }, undefined, describePhotoEdit(options.title, rating === null ? 'clear rating' : `rating ${rating}`),
       options.expectedSelection !== undefined);
     },
-    setActivePhoto: (photo) => {
-      void runAction(async () => {
-        await previewPhoto(photo);
-        await refreshPhotoState(markPhotoPending);
-      });
-    },
+    setActivePhoto: photo => runAction(async () => {
+      const signal = AbortSignal.timeout(15_000);
+      try {
+        const receipt = await previewPhoto(photo, { signal });
+        if (signal.aborted || receipt?.success !== true || receipt.activePhoto?.url !== photo.url) {
+          throw new Error('Cast not confirmed.');
+        }
+      } catch (error) {
+        // A failed receipt can follow a cast; observe state without replaying it.
+        requestPhotoState(markPhotoPending);
+        throw error;
+      }
+      await refreshPhotoState(markPhotoPending);
+      return true;
+    }),
     // Source cards await scoped runtime observations.
     updateFeedSource: async (category, source, patch, expected, accept) => {
       const observed = readFeedSourceReceipt(await patchPoolFeedSource(category, source, patch), category, source, patch);

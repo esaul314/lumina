@@ -61,10 +61,13 @@ export async function patchPhoto(body, { signal } = {}) {
   return response;
 }
 
-export function previewPhoto(photo) {
+/** @param {unknown} photo @param {{signal?: AbortSignal}} [options] */
+export function previewPhoto(photo, { signal } = {}) {
   return requestJson('/api/photos/preview', {
     method: 'POST',
-    body: photo
+    body: photo,
+    requireJson: true,
+    signal
   });
 }
 
