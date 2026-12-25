@@ -93,6 +93,14 @@ journey and a same-URL source change. Preview can assign a local reference;
 the feed is saved only after explicit confirmation. This does not prove durable
 identity, real-provider behavior or independent-writer safety.
 
+For unconfirmed local-reference preparation, run the focused
+`node --test --test-name-pattern='unconfirmed local reference pauses|local preparation reports uncertainty|local preparation does not report|explicit local preparation retries' server/app.test.js server/config/collectionsCodec.occurrence.test.js`
+and `LUMINA_TEST_ONLY_LOCAL_REFERENCE_UNCERTAIN=1 node test_slideshow.js`
+against an isolated candidate build. Synthetic controls cover the attempted save,
+failed reconciliation or runtime publication, paused local saves, fresh-app
+review and warning without replay. The existing exact-assignment retry remains in place. They do not prove
+independent-writer safety, a real disk failure, or a production restore.
+
 ## Gallery disclosure label
 
 Run `LUMINA_TEST_ONLY_GALLERY_TOGGLE=1 node test_slideshow.js` against the

@@ -7359,3 +7359,140 @@ test('application shutdown reports a rejected CPU policy drain while closing oth
     assert.equal(h.calls.includes(name), true, name);
   }
 });
+
+
+test('unconfirmed local reference pauses local writes until a fresh app loads', async t => {
+  const os = require('node:os'), {DatabaseSync} = require('node:sqlite');
+  const codec = require('./config/collectionsCodec.js'), manual = require('./services/manualFeedStore.js');
+  const previous = process.env.NODE_ENV; delete process.env.NODE_ENV;
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(),'lumina-local-uncertain-'));
+  const jsonPath = path.join(directory,'collection.json'), url = 'https://fixture.invalid/reference';
+  const initial = {feeds:{A:[{url,rating:8}]},extension:{keep:'synthetic'},
+    privatePhotoComments:{version:1,entries:{['url:'+url]:'PRIVATE_SYNTHETIC'}}};
+  fs.writeFileSync(jsonPath,JSON.stringify(initial));
+  let application, writes = 0, failRead = false, renames = 0, failedReads = 0;
+  const faultFs = {...fs,
+    renameSync(from,to) { fs.renameSync(from,to); renames++; failRead = true; throw new Error('lost acknowledgement'); },
+    readFileSync(file,...args) {
+      if (file === jsonPath && failRead) { failRead = false; failedReads++; throw new Error('temporary read failure'); }
+      return fs.readFileSync(file,...args);
+    }
+  };
+  const start = async (collections, faulty) => {
+    const db = new DatabaseSync(':memory:'), store = manual.initializeManualFeedStore(db);
+    store.close = () => db.close();
+    const h = appFixture('test', {realTransport:true,realApp:true,port:0,realPlayback:true,
+      manualStoreAdapter:{...manual,openPrivateManualFeedStore:()=>store},
+      extraEnv:{LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
+      snapshotLoader:()=>({collections,persistedState:{}}),googleIdentityReader:()=>[],
+      collectionWriter:(rows,state,options={})=>{writes++;return codec.saveCollectionsSnapshot({jsonPath,collections:rows,state,...options});},
+      curationCodec:{
+        prepareLocalReference:(options,selection)=>codec.prepareLocalReference({...options,jsonPath,...(faulty?{fsImpl:faulty===true?faultFs:faulty}:{})},selection),
+        readPhotoCuration:options=>codec.readPhotoCuration({...options,jsonPath}),
+        occurrenceRuntimeFeeds:codec.occurrenceRuntimeFeeds
+      }});
+    application = h.exports.createApplication();
+    await new Promise(resolve=>application.server.listen(0,resolve));
+    const origin = 'http://127.0.0.1:'+application.server.address().port;
+    const prepare = ()=>fetch(origin+'/api/admin/manual-feeds/prepare-local-selection',{
+      method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({scope:'local:A',url})
+    });
+    return {h,db,prepare};
+  };
+  t.after(async()=>{try {await application?.stopServer();} finally {
+    fs.rmSync(directory,{recursive:true,force:true});
+    if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;
+  }});
+  const collections = structuredClone(initial.feeds), first = await start(collections,true);
+  first.h.state.currentCategory='A'; first.h.state.photosList=[]; first.h.state.activePhoto=null;
+  const occurrence = first.h.captured.routes.readOccurrenceCuration(url);
+  assert.equal(occurrence.editable,true);
+  const observed = occurrence.occurrences[0];
+  const response = await first.prepare();
+  assert.equal(response.status,503);
+  const saved = fs.readFileSync(jsonPath), savedRow = JSON.parse(saved).feeds.A[0];
+  assert.match(savedRow.localReferenceId,/^[0-9a-f-]{36}$/);
+  assert.equal(collections.A[0].localReferenceId,undefined);
+  assert.equal(renames,1); assert.equal(failedReads,1);
+  assert.throws(()=>first.h.captured.domain.persistCollections(collections,first.h.state),/restart/i,
+    'the legacy sink must not replace the unconfirmed saved reference');
+  assert.throws(()=>first.h.captured.domain.persistDisplayPreference(collections,first.h.state),/restart/i);
+  assert.throws(()=>first.h.captured.domain.savePhotoComment({url,comment:'do not save',expected:'',generation:'a'.repeat(64)}),/restart/i);
+  assert.throws(()=>first.h.captured.domain.commitPhotoCuration({url,patch:{rating:9}}),/restart/i);
+  assert.throws(()=>first.h.captured.routes.writeOccurrenceCuration({url,pool:observed.pool,index:observed.index,
+    expected:observed.expected,savedExpected:observed.savedExpected,patch:{rating:9}}),/restart/i);
+  assert.equal(writes,0); assert.deepEqual(fs.readFileSync(jsonPath),saved);
+  assert.equal(first.h.captured.domain.getRuntimeContext({readOnly:true}).collectionWriteUncertain,true);
+  assert.ok(first.h.effects.some(([kind,,,runtime])=>kind==='snapshot' && runtime.collectionWriteUncertain===true),
+    'the owner attempts to publish the pause to connected clients');
+  assert.equal(first.db.prepare('SELECT count(*) n FROM manual_feeds').get().n,0);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  assert.equal(response.headers.get('x-lumina-local-reference'),'restart-required');
+  const body = await response.json();
+  assert.equal(body.code,'local-reference-restart-required');
+  assert.match(body.error,/restart/i);
+  assert.doesNotMatch(JSON.stringify(body),/PRIVATE_SYNTHETIC|fixture\.invalid|collection\.json/);
+  assert.equal((await first.prepare()).status,503);
+  assert.deepEqual(fs.readFileSync(jsonPath),saved);
+
+  await application.stopServer(); application = null;
+  const reloaded=codec.loadCollectionsSnapshot({jsonPath,defaultCollections:{},defaultState:{},buildFeedConfigsFromKeywords:()=>({})});
+  assert.equal(Object.hasOwn(reloaded,'parseError'),false);
+  const fresh = await start(reloaded.collections,false);
+  const recovered = await fresh.prepare();
+  assert.equal(recovered.status,200);
+  assert.equal((await recovered.json()).reference.id,savedRow.localReferenceId);
+  assert.deepEqual(fs.readFileSync(jsonPath),saved,'fresh review reuses rather than rewriting the saved reference');
+  assert.equal(fresh.h.captured.domain.getRuntimeContext({readOnly:true}).collectionWriteUncertain,false);
+
+  await application.stopServer(); application = null;
+  fs.writeFileSync(jsonPath,JSON.stringify(initial));
+  const rigidCollections=structuredClone(initial.feeds), rigid=await start(rigidCollections,false);
+  Object.defineProperty(rigidCollections,'A',{writable:false});
+  const unpublished=await rigid.prepare();
+  assert.equal(unpublished.status,503);
+  const afterPublicationFailure=fs.readFileSync(jsonPath);
+  assert.match(JSON.parse(afterPublicationFailure).feeds.A[0].localReferenceId,/^[0-9a-f-]{36}$/);
+  assert.equal(rigidCollections.A[0].localReferenceId,undefined);
+  assert.equal(rigid.h.captured.domain.getRuntimeContext({readOnly:true}).collectionWriteUncertain,true,
+    'failed in-memory publication must pause local writes');
+  assert.throws(()=>rigid.h.captured.domain.persistCollections(rigidCollections,rigid.h.state),/restart/i);
+  assert.deepEqual(fs.readFileSync(jsonPath),afterPublicationFailure);
+
+  await application.stopServer(); application = null;
+  fs.writeFileSync(jsonPath,JSON.stringify(initial));
+  let rejectPublication=false;
+  const throwingCollections=new Proxy(structuredClone(initial.feeds),{
+    set(target,key,value,receiver) {
+      if (rejectPublication && key==='A') throw new Error('synthetic publication failure');
+      return Reflect.set(target,key,value,receiver);
+    }
+  });
+  const throwing=await start(throwingCollections,false);
+  rejectPublication=true;
+  assert.equal((await throwing.prepare()).status,503);
+  const afterThrownPublication=fs.readFileSync(jsonPath);
+  assert.match(JSON.parse(afterThrownPublication).feeds.A[0].localReferenceId,/^[0-9a-f-]{36}$/);
+  assert.equal(throwing.h.captured.domain.getRuntimeContext({readOnly:true}).collectionWriteUncertain,true);
+  assert.throws(()=>throwing.h.captured.domain.persistCollections(throwingCollections,throwing.h.state),/restart/i);
+  assert.deepEqual(fs.readFileSync(jsonPath),afterThrownPublication);
+
+  await application.stopServer(); application = null;
+  fs.writeFileSync(jsonPath,JSON.stringify(initial));
+  const beforeRename=fs.readFileSync(jsonPath), stableCollections=structuredClone(initial.feeds);
+  let refusedRenames=0;
+  const noRename={...fs,renameSync(){refusedRenames++;throw new Error('synthetic pre-rename failure');}};
+  const stable=await start(stableCollections,noRename);
+  stable.h.state.currentCategory='A'; stable.h.state.photosList=[]; stable.h.state.activePhoto=null;
+  const stableView=stable.h.captured.routes.readOccurrenceCuration(url);
+  assert.equal(stableView.editable,true);
+  const stableRow=stableView.occurrences[0];
+  assert.equal((await stable.prepare()).status,503);
+  assert.equal(refusedRenames,2,'the existing same-assignment retry remains intact');
+  assert.deepEqual(fs.readFileSync(jsonPath),beforeRename);
+  assert.equal(stableCollections.A[0].localReferenceId,undefined);
+  assert.throws(()=>stable.h.captured.domain.commitPhotoCuration({url,patch:{rating:9}}),/restart/i);
+  assert.throws(()=>stable.h.captured.routes.writeOccurrenceCuration({url,pool:stableRow.pool,index:stableRow.index,
+    expected:stableRow.expected,savedExpected:stableRow.savedExpected,patch:{rating:9}}),/restart/i);
+  assert.deepEqual(fs.readFileSync(jsonPath),beforeRename);
+});

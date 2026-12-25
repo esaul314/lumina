@@ -1521,6 +1521,65 @@ test('explicit local preparation retries only the original assignment after a pr
 });
 
 
+test('local preparation reports uncertainty when a saved assignment can no longer be reconciled',t=>{
+  const {prepareLocalReference}=require('./collectionsCodec.js'),f=localReferenceFixture(t);
+  const unique={...f.feeds,B:[{url:'other'}]};
+  fs.writeFileSync(f.jsonPath,JSON.stringify({feeds:unique,privatePhotoComments:{version:1,entries:{}}}));
+  let renames=0;
+  const changedAfterWrite={...fs,renameSync(from,to){
+    fs.renameSync(from,to); renames++;
+    const saved=JSON.parse(fs.readFileSync(to,'utf8'));
+    saved.feeds.A[0].rating=9;
+    fs.writeFileSync(to,JSON.stringify(saved));
+    throw new Error('lost acknowledgement');
+  }};
+  const options={...f.options,collections:unique,fsImpl:changedAfterWrite,
+    withLocalReferenceInventory:callback=>callback({status:'available',complete:true,ids:[]})};
+  assert.deepEqual(prepareLocalReference(options,{url:'same',pool:'A'}),{status:'unconfirmed'});
+  const saved=JSON.parse(fs.readFileSync(f.jsonPath,'utf8'));
+  assert.equal(renames,1,'a changed saved observation must not be rewritten');
+  assert.equal(saved.feeds.A[0].rating,9);
+  assert.match(saved.feeds.A[0].localReferenceId,/^[0-9a-f-]{36}$/);
+  assert.equal(unique.A[0].localReferenceId,undefined);
+});
+
+
+test('local preparation reports uncertainty when the second attempt is the uncertain write',t=>{
+  const {prepareLocalReference}=require('./collectionsCodec.js'),f=localReferenceFixture(t);
+  const unique={...f.feeds,B:[{url:'other'}]};
+  fs.writeFileSync(f.jsonPath,JSON.stringify({feeds:unique}));
+  let reads=0,renames=0;
+  const uncertainSecond={...fs,
+    readFileSync(file,...args) {
+      if (file===f.jsonPath && ++reads===2) throw new Error('synthetic read failure');
+      return fs.readFileSync(file,...args);
+    },
+    renameSync(from,to) {fs.renameSync(from,to);renames++;throw new Error('lost acknowledgement');}
+  };
+  const result=prepareLocalReference({...f.options,collections:unique,fsImpl:uncertainSecond,
+    withLocalReferenceInventory:callback=>callback({status:'available',complete:true,ids:[]})},
+  {url:'same',pool:'A'});
+  assert.deepEqual(result,{status:'unconfirmed'});
+  assert.equal(renames,1);
+  assert.match(JSON.parse(fs.readFileSync(f.jsonPath,'utf8')).feeds.A[0].localReferenceId,/^[0-9a-f-]{36}$/);
+  assert.equal(unique.A[0].localReferenceId,undefined);
+});
+
+test('local preparation does not report a write uncertainty when inventory prevents any write',t=>{
+  const {prepareLocalReference}=require('./collectionsCodec.js'),f=localReferenceFixture(t);
+  const unique={...f.feeds,B:[{url:'other'}]},source=JSON.stringify({feeds:unique});
+  fs.writeFileSync(f.jsonPath,source);
+  let renames=0;
+  const observe={...fs,renameSync(){renames++;throw new Error('unexpected write');}};
+  const result=prepareLocalReference({...f.options,collections:unique,fsImpl:observe,
+    withLocalReferenceInventory:callback=>callback({status:'unavailable',complete:false,ids:[]})},
+  {url:'same',pool:'A'});
+  assert.equal(result,null);
+  assert.equal(renames,0);
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),source);
+});
+
+
 test('private notes projection returns validated note entries without unrelated metadata', t => {
   const {exportPrivatePhotoNotes}=require('./collectionsCodec.js');
   assert.equal(typeof exportPrivatePhotoNotes,'function','private note projection must be exported');

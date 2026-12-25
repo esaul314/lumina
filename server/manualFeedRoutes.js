@@ -59,6 +59,10 @@ const createManualFeedRouter = ({ service, accessMiddleware, onPlaybackChange })
   };
   const fail = (res, error) => {
     const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
+    if (code === 'local-reference-restart-required') {
+      res.setHeader('X-Lumina-Local-Reference', 'restart-required');
+      return res.status(503).json({code,error:'A local photo reference may have been saved, but could not be confirmed. Local collection saves are paused. Preserve drafts, check storage, and restart Lumina before reviewing again.'});
+    }
     if (typeof code === 'string' && Object.hasOwn(failureStatus, code)) {
       return res.status(failureStatus[code]).json({ code, error: code === 'feed-limit'
         ? 'Maximum of 200 saved manual feeds reached.' : code === 'feed-in-use'

@@ -257,8 +257,10 @@ function createApplication() {
   let curatedCollections = loadedCollectionsSnapshot.collections;
   // ponytail: this lifetime cannot safely save a fallback snapshot over a repaired file.
   const collectionLoadFailed = Object.prototype.hasOwnProperty.call(loadedCollectionsSnapshot, 'parseError');
+  let collectionWriteUncertain = false;
   const requireLoadedCollection = () => {
     if (collectionLoadFailed) throw new Error('Saved collection did not load. Resolve the load problem and restart Lumina before editing.');
+    if (collectionWriteUncertain) throw Object.assign(new Error('Local reference save was not confirmed. Restart Lumina before editing.'), {code:'local-reference-restart-required'});
   };
   const saveCuratedCollections = (collections, state, options = {}) => {
     requireLoadedCollection();
@@ -395,7 +397,7 @@ function createApplication() {
           // full saved/runtime comparison; its public row list is bounded to 20.
           return view.editable;
         }, confirmLocalCollection: () => localCollectionMatchesDisk(), confirmLocalMissing: reference => {
-          if (collectionLoadFailed) return false;
+          if (collectionLoadFailed || collectionWriteUncertain) return false;
           const options = {jsonPath,collections:curatedCollections,normalizeFeeds:normalizeLocalFeeds};
           const {snapshot} = readPhotoCuration({...options,url:'__local_missing_reference_check__'});
           const runtime = occurrenceRuntimeFeeds(options.collections,options.normalizeFeeds);
@@ -434,7 +436,7 @@ function createApplication() {
             try { google = { status: 'available', items: googlePhotos.getCachedMediaItemsForIdentity({ preserveMembership, includeSourceAliases }) }; }
             catch { /* unavailable is explicit to the resolver */ }
           }
-          return { local: collectionLoadFailed ? { status: 'unavailable' } : { status: 'available', collections: curatedCollections }, google };
+          return { local: collectionLoadFailed || collectionWriteUncertain ? { status: 'unavailable' } : { status: 'available', collections: curatedCollections }, google };
         } });
         owner.prepareLocalSelection = selection => {
           if (!selection || typeof selection.scope !== 'string' || !selection.scope.startsWith('local:')
@@ -444,20 +446,44 @@ function createApplication() {
             || Object.keys(selection).some(key => !['scope','url','existingOnly','occurrence'].includes(key))) {
             throw Object.assign(new Error('Invalid local selection.'), {code:'invalid'});
           }
+          requireLoadedCollection();
           const existingOnly = selection.existingOnly === true;
           // A non-assigning lookup remains usable for removing or moving an existing reference.
           const google = existingOnly ? [] : googlePhotos.getCachedMediaItemsForIdentity({preserveMembership:true,includeSourceAliases:true});
           const context = curationContext(selection.url,{localReferenceOnly:existingOnly});
           const withLocalReferenceInventory = callback => store.withLocalReferenceInventory(inventory => {
             const prepared = callback(inventory);
-            if (prepared) curatedCollections[selection.scope.slice(6)] = prepared.collections[selection.scope.slice(6)];
+            if (prepared?.status === 'unconfirmed') {
+              // Keep the pause before SQLite admission ends; the JSON write may have landed.
+              collectionWriteUncertain = true;
+              throw new Error('Local reference save unconfirmed.');
+            }
+            if (prepared) {
+              try {
+                const pool = selection.scope.slice(6), rows = prepared.collections[pool];
+                curatedCollections[pool] = rows;
+                if (curatedCollections[pool] !== rows) throw new Error('Local reference publication unconfirmed.');
+              } catch (error) {
+                collectionWriteUncertain = true;
+                throw error;
+              }
+            }
             return prepared;
           });
-          const result = prepareLocalReference({...context,
-            googleProxy:!existingOnly && (context.googleProxy || Boolean(getRootRelativeGoogleProxyId(selection.url))),
-            externalCollections:existingOnly ? {} : {'Google Photos':googleOwnersForUrl(selection.url,google)}, externalSourcesComplete:true,
-            existingOnly, withLocalReferenceInventory},
-          {url:selection.url,pool:selection.scope.slice(6),...(selection.occurrence !== undefined ? {occurrence:selection.occurrence} : {})});
+          let result;
+          try {
+            result = prepareLocalReference({...context,
+              googleProxy:!existingOnly && (context.googleProxy || Boolean(getRootRelativeGoogleProxyId(selection.url))),
+              externalCollections:existingOnly ? {} : {'Google Photos':googleOwnersForUrl(selection.url,google)}, externalSourcesComplete:true,
+              existingOnly, withLocalReferenceInventory},
+            {url:selection.url,pool:selection.scope.slice(6),...(selection.occurrence !== undefined ? {occurrence:selection.occurrence} : {})});
+          } catch (error) {
+            if (collectionWriteUncertain) {
+              try { emitStateSync(); } catch { /* the initiating response still reports the pause */ }
+              requireLoadedCollection();
+            }
+            throw error;
+          }
           if (!result) throw Object.assign(new Error('Local selection requires review.'),{code:'unresolved-members'});
           const {resolveManualMembers}=require('./domain/manualFeedIdentity.js');
           const {createLocalOccurrenceSetObserver}=require('./domain/occurrenceCuration.js');
@@ -705,6 +731,7 @@ function createApplication() {
       return saveCuratedCollections(collections, state, { throwOnError: true, rejectDuplicateUrls: true,
         previousCollections, defaultCollections:defaultCuratedCollections, normalizeFeeds:normalizeLocalFeeds });
     } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && error.code === 'local-reference-restart-required') throw error;
       throw new Error(error?.code === 'DUPLICATE_COLLECTION_URLS'
         ? 'Duplicate photo URLs prevent this collection save. Changes may already be in memory.'
         : error?.code === 'COLLECTION_PHOTOS_CHANGED'
@@ -782,6 +809,7 @@ function createApplication() {
       weather: serverWeatherData,
       ...kioskControlRuntime.getRuntimeContext(),
       collectionLoadFailed,
+      collectionWriteUncertain,
       externalCollections: getExternalCollections(cacheOptions)
     };
   }
@@ -866,7 +894,7 @@ function createApplication() {
   // ponytail: reuse the existing local-owner comparison for private Picker review.
   /** @param {import('./domain/types').CollectionsState} [collections] */
   const localCollectionMatchesDisk = (collections = curatedCollections) => {
-    if (collectionLoadFailed) return false;
+    if (collectionLoadFailed || collectionWriteUncertain) return false;
     const options = {jsonPath,collections,normalizeFeeds:normalizeLocalFeeds};
     const {snapshot} = readPhotoCuration({...options,url:'__local_collection_check__'});
     const runtime = occurrenceRuntimeFeeds(options.collections,options.normalizeFeeds);

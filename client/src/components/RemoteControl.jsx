@@ -806,6 +806,7 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
   return (
     <div className={`lumina-remote-container theme-${state.theme.toLowerCase().replace(' ', '-')}`}>
       {state.collectionLoadFailed && <div role="alert"><p>Saved local photo collection could not be loaded at startup. Displayed local photos and settings may be defaults. Local collection saves are blocked until the load problem is resolved and Lumina is restarted. Google cache and manual feeds are separate and may still change.</p></div>}
+      {state.collectionWriteUncertain && <div role="alert"><p>A local photo reference may have been saved, but could not be confirmed. Local collection saves are paused. Preserve drafts, check storage, and restart Lumina before reviewing again. Google cache and manual feeds are separate and may still change.</p></div>}
       {photoPending && <div>
         <p role="status">Waiting for the current photo update. Finish any active review before reloading if this does not recover.</p>
         <button type="button" className="remote-btn" disabled={!connected}

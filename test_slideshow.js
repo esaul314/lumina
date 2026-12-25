@@ -60,7 +60,7 @@ function createFixtureCodec(directory, control = {}) {
   return module.exports;
 }
 
-async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, strictPhotoEdits = false, strictPoolDeletion = false, manualFeeds = false, googlePhotos = [], reviewFixture = null, observeActivePhoto = false, emptyPlayback = false, batchUndoEnabled = false, collectionLoadFailed = false, slideshowInterval = INTERVAL } = {}) {
+async function createFixture(photos, { screensaverActive = false, widgets = {}, environmentControl = null, category = 'Fixture', weatherControl = null, actualPoolReads = false, actualStateRoute = false, strictPhotoEdits = false, strictPoolDeletion = false, manualFeeds = false, googlePhotos = [], reviewFixture = null, observeActivePhoto = false, emptyPlayback = false, batchUndoEnabled = false, collectionLoadFailed = false, collectionWriteStatus = null, slideshowInterval = INTERVAL } = {}) {
   const app = express();
   const recoveryControl = { hold:false, started:false, completed:0, release:null, pickerCreated:0 };
   const server = http.createServer(app);
@@ -139,7 +139,8 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
   const dispatcher = createDomainDispatcher({
     state, collections, io,
     publishSnapshot:statePublisher.broadcast,
-    ...(manualFeeds || collectionLoadFailed ? {getRuntimeContext:options=>({collectionLoadFailed,
+    ...(manualFeeds || collectionLoadFailed || collectionWriteStatus ? {getRuntimeContext:options=>({collectionLoadFailed,
+      collectionWriteUncertain:Boolean(collectionWriteStatus?.uncertain),
       ...(manualFeeds ? {externalCollections:manualExternal(options)} : {})})} : {}),
     commitPhotoCuration: payload => fixtureCodec.commitPhotoCuration(curationOptions(payload.url),payload),
     onBrokenPhotoReport: url => { if (recoveryGenerations.has(url)) recoveryGenerations.set(url,require('node:crypto').randomBytes(32).toString('hex')); },
@@ -17607,6 +17608,52 @@ async function runCollectionStartupWarning(browser) {
   console.log('PASS: startup collection failure remains visible in Remote');
 }
 
+
+async function runLocalReferenceUncertainWarning(browser) {
+  const collectionWriteStatus={uncertain:false};
+  await withFixture(browser,async ({page,fixture})=>{
+    const remote=await page.context().newPage();
+    let preparations=0;
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      const warning=remote.locator('.lumina-remote-container > [role=alert]').filter({hasText:'A local photo reference may have been saved'});
+      await expect(warning).toHaveCount(0);
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('local:Fixture');
+      const selection=gallery.getByRole('checkbox',{name:'Select a',exact:true});
+      await expect(selection).toBeEnabled();
+      await selection.check();
+      await gallery.getByRole('button',{name:'Review selection'}).click();
+      const creator=gallery.getByRole('region',{name:'Create manual feed'});
+      await creator.getByLabel('Feed name').fill('Synthetic uncertain feed');
+      await remote.route('**/api/admin/manual-feeds/prepare-local-selection',route=>{
+        preparations++;
+        return route.fulfill({status:503,headers:{'X-Lumina-Local-Reference':'restart-required'},
+          json:{code:'local-reference-restart-required'}});
+      });
+      await creator.getByRole('button',{name:'Prepare local photo and preview'}).click();
+      await expect(creator).toContainText('Local collection saves are paused');
+      await expect(creator).toContainText('restart Lumina before reviewing again');
+      assert.equal(preparations,1,'the failed preparation is not replayed');
+      assert.equal(fixture.manualDb.prepare('SELECT count(*) n FROM manual_feeds').get().n,0);
+      assert.equal(fixture.readPersisted().feeds.Fixture[0].localReferenceId,undefined);
+      await expect(creator.getByLabel('Feed name')).toHaveValue('Synthetic uncertain feed');
+      await expect(warning).toHaveCount(0,'the response guidance does not depend on a live state update');
+
+      collectionWriteStatus.uncertain=true;
+      fixture.broadcastStateSync();
+      await expect(warning).toBeVisible();
+      await expect(warning).toContainText('Preserve drafts');
+      await remote.reload();
+      await expect(warning).toBeVisible();
+      assert.equal(preparations,1,'state updates and reload do not replay preparation');
+    } finally {await remote.close();}
+  },landscapePhotos(),{manualFeeds:true,collectionWriteStatus,observeActivePhoto:true});
+  console.log('PASS: uncertain local reference is visible without replay');
+}
+
 async function runInitialRemoteConnectionRecovery(browser) {
   const fixture = await createFixture(landscapePhotos(), {observeActivePhoto:true});
   const context = await browser.newContext(), page = await context.newPage();
@@ -18653,6 +18700,7 @@ async function main() {
     if (process.env.LUMINA_TEST_ONLY_HTTP_REMOTE_STARTUP === '1') { await runHttpRemoteStartup(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_INITIAL_REMOTE_CONNECTION === '1') { await runInitialRemoteConnectionRecovery(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_COLLECTION_STARTUP_WARNING === '1') { await runCollectionStartupWarning(browser); return; }
+    if (process.env.LUMINA_TEST_ONLY_LOCAL_REFERENCE_UNCERTAIN === '1') { await runLocalReferenceUncertainWarning(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_PHOTO_SYNC_RETRY === '1') { await runManualPhotoSyncRetry(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_PHOTO_EDIT_REFRESH === '1') {
       await runPhotoEditRefreshOrdering(browser);

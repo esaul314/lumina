@@ -96,6 +96,7 @@
  * @property {boolean=} browserRunning
  * @property {boolean=} manualOverride
  * @property {boolean=} collectionLoadFailed
+ * @property {boolean=} collectionWriteUncertain
  * @property {Record<string, unknown>} newsSentiment
  * @property {Record<string, unknown>} physicalWeather
  * @property {{ location?: Record<string, unknown>, current?: Record<string, unknown>, daily?: Record<string, unknown> } | null} weather
