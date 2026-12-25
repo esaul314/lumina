@@ -70,6 +70,16 @@ Selection review and manual-feed batch results label the retained source,
 including local pools whose names match provider names. These captions do not
 confirm present availability or photo identity.
 
+Batch curation shows the original Gallery source, a different current selection
+source when known, and the last reviewed targets. These are observations, not
+write guards: a mismatch does not automatically block an edit. Recovery reports
+do not retain the original Gallery source. A target pool name of 200 characters
+may have been shortened by the server; matching labels do not prove identity.
+
+Run `LUMINA_TEST_ONLY_BATCH_SOURCE_LABELS=1 node test_slideshow.js` with an
+isolated synthetic fixture and the intended frontend build to check the labels,
+unknown sources, and unchanged Undo and recovery behavior.
+
 Run `node --test client/permanentGalleryThumbnail.test.js` and the isolated
 `LUMINA_TEST_ONLY_SELECTION=1` browser journey. The journey checks both
 cross-library and same-view source changes with synthetic observations. After
