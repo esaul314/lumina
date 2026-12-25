@@ -44,6 +44,17 @@ It retains prior assets; newly added assets may also remain after a failed switc
 The backend is not restarted. Temporary files are cleaned on ordinary exit; SIGKILL
 can leave them behind. The directory lock coordinates cooperating publishers only.
 
+## Manual-feed catalogue reads
+
+The saved-feed catalogue read has a 15-second deadline. An initial timeout
+offers the existing retry; a refresh timeout keeps the prior list and marks it
+potentially stale. Neither path automatically retries or changes a feed.
+Closing the Gallery still cancels its initial read.
+
+Run the isolated `LUMINA_TEST_ONLY_MANUAL_CATALOG_DEADLINE=1` browser journey.
+It uses held synthetic responses and native timeout signals; it is not a real
+network-failure or physical-client test.
+
 ## Gallery selected-source cue
 
 A temporary selection retains its original source observation. If a card with
