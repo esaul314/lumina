@@ -155,9 +155,11 @@ values, durable identity, independent-writer safety or physical-TV behavior.
 While Remote remains open, changed private comments and curation, individual-row
 edits and unconfirmed or in-flight photo saves ask supported browsers for the
 native leave-page warning. The browser controls whether a warning appears; it
-does not save or persist drafts. Switching to TV View still closes Remote and
-discards its drafts without a page-unload prompt. The warning does not cover
-other forms, temporary Gallery selections or every mobile lifecycle event.
+does not save or persist drafts. Switching to TV View asks for confirmation
+when those photo edits are at risk; proceeding closes Remote and discards its
+local drafts. A save may already have applied or may still finish. Neither
+warning covers other forms, temporary Gallery selections or every mobile
+lifecycle event.
 An unconfirmed comment write remains unresolved through later reads until the
 user explicitly cancels/reconciles it or a save is confirmed. A still-changed
 draft may instead show “Unsaved comment.” A read is only a current observation;
@@ -176,7 +178,9 @@ synthetic data, including a delayed older response and an unconfirmed clear.
 Run `LUMINA_TEST_ONLY_PHOTO_DRAFT_RELOAD=1 node test_slideshow.js` against the
 intended frontend build. The synthetic Chromium fixture exercises both dismiss
 and proceed, clean and edited states, failed and confirmed writes, tab navigation
-and individual-row edits. It is not a physical-device or browser-compatibility test.
+and individual-row edits. `LUMINA_TEST_ONLY_PHOTO_DRAFT_TV=1` checks the
+separate view-switch confirmation, cancellation, deliberate discard and pending
+or unconfirmed saves. Neither is a physical-device or browser-compatibility test.
 
 ## Current-photo edit guard
 
