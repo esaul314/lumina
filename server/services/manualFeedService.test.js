@@ -1368,3 +1368,30 @@ test('missing Google observation is refused while a current committed retry reco
   assert.equal(retry.reconciled,true);assert.equal(retry.id,made.id);assert.equal(f.store.list().feeds.length,1);
   assert.throws(()=>f.service.create({...input,expected:missingObservation}),{code:'preview-conflict'});
 });
+
+
+test('manual Gallery retains reference owners for pending source decisions', t => {
+  const { GOOGLE_SOURCE_UNDO } = require('../domain/googleSourceReview.js');
+  const { projectPermanentGallery } = require('../domain/permanentGallery.js');
+  const f = fixture(t), owners = sourceOwners(), url = '/api/google-photos/media/g1?w=200';
+  owners.google.items[0].url = url; f.update(owners);
+  const mixed = createReviewed(f.service, {...request(),name:'Mixed owners'});
+  const onlyGoogle = createReviewed(f.service, {...request(),requestId:'1d850243-3496-41ed-872b-33845b0980e2',
+    name:'Google owner',members:[{source:'google',id:'g1'}]});
+  const row = owners.local.collections.Scenic[0];
+  row.url = url; row.loved = true; row[GOOGLE_SOURCE_UNDO] = {synthetic:true};
+  owners.local.collections = {'Google Photos':[row]};
+  owners.google.items[0][GOOGLE_SOURCE_UNDO] = {synthetic:true};
+  f.update(owners);
+  const scope = `manual:${mixed.id}`, snapshot = f.service.gallerySnapshot(scope);
+  assert.deepEqual(snapshot.entries.map(entry => entry.source),['local','google']);
+  const project = (selected, manualGallery) => projectPermanentGallery({collections:owners.local.collections,
+    googlePhotos:owners.google.items,manualGallery,scope:selected,page:1,pageSize:24});
+  const mixedPage = project(scope,snapshot);
+  assert.equal(mixedPage.photos.length,1,'same URLs still project once');
+  assert.equal(mixedPage.photos[0].sourceReviewPending,undefined,'the retained local owner has no Google decision');
+  const googleScope = `manual:${onlyGoogle.id}`, googleSnapshot = f.service.gallerySnapshot(googleScope);
+  assert.deepEqual(googleSnapshot.entries.map(entry => entry.source),['google']);
+  assert.equal(project(googleScope,googleSnapshot).photos[0].sourceReviewPending,true);
+  assert.deepEqual(f.store.read(mixed.id).members,request().members,'the read does not change membership');
+});

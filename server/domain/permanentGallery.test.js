@@ -1411,3 +1411,60 @@ test('missing Google cache can be narrowed to exact URLs in a slideshow observat
   assert.equal(projectPermanentGallery({...input,playbackPhotos:[]}).matching,0);
   assert.throws(()=>projectPermanentGallery({...input,playbackPhotos:null}),/slideshow.*unavailable/i);
 });
+
+
+test('pending Google source decisions follow owners, not a local pool name', () => {
+  const { GOOGLE_SOURCE_UNDO } = require('./googleSourceReview.js');
+  const marked = (url, title) => ({url, title, loved:true, [GOOGLE_SOURCE_UNDO]:{synthetic:true}});
+  const local = marked('/api/google-photos/media/same?w=2560&h=1440', 'Local observation');
+  const sharedGoogle = marked(local.url, 'Different Google observation');
+  const google = marked('/api/google-photos/media/other?w=2560&h=1440', 'Google observation');
+  const collections = {'Google Photos':[local]}, googlePhotos = [sharedGoogle, google];
+  const input = {collections,googlePhotos,page:1,pageSize:24};
+  const before = structuredClone(input);
+  const pending = (scope, url, extra = {}) => {
+    const row = projectPermanentGallery({...input,...extra,scope}).photos.find(photo => photo.url === url);
+    assert(row, `Expected a synthetic row in ${scope}`);
+    return row.sourceReviewPending === true;
+  };
+  for (const scope of ['permanent','local:Google Photos','all-saved']) assert.equal(pending(scope,local.url),false,scope);
+  assert.equal(pending('google-cache',local.url),true);
+  assert.equal(pending('permanent',google.url),true);
+  assert.equal(pending('all-saved',google.url),true);
+  const scope = 'manual:fixture';
+  const manualGallery = {scopes:[{id:scope,label:'Fixture',status:'available'}],photos:[],entries:[
+    {pool:'Google Photos',source:'local',photo:local},
+    {pool:'Google Photos',source:'google',photo:google},
+    {pool:'Google Photos',photo:marked('unknown', 'Unknown source')}
+  ]};
+  assert.equal(pending(scope,local.url,{manualGallery}),false);
+  assert.equal(pending(scope,google.url,{manualGallery}),true);
+  assert.equal(pending(scope,'unknown',{manualGallery}),false,'unknown ownership does not authorize a Google decision');
+  assert.deepEqual(input,before);
+});
+
+
+test('Gallery HTTP exposes a pending decision only for the actual Google owner', async () => {
+  const filename=path.join(__dirname,'../routes.js'), module={exports:{}}, nativeRequire=createRequire(filename);
+  const url='/api/google-photos/media/ownerfixture?w=2560&h=1440';
+  const mark={before:{private:'SYNTHETIC_PRIVATE'}};
+  const local={url,title:'Local fixture',loved:true,__luminaGoogleSourceUndoV1:mark};
+  const google={url,title:'Google fixture',loved:true,__luminaGoogleSourceUndoV1:mark};
+  compileFunction(fs.readFileSync(filename,'utf8'),['module','require'],{filename})(module,
+    name=>name==='./services/googlePhotos.js' ? {getCachedMediaItems:()=>[google]}
+      : name==='./services/weather.js' ? {} : nativeRequire(name));
+  const app=require('express')(), collections={'Google Photos':[local]};
+  const state={currentCategory:'Other',photosList:[],excludedKeywords:[]};
+  module.exports({app,state,collections,getWeatherData:()=>null,setWeatherData:()=>assert.fail(),
+    io:{emit:()=>assert.fail()},port:0,dispatchCommand:()=>assert.fail()});
+  const server=app.listen(0,'127.0.0.1');
+  try {
+    await new Promise(resolve=>server.once('listening',resolve));
+    for (const [scope,expected] of [['permanent',false],['local:Google Photos',false],['google-cache',true]]) {
+      const response=await fetch(`http://127.0.0.1:${server.address().port}/api/admin/permanent-gallery?scope=${encodeURIComponent(scope)}`);
+      assert.equal(response.status,200); assert.equal(response.headers.get('cache-control'),'no-store');
+      const body=await response.json(); assert.equal(body.photos[0].sourceReviewPending===true,expected,scope);
+      assert.doesNotMatch(JSON.stringify(body),/SYNTHETIC_PRIVATE|__luminaGoogleSourceUndoV1/);
+    }
+  } finally { await new Promise(resolve=>server.close(resolve)); }
+});
