@@ -17,7 +17,8 @@
 .gallery-query-primary form { display: grid; grid-template-columns: minmax(0,1fr) auto; }
 .gallery-query select, .gallery-query input { min-height: 44px; width: 100%; min-width: 0; padding: 8px; color: inherit; background: #101820; border: 1px solid var(--glass-border); border-radius: 8px; font: inherit; }
 
-.gallery-query .gallery-search-option { grid-column: 1 / -1; flex-direction: row; align-items: center; min-height: 44px; gap: 8px; }
+.gallery-search-options { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+.gallery-query .gallery-search-option { flex: 1 1 min-content; min-width: min-content; flex-direction: row; align-items: center; min-height: 44px; gap: 8px; }
 .gallery-query .gallery-search-option input { flex: 0 0 24px; width: 24px; height: 24px; min-height: 24px; margin: 0; padding: 0; accent-color: #8bd7ff; }
 .gallery-query-primary > label { flex: 1 1 180px; }
 .gallery-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: start; }

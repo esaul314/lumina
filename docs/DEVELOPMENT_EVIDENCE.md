@@ -84,6 +84,15 @@ associated description, and keyboard activation, focus and expanded state work
 at 320, 375 and 1280 pixels without a fixture write. This does not establish
 real voice-control, physical-device or screen-reader acceptance.
 
+## Gallery search-mode layout and focus
+
+Run `LUMINA_TEST_ONLY_GALLERY_SEARCH_LAYOUT=1 node test_slideshow.js` against
+the intended built frontend. The synthetic journey checks full labels, responsive
+layout, 44px label targets, keyboard focus and exclusive modes, including a
+held obsolete search response. Its 200% root-font simulation is not native
+browser text zoom or physical touch/assistive-technology verification. Use
+`LUMINA_TEST_ONLY_GALLERY_COMMENT_PRESENCE=1` for private-search behavior.
+
 ## Gallery thumbnail visibility
 
 One shared observer admits each mounted thumbnail when its reserved slot comes

@@ -8561,6 +8561,120 @@ const galleryUxGeometry = el => {
     controlsBeforeImages:[...el.querySelectorAll('button,select,input,summary')].filter(e=>!e.closest('.permanent-gallery-grid,.permanent-gallery-dialog')&&visible(e)&&rect(e).y<f.y).length};
 };
 
+async function runGallerySearchLayout(browser) {
+  await withFixture(browser, async ({page, fixture}) => {
+    const remote = await page.context().newPage(), writes = [];
+    const original = structuredClone(fixture.collections);
+    remote.on('request', request => {
+      const url = new URL(request.url());
+      if (!['GET', 'HEAD'].includes(request.method()) && !url.pathname.startsWith('/socket.io/')
+          && !(request.method() === 'POST' && url.pathname === '/api/admin/permanent-gallery')) writes.push(url.pathname);
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery = remote.locator('.permanent-gallery');
+      const comments = gallery.getByLabel('Search private comments',{exact:true});
+      const crawl = gallery.getByLabel('Search recorded crawl queries',{exact:true});
+      const labels = [comments.locator('..'), crawl.locator('..')];
+      await expect(comments).toBeVisible(); await expect(crawl).toBeVisible();
+      for (const width of [320, 375, 1280]) {
+        await remote.setViewportSize({width, height:850});
+        const [first, second] = await Promise.all(labels.map(label => label.boundingBox()));
+        assert(Math.abs(first.y - second.y) <= 1, 'search modes share a row at normal text size');
+        for (const box of [first, second]) assert(box.width >= 44 && box.height >= 44, 'search mode target remains usable');
+        assert(await gallery.evaluate(node => node.scrollWidth <= node.clientWidth + 1), 'Gallery does not overflow');
+      }
+      await remote.setViewportSize({width:320,height:850});
+      const search = gallery.getByRole('searchbox',{name:'Search images',exact:true});
+      const searchButton = gallery.getByRole('button',{name:'Search images',exact:true});
+      const checkTabOrder = async () => {
+        await search.focus(); await remote.keyboard.press('Tab'); await expect(searchButton).toBeFocused();
+        await remote.keyboard.press('Tab'); await expect(comments).toBeFocused();
+        const focus = await comments.evaluate(node => {
+          const style = getComputedStyle(node);
+          return {visible:node.matches(':focus-visible'),outline:style.outlineStyle,shadow:style.boxShadow};
+        });
+        assert(focus.visible && (focus.outline !== 'none' || focus.shadow !== 'none'), 'keyboard focus has a visible indicator');
+        await remote.keyboard.press('Tab'); await expect(crawl).toBeFocused();
+        await remote.keyboard.press('Shift+Tab'); await expect(comments).toBeFocused();
+      };
+      await checkTabOrder();
+      const large = await remote.addStyleTag({content:'html { font-size: 200% !important; }'});
+      const [first, second] = await Promise.all(labels.map(label => label.boundingBox()));
+      assert(second.y >= first.y + first.height, 'search modes wrap at enlarged root font size');
+      for (const label of labels) assert(await label.evaluate(node => node.scrollWidth <= node.clientWidth + 1), 'mode text is not horizontally clipped');
+      assert(await gallery.evaluate(node => node.scrollWidth <= node.clientWidth + 1), 'enlarged Gallery does not overflow');
+      await checkTabOrder();
+      await large.evaluate(node => node.remove());
+      const changeMode = async (method, action) => {
+        const response = remote.waitForResponse(result => new URL(result.url()).pathname === '/api/admin/permanent-gallery'
+          && result.request().method() === method);
+        await action(); const result = await response; await result.finished();
+        await new Promise(resolve => setTimeout(resolve, 400));
+        return result;
+      };
+      await labels[0].scrollIntoViewIfNeeded();
+      const target = await labels[0].boundingBox();
+      await changeMode('POST', () => remote.mouse.click(target.x + target.width - 2, target.y + target.height / 2));
+      await expect(comments).toBeChecked(); await expect(comments).toBeFocused();
+      await changeMode('GET', () => remote.keyboard.press('Space'));
+      await expect(comments).not.toBeChecked(); await expect(comments).toBeFocused();
+      await changeMode('POST', () => remote.keyboard.press('Space'));
+      await expect(comments).toBeChecked(); await expect(comments).toBeFocused();
+      await remote.keyboard.press('Tab'); await expect(crawl).toBeFocused();
+      await changeMode('POST', () => remote.keyboard.press('Space'));
+      await expect(crawl).toBeChecked(); await expect(comments).not.toBeChecked(); await expect(crawl).toBeFocused();
+      await search.fill('synthetic query');
+      await changeMode('POST', () => search.press('Enter'));
+      await expect(gallery.getByRole('heading',{name:'Gallery results',exact:true})).toBeFocused();
+
+      await changeMode('GET', () => crawl.press('Space'));
+      await gallery.getByLabel('Library',{exact:true}).selectOption('local:Fixture');
+      await expect(gallery.locator('p[role="status"]')).toContainText('4 matching');
+      await remote.evaluate(() => {
+        const original = window.fetch.bind(window);
+        window.fetch = (input, options) => {
+          const url = new URL(typeof input === 'string' ? input : input.url, location.href);
+          if (url.searchParams.get('q') !== 'synthetic-no-match') return original(input, options);
+          const unabortable = {...options}; delete unabortable.signal;
+          return original(input, unabortable).then(response => {
+            const parse = response.json.bind(response);
+            response.json = async () => { const body = await parse(); window.__fixtureOldSearchParsed = true; return body; };
+            return response;
+          });
+        };
+      });
+      let held;
+      await remote.route('**/api/admin/permanent-gallery?*', async route => {
+        if (new URL(route.request().url()).searchParams.get('q') !== 'synthetic-no-match') return route.continue();
+        held = {route, response:await route.fetch()};
+      });
+      await search.fill('synthetic-no-match'); await search.press('Enter');
+      await expect.poll(() => Boolean(held)).toBe(true);
+      assert.equal(held.response.status(), 200);
+      const oldResult = await held.response.json();
+      assert.equal(oldResult.q, 'synthetic-no-match'); assert.equal(oldResult.matching, 0);
+      await expect(gallery.getByText('Loading gallery…',{exact:true})).toBeVisible();
+      await comments.focus();
+      const newer = await changeMode('POST', () => remote.keyboard.press('Space'));
+      const newResult = await newer.json();
+      assert.equal(newResult.privateCommentSearch, true); assert.equal(newResult.q, ''); assert.equal(newResult.matching, 4);
+      await expect(comments).toBeChecked(); await expect(comments).toBeFocused();
+      await expect(gallery.locator('[aria-label="Applied gallery query"]')).toContainText('Search mode: Private comments');
+      await expect(gallery.locator('p[role="status"]')).toContainText('4 matching');
+      await held.route.fulfill({response:held.response});
+      await expect.poll(() => remote.evaluate(() => window.__fixtureOldSearchParsed === true)).toBe(true);
+      await expect(comments).toBeFocused();
+      await expect(gallery.locator('p[role="status"]')).toContainText('4 matching');
+      assert.deepEqual(writes, []); assert.deepEqual(fixture.collections, original);
+      assert.equal(fixture.persistence.collections.length, 0);
+    } finally { await remote.close(); }
+  });
+  console.log('PASS: Gallery search modes remain readable and keyboard-operable in a compact layout');
+}
+
 async function runGalleryToggleLabel(browser) {
   await withFixture(browser, async ({page, fixture}) => {
     const remote = await page.context().newPage(), writes = [];
@@ -18558,6 +18672,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_GALLERY_PERFORMANCE==='1'){await runGalleryLargePerformance(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BROWSE==='1'){await runGalleryExperience(browser);return;}
     if(process.env.LUMINA_GALLERY_PROTOTYPES==='1'){await runGalleryPrototypes(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_SEARCH_LAYOUT==='1'){await runGallerySearchLayout(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_TOGGLE==='1'){await runGalleryToggleLabel(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_UX==='1'){await runGalleryUx(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_HEADER==='1'){await runHeaderCase(browser);return;}
@@ -18643,6 +18758,7 @@ async function main() {
     console.log(`${policyCases.length} pool policy browser regressions passed.`);
     await runHeaderCase(browser);
     await runGalleryToggleLabel(browser);
+    await runGallerySearchLayout(browser);
     await runGalleryUx(browser);
     await runGalleryExperience(browser);
     await runGalleryThumbnails(browser);
