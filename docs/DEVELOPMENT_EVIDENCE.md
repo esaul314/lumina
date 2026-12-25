@@ -75,6 +75,15 @@ the initial selection it checks for unchanged fixture-file bytes and no
 non-Socket.IO HTTP mutations; it does not establish absence of socket mutations,
 real-provider behavior or physical-device behavior.
 
+## Gallery disclosure label
+
+Run `LUMINA_TEST_ONLY_GALLERY_TOGGLE=1 node test_slideshow.js` against the
+intended built frontend. The synthetic journey checks that the visible button
+label and accessible name stay “Gallery,” the closed-state browsing hint is an
+associated description, and keyboard activation, focus and expanded state work
+at 320, 375 and 1280 pixels without a fixture write. This does not establish
+real voice-control, physical-device or screen-reader acceptance.
+
 ## Gallery thumbnail visibility
 
 One shared observer admits each mounted thumbnail when its reserved slot comes
