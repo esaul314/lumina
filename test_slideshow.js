@@ -7826,6 +7826,38 @@ const galleryCases = [
       await expect.poll(()=>control.finished).toBe(3);assert.equal(control.batch,2);assert.equal(control.downloads,1);assert.equal(control.associations.length,3);
     } finally {fixture.holdBroadcastSync(false);control.release?.();control.releasePreview?.();await remote.close();await page.context().unroute('https://photos.google.com/picker/fixture/autoclose');}
   }, undefined, {reviewFixture:pickerReviewFixture, observeActivePhoto:true}],
+  ['Google source decisions stay with their actual Gallery owner', async ({page,fixture}) => {
+    const url='/api/google-photos/media/OWNERFIXTURE?w=2560&h=1440', remote=await page.context().newPage();
+    fixture.collections['Google Photos']=[{url,title:'Local owner fixture',loved:true,
+      __luminaGoogleSourceUndoV1:{before:{private:'SYNTHETIC_PRIVATE'}}}];
+    let checks=0, writes=0;
+    await remote.route('**/api/google-photos/**',route=>route.fulfill({status:200,contentType:'image/png',
+      body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZ0AAAAASUVORK5CYII=','base64')}));
+    await remote.route('**/api/admin/google-photos/review-status',route=>{
+      checks++; assert.deepEqual(route.request().postDataJSON(),{url}); return route.fulfill({status:200,json:{pending:false}});
+    });
+    remote.on('request',request=>{if (new URL(request.url()).pathname==='/api/admin/google-photos/review-resolve') writes++;});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      for (const scope of ['permanent','local:Google Photos']) {
+        await gallery.getByLabel('Library',{exact:true}).selectOption(scope);
+        await gallery.getByRole('button',{name:'Open Local owner fixture',exact:true}).click();
+        await expect(gallery.getByRole('region',{name:'Google source decision'})).toHaveCount(0);
+        await gallery.getByRole('button',{name:'Back to Gallery',exact:true}).click();
+      }
+      await gallery.getByLabel('Library',{exact:true}).selectOption('google-cache');
+      await gallery.getByRole('button',{name:'Open Google owner fixture',exact:true}).click();
+      const decision=gallery.getByRole('region',{name:'Google source decision'});
+      await expect(decision).toBeVisible(); assert.equal(checks,0);
+      await decision.getByRole('button',{name:'Review source decision'}).click();
+      await expect(decision.getByRole('status')).toContainText('No pending decision');
+      assert.equal(checks,1); assert.equal(writes,0);
+    } finally { await remote.close(); }
+  }, undefined, {googlePhotos:[{url:'/api/google-photos/media/OWNERFIXTURE?w=2560&h=1440',
+    title:'Google owner fixture',source:'google_photos',loved:true,__luminaGoogleSourceUndoV1:{synthetic:true}}]}],
   ['pending Google source decision requires explicit fresh review and no automatic replay', async ({page,fixture}) => {
     const remote=await page.context().newPage(), url='/api/google-photos/media/FIXTURE?w=2560&h=1440';
     const revision='a'.repeat(64), requests=[];let pending=true, missing=false, created=false, undoAvailable=true, reads=0, releaseHeld, startedHeld;

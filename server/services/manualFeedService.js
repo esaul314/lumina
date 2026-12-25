@@ -387,8 +387,11 @@ const createManualFeedService = ({ store, observeOwners, previewVisibility, insp
       const localPools = local ? [...new Set(resolved.map(item => item.observation?.pool))] : [];
       const pool = local ? (localPools.length === 1 && typeof localPools[0] === 'string' ? localPools[0] : 'Manual feed') : hasLocal ? 'Manual feed' : 'Google Photos';
       const photos = projection.collections[scope];
-      const entries = hasLocal ? resolved.map((item,index) => ({pool:feed.members[index].source === 'local' ? item.observation.pool : 'Google Photos', photo:photos[index]})) : undefined;
-      return { scopes, photos, pool, ...(entries ? {entries} : {}) };
+      const entries = /** @type {{source:'local'|'google'}[]} */ (feed.members).map((member,index) => ({
+        pool:member.source === 'local' ? resolved[index].observation.pool : 'Google Photos',
+        photo:photos[index], source:member.source
+      }));
+      return { scopes, photos, pool, entries };
     } catch {
       return { scopes: scopes.map(item => item.id === scope ? { ...item, status: 'unavailable' } : item), photos: [] };
     }

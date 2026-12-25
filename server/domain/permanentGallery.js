@@ -89,28 +89,28 @@ const sourceClass = value => {
 const lexical = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
 /** Resolve each Gallery scope to its existing source rows without changing them.
- * @param {{scope:string,status:string,collections:Record<string,unknown>,googlePhotos:unknown[],playbackPhotos?:unknown,manualGallery:{scopes:{id:string,label:string,status:string}[],photos:unknown[],pool?:string,entries?:{pool:string,photo:unknown}[]}}} input */
+ * @param {{scope:string,status:string,collections:Record<string,unknown>,googlePhotos:unknown[],playbackPhotos?:unknown,manualGallery:{scopes:{id:string,label:string,status:string}[],photos:unknown[],pool?:string,entries?:{pool:string,photo:unknown,source?:'local'|'google'}[]}}} input */
 const galleryOwners = ({ scope, status, collections, googlePhotos, playbackPhotos, manualGallery }) => {
-  if (scope === 'permanent') return Object.entries(collections).concat([['Google Photos', googlePhotos]]);
-  if (scope === 'all-saved') return [
+  if (scope === 'permanent' || scope === 'all-saved') return [
     ...Object.entries(collections).map(([pool,photos]) => [pool,photos,'local:' + pool]),
     ['Google Photos',googlePhotos,'google-cache']
   ];
-  if (scope === 'google-cache') return [['Google Photos', googlePhotos]];
+  if (scope === 'google-cache') return [['Google Photos', googlePhotos, 'google-cache']];
   if (scope === 'slideshow') return [['Slideshow snapshot', playbackPhotos]];
   if (scope.startsWith('manual:') && status === 'available') {
-    return Array.isArray(manualGallery.entries) ? manualGallery.entries.map(({pool,photo}) => [pool,[photo]])
+    return Array.isArray(manualGallery.entries) ? manualGallery.entries.map(({pool,photo,source}) =>
+      [pool,[photo],source === 'google' ? 'google-cache' : source === 'local' ? 'local:' + pool : undefined])
       : [[manualGallery.pool || 'Google Photos', manualGallery.photos]];
   }
   if (scope.startsWith('local:') && Object.prototype.hasOwnProperty.call(collections, scope.slice(6))) {
-    return [[scope.slice(6), collections[scope.slice(6)]]];
+    return [[scope.slice(6), collections[scope.slice(6)], scope]];
   }
   return [];
 };
 
 /**
  * Shared scope/query projection; never playback filtering or durable identities.
- * @param {{collections: Record<string, unknown>, googlePhotos?: unknown[], playbackPhotos?: unknown, manualGallery?: {scopes:{id:string,label:string,status:string}[],photos:unknown[],pool?:string,entries?:{pool:string,photo:unknown}[],unavailable?:boolean}, excludedKeywords?: unknown, page: number, pageSize: number, scope?: string, q?: string, sort?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, creationYear?: string, creationDay?: string, addedYear?: string, commentKeys?: Set<string>, privateCommentEntries?: Map<string,string>, privateCrawlSearch?: boolean, localFile?: string, inSlideshow?: string, localMediaStatuses?: Map<string,string>}} input
+ * @param {{collections: Record<string, unknown>, googlePhotos?: unknown[], playbackPhotos?: unknown, manualGallery?: {scopes:{id:string,label:string,status:string}[],photos:unknown[],pool?:string,entries?:{pool:string,photo:unknown,source?:'local'|'google'}[],unavailable?:boolean}, excludedKeywords?: unknown, page: number, pageSize: number, scope?: string, q?: string, sort?: string, score?: string, scoreMin?: string, scoreMax?: string, membership?: string, orientation?: string, source?: string, exclusion?: string, commentPresence?: string, creationYear?: string, creationDay?: string, addedYear?: string, commentKeys?: Set<string>, privateCommentEntries?: Map<string,string>, privateCrawlSearch?: boolean, localFile?: string, inSlideshow?: string, localMediaStatuses?: Map<string,string>}} input
  */
 const projectPermanentGallery = ({ collections, googlePhotos = [], playbackPhotos, manualGallery = { scopes: [], photos: [] }, excludedKeywords, page, pageSize,
   scope = 'permanent', q = '', sort = 'stored', score = 'any', scoreMin = 'any', scoreMax = 'any', membership = 'any', orientation = 'any', source:sourceFilter = 'any', exclusion = 'all', commentPresence = 'any', creationYear = 'any', creationDay, addedYear = 'any', commentKeys, privateCommentEntries, privateCrawlSearch = false, localFile, inSlideshow, localMediaStatuses }) => {
@@ -134,12 +134,11 @@ const projectPermanentGallery = ({ collections, googlePhotos = [], playbackPhoto
     .filter(photo => seen.has(photo.url) ? false : (seen.add(photo.url), true))
     .map(photo => ({
       url: photo.url, title: savedText(photo.title) ?? 'Untitled image', pool: String(pool),
-      ...(sourceScopeId ? {sourceScopeId} : {}),
+      ...(scope === 'all-saved' && sourceScopeId ? {sourceScopeId} : {}),
       author: savedText(photo.author), savedScore: savedScore(photo.rating), scoreState: scoreState(photo.rating), membership: membershipState(photo.loved), sortTitle: savedText(photo.title),
       searchSource: savedText(photo.source), searchCrawl: privateCrawlSearch ? savedText(photo.queryKeyword) : null, recordedAddedAt: normalizeReliablePhotoAddedAt(photo.addedAt), rawCaptureTime: photo.createTime,
       sourceClass: sourceClass(photo.source),
-      ...((sourceScopeId ? sourceScopeId === 'google-cache' : pool === 'Google Photos')
-        && hasGoogleSourceUndo(photo) ? {sourceReviewPending:true} : {}),
+      ...(sourceScopeId === 'google-cache' && hasGoogleSourceUndo(photo) ? {sourceReviewPending:true} : {}),
       ...(photo.orientation === 'portrait' || photo.orientation === 'landscape' ? { orientation: photo.orientation } : {}),
       exclusions: [photo.rating === 1 && 'Banned rating', photo.isBroken && 'Marked broken',
         matchesExcludedKeywords(excludedKeywords, photo) && 'Excluded keyword',
