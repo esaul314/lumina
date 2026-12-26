@@ -54,6 +54,9 @@ repeated captures of the same source can still produce identical status text.
 Photo links shares the existing Gallery toolbar so its closed disclosure leaves
 more room for images; the link fixture checks keyboard use and target sizes.
 The two initial inspector visits also fail on React duplicate-child-key warnings.
+With `LUMINA_LINK_RACE_PROBE=status-focus`, the same fixture holds a source-status
+read to check keyboard focus, disabled semantics, duplicate activation, failure
+and deliberate focus movement; no source or link is changed by the read.
 The restart-required link probe checks both preparation and an explicit recheck,
 retaining the draft without displaying raw server errors or replaying a write.
 The `LUMINA_LINK_RACE_PROBE=duplicate` control checks guidance for an existing

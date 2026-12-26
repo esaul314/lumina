@@ -13,7 +13,7 @@ const hex=letter=>letter.repeat(64);
 let restartRequired=false, holdRestart=false, releaseRestart=null, prepared=false, links=[], requests=[], saveCount=0, deleteCount=0, loseAcknowledgement=false, loseUnlinkAcknowledgement=false, losePrepareAcknowledgement=false, mismatchPreview=false, sourceStatus='needs-review', failStatus=false, failList=false, holdList=false, releaseList=null, revision=null;
 const savedAttempts=new Map();
 let loseDuplicateAcknowledgement=process.env.LUMINA_LINK_RACE_PROBE==='duplicate-retry';
-let vite,browser,dir;
+let vite,browser,dir,holdStatus=false,releaseStatus=null;
 (async()=>{
  try {
   dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-link-ui-'));
@@ -93,6 +93,7 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
         }
       }
     } else if(url.pathname.startsWith('/api/admin/photo-links/') && url.pathname.endsWith('/status') && method==='GET') {
+      if(holdStatus){holdStatus=false;await new Promise(resolve=>{releaseStatus=resolve;});releaseStatus=null;}
       if(failStatus){status=503;result={error:'Synthetic source status unavailable'};}
       else {
         const id=url.pathname.split('/').at(-2),item=links.find(link=>link.id===id);assert.ok(item);
@@ -284,6 +285,27 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
   revision=randomUUID();
   await gallery.getByRole('button',{name:'Show saved links',exact:true}).click();
   const selectedRow=gallery.getByRole('list',{name:'Saved photo links'}).getByRole('listitem').filter({hasText:localId});
+  if(process.env.LUMINA_LINK_RACE_PROBE==='status-focus') {
+    const check=selectedRow.getByRole('button',{name:'Check source status',exact:true});
+    const other=gallery.getByRole('list',{name:'Saved photo links'}).getByRole('listitem')
+      .filter({hasText:'00000000-0000-4000-8000-000000000303'}).getByRole('button',{name:'Check source status',exact:true});
+    const statusRequests=()=>requests.filter(item=>item.method==='GET' && item.path.startsWith('/api/admin/photo-links/') && item.path.endsWith('/status')).length;
+    const startHeldRead=async()=>{
+      const before=statusRequests();holdStatus=true;await check.scrollIntoViewIfNeeded();await check.focus();await expect(check).toBeFocused();
+      await page.keyboard.press('Enter');await expect.poll(()=>typeof releaseStatus==='function',{timeout:15000}).toBe(true);
+      await expect(check).toBeFocused();await expect(check).toBeDisabled();await expect(other).toBeDisabled();
+      await expect(check).toHaveCSS('opacity','0.45');
+      await page.keyboard.press('Enter');await other.evaluate(button=>button.click());await page.waitForTimeout(200);
+      assert.equal(statusRequests(),before+1,'busy keyboard and other-row activation do not repeat the read');
+    };
+    await startHeldRead();releaseStatus();await expect(check).toBeEnabled();
+    await expect(check).toBeFocused();await expect(selectedRow.getByText(/Needs review: a source changed or is unavailable/)).toBeVisible();
+    failStatus=true;await startHeldRead();releaseStatus();await expect(check).toBeEnabled();
+    await expect(check).toBeFocused();await expect(gallery.getByText(/Source status could not be checked/)).toBeVisible();
+    failStatus=false;await startHeldRead();const library=gallery.getByLabel('Library',{exact:true});await library.focus();
+    await expect(library).toBeFocused();releaseStatus();await expect(check).toBeEnabled();await expect(library).toBeFocused();
+    assert.deepEqual(errors,[]);await context.close();console.log('Source-status focus and busy guard passed.');return;
+  }
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth),true,'long source references do not overflow');
   await selectedRow.getByRole('button',{name:'Check source status',exact:true}).click({timeout:5000});
   await expect(gallery.getByText(/Needs review: a source changed or is unavailable/)).toBeVisible();
@@ -379,6 +401,7 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
  } finally {
   if(releaseRestart)releaseRestart();
   if(releaseList)releaseList();
+  if(releaseStatus)releaseStatus();
   if(browser)await browser.close();if(vite)await vite.close();if(dir)fs.rmSync(dir,{recursive:true,force:true});
  }
 })().catch(error=>{console.error(error);process.exitCode=1;});
