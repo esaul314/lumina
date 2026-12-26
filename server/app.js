@@ -592,7 +592,7 @@ function createApplication() {
         const service = {...owner,
           link:(/** @type {unknown} */ input) => { requireLoadedCollection(); return owner.link(input); },
           unlink:(/** @type {unknown} */ id, /** @type {unknown} */ expected) => { requireLoadedCollection(); return owner.unlink(id, expected); }};
-        photoLinkRouter = createPhotoLinkRouter({service, accessMiddleware:access.middleware});
+        photoLinkRouter = createPhotoLinkRouter({service, accessMiddleware:access.middleware, isActive:isApplicationActive});
       }
       return photoLinkRouter(req, res, next);
     });

@@ -100,4 +100,33 @@ test('assembled owner reviews, links and unlinks without changing notes or sourc
   const after=JSON.parse(fs.readFileSync(jsonPath));
   assert.deepEqual(after.feeds,initial.feeds);assert.deepEqual(after.privatePhotoComments,initial.privatePhotoComments);
   assert.deepEqual(after.privateObservationLinks.links,[]);assert.equal(providerCalls,0);
+
+  await t.test('a retained photo-link write is refused after the application stops', async () => {
+    // Hold only this synthetic request before the real router, then stop its owner.
+    const seeded = {...after, privateObservationLinks:{...after.privateObservationLinks,links:[input.link]}};
+    fs.writeFileSync(jsonPath,JSON.stringify(seeded));
+    const beforeStop = fs.readFileSync(jsonPath,'utf8');
+    const layers = app.app._router.stack.filter(layer => String(layer.handle).includes('return photoLinkRouter(req, res, next)'));
+    assert.equal(layers.length,1);
+    const layer=layers[0], handler=layer.handle;
+    let release, arrived;
+    const held=new Promise(resolve=>{arrived=resolve;});
+    layer.handle=(req,res,next)=>{release=()=>handler(req,res,next);arrived();};
+    const pending=request('DELETE','/'+linkId,{expected:seeded.privateObservationLinks.revision});
+    let timer;
+    try { await Promise.race([held,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Synthetic route was not reached.')),5000);})]); }
+    finally { clearTimeout(timer); }
+    const stopping=app.stopServer();
+    release();
+    const afterStop=fs.readFileSync(jsonPath,'utf8');
+    const [response,closed]=await Promise.allSettled([pending,stopping]);
+    assert.equal(closed.status,'fulfilled','the disposable app stopped');
+    assert.equal(afterStop,beforeStop,'stopped application must not write the link document');
+    assert.equal(fs.readFileSync(jsonPath,'utf8'),beforeStop,'teardown must not leave a delayed link write');
+    if(response.status==='fulfilled') assert.equal(response.value.status,503);
+    else {
+      assert.equal(response.reason?.name,'TypeError');
+      assert.match(response.reason.message,/^(fetch failed|terminated)$/);
+    }
+  });
 });

@@ -39,14 +39,18 @@ const synchronous = value => {
 const projectLink = link => ({ id: link.id, local: link.local, google: link.google });
 
 /** Private link endpoints use the existing same-origin access boundary.
- * @param {{service?:any, accessMiddleware:LinkAccess}} options */
-function createPhotoLinkRouter({ service, accessMiddleware }) {
+ * @param {{service?:any, accessMiddleware:LinkAccess, isActive?:()=>boolean}} options */
+function createPhotoLinkRouter({ service, accessMiddleware, isActive = () => true }) {
   if (typeof accessMiddleware !== 'function') throw new Error('Photo link access boundary required.');
+  if (typeof isActive !== 'function') throw new Error('Photo link lifecycle check required.');
   const router = express.Router();
-  router.use(accessMiddleware);
-  router.use((/** @type {LinkRequest} */ _req, /** @type {LinkResponse} */ res, /** @type {()=>void} */ next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
   const invalid = (/** @type {LinkResponse} */ res) => res.status(400).json({code:'invalid',error:'Invalid photo link request.'});
   const unavailable = (/** @type {LinkResponse} */ res) => res.status(503).json({code:'unconfirmed',error:'Photo links are unavailable or the change could not be confirmed. Review before retrying.'});
+  router.use(accessMiddleware);
+  router.use((/** @type {LinkRequest} */ _req, /** @type {LinkResponse} */ res, /** @type {()=>void} */ next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return isActive() === true ? next() : unavailable(res);
+  });
   const available = (/** @type {string} */ method, /** @type {LinkResponse} */ res) => {
     if (typeof service?.[method] === 'function') return true;
     unavailable(res); return false;

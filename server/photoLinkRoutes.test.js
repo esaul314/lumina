@@ -18,7 +18,7 @@ const sources = () => ({
   google:{status:'available',items:[{id:google.id,url:'/api/google-photos/media/synthetic-google',
     googlePickerSessionId:'PRIVATE-SESSION',identitySourceUrls:[]}]}
 });
-async function fixture(t, {lostAcknowledgement = false} = {}) {
+async function fixture(t, {lostAcknowledgement = false, isActive = () => true, outerAccess = true} = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'lumina-link-http-')), jsonPath = path.join(dir,'collections.json');
   let current = sources(), renames = 0, fault = lostAcknowledgement;
   fs.writeFileSync(jsonPath,JSON.stringify({feeds:current.local.collections,
@@ -32,8 +32,9 @@ async function fixture(t, {lostAcknowledgement = false} = {}) {
     confirmLocalCollection:()=>isDeepStrictEqual(JSON.parse(fs.readFileSync(jsonPath)).feeds,current.local.collections)});
   const app = express(), server = http.createServer(app);
   const access = createAccessBoundary({getPort:()=>server.address().port});
-  app.use(access.middleware); app.use(express.json());
-  app.use('/api/admin/photo-links',createPhotoLinkRouter({service,accessMiddleware:access.middleware}));
+  if (outerAccess) app.use(access.middleware);
+  app.use(express.json());
+  app.use('/api/admin/photo-links',createPhotoLinkRouter({service,accessMiddleware:access.middleware,isActive}));
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const origin = 'http://127.0.0.1:'+server.address().port;
   t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));fs.rmSync(dir,{recursive:true,force:true});});
@@ -100,4 +101,23 @@ test('a lost HTTP acknowledgement is unconfirmed; exact retry observes without a
   const retried = await f.request('POST','',request);
   assert.equal(retried.status,200);assert.equal(retried.body.status,'existing');
   assert.equal(f.renames(),1);
+});
+
+
+test('stopped link admission refuses reads and writes without bypassing access', async t => {
+  let active=true, checks=0;
+  const f=await fixture(t,{isActive:()=>{checks++;return active;},outerAccess:false});
+  const preview=await f.request('POST','/preview',{local,google});
+  const saved=await f.request('POST','',requestFrom(preview.body));
+  assert.equal(saved.status,201);
+  const before=fs.readFileSync(f.jsonPath), writes=f.renames();
+  active=false;
+  for (const result of [await f.request('GET'),await f.request('POST','/preview',{local,google}),
+    await f.request('DELETE','/'+id,{expected:saved.body.revision})]) {
+    assert.equal(result.status,503);assert.equal(result.cache,'no-store');assert.equal(result.body.code,'unconfirmed');
+  }
+  const checksBeforeForeign=checks;
+  assert.equal((await f.request('GET','',undefined,'https://foreign.example')).status,403);
+  assert.equal(checks,checksBeforeForeign,'foreign request never reaches lifecycle admission');
+  assert.deepEqual(fs.readFileSync(f.jsonPath),before);assert.equal(f.renames(),writes);
 });
