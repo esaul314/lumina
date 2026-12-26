@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { requestJson } from '../../api/jsonClient.js';
+import { localReferenceRestartMessage } from '../../state/manualFeedSummary.js';
 import { applyPhotoLinkList, changePhotoLinkDraft, changePhotoLinkReview, createPhotoLinkId, dismissPhotoLinkUncertainty, photoLinkBusy, photoLinkUncertain } from '../../state/permanentGallery.js';
 
 const base = '/api/admin/photo-links', manual = '/api/admin/manual-feeds';
+const localReferenceFailure = error => error?.status === 503 && error?.payload?.code === 'local-reference-restart-required'
+  ? localReferenceRestartMessage : null;
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 const token = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const revision = value => value === null || uuid(value);
@@ -54,11 +57,11 @@ export default function PhotoLinkPanel({session, pending}) {
       (old,result)=>({...old,phase:'local-ready',prepared:result,notice:'Local reference checked. No link saved.'}),
       (old,error)=>error?.status===409 && !wasUncertain
         ? {...old,phase:'needs-local',notice:'No safe existing local reference was confirmed.'}
-        : {...old,phase:wasUncertain?'prepare-uncertain':'idle',notice:'Local reference could not be checked. Review the photo before trying again.'});
+        : {...old,phase:wasUncertain?'prepare-uncertain':'idle',notice:localReferenceFailure(error) ?? 'Local reference could not be checked. Review the photo before trying again.'});
   };
   const prepareLocal = () => run('preparing',()=>localRequest(false),
     (old,result)=>({...old,phase:'local-ready',prepared:result,notice:'Local reference prepared. No link saved.'}),
-    old=>({...old,phase:'prepare-uncertain',notice:'Preparation was not confirmed; a local reference may have been saved. Check it before trying again.'}));
+    (old,error)=>({...old,phase:'prepare-uncertain',notice:localReferenceFailure(error) ?? 'Preparation was not confirmed; a local reference may have been saved. Check it before trying again.'}));
   const review = () => run('reviewing',async()=>{
     const google=await request(manual+'/resolve-google-selection','POST',{
       observations:[{scope:draft.google.observedScopeId,url:draft.google.url}]

@@ -1,4 +1,5 @@
 // Pure decoding and presentation of point-in-time feed observations.
+export const localReferenceRestartMessage = 'A local photo reference may have been saved, but could not be confirmed. Local collection saves are paused. Preserve drafts, check storage, and restart Lumina before reviewing again.';
 export const exclusionLabels = {'missing-url':'missing URL',rating:'rated 1',broken:'marked broken',
   source:'source policy',keyword:'excluded keyword',other:'other policy or duplicate'};
 
