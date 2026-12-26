@@ -82,7 +82,8 @@ export default function PhotoLinkPanel({session, pending}) {
     notice:result.status==='existing'?'The identical link is present; its writer is not established.':'Link saved.'}),
     (old,error)=>!wasUncertain && error?.status===409 && ['conflict','duplicate','full','source-changed'].includes(error?.payload?.code)
       ? {...old,phase:'idle',attempt:null,preview:null,prepared:null,approved:false,
-        notice:'The sources or link list changed. Check and review the pair again.'}
+        notice:error.payload.code==='duplicate' ? 'These source references already have a saved link. Show saved links to review it.'
+          : 'The sources or link list changed. Check and review the pair again.'}
       : {...old,phase:'save-uncertain',attempt,notice:'Link save was not confirmed and may have completed. Check saved links before doing anything else.'}, {attempt});
   const save = () => {
     if(!preview || !state.approved || !prepared) return;
