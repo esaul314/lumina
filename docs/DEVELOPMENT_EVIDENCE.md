@@ -59,6 +59,10 @@ retaining the draft without displaying raw server errors or replaying a write.
 The assembled-app fixture also holds a link request before its router while the
 application stops; a stopped lifetime refuses it without rewriting the file.
 This synthetic hold does not establish a real network race or roll back an earlier write.
+The same app fixture creates two disabled feeds sharing a local reference, links and unlinks
+one synthetic local/Google pair, and checks source-owned notes over HTTP and saved ratings
+and ordered members through a synthetic Google URL refresh. It reopens the feed
+store after the app stops in the same process; this is not a process-crash or restore test.
 The browser fixture blocks non-fixture origins; use the documented
 network-isolated runner as well.
 These controls do not contact a provider or establish real-data recovery,
