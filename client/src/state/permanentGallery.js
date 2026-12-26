@@ -223,7 +223,8 @@ export const updatePhotoLinkDraft = (draft, action) => {
       && action.photo.sourceScopeId !== observation.observedScopeId)) return unchanged();
   const source = observation.pool.trim() && observation.observedScopeId === 'local:' + observation.pool ? 'local'
     : observation.pool === 'Google Photos' && observation.observedScopeId === 'google-cache' ? 'google' : null;
-  return source ? {...draft, [source]:observation, notice:'Observation selected for review; no link saved.'} : unchanged();
+  return source ? {...draft, [source]:observation,
+    notice:`${source === 'local' ? 'Local' : 'Google'} observation selected for review; no link saved.`} : unchanged();
 };
 
 // Generate a version-4 ID with browser-provided secure randomness, including on HTTP origins.
