@@ -193,6 +193,73 @@ test('assembled owner reviews, links and unlinks without changing notes or sourc
     await checkNotes();
     assert.deepEqual(fs.readFileSync(cache),refreshedCache);
     await inspectFeeds();
+
+    // A changed source requires an explicit new assertion; unlink and create are separate.
+    const firstPreview = await request('POST','/preview',{local,google});
+    assert.equal(firstPreview.status,200);
+    const firstLink = {id:randomUUID(),local,google,sourcePairFingerprint:firstPreview.body.sourcePairFingerprint};
+    const firstInput = {link:firstLink,expected:firstPreview.body.revision,
+      localExpected:firstPreview.body.localExpected,googleExpected:firstPreview.body.googleExpected};
+    const firstSave = await request('POST','',firstInput);
+    assert.equal(firstSave.status,201);
+
+    cacheRows[0].googlePickerSessionId = 'CHANGED-SYNTHETIC-SESSION';
+    fs.writeFileSync(cache,JSON.stringify(cacheRows));
+    const changedCache = fs.readFileSync(cache);
+    const changedStatus = await request('GET','/'+firstLink.id+'/status');
+    assert.equal(changedStatus.body.status,'needs-review');
+    const changedPreview = await request('POST','/preview',{local,google});
+    assert.equal(changedPreview.status,200);
+    assert.notEqual(changedPreview.body.sourcePairFingerprint,firstLink.sourcePairFingerprint);
+    const nextId = randomUUID();
+    const nextLink = {id:nextId,local,google,sourcePairFingerprint:changedPreview.body.sourcePairFingerprint};
+    const duplicateInput = {link:nextLink,expected:changedPreview.body.revision,
+      localExpected:changedPreview.body.localExpected,googleExpected:changedPreview.body.googleExpected};
+    const beforeDuplicate = fs.readFileSync(jsonPath);
+    const duplicate = await request('POST','',duplicateInput);
+    assert.equal(duplicate.status,409);assert.equal(duplicate.body.code,'duplicate');
+    assert.deepEqual(fs.readFileSync(jsonPath),beforeDuplicate);
+
+    const explicitlyRemoved = await request('DELETE','/'+firstLink.id,{expected:firstSave.body.revision});
+    assert.equal(explicitlyRemoved.status,200);assert.equal(explicitlyRemoved.body.status,'removed');
+    assert.deepEqual((await request('GET')).body.links,[],'unlink leaves no link until a new assertion');
+    const gapDocument = JSON.parse(fs.readFileSync(jsonPath));
+    assert.deepEqual(gapDocument.feeds,sourceBefore.feeds);
+    assert.deepEqual(gapDocument.privatePhotoComments,comments);
+    assert.deepEqual(fs.readFileSync(cache),changedCache);
+    await checkNotes();await inspectFeeds();
+    const freshPreview = await request('POST','/preview',{local,google});
+    assert.equal(freshPreview.status,200);
+    const newInput = {link:{...nextLink,sourcePairFingerprint:freshPreview.body.sourcePairFingerprint},
+      expected:freshPreview.body.revision,localExpected:freshPreview.body.localExpected,googleExpected:freshPreview.body.googleExpected};
+    const wrongGoogleExpected = (newInput.googleExpected[0] === '0' ? '1' : '0') + newInput.googleExpected.slice(1);
+    const beforeRefusal = fs.readFileSync(jsonPath);
+    const staleInput = {...firstInput,link:{...firstLink,id:nextId},expected:freshPreview.body.revision};
+    const stale = await request('POST','',staleInput);
+    assert.equal(stale.status,409);assert.equal(stale.body.code,'source-changed');
+    assert.deepEqual(fs.readFileSync(jsonPath),beforeRefusal);
+    const refused = await request('POST','',{...newInput,googleExpected:wrongGoogleExpected});
+    assert.equal(refused.status,409);assert.equal(refused.body.code,'source-changed');
+    assert.deepEqual(fs.readFileSync(jsonPath),beforeRefusal);
+    assert.deepEqual((await request('GET')).body.links,[],'a refused create does not restore the old link');
+
+    const newSave = await request('POST','',newInput);
+    assert.equal(newSave.status,201);assert.notEqual(newInput.link.id,firstLink.id);
+    assert.equal((await request('GET','/'+nextId+'/status')).body.status,'observed');
+    const beforeRetry = fs.readFileSync(jsonPath);
+    const retry = await request('POST','',newInput);
+    assert.equal(retry.status,200);assert.equal(retry.body.status,'existing');
+    assert.deepEqual(fs.readFileSync(jsonPath),beforeRetry,'an identical deliberate retry leaves collection bytes unchanged');
+    const afterRecovery = JSON.parse(beforeRetry);
+    assert.deepEqual(afterRecovery.feeds,sourceBefore.feeds);
+    assert.deepEqual(afterRecovery.privatePhotoComments,comments);
+    assert.deepEqual(fs.readFileSync(cache),changedCache);
+    assert.doesNotMatch(JSON.stringify([changedStatus.body,changedPreview.body,newSave.body]),
+      /LOCAL-PRIVATE-NOTE|GOOGLE-PRIVATE-NOTE|CHANGED-SYNTHETIC-SESSION|fixture\.invalid/);
+    await checkNotes();await inspectFeeds();
+    const cleanupLink = await request('DELETE','/'+nextId,{expected:newSave.body.revision});
+    assert.equal(cleanupLink.status,200);
+    assert.deepEqual((await request('GET')).body.links,[]);
     assert.equal(providerCalls,0);
   });
 

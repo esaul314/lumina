@@ -69,9 +69,16 @@ fingerprint is not proof of identity or anonymity. The Google observation uses
 a strict, bounded cache read: an unavailable, ambiguous or over-8 MiB cache can
 prevent review or require a saved link to be reviewed. Saved links show reference
 IDs; check source status on demand to see current labels when available. Those
-labels are not proof of photo identity. If a source cannot be confirmed, verify
-the exact reference IDs before unlinking. Unavailable photo sources alone do not
-prevent unlinking, but the collection writer must still be healthy.
+labels are not proof of photo identity. Unless the link shows “Sources observed
+at the last check,” verify the exact source reference IDs before confirming
+unlink, even if labels are available. If both sources are available and you
+deliberately want a fresh assertion, inspect both photos again rather than
+assuming they still match; review and unlink the old pair, then select the
+sources again and review and save a new link. Unlink and save are separate
+actions: once unlink is confirmed, the old link is gone. A refused
+new save does not restore it. Neither action copies or removes notes or ratings.
+Unavailable photo sources alone do not prevent unlinking, but the collection
+writer must still be healthy.
 If a save or unlink is unconfirmed, it may already have completed: check the
 saved links and use an identical retry only deliberately. Lumina does not
 automatically replay it.
