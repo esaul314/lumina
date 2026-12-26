@@ -730,21 +730,33 @@ test('quick import refuses incomplete credentials even with a retained real acce
 
 test('quick import rejects a mock or absent token produced by near-expiry refresh',async()=>{
   for (const refreshed of ['MOCK_REFRESHED',undefined]) {
-    let pickerCalls=0;
+    let pickerCalls=0,credentialWrites=0,refreshReads=0;
+    const grantTypes=[];
     const service=syntheticGoogleExchange(async (url,options)=>{
       if (url==='https://oauth2.googleapis.com/token') {
         const grant=new URLSearchParams(options.body).get('grant_type');
-        return {ok:true,json:async()=>grant==='authorization_code'
-          ? {access_token:'fixture-access',refresh_token:'fixture-refresh',expires_in:1}
-          : {access_token:refreshed,expires_in:3600}};
+        grantTypes.push(grant);
+        return {ok:true,json:async()=>{
+          if (grant==='authorization_code') return {access_token:'fixture-access',refresh_token:'fixture-refresh',expires_in:1};
+          refreshReads++;
+          return {access_token:refreshed,expires_in:3600};
+        }};
       }
+      grantTypes.push('unexpected');
       if (url==='https://photospicker.googleapis.com/v1/sessions') {pickerCalls++;return {ok:true,json:async()=>({id:'fixture-session',pickerUri:'https://photos.google.com/picker/session'})};}
       assert.fail('Unexpected synthetic provider request');
-    },()=>{}).service;
+    },()=>{credentialWrites++;}).service;
     await service.exchangeGoogleCode('fixture-code',trustedRedirectUri);
+    const grantWrites=credentialWrites;
+    assert.ok(grantWrites>0,'the initial synthetic grant was persisted');
+    assert.deepEqual(grantTypes,['authorization_code']);assert.equal(refreshReads,0);
     await withAuthServer(async f=>{
       const denied=await f.request('/api/auth/google/picker',{},'POST');
-      assert.equal(denied.status,409);assert.equal(pickerCalls,0);assert.equal(f.intervalHandles.size,0);
+      assert.equal(denied.status,503);assert.match(denied.body,/selection could not start/i);
+      assert.deepEqual(grantTypes,['authorization_code','refresh_token']);assert.equal(refreshReads,1);
+      assert.equal(pickerCalls,0);assert.equal(f.intervalHandles.size,0);assert.equal(f.calls.sandboxSyncs,0);
+      assert.equal(credentialWrites,grantWrites,'malformed refresh does not persist another credential');
+      assert.doesNotMatch(denied.body,/MOCK_REFRESHED|fixture-(?:access|refresh)/);
     },{savedPicker:options=>service.createPickerSessionUsingSavedAuthorization(options)});
   }
 });
