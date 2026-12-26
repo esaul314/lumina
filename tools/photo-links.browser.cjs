@@ -1,4 +1,4 @@
-/* global __dirname, process, URL, console, document */
+/* global __dirname, process, URL, console, document, Node */
 // Synthetic Gallery interaction; no real provider, user files or display.
 const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {createRequire}=require('node:module'),{pathToFileURL}=require('node:url'),{randomUUID}=require('node:crypto');
@@ -102,7 +102,46 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
   page.on('response',response=>{if(response.status()>=400)console.error('BROWSER_RESPONSE',response.status(),new URL(response.url()).pathname);});
   await page.goto(origin+'/');await page.getByRole('button',{name:'Gallery',exact:true}).click();
   const gallery=page.locator('.permanent-gallery');
+  const toolbar=gallery.locator('.gallery-toolbar');
+  await expect(gallery.getByRole('button',{name:'Clear selection',exact:true})).toHaveCount(0);
+  for(const name of ['Sort & filters','More options','Photo links']) {
+    const summary=toolbar.getByText(name,{exact:true});await expect(summary).toBeVisible();
+    const box=await summary.boundingBox();assert.ok(box && box.width>=44 && box.height>=44,`${name} has a 44px target`);
+  }
+  assert.equal(await toolbar.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true,'toolbar does not overflow');
+  const summaries=toolbar.locator(':scope > details > summary');
+  const sameRow=async()=>{
+    const boxes=await summaries.evaluateAll(nodes=>nodes.map(node=>{
+      const box=node.getBoundingClientRect();
+      const text=[node,...node.querySelectorAll('*')].flatMap(element=>[...element.childNodes])
+        .filter(child=>child.nodeType===Node.TEXT_NODE && child.textContent.trim());
+      const rects=text.map(child=>{const range=document.createRange();range.selectNodeContents(child);return [...range.getClientRects()];});
+      const inside=rect=>rect.left>=box.left-1 && rect.right<=box.right+1 && rect.top>=box.top-1 && rect.bottom<=box.bottom+1;
+      const textFits=rects.length>0 && rects.every(group=>group.length>0 && group.every(inside));
+      return {top:box.top,width:box.width,height:box.height,textFits};
+    }));
+    assert.equal(boxes.length,3);assert.ok(boxes.every(box=>box.width>=44 && box.height>=44 && box.textFits),'toolbar labels and targets fit');
+    assert.ok(Math.max(...boxes.map(box=>box.top))-Math.min(...boxes.map(box=>box.top))<2,'closed toolbar controls share one row');
+    assert.equal(await toolbar.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true,'toolbar does not overflow with filters');
+  };
+  await sameRow();
+  const filterSummary=toolbar.locator('.gallery-filters > summary');await filterSummary.press('Enter');
+  await gallery.getByLabel('Saved score',{exact:true}).selectOption('unrated');await expect(filterSummary).toContainText('(1)');
+  await filterSummary.press('Enter');await expect(filterSummary).toContainText('(1)');await sameRow();
+  await filterSummary.press('Enter');await gallery.getByLabel('Saved score',{exact:true}).selectOption('any');await filterSummary.press('Enter');
+  const linkSummary=toolbar.getByText('Photo links',{exact:true}),linkDetails=toolbar.locator('.gallery-photo-links');
+  await filterSummary.focus();await page.keyboard.press('Tab');await expect(toolbar.locator('.gallery-options > summary')).toBeFocused();
+  await page.keyboard.press('Tab');await expect(linkSummary).toBeFocused();await page.keyboard.press('Enter');
+  await expect(linkDetails).toHaveJSProperty('open',true);await expect(linkSummary).toBeFocused();
+  await page.keyboard.press('Tab');await expect(gallery.getByRole('button',{name:'Show saved links',exact:true})).toBeFocused();
+  await page.keyboard.press('Shift+Tab');await expect(linkSummary).toBeFocused();await page.keyboard.press('Enter');
+  await expect(linkDetails).toHaveJSProperty('open',false);await expect(linkSummary).toBeFocused();
+  await page.keyboard.press('Tab');await expect(gallery.getByRole('button',{name:'Review selection',exact:true})).toBeFocused();
   await gallery.getByLabel('Library',{exact:true}).selectOption('local:A');
+  const selection=gallery.getByRole('checkbox',{name:'Select Local fixture',exact:true});await selection.check();
+  const clear=gallery.getByRole('button',{name:'Clear selection',exact:true});await expect(clear).toBeVisible();await clear.click();
+  await expect(gallery.getByRole('button',{name:'Review selection',exact:true})).toBeFocused();
+  await expect(clear).toHaveCount(0);await expect(selection).not.toBeChecked();
   await gallery.getByRole('button',{name:'Open Local fixture',exact:true}).click();
   await page.getByRole('button',{name:'Use this observation for a link',exact:true}).click({timeout:5000});
   await page.getByRole('button',{name:'Back to Gallery',exact:true}).click();
