@@ -12,6 +12,7 @@ const googlePhotos=[{id:googleId,url:shared,title:'Google fixture',source:'googl
 const hex=letter=>letter.repeat(64);
 let restartRequired=false, holdRestart=false, releaseRestart=null, prepared=false, links=[], requests=[], saveCount=0, deleteCount=0, loseAcknowledgement=false, loseUnlinkAcknowledgement=false, losePrepareAcknowledgement=false, mismatchPreview=false, sourceStatus='needs-review', failStatus=false, failList=false, holdList=false, releaseList=null, revision=null;
 const savedAttempts=new Map();
+let loseDuplicateAcknowledgement=process.env.LUMINA_LINK_RACE_PROBE==='duplicate-retry';
 let vite,browser,dir;
 (async()=>{
  try {
@@ -78,10 +79,18 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
         result={capability:'photo-link-save-v1',id:body.link.id,status:'existing',revision};
       } else {
         assert.equal(body.expected,revision,'new link uses the reviewed revision');
-        links=[...links,{id:body.link.id,local:body.link.local,google:body.link.google}];savedAttempts.set(body.link.id,body);
-        revision=randomUUID();
-        if(loseAcknowledgement){loseAcknowledgement=false;await route.abort('failed');return;}
-        status=201;result={capability:'photo-link-save-v1',id:body.link.id,status:'created',revision};
+        const duplicate=['duplicate','duplicate-retry'].includes(process.env.LUMINA_LINK_RACE_PROBE) && links.some(item=>
+          item.local.id===body.link.local.id && item.google.id===body.link.google.id);
+        if(duplicate) {
+          if(loseDuplicateAcknowledgement){loseDuplicateAcknowledgement=false;await route.abort('failed');return;}
+          status=409;result={code:'duplicate',error:'SYNTHETIC-PRIVATE-ERROR'};
+        }
+        else {
+          links=[...links,{id:body.link.id,local:body.link.local,google:body.link.google}];savedAttempts.set(body.link.id,body);
+          revision=randomUUID();
+          if(loseAcknowledgement){loseAcknowledgement=false;await route.abort('failed');return;}
+          status=201;result={capability:'photo-link-save-v1',id:body.link.id,status:'created',revision};
+        }
       }
     } else if(url.pathname.startsWith('/api/admin/photo-links/') && url.pathname.endsWith('/status') && method==='GET') {
       if(failStatus){status=503;result={error:'Synthetic source status unavailable'};}
@@ -240,6 +249,36 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
   await gallery.getByLabel('I identify these observations as the same photo').check();
   await gallery.getByRole('button',{name:'Save link',exact:true}).click();
   await expect(gallery.getByText('Link saved.',{exact:true})).toBeVisible();assert.equal(saveCount,1);
+  if(['duplicate','duplicate-retry'].includes(process.env.LUMINA_LINK_RACE_PROBE)) {
+    const panel=gallery.locator('.gallery-photo-links');
+    await gallery.getByRole('button',{name:'Review pair',exact:true}).click();
+    await expect(gallery.getByRole('region',{name:'Review photo link'})).toBeVisible();
+    await gallery.getByLabel('I identify these observations as the same photo').check();
+    await gallery.getByRole('button',{name:'Save link',exact:true}).click();
+    if(process.env.LUMINA_LINK_RACE_PROBE==='duplicate-retry') {
+      const retry=gallery.getByRole('button',{name:'Retry identical save',exact:true});
+      await expect(panel).toContainText('Link save was not confirmed and may have completed.');
+      await expect(retry).toBeVisible();assert.equal(saveCount,2);
+      await page.waitForTimeout(300);assert.equal(saveCount,2,'no automatic replay after the lost response');
+      const rejected=page.waitForResponse(response=>response.url().endsWith('/api/admin/photo-links') && response.status()===409);
+      await retry.click();await rejected;await expect(retry).toBeVisible();
+      await expect(panel).toContainText('Link save was not confirmed and may have completed.');
+      await expect(panel).not.toContainText('These source references already have a saved link.');
+      const saves=requests.filter(item=>item.path==='/api/admin/photo-links' && item.method==='POST');
+      assert.equal(saveCount,3);assert.deepEqual(saves[1].body,saves[2].body,'only the exact attempt is retried');
+    } else {
+      await expect(panel).toContainText('These source references already have a saved link. Show saved links to review it.');
+      assert.equal(saveCount,2);await page.waitForTimeout(300);assert.equal(saveCount,2,'no automatic replay');
+    }
+    await expect(panel).not.toContainText('SYNTHETIC-PRIVATE-ERROR');
+    await expect(panel).toContainText('Local: Local fixture · A');await expect(panel).toContainText('Google: Google fixture');
+    assert.equal(links.length,1);
+    const listButton=process.env.LUMINA_LINK_RACE_PROBE==='duplicate-retry'?'Check saved links':'Show saved links';
+    await gallery.getByRole('button',{name:listButton,exact:true}).click();
+    await expect(panel).toContainText('1 saved link.');
+    assert.equal(requests.filter(item=>item.method!=='GET' && /photo-(comment|curation)/.test(item.path)).length,0);
+    assert.deepEqual(errors,[]);await context.close();console.log('Duplicate-pair guidance passed.');return;
+  }
   const selectedId=links[0].id, otherId=randomUUID();
   links.push({id:otherId,local:{source:'local',id:'00000000-0000-4000-8000-000000000303'},google:{source:'google',id:'other-google'}});
   revision=randomUUID();
