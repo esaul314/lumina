@@ -159,7 +159,8 @@ export default function PhotoLinkPanel({session, pending}) {
     {links && <><p>{links.length} saved link{links.length===1?'':'s'}.</p>
       <ol aria-label="Saved photo links">{visible.map(item=><li key={item.id}>
         <p>Local reference: <code>{item.local.id}</code><br />Google reference: <code>{item.google.id}</code></p>
-        <button type="button" disabled={busy} onClick={()=>checkStatus(item.id)}>Check source status</button>
+        {/* Keep focus while the shared pending guard prevents repeated reads. */}
+        <button type="button" aria-disabled={busy} onClick={()=>checkStatus(item.id)}>Check source status</button>
         {state.sourceStatuses[item.id] && <><p role="status">{state.sourceStatuses[item.id].status==='needs-review'
           ? 'Needs review: a source changed or is unavailable.'
           : 'Sources observed at the last check; this does not prove photo or account identity.'}</p>
