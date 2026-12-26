@@ -686,6 +686,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
           <p>Selection lasts while Gallery is open. Closing it or reloading clears selection. Exact URLs are temporary keys, not durable identities; selecting alone does not create a feed.</p>
         </details>
       </details>
+      <PhotoLinkPanel session={linkSession} pending={linkPending} />
     </div>
     {(appliedQuery.length > 0 || draftQuery !== '' || hasYearDraft || hasDayDraft) && <div className="gallery-active-query" aria-label="Applied gallery query">
       <div>{appliedQuery.map(([label,value])=><span key={label}>{label}: {value}</span>)}
@@ -702,12 +703,11 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
         <button ref={reviewButton} aria-expanded={reviewOpen} aria-controls="gallery-selection-review" onClick={() => {
           if (reviewOpen) closeReview(); else setReviewOpen(true);
         }}>Review selection</button>
-        {!reviewOpen && <button disabled={!selection.items.length} onClick={clearSelection}>Clear selection</button>}
+        {!reviewOpen && selection.items.length > 0 && <button onClick={clearSelection}>Clear selection</button>}
       </div>
       {otherScopeOnPage && <small>Matching URLs may have been selected in a different library or source; check the cards below.</small>}
       {selection.notice && <div role="status" className="gallery-selection-notice">{selection.notice}</div>}
     </section>
-    <PhotoLinkPanel session={linkSession} pending={linkPending} />
     {readyPage && page.scope === 'slideshow' && <p>This slideshow list is a snapshot and may change between reads. To add images to a saved feed, select them in their source library.</p>}
     <div className="gallery-results-heading">
       <h3 ref={heading} tabIndex={-1} aria-label="Gallery results">Photos</h3>
