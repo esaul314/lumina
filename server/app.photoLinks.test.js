@@ -43,7 +43,16 @@ test('assembled owner reviews, links and unlinks without changing notes or sourc
     fs.rmSync(root,{recursive:true,force:true});
   });
   const actualRequire = createRequire(appPath), mod = {exports:{}};
-  const requireFixture = name => name === './services/system.js'
+  // Exercise the real codec only against the disposable root while the app remains in test mode.
+  const codecFile=actualRequire.resolve('./config/collectionsCodec.js'), fixtureCodec={exports:{}};
+  compileFunction(fs.readFileSync(codecFile,'utf8'),['module','require','process'],{filename:codecFile})(
+    fixtureCodec,createRequire(codecFile),{env:{NODE_ENV:'isolated-fixture'}});
+  const requireFixture = name => name === './config/collectionsCodec.js'
+    ? {...actualRequire(name),commitPhotoCuration:(options,payload)=>{
+      assert.equal(process.env.NODE_ENV,'test');
+      assert.equal(options.jsonPath,jsonPath);
+      return fixtureCodec.exports.commitPhotoCuration(options,payload);
+    }} : name === './services/system.js'
     ? {getGnomeIdleTime:async()=>0,isAudioPlaying:async()=>false,isSessionInhibited:async()=>false,
       launchChromiumKiosk:()=>{throw new Error('Unexpected display launch');},setCpuGovernor:async()=>{}}
     : actualRequire(name);
@@ -102,7 +111,7 @@ test('assembled owner reviews, links and unlinks without changing notes or sourc
   assert.deepEqual(after.privateObservationLinks.links,[]);assert.equal(providerCalls,0);
 
   let retainedFeeds = [];
-  await t.test('explicit links preserve shared feed references and source-owned metadata', async () => {
+  await t.test('explicit links preserve shared feed references and source-owned metadata', async t => {
     const {randomUUID} = require('node:crypto');
     const directory = process.env.LUMINA_MANUAL_FEEDS_DIR;
     if (!fs.existsSync(directory)) fs.mkdirSync(directory,{mode:0o700});
@@ -174,6 +183,61 @@ test('assembled owner reviews, links and unlinks without changing notes or sourc
     assert.deepEqual(snapshot.privatePhotoComments,comments);
     await checkNotes();
     assert.deepEqual(fs.readFileSync(cache),cacheBefore);
+
+    await t.test('guarded source edits preserve the link and both feed memberships', async () => {
+      const readLinks = () => actualRequire('./services/photoLinks.js').createPhotoLinksStore({jsonPath}).read();
+      const linkedBeforeEdits = readLinks();
+      assert.equal(linkedBeforeEdits.links.length,1);
+      assert.equal(linkedBeforeEdits.links[0].id,assertion.id);
+      const googleUrl = '/api/google-photos/media/'+google.id+'?w=2560&h=1440';
+      const readNote = async url => {
+        const response=await fetch(origin+'/api/admin/photo-comment?url='+encodeURIComponent(url),{headers:{Origin:origin}});
+        assert.equal(response.status,200);
+        return response.json();
+      };
+      const saveNote = async (url,comment) => {
+        const observed=await readNote(url);
+        const response=await fetch(origin+'/api/admin/photo-comment',{method:'PUT',headers:{Origin:origin,'Content-Type':'application/json'},
+          body:JSON.stringify({url,comment,expected:observed.comment,generation:observed.generation})});
+        assert.equal(response.status,200);
+        assert.equal((await response.json()).comment,comment);
+      };
+      const saveRating = async rating => {
+        const observed=await fetch(origin+'/api/admin/photo-curation?url='+encodeURIComponent(sourceUrl),{headers:{Origin:origin}});
+        assert.equal(observed.status,200);
+        const current=await observed.json();
+        assert.equal(current.editable,true);
+        const response=await fetch(origin+'/api/admin/photo-curation',{method:'PATCH',headers:{Origin:origin,'Content-Type':'application/json'},
+          body:JSON.stringify({url:sourceUrl,patch:{rating},expected:current.expected,capability:'curated-fields-v1'})});
+        assert.equal(response.status,200);
+        assert.equal(JSON.parse(fs.readFileSync(jsonPath)).feeds.A[0].rating,rating);
+      };
+
+      await saveNote(sourceUrl,'LOCAL-PRIVATE-UPDATED');
+      assert.deepEqual(readLinks(),linkedBeforeEdits,'local note save preserves the saved link');
+      assert.equal((await readNote(googleUrl)).comment,'GOOGLE-PRIVATE-NOTE');
+      await inspectFeeds();
+      await saveNote(googleUrl,'GOOGLE-PRIVATE-UPDATED');
+      assert.equal((await readNote(sourceUrl)).comment,'LOCAL-PRIVATE-UPDATED');
+      assert.deepEqual(readLinks(),linkedBeforeEdits,'Google note save preserves the saved link');
+      assert.equal(JSON.parse(fs.readFileSync(jsonPath)).feeds.A[0].rating,6);
+      await inspectFeeds();
+      await saveRating(8);
+      assert.equal((await readNote(sourceUrl)).comment,'LOCAL-PRIVATE-UPDATED');
+      assert.equal((await readNote(googleUrl)).comment,'GOOGLE-PRIVATE-UPDATED');
+      assert.equal((await readNote('/api/google-photos/media/'+otherGoogle.id+'?w=2560&h=1440')).comment,'OTHER-PRIVATE-NOTE');
+      assert.equal((await request('GET','/'+assertion.id+'/status')).body.status,'observed');
+      assert.deepEqual(readLinks(),linkedBeforeEdits,'local rating save preserves the saved link');
+      assert.deepEqual(fs.readFileSync(cache),cacheBefore,'local rating does not change the Google source');
+      await inspectFeeds();
+      await saveRating(6);
+      await saveNote(sourceUrl,'LOCAL-PRIVATE-NOTE');
+      await saveNote(googleUrl,'GOOGLE-PRIVATE-NOTE');
+      await checkNotes();await inspectFeeds();
+      assert.deepEqual(readLinks(),linkedBeforeEdits);
+      assert.equal((await request('GET','/'+assertion.id+'/status')).body.status,'observed');
+      assert.equal(providerCalls,0);
+    });
 
     // A synthetic provider URL refresh retains the source ID and session; it proves no image identity.
     cacheRows[0].googleBaseUrl='https://fixture.invalid/google-new';
