@@ -10,7 +10,7 @@ const shared='/api/google-photos/media/'+googleId+'?w=2560&h=1440';
 const collections={A:[{url:shared,title:'Local fixture',loved:true,localReferenceId:localId}]};
 const googlePhotos=[{id:googleId,url:shared,title:'Google fixture',source:'google_photos',loved:true}];
 const hex=letter=>letter.repeat(64);
-let prepared=false, links=[], requests=[], saveCount=0, deleteCount=0, loseAcknowledgement=false, loseUnlinkAcknowledgement=false, losePrepareAcknowledgement=false, mismatchPreview=false, sourceStatus='needs-review', failStatus=false, failList=false, holdList=false, releaseList=null, revision=null;
+let restartRequired=false, holdRestart=false, releaseRestart=null, prepared=false, links=[], requests=[], saveCount=0, deleteCount=0, loseAcknowledgement=false, loseUnlinkAcknowledgement=false, losePrepareAcknowledgement=false, mismatchPreview=false, sourceStatus='needs-review', failStatus=false, failList=false, holdList=false, releaseList=null, revision=null;
 const savedAttempts=new Map();
 let vite,browser,dir;
 (async()=>{
@@ -53,6 +53,11 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
     } else if(url.pathname.startsWith('/api/google-photos/')) {
       await route.fulfill({status:200,contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'});return;
     } else if(url.pathname==='/api/admin/manual-feeds/prepare-local-selection') {
+      if(restartRequired) {
+        if(holdRestart){holdRestart=false;await new Promise(resolve=>{releaseRestart=resolve;});releaseRestart=null;}
+        await route.fulfill({status:503,contentType:'application/json',headers:{'X-Lumina-Local-Reference':'restart-required'},
+          body:JSON.stringify({code:'local-reference-restart-required',error:'PRIVATE-INTERNAL-DETAIL'})});return;
+      }
       if(body.existingOnly && !prepared){status=409;result={error:'No existing reference'};}
       else {
         if(!body.existingOnly)prepared=true;
@@ -158,6 +163,36 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
   await expect(gallery.locator('.gallery-photo-links')).toContainText('Local: Local fixture · A');
   await expect(gallery.locator('.gallery-photo-links')).toContainText('Google: Google fixture');
   assert.deepEqual(duplicateKeyWarnings,[],'inspector sibling keys are unique');
+  if(process.env.LUMINA_LINK_RACE_PROBE==='restart') {
+    const panel=gallery.locator('.gallery-photo-links');
+    const attempts=()=>requests.filter(item=>item.path==='/api/admin/manual-feeds/prepare-local-selection');
+    restartRequired=true;
+    await gallery.getByRole('button',{name:'Check local reference',exact:true}).click();
+    await expect(panel).toContainText('Local collection saves are paused. Preserve drafts, check storage, and restart Lumina before reviewing again.');
+    await expect(panel).not.toContainText('PRIVATE-INTERNAL-DETAIL');
+    assert.equal(attempts().length,1);
+    restartRequired=false;
+    await gallery.getByRole('button',{name:'Check local reference',exact:true}).click();
+    await expect(panel).toContainText('No safe existing local reference was confirmed.');
+    restartRequired=true;
+    await gallery.getByRole('button',{name:'Prepare local reference',exact:true}).click();
+    await expect(panel.getByRole('alert')).toContainText('Local collection saves are paused. Preserve drafts, check storage, and restart Lumina before reviewing again.');
+    await expect(panel).not.toContainText('PRIVATE-INTERNAL-DETAIL');
+    assert.equal(attempts().length,3);
+    holdRestart=true;
+    await gallery.getByRole('button',{name:'Check local reference',exact:true}).click();
+    await expect.poll(()=>typeof releaseRestart==='function',{timeout:10000}).toBe(true);
+    await expect(panel.getByRole('alert')).toHaveCount(0);
+    releaseRestart();
+    await expect(panel.getByRole('alert')).toContainText('Local collection saves are paused. Preserve drafts, check storage, and restart Lumina before reviewing again.');
+    await expect(panel).not.toContainText('PRIVATE-INTERNAL-DETAIL');
+    assert.equal(attempts().length,4);
+    assert.deepStrictEqual(attempts().map(({body})=>body.existingOnly),[true,true,undefined,true]);
+    await expect(panel).toContainText('Local: Local fixture · A');await expect(panel).toContainText('Google: Google fixture');
+    assert.equal(requests.filter(item=>item.path==='/api/admin/photo-links' && item.method==='POST').length,0);
+    await page.waitForTimeout(300);assert.equal(attempts().length,4,'no automatic preparation replay');
+    assert.deepEqual(errors,[]);await context.close();console.log('Restart-required guidance and retained draft passed.');return;
+  }
   if(process.env.LUMINA_LINK_RACE_PROBE==='draft') {
     const before=requests.filter(item=>item.path==='/api/admin/photo-links' && item.method==='GET').length;
     await gallery.locator('.gallery-photo-links').evaluate(root=>{
@@ -303,6 +338,7 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
   assert.deepEqual(errors,[]);await context.close();
   console.log('Synthetic Gallery link, unlink and uncertain-save journeys passed.');
  } finally {
+  if(releaseRestart)releaseRestart();
   if(releaseList)releaseList();
   if(browser)await browser.close();if(vite)await vite.close();if(dir)fs.rmSync(dir,{recursive:true,force:true});
  }

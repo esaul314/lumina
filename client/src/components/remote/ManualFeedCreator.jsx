@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { galleryObservationSourceLabel } from '../../state/permanentGallery.js';
-import { formatCacheSummary, formatReferenceSummary, readReferenceSummary, validStoredReferences, manualFeedRetryKey, encodeManualFeedRetry, decodeManualFeedRetry, nextBatchAdditionUndo, parseManualPreviewRevision } from '../../state/manualFeedSummary.js';
+import { localReferenceRestartMessage, formatCacheSummary, formatReferenceSummary, readReferenceSummary, validStoredReferences, manualFeedRetryKey, encodeManualFeedRetry, decodeManualFeedRetry, nextBatchAdditionUndo, parseManualPreviewRevision } from '../../state/manualFeedSummary.js';
 
 const endpoint = '/api/admin/manual-feeds';
-const localReferenceRestartMessage = 'A local photo reference may have been saved, but could not be confirmed. Local collection saves are paused. Preserve drafts, check storage, and restart Lumina before reviewing again.';
 const localReferenceFailure = error => error?.code === 'local-reference-restart-required' ? localReferenceRestartMessage : null;
 const selectionKey = items => JSON.stringify(items.map(({ observedScopeId, url }) => [observedScopeId, url]));
 const referenceKey = reference => JSON.stringify([reference.source,reference.id]);
