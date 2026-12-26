@@ -101,6 +101,101 @@ test('assembled owner reviews, links and unlinks without changing notes or sourc
   assert.deepEqual(after.feeds,initial.feeds);assert.deepEqual(after.privatePhotoComments,initial.privatePhotoComments);
   assert.deepEqual(after.privateObservationLinks.links,[]);assert.equal(providerCalls,0);
 
+  let retainedFeeds = [];
+  await t.test('explicit links preserve shared feed references and source-owned metadata', async () => {
+    const {randomUUID} = require('node:crypto');
+    const directory = process.env.LUMINA_MANUAL_FEEDS_DIR;
+    if (!fs.existsSync(directory)) fs.mkdirSync(directory,{mode:0o700});
+    const otherGoogle = {source:'google',id:'synthetic-other'};
+    const comments = {version:1,entries:{
+      ['url:'+sourceUrl]:'LOCAL-PRIVATE-NOTE',
+      ['google:'+google.id]:'GOOGLE-PRIVATE-NOTE',
+      ['google:'+otherGoogle.id]:'OTHER-PRIVATE-NOTE'
+    }};
+    fs.writeFileSync(jsonPath,JSON.stringify({...after,privatePhotoComments:comments}));
+    const cacheRows = [
+      {id:google.id,googlePickerSessionId:'PRIVATE-SESSION',title:'Fixture',rating:2,googleBaseUrl:'https://fixture.invalid/google-old'},
+      {id:otherGoogle.id,googlePickerSessionId:'OTHER-SESSION',title:'Fixture',rating:9,googleBaseUrl:'https://fixture.invalid/other'}
+    ];
+    fs.writeFileSync(cache,JSON.stringify(cacheRows));
+    const sourceBefore = JSON.parse(fs.readFileSync(jsonPath)), cacheBefore = fs.readFileSync(cache);
+    const observedGoogleAliases = () => actualRequire('./services/googlePhotos.js')
+      .getCachedMediaItemsForIdentity({requireUnambiguousDocument:true,preserveMembership:true,includeSourceAliases:true})
+      .find(row=>row.id===google.id)?.identitySourceUrls;
+    assert.deepEqual(observedGoogleAliases(),['https://fixture.invalid/google-old']);
+    const manual = async (method,suffix='',body) => {
+      const response = await fetch(origin+'/api/admin/manual-feeds'+suffix,{method,headers:{Origin:origin,
+        ...(body === undefined ? {} : {'Content-Type':'application/json'})},
+        ...(body === undefined ? {} : {body:JSON.stringify(body)})});
+      return {status:response.status,body:await response.json()};
+    };
+    const inputs = [
+      {requestId:randomUUID(),name:'First shared fixture',members:[local,google]},
+      {requestId:randomUUID(),name:'Second shared fixture',members:[local,otherGoogle]}
+    ];
+    for (const input of inputs) {
+      const preview = await manual('POST','/preview',input);
+      assert.equal(preview.status,200);assert.equal(preview.body.canCreate,true);
+      const created = await manual('POST','',{...input,expected:preview.body.revision});
+      assert.equal(created.status,201);assert.equal(created.body.playbackEnabled,false);
+      retainedFeeds.push({id:created.body.id,name:input.name,members:input.members});
+    }
+    const inspectFeeds = () => Promise.all(retainedFeeds.map(async feed => {
+      const result = await manual('GET','/'+feed.id);
+      assert.equal(result.status,200);assert.equal(result.body.name,feed.name);
+      assert.equal(result.body.playbackEnabled,false);
+      assert.deepEqual(result.body.members.map(member=>member.reference),feed.members);
+      assert.ok(result.body.members.every(member=>member.status==='resolved'));
+    }));
+    const checkNotes = async () => {
+      for (const [url,expected] of [
+        [sourceUrl,'LOCAL-PRIVATE-NOTE'],
+        ['/api/google-photos/media/'+google.id+'?w=2560&h=1440','GOOGLE-PRIVATE-NOTE'],
+        ['/api/google-photos/media/'+otherGoogle.id+'?w=2560&h=1440','OTHER-PRIVATE-NOTE']
+      ]) {
+        const response=await fetch(origin+'/api/admin/photo-comment?url='+encodeURIComponent(url),{headers:{Origin:origin}});
+        assert.equal(response.status,200);
+        assert.equal((await response.json()).comment,expected);
+      }
+    };
+    await checkNotes();
+    await inspectFeeds();
+    const preview = await request('POST','/preview',{local,google});
+    assert.equal(preview.status,200);
+    const assertion = {id:randomUUID(),local,google,sourcePairFingerprint:preview.body.sourcePairFingerprint};
+    const saved = await request('POST','',{link:assertion,expected:preview.body.revision,
+      localExpected:preview.body.localExpected,googleExpected:preview.body.googleExpected});
+    assert.equal(saved.status,201);
+    assert.deepEqual((await request('GET')).body.links.map(item=>item.google),[google],
+      'equal titles do not create another link');
+    await inspectFeeds();
+    let snapshot=JSON.parse(fs.readFileSync(jsonPath));
+    assert.deepEqual(snapshot.feeds,sourceBefore.feeds);
+    assert.deepEqual(snapshot.privatePhotoComments,comments);
+    await checkNotes();
+    assert.deepEqual(fs.readFileSync(cache),cacheBefore);
+
+    // A synthetic provider URL refresh retains the source ID and session; it proves no image identity.
+    cacheRows[0].googleBaseUrl='https://fixture.invalid/google-new';
+    fs.writeFileSync(cache,JSON.stringify(cacheRows));
+    const refreshedCache=fs.readFileSync(cache);
+    assert.deepEqual(observedGoogleAliases(),['https://fixture.invalid/google-new']);
+    assert.equal((await request('GET','/'+assertion.id+'/status')).body.status,'observed');
+    await inspectFeeds();
+    assert.deepEqual(JSON.parse(fs.readFileSync(jsonPath)).privatePhotoComments,comments);
+    await checkNotes();
+    const removed = await request('DELETE','/'+assertion.id,{expected:saved.body.revision});
+    assert.equal(removed.status,200);
+    snapshot=JSON.parse(fs.readFileSync(jsonPath));
+    assert.deepEqual(snapshot.privateObservationLinks.links,[]);
+    assert.deepEqual(snapshot.feeds,sourceBefore.feeds);
+    assert.deepEqual(snapshot.privatePhotoComments,comments);
+    await checkNotes();
+    assert.deepEqual(fs.readFileSync(cache),refreshedCache);
+    await inspectFeeds();
+    assert.equal(providerCalls,0);
+  });
+
   await t.test('a retained photo-link write is refused after the application stops', async () => {
     // Hold only this synthetic request before the real router, then stop its owner.
     const seeded = {...after, privateObservationLinks:{...after.privateObservationLinks,links:[input.link]}};
@@ -121,6 +216,7 @@ test('assembled owner reviews, links and unlinks without changing notes or sourc
     const afterStop=fs.readFileSync(jsonPath,'utf8');
     const [response,closed]=await Promise.allSettled([pending,stopping]);
     assert.equal(closed.status,'fulfilled','the disposable app stopped');
+    assert.equal(app.server.listening,false,'the disposable listener closed');
     assert.equal(afterStop,beforeStop,'stopped application must not write the link document');
     assert.equal(fs.readFileSync(jsonPath,'utf8'),beforeStop,'teardown must not leave a delayed link write');
     if(response.status==='fulfilled') assert.equal(response.value.status,503);
@@ -128,5 +224,14 @@ test('assembled owner reviews, links and unlinks without changing notes or sourc
       assert.equal(response.reason?.name,'TypeError');
       assert.match(response.reason.message,/^(fetch failed|terminated)$/);
     }
+    // Reopen only after shutdown and the listener-close checks both succeed.
+    assert.equal(retainedFeeds.length,2);
+    const {openPrivateManualFeedStore}=actualRequire('./services/manualFeedStore.js');
+    const reopened=openPrivateManualFeedStore(process.env.LUMINA_MANUAL_FEEDS_DIR,{existingOnly:true});
+    assert.ok(reopened);
+    try {
+      for (const feed of retainedFeeds) assert.deepEqual(reopened.read(feed.id),
+        {id:feed.id,name:feed.name,playbackEnabled:false,members:feed.members});
+    } finally { reopened.close(); }
   });
 });
