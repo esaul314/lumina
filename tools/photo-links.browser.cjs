@@ -94,11 +94,16 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
     } else {status=503;result={error:'Synthetic endpoint unavailable'};}
     await route.fulfill({status,contentType:'application/json',body:JSON.stringify(result)});
   });
-  const page=await context.newPage(), errors=[];
+  const page=await context.newPage(), errors=[], duplicateKeyWarnings=[];
   if(process.env.LUMINA_LINK_WITHOUT_RANDOM_UUID==='1')
     await page.addInitScript(()=>Object.defineProperty(globalThis.crypto,'randomUUID',{value:undefined,configurable:true}));
   page.on('pageerror',e=>{errors.push(e.message);console.error('BROWSER_ERROR',e.message);});
-  page.on('console',message=>{if(message.type()==='error')console.error('BROWSER_CONSOLE',message.text());});
+  page.on('console',message=>{
+    if(message.type()!=='error')return;
+    const text=message.text();
+    if(text.includes('Encountered two children with the same key'))duplicateKeyWarnings.push(text);
+    console.error('BROWSER_CONSOLE',text);
+  });
   page.on('response',response=>{if(response.status()>=400)console.error('BROWSER_RESPONSE',response.status(),new URL(response.url()).pathname);});
   await page.goto(origin+'/');await page.getByRole('button',{name:'Gallery',exact:true}).click();
   const gallery=page.locator('.permanent-gallery');
@@ -152,6 +157,7 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
   await gallery.getByText('Photo links',{exact:true}).click();
   await expect(gallery.locator('.gallery-photo-links')).toContainText('Local: Local fixture · A');
   await expect(gallery.locator('.gallery-photo-links')).toContainText('Google: Google fixture');
+  assert.deepEqual(duplicateKeyWarnings,[],'inspector sibling keys are unique');
   if(process.env.LUMINA_LINK_RACE_PROBE==='draft') {
     const before=requests.filter(item=>item.path==='/api/admin/photo-links' && item.method==='GET').length;
     await gallery.locator('.gallery-photo-links').evaluate(root=>{

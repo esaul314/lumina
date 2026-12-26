@@ -797,7 +797,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
       <div className="gallery-detail-content">
       <h4 ref={expandedHeading} tabIndex={-1}>{selectedPhoto ? selectedPhoto.title : inspectorLabel}</h4>
       {selectedPhoto ? <>
-      <GalleryImage key={selectedPhoto.url} photo={selectedPhoto} expanded suppressSource={missingLocalView} onRetry={() => expandedHeading.current?.focus()}
+      <GalleryImage key={`image:${selectedPhoto.url}`} photo={selectedPhoto} expanded suppressSource={missingLocalView} onRetry={() => expandedHeading.current?.focus()}
         onRecovered={photo => setRecoveredPhoto({ photo })} />
       <p className="gallery-attribution">{selectedPhoto.author || 'Attribution unavailable'}</p>
       <details className="gallery-image-facts">
@@ -815,8 +815,8 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
           flushSync(()=>linkSession[1](old=>changePhotoLinkDraft(old,{type:'capture',photo:selectedPhoto,scope:observedScope,scopeId:request.scope})));
       }}>Use this observation for a link</button>
       {linkSession[0].draft.notice && <p role="status">{linkSession[0].draft.notice}</p>}
-      {selectedPhoto.sourceReviewPending && <PendingGoogleSourceDecision key={selectedPhoto.url} photo={selectedPhoto} onRefresh={() => refreshCuration(selectedPhoto.url)} />}
-      <BrokenPhotoRecovery key={selectedPhoto.url} photo={selectedPhoto} session={recoverySession} pending={recoveryPending} />
+      {selectedPhoto.sourceReviewPending && <PendingGoogleSourceDecision key={`source-review:${selectedPhoto.url}`} photo={selectedPhoto} onRefresh={() => refreshCuration(selectedPhoto.url)} />}
+      <BrokenPhotoRecovery key={`broken-recovery:${selectedPhoto.url}`} photo={selectedPhoto} session={recoverySession} pending={recoveryPending} />
       <PhotoCurationEditor url={selectedPhoto.url} session={curationSession} onSaved={refreshCuration} />
       <PhotoCommentEditor url={selectedPhoto.url} session={commentSession} />
       </> : inspectorClosing ? <p role="status">Returning to Gallery…</p> : result.status === 'loading' ? <p role="status">Loading image page {request.page}…</p>

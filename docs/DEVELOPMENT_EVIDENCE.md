@@ -53,6 +53,7 @@ repeated captures of the same source can still produce identical status text.
 `node --test client/photoLinkAnnouncement.test.js` checks the source labels.
 Photo links shares the existing Gallery toolbar so its closed disclosure leaves
 more room for images; the link fixture checks keyboard use and target sizes.
+The two initial inspector visits also fail on React duplicate-child-key warnings.
 The browser fixture blocks non-fixture origins; use the documented
 network-isolated runner as well.
 These controls do not contact a provider or establish real-data recovery,
