@@ -54,12 +54,12 @@ The historical audit found one strongly connected set: `app.js -> sockets.js -> 
 | Responsibility | Actual source and important qualification |
 | --- | --- |
 | Composition and startup | `server.js` is inert on import. When run directly it constructs an application through `server/app.js`'s exported `createApplication`, which loads adapters and may acquire the configured writer lock. `startServer` initiates listening and starts runtime work after the listener is ready; retryable `stopServer` disposes tracked resources and joins concurrent calls. The native entrypoint handles process signals. |
-| Transport | `server/routes.js`, `server/sockets.js`: durable command adapters plus deliberate source-local read/auth/media and telemetry endpoints. Photo-curation reads invoke an injected saved-collection reader; occurrence-curation routes invoke an injected workflow that reads persistence and commits before publishing state. |
+| Transport | `server/routes.js`, `server/sockets.js` and `server/photoLinkRoutes.js`: durable command adapters plus deliberate source-local read/auth/media and telemetry endpoints. Photo-curation reads invoke an injected saved-collection reader; occurrence-curation routes invoke an injected workflow that reads persistence and commits before publishing state. |
 | Command/effect shell | `server/domain/dispatch.js` plus `snapshot.js` helpers `replaceCollections`, `applyDomainState`, `syncLegacySnapshot`: mutate caller-owned collections/legacy state, run ordered effects and emit events. Dispatch receives concrete collection/env writers through existing dependencies; it still mutates, awaits effects and emits. No direct I/O import does NOT make these helpers pure. |
 | Functional core | Reducers, selectors, deterministic policy/codecs and `snapshot.js` projections `buildDomainState`/`buildSnapshot`, NOT its mutable application helpers. Relative non-dispatch domain imports in this candidate stay in domain/utilities; this excludes built-in imports and is not a purity proof. For example, occurrenceCuration imports node:crypto and creates a process-local observation key at module load. Time/RNG defaults and caller callbacks require explicit deterministic inputs. |
-| Workflows | `server/jobs`, `server/runtime`, `server/services/manualFeedService.js`: existing jobs, refresh, idle/kiosk, schedules and manual-feed orchestration; image-analysis execution has one home in jobs/visionAnalysis, with concrete effects supplied by app. |
-| External adapters | `server/services` excluding history, private-note and manual-feed owners: network/device/desktop effects. Google Photos also owns its separate cache JSON and local media files and invokes an injected manual-feed inventory callback for guarded sync; the crawler and Google sync use shared domain retention policy. Crawler failure policy bounds Unsplash/Reddit/Wallhaven/Art Institute, including the shared Wallhaven keyless-fallback path. Unsplash retains accepted partial-query results after later request/JSON/deadline failure; other providers retain explicit limits. |
-| Persistence | `server/config` codecs/writers (excluding the state singleton), `server/services/sensorHistory.js`, the local `server/services/photoComments.js` owner, the optional `server/services/manualFeedStore.js` SQLite owner, and Google Photos source cache. Keep source-specific formats and atomic file replacement; read/merge/write is not serialized against independent writers, while a configured lock coordinates cooperating participants. |
+| Workflows | `server/jobs`, `server/runtime`, `server/services/manualFeedService.js` and the service in `server/services/photoLinks.js`: existing jobs, refresh, idle/kiosk, schedules, manual-feed and photo-link orchestration; image-analysis execution has one home in jobs/visionAnalysis, with concrete effects supplied by app. |
+| External adapters | `server/services` excluding history, private-note, manual-feed and photo-link owners: network/device/desktop effects. Google Photos also owns its separate cache JSON and local media files and invokes an injected manual-feed inventory callback for guarded sync; the crawler and Google sync use shared domain retention policy. Crawler failure policy bounds Unsplash/Reddit/Wallhaven/Art Institute, including the shared Wallhaven keyless-fallback path. Unsplash retains accepted partial-query results after later request/JSON/deadline failure; other providers retain explicit limits. |
+| Persistence | `server/config` codecs/writers (excluding the state singleton), `server/services/sensorHistory.js`, the local `server/services/photoComments.js` owner, the optional `server/services/manualFeedStore.js` SQLite owner, the photo-link store in `server/services/photoLinks.js` (within collections JSON), and Google Photos source cache. Keep source-specific formats and atomic file replacement; read/merge/write is not serialized against independent writers, while a configured lock coordinates cooperating participants. |
 | State owner | Existing shell-owned display state/collections and necessary runtime caches; the optional manual-feed SQLite store owns its persisted feed membership. Domain and client snapshots are projections, not new authoritative stores. |
 | Client boundary | `App.jsx` normalizes live snapshots; API/hooks interpret requests; `client/src/state` literal imports stay within that directory. |
 
@@ -407,6 +407,36 @@ check or a measured runtime performance improvement. One independent GPT-6.2
 Sol source review found the model relationship gap; its actual reasoning setting
 was not exposed, and it did not run tests or inspect live data.
 
+### Source-backed sweep through frontend 1.1.364
+
+The bounded independent source review compared `bbec86a..39f601c` (51 reachable
+commits, including merges and documentation); the later inspector-key,
+stopped-link admission and restart-guidance changes through `0d1c0d2` received
+separate focused reviews. The existing process and stores remain the boundaries;
+no new service, database or client state owner is proposed.
+
+Explicit photo links are user assertions between a local and a retained Google
+observation, not proof of identity. The private route invokes the link service;
+its store writes the existing collections JSON. During a new link, the store
+synchronously invokes an injected source-confirmation callback before writing.
+That reverse runtime call is not a static import cycle or a transaction across
+JSON, Google cache, SQLite and memory. Notes and ratings are not merged by a link.
+The route refuses a request reaching admission after application stop begins; it
+cannot cancel a write already admitted. The Remote's restart guidance is an
+observation of the existing paused-save response, not automatic recovery.
+
+The link store reads the whole collection document and its 10,000-link count
+limit is not a byte limit. Bounded local-pool export and private-note review read
+that same document with an 8 MiB limit; strict link source review separately uses
+a bounded Google-cache read, while earlier manual selection can use its ordinary
+cache read. Growth can therefore affect availability; this review does not
+measure a live failure or justify a new cache. The configured writer lock remains
+advisory and coordinates only participants using its inode.
+
+This source review did not run tests or inspect real provider data, physical TV,
+independent writers, backup restoration or live performance. It is not milestone
+acceptance or a whole-codebase privacy audit.
+
 ## Repeat the source-backed sweep
 
 The latest bounded sweep inspected the public runtime revision below. The
@@ -417,7 +447,7 @@ Count all reachable commits, including merges and documentation; roughly 50 is
 a review trigger, not a quality score or an emergency-release gate.
 
 ```sh
-baseline=bbec86af6e9d2d8372cc39e66130c4248dcbd554 # last source-backed sweep
+baseline=0d1c0d2ba4eae8a8778451c6cfe6e5de9032b5b9 # last source-backed sweep
 git merge-base --is-ancestor "$baseline" HEAD && git rev-list --count "$baseline"..HEAD
 ```
 
