@@ -6,20 +6,24 @@
  */
 function createApplication() {
   // Load the existing dotenv boundary before deciding whether ownership is required.
-  const { readEnvVar, persistEnvVars, declaredOwnerSettings, initialOwnerRequirement } = require('./config/env.js');
+  const { readEnvVar, persistEnvVars, declaredOwnerSettings, initialOwnerRequirement, initialStoreExpectation } = require('./config/env.js');
   const ownerRequirement = process.env.LUMINA_REQUIRE_MANUAL_OWNER;
   if ((initialOwnerRequirement !== undefined && initialOwnerRequirement !== ownerRequirement) ||
       (ownerRequirement !== undefined && ownerRequirement !== '1')) {
     throw new Error('Invalid manual-feed owner requirement.');
   }
-  if (ownerRequirement === '1') {
+  const storeExpectation = process.env.LUMINA_EXPECT_MANUAL_STORE;
+  if ((initialStoreExpectation !== undefined && initialStoreExpectation !== storeExpectation) ||
+      (storeExpectation !== undefined && storeExpectation !== '1')) {
+    throw new Error('Invalid manual-feed store expectation.');
+  }
+  if (ownerRequirement === '1' || storeExpectation === '1') {
     const { isAbsolute } = require('path');
-    const ownerPaths = [
-      declaredOwnerSettings.LUMINA_WRITER_LOCK_FILE,
-      declaredOwnerSettings.LUMINA_MANUAL_FEEDS_DIR
-    ];
+    const settings = ownerRequirement === '1' ? declaredOwnerSettings : process.env;
+    const ownerPaths = [settings.LUMINA_WRITER_LOCK_FILE, settings.LUMINA_MANUAL_FEEDS_DIR];
     if (ownerPaths.some(value => typeof value !== 'string' || !value || value.includes('\0') || !isAbsolute(value))) {
-      throw new Error('Required manual-feed owner settings unavailable. Check project configuration.');
+      const required = ownerRequirement === '1' ? 'owner' : 'store';
+      throw new Error(`Required manual-feed ${required} settings unavailable. Check project configuration.`);
     }
   }
   // ponytail: a configured project owner cannot be silently changed by inheritance.
@@ -377,6 +381,8 @@ function createApplication() {
     const selectedManualIds = () => [...new Set(splitCategorySelection(screensaverState.currentCategory)
       .filter(isManualCategory).map(category => category.slice(7)))];
     const manualOwnerUnavailable = () => Object.assign(new Error('Manual feed owner unavailable.'), {code:'owner-unavailable'});
+    /** @param {string[]} selected */
+    const requiresStore = selected => storeExpectation === '1' || selected.length > 0;
     const { createManualFeedService } = require('./services/manualFeedService.js');
     const { createManualFeedRouter } = require('./manualFeedRoutes.js');
     let owner;
@@ -384,8 +390,8 @@ function createApplication() {
       if (lifecycle === 'stopped') throw new Error('Manual feeds unavailable.');
       if (owner) return owner;
       const selected = selectedManualIds();
-      const store = openPrivateManualFeedStore(manualDirectory, { existingOnly: existingOnly || selected.length > 0 });
-      if (!store && selected.length) throw manualOwnerUnavailable();
+      const store = openPrivateManualFeedStore(manualDirectory, { existingOnly: existingOnly || requiresStore(selected) });
+      if (!store && requiresStore(selected)) throw manualOwnerUnavailable();
       if (!store) return null;
       try {
         owner = createManualFeedService({ store, inspectCachedMedia: id => googlePhotos.inspectLocalMedia(id),
@@ -522,7 +528,7 @@ function createApplication() {
       if (manualFeedStore) return withSelectedManualInventory(manualFeedStore, callback, selected);
       const existing = openPrivateManualFeedStore(manualDirectory, {existingOnly:true});
       if (!existing) {
-        if (selected.length) throw manualOwnerUnavailable();
+        if (requiresStore(selected)) throw manualOwnerUnavailable();
         let admitted = true;
         const reader = {
           list: () => { if (!admitted) throw new Error('Reference admission ended.'); return {feeds:[],complete:true}; },

@@ -4844,6 +4844,190 @@ test('missing selected manual-feed store must stop synthetic retention before pu
 });
 
 
+// An established store may be required without changing ordinary first use.
+test('expected manual-feed store stops retention when an unselected store is absent',async t=>{
+  const os=require('node:os'),{randomUUID}=require('node:crypto');
+  const {openPrivateManualFeedStore}=require('./services/manualFeedStore.js');
+  const {crawlAllCollections}=require('./services/crawler.js'),{executeRecrawlPass}=require('./jobs/recrawl.js');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-expected-store-retention-'));
+  let app,setupStore;
+  t.after(async()=>{try {await app?.stopServer();setupStore?.close();} finally {fs.rmSync(directory,{recursive:true,force:true});}});
+  const id=randomUUID(),collections={A:[{url:'https://example.test/old.jpg',category:'A',
+    localReferenceId:id,rating:8,loved:false,addedAt:'2026-11-01T00:00:00.000Z'}]};
+  const file=path.join(directory,'manual-feeds.sqlite3'),retained=path.join(directory,'fixture-retained.sqlite3');
+  const store=setupStore=openPrivateManualFeedStore(directory);
+  store.create({requestId:randomUUID(),name:'Fixture',members:[{source:'local',id}]},()=>true);
+  store.close();setupStore=null;fs.renameSync(file,retained);
+  const lock=path.join(directory,'owner.lock'),dotenvFile=path.join(directory,'.env');
+  fs.writeFileSync(lock,'',{mode:0o600});
+  fs.writeFileSync(dotenvFile,'LUMINA_MANUAL_FEEDS_DIR='+directory+'\nLUMINA_WRITER_LOCK_FILE='+lock+'\n');
+  const sourcePath=path.join(directory,'collections-fixture.json'),original=JSON.stringify({feeds:collections});
+  fs.writeFileSync(sourcePath,original);
+  let published=0,crawls=0,admission;
+  const h=appFixture('production',{dotenvFile,realPlayback:true,googleIdentityReader:()=>[],
+    extraEnv:{LUMINA_REQUIRE_MANUAL_OWNER:'1',LUMINA_EXPECT_MANUAL_STORE:'1'},
+    writerOwner:(actual,options)=>{admission={actual,options};require('./runtime/writerOwnership.js').acquireWriterOwnership(actual,options);},
+    snapshotLoader:()=>({collections,persistedState:{widgets:{},feedConfigs:{A:{}},searchKeywords:{},
+      poolPolicies:{A:{retentionDays:1,maxPhotos:12}},excludedKeywords:[]}}),
+    collectionWriter:rows=>{published++;fs.writeFileSync(sourcePath,JSON.stringify({feeds:rows}));},
+    crawlFn:(rows,configs,keywords,excluded,policies,_clock,options)=>{
+      crawls++;
+      return crawlAllCollections(rows,configs,keywords,excluded,policies,
+        ()=>new Date('2026-12-04T00:00:00Z'),{...options,fetchImpl:()=>assert.fail('no provider request')});
+    }});
+  app=h.exports.createApplication();
+  assert.deepEqual(admission,{actual:lock,options:{existingOnly:true}});
+  assert.equal(app.screensaverState.currentCategory,'A');
+  assert.equal(app.screensaverState.photosList[0].localReferenceId,id,'local playback remains available');
+  const before=structuredClone(collections),opts={...h.captured.recrawl,categories:['A'],
+    buildActiveFeed:(_categories,rows)=>rows.A,triggerImageAnalysisBackground:async()=>{}};
+  await assert.rejects(executeRecrawlPass(opts),/references could not be checked/);
+  assert.equal(crawls,0,'missing inventory is refused before the crawler starts');
+  assert.equal(published,0);
+  assert.deepEqual(collections,before);
+  assert.equal(fs.readFileSync(sourcePath,'utf8'),original);
+  assert.equal(fs.existsSync(file),false,'retention must not create a replacement store');
+  assert.ok(fs.existsSync(retained),'the displaced fixture store remains intact');
+});
+
+test('expected manual-feed store refuses feed operations until a coherent store returns',async t=>{
+  const os=require('node:os'),{randomUUID}=require('node:crypto');
+  const {openPrivateManualFeedStore}=require('./services/manualFeedStore.js');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-expected-store-http-'));
+  let app,setupStore;
+  t.after(async()=>{try {await app?.stopServer();setupStore?.close();} finally {fs.rmSync(directory,{recursive:true,force:true});}});
+  const id=randomUUID(),file=path.join(directory,'manual-feeds.sqlite3'),retained=path.join(directory,'fixture-retained.sqlite3');
+  const store=setupStore=openPrivateManualFeedStore(directory);
+  const feed=store.create({requestId:randomUUID(),name:'Fixture',members:[{source:'local',id}]},()=>true);
+  store.close();setupStore=null;fs.renameSync(file,retained);
+  const lock=path.join(directory,'owner.lock'),dotenvFile=path.join(directory,'.env');
+  fs.writeFileSync(lock,'',{mode:0o600});
+  fs.writeFileSync(dotenvFile,'LUMINA_MANUAL_FEEDS_DIR='+directory+'\nLUMINA_WRITER_LOCK_FILE='+lock+'\n');
+  const h=appFixture('production',{dotenvFile,realApp:true,realTransport:true,realPlayback:true,port:0,googleIdentityReader:()=>[],
+    extraEnv:{LUMINA_REQUIRE_MANUAL_OWNER:'1',LUMINA_EXPECT_MANUAL_STORE:'1'},
+    writerOwner:(actual,options)=>require('./runtime/writerOwnership.js').acquireWriterOwnership(actual,options)});
+  app=h.exports.createApplication();
+  await new Promise(resolve=>app.server.listen(0,resolve));
+  const origin='http://127.0.0.1:'+app.server.address().port,base=origin+'/api/admin/manual-feeds';
+  const list=await fetch(base);
+  assert.equal(list.status,503);
+  assert.equal(list.headers.get('cache-control'),'no-store');
+  assert.doesNotMatch(await list.text(),/lumina-expected-store-http|sqlite3/i);
+  const create=await fetch(base,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},
+    body:JSON.stringify({requestId:randomUUID(),name:'Other fixture',members:[{source:'local',id}],expected:'synthetic-preview'})});
+  assert.equal(create.status,503);
+  assert.equal(fs.existsSync(file),false,'a feed operation must not create a replacement store');
+  assert.deepEqual(h.captured.routes.readManualGallery('permanent'),{scopes:[],photos:[],unavailable:true});
+  fs.renameSync(retained,file);
+  const restored=await fetch(base);
+  assert.equal(restored.status,200,'an explicit later read may open the restored store');
+  const result=await restored.json();
+  assert.ok(result.feeds.some(item=>item.id===feed.id&&item.name==='Fixture'));
+});
+
+for (const [name,extraEnv] of [
+  ['empty flag',{LUMINA_EXPECT_MANUAL_STORE:''}],
+  ['zero flag',{LUMINA_EXPECT_MANUAL_STORE:'0'}],
+  ['unknown flag',{LUMINA_EXPECT_MANUAL_STORE:'true'}],
+  ['missing owner',{LUMINA_EXPECT_MANUAL_STORE:'1'}],
+  ['missing lock',{LUMINA_EXPECT_MANUAL_STORE:'1',LUMINA_MANUAL_FEEDS_DIR:'/fixture/feeds'}],
+  ['relative directory',{LUMINA_EXPECT_MANUAL_STORE:'1',LUMINA_MANUAL_FEEDS_DIR:'relative',LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}]
+]) {
+  test('expected manual-feed store rejects '+name+' before owner admission',()=>{
+    let admissions=0,reads=0;
+    const h=appFixture('production',{extraEnv,writerOwner:()=>{admissions++;},snapshotLoader:()=>{reads++;throw new Error('snapshot must not load');}});
+    assert.throws(()=>h.exports.createApplication(),/manual-feed (?:owner requirement|store (?:expectation|settings))/i);
+    assert.equal(admissions,0);assert.equal(reads,0);
+  });
+}
+
+test('expected manual-feed store remains optional for strict-owner first use',async t=>{
+  const os=require('node:os'),{randomUUID}=require('node:crypto');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-optional-store-http-'));
+  let app;
+  t.after(async()=>{try {await app?.stopServer();} finally {fs.rmSync(directory,{recursive:true,force:true});}});
+  const lock=path.join(directory,'owner.lock'),dotenvFile=path.join(directory,'.env'),file=path.join(directory,'manual-feeds.sqlite3');
+  fs.writeFileSync(lock,'',{mode:0o600});
+  fs.writeFileSync(dotenvFile,'LUMINA_MANUAL_FEEDS_DIR='+directory+'\nLUMINA_WRITER_LOCK_FILE='+lock+'\n');
+  const h=appFixture('production',{dotenvFile,realApp:true,realTransport:true,realPlayback:true,port:0,
+    extraEnv:{LUMINA_REQUIRE_MANUAL_OWNER:'1'},
+    writerOwner:(actual,options)=>require('./runtime/writerOwnership.js').acquireWriterOwnership(actual,options),
+    googleIdentityReader:()=>[{id:'g1',url:'/api/google-photos/media/g1?w=2560',title:'Fixture'}],googleCacheInspector:()=> 'nonempty'});
+  app=h.exports.createApplication();
+  await new Promise(resolve=>app.server.listen(0,resolve));
+  const origin='http://127.0.0.1:'+app.server.address().port,base=origin+'/api/admin/manual-feeds';
+  assert.equal((await fetch(base)).status,200);
+  assert.equal(fs.existsSync(file),false,'listing alone does not initialize a store');
+  const input={requestId:randomUUID(),name:'Fixture',members:[{source:'google',id:'g1'}]};
+  const preview=await fetch(base+'/preview',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(input)});
+  assert.equal(preview.status,200);
+  assert.equal(fs.existsSync(file),true,'ordinary first use remains available without the expectation');
+});
+
+for (const [name,value,inherited,invalid] of [
+  ['rejects dotenv NUL','1\0tail',{},true],
+  ['honors inherited precedence','1\0tail',{LUMINA_EXPECT_MANUAL_STORE:'1'},false],
+  ['accepts a valid dotenv flag','1',{},false]
+]) {
+  test('expected manual-feed store '+name,t=>{
+    const os=require('node:os'),dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-expected-store-dotenv-'));
+    t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+    const dotenvFile=path.join(dir,'.env');
+    fs.writeFileSync(dotenvFile,'LUMINA_EXPECT_MANUAL_STORE="'+value+'"\n'+
+      'LUMINA_WRITER_LOCK_FILE=/fixture/owner.lock\nLUMINA_MANUAL_FEEDS_DIR=/fixture/feeds\n');
+    const result=nativeRequiredOwnerProbe(dotenvFile,inherited);
+    assert.equal(result.error,undefined);assert.equal(result.signal,null);
+    if (invalid) { assert.equal(result.status,1);assert.match(result.stderr,/invalid manual-feed store expectation/i); }
+    else { assert.equal(result.status,0,result.stderr);assert.equal(result.stdout,'admitted'); }
+  });
+}
+
+test('expected manual-feed store accepts inherited owner paths without strict-owner mode',()=>{
+  const reached=new Error('snapshot reached');let admission;
+  const h=appFixture('production',{extraEnv:{LUMINA_EXPECT_MANUAL_STORE:'1',
+    LUMINA_MANUAL_FEEDS_DIR:'/fixture/feeds',LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'},
+    writerOwner:(lock,options)=>{admission={lock,options};},snapshotLoader:()=>{throw reached;}});
+  assert.throws(()=>h.exports.createApplication(),error=>error===reached);
+  assert.deepEqual(admission,{lock:'/fixture/owner.lock',options:undefined});
+});
+
+test('expected manual-feed store rechecks a displaced owner before publication',async t=>{
+  const os=require('node:os'),{randomUUID}=require('node:crypto');
+  const {openPrivateManualFeedStore}=require('./services/manualFeedStore.js');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-expected-store-recheck-'));
+  let app,setupStore;
+  t.after(async()=>{try {await app?.stopServer();setupStore?.close();} finally {fs.rmSync(directory,{recursive:true,force:true});}});
+  const id=randomUUID(),file=path.join(directory,'manual-feeds.sqlite3'),retained=path.join(directory,'fixture-retained.sqlite3');
+  const store=setupStore=openPrivateManualFeedStore(directory);
+  store.create({requestId:randomUUID(),name:'Fixture',members:[{source:'local',id}]},()=>true);
+  store.close();setupStore=null;
+  const h=appFixture('production',{realPlayback:true,googleIdentityReader:()=>[],
+    extraEnv:{LUMINA_EXPECT_MANUAL_STORE:'1',LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}});
+  app=h.exports.createApplication();
+  assert.equal(app.screensaverState.currentCategory,'A','the fixture has no selected manual feed');
+  assert.equal(h.captured.routes.readManualGallery('permanent').scopes.length,1,'the feed read caches its owner');
+  assert.deepEqual(h.captured.routes.withManualReferenceInventory(inventory=>inventory.localIds),[id]);
+  const replacement=path.join(directory,'replacement');fs.mkdirSync(replacement,{mode:0o700});
+  const replacementStore=openPrivateManualFeedStore(replacement);replacementStore.close();
+  fs.renameSync(file,retained);
+  fs.renameSync(path.join(replacement,'manual-feeds.sqlite3'),file);
+  const fresh=openPrivateManualFeedStore(directory,{existingOnly:true});
+  try { assert.deepEqual(fresh.list(),{feeds:[],complete:true},'a fresh owner would accept this valid replacement'); }
+  finally { fresh.close(); }
+  let writes=0;
+  assert.throws(()=>h.captured.recrawl.withCrawlPublication({A:[]},{A:[]},()=>{writes++;}),/references could not be checked/);
+  assert.equal(writes,0,'a cached displaced owner cannot admit publication against a replacement');
+  const freshFixture=appFixture('production',{realPlayback:true,googleIdentityReader:()=>[],
+    extraEnv:{LUMINA_EXPECT_MANUAL_STORE:'1',LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}});
+  const freshApp=freshFixture.exports.createApplication();
+  try {
+    assert.equal(freshApp.screensaverState.currentCategory,'A');
+    freshFixture.captured.recrawl.withCrawlPublication({A:[]},{A:[]},()=>{writes++;});
+    assert.equal(writes,1,'a fresh app can publish against the valid replacement');
+  } finally {await freshApp.stopServer();}
+  assert.ok(fs.existsSync(retained));
+});
+
 for (const action of ['list','detail','preview']) {
   test(`missing selected manual-feed store must not be recreated by HTTP ${action}`,async t=>{
     const os=require('node:os'),{randomUUID}=require('node:crypto');
