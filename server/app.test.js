@@ -5004,12 +5004,18 @@ test('expected manual-feed store rechecks a displaced owner before publication',
   const h=appFixture('production',{realPlayback:true,googleIdentityReader:()=>[],
     extraEnv:{LUMINA_EXPECT_MANUAL_STORE:'1',LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}});
   app=h.exports.createApplication();
+  assert.equal(h.captured.routes.readManualGallery('permanent').scopes.length,1,'the feed read caches its owner');
   assert.deepEqual(h.captured.routes.withManualReferenceInventory(inventory=>inventory.localIds),[id]);
+  const replacement=path.join(directory,'replacement');fs.mkdirSync(replacement,{mode:0o700});
+  const replacementStore=openPrivateManualFeedStore(replacement);replacementStore.close();
   fs.renameSync(file,retained);
+  fs.renameSync(path.join(replacement,'manual-feeds.sqlite3'),file);
+  const fresh=openPrivateManualFeedStore(directory,{existingOnly:true});
+  try { assert.deepEqual(fresh.list(),{feeds:[],complete:true},'a fresh owner would accept this valid replacement'); }
+  finally { fresh.close(); }
   let writes=0;
   assert.throws(()=>h.captured.recrawl.withCrawlPublication({A:[]},{A:[]},()=>{writes++;}),/references could not be checked/);
-  assert.equal(writes,0,'a displaced owner cannot admit publication');
-  assert.equal(fs.existsSync(file),false);
+  assert.equal(writes,0,'a cached displaced owner cannot admit publication against a replacement');
   assert.ok(fs.existsSync(retained));
 });
 
