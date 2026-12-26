@@ -117,6 +117,25 @@ restore from a coherent recovery point; do not remove sidecars merely to make
 the feed list appear empty. This check is not atomic against programs ignoring
 the lock. It does not prove a sidecar is valid or recoverable, or repair data.
 
+For an already-initialized installation, `LUMINA_EXPECT_MANUAL_STORE=1` can
+also be set in the service configuration after confirming the existing store.
+With this expectation, an absent main database makes feed operations and
+reference-dependent retention unavailable instead of treating the inventory as
+empty or creating a replacement. Local playback remains available. Without the
+option, ordinary first use still initializes a store when needed. The option
+requires a configured manual directory and writer lock; unset is the default and
+any explicit value other than `1` is invalid. Verify that the actual server
+process inherited the option after its next managed start; unit configuration
+alone does not prove this, and the application cannot infer an omitted option.
+
+If the store is missing, preserve the directory and any sidecars and investigate
+or restore a coherent recovery point; do not create a blank database to clear the
+error. Before this process has cached an owner, a later explicit feed read can
+observe a coherently restored store without restarting. A cached owner that
+rejects a moved or replaced file does not silently rebind to a replacement;
+inspect the files and use a managed restart if a replacement is needed. The option cannot distinguish a valid but wrong database on a
+fresh open, prove its membership, or fence writers that ignore the advisory lock.
+
 If a currently selected manual feed cannot be found in the configured store,
 Lumina refuses reference-dependent retention and does not initialize a missing
 store. An open owner also refuses operations if its main file or directory is
@@ -124,8 +143,8 @@ moved, replaced or loses required privacy. The check covers main-file identity
 and privacy, not changes to owner read/write bits or later sidecar changes.
 Review the store before changing selection: deselection removes only the
 selected-ID signal, not missing membership or a cached identity mismatch. With
-no cached owner, orphaned sidecars or selected manual feed, an absent store
-remains indistinguishable from first use. These observations do not fence
+no cached owner, orphaned sidecars, selected manual feed or explicit store
+expectation, an absent store remains indistinguishable from first use. These observations do not fence
 programs that ignore the lock.
 
 The writer lock requires Linux and `/usr/bin/flock`. The application obtains

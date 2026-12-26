@@ -17,8 +17,10 @@ if (process.env.DOTENV_KEY && fs.existsSync(`${ENV_PATH}.vault`)) {
 }
 // ponytail: retain the raw flag before dotenv can truncate a native environment value.
 const inheritedOwnerRequirement = process.env.LUMINA_REQUIRE_MANUAL_OWNER;
+const inheritedStoreExpectation = process.env.LUMINA_EXPECT_MANUAL_STORE;
 const loadedEnvironment = dotenv.config({ path: ENV_PATH, encoding: 'utf8', override: false, fast: false, debug: false, quiet: true });
 const initialOwnerRequirement = inheritedOwnerRequirement ?? loadedEnvironment?.parsed?.LUMINA_REQUIRE_MANUAL_OWNER;
+const initialStoreExpectation = inheritedStoreExpectation ?? loadedEnvironment?.parsed?.LUMINA_EXPECT_MANUAL_STORE;
 /** @param {unknown} error */
 const isMissingFile = error => error !== null && typeof error === 'object' && 'code' in error && error.code === 'ENOENT';
 // ponytail: only actual absence is an environment-only setup, not a dangling link.
@@ -113,6 +115,7 @@ module.exports = {
   ENV_PATH,
   declaredOwnerSettings,
   initialOwnerRequirement,
+  initialStoreExpectation,
   readEnvVar,
   persistEnvVars,
   upsertEnvVarInContent
