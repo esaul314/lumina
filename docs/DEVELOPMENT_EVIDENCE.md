@@ -57,6 +57,8 @@ The two initial inspector visits also fail on React duplicate-child-key warnings
 With `LUMINA_LINK_RACE_PROBE=status-focus`, the same fixture holds a source-status
 read to check keyboard focus, disabled semantics, duplicate activation, failure
 and deliberate focus movement; no source or link is changed by the read.
+With `LUMINA_LINK_RACE_PROBE=list-focus`, held list reads also check focus,
+duplicate activation and explicit recovery after an unconfirmed save.
 The restart-required link probe checks both preparation and an explicit recheck,
 retaining the draft without displaying raw server errors or replaying a write.
 The `LUMINA_LINK_RACE_PROBE=duplicate` control checks guidance for an existing

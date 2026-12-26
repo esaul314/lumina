@@ -155,11 +155,11 @@ export default function PhotoLinkPanel({session, pending}) {
     {uncertain && <button type="button" disabled={busy} onClick={dismiss}>Dismiss uncertainty after review</button>}
     <h4 ref={listHeading} tabIndex={-1}>Saved photo links</h4>
     <p>Source reference IDs identify records, not confirmed photos. Earlier links may need review or have unavailable sources.</p>
-    <button type="button" disabled={busy} onClick={showLinks}>{uncertain?'Check saved links':'Show saved links'}</button>
+    {/* Keep focus on read actions while the shared pending guard prevents repeated reads. */}
+    <button type="button" aria-disabled={busy} onClick={showLinks}>{uncertain?'Check saved links':'Show saved links'}</button>
     {links && <><p>{links.length} saved link{links.length===1?'':'s'}.</p>
       <ol aria-label="Saved photo links">{visible.map(item=><li key={item.id}>
         <p>Local reference: <code>{item.local.id}</code><br />Google reference: <code>{item.google.id}</code></p>
-        {/* Keep focus while the shared pending guard prevents repeated reads. */}
         <button type="button" aria-disabled={busy} onClick={()=>checkStatus(item.id)}>Check source status</button>
         {state.sourceStatuses[item.id] && <><p role="status">{state.sourceStatuses[item.id].status==='needs-review'
           ? 'Needs review: a source changed or is unavailable.'

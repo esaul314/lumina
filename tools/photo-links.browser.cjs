@@ -283,6 +283,32 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
   const selectedId=links[0].id, otherId=randomUUID();
   links.push({id:otherId,local:{source:'local',id:'00000000-0000-4000-8000-000000000303'},google:{source:'google',id:'other-google'}});
   revision=randomUUID();
+  if(process.env.LUMINA_LINK_RACE_PROBE==='list-focus') {
+    const listButton=gallery.getByRole('button',{name:/^(Show|Check) saved links$/});
+    const listReads=()=>requests.filter(item=>item.method==='GET' && item.path==='/api/admin/photo-links').length;
+    const startHeldList=async()=>{
+      const before=listReads();holdList=true;await listButton.scrollIntoViewIfNeeded();await listButton.focus();await expect(listButton).toBeFocused();
+      await page.keyboard.press('Enter');await expect.poll(()=>typeof releaseList==='function',{timeout:15000}).toBe(true);
+      await expect(listButton).toBeFocused();await expect(listButton).toBeDisabled();await expect(listButton).toHaveCSS('opacity','0.45');
+      await page.keyboard.press('Enter');await listButton.evaluate(button=>button.click());await page.waitForTimeout(200);
+      assert.equal(listReads(),before+1,'busy keyboard and programmatic activation do not repeat the list read');
+    };
+    await startHeldList();releaseList();await expect(listButton).toBeEnabled();await expect(listButton).toBeFocused();
+    await expect(gallery.getByText('2 saved links.',{exact:true})).toBeVisible();
+    failList=true;await startHeldList();releaseList();await expect(listButton).toBeEnabled();await expect(listButton).toBeFocused();
+    await expect(gallery.getByText(/Saved links could not be read. No change was made/)).toBeVisible();
+    failList=false;await startHeldList();const library=gallery.getByLabel('Library',{exact:true});await library.focus();
+    await expect(library).toBeFocused();releaseList();await expect(listButton).toBeEnabled();await expect(library).toBeFocused();
+    loseAcknowledgement=true;await gallery.getByRole('button',{name:'Review pair',exact:true}).click();
+    await gallery.getByLabel('I identify these observations as the same photo').check();
+    await gallery.getByRole('button',{name:'Save link',exact:true}).click();
+    await expect(gallery.getByText(/Link save was not confirmed/)).toBeVisible();
+    await expect(listButton).toHaveText('Check saved links');const savesBefore=saveCount;
+    await startHeldList();await expect(listButton).toHaveText('Check saved links');releaseList();
+    await expect(listButton).toBeEnabled();await expect(listButton).toBeFocused();await expect(listButton).toHaveText('Check saved links');
+    await page.waitForTimeout(200);assert.equal(saveCount,savesBefore,'checking an uncertain save does not replay it');
+    assert.deepEqual(errors,[]);await context.close();console.log('Saved-link list focus and busy guard passed.');return;
+  }
   await gallery.getByRole('button',{name:'Show saved links',exact:true}).click();
   const selectedRow=gallery.getByRole('list',{name:'Saved photo links'}).getByRole('listitem').filter({hasText:localId});
   if(process.env.LUMINA_LINK_RACE_PROBE==='status-focus') {
