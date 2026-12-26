@@ -5004,6 +5004,7 @@ test('expected manual-feed store rechecks a displaced owner before publication',
   const h=appFixture('production',{realPlayback:true,googleIdentityReader:()=>[],
     extraEnv:{LUMINA_EXPECT_MANUAL_STORE:'1',LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}});
   app=h.exports.createApplication();
+  assert.equal(app.screensaverState.currentCategory,'A','the fixture has no selected manual feed');
   assert.equal(h.captured.routes.readManualGallery('permanent').scopes.length,1,'the feed read caches its owner');
   assert.deepEqual(h.captured.routes.withManualReferenceInventory(inventory=>inventory.localIds),[id]);
   const replacement=path.join(directory,'replacement');fs.mkdirSync(replacement,{mode:0o700});
@@ -5016,6 +5017,14 @@ test('expected manual-feed store rechecks a displaced owner before publication',
   let writes=0;
   assert.throws(()=>h.captured.recrawl.withCrawlPublication({A:[]},{A:[]},()=>{writes++;}),/references could not be checked/);
   assert.equal(writes,0,'a cached displaced owner cannot admit publication against a replacement');
+  const freshFixture=appFixture('production',{realPlayback:true,googleIdentityReader:()=>[],
+    extraEnv:{LUMINA_EXPECT_MANUAL_STORE:'1',LUMINA_MANUAL_FEEDS_DIR:directory,LUMINA_WRITER_LOCK_FILE:'/fixture/owner.lock'}});
+  const freshApp=freshFixture.exports.createApplication();
+  try {
+    assert.equal(freshApp.screensaverState.currentCategory,'A');
+    freshFixture.captured.recrawl.withCrawlPublication({A:[]},{A:[]},()=>{writes++;});
+    assert.equal(writes,1,'a fresh app can publish against the valid replacement');
+  } finally {await freshApp.stopServer();}
   assert.ok(fs.existsSync(retained));
 });
 
