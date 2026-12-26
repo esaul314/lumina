@@ -48,7 +48,11 @@ normal isolated fixture setup, and run `node tools/photo-links.browser.cjs` at
 `LUMINA_LINK_TEST_WIDTH=320` and `375`. The synthetic browser journey covers
 explicit local-reference preparation, current-source review, confirmation,
 source-status checks, unlink and deliberate recovery from lost acknowledgements.
-It blocks non-fixture origins; use the documented network-isolated runner as well.
+The status for an accepted capture names the local or Google source and says no link was saved;
+repeated captures of the same source can still produce identical status text.
+`node --test client/photoLinkAnnouncement.test.js` checks the source labels.
+The browser fixture blocks non-fixture origins; use the documented
+network-isolated runner as well.
 These controls do not contact a provider or establish real-data recovery,
 independent backup, physical-device or screen-reader behavior.
 
