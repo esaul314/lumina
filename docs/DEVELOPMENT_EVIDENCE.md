@@ -54,6 +54,9 @@ repeated captures of the same source can still produce identical status text.
 Photo links shares the existing Gallery toolbar so its closed disclosure leaves
 more room for images; the link fixture checks keyboard use and target sizes.
 The two initial inspector visits also fail on React duplicate-child-key warnings.
+The assembled-app fixture also holds a link request before its router while the
+application stops; a stopped lifetime refuses it without rewriting the file.
+This synthetic hold does not establish a real network race or roll back an earlier write.
 The browser fixture blocks non-fixture origins; use the documented
 network-isolated runner as well.
 These controls do not contact a provider or establish real-data recovery,
