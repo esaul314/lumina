@@ -97,7 +97,14 @@ test('assembled owner reviews, links and unlinks without changing notes or sourc
   const status=await request('GET','/'+linkId+'/status');assert.equal(status.body.status,'observed');
   assert.deepEqual(status.body.descriptions,{local:{title:'Fixture',pool:'A'},google:{title:'Untitled photo'}});
   assert.doesNotMatch(JSON.stringify(status.body),/PRIVATE-NOTE|PRIVATE-SESSION|fixture\.invalid/);
+  const beforeSavedReview=fs.readFileSync(jsonPath), cacheBeforeSavedReview=fs.readFileSync(cache);
+  const savedReview=await request('POST','/'+linkId+'/review',{expected:linked.body.revision});
+  assert.equal(savedReview.status,200);assert.equal(savedReview.body.capability,'photo-link-saved-review-v1');
+  assert.deepEqual(savedReview.body.previews,{local:sourceUrl,google:'/api/google-photos/media/'+google.id+'?w=2560&h=1440'});
+  assert.doesNotMatch(JSON.stringify(savedReview.body),/PRIVATE-NOTE|PRIVATE-SESSION/);
+  assert.deepEqual(fs.readFileSync(jsonPath),beforeSavedReview);assert.deepEqual(fs.readFileSync(cache),cacheBeforeSavedReview);
   fs.writeFileSync(cache,'[{"id":"synthetic-google","googlePickerSessionId":"old","googlePickerSessionId":"new"}]');
+  assert.equal((await request('POST','/'+linkId+'/review',{expected:linked.body.revision})).status,503);
   const unavailable=await request('POST','/preview',{local,google});assert.equal(unavailable.status,503);
   assert.equal((await request('GET','/'+linkId+'/status')).body.status,'needs-review');
   assert.equal((await request('GET')).body.links.length,1);
