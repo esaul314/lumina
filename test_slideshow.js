@@ -1880,6 +1880,57 @@ async function runPhotoEditReceiptSafety(browser) {
   }, landscapePhotos().filter(row => !row.url.includes('broken')), { strictPhotoEdits: true, actualStateRoute: true });
 }
 
+// A redirect can follow a committed write; never replay it automatically.
+async function runPhotoEditRedirectSafety(browser) {
+  for (const status of [307, 308]) await withFixture(browser, async ({ page, fixture }) => {
+    const remote = await page.context().newPage(), attempts = [];
+    let redirects = 0;
+    remote.on('request', request => {
+      const url = new URL(request.url());
+      if (request.method() === 'PATCH' && url.pathname === '/api/photos') {
+        attempts.push({ redirected: url.searchParams.has('redirected'), body: request.postDataJSON() });
+      }
+    });
+    await remote.route('**/api/photos*', async route => {
+      const request = route.request();
+      if (request.method() !== 'PATCH' || new URL(request.url()).searchParams.has('redirected')) return route.continue();
+      redirects++;
+      const response = await route.fetch();
+      assert.equal(response.status(), 200, 'the first synthetic edit committed');
+      await route.fulfill({ status, headers: { location: '/api/photos?redirected=1' } });
+    });
+    try {
+      await remote.goto(fixture.url + '/?mode=remote');
+      await expect.poll(() => remote.evaluate(() => typeof window.__state?.slideshowRevision)).toBe('string');
+      const selected = fixture.state.activePhoto.url, revision = fixture.state.slideshowRevision;
+      const writesBefore = fixture.persistence.collections.length;
+      const retry = remote.getByRole('button', { name: 'Retry photo rating save', exact: true });
+      await remote.getByRole('button', { name: /Set rating 7 for/ }).click();
+      await expect.poll(() => redirects).toBe(1);
+      await expect.poll(async () => fixture.persistence.collections.length > writesBefore + 1 || await retry.isVisible()).toBe(true);
+      await remote.waitForTimeout(300);
+      assert.equal(fixture.readPersisted().feeds.Fixture.find(row => row.url === selected).rating, 7,
+        'the first write may already have succeeded');
+      assert.equal(attempts.filter(attempt => attempt.redirected).length, 0,
+        `${status} must not send a PATCH to the redirect target`);
+      assert.equal(fixture.persistence.collections.length, writesBefore + 1,
+        `${status} must not replay the committed photo edit`);
+      assert.deepEqual(attempts[0].body.expectedSelection, { revision, side: 'primary' });
+      const warning = remote.getByRole('alert').filter({ hasText: 'Photo rating save could not be confirmed' });
+      await expect(warning).toContainText('may already be in memory');
+      await expect(warning).toContainText('Retrying can replace a newer edit');
+      await expect(retry).toBeVisible();
+      await remote.unroute('**/api/photos*');
+      await retry.click();
+      await expect(retry).toHaveCount(0);
+      await expect.poll(() => fixture.persistence.collections.length).toBe(writesBefore + 2);
+      assert.equal(attempts.length, 2, 'only the explicit retry sends another PATCH');
+      assert.deepEqual(attempts[1].body, attempts[0].body, 'retry retains the submitted selection guard');
+    } finally { await remote.close(); }
+  }, landscapePhotos().filter(row => !row.url.includes('broken')), { strictPhotoEdits: true, actualStateRoute: true });
+  console.log('PASS: committed photo edits reject redirected acknowledgements without replay');
+}
+
 async function runWeatherLocationSaveSafety(browser) {
   for (const mode of ['remote', 'dashboard']) {
     await withFixture(browser, async ({ page, fixture }) => {
@@ -20732,6 +20783,7 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_MANUAL_LOCATION==='1'){await runManualLocationAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GENERAL_SWITCHES==='1'){await runGeneralSwitchAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_BADGE_DUPLICATES==='1'){await runBadgeDuplicateSafety(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_PHOTO_EDIT_REDIRECT==='1'){await runPhotoEditRedirectSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_PHOTO_EDIT_ACK==='1'){await runPhotoEditReceiptSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_PHOTO_EDIT_SAVE==='1'){await runPhotoEditSaveSafety(browser);await runDeckPhotoControlAccessibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_WEATHER_LOCATION_SAVE==='1'){for(const [name,run,options] of weatherCases){await withFixture(browser,run,landscapePhotos(),options);console.log(`PASS: ${name}`);}await runWeatherLocationSaveSafety(browser);return;}

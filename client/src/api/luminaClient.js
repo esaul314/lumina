@@ -36,6 +36,7 @@ export async function patchPhoto(body, { signal } = {}) {
     method: 'PATCH',
     body: submitted,
     requireJson: true,
+    redirect: 'error',
     signal
   });
   if (signal?.aborted) throw signal.reason;

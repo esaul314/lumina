@@ -212,3 +212,19 @@ test('other JSON requests retain their existing redirect default', async t => {
   await patchState({theme:'fixture'});
   assert.equal(Object.hasOwn(options,'redirect'),false);
 });
+
+
+test('photo edits explicitly reject redirects without changing other request defaults', async t => {
+  const {patchPhoto}=await import('./src/api/luminaClient.js');
+  const oldWindow=globalThis.window, oldFetch=globalThis.fetch;
+  t.after(()=>{globalThis.window=oldWindow;globalThis.fetch=oldFetch;});
+  globalThis.window={location:{port:'5000',protocol:'http:',hostname:'localhost',origin:'http://localhost:5000'}};
+  let request;
+  globalThis.fetch=async (_url,options)=>{
+    request=options;
+    return {ok:true,status:200,headers:{get:()=> 'application/json'},
+      json:async()=>({success:true,photo:{url:'synthetic:photo',rating:7}})};
+  };
+  await patchPhoto({url:'synthetic:photo',rating:7});
+  assert.equal(request.redirect,'error');
+});
