@@ -59,6 +59,16 @@ link one local observation to one retained Google-cache observation. Choose
 both in their inspectors, check the local reference, review the current source
 labels and explicitly confirm the pair. Preparing a missing local reference is
 a separate explicit action and may persist an ID even if no link is saved.
+During pair review, **Show selected previews** optionally loads images from the
+selected addresses or local cache. The images can differ from what you saw before
+and do not prove identity. Your browser contacts the local image source, which can
+see your IP address, requested URL and browser origin. The request omits cookies,
+HTTP authentication and referrers, refuses redirects and requires a supported
+cross-origin image no larger than 2 MiB; some sources will therefore be unavailable.
+The Google preview is made only from a locally cached JPEG; it does not fetch a
+replacement from Google if the cached image is unavailable. Closing Photo links or leaving the review hides the
+previews; showing them does not save or change the link.
+
 A link is your assertion, not proof that the photos or accounts are identical.
 It does not copy, merge, delete or split notes or ratings, change existing shared
 comment keys, protect media from cleanup, or guarantee provider access.
