@@ -3,6 +3,7 @@ const { createHash } = require('node:crypto');
 const { isManualFeedId, isManualReference, isRecord, resolveManualMembers } = require('./manualFeedIdentity.js');
 const { createLocalOccurrenceSetObserver, observeGoogleSourceSet } = require('./occurrenceCuration.js');
 const { getPossibleGoogleProxyId } = require('./googlePhotoProxy.js');
+const { savedScore, scoreState } = require('./photoCuration.js');
 
 /** @typedef {{id:string, local:{source:'local',id:string}, google:{source:'google',id:string}, sourcePairFingerprint:string}} PhotoLink */
 /** @typedef {{version:1, revision:string|null, links:PhotoLink[]}} PhotoLinks */
@@ -85,8 +86,8 @@ const planPhotoUnlink = (id, expected, nextRevision, valueDocument) => {
 /** Observe both sources without persisting source data or claiming identity.
  * Preview tokens are process-local. The saved Google-source digest is bound to
  * the local URL and detects known changes, not account identity or image bytes.
- * @param {unknown} local @param {unknown} google @param {unknown} owners */
-const inspectPhotoLinkDetails = (local, google, owners) => {
+ * @param {unknown} local @param {unknown} google @param {unknown} owners @param {boolean} [includeScores] */
+const inspectPhotoLinkDetails = (local, google, owners, includeScores = false) => {
   try {
     if (!isManualReference(local) || local.source !== 'local' || !isManualFeedId(local.id)
       || !isManualReference(google) || google.source !== 'google' || !isRecord(owners)
@@ -134,10 +135,15 @@ const inspectPhotoLinkDetails = (local, google, owners) => {
     return {
       observation:{ localExpected, googleExpected, sourcePairFingerprint },
       descriptions:{local:{title:title(localRow),pool:Array.from(pool.trim()).slice(0,200).join('') || 'Unknown pool'},google:{title:title(row)}},
-      previewCandidates:{local:localRow.url,google:row.url}
+      previewCandidates:{local:localRow.url,google:row.url},
+      ...(includeScores ? {scores:{local:projectSavedScore(localRow.rating),google:projectSavedScore(row.rating)}} : {})
     };
   } catch { return null; }
 };
+
+// A saved score is a source-local observation, not proof of human authorship.
+/** @param {unknown} value */
+const projectSavedScore = value => ({state:scoreState(value), value:savedScore(value)});
 
 // The ordinary source/status projection intentionally never exposes image addresses.
 /** @param {unknown} local @param {unknown} google @param {unknown} owners */
@@ -173,6 +179,13 @@ const inspectPhotoLinkPreviews = (local, google, owners) => {
     previews:{local:externalPreviewCandidate(details.previewCandidates.local),google:match?.[1] === google.id ? candidate : null}};
 };
 
+// Scores are returned only for a separately requested comparison.
+/** @param {unknown} local @param {unknown} google @param {unknown} owners */
+const inspectPhotoLinkScores = (local, google, owners) => {
+  const details = inspectPhotoLinkDetails(local, google, owners, true);
+  return details?.scores ? {observation:details.observation, descriptions:details.descriptions, scores:details.scores} : null;
+};
+
 /** @param {unknown} local @param {unknown} google @param {unknown} owners */
 const observePhotoLinkSources = (local, google, owners) => inspectPhotoLinkSources(local, google, owners)?.observation ?? null;
 
@@ -184,4 +197,4 @@ const photoLinkSourceStatus = (value, owners) => {
 };
 
 module.exports = { PHOTO_LINK_LIMIT, readPhotoLink: readLink, readPhotoLinks, planPhotoLink, planPhotoUnlink,
-  inspectPhotoLinkSources, inspectPhotoLinkPreviews, validPhotoLinkPreviews, observePhotoLinkSources, photoLinkSourceStatus };
+  inspectPhotoLinkSources, inspectPhotoLinkPreviews, inspectPhotoLinkScores, validPhotoLinkPreviews, observePhotoLinkSources, photoLinkSourceStatus };

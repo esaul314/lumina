@@ -1,8 +1,9 @@
 // @ts-check
 const fs = require('node:fs');
 const { randomUUID } = require('node:crypto');
+const { types: { isPromise } } = require('node:util');
 const { readPrivatePhotoLinkSnapshot, serializePhotoLinks, writeCollectionsFile } = require('../config/collectionsCodec.js');
-const { readPhotoLink, readPhotoLinks, planPhotoLink, planPhotoUnlink, inspectPhotoLinkSources, inspectPhotoLinkPreviews } = require('../domain/photoLinks.js');
+const { readPhotoLink, readPhotoLinks, planPhotoLink, planPhotoUnlink, inspectPhotoLinkSources, inspectPhotoLinkPreviews, inspectPhotoLinkScores } = require('../domain/photoLinks.js');
 const { getMutationGeneration } = require('../config/atomicFile.js');
 const { isRecord, isManualFeedId } = require('../domain/manualFeedIdentity.js');
 
@@ -10,8 +11,9 @@ const { isRecord, isManualFeedId } = require('../domain/manualFeedIdentity.js');
 /** @param {unknown} value */
 const synchronousValue = value => {
   if (value && (typeof value === 'object' || typeof value === 'function')
-    && 'then' in value && typeof value.then === 'function') {
-    Promise.resolve(value).catch(() => {});
+    && (isPromise(value) || ('then' in value && typeof value.then === 'function'))) {
+    // Native promises may already reject; never invoke a lazy thenable to reject it.
+    if (isPromise(value)) Promise.prototype.then.call(value, () => {}, () => {});
     return undefined;
   }
   return value;
@@ -77,6 +79,29 @@ function createPhotoLinksService({ store, observeOwners, confirmLocalCollection 
   /** @param {unknown} token */
   const validToken = token => typeof token === 'string' && /^[a-f0-9]{64}$/.test(token);
 
+  // Both explicit reads use the same saved-edge and current-source admission.
+  let reviewing = false, reviewReentered = false;
+  /** @param {unknown} id @param {unknown} expected
+   * @param {typeof inspectPhotoLinkPreviews | typeof inspectPhotoLinkScores} inspect */
+  const reviewSavedPair = (id, expected, inspect) => {
+    if (!isManualFeedId(id) || !isManualFeedId(expected)) throw new Error('Invalid photo link review.');
+    if (reviewing) { reviewReentered = true; return {status:'conflict'}; }
+    reviewing = true; reviewReentered = false;
+    try {
+      const generation = getMutationGeneration(), document = store.read();
+      const link = document.links.find(item => item.id === id);
+      if (!link) return {status:'missing'};
+      if (document.revision !== expected) return {status:'conflict'};
+      const current = synchronousValue(confirmLocalCollection()) === true
+        ? inspect(link.local, link.google, synchronousValue(observeOwners())) : null;
+      if (reviewReentered || generation !== getMutationGeneration()) return {status:'conflict'};
+      if (!current || current.observation.sourcePairFingerprint !== link.sourcePairFingerprint) return {status:'source-changed'};
+      return 'previews' in current
+        ? {status:'ready',descriptions:current.descriptions,previews:current.previews}
+        : {status:'ready',descriptions:current.descriptions,scores:current.scores};
+    } finally { reviewing = false; }
+  };
+
   return {
     read: () => store.read(),
     /** @param {unknown} id */
@@ -90,20 +115,11 @@ function createPhotoLinksService({ store, observeOwners, confirmLocalCollection 
           descriptions: current?.descriptions ?? null };
       } catch { return { status: 'needs-review', descriptions:null }; }
     },
-    // Explicit read only: a fresh source and document observation, not proof of identity.
+    // Explicit reads are fresh observations, not proof of identity.
     /** @param {unknown} id @param {unknown} expected */
-    reviewSaved(id, expected) {
-      if (!isManualFeedId(id) || !isManualFeedId(expected)) throw new Error('Invalid photo link review.');
-      const generation = getMutationGeneration(), document = store.read();
-      const link = document.links.find(item => item.id === id);
-      if (!link) return {status:'missing'};
-      if (document.revision !== expected) return {status:'conflict'};
-      const current = synchronousValue(confirmLocalCollection()) === true
-        ? inspectPhotoLinkPreviews(link.local, link.google, synchronousValue(observeOwners())) : null;
-      if (generation !== getMutationGeneration()) return {status:'conflict'};
-      if (!current || current.observation.sourcePairFingerprint !== link.sourcePairFingerprint) return {status:'source-changed'};
-      return {status:'ready',descriptions:current.descriptions,previews:current.previews};
-    },
+    reviewSaved(id, expected) { return reviewSavedPair(id, expected, inspectPhotoLinkPreviews); },
+    /** @param {unknown} id @param {unknown} expected */
+    reviewScores(id, expected) { return reviewSavedPair(id, expected, inspectPhotoLinkScores); },
     /** @param {unknown} local @param {unknown} google */
     preview(local, google) {
       const document = store.read(), observation = observe(local, google);
