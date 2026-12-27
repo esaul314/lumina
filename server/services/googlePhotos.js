@@ -9,7 +9,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { readEnvVar, persistEnvVars } = require('../config/env.js');
 const { applyPoolPolicy } = require('../domain/poolRetention.js');
 const { isManualReference } = require('../domain/manualFeedIdentity.js');
-const { getPossibleGoogleProxyId, googleSourceKey } = require('../domain/googlePhotoProxy.js');
+const { GOOGLE_IDENTITY_BASE_VETO, getPossibleGoogleProxyId, googleSourceKey } = require('../domain/googlePhotoProxy.js');
 const { GOOGLE_SOURCE_UNDO, REMOVE_REVIEWED_SOURCE_ROW, hasGoogleSourceUndo, sameGoogleSourceObservation, validStoredGoogleSource, associateReviewedGoogleSource, undoReviewedGoogleSource, keepReviewedGoogleSource } = require('../domain/googleSourceReview.js');
 const { readBoundedRegularFile } = require('../utils/readBoundedRegularFile.js');
 const { visit } = require('jsonc-parser');
@@ -2863,6 +2863,16 @@ function getCachedMediaItems({ readOnly = false, includeUnavailable = false, pre
   return normalizedItems;
 }
 
+// A legacy base can be a conservative veto only if normalization retained
+// the raw source query, including a bare '?'. It never establishes ownership.
+/** @param {string} key */
+const sourceQuery = key => /^[^?#]*(\?[^#]*)/.exec(key)?.[1] ?? '';
+/** @param {{url?:unknown,googleBaseUrl?:unknown}} raw @param {unknown} base */
+const identityBaseVetoKey = (raw,base) => {
+  const key = googleSourceKey(base);
+  return !key || raw.googleBaseUrl || sourceQuery(googleSourceKey(raw.url)) === sourceQuery(key) ? key : '';
+};
+
 /** Project one already-read, non-deduplicating identity snapshot.
  * @param {unknown} raw
  * @param {{preserveMembership?: boolean, includeSourceAliases?: boolean}} [options]
@@ -2879,8 +2889,11 @@ function projectCachedIdentityRows(raw, { preserveMembership = false, includeSou
     const sources = [item?.url, item?.googleBaseUrl, item?.baseUrl, item?.mediaFile?.baseUrl]
       .filter(value => value !== undefined && value !== null && value !== '');
     if (includeSourceAliases && sources.some(value => typeof value !== 'string')) throw new Error('Google photo cache unavailable.');
-    return { ...normalized, ...(preserveMembership ? {loved:item?.loved} : {}),
+    const projected = { ...normalized, ...(preserveMembership ? {loved:item?.loved} : {}),
       ...(includeSourceAliases ? {identitySourceUrls:[...new Set(sources)]} : {}) };
+    return includeSourceAliases
+      ? Object.defineProperty(projected,GOOGLE_IDENTITY_BASE_VETO,{value:identityBaseVetoKey(item,normalized.googleBaseUrl)})
+      : projected;
   });
   if (rows.some(item => !item || typeof item.id !== 'string' || !item.id
     || typeof item.url !== 'string' || !item.url)) throw new Error('Google photo cache unavailable.');
