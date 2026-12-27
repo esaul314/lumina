@@ -52,6 +52,10 @@ test('assembled owner reviews, links and unlinks without changing notes or sourc
       assert.equal(process.env.NODE_ENV,'test');
       assert.equal(options.jsonPath,jsonPath);
       return fixtureCodec.exports.commitPhotoCuration(options,payload);
+    },prepareLocalReference:(options,selection)=>{
+      assert.equal(process.env.NODE_ENV,'test');
+      assert.equal(options.jsonPath,jsonPath);
+      return fixtureCodec.exports.prepareLocalReference(options,selection);
     }} : name === './services/system.js'
     ? {getGnomeIdleTime:async()=>0,isAudioPlaying:async()=>false,isSessionInhibited:async()=>false,
       launchChromiumKiosk:()=>{throw new Error('Unexpected display launch');},setCpuGovernor:async()=>{}}
@@ -115,6 +119,98 @@ test('assembled owner reviews, links and unlinks without changing notes or sourc
       assert.deepEqual(JSON.parse(fs.readFileSync(jsonPath,'utf8')),JSON.parse(savedCollections.toString('utf8')));
       assert.equal(providerCalls,0);
     }finally{
+      fs.writeFileSync(cache,savedCache);fs.writeFileSync(jsonPath,savedCollections);
+      app.curatedCollections.A=savedRuntime;
+    }
+  });
+
+  await t.test('normalized-only Google base blocks recovery without granting external edits',async()=>{
+    const savedCache=fs.readFileSync(cache),savedCollections=fs.readFileSync(jsonPath);
+    const savedRuntime=structuredClone(app.curatedCollections.A);
+    const cacheOwner=actualRequire('./services/googlePhotos.js');
+    const {sameGoogleSource}=actualRequire('./domain/googlePhotoProxy.js');
+    const read=async url=>{
+      const response=await fetch(origin+'/api/admin/photo-curation?url='+encodeURIComponent(url)+'&recovery=true',
+        {headers:{Origin:origin}});
+      assert.equal(response.status,200);return response.json();
+    };
+    try {
+      const broken=JSON.parse(savedCollections);broken.feeds.A[0].isBroken=true;
+      fs.writeFileSync(jsonPath,JSON.stringify(broken));
+      app.curatedCollections.A=structuredClone(savedRuntime);app.curatedCollections.A[0].isBroken=true;
+      const before=fs.readFileSync(jsonPath),view=await read(sourceUrl);
+      assert.equal(view.editable,true,view.reason);
+      for (const alias of [{url:sourceUrl+'=not-a-render-suffix'},{googleBaseUrl:'\u00a0'+sourceUrl}]) {
+        const source=JSON.stringify([{id:google.id,...alias}]);fs.writeFileSync(cache,source);
+        const [projected]=cacheOwner.getCachedMediaItemsForIdentity({includeSourceAliases:true});
+        assert.equal(projected.googleBaseUrl,sourceUrl);
+        assert.equal(sameGoogleSource(sourceUrl,projected.identitySourceUrls[0]),false);
+        const blocked=await read(sourceUrl);
+        assert.equal(blocked.editable,false,'the projected base vetoes local recovery');
+        assert.match(blocked.reason,/possible mixed/i);
+        assert.doesNotMatch(JSON.stringify(blocked),/PRIVATE-NOTE|identitySourceUrls|googleBaseUrl/);
+        const response=await fetch(origin+'/api/admin/photo-curation',{method:'PATCH',
+          headers:{Origin:origin,'Content-Type':'application/json'},
+          body:JSON.stringify({url:sourceUrl,capability:'curated-fields-v1',expected:view.expected,patch:{isBroken:false}})});
+        assert.equal(response.status,409,'a collision arriving after review refuses the stale save');
+        assert.deepEqual(fs.readFileSync(jsonPath),before);
+        assert.equal(app.curatedCollections.A[0].isBroken,true);
+        assert.equal(fs.readFileSync(cache,'utf8'),source);
+      }
+      const external='https://fixture.invalid/external-only';
+      fs.writeFileSync(cache,JSON.stringify([{id:google.id,url:external+'=not-a-render-suffix'}]));
+      const externalView=await read(external);
+      assert.equal(externalView.editable,false);
+      assert.equal(externalView.legacyEditable,false,'a possible normalized alias grants no external-only editing');
+      assert.equal(providerCalls,0);
+    } finally {
+      fs.writeFileSync(cache,savedCache);fs.writeFileSync(jsonPath,savedCollections);
+      app.curatedCollections.A=savedRuntime;
+    }
+  });
+  await t.test('normalized-only Google base blocks new local reference preparation',async()=>{
+    const savedCache=fs.readFileSync(cache),savedCollections=fs.readFileSync(jsonPath);
+    const savedRuntime=structuredClone(app.curatedCollections.A);
+    const post=body=>fetch(origin+'/api/admin/manual-feeds/prepare-local-selection',{method:'POST',
+      headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const body={scope:'local:A',url:sourceUrl};
+    try {
+      fs.mkdirSync(process.env.LUMINA_MANUAL_FEEDS_DIR,{mode:0o700});
+      const noRef=JSON.parse(savedCollections);delete noRef.feeds.A[0].localReferenceId;
+      fs.writeFileSync(jsonPath,JSON.stringify(noRef));
+      const noRefBytes=fs.readFileSync(jsonPath),noRefRuntime=structuredClone(savedRuntime);
+      delete noRefRuntime[0].localReferenceId;app.curatedCollections.A=structuredClone(noRefRuntime);
+      fs.unlinkSync(cache);
+      assert.equal((await post(body)).status,503,'missing strict cache remains unavailable');
+      assert.deepEqual(fs.readFileSync(jsonPath),noRefBytes);
+      fs.writeFileSync(cache,JSON.stringify([{id:google.id,googleBaseUrl:'\u00a0'+sourceUrl+'?identity=other'}]));
+      const first=await post(body),firstBody=await first.json();
+      assert.equal(first.status,200,'a distinct query remains eligible: '+JSON.stringify(firstBody));
+      const reference=firstBody.reference,assigned=fs.readFileSync(jsonPath);
+      assert.ok(reference.id);
+      const retry=await post(body);assert.equal(retry.status,200);
+      assert.deepEqual((await retry.json()).reference,reference,'the same assignment can be confirmed again');
+      assert.deepEqual(fs.readFileSync(jsonPath),assigned,'retry does not rewrite the collection');
+      assert.deepEqual(JSON.parse(assigned).privatePhotoComments,JSON.parse(savedCollections).privatePhotoComments);
+      fs.writeFileSync(jsonPath,noRefBytes);app.curatedCollections.A=structuredClone(noRefRuntime);
+      let source;
+      for (const alias of [{url:sourceUrl+'=not-a-render-suffix'},{googleBaseUrl:'\u00a0'+sourceUrl}]) {
+        source=JSON.stringify([{id:google.id,...alias}]);fs.writeFileSync(cache,source);
+        const [projected]=actualRequire('./services/googlePhotos.js').getCachedMediaItemsForIdentity({includeSourceAliases:true});
+        assert.equal(projected.googleBaseUrl,sourceUrl);
+        assert.equal(actualRequire('./domain/googlePhotoProxy.js').sameGoogleSource(sourceUrl,projected.identitySourceUrls[0]),false);
+        assert.equal((await post(body)).status,409,'a projected base collision refuses a new local ID');
+        assert.deepEqual(fs.readFileSync(jsonPath),noRefBytes);
+        assert.equal(app.curatedCollections.A[0].localReferenceId,undefined);
+      }
+      fs.writeFileSync(jsonPath,savedCollections);app.curatedCollections.A=structuredClone(savedRuntime);
+      const existing=await post({...body,existingOnly:true});
+      assert.equal(existing.status,200,'existing-only lookup remains available');
+      assert.deepEqual((await existing.json()).reference,local);
+      assert.deepEqual(fs.readFileSync(jsonPath),savedCollections);
+      assert.equal(fs.readFileSync(cache,'utf8'),source);
+      assert.equal(providerCalls,0);
+    } finally {
       fs.writeFileSync(cache,savedCache);fs.writeFileSync(jsonPath,savedCollections);
       app.curatedCollections.A=savedRuntime;
     }

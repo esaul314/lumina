@@ -67,10 +67,18 @@ function createApplication() {
   } = require('./config/activeCategories.js');
   const { createPhotoCommentStore, inspectPhotoCommentSource } = require('./services/photoComments.js');
   const { GOOGLE_PHOTO_PROXY_PREFIX, sameGoogleSource, googleSourceKey, getGooglePhotoMediaItemId, getRootRelativeGoogleProxyId, getPossibleGoogleProxyId } = require('./domain/googlePhotoProxy.js');
-  // ponytail: the same strict alias observation protects recovery and local preparation.
-  const googleOwnersForUrl = (url, rows) => rows.flatMap(row => [
-    row, ...((row.identitySourceUrls || []).some(alias => sameGoogleSource(url,alias)) ? [{url}] : [])
-  ]);
+  // ponytail: one strict observation protects recovery and local preparation.
+  /** @param {string} url @param {Array<{url:string,googleBaseUrl?:string,identitySourceUrls?:string[]}|null>} rows */
+  const googleOwnersForUrl = (url, rows) => {
+    const items = rows.flatMap(row => {
+      if (!row) throw new Error('Google source observation unavailable.');
+      return [row, ...((row.identitySourceUrls || []).some(alias => sameGoogleSource(url,alias)) ? [{url}] : [])];
+    });
+    const key = googleSourceKey(url);
+    // A projected base is a veto, never a synthetic external editing grant.
+    return {items, possibleGoogleAlias:Boolean(key) && !items.some(row => row.url === url)
+      && items.some(row => 'googleBaseUrl' in row && googleSourceKey(row.googleBaseUrl) === key)};
+  };
   const { createDomainDispatcher } = require('./domain/dispatch.js');
   const { GENERATION_CAPABILITY } = require('./domain/photoCuration.js');
   const { getMutationGeneration } = require('./config/atomicFile.js');
@@ -478,9 +486,11 @@ function createApplication() {
           });
           let result;
           try {
+            const observed = existingOnly ? {items:[],possibleGoogleAlias:false} : googleOwnersForUrl(selection.url,google);
             result = prepareLocalReference({...context,
               googleProxy:!existingOnly && (context.googleProxy || Boolean(getRootRelativeGoogleProxyId(selection.url))),
-              externalCollections:existingOnly ? {} : {'Google Photos':googleOwnersForUrl(selection.url,google)}, externalSourcesComplete:true,
+              externalCollections:existingOnly ? {} : {'Google Photos':observed.items},
+              possibleGoogleAlias:observed.possibleGoogleAlias, externalSourcesComplete:true,
               existingOnly, withLocalReferenceInventory},
             {url:selection.url,pool:selection.scope.slice(6),...(selection.occurrence !== undefined ? {occurrence:selection.occurrence} : {})});
           } catch (error) {
@@ -1000,7 +1010,7 @@ function createApplication() {
     const earlyProxy = admitAliases && googlePhotos.isGooglePhotoProxyUrl(url);
     const google = localReferenceOnly ? {items:[], possibleGoogleAlias:false}
       // Recovery cannot treat an unreadable or deduplicated provider cache as proof of sole ownership.
-      : recovery ? {items:googleOwnersForUrl(url,googlePhotos.getCachedMediaItemsForIdentity({includeSourceAliases:true})), possibleGoogleAlias:false}
+      : recovery ? googleOwnersForUrl(url,googlePhotos.getCachedMediaItemsForIdentity({includeSourceAliases:true}))
         : admitAliases ? curationGoogleObservation(url)
           : {items:googlePhotos.getCachedMediaItems({readOnly:true, includeUnavailable:true}), possibleGoogleAlias:false};
     return {jsonPath, collections:curatedCollections, state:screensaverState, normalizeFeeds:normalizeLocalFeeds,

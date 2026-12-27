@@ -38,12 +38,17 @@ same-URL observations are the same photo or account.
 ## Local rating and favourite source checks
 
 For ordinary local rating and favourite edits, Lumina refuses a recognized
-matching Google source address observed in its bounded cache. Reference
-preparation and broken-image recovery use separate checks and may miss some
-normalized addresses. If the cache is absent, unreadable, ambiguous or over
-8 MiB, local editing may still be allowed; leave uncertain sources unchanged.
-The check does not contact Google, prove identity or coordinate independent
-writers.
+matching Google source address observed in its bounded cache. If that cache is
+absent, unreadable, ambiguous or over 8 MiB, local editing may still be allowed;
+leave uncertain sources unchanged.
+
+New reference preparation and broken-image recovery separately check retained
+raw aliases and the projected Google base address. A recognized match blocks
+the local action, and an unreadable cache makes those checks unavailable.
+Existing-only lookup remains available without the cache and never assigns a
+reference. This identity observation is non-deduplicating but does not use the
+8 MiB or duplicate-key gate used by ordinary edits. None of these checks
+contacts Google, proves identity or coordinates independent writers.
 
 ## Private notes
 
