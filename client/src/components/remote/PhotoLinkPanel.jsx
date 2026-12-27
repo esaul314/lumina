@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { requestJson } from '../../api/jsonClient.js';
+import { readLocalPreview } from '../../api/photoPreview.js';
 import { localReferenceRestartMessage } from '../../state/manualFeedSummary.js';
-import { applyPhotoLinkList, changePhotoLinkDraft, changePhotoLinkReview, createPhotoLinkId, dismissPhotoLinkUncertainty, photoLinkBusy, photoLinkUncertain } from '../../state/permanentGallery.js';
+import { applyPhotoLinkList, changePhotoLinkDraft, changePhotoLinkReview, createPhotoLinkId, dismissPhotoLinkUncertainty, photoLinkBusy, photoLinkPreviewSources, photoLinkUncertain } from '../../state/permanentGallery.js';
 
 const base = '/api/admin/photo-links', manual = '/api/admin/manual-feeds';
 const localReferenceFailure = error => error?.status === 503 && error?.payload?.code === 'local-reference-restart-required'
@@ -27,10 +28,65 @@ const validPreview = data => data?.capability === 'photo-link-preview-v1' && dat
 const preparedReference = data => data?.capability === 'local-selection-v1' && reference(data.reference,'local')
   && token(data.sourceExpected) ? {reference:data.reference,sourceExpected:data.sourceExpected} : null;
 
+const LOCAL_PREVIEW_TIMEOUT = 15000;
+
+function SelectedPreview({label, src, loading=false}) {
+  const [failed,setFailed]=useState(false);
+  const message=loading ? `Loading ${label.toLowerCase()} preview…` : !src || failed ? `${label} preview unavailable.` : '';
+  return <div><strong>{label}</strong><div className="gallery-media">
+    {src && !failed && !loading && <img src={src} alt={`Selected ${label.toLowerCase()} preview`} referrerPolicy="no-referrer"
+      onError={()=>setFailed(true)} />}
+    <span role="status">{message}</span>
+  </div></div>;
+}
+
+function LocalSelectedPreview({src}) {
+  const [view,setView]=useState({url:null,loading:Boolean(src)});
+  useEffect(()=>{
+    if(!src) return undefined;
+    let active=true, objectUrl=null;
+    const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),LOCAL_PREVIEW_TIMEOUT);
+    readLocalPreview(src,controller.signal).then(blob=>{
+      if(!active) return;
+      objectUrl=URL.createObjectURL(blob);setView({url:objectUrl,loading:false});
+    }).catch(()=>{controller.abort();if(active)setView({url:null,loading:false});})
+      .finally(()=>clearTimeout(timeout));
+    return ()=>{active=false;clearTimeout(timeout);controller.abort();if(objectUrl)URL.revokeObjectURL(objectUrl);};
+  },[src]);
+  return <SelectedPreview label="Local" src={view.url} loading={view.loading} />;
+}
+
+function PhotoLinkReview({preview, draft, approved, onApproval, onSave}) {
+  // ponytail: the comparison resets whenever this review is left; no images load by default.
+  const [visible,setVisible]=useState(false), sources=photoLinkPreviewSources(draft,globalThis.location?.origin);
+  return <section aria-label="Review photo link">
+    <p>Current local record: {preview.descriptions.local.title} · {preview.descriptions.local.pool}. Current Google record: {preview.descriptions.google.title}.</p>
+    <p>These labels may have changed since selection and do not prove that the photos are the same. Review the source photos before confirming.</p>
+    <p>Showing previews loads images now, which may differ from your earlier selections. Your browser contacts the local source, which can see your IP address, requested URL and browser origin. Cookies, HTTP authentication and referrers are omitted; redirects are refused. The Google preview is made only from a locally cached JPEG and does not contact Google.</p>
+    <button type="button" aria-expanded={visible} onClick={()=>setVisible(value=>!value)}>{visible?'Hide selected previews':'Show selected previews'}</button>
+    {visible && <div className="gallery-link-previews">
+      <LocalSelectedPreview key={sources.local ?? 'unavailable'} src={sources.local} />
+      <SelectedPreview label="Google" src={sources.google} />
+    </div>}
+    <label><input type="checkbox" checked={approved} onChange={event=>onApproval(event.target.checked)} /> I identify these observations as the same photo</label>
+    <button type="button" disabled={!approved} onClick={onSave}>Save link</button>
+  </section>;
+}
+
 export default function PhotoLinkPanel({session, pending}) {
-  const [state,setState]=session, [page,setPage]=useState(0), listHeading=useRef(null);
+  const [state,setState]=session, [page,setPage]=useState(0), [disclosureEpoch,setDisclosureEpoch]=useState(0), listHeading=useRef(null), disclosure=useRef(null);
   const {draft,phase,prepared,preview,links,notice}=state;
   const busy=photoLinkBusy(state), uncertain=photoLinkUncertain(state);
+  useEffect(()=>{
+    const element=disclosure.current;
+    if(!element) return undefined;
+    // ponytail: a single native observer catches close/reopen even in one task.
+    const observer=new MutationObserver(records=>{
+      if(records.some(record=>record.oldValue!==null)) setDisclosureEpoch(value=>value+1);
+    });
+    observer.observe(element,{attributes:true,attributeFilter:['open'],attributeOldValue:true});
+    return ()=>observer.disconnect();
+  },[]);
   useEffect(()=>{if(notice==='Link removed.')listHeading.current?.focus();},[notice]);
   // ponytail: commit discrete choices before another action can use their old render.
   const applyImmediately = update => {if(!pending.current)flushSync(()=>setState(update));};
@@ -135,7 +191,7 @@ export default function PhotoLinkPanel({session, pending}) {
   const changeReview = action => applyImmediately(old=>changePhotoLinkReview(old,action,pending.current));
   const currentPage=Math.min(page,Math.max(0,Math.ceil((links?.length ?? 0)/20)-1));
   const visible=links?.slice(currentPage*20,currentPage*20+20) ?? [];
-  return <details className="gallery-photo-links">
+  return <details className="gallery-photo-links" ref={disclosure}>
     <summary>Photo links</summary>
     <p>Choose one local and one retained Google observation in their inspectors. A link is your assertion, not proof of identity. It does not copy notes or ratings, protect media from cleanup, or confirm provider access.</p>
     <p>Local: {draft.local ? `${draft.local.title} · ${draft.local.pool}` : 'Not selected'}{draft.local && <button type="button" disabled={busy||uncertain} onClick={()=>change({type:'remove',source:'local'})}>Remove local choice</button>}</p>
@@ -143,13 +199,9 @@ export default function PhotoLinkPanel({session, pending}) {
     {draft.local && draft.google && !prepared && !busy && !['save-uncertain','unlink-uncertain'].includes(phase)
       && <button type="button" onClick={checkLocal}>Check local reference</button>}
     {phase==='needs-local' && <p>A reference may be added to the local photo even if you never save the link. Ambiguous or unsupported photos are refused. <button type="button" onClick={prepareLocal}>Prepare local reference</button></p>}
-    {prepared && draft.google && !preview && !busy && !uncertain && <button type="button" onClick={review}>Review pair</button>}
-    {preview && phase==='ready' && <section aria-label="Review photo link">
-      <p>Current local record: {preview.descriptions.local.title} · {preview.descriptions.local.pool}. Current Google record: {preview.descriptions.google.title}.</p>
-      <p>These labels may have changed since selection and do not prove that the photos are the same. Review the source photos before confirming.</p>
-      <label><input type="checkbox" checked={state.approved} onChange={event=>{const approved=event.target.checked;applyImmediately(old=>old.phase==='ready'?{...old,approved}:old);}} /> I identify these observations as the same photo</label>
-      <button type="button" disabled={!state.approved} onClick={save}>Save link</button>
-    </section>}
+    {prepared && draft.google && !uncertain && <button type="button" aria-disabled={busy} onClick={review}>Review pair</button>}
+    {preview && phase==='ready' && <PhotoLinkReview key={disclosureEpoch} preview={preview} draft={draft} approved={state.approved}
+      onApproval={approved=>applyImmediately(old=>old.phase==='ready'?{...old,approved}:old)} onSave={save} />}
     {notice && <p role={uncertain?'alert':'status'}>{notice}</p>}
     {phase==='save-uncertain' && state.attempt && <button type="button" onClick={()=>sendAttempt(state.attempt,true)}>Retry identical save</button>}
     {uncertain && <button type="button" disabled={busy} onClick={dismiss}>Dismiss uncertainty after review</button>}

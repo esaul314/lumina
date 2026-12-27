@@ -227,6 +227,36 @@ export const updatePhotoLinkDraft = (draft, action) => {
     notice:`${source === 'local' ? 'Local' : 'Google'} observation selected for review; no link saved.`} : unchanged();
 };
 
+// ponytail: preview only explicit external images or the existing cache-only Google thumbnail.
+/** @param {unknown} value @param {unknown} origin @returns {string|null} */
+const externalPhotoLinkPreview = (value, origin) => {
+  if (typeof value !== 'string' || typeof origin !== 'string' || value.length > 8192
+    || !/^https?:\/\//i.test(value) || /[\s\\]/u.test(value)
+    || Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) return null;
+  try {
+    const current = new URL(origin);
+    if (!['http:', 'https:'].includes(current.protocol) || current.origin !== origin) return null;
+    /** @param {string} candidate */
+    const allowed = candidate => {
+      const url = new URL(candidate);
+      return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password
+        && url.origin !== current.origin && !/^\/api(?:\/|$)/i.test(decodeURIComponent(url.pathname));
+    };
+    const preview = galleryThumbnailUrl(value);
+    return allowed(value) && allowed(preview) ? preview : null;
+  } catch { return null; }
+};
+
+/** Selected images are observations, not identity. This function performs no I/O.
+ * @param {PhotoLinkDraft|null|undefined} draft @param {unknown} origin */
+export const photoLinkPreviewSources = (draft, origin) => {
+  const url = draft?.google?.url;
+  return {
+    local: externalPhotoLinkPreview(draft?.local?.url, origin),
+    google: typeof url === 'string' && url.length <= 8192 ? localGoogleThumbnailPath(url) : null
+  };
+};
+
 // Generate a version-4 ID with browser-provided secure randomness, including on HTTP origins.
 /** @param {{randomUUID?:()=>string,getRandomValues?:(bytes:Uint8Array)=>Uint8Array}|null|undefined} random @returns {string|null} */
 export const createPhotoLinkId = random => {
