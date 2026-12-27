@@ -5741,6 +5741,10 @@ test('recovery refuses mixed, missing, or ambiguous owner observations', async (
     providerRows=null;
     const unavailable=await saveRecovery(f,initial.value.expected);
     assert.equal(unavailable.ok,false); assert.equal(f.disk().feeds.A[0].isBroken,true);
+    providerRows=[null];
+    const invalid=await saveRecovery(f,initial.value.expected);
+    assert.equal(invalid.ok,false,'an invalid identity row is unavailable, not an empty observation');
+    assert.equal(f.disk().feeds.A[0].isBroken,true);
   }, {raw:recoveryRaw,googleIdentityReader:()=>{if(providerRows===null)throw new Error('unavailable');return providerRows;}});
   await withBadgeFixture(async f => {
     const read=await readRecovery(f); assert.equal(read.value.editable,false);
