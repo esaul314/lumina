@@ -509,8 +509,12 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
       ?? 'Image not on this page');
   const selectedPhoto = inspectorHistory.current === 'open' && result.status === 'ready' && !unavailable ? page?.photos[selected] : undefined;
   const wallhavenPage = selectedPhoto ? galleryWallhavenPageUrl(selectedPhoto.url) : null;
-  const confirmedRecovery = request.recoveryConfirmation && recoverySession[0]?.status === 'saved'
-    && recoverySession[0].url === request.inspectUrl;
+  const savedRecovery = recoverySession[0]?.status === 'saved' && recoverySession[0].url === request.inspectUrl;
+  const confirmedRecovery = request.recoveryConfirmation && savedRecovery;
+  const showRecoveryNotice = !selectedPhoto && !inspectorClosing && result.status !== 'loading' && savedRecovery;
+  const recoveryNotice = !showRecoveryNotice ? '' : confirmedRecovery
+    ? 'Recovery confirmation does not confirm other edits or explain the current page.'
+    : 'Earlier recovery was saved for this photo. This does not confirm any later edits.';
   inspectedUrl.current = selectedPhoto?.url ?? null;
   const refreshCatalog = () => {
     // Do not replace an image navigation, query read or matching preview with an older feed completion.
@@ -528,8 +532,11 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
     // An explicit source-entry intent can originate outside the Gallery.
     const carry = Boolean(intent && active === intent.origin && (recovery || (inGallery && intent.parked && intent.returnTo)));
     const returnTo = carry ? intent.returnTo : inGallery ? active : null;
-    const refresh = () => loadGallery(previous => url ? { inspectUrl: url, expand: undefined, recoveryConfirmation: recovery && url === savedUrl }
-      : { inspectUrl: previous.inspectUrl, expand: previous.expand }, keepInspector,
+    const refresh = () => loadGallery(previous => {
+      const inspectUrl = url || previous.inspectUrl;
+      return { inspectUrl, expand: url ? undefined : previous.expand,
+        recoveryConfirmation: Boolean(recovery && keepInspector && inspectUrl && inspectUrl === savedUrl) };
+    }, keepInspector,
     (!quick && !recovery) || inGallery || keepInspector || carry, carry ? intent.fallbackUrl : openCardOwnsFocus ? openQuickUrl : null, returnTo, Boolean(carry && intent?.parked));
     // Quick-save acknowledgement can otherwise leave a focus gap before loading commits.
     if (quick) flushSync(refresh); else refresh();
@@ -900,6 +907,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
         : selected === -1 && confirmedRecovery ? <div role="status"><p>Recovery saved; this photo is no longer on this page.</p>
           <p>Return to Gallery to review the remaining results. Source availability is not guaranteed.</p></div>
         : <p role="status">This image is not on this page. It may have moved or no longer match. Return to Gallery; your selection and editor drafts are retained.</p>}
+      <span role="status">{recoveryNotice}</span>
       </div>
       <small>Arrow keys browse · Escape returns to photos</small>
     </section></dialog>}

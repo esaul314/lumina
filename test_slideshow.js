@@ -9213,6 +9213,215 @@ const galleryCases = [
       assert.equal(fixture.readPersisted().feeds.ReviewRecovery[0].rating,2);
     } finally {await remote.close();}
   }],
+  ...['filtered','read-error','second-recovery'].map(mode=>[`gallery overlap recovery ${mode}`,async ({page,fixture})=>{
+    fixture.collections.ReviewOverlap=[{...photo('overlap-'+mode),loved:true,rating:1,isBroken:true,title:'Overlap recovery fixture'}];
+    fixture.writePersistedFixture({...fixture.readPersisted(),feeds:fixture.collections});
+    const remote=await page.context().newPage(),width=Number(process.env.LUMINA_RECOVERY_FOCUS_WIDTH||375);
+    assert([320,375].includes(width));await remote.setViewportSize({width,height:850});
+    let releaseCuration=()=>{},curationCommitted=false,recoveryStatus=null,patches=0,allPatches=0;
+    const reads=[], notice='Earlier recovery was saved for this photo. This does not confirm any later edits.';
+    remote.on('request',req=>{if(req.method()==='PATCH' && new URL(req.url()).pathname==='/api/admin/photo-curation') allPatches++;});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library',{exact:true}).selectOption('local:ReviewOverlap');await openGalleryFilters(gallery);
+      if(mode==='second-recovery') await gallery.getByLabel('Saved score',{exact:true}).selectOption('1');
+      else await gallery.getByLabel('Known exclusions',{exact:true}).selectOption('broken');
+      await gallery.getByRole('button',{name:'Open Overlap recovery fixture',exact:true}).click();
+      const expanded=gallery.getByRole('region',{name:'Expanded collection image'}),recovery=expanded.getByRole('region',{name:'Playback recovery'});
+      if(mode==='second-recovery') {
+        await recovery.getByRole('button',{name:'Review recovery'}).click();await expect(recovery).toContainText('Saved score: 1');
+        await recovery.getByRole('button',{name:'Restore selected photo'}).click();
+        await expect(recovery.getByText('Recovery saved; source availability is not guaranteed.',{exact:true})).toBeVisible();
+        assert.equal(fixture.readPersisted().feeds.ReviewOverlap[0].isBroken,false);
+        assert.equal(fixture.readPersisted().feeds.ReviewOverlap[0].rating,1);
+      }
+      const curationGate=new Promise(resolve=>{releaseCuration=resolve;});
+      await remote.route('**/api/admin/photo-curation',async route=>{
+        if(route.request().method()!=='PATCH') return route.continue();
+        const number=++patches,response=await route.fetch();
+        if(number===1){assert.equal(response.status(),200,'curation committed');curationCommitted=true;await curationGate;}
+        if(number===2)recoveryStatus=response.status();
+        await route.fulfill({response}).catch(()=>{});
+      });
+      const editor=expanded.getByRole('region',{name:'Single-image curation'});
+      await editor.locator('summary').first().click();await expect(editor.getByLabel('Saved score',{exact:true})).toBeEnabled();
+      await editor.getByLabel('Saved score',{exact:true}).selectOption('2');await editor.getByRole('button',{name:'Save curation',exact:true}).click();
+      await expect.poll(()=>curationCommitted).toBe(true);assert.equal(fixture.readPersisted().feeds.ReviewOverlap[0].rating,2);
+      await recovery.getByRole('button',{name:mode==='second-recovery'?'Review latest':'Review recovery',exact:true}).click();
+      await expect(recovery).toContainText('Saved score: 2');
+      if(mode==='second-recovery')await recovery.getByLabel('Score when restoring').selectOption('unrated');
+      await remote.route('**/api/admin/permanent-gallery?*',route=>{reads.push(route);});
+      await recovery.getByRole('button',{name:'Restore selected photo'}).click();await expect.poll(()=>reads.length).toBe(1);
+      assert.equal(recoveryStatus,200,'new recovery was confirmed');assert.equal(fixture.readPersisted().feeds.ReviewOverlap[0].isBroken,false);
+      releaseCuration();await expect.poll(()=>reads.length).toBe(2);await reads[0].abort().catch(()=>{});
+      if(mode==='read-error') await reads[1].fulfill({status:503,contentType:'application/json',body:'{}'});
+      else await reads[1].continue();
+      if(mode==='read-error') {
+        await expect(expanded.getByText(notice,{exact:true})).toBeVisible();await expect(expanded.getByRole('alert')).toBeVisible();
+        await remote.unroute('**/api/admin/permanent-gallery?*');await expanded.getByRole('button',{name:'Retry image page'}).click();
+      }
+      await expect(expanded.getByText(notice,{exact:true})).toBeVisible();
+      await expect(expanded.getByText('This image is not on this page.',{exact:false})).toBeVisible();
+      await expect(expanded.getByText('Recovery saved; this photo is no longer on this page.',{exact:true})).toHaveCount(0);
+      assert.equal(fixture.readPersisted().feeds.ReviewOverlap[0].rating,mode==='second-recovery'?null:2);
+      assert.equal(patches,2);assert.equal(allPatches,mode==='second-recovery'?3:2,'only deliberate writes');
+      await remote.waitForTimeout(250);assert.equal(allPatches,mode==='second-recovery'?3:2,'no automatic replay');
+      console.log('RECOVERY_OVERLAP',JSON.stringify({mode,width,patches:allPatches,recoveryStatus,reads:reads.length}));
+    } finally {releaseCuration();await remote.close();}
+  }]),
+  ...['later-curation','recovery-response-second'].map(mode=>[`gallery reviewed ordering ${mode}`,async ({page,fixture})=>{
+    fixture.collections.ReviewOrdering=[{...photo('reviewed-'+mode),loved:true,rating:1,isBroken:true,title:'Reviewed ordering fixture'}];
+    fixture.writePersistedFixture({...fixture.readPersisted(),feeds:fixture.collections});
+    const remote=await page.context().newPage(),width=Number(process.env.LUMINA_RECOVERY_FOCUS_WIDTH||375);
+    assert([320,375].includes(width));await remote.setViewportSize({width,height:850});
+    const releases=[],gates=Array.from({length:2},()=>new Promise(resolve=>releases.push(resolve))),commits=[],reads=[];let patches=0;
+    try {
+      await remote.route('**/api/admin/photo-curation',async route=>{
+        if(route.request().method()!=='PATCH')return route.continue();
+        const number=patches++,response=await route.fetch();commits[number]=response.status();await gates[number];await route.fulfill({response}).catch(()=>{});
+      });
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library',{exact:true}).selectOption('local:ReviewOrdering');await openGalleryFilters(gallery);
+      if(mode==='later-curation')await gallery.getByLabel('Saved score',{exact:true}).selectOption('1');
+      else await gallery.getByLabel('Known exclusions',{exact:true}).selectOption('broken');
+      await gallery.getByRole('button',{name:'Open Reviewed ordering fixture',exact:true}).click();
+      const expanded=gallery.getByRole('region',{name:'Expanded collection image'}),recovery=expanded.getByRole('region',{name:'Playback recovery'});
+      const editor=expanded.getByRole('region',{name:'Single-image curation'});
+      if(mode==='later-curation') {
+        await recovery.getByRole('button',{name:'Review recovery'}).click();await expect(recovery).toContainText('Saved score: 1');
+        await recovery.getByRole('button',{name:'Restore selected photo'}).click();await expect.poll(()=>commits.length).toBe(1);
+        assert.equal(commits[0],200);assert.equal(fixture.readPersisted().feeds.ReviewOrdering[0].isBroken,false);
+        await editor.locator('summary').first().click();await expect(editor.getByLabel('Saved score',{exact:true})).toBeEnabled();
+        const reloaded=remote.waitForResponse(res=>new URL(res.url()).pathname==='/api/admin/photo-curation' && res.request().method()==='GET');
+        await editor.getByRole('button',{name:'Reload saved curation'}).click();assert.equal((await reloaded).status(),200);
+        await expect(editor.getByLabel('Saved score',{exact:true})).toBeEnabled();
+        await editor.getByLabel('Saved score',{exact:true}).selectOption('2');await editor.getByRole('button',{name:'Save curation',exact:true}).click();
+      } else {
+        await editor.locator('summary').first().click();await expect(editor.getByLabel('Saved score',{exact:true})).toBeEnabled();
+        await editor.getByLabel('Saved score',{exact:true}).selectOption('2');await editor.getByRole('button',{name:'Save curation',exact:true}).click();
+        await expect.poll(()=>commits.length).toBe(1);assert.equal(commits[0],200);
+        await recovery.getByRole('button',{name:'Review recovery'}).click();await expect(recovery).toContainText('Saved score: 2');
+        await recovery.getByRole('button',{name:'Restore selected photo'}).click();
+      }
+      await expect.poll(()=>commits.length).toBe(2);assert.deepEqual(commits,[200,200]);
+      assert.equal(fixture.readPersisted().feeds.ReviewOrdering[0].rating,2);assert.equal(fixture.readPersisted().feeds.ReviewOrdering[0].isBroken,false);
+      await remote.route('**/api/admin/permanent-gallery?*',route=>{reads.push(route);});
+      releases[0]();await expect.poll(()=>reads.length).toBe(1);releases[1]();await expect.poll(()=>reads.length).toBe(2);
+      await reads[0].abort().catch(()=>{});await reads[1].continue();
+      await expect(gallery.locator('.permanent-gallery-browser')).toHaveAttribute('aria-busy','false');
+      assert.equal(patches,2,'only the two deliberate writes');
+      console.log('REVIEWED_ORDER',JSON.stringify({mode,commits,patches,reads:reads.length,visible:(await expanded.textContent()).replace(/\s+/g,' ').trim()}));
+      if(mode==='later-curation') {
+        await expect(expanded.getByText('This image is not on this page.',{exact:false})).toBeVisible();
+        await expect(expanded.getByText('Earlier recovery was saved for this photo. This does not confirm any later edits.',{exact:true})).toBeVisible();
+        await expect(expanded.getByText('Recovery saved; this photo is no longer on this page.',{exact:true})).toHaveCount(0);
+      } else await expect(expanded.getByText('Recovery saved; this photo is no longer on this page.',{exact:true})).toBeVisible();
+      await remote.waitForTimeout(250);assert.equal(patches,2,'no automatic replay');
+    } finally {releases.forEach(release=>release());await remote.close();}
+  }]),
+  ['gallery reviewed ordering same-inspector-later-edit',async ({page,fixture})=>{
+    fixture.collections.ReviewOrdering=[{...photo('reviewed-later'),loved:true,rating:1,isBroken:true,title:'Reviewed later edit'}];
+    fixture.writePersistedFixture({...fixture.readPersisted(),feeds:fixture.collections});const remote=await page.context().newPage(),width=Number(process.env.LUMINA_RECOVERY_FOCUS_WIDTH||375);
+    assert([320,375].includes(width));await remote.setViewportSize({width,height:850});let patches=0;
+    remote.on('request',req=>{if(req.method()==='PATCH'&&new URL(req.url()).pathname==='/api/admin/photo-curation')patches++;});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');await gallery.getByLabel('Library',{exact:true}).selectOption('local:ReviewOrdering');await openGalleryFilters(gallery);
+      await gallery.getByLabel('Saved score',{exact:true}).selectOption('1');await gallery.getByRole('button',{name:'Open Reviewed later edit',exact:true}).click();
+      const expanded=gallery.getByRole('region',{name:'Expanded collection image'}),recovery=expanded.getByRole('region',{name:'Playback recovery'});
+      await recovery.getByRole('button',{name:'Review recovery'}).click();await recovery.getByRole('button',{name:'Restore selected photo'}).click();
+      await expect(recovery.getByText('Recovery saved; source availability is not guaranteed.',{exact:true})).toBeVisible();
+      const editor=expanded.getByRole('region',{name:'Single-image curation'});await editor.locator('summary').first().click();
+      await expect(editor.getByLabel('Saved score',{exact:true})).toBeEnabled();await editor.getByLabel('Saved score',{exact:true}).selectOption('2');
+      await editor.getByRole('button',{name:'Save curation',exact:true}).click();
+      await expect(expanded.getByText('This image is not on this page.',{exact:false})).toBeVisible();
+      await expect(expanded.getByText('Earlier recovery was saved for this photo. This does not confirm any later edits.',{exact:true})).toBeVisible();
+      await expect(expanded.getByText('Recovery saved; this photo is no longer on this page.',{exact:true})).toHaveCount(0);
+      assert.equal(fixture.readPersisted().feeds.ReviewOrdering[0].rating,2);assert.equal(patches,2);
+    } finally {await remote.close();}
+  }],
+  ['gallery reviewed ordering different-photo',async ({page,fixture})=>{
+    fixture.collections.ReviewOrdering=[{...photo('reviewed-first'),loved:true,rating:1,isBroken:true,title:'Recovered first'},
+      {...photo('reviewed-second'),loved:true,rating:1,isBroken:true,title:'Different target'}];
+    fixture.writePersistedFixture({...fixture.readPersisted(),feeds:fixture.collections});const remote=await page.context().newPage(),width=Number(process.env.LUMINA_RECOVERY_FOCUS_WIDTH||375);
+    assert([320,375].includes(width));await remote.setViewportSize({width,height:850});let patches=0;
+    remote.on('request',req=>{if(req.method()==='PATCH'&&new URL(req.url()).pathname==='/api/admin/photo-curation')patches++;});
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');await gallery.getByLabel('Library',{exact:true}).selectOption('local:ReviewOrdering');await openGalleryFilters(gallery);
+      await gallery.getByLabel('Saved score',{exact:true}).selectOption('1');await gallery.getByRole('button',{name:'Open Recovered first',exact:true}).click();
+      const expanded=gallery.getByRole('region',{name:'Expanded collection image'}),recovery=expanded.getByRole('region',{name:'Playback recovery'});
+      await recovery.getByRole('button',{name:'Review recovery'}).click();await recovery.getByRole('button',{name:'Restore selected photo'}).click();
+      await expect(recovery.getByText('Recovery saved; source availability is not guaranteed.',{exact:true})).toBeVisible();
+      await expanded.getByRole('button',{name:'Next image',exact:true}).click();await expect(expanded.getByRole('heading',{name:'Different target'})).toBeVisible();
+      const editor=expanded.getByRole('region',{name:'Single-image curation'});await editor.locator('summary').first().click();
+      await expect(editor.getByLabel('Saved score',{exact:true})).toBeEnabled();await editor.getByLabel('Saved score',{exact:true}).selectOption('2');
+      await editor.getByRole('button',{name:'Save curation',exact:true}).click();
+      await expect(expanded.getByText('This image is not on this page.',{exact:false})).toBeVisible();
+      await expect(expanded.getByText('Earlier recovery was saved for this photo. This does not confirm any later edits.',{exact:true})).toHaveCount(0);
+      await expect(expanded.getByText('Recovery saved; this photo is no longer on this page.',{exact:true})).toHaveCount(0);
+      assert.equal(fixture.readPersisted().feeds.ReviewOrdering[1].rating,2);assert.equal(patches,2);
+    } finally {await remote.close();}
+  }],
+  ...['curation-response-first','recovery-read-first','refresh-error'].map(mode=>[`gallery attribution uncertainty ${mode}`,async ({page,fixture})=>{
+    fixture.collections.Attribution=[{...photo('attribution-'+mode),loved:true,rating:1,isBroken:true,title:'Attribution fixture'}];
+    fixture.writePersistedFixture({...fixture.readPersisted(),feeds:fixture.collections});
+    const remote=await page.context().newPage(),width=Number(process.env.LUMINA_RECOVERY_FOCUS_WIDTH||375);assert([320,375].includes(width));await remote.setViewportSize({width,height:850});
+    const releases=[],gates=Array.from({length:2},()=>new Promise(resolve=>releases.push(resolve))),commits=[],reads=[];let patches=0;
+    const caveat='Recovery confirmation does not confirm other edits or explain the current page.';
+    try {
+      await remote.route('**/api/admin/photo-curation',async route=>{
+        if(route.request().method()!=='PATCH')return route.continue();
+        const number=patches++,response=await route.fetch();commits[number]=response.status();await gates[number];
+        if(mode==='recovery-read-first'&&number===1)return route.fulfill({status:503,contentType:'application/json',body:'{}'}).catch(()=>{});
+        await route.fulfill({response}).catch(()=>{});
+      });
+      await remote.goto(fixture.url+'/?mode=remote');await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');await gallery.getByLabel('Library',{exact:true}).selectOption('local:Attribution');await openGalleryFilters(gallery);
+      await gallery.getByLabel('Saved score',{exact:true}).selectOption('1');await gallery.getByRole('button',{name:'Open Attribution fixture',exact:true}).click();
+      const expanded=gallery.getByRole('region',{name:'Expanded collection image'}),recovery=expanded.getByRole('region',{name:'Playback recovery'}),editor=expanded.getByRole('region',{name:'Single-image curation'});
+      await recovery.getByRole('button',{name:'Review recovery'}).click();await expect(recovery).toContainText('Saved score: 1');
+      await recovery.getByRole('button',{name:'Restore selected photo'}).click();await expect.poll(()=>commits.length).toBe(1);assert.equal(commits[0],200);
+      await editor.locator('summary').first().click();await expect(editor.getByLabel('Saved score',{exact:true})).toBeEnabled();
+      const reloaded=remote.waitForResponse(res=>new URL(res.url()).pathname==='/api/admin/photo-curation'&&res.request().method()==='GET');
+      await editor.getByRole('button',{name:'Reload saved curation'}).click();assert.equal((await reloaded).status(),200);await expect(editor.getByLabel('Saved score',{exact:true})).toBeEnabled();
+      await editor.getByLabel('Saved score',{exact:true}).selectOption('2');await editor.getByRole('button',{name:'Save curation',exact:true}).click();
+      await expect.poll(()=>commits.length).toBe(2);assert.deepEqual(commits,[200,200]);
+      assert.equal(fixture.readPersisted().feeds.Attribution[0].rating,2);assert.equal(fixture.readPersisted().feeds.Attribution[0].isBroken,false);
+      await remote.route('**/api/admin/permanent-gallery?*',route=>{reads.push(route);});
+      if(mode==='recovery-read-first') {
+        releases[0]();await expect.poll(()=>reads.length).toBe(1);await reads[0].continue();
+      } else {
+        releases[1]();await expect.poll(()=>reads.length).toBe(1);releases[0]();await expect.poll(()=>reads.length).toBe(2);await reads[0].abort().catch(()=>{});
+        if(mode==='refresh-error')await reads[1].fulfill({status:503,contentType:'application/json',body:'{}'});else await reads[1].continue();
+      }
+      await expect(gallery.locator('.permanent-gallery-browser')).toHaveAttribute('aria-busy','false');
+      if(mode==='refresh-error') await expect(expanded.getByText('Recovery saved; the image page could not be refreshed.',{exact:true})).toBeVisible();
+      else await expect(expanded.getByText('Recovery saved; this photo is no longer on this page.',{exact:true})).toBeVisible();
+      console.log('ATTRIBUTION_RESULT',JSON.stringify({mode,width,commits,patches,reads:reads.length,visible:(await expanded.textContent()).replace(/\s+/g,' ').trim()}));
+      await expect(expanded.getByText(caveat,{exact:true})).toBeVisible();
+      if(mode==='recovery-read-first') {
+        const lost=remote.waitForResponse(res=>new URL(res.url()).pathname==='/api/admin/photo-curation'&&res.request().method()==='PATCH'&&res.status()===503);
+        releases[1]();await lost;await expect(expanded.getByText(caveat,{exact:true})).toBeVisible();
+        await remote.unroute('**/api/admin/permanent-gallery?*');
+        await expanded.getByRole('button',{name:'Back to Gallery',exact:true}).click();
+        await gallery.getByLabel('Saved score',{exact:true}).selectOption('any');
+        await gallery.getByRole('button',{name:'Open Attribution fixture',exact:true}).click();
+        const retained=gallery.getByRole('region',{name:'Expanded collection image'}).getByRole('region',{name:'Single-image curation'});
+        await expect(retained.getByText('Curation not confirmed',{exact:true})).toBeVisible();
+        await expect(retained.getByLabel('Saved score',{exact:true})).toHaveValue('2');
+      }
+      if(mode==='refresh-error') {
+        await remote.unroute('**/api/admin/permanent-gallery?*');await expanded.getByRole('button',{name:'Retry image page'}).click();
+        await expect(expanded.getByText('Recovery saved; this photo is no longer on this page.',{exact:true})).toBeVisible();await expect(expanded.getByText(caveat,{exact:true})).toBeVisible();
+      }
+      await remote.waitForTimeout(250);assert.equal(patches,2,'only deliberate writes, no replay');
+    } finally {releases.forEach(release=>release());await remote.close();}
+  }]),
   ['gallery retains confirmed recovery when refreshing results fails', async ({page,fixture}) => {
     fixture.collections.ReviewRecovery=[{...photo('recovery-read-error'),loved:true,rating:1,isBroken:true,title:'Read error recovery'}];
     fixture.writePersistedFixture({...fixture.readPersisted(),feeds:fixture.collections});
