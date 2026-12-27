@@ -61,13 +61,27 @@ labels and explicitly confirm the pair. Preparing a missing local reference is
 a separate explicit action and may persist an ID even if no link is saved.
 During pair review, **Show selected previews** optionally loads images from the
 selected addresses or local cache. The images can differ from what you saw before
-and do not prove identity. Your browser contacts the local image source, which can
-see your IP address, requested URL and browser origin. The request omits cookies,
-HTTP authentication and referrers, refuses redirects and requires a supported
+and do not prove identity. Your browser contacts the local image source or a
+derived thumbnail host, which can see your IP address, requested URL and
+browser origin. Wallhaven or Unsplash addresses may use thumbnail variants. The
+request omits cookies, HTTP authentication and referrers, refuses redirects and
+requires a supported
 cross-origin image no larger than 2 MiB; some sources will therefore be unavailable.
 The Google preview is made only from a locally cached JPEG; it does not fetch a
-replacement from Google if the cached image is unavailable. Closing Photo links or leaving the review hides the
-previews; showing them does not save or change the link.
+replacement from Google if the cached image is unavailable. Closing Photo links
+or leaving the review hides the previews; a request already sent may still reach
+its source. Showing them does not save or change the link.
+
+For an existing link, **Show saved links** and **Review saved pair** explicitly
+read its current source records and send supported preview addresses to your
+browser. **Show linked previews** is a separate action, subject to the same
+local-source disclosure and cache-only Google limits above. A detected source
+change, ambiguity or unavailability, or a changed link list, prevents that
+review; refresh the list and check the source status. Refreshing the list or
+checking any saved-link source status closes saved-pair previews. Closing the
+review also hides them. These are point-in-time observations and can change
+afterward; they do not prove that
+image bytes or accounts match. Previewing does not change the link or metadata.
 
 A link is your assertion, not proof that the photos or accounts are identical.
 It does not copy, merge, delete or split notes or ratings, change existing shared

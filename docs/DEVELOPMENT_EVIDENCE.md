@@ -66,8 +66,14 @@ authentication, no writes and reset on disclosure close or a new review. `compar
 `compare-hold` exercise unavailable thumbnails, refused sources, real browser
 CORS and redirect handling, a no-length oversized stream and cancellation.
 `review-focus` checks a held pair review and `origin-check` checks the fixture's
-foreign-origin guard. `node --test client/photoLinkPreview.test.js` checks the
-bounded reader and cancellation directly. The synthetic fixture does not verify
+foreign-origin guard. `saved-preview` checks the separate saved-link read and
+explicit image display, source-change refusal, narrow layout, list/status
+invalidation and late decoded responses after cancellation, including while a
+newer review is pending. Both `compare` and `saved-preview` force a disclosure
+close/reopen and stale Show click in one synchronous commit; neither should
+start a local read or create a Google thumbnail. These synthetic origins do not
+prove real source availability. `node --test client/photoLinkPreview.test.js` checks the bounded
+reader and cancellation directly. The synthetic fixture does not verify
 real provider access or photo identity; use the network-isolated runner as well.
 The restart-required link probe checks both preparation and an explicit recheck,
 retaining the draft without displaying raw server errors or replaying a write.

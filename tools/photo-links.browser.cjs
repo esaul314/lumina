@@ -1,4 +1,4 @@
-/* global __dirname, process, URL, console, document, Node, Buffer, fetch */
+/* global __dirname, process, URL, console, document, window, Node, Buffer, fetch, MutationObserver */
 // Synthetic Gallery interaction; no real provider, user files or display.
 const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),os=require('node:os'),path=require('node:path');
 const {createRequire}=require('node:module'),{pathToFileURL}=require('node:url'),{randomUUID}=require('node:crypto');
@@ -7,7 +7,8 @@ const {galleryPageRequest,projectPermanentGallery}=require('../server/domain/per
 const client=path.resolve(__dirname,'../client'),clientRequire=createRequire(path.join(client,'package.json'));
 const localId='00000000-0000-4000-8000-000000000101',googleId='synthetic-google-'+ 'x'.repeat(300);
 const shared='/api/google-photos/media/'+googleId+'?w=2560&h=1440';
-const comparisonProbe=['compare','compare-missing','compare-redirect','compare-large','compare-hold','compare-unsupported','compare-cors','review-focus'].includes(process.env.LUMINA_LINK_RACE_PROBE);
+const comparisonProbe=['compare','compare-missing','compare-redirect','compare-large','compare-hold','compare-unsupported','compare-cors','review-focus','saved-preview'].includes(process.env.LUMINA_LINK_RACE_PROBE);
+const savedPreviewProbe=process.env.LUMINA_LINK_RACE_PROBE==='saved-preview';
 let localUrl=shared;
 const localPng=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNw6TjzHwAFRAKYH64YhwAAAABJRU5ErkJggg==','base64');
 const collections={A:[{url:localUrl,title:'Local fixture',loved:true,localReferenceId:localId}]};
@@ -15,6 +16,9 @@ const googlePhotos=[{id:googleId,url:shared,title:'Google fixture',source:'googl
 const hex=letter=>letter.repeat(64);
 let restartRequired=false, holdRestart=false, releaseRestart=null, prepared=false, links=[], requests=[], saveCount=0, deleteCount=0, loseAcknowledgement=false, loseUnlinkAcknowledgement=false, losePrepareAcknowledgement=false, mismatchPreview=false, sourceStatus='needs-review', failStatus=false, failList=false, holdList=false, releaseList=null, revision=null;
 const savedAttempts=new Map();
+let holdSavedReview=false,releaseSavedReview=null,savedReviewChanged=false;
+const heldSavedReviews=[];
+if(savedPreviewProbe) {revision=randomUUID();links=[{id:'00000000-0000-4000-8000-000000000202',local:{source:'local',id:localId},google:{source:'google',id:googleId}}];}
 let loseDuplicateAcknowledgement=process.env.LUMINA_LINK_RACE_PROBE==='duplicate-retry';
 let vite,browser,dir,imageServer,imageOrigin,holdStatus=false,releaseStatus=null,holdPreview=false,releasePreview=null,releaseLocal=null,localImageRequests=0,redirectTargetHits=0,failGoogleThumbnail=process.env.LUMINA_LINK_RACE_PROBE==='compare-missing';
 const localFetches=[],localResponses=[];
@@ -26,6 +30,8 @@ const localFetches=[],localResponses=[];
   fs.writeFileSync(path.join(dir,'index.html'),'<div id="root"></div><script type="module" src="/fixture.jsx"></script>');
   fs.writeFileSync(path.join(dir,'fixture.jsx'),`import React,{useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
+import {flushSync} from 'react-dom';
+globalThis.__fixtureFlushSync=flushSync;
 import PermanentGallery from '/@fs/${component}';
 import {emptyPhotoLinkSession} from '/@fs/${stateModule}';
 function Fixture(){const comments=useState([]),curation=useState([]),recovery=useState(null),pending=useRef(false),links=useState(emptyPhotoLinkSession),linkPending=useRef(false),[show,setShow]=useState(true);
@@ -133,6 +139,12 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
           status=201;result={capability:'photo-link-save-v1',id:body.link.id,status:'created',revision};
         }
       }
+    } else if(url.pathname.startsWith('/api/admin/photo-links/') && url.pathname.endsWith('/review') && method==='POST') {
+      if(holdSavedReview){holdSavedReview=false;await new Promise(resolve=>{releaseSavedReview=resolve;heldSavedReviews.push(resolve);});releaseSavedReview=null;}
+      const id=url.pathname.split('/').at(-2),item=links.find(link=>link.id===id);
+      if(!item || body.expected!==revision || savedReviewChanged){status=409;result={code:'source-changed',error:'PRIVATE-SYNTHETIC-ERROR'};}
+      else result={capability:'photo-link-saved-review-v1',id,status:'ready',
+        descriptions:{local:{title:'Local fixture',pool:'A'},google:{title:'Google fixture'}},previews:{local:localUrl,google:shared}};
     } else if(url.pathname.startsWith('/api/admin/photo-links/') && url.pathname.endsWith('/status') && method==='GET') {
       if(holdStatus){holdStatus=false;await new Promise(resolve=>{releaseStatus=resolve;});releaseStatus=null;}
       if(failStatus){status=503;result={error:'Synthetic source status unavailable'};}
@@ -150,10 +162,11 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
     } else {status=503;result={error:'Synthetic endpoint unavailable'};}
     await route.fulfill({status,contentType:'application/json',body:JSON.stringify(result)});
   });
-  const page=await context.newPage(), errors=[], duplicateKeyWarnings=[];
+  const page=await context.newPage(), errors=[], duplicateKeyWarnings=[], thumbnailAttempts=[];
+  page.on('request',request=>{if(request.url().startsWith(origin+'/api/google-photos/thumbnail/'))thumbnailAttempts.push(request.url());});
   if(comparisonProbe) await page.addInitScript(({source})=>{
     const created=URL.createObjectURL.bind(URL),revoked=URL.revokeObjectURL.bind(URL),originalFetch=globalThis.fetch;
-    globalThis.__previewObjects={created:[],revoked:[],aborts:0,localFetchAttempts:0,fetchAttempts:[]};
+    globalThis.__previewObjects={created:[],revoked:[],aborts:0,localFetchAttempts:0,fetchAttempts:[],ignoreSavedReviewAbort:false,lateSavedReviewResponses:0};
     URL.createObjectURL=value=>{const url=created(value);globalThis.__previewObjects.created.push(url);return url;};
     URL.revokeObjectURL=url=>{globalThis.__previewObjects.revoked.push(url);return revoked(url);};
     globalThis.fetch=(input,options)=>{
@@ -163,6 +176,14 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
       if(input===source) {
         globalThis.__previewObjects.localFetchAttempts++;
         if(options?.signal) options.signal.addEventListener('abort',()=>{globalThis.__previewObjects.aborts++;},{once:true});
+      }
+      if(globalThis.__previewObjects.ignoreSavedReviewAbort && target.endsWith('/review')) {
+        const unabortable={...options};delete unabortable.signal;
+        return originalFetch(input,unabortable).then(response=>{
+          const read=response.json.bind(response);
+          response.json=async()=>{const data=await read();globalThis.__previewObjects.lateSavedReviewResponses++;return data;};
+          return response;
+        });
       }
       return originalFetch(input,options);
     };
@@ -194,6 +215,141 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
   }
   await page.getByRole('button',{name:'Gallery',exact:true}).click();
   const gallery=page.locator('.permanent-gallery');
+  if(savedPreviewProbe) {
+    const panel=gallery.locator('.gallery-photo-links');await panel.locator('summary').click();
+    await panel.getByRole('button',{name:'Show saved links',exact:true}).click();
+    const row=panel.getByRole('listitem').first();
+    const toggle=row.getByRole('button',{name:'Review saved pair',exact:true});
+    await expect(toggle).toBeVisible();
+    const reviews=()=>requests.filter(item=>item.path.endsWith('/review') && item.method==='POST');
+    const thumbs=()=>requests.filter(item=>item.path.startsWith('/api/google-photos/thumbnail/'));
+    const before={local:localFetches.length,thumb:thumbs().length};
+    assert.equal(reviews().length,0,'listing does not request a saved-pair review');
+    await toggle.focus();await page.keyboard.press('Enter');
+    const review=row.getByRole('region',{name:'Saved link source preview'});
+    await expect(review).toContainText('Current local record: Local fixture · A. Current Google record: Google fixture.');
+    await expect(row.getByRole('button',{name:'Close saved pair review',exact:true})).toBeFocused();
+    assert.equal(reviews().length,1);assert.equal(reviews()[0].body.expected,revision);
+    assert.deepEqual({local:localFetches.length,thumb:thumbs().length},before,'review does not load images');
+    const show=review.getByRole('button',{name:'Show linked previews',exact:true});
+    for(const button of [row.getByRole('button',{name:'Close saved pair review',exact:true}),show]) {
+      const box=await button.boundingBox();assert.ok(box && box.width>=44 && box.height>=44,'review controls have 44px targets');
+    }
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),true,'review has no horizontal overflow');
+    await show.focus();await page.keyboard.press('Enter');
+    await expect(review.getByAltText('Linked local preview')).toBeVisible();
+    const googlePreview=review.getByAltText('Linked google preview');
+    await expect(googlePreview).toBeVisible();
+    await expect(googlePreview).toHaveAttribute('src','/api/google-photos/thumbnail/'+googleId);
+    await expect.poll(()=>googlePreview.evaluate(image=>image.complete && image.naturalWidth>0)).toBe(true);
+    assert.deepEqual(localFetches.at(-1),{hasCookie:false,hasAuthorization:false});
+    assert.equal(saveCount,0);assert.equal(deleteCount,0);
+    assert.equal(requests.filter(item=>item.path.startsWith('/api/google-photos/media/')).length,0,'preview never calls provider media');
+    const readsBeforeClose=localFetches.length;
+    await row.evaluate(element=>{
+      const buttons=Array.from(element.querySelectorAll('button'));
+      const close=buttons.find(button=>button.textContent.trim()==='Close saved pair review');
+      const hide=buttons.find(button=>button.textContent.trim()==='Hide linked previews');
+      if(!close || !hide) throw new Error('close/hide race controls missing');
+      close.click();hide.click();
+    });
+    await expect(review).toHaveCount(0);
+    await row.getByRole('button',{name:'Review saved pair',exact:true}).click();
+    await expect(review).toContainText('Current local record: Local fixture · A. Current Google record: Google fixture.');
+    await expect(show).toBeVisible();
+    await expect(review.getByAltText('Linked local preview')).toHaveCount(0);
+    await expect(review.getByAltText('Linked google preview')).toHaveCount(0);
+    assert.equal(localFetches.length,readsBeforeClose,'reopening after same-tick close/hide requires fresh image consent');
+    await show.click();
+    await expect(review.getByAltText('Linked local preview')).toBeVisible();
+    const readsBeforeImmediateReopen=localFetches.length;
+    await row.evaluate(element=>{
+      const buttons=Array.from(element.querySelectorAll('button'));
+      const close=buttons.find(button=>button.textContent.trim()==='Close saved pair review');
+      const hide=buttons.find(button=>button.textContent.trim()==='Hide linked previews');
+      if(!close || !hide) throw new Error('close/reopen/hide race controls missing');
+      close.click();close.click();hide.click();
+    });
+    await expect(review).toContainText('Current local record: Local fixture · A. Current Google record: Google fixture.');
+    await expect(show).toBeVisible();
+    await expect(review.getByAltText('Linked local preview')).toHaveCount(0);
+    await expect(review.getByAltText('Linked google preview')).toHaveCount(0);
+    assert.equal(localFetches.length,readsBeforeImmediateReopen,'a stale click cannot opt in to a same-task reopened review');
+    const attemptsBeforeDisclosure=await page.evaluate(()=>globalThis.__previewObjects.localFetchAttempts);
+    const thumbnailsBeforeDisclosure=thumbnailAttempts.length;
+    const transientSavedThumbnails=await panel.evaluate(element=>{
+      const show=Array.from(element.querySelectorAll('button')).find(button=>button.textContent.trim()==='Show linked previews');
+      if(!show) throw new Error('disclosure/show race control missing');
+      const audit=new MutationObserver(()=>{});audit.observe(element,{childList:true,subtree:true});
+      globalThis.__fixtureFlushSync(()=>{element.open=false;element.open=true;show.click();});
+      const added=audit.takeRecords().flatMap(record=>Array.from(record.addedNodes));audit.disconnect();
+      return added.flatMap(node=>node.nodeType===Node.ELEMENT_NODE?[node,...node.querySelectorAll('img')]:[])
+        .filter(node=>node.tagName==='IMG' && (node.getAttribute('src')||'').startsWith('/api/google-photos/thumbnail/')).length;
+    });
+    await expect(review).toHaveCount(0);await page.waitForTimeout(150);
+    assert.equal(transientSavedThumbnails,0,'a stale saved Show click cannot create a Google thumbnail');
+    assert.equal(thumbnailAttempts.length,thumbnailsBeforeDisclosure,'a stale saved Show click cannot request a Google thumbnail');
+    assert.equal(await page.evaluate(()=>globalThis.__previewObjects.localFetchAttempts),attemptsBeforeDisclosure,
+      'a close/reopen disclosure cannot make an old Show click load an image');
+    const listControl=panel.getByRole('button',{name:'Show saved links',exact:true});
+    await listControl.click();await expect(review).toHaveCount(0);
+    await row.getByRole('button',{name:'Review saved pair',exact:true}).click();
+    await expect(review).toContainText('Current local record: Local fixture · A. Current Google record: Google fixture.');
+    const readsBeforeStatus=localFetches.length;
+    await row.evaluate(element=>{
+      const buttons=Array.from(element.querySelectorAll('button'));
+      const status=buttons.find(button=>button.textContent.trim()==='Check source status');
+      const showPreview=buttons.find(button=>button.textContent.trim()==='Show linked previews');
+      status.click();showPreview.click();
+    });
+    await expect(row.getByText(/Needs review: a source changed or is unavailable/)).toBeVisible();
+    await expect(review).toHaveCount(0);assert.equal(localFetches.length,readsBeforeStatus,'same-tick stale preview sends no local read');
+    await page.evaluate(()=>{globalThis.__previewObjects.ignoreSavedReviewAbort=true;});
+    holdSavedReview=true;await row.getByRole('button',{name:'Review saved pair',exact:true}).click();
+    await expect.poll(()=>typeof releaseSavedReview==='function').toBe(true);
+    const listReads=()=>requests.filter(item=>item.path==='/api/admin/photo-links' && item.method==='GET').length;
+    const priorListReads=listReads();
+    await expect(listControl).toHaveAttribute('aria-disabled','true');
+    await listControl.evaluate(button=>button.click());assert.equal(listReads(),priorListReads,'a held review blocks overlapping list reads');
+    await gallery.getByRole('button',{name:'Open Local fixture',exact:true}).click();
+    await expect(page.getByRole('button',{name:'Use this observation for a link',exact:true})).toBeDisabled();
+    await page.getByRole('button',{name:'Back to Gallery',exact:true}).click();
+    await row.getByRole('button',{name:'Close saved pair review',exact:true}).click();
+    await expect(listControl).toHaveAttribute('aria-disabled','false');
+    const releaseOld=releaseSavedReview;holdSavedReview=true;
+    await row.getByRole('button',{name:'Review saved pair',exact:true}).click();
+    await expect.poll(()=>typeof releaseSavedReview==='function' && releaseSavedReview!==releaseOld).toBe(true);
+    const releaseNew=releaseSavedReview;releaseOld();
+    await expect.poll(()=>page.evaluate(()=>globalThis.__previewObjects.lateSavedReviewResponses)).toBe(1);
+    await page.waitForTimeout(250);await expect(review).toContainText('Checking current source records');
+    await expect(listControl).toHaveAttribute('aria-disabled','true');
+    await listControl.evaluate(button=>button.click());assert.equal(listReads(),priorListReads,'an old reply cannot release a newer review');
+    releaseNew();await expect.poll(()=>page.evaluate(()=>globalThis.__previewObjects.lateSavedReviewResponses)).toBe(2);
+    await expect(review).toContainText('Current local record: Local fixture · A. Current Google record: Google fixture.');
+    await row.getByRole('button',{name:'Close saved pair review',exact:true}).click();
+    savedReviewChanged=true;await row.getByRole('button',{name:'Review saved pair',exact:true}).click();
+    await expect(row.getByText(/could not be reviewed/i)).toBeVisible();
+    await expect(row).not.toContainText('PRIVATE-SYNTHETIC-ERROR');
+    await row.getByRole('button',{name:'Close saved pair review',exact:true}).click();
+    savedReviewChanged=false;holdSavedReview=true;
+    await row.getByRole('button',{name:'Review saved pair',exact:true}).click();
+    await expect.poll(()=>typeof releaseSavedReview==='function').toBe(true);
+    await panel.evaluate(element=>{element.open=false;element.open=true;});
+    await expect(row.getByRole('button',{name:'Review saved pair',exact:true})).toBeVisible();
+    releaseSavedReview();await expect.poll(()=>page.evaluate(()=>globalThis.__previewObjects.lateSavedReviewResponses)).toBe(4);
+    await page.waitForTimeout(250);await expect(review).toHaveCount(0);
+    await expect(listControl).toHaveAttribute('aria-disabled','false');
+    holdSavedReview=true;await row.getByRole('button',{name:'Review saved pair',exact:true}).click();
+    await expect.poll(()=>typeof releaseSavedReview==='function').toBe(true);
+    await page.getByRole('button',{name:'Toggle Gallery fixture',exact:true}).click();await expect(gallery).toHaveCount(0);
+    releaseSavedReview();await expect.poll(()=>page.evaluate(()=>globalThis.__previewObjects.lateSavedReviewResponses)).toBe(5);
+    await page.getByRole('button',{name:'Toggle Gallery fixture',exact:true}).click();
+    await page.getByRole('button',{name:'Gallery',exact:true}).click();await gallery.locator('.gallery-photo-links > summary').click();
+    await expect(gallery.getByRole('button',{name:'Show saved links',exact:true})).toHaveAttribute('aria-disabled','false');
+    await gallery.getByRole('button',{name:'Show saved links',exact:true}).click();
+    assert.equal(reviews().length,9,'no automatic review retry');assert.equal(saveCount,0);assert.equal(deleteCount,0);
+    assert.deepEqual(errors,[]);await context.close();console.log('Saved link explicit pair preview and cancellation passed.');return;
+  }
   const toolbar=gallery.locator('.gallery-toolbar');
   await expect(gallery.getByRole('button',{name:'Clear selection',exact:true})).toHaveCount(0);
   for(const name of ['Sort & filters','More options','Photo links']) {
@@ -359,6 +515,23 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
     await expect(review.locator('img')).toHaveCount(0);
     assert.equal(await page.evaluate(()=>globalThis.__previewObjects.localFetchAttempts),localFetchAttemptsBeforeReview,
       'two same-task toggles leave previews closed without starting a local read');
+    if(process.env.LUMINA_LINK_RACE_PROBE==='compare') {
+      const thumbnailsBeforeDisclosure=thumbnailAttempts.length;
+      const transientSelectedThumbnails=await linkDetails.evaluate(element=>{
+        const show=Array.from(element.querySelectorAll('button')).find(button=>button.textContent.trim()==='Show selected previews');
+        if(!show) throw new Error('selected disclosure/show race control missing');
+        const audit=new MutationObserver(()=>{});audit.observe(element,{childList:true,subtree:true});
+        globalThis.__fixtureFlushSync(()=>{element.open=false;element.open=true;show.click();});
+        const added=audit.takeRecords().flatMap(record=>Array.from(record.addedNodes));audit.disconnect();
+        return added.flatMap(node=>node.nodeType===Node.ELEMENT_NODE?[node,...node.querySelectorAll('img')]:[])
+          .filter(node=>node.tagName==='IMG' && (node.getAttribute('src')||'').startsWith('/api/google-photos/thumbnail/')).length;
+      });
+      await expect(review.getByRole('button',{name:'Show selected previews',exact:true})).toBeVisible();await page.waitForTimeout(150);
+      assert.equal(transientSelectedThumbnails,0,'a stale selected Show click cannot create a Google thumbnail');
+      assert.equal(thumbnailAttempts.length,thumbnailsBeforeDisclosure,'a stale selected Show click cannot request a Google thumbnail');
+      assert.equal(await page.evaluate(()=>globalThis.__previewObjects.localFetchAttempts),localFetchAttemptsBeforeReview,
+        'a close/reopen disclosure cannot make an old selected Show click load an image');
+    }
     await show.focus();await page.keyboard.press('Enter');
     await expect(review.getByRole('button',{name:'Hide selected previews',exact:true})).toBeFocused();
     if(noLocalFetch) {
@@ -645,6 +818,7 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
   if(releaseList)releaseList();
   if(releaseStatus)releaseStatus();
   if(releasePreview)releasePreview();
+  heldSavedReviews.forEach(release=>release());
   if(releaseLocal)releaseLocal();
   if(browser)await browser.close();if(imageServer)await new Promise(resolve=>imageServer.close(resolve));if(vite)await vite.close();if(dir)fs.rmSync(dir,{recursive:true,force:true});
  }
