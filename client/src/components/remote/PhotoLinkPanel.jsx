@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { requestJson } from '../../api/jsonClient.js';
 import { readLocalPreview } from '../../api/photoPreview.js';
@@ -76,7 +76,7 @@ function PhotoLinkReview({preview, draft, approved, onApproval, onSave, allowPre
 
 function SavedPairReview({item, revision:expected, disabled, sharedPending, onBusy, allowPreview}) {
   const [view,setView]=useState(null), [visible,setVisible]=useState(false);
-  const open=useRef(null), pending=useRef(null), renderedReview=open.current;
+  const open=useRef(null), pending=useRef(null), renderedReview=open.current, statusId=useId();
   const cancel=()=>{
     const current=pending.current;pending.current=null;
     if(current) {clearTimeout(current.timer);current.controller.abort();sharedPending.current=false;onBusy(false);}
@@ -107,14 +107,18 @@ function SavedPairReview({item, revision:expected, disabled, sharedPending, onBu
         clearTimeout(task.timer);pending.current=null;sharedPending.current=false;onBusy(false);setView({status:'error'});
       });
   };
+  const status={
+    loading:'Checking current source records…',
+    ready:'Saved pair ready for review.',
+    error:'This saved pair could not be reviewed. Show saved links and check the sources again.'
+  }[view?.status] ?? '';
   return <>
-    <button type="button" aria-expanded={Boolean(view)} aria-disabled={disabled && !view} onClick={toggle}>
+    <button type="button" aria-expanded={Boolean(view)} aria-disabled={disabled && !view} aria-describedby={view?.status==='loading' ? statusId : undefined} onClick={toggle}>
       {view?'Close saved pair review':'Review saved pair'}
     </button>
-    {view && <section aria-label="Saved link source preview">
-      {view.status==='loading' && <p role="status">Checking current source records…</p>}
-      {view.status==='error' && <p role="status">This saved pair could not be reviewed. Show saved links and check the sources again.</p>}
-      {view.status==='ready' && <>
+    <section aria-label={view ? 'Saved link source preview' : undefined}>
+      <span id={statusId} role="status">{status}</span>
+      {view?.status==='ready' && <>
         <p>Current local record: {view.descriptions.local.title} · {view.descriptions.local.pool}. Current Google record: {view.descriptions.google.title}.</p>
         <p>These are current observations, not proof of photo or account identity. They may change after this check.</p>
         <p>Showing previews contacts the local source or a derived thumbnail host, which can see your IP address, requested URL and browser origin. Wallhaven or Unsplash addresses may use thumbnail variants. Cookies, HTTP authentication and referrers are omitted; redirects are refused. The Google preview uses only a locally cached thumbnail, which may be unavailable or stale.</p>
@@ -125,7 +129,7 @@ function SavedPairReview({item, revision:expected, disabled, sharedPending, onBu
           <SelectedPreview label="Google" src={view.sources.google} kind="Linked" />
         </div>}
       </>}
-    </section>}
+    </section>
   </>;
 }
 
