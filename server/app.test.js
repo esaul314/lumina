@@ -7801,3 +7801,25 @@ test('local curation rechecks a local row restored by a reentrant browse adapter
   assert.equal(view.editable,false,'restored local ownership cannot inherit an older no-alias observation');
   assert.equal(restoreIdentityReads,readsBefore+1,'the restored local row is checked against the later identity observation');
 },{raw:{feeds:{A:[{url:'https://fixture.invalid/restored',rating:7}]}},googleAdapter:googleRestore}));
+
+
+test('legacy alias adapter remains conservatively distinct from an empty derived key',()=>{
+  const url='https://fixture.invalid/photo';
+  const {GOOGLE_IDENTITY_BASE_VETO}=require('./domain/googlePhotoProxy.js');
+  assert.equal(typeof GOOGLE_IDENTITY_BASE_VETO,'symbol');
+  let current=false;
+  const google={
+    isGooglePhotoProxyUrl:()=>false,
+    getCachedMediaItems:()=>[],
+    getCachedMediaItemsForIdentity:()=>{
+      const row={url:'/api/google-photos/media/fixture',googleBaseUrl:url,
+        identitySourceUrls:[url+'=w200?identity=other']};
+      return [current?Object.defineProperty(row,GOOGLE_IDENTITY_BASE_VETO,{value:''}):row];
+    }
+  };
+  return withBadgeFixture(async f=>{
+    assert.equal(f.h.captured.routes.readPhotoCuration(url).editable,false,'an older adapter retains the conservative base veto');
+    current=true;
+    assert.equal(f.h.captured.routes.readPhotoCuration(url).editable,true,'an explicit empty derived key preserves distinct queries');
+  },{raw:{feeds:{A:[{url,rating:7}]}},googleAdapter:google});
+});
