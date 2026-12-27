@@ -15081,6 +15081,195 @@ async function runGalleryQuickRating(browser) {
       assert.equal(fixture.readPersisted().feeds.Other[0].rating,9,'all matching local copies updated');
       assert.equal(fixture.readPersisted().feeds.Edits[1].rating,10,'other photo unchanged');
       assert.equal(fixture.commentStore.read(first).comment,'Fixture note');
+      // A delayed save must not reclaim focus after the curator moves elsewhere.
+      let heldQuickFocus;await remote.route('**/api/admin/photo-curation',route=>{
+        if(route.request().method()==='PATCH' && !heldQuickFocus){heldQuickFocus=route;return;}
+        return route.continue();
+      });
+      await expect(score).toBeEnabled();await score.selectOption('6');
+      const focusSave=quick.getByRole('button',{name:'Save',exact:true});await focusSave.focus();await focusSave.press('Enter');
+      await expect.poll(()=>Boolean(heldQuickFocus)).toBe(true);
+      await searchInput.focus();await expect(searchInput).toBeFocused();
+      await heldQuickFocus.continue();await remote.unroute('**/api/admin/photo-curation');
+      await expect.poll(()=>fixture.readPersisted().feeds.Edits[0].rating).toBe(6);
+      await expect(rateA()).toContainText('6');await expect(searchInput).toBeFocused();
+      assert.equal(fixture.commentStore.read(first).comment,'Fixture note');
+      // A moved-to grid control may be disabled by the refresh; recover it without stealing later focus.
+      let heldGridSave,heldGridRead;
+      await remote.route('**/api/admin/photo-curation',route=>{
+        if(route.request().method()==='PATCH' && !heldGridSave){heldGridSave=route;return;}
+        return route.continue();
+      });
+      await remote.route('**/api/admin/permanent-gallery?*',route=>{if(!heldGridRead){heldGridRead=route;return;}return route.continue();});
+      await expect(score).toBeEnabled();await score.selectOption('7');
+      const gridSave=quick.getByRole('button',{name:'Save',exact:true});await gridSave.focus();await gridSave.press('Enter');
+      await expect.poll(()=>Boolean(heldGridSave)).toBe(true);
+      await remote.keyboard.press('Shift+Tab');await expect(rateA()).toBeFocused();
+      await heldGridSave.continue();await remote.unroute('**/api/admin/photo-curation');
+      await expect.poll(()=>Boolean(heldGridRead)).toBe(true);
+      await expect(gallery.getByRole('heading',{name:'Gallery results'})).toBeFocused();
+      await heldGridRead.continue();await remote.unroute('**/api/admin/permanent-gallery?*');
+      await expect(rateA()).toContainText('7');await expect(rateA()).toBeFocused();
+      let heldMovedSave,heldMovedRead;
+      await remote.route('**/api/admin/photo-curation',route=>{
+        if(route.request().method()==='PATCH' && !heldMovedSave){heldMovedSave=route;return;}
+        return route.continue();
+      });
+      await remote.route('**/api/admin/permanent-gallery?*',route=>{if(!heldMovedRead){heldMovedRead=route;return;}return route.continue();});
+      await expect(score).toBeEnabled();await score.selectOption('8');
+      const movedSave=quick.getByRole('button',{name:'Save',exact:true});await movedSave.focus();await movedSave.press('Enter');
+      await expect.poll(()=>Boolean(heldMovedSave)).toBe(true);
+      await remote.keyboard.press('Shift+Tab');await expect(rateA()).toBeFocused();
+      await heldMovedSave.continue();await remote.unroute('**/api/admin/photo-curation');
+      await expect.poll(()=>Boolean(heldMovedRead)).toBe(true);
+      await expect(gallery.getByRole('heading',{name:'Gallery results'})).toBeFocused();
+      await searchInput.focus();await heldMovedRead.continue();await remote.unroute('**/api/admin/permanent-gallery?*');
+      await expect(rateA()).toContainText('8');await expect(searchInput).toBeFocused();
+      let heldOtherSave,heldOtherRead;
+      await remote.route('**/api/admin/photo-curation',route=>{
+        if(route.request().method()==='PATCH' && !heldOtherSave){heldOtherSave=route;return;}
+        return route.continue();
+      });
+      await remote.route('**/api/admin/permanent-gallery?*',route=>{if(!heldOtherRead){heldOtherRead=route;return;}return route.continue();});
+      await expect(score).toBeEnabled();await score.selectOption('9');
+      const otherSave=quick.getByRole('button',{name:'Save',exact:true});await otherSave.focus();await otherSave.press('Enter');
+      await expect.poll(()=>Boolean(heldOtherSave)).toBe(true);
+      const otherSelection=grid.getByRole('checkbox',{name:'Select Rating B',exact:true});await otherSelection.focus();
+      await expect(otherSelection).toBeFocused();await heldOtherSave.continue();await remote.unroute('**/api/admin/photo-curation');
+      await expect.poll(()=>Boolean(heldOtherRead)).toBe(true);
+      await expect(gallery.getByRole('heading',{name:'Gallery results'})).toBeFocused();
+      await heldOtherRead.continue();await remote.unroute('**/api/admin/permanent-gallery?*');
+      await expect(rateA()).toContainText('9');await expect(otherSelection).toBeFocused();
+      let heldRefreshSave,heldRefreshRead;
+      await remote.route('**/api/admin/photo-curation',route=>{
+        if(route.request().method()==='PATCH' && !heldRefreshSave){heldRefreshSave=route;return;}
+        return route.continue();
+      });
+      await remote.route('**/api/admin/permanent-gallery?*',route=>{if(!heldRefreshRead){heldRefreshRead=route;return;}return route.continue();});
+      await expect(score).toBeEnabled();await score.selectOption('7');
+      const refreshSave=quick.getByRole('button',{name:'Save',exact:true});await refreshSave.focus();await refreshSave.press('Enter');
+      await expect.poll(()=>Boolean(heldRefreshSave)).toBe(true);
+      const more=gallery.locator('.gallery-options > summary');await more.click();
+      const refresh=gallery.getByRole('button',{name:'Refresh collection',exact:true});await refresh.focus();await expect(refresh).toBeFocused();
+      await heldRefreshSave.continue();await remote.unroute('**/api/admin/photo-curation');
+      await expect.poll(()=>Boolean(heldRefreshRead)).toBe(true);
+      await expect(gallery.getByRole('heading',{name:'Gallery results'})).toBeFocused();
+      await heldRefreshRead.continue();await remote.unroute('**/api/admin/permanent-gallery?*');
+      await expect(rateA()).toContainText('7');await expect(refresh).toBeFocused();
+      // Leaving and returning to the temporary heading cancels the old return target.
+      {
+        let heldSave,heldRead;
+        await remote.route('**/api/admin/photo-curation',route=>{
+          if(route.request().method()==='PATCH' && !heldSave){heldSave=route;return;}
+          return route.continue();
+        });
+        await remote.route('**/api/admin/permanent-gallery?*',route=>{if(!heldRead){heldRead=route;return;}return route.continue();});
+        await expect(score).toBeEnabled();await score.selectOption('9');
+        const save=quick.getByRole('button',{name:'Save',exact:true});await save.focus();await save.press('Enter');
+        await expect.poll(()=>Boolean(heldSave)).toBe(true);await refresh.focus();await heldSave.continue();await remote.unroute('**/api/admin/photo-curation');
+        await expect.poll(()=>Boolean(heldRead)).toBe(true);const resultsHeading=gallery.getByRole('heading',{name:'Gallery results'});
+        await expect(resultsHeading).toBeFocused();await searchInput.focus();await resultsHeading.focus();
+        await heldRead.continue();await remote.unroute('**/api/admin/permanent-gallery?*');
+        await expect(rateA()).toContainText('9');await expect(resultsHeading).toBeFocused();
+      }
+      // A later save must carry a still-pending focus return across its replacement read.
+      {
+        const heldSaves=[],heldReads=[];
+        await remote.route('**/api/admin/photo-curation',route=>{
+          if(route.request().method()==='PATCH'){heldSaves.push(route);return;}
+          return route.continue();
+        });
+        await remote.route('**/api/admin/permanent-gallery?*',route=>{heldReads.push(route);});
+        await expect(score).toBeEnabled();await score.selectOption('6');
+        const saveA=quick.getByRole('button',{name:'Save',exact:true});await saveA.focus();await saveA.press('Enter');
+        await expect.poll(()=>heldSaves.length).toBe(1);
+        const other=grid.getByRole('listitem').filter({hasText:'Rating B'}),otherRate=other.getByRole('button',{name:/^Rating options for Rating B/});
+        await otherRate.click();const otherQuick=other.getByRole('region',{name:'Quick photo rating'});
+        await expect(otherQuick.getByLabel('Score',{exact:true})).toBeEnabled();await otherQuick.getByLabel('Score',{exact:true}).selectOption('9');
+        const saveB=otherQuick.getByRole('button',{name:'Save',exact:true});await saveB.focus();await saveB.press('Enter');
+        await expect.poll(()=>heldSaves.length).toBe(2);await remote.keyboard.press('Shift+Tab');await expect(otherRate).toBeFocused();
+        const responseB=remote.waitForResponse(response=>response.request().method()==='PATCH' && response.request().postDataJSON()?.url===second.url);
+        await heldSaves[1].continue();assert.equal((await responseB).status(),200);await expect.poll(()=>heldReads.length).toBe(1);
+        await expect(gallery.getByRole('heading',{name:'Gallery results'})).toBeFocused();
+        const responseA=remote.waitForResponse(response=>response.request().method()==='PATCH' && response.request().postDataJSON()?.url===first.url);
+        await heldSaves[0].continue();assert.equal((await responseA).status(),200);await expect.poll(()=>heldReads.length).toBe(2);
+        await heldReads[1].continue();await remote.unroute('**/api/admin/photo-curation');await remote.unroute('**/api/admin/permanent-gallery?*');
+        await expect(otherRate).toContainText('9');await expect(otherRate).toBeFocused();
+        await rateA().click();await expect(score).toBeEnabled();
+      }
+      // Returning deliberately to the heading must not revive an older focus target.
+      {
+        const heldSaves=[],heldReads=[];
+        await remote.route('**/api/admin/photo-curation',route=>{
+          if(route.request().method()==='PATCH'){heldSaves.push(route);return;}
+          return route.continue();
+        });
+        await remote.route('**/api/admin/permanent-gallery?*',route=>{heldReads.push(route);});
+        await score.selectOption('5');const saveA=quick.getByRole('button',{name:'Save',exact:true});await saveA.focus();await saveA.press('Enter');
+        await expect.poll(()=>heldSaves.length).toBe(1);
+        const other=grid.getByRole('listitem').filter({hasText:'Rating B'}),otherRate=other.getByRole('button',{name:/^Rating options for Rating B/});
+        await otherRate.click();const otherQuick=other.getByRole('region',{name:'Quick photo rating'});
+        await expect(otherQuick.getByLabel('Score',{exact:true})).toBeEnabled();await otherQuick.getByLabel('Score',{exact:true}).selectOption('8');
+        const saveB=otherQuick.getByRole('button',{name:'Save',exact:true});await saveB.focus();await saveB.press('Enter');
+        await expect.poll(()=>heldSaves.length).toBe(2);await remote.keyboard.press('Shift+Tab');await expect(otherRate).toBeFocused();
+        const responseB=remote.waitForResponse(response=>response.request().method()==='PATCH' && response.request().postDataJSON()?.url===second.url);
+        await heldSaves[1].continue();assert.equal((await responseB).status(),200);await expect.poll(()=>heldReads.length).toBe(1);
+        const resultsHeading=gallery.getByRole('heading',{name:'Gallery results'});await expect(resultsHeading).toBeFocused();
+        await searchInput.focus();await resultsHeading.focus();await expect(resultsHeading).toBeFocused();
+        const responseA=remote.waitForResponse(response=>response.request().method()==='PATCH' && response.request().postDataJSON()?.url===first.url);
+        await heldSaves[0].continue();assert.equal((await responseA).status(),200);await expect.poll(()=>heldReads.length).toBe(2);
+        await heldReads[1].continue();await remote.unroute('**/api/admin/photo-curation');await remote.unroute('**/api/admin/permanent-gallery?*');
+        await expect(otherRate).toContainText('8');await expect(resultsHeading).toBeFocused();
+        await rateA().click();await expect(score).toBeEnabled();
+      }
+      // A detached Save button needs its rating-toggle fallback across a replacement read.
+      {
+        const heldSaves=[],heldReads=[];
+        await remote.route('**/api/admin/photo-curation',route=>{
+          if(route.request().method()==='PATCH'){heldSaves.push(route);return;}
+          return route.continue();
+        });
+        await remote.route('**/api/admin/permanent-gallery?*',route=>{heldReads.push(route);});
+        await score.selectOption('6');const saveA=quick.getByRole('button',{name:'Save',exact:true});await saveA.focus();await saveA.press('Enter');
+        await expect.poll(()=>heldSaves.length).toBe(1);
+        const other=grid.getByRole('listitem').filter({hasText:'Rating B'}),otherRate=other.getByRole('button',{name:/^Rating options for Rating B/});
+        await otherRate.click();const otherQuick=other.getByRole('region',{name:'Quick photo rating'});
+        await expect(otherQuick.getByLabel('Score',{exact:true})).toBeEnabled();await otherQuick.getByLabel('Score',{exact:true}).selectOption('9');
+        const saveB=otherQuick.getByRole('button',{name:'Save',exact:true});await saveB.focus();await saveB.press('Enter');
+        await expect.poll(()=>heldSaves.length).toBe(2);await expect(otherQuick.getByRole('button',{name:'Saving…',exact:true})).toBeFocused();
+        const responseB=remote.waitForResponse(response=>response.request().method()==='PATCH' && response.request().postDataJSON()?.url===second.url);
+        await heldSaves[1].continue();assert.equal((await responseB).status(),200);await expect.poll(()=>heldReads.length).toBe(1);
+        await expect(gallery.getByRole('heading',{name:'Gallery results'})).toBeFocused();
+        const responseA=remote.waitForResponse(response=>response.request().method()==='PATCH' && response.request().postDataJSON()?.url===first.url);
+        await heldSaves[0].continue();assert.equal((await responseA).status(),200);await expect.poll(()=>heldReads.length).toBe(2);
+        await heldReads[1].continue();await remote.unroute('**/api/admin/photo-curation');await remote.unroute('**/api/admin/permanent-gallery?*');
+        await expect(otherRate).toContainText('9');await expect(otherRate).toBeFocused();
+        await rateA().click();await expect(score).toBeEnabled();
+      }
+      // Reverse completion order still returns to the focused editor's own card.
+      {
+        const heldSaves=[],heldReads=[];
+        await remote.route('**/api/admin/photo-curation',route=>{
+          if(route.request().method()==='PATCH'){heldSaves.push(route);return;}
+          return route.continue();
+        });
+        await remote.route('**/api/admin/permanent-gallery?*',route=>{heldReads.push(route);});
+        await score.selectOption('5');const saveA=quick.getByRole('button',{name:'Save',exact:true});await saveA.focus();await saveA.press('Enter');
+        await expect.poll(()=>heldSaves.length).toBe(1);
+        const other=grid.getByRole('listitem').filter({hasText:'Rating B'}),otherRate=other.getByRole('button',{name:/^Rating options for Rating B/});
+        await otherRate.click();const otherQuick=other.getByRole('region',{name:'Quick photo rating'});
+        await expect(otherQuick.getByLabel('Score',{exact:true})).toBeEnabled();await otherQuick.getByLabel('Score',{exact:true}).selectOption('8');
+        const saveB=otherQuick.getByRole('button',{name:'Save',exact:true});await saveB.focus();await saveB.press('Enter');
+        await expect.poll(()=>heldSaves.length).toBe(2);await expect(otherQuick.getByRole('button',{name:'Saving…',exact:true})).toBeFocused();
+        const responseA=remote.waitForResponse(response=>response.request().method()==='PATCH' && response.request().postDataJSON()?.url===first.url);
+        await heldSaves[0].continue();assert.equal((await responseA).status(),200);await expect.poll(()=>heldReads.length).toBe(1);
+        await expect(gallery.getByRole('heading',{name:'Gallery results'})).toBeFocused();
+        const responseB=remote.waitForResponse(response=>response.request().method()==='PATCH' && response.request().postDataJSON()?.url===second.url);
+        await heldSaves[1].continue();assert.equal((await responseB).status(),200);await expect.poll(()=>heldReads.length).toBe(2);
+        await heldReads[1].continue();await remote.unroute('**/api/admin/photo-curation');await remote.unroute('**/api/admin/permanent-gallery?*');
+        await expect(otherRate).toContainText('8');await expect(otherRate).toBeFocused();
+        await rateA().click();await expect(score).toBeEnabled();
+      }
       await expect(score).toBeEnabled();await score.selectOption('null');await quick.getByRole('button',{name:'Save',exact:true}).click();
       await expect.poll(()=>fixture.readPersisted().feeds.Edits[0].rating).toBe(null);
       assert.equal(fixture.readPersisted().feeds.Other[0].rating,null);

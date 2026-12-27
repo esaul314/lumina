@@ -17,6 +17,7 @@ const hex=letter=>letter.repeat(64);
 let restartRequired=false, holdRestart=false, releaseRestart=null, prepared=false, links=[], requests=[], saveCount=0, deleteCount=0, loseAcknowledgement=false, loseUnlinkAcknowledgement=false, losePrepareAcknowledgement=false, mismatchPreview=false, sourceStatus='needs-review', failStatus=false, failList=false, holdList=false, releaseList=null, revision=null;
 const savedAttempts=new Map();
 let holdSavedReview=false,releaseSavedReview=null,savedReviewChanged=false;
+let holdGallery=false,releaseGallery=null,failGallery=false;
 const heldSavedReviews=[];
 if(savedPreviewProbe) {revision=randomUUID();links=[{id:'00000000-0000-4000-8000-000000000202',local:{source:'local',id:localId},google:{source:'google',id:googleId}}];}
 let loseDuplicateAcknowledgement=process.env.LUMINA_LINK_RACE_PROBE==='duplicate-retry';
@@ -90,8 +91,9 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
     if (!url.pathname.startsWith('/api/')) {await route.continue();return;}
     requests.push({path:url.pathname,method,body});let result,status=200;
     if(url.pathname==='/api/admin/permanent-gallery') {
-      const query=galleryPageRequest(Object.fromEntries(url.searchParams));
-      result=projectPermanentGallery({...query,collections,googlePhotos});
+      if(holdGallery){holdGallery=false;await new Promise(resolve=>{releaseGallery=resolve;});releaseGallery=null;}
+      if(failGallery){status=503;result={error:'Synthetic gallery unavailable'};}
+      else {const query=galleryPageRequest(Object.fromEntries(url.searchParams));result=projectPermanentGallery({...query,collections,googlePhotos});}
     } else if(url.pathname.startsWith('/api/google-photos/')) {
       if(failGoogleThumbnail && url.pathname.startsWith('/api/google-photos/thumbnail/')) {
         await route.fulfill({status:404,contentType:'text/plain',body:'Synthetic thumbnail unavailable'});return;
@@ -188,6 +190,18 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
       return originalFetch(input,options);
     };
   },{source:localUrl});
+  if(process.env.LUMINA_LINK_RACE_PROBE==='filter-focus') await page.addInitScript(()=>{
+    const original=globalThis.fetch;globalThis.__galleryIgnoreAbort=false;globalThis.__galleryBodies=[];
+    globalThis.fetch=(input,options)=>{
+      const url=new URL(typeof input==='string' ? input : input.url,globalThis.location.href);
+      const gallery=url.pathname==='/api/admin/permanent-gallery';
+      const next=gallery && globalThis.__galleryIgnoreAbort ? {...options,signal:undefined} : options;
+      return original(input,next).then(response=>{
+        if(gallery){const read=response.json.bind(response);response.json=async()=>{const body=await read();globalThis.__galleryBodies.push(url.searchParams.get('score'));return body;};}
+        return response;
+      });
+    };
+  });
   if(process.env.LUMINA_LINK_WITHOUT_RANDOM_UUID==='1')
     await page.addInitScript(()=>Object.defineProperty(globalThis.crypto,'randomUUID',{value:undefined,configurable:true}));
   page.on('pageerror',e=>{errors.push(e.message);console.error('BROWSER_ERROR',e.message);});
@@ -215,6 +229,122 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
   }
   await page.getByRole('button',{name:'Gallery',exact:true}).click();
   const gallery=page.locator('.permanent-gallery');
+  if(process.env.LUMINA_LINK_RACE_PROBE==='filter-focus') {
+    const browserArea=gallery.locator('.permanent-gallery-browser');
+    await expect(browserArea).toHaveAttribute('aria-busy','false');
+    const filters=gallery.locator('.gallery-filters > summary'),options=gallery.locator('.gallery-options > summary');
+    await filters.click();const score=gallery.getByLabel('Saved score',{exact:true});
+    await score.focus();holdGallery=true;await score.selectOption('unrated');
+    await expect.poll(()=>typeof releaseGallery==='function').toBe(true);
+    await options.focus();await expect(options).toBeFocused();
+    releaseGallery();await expect(browserArea).toHaveAttribute('aria-busy','false');
+    await page.waitForTimeout(350);
+    console.log('FOCUS_AFTER_HELD_READ',JSON.stringify(await page.evaluate(()=>({tag:document.activeElement?.tagName,text:document.activeElement?.textContent?.trim(),label:document.activeElement?.getAttribute('aria-label')}))));
+    await expect(options).toBeFocused();
+    await score.focus();holdGallery=true;await score.selectOption('any');
+    await expect.poll(()=>typeof releaseGallery==='function').toBe(true);releaseGallery();
+    await expect(browserArea).toHaveAttribute('aria-busy','false');
+    await expect(gallery.getByRole('heading',{name:'Gallery results'})).toBeFocused();
+    await score.focus();failGallery=true;holdGallery=true;await score.selectOption('unrated');
+    await expect.poll(()=>typeof releaseGallery==='function').toBe(true);
+    await options.focus();releaseGallery();await expect(browserArea).toHaveAttribute('aria-busy','false');
+    await expect(gallery).toContainText('Permanent collection could not be loaded.');await page.waitForTimeout(350);
+    await expect(options).toBeFocused();
+    failGallery=false;await score.focus();holdGallery=true;await score.selectOption('any');
+    await expect.poll(()=>typeof releaseGallery==='function').toBe(true);releaseGallery();
+    await expect(browserArea).toHaveAttribute('aria-busy','false');
+    await expect(gallery.getByRole('heading',{name:'Gallery results'})).toBeFocused();
+    await page.evaluate(()=>{globalThis.__galleryIgnoreAbort=true;});
+    await score.focus();holdGallery=true;await score.selectOption('1');
+    await expect.poll(()=>typeof releaseGallery==='function').toBe(true);const oldRead=releaseGallery;
+    holdGallery=true;await score.selectOption('any');
+    await expect.poll(()=>typeof releaseGallery==='function' && releaseGallery!==oldRead).toBe(true);const newRead=releaseGallery;
+    await options.focus();const bodies=await page.evaluate(()=>globalThis.__galleryBodies.length);oldRead();
+    await expect.poll(()=>page.evaluate(()=>globalThis.__galleryBodies.length)).toBeGreaterThan(bodies);
+    assert.equal(await page.evaluate(()=>globalThis.__galleryBodies.at(-1)),'1','obsolete body was read');
+    await expect(browserArea).toHaveAttribute('aria-busy','true');await expect(options).toBeFocused();
+    newRead();await expect(browserArea).toHaveAttribute('aria-busy','false');await page.waitForTimeout(350);
+    await expect(gallery.getByRole('button',{name:'Open Local fixture',exact:true})).toBeVisible();
+    await expect(options).toBeFocused();
+    await score.focus();holdGallery=true;await score.selectOption('unrated');
+    await expect.poll(()=>typeof releaseGallery==='function').toBe(true);
+    await gallery.getByLabel('Minimum saved score',{exact:true}).focus();await score.focus();
+    releaseGallery();await expect(browserArea).toHaveAttribute('aria-busy','false');await page.waitForTimeout(350);
+    await expect(score).toBeFocused();
+    await score.focus();holdGallery=true;await score.selectOption('any');
+    await expect.poll(()=>typeof releaseGallery==='function').toBe(true);
+    await score.evaluate(element=>element.blur());await expect.poll(()=>page.evaluate(()=>document.activeElement?.tagName)).toBe('BODY');
+    await score.focus();releaseGallery();await expect(browserArea).toHaveAttribute('aria-busy','false');await page.waitForTimeout(350);
+    await expect(score).toBeFocused();
+    await score.focus();holdGallery=true;
+    await score.evaluate(element=>{element.value='unrated';element.dispatchEvent(new window.Event('change',{bubbles:true}));document.querySelector('[aria-label="Minimum saved score"]').focus();element.focus();});
+    await expect.poll(()=>typeof releaseGallery==='function').toBe(true);releaseGallery();
+    await expect(browserArea).toHaveAttribute('aria-busy','false');await page.waitForTimeout(350);await expect(score).toBeFocused();
+    // A deliberate blur and return in the submit tick must cancel the pending focus intent.
+    const searchButton=gallery.getByRole('button',{name:'Search images',exact:true});
+    await searchButton.focus();holdGallery=true;
+    await searchButton.evaluate(element=>{element.click();element.blur();element.focus();});
+    await expect.poll(()=>typeof releaseGallery==='function').toBe(true);releaseGallery();
+    await expect(browserArea).toHaveAttribute('aria-busy','false');await page.waitForTimeout(350);
+    await expect(searchButton).toBeFocused();
+    await searchButton.focus();holdGallery=true;
+    await searchButton.evaluate(element=>{element.click();element.blur();});
+    await expect.poll(()=>typeof releaseGallery==='function').toBe(true);releaseGallery();
+    await expect(browserArea).toHaveAttribute('aria-busy','false');await page.waitForTimeout(350);
+    await expect.poll(()=>page.evaluate(()=>document.activeElement?.tagName)).toBe('BODY');
+    await options.focus();await options.press('Enter');const refresh=gallery.getByRole('button',{name:'Refresh collection',exact:true});
+    await refresh.focus();holdGallery=true;
+    await refresh.evaluate(element=>{element.click();element.blur();element.focus();});
+    await expect.poll(()=>typeof releaseGallery==='function').toBe(true);await expect(refresh).toBeDisabled();
+    await expect.poll(()=>page.evaluate(()=>document.activeElement?.tagName)).toBe('BODY');
+    releaseGallery();await expect(browserArea).toHaveAttribute('aria-busy','false');await page.waitForTimeout(350);
+    await expect.poll(()=>page.evaluate(()=>document.activeElement?.tagName)).toBe('BODY');
+    // A same-tick deliberate blur must not be confused with the later disable.
+    await refresh.focus();holdGallery=true;
+    await refresh.evaluate(element=>{element.click();element.blur();});
+    await expect.poll(()=>typeof releaseGallery==='function').toBe(true);await expect(refresh).toBeDisabled();
+    await expect.poll(()=>page.evaluate(()=>document.activeElement?.tagName)).toBe('BODY');
+    releaseGallery();await expect(browserArea).toHaveAttribute('aria-busy','false');await page.waitForTimeout(350);
+    await expect.poll(()=>page.evaluate(()=>document.activeElement?.tagName)).toBe('BODY');
+    await refresh.focus();holdGallery=true;await refresh.press('Enter');
+    await expect.poll(()=>typeof releaseGallery==='function').toBe(true);await expect(refresh).toBeDisabled();
+    await expect(gallery.getByRole('heading',{name:'Gallery results'})).toBeFocused();
+    releaseGallery();await expect(browserArea).toHaveAttribute('aria-busy','false');
+    await expect(gallery.getByRole('heading',{name:'Gallery results'})).toBeFocused();
+    await refresh.focus();holdGallery=true;await refresh.press('Enter');
+    await expect.poll(()=>typeof releaseGallery==='function').toBe(true);await options.focus();releaseGallery();
+    await expect(browserArea).toHaveAttribute('aria-busy','false');await page.waitForTimeout(350);await expect(options).toBeFocused();
+    // Simulate a pointer activation that leaves focus on the document body.
+    await options.evaluate(element=>element.blur());await expect.poll(()=>page.evaluate(()=>document.activeElement?.tagName)).toBe('BODY');
+    holdGallery=true;await refresh.evaluate(element=>element.click());await expect.poll(()=>typeof releaseGallery==='function').toBe(true);
+    const search=gallery.getByRole('searchbox',{name:'Search images'});await search.focus();await search.evaluate(element=>element.blur());
+    await expect.poll(()=>page.evaluate(()=>document.activeElement?.tagName)).toBe('BODY');
+    releaseGallery();await expect(browserArea).toHaveAttribute('aria-busy','false');await page.waitForTimeout(350);
+    await expect.poll(()=>page.evaluate(()=>document.activeElement?.tagName)).toBe('BODY');
+    // Open a quick editor, then blur a pagination trigger before its loading commit.
+    collections.A.push(...Array.from({length:25},(_,index)=>({
+      url:'/api/google-photos/media/synthetic-page-'+index,title:'Synthetic page '+index,loved:true
+    })));
+    await refresh.click();await expect(browserArea).toHaveAttribute('aria-busy','false');
+    const next=gallery.getByRole('button',{name:'Next page',exact:true});await expect(next).toBeEnabled();
+    await gallery.getByRole('button',{name:/^Rating options for Local fixture/}).click();
+    await expect(gallery.getByRole('region',{name:'Quick photo rating'})).toBeVisible();
+    await next.focus();holdGallery=true;await next.evaluate(element=>{element.click();element.blur();});
+    await expect.poll(()=>typeof releaseGallery==='function').toBe(true);await expect(next).toBeDisabled();
+    await expect.poll(()=>page.evaluate(()=>document.activeElement?.tagName)).toBe('BODY');
+    releaseGallery();await expect(browserArea).toHaveAttribute('aria-busy','false');await page.waitForTimeout(350);
+    await expect.poll(()=>page.evaluate(()=>document.activeElement?.tagName)).toBe('BODY');
+    await search.fill('Unapplied synthetic search');
+    const reset=gallery.getByRole('button',{name:'Reset search and filters',exact:true});
+    await expect(reset).toBeVisible();await reset.focus();holdGallery=true;
+    await reset.evaluate(element=>{element.click();element.blur();});
+    await expect.poll(()=>typeof releaseGallery==='function').toBe(true);
+    await expect.poll(()=>page.evaluate(()=>document.activeElement?.tagName)).toBe('BODY');
+    releaseGallery();await expect(browserArea).toHaveAttribute('aria-busy','false');await page.waitForTimeout(350);
+    await expect.poll(()=>page.evaluate(()=>document.activeElement?.tagName)).toBe('BODY');
+    assert.equal(requests.filter(item=>item.method!=='GET').length,0,'filter review sends no writes');
+    assert.deepEqual(errors,[]);await context.close();console.log('Gallery filter focus intent preserved.');return;
+  }
   if(savedPreviewProbe) {
     const panel=gallery.locator('.gallery-photo-links');await panel.locator('summary').click();
     await panel.getByRole('button',{name:'Show saved links',exact:true}).click();
