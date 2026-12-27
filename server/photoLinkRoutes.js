@@ -1,6 +1,7 @@
 // @ts-check
 // @ts-expect-error Express declarations are not installed in the project.
 const express = require('express');
+const { types: { isPromise } } = require('node:util');
 const { isRecord, isManualFeedId, isManualReference } = require('./domain/manualFeedIdentity.js');
 const { readPhotoLink, readPhotoLinks, validPhotoLinkPreviews } = require('./domain/photoLinks.js');
 
@@ -25,12 +26,20 @@ const validDescriptions = value => {
     && exactKeys(value.google,['title']) && label(value.local.title) && label(value.local.pool) && label(value.google.title);
 };
 
+/** @param {unknown} value */
+const validSavedScore = value => exactKeys(value,['state','value']) && (value.state === 'scored'
+  ? typeof value.value === 'number' && Number.isInteger(value.value) && value.value >= 1 && value.value <= 10
+  : ['unrated','unknown'].includes(/** @type {string} */ (value.state)) && value.value === null);
+/** @param {unknown} value */
+const validSavedScores = value => exactKeys(value,['local','google']) && validSavedScore(value.local) && validSavedScore(value.google);
+
 // A route must not mistake an async adapter for a completed write.
 /** @template T @param {T} value @returns {T} */
 const synchronous = value => {
   if (value && (typeof value === 'object' || typeof value === 'function')
-    && 'then' in value && typeof value.then === 'function') {
-    Promise.resolve(value).catch(() => {});
+    && (isPromise(value) || ('then' in value && typeof value.then === 'function'))) {
+    // Consume already-running native promise rejections without invoking lazy thenables.
+    if (isPromise(value)) Promise.prototype.then.call(value, () => {}, () => {});
     throw new Error('Photo link service must be synchronous.');
   }
   return value;
@@ -129,6 +138,31 @@ function createPhotoLinkRouter({ service, accessMiddleware, isActive = () => tru
       }
       return res.json({capability:'photo-link-saved-review-v1',id:req.params.id,status:'ready',
         descriptions:result.descriptions,previews:result.previews});
+    } catch { return unavailable(res); }
+  });
+
+  // Scores are a separate, user-invoked read; they do not return preview addresses.
+  router.post('/:id/compare-scores', (/** @type {LinkRequest} */ req, /** @type {LinkResponse} */ res) => {
+    if (!available('reviewScores', res)) return;
+    if (!isManualFeedId(req.params.id) || !exactKeys(req.body,['expected']) || !isManualFeedId(req.body.expected)) return invalid(res);
+    try {
+      const result = synchronous(service.reviewScores(req.params.id, req.body.expected));
+      if (isActive() !== true) return unavailable(res);
+      const status = result?.status;
+      if (status === 'missing') return res.status(404).json({code:'missing',error:'Photo link not found.'});
+      if (['conflict','source-changed'].includes(status)) {
+        return res.status(409).json({code:status,error:'The link or source changed. Show saved links and review again.'});
+      }
+      if (status !== 'ready' || !validDescriptions(result.descriptions) || !validSavedScores(result.scores)) {
+        throw new Error('Invalid saved score comparison.');
+      }
+      // Copy validated primitives so adapter serialization hooks cannot add fields.
+      const descriptions={local:{title:result.descriptions.local.title,pool:result.descriptions.local.pool},
+        google:{title:result.descriptions.google.title}};
+      const scores={local:{state:result.scores.local.state,value:result.scores.local.value},
+        google:{state:result.scores.google.state,value:result.scores.google.value}};
+      if (!validDescriptions(descriptions) || !validSavedScores(scores) || isActive() !== true) return unavailable(res);
+      return res.json({capability:'photo-link-scores-v1',id:req.params.id,status:'ready',descriptions,scores});
     } catch { return unavailable(res); }
   });
 
