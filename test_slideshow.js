@@ -15347,6 +15347,132 @@ async function runGalleryComments(browser) {
   console.log('PASS: gallery private comments across scopes/pages/Back/direct navigation, compact keyboard editor, conflict/lost-ack safety, bounded session drafts and cold persistence');
 }
 
+async function runCurationAliasWarning(browser) {
+  await withFixture(browser,async({page,fixture})=>{
+    const item={...photo('alias-warning'),title:'Alias warning',loved:true,rating:7};
+    fixture.collections.Edits=[item];fixture.saveLegacy();
+    const before=structuredClone(fixture.readPersisted());
+    const remote=await page.context().newPage(),writes=[];
+    const width=Number(process.env.LUMINA_TEST_WARNING_WIDTH || 320);
+    assert.ok([320,375].includes(width));
+    await remote.setViewportSize({width,height:850});
+    remote.on('request',request=>{
+      const path=new URL(request.url()).pathname;
+      if(['PATCH','PUT','DELETE'].includes(request.method()) && (path.startsWith('/api/admin/photo') || path==='/api/photos')) writes.push(path);
+    });
+    try {
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('local:Edits');
+      const card=gallery.getByRole('listitem').filter({hasText:'Alias warning'});
+      const rate=card.getByRole('button',{name:/^Rating options for Alias warning/});
+      await rate.click();
+      const quick=card.getByRole('region',{name:'Quick photo rating'});
+      await expect(quick.getByLabel('Score',{exact:true})).toBeEnabled();
+      await quick.getByLabel('Score',{exact:true}).selectOption('8');
+      await expect(quick.getByRole('button',{name:'Save',exact:true})).toBeEnabled();
+      await expect(quick.getByText('Lumina may miss a matching Google Photos source address. If you are unsure of the source, leave this unchanged.',{exact:true})).toBeVisible();
+      await expect(quick.getByRole('button',{name:'Save',exact:true})).toHaveAccessibleDescription('Lumina may miss a matching Google Photos source address. If you are unsure of the source, leave this unchanged.');
+      assert.ok(await quick.evaluate(element=>element.scrollWidth<=element.clientWidth+1));
+      await quick.getByLabel('Score',{exact:true}).selectOption('7');
+      await rate.click();
+
+      await gallery.getByRole('button',{name:'Open Alias warning',exact:true}).click();
+      const dialog=remote.getByRole('dialog',{name:'Collection image inspector'});
+      const editor=dialog.getByRole('region',{name:'Single-image curation',exact:true});
+      const full=editor.locator('details').first();
+      if (!await full.evaluate(element=>element.open)) await full.locator('summary').click();
+      await expect(full.getByLabel('Saved score',{exact:true})).toBeEnabled();
+      await full.getByLabel('Saved score',{exact:true}).selectOption('8');
+      await expect(full.getByRole('button',{name:'Save curation',exact:true})).toBeEnabled();
+      await expect(full.getByText('Lumina may miss a matching Google Photos source address. If you are unsure of the source, leave this unchanged.',{exact:true})).toBeVisible();
+      await expect(full.getByRole('button',{name:'Save curation',exact:true})).toHaveAccessibleDescription('Lumina may miss a matching Google Photos source address. If you are unsure of the source, leave this unchanged.');
+      await full.getByLabel('Saved score',{exact:true}).selectOption('7');
+      const row=editor.locator('details').filter({hasText:'Edit one observed local row'});
+      await row.locator('summary').click();
+      await row.getByRole('button',{name:'Load / review individual rows'}).click();
+      await row.getByLabel('Select observed row').selectOption('0');
+      await row.getByLabel('Row score').selectOption('8');
+      await expect(row.getByRole('button',{name:'Save this row',exact:true})).toBeEnabled();
+      await expect(row.getByText('Lumina may miss a matching Google Photos source address. If you are unsure of the source, leave this unchanged.',{exact:true})).toBeVisible();
+      await expect(row.getByRole('button',{name:'Save this row',exact:true})).toHaveAccessibleDescription('Lumina may miss a matching Google Photos source address. If you are unsure of the source, leave this unchanged.');
+      await row.getByRole('button',{name:'Discard row draft'}).click();
+      assert.ok(await dialog.evaluate(element=>element.scrollWidth<=element.clientWidth+1));
+      await remote.keyboard.press('Escape');
+
+      await gallery.getByRole('checkbox',{name:'Select Alias warning',exact:true}).check();
+      await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+      const batch=gallery.locator('.gallery-batch-rating');
+      await batch.locator('summary').click();
+      await expect(batch.getByText('For local changes, Lumina may miss a matching Google Photos source address. If unsure, leave those images unchanged.',{exact:true})).toBeVisible();
+      const batchWarning='For local changes, Lumina may miss a matching Google Photos source address. If unsure, leave those images unchanged.';
+      await expect(batch.getByRole('button',{name:'Review selected ratings'})).toHaveAccessibleDescription(batchWarning);
+      await batch.getByLabel('Batch score').selectOption('8');
+      await batch.getByRole('button',{name:'Review selected ratings'}).click();
+      await expect(batch.getByRole('button',{name:'Apply reviewed score'})).toBeEnabled();
+      await expect(batch.getByRole('button',{name:'Apply reviewed score'})).toHaveAccessibleDescription(batchWarning);
+      await expect(batch.getByText(batchWarning,{exact:true}).last()).toBeVisible();
+      assert.ok(await batch.evaluate(element=>element.scrollWidth<=element.clientWidth+1));
+      assert.deepEqual(writes,[],'opening warnings sends no curation write');
+      assert.deepEqual(fixture.readPersisted(),before,'warning review does not change saved fixture data');
+      await batch.getByRole('button',{name:'Apply reviewed score'}).click();
+      await expect.poll(()=>fixture.readPersisted().feeds.Edits[0].rating).toBe(8);
+      const undo=batch.getByRole('button',{name:/Undo .* confirmed edits/});
+      await expect(undo).toBeEnabled();
+      await expect(undo).toHaveAccessibleDescription(batchWarning);
+      const actionWarning=batch.getByText(batchWarning,{exact:true}).last();
+      await expect(actionWarning).toBeVisible();
+      const actionId=await undo.getAttribute('aria-describedby');
+      assert.equal(await actionWarning.getAttribute('id'),actionId);
+      assert.notEqual(actionId,await batch.getByRole('button',{name:'Review selected ratings'}).getAttribute('aria-describedby'));
+      await undo.click();
+      await expect(batch.getByRole('status')).toContainText('Undo stopped or finished');
+      await expect(batch.getByRole('listitem').filter({hasText:'Alias warning'})).toContainText('Restored');
+      assert.equal(fixture.readPersisted().feeds.Edits[0].rating,7,'fictional batch undo restores the original rating');
+      assert.equal(writes.length,2,'only the explicit fictional apply and undo write');
+    } finally {await remote.close();}
+  },undefined,{batchUndoEnabled:true});
+  const googleUrl='/api/google-photos/media/ALIAS_WARNING_GOOGLE?w=2560&h=1440';
+  const googleRows=[{id:'ALIAS_WARNING_GOOGLE',url:googleUrl,source:'google_photos',title:'Google warning fixture',rating:4,loved:false}];
+  const {projectGooglePhotoCuration}=require('./server/domain/photoCuration.js');
+  await withFixture(browser,async({page,fixture})=>{
+    const remote=await page.context().newPage(),writes=[];
+    await remote.setViewportSize({width:Number(process.env.LUMINA_TEST_WARNING_WIDTH || 320),height:850});
+    remote.on('request',request=>{if(['PATCH','PUT','DELETE'].includes(request.method()) && new URL(request.url()).pathname.startsWith('/api/admin/photo'))writes.push(request.method());});
+    try {
+      await remote.route('**/api/admin/photo-curation**',route=>{
+        const request=route.request(),target=new URL(request.url());
+        if(request.method()==='GET' && target.searchParams.get('url')===googleUrl && target.searchParams.get('allowGoogle')==='true') {
+          return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(projectGooglePhotoCuration(googleUrl,googleRows[0]))});
+        }
+        return route.continue();
+      });
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library').selectOption('google-cache');
+      const card=gallery.getByRole('listitem').filter({hasText:'Google warning fixture'});
+      await card.getByRole('button',{name:/^Rating options for Google warning fixture/}).click();
+      const quick=card.getByRole('region',{name:'Quick photo rating'});
+      await expect(quick.getByLabel('Score',{exact:true})).toBeEnabled();
+      await expect(quick).toContainText('Saved in Lumina’s Google cache');
+      await expect(quick).not.toContainText('Lumina may miss a matching Google Photos source address.');
+      await card.getByRole('button',{name:'Open Google warning fixture',exact:true}).click();
+      const editor=remote.getByRole('dialog',{name:'Collection image inspector'}).getByRole('region',{name:'Single-image curation'});
+      await editor.locator('summary').first().click();
+      await expect(editor.getByLabel('Saved score',{exact:true})).toBeEnabled();
+      await expect(editor).toContainText('Saving updates this retained Google cache item in Lumina—not Google Photos.');
+      await expect(editor).not.toContainText('Lumina may miss a matching Google Photos source address.');
+      assert.deepEqual(writes,[],'reviewing a Google editor sends no curation write');
+      assert.equal(googleRows[0].rating,4);
+    } finally {await remote.close();}
+  },undefined,{googlePhotos:googleRows});
+  console.log('PASS: curation alias warnings are visible before local save paths');
+}
+
 async function runGalleryQuickRatingDraftFeedback(browser) {
   await withFixture(browser,async({page,fixture})=>{
     const item={...photo('quick-draft'),title:'Draft score',loved:true,rating:7};
@@ -20849,6 +20975,7 @@ async function main() {
       const selected=galleryCases.filter(([name])=>names.has(name));assert.equal(selected.length,names.size);
       for(const [name,run,photos,options] of selected){await withFixture(browser,run,photos,options);console.log('PASS: '+name);}return;
     }
+    if(process.env.LUMINA_TEST_ONLY_CURATION_ALIAS_WARNING==='1'){await runCurationAliasWarning(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_CURATION_EDIT==='1'){await runGalleryCurationEdit(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_COMBINED_NOTE_FEED==='1'){await runMissingFeedAndNoteRecovery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SAVED_NOTE==='1'){await runGallerySavedNoteRecovery(browser);return;}

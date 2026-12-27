@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { getPhotoCuration, setPhotoCuration } from '../../api/luminaClient.js';
 import { decodeRecoveryReport, encodeRecoveryReport, formatUndoResults, MAX_RECOVERY_REPORT_LENGTH, recoveryKey, reportOutcome, recoveryOwnership, sameRecoveryOwnership } from '../../state/batchRecovery.js';
 import { curationBusy, curationSavedValue, findCurationEntry, galleryObservationSourceLabel, readCurationResult } from '../../state/permanentGallery.js';
 
 const LIMIT = 20;
+const ALIAS_WARNING='For local changes, Lumina may miss a matching Google Photos source address. If unsure, leave those images unchanged.';
 const alreadyAccountedFor = status => ['saved','matching','reported'].includes(status);
 const previousOutcomeLabels = {unconfirmed:'Previous save unconfirmed · review before retrying',
   conflict:'Previous attempt conflicted · review before retrying'};
@@ -100,6 +101,7 @@ const isConfirmedConflict = (error, url) => {
 
 // Ordered effects allow Stop to prevent later requests; no background job or replay.
 export default function BatchRating({items: selection, session, active, onUpdated}) {
+  const aliasWarningId=useId();
   const [recovered,setRecovered] = useState(null);
   const [storageNotice,setStorageNotice] = useState('');
   const items = recovered ?? selection;
@@ -313,7 +315,8 @@ export default function BatchRating({items: selection, session, active, onUpdate
   const stopReview = () => { stop.current = true; fileRead.current++; };
   return <details className="gallery-batch-rating" onToggle={event => { if (!event.currentTarget.open) stopReview(); }}>
     <summary onClick={event => { if (event.currentTarget.parentElement.open) stopReview(); }}>Curate selected images</summary>
-    <p>Review up to {LIMIT} selected images before applying one change. Each save updates matching local copies or one retained Google-cache photo in Lumina, not Google Photos. Mixed or unclear owners stay read-only. Score 1 bans playback; a score alone does not prevent normal cleanup. Removing permanent membership does not delete photos or ratings. Applying can edit reviewed targets even when they differ from the selection source.</p>
+    <p>Review up to {LIMIT} selected images before applying one change. Each save updates matching local copies or one retained Google-cache photo in Lumina, not Google Photos. Known mixed or unclear owners stay read-only. Score 1 bans playback; a score alone does not prevent normal cleanup. Removing permanent membership does not delete photos or ratings. Applying can edit reviewed targets even when they differ from the selection source.</p>
+    <p id={aliasWarningId}>{ALIAS_WARNING}</p>
     <p>Changes are separate, not atomic. A fully confirmed batch of eligible local or retained Google-cache items with known previous values may offer one session-only Undo; uncertain batches cannot be undone here. Google edits affect Lumina’s cache, not Google Photos. Undo is also separate and stops on conflict or an unconfirmed result. Another save, even unrelated, can prevent Undo. Stop or leaving this review prevents further requests after the current one. An in-flight save may finish; closing Gallery discards the on-screen report. Re-review unconfirmed saves before retrying.</p>
     <p>Optional recovery stores image URLs, titles and source observations (including pool names and positions) in this browser tab, readable by same-origin scripts. It can survive a reload, not necessarily closing the tab. The report is a snapshot and does not update automatically. Saving again asks before replacing it. Clear it on shared devices. A downloaded report also contains these private links, titles, pool names, positions and edit outcomes; keep the file private. Reports use exact URLs, not durable photo identity. A changed source may show a different image; check the images before applying. A matching source observation does not prove identity. Recovery reports do not include the original Gallery selection source. When the selection source is shown, compare it with the last reviewed target before applying; either can change. Opening a report never saves changes.</p>
     <button type="button" disabled={running || Boolean(view?.target)} onClick={loadReport}>Load recovery report</button>
@@ -330,7 +333,7 @@ export default function BatchRating({items: selection, session, active, onUpdate
     </select></label> : <label>Permanent membership <select aria-label="Batch membership" value={membership} disabled={running || Boolean(recovered)} onChange={event=>{fileRead.current++;setMembership(event.target.value);}}>
       <option value="">Choose membership</option><option value="true">Permanent</option><option value="false">Not permanent</option>
     </select></label>}
-    <button type="button" disabled={running || Boolean(recovered) || !items.length || items.length > LIMIT} onClick={()=>review()}>{field === 'rating' ? 'Review selected ratings' : 'Review selected membership'}</button>
+    <button type="button" aria-describedby={aliasWarningId} disabled={running || Boolean(recovered) || !items.length || items.length > LIMIT} onClick={()=>review()}>{field === 'rating' ? 'Review selected ratings' : 'Review selected membership'}</button>
     {items.length > LIMIT && <p role="alert">Select at most {LIMIT} images for one review.</p>}
     {view && <>
       <p role="status">{batchMessage(view, changed(view.key))}</p>
@@ -343,7 +346,8 @@ export default function BatchRating({items: selection, session, active, onUpdate
           {target && <small> · Last reviewed target: {target.google ? 'Google Photos · retained cache' : <>local pools {target.pools.map((pool,index)=><span key={index}>{index ? ', ' : ''}<bdi>{visibleSource(pool)}</bdi>{pool.length === 200 && ' (may be shortened)'}</span>)}</>}</small>}
         </li>;
       })}</ol>
-      {view.undo && <button type="button" disabled={running || changed(view.key) || view.target.field !== field || view.target.value !== value} onClick={undoBatch}>Undo {view.rows.filter(row=>row.undoBefore !== undefined).length} confirmed edits</button>}
+      <p id={`${aliasWarningId}-actions`}>{ALIAS_WARNING}</p>
+      {view.undo && <button type="button" aria-describedby={`${aliasWarningId}-actions`} disabled={running || changed(view.key) || view.target.field !== field || view.target.value !== value} onClick={undoBatch}>Undo {view.rows.filter(row=>row.undoBefore !== undefined).length} confirmed edits</button>}
       {view.undoAttempted && <>
         <p>Previously saved or downloaded recovery reports describe the original batch, not this Undo. Downloading Undo results keeps a private, non-importable snapshot of links, titles, previous values and outcomes. An in-flight or unconfirmed restore may have applied; review current curation before editing.</p>
         <button type="button" onClick={downloadUndoResults}>Download Undo results</button>
@@ -354,7 +358,7 @@ export default function BatchRating({items: selection, session, active, onUpdate
       </>}
       {canReviewRemaining && <button type="button" onClick={()=>review(true)}>Review remaining items</button>}
       {running ? <button type="button" onClick={()=>{stop.current=true;}}>Stop after current request</button>
-        : <button type="button" disabled={!ready || !validValue(field,value) || !view.rows.some(row=>row.status==='ready')} onClick={apply}>{field === 'rating' ? 'Apply reviewed score' : 'Apply reviewed membership'}</button>}
+        : <button type="button" aria-describedby={`${aliasWarningId}-actions`} disabled={!ready || !validValue(field,value) || !view.rows.some(row=>row.status==='ready')} onClick={apply}>{field === 'rating' ? 'Apply reviewed score' : 'Apply reviewed membership'}</button>}
     </>}
   </details>;
 }

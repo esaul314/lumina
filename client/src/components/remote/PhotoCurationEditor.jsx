@@ -4,6 +4,7 @@ import { getPhotoCuration, setPhotoCuration, getPhotoOccurrences, setPhotoOccurr
 import { canRetainCuration, curationSavedValue, findCurationEntry, readCurationResult, updateCurationEntries, CURATION_DRAFT_LIMIT, curationBusy, curationReady, canReconcileCuration, canCancelCuration } from '../../state/permanentGallery.js';
 
 const UNSAVED_CURATION='Unsaved curation';
+const LOCAL_ALIAS_WARNING='Lumina may miss a matching Google Photos source address. If you are unsure of the source, leave this unchanged.';
 
 // ponytail: the same rating domain serves individual, quick and full curation.
 const ScoreOptions = ({ unchanged }) => <>
@@ -17,7 +18,7 @@ function CurationOccurrences({occurrences}) {
 
 // A position is a short-lived observation, never a durable photo identity.
 function OccurrenceEditor({url, entries, setEntries, onSaved, disabled}) {
-  const entry = findCurationEntry(entries,url), data = entry?.occurrence || {};
+  const id=useId(), entry = findCurationEntry(entries,url), data = entry?.occurrence || {};
   const update = fn => setEntries(current => current.map(row => row.url !== url ? row : {...row,occurrence:fn(row.occurrence || {})}));
   const load = async () => {
     const request = Symbol('occurrence read');
@@ -66,7 +67,7 @@ function OccurrenceEditor({url, entries, setEntries, onSaved, disabled}) {
   const locked=disabled || data.busy || data.review || data.uncertain || !data.observed?.editable;
   return <details className="photo-curation-disclosure">
     <summary>Edit one observed local row</summary>
-    <p>Positions can change. This edits one observed row, not every copy; ambiguous playback or mixed ownership is refused. Discarding a draft cannot undo an unconfirmed save.</p>
+    <p>Positions can change. This edits one observed row, not every copy; ambiguous playback or known mixed ownership is refused. Discarding a draft cannot undo an unconfirmed save.</p>
     <button type="button" className="remote-btn" disabled={disabled||data.busy} onClick={load}>Load / review individual rows</button>
     {data.observed && <p>{data.observed.reason || `Showing ${data.observed.occurrences.length} of ${data.observed.count} matching rows.`}</p>}
     {data.review && <p role="alert">The draft is retained. Discard it before selecting a fresh observed row; positions may have changed.</p>}
@@ -86,7 +87,8 @@ function OccurrenceEditor({url, entries, setEntries, onSaved, disabled}) {
         <option value="unchanged">Leave unchanged</option><option value="true">Included</option><option value="false">Not included</option>
       </select>
     </label>
-    <button type="button" className="remote-btn" disabled={locked||!selected||!data.dirty||(!data.rating || data.rating==='unchanged')&&(!data.loved || data.loved==='unchanged')} onClick={save}>Save this row</button>
+    <p id={`${id}-alias-warning`}>{LOCAL_ALIAS_WARNING}</p>
+    <button type="button" className="remote-btn" aria-describedby={`${id}-alias-warning`} disabled={locked||!selected||!data.dirty||(!data.rating || data.rating==='unchanged')&&(!data.loved || data.loved==='unchanged')} onClick={save}>Save this row</button>
     <button type="button" className="remote-btn" disabled={data.busy||!data.dirty&&!data.uncertain} onClick={discard}>Discard row draft</button>
     {data.error && <p role="alert">{data.error}</p>}
   </details>;
@@ -124,6 +126,7 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
     return ()=>{active=false;};
   },[url,retry,blocked,refreshKey,entry?.settlement??0]);
   const saved=entry?.saved, busy=curationBusy(entry), saving=entry?.status==='saving'||entry?.saveRequest!==undefined, dirty=Boolean(entry&&Object.keys(entry.draft).length);
+  const aliasWarning=Boolean(saved && saved.owner !== 'google');
   const editable=saved?.editable && curationReady(entry) && !entry?.latest && !entry?.uncertain && !entry?.occurrence?.dirty && !entry?.occurrence?.uncertain && !entry?.occurrence?.busy;
   const retryOriginal=entry?.uncertain && curationReady(entry) && saved?.editable && dirty;
   const save=async()=>{
@@ -167,13 +170,14 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
     const unavailable=observation && !observation.editable ? observation : null;
     const hideControls=Boolean(unavailable && !dirty);
     return <section className="gallery-quick-rating" aria-label="Quick photo rating">
+      {aliasWarning && !hideControls && <p id={`${id}-alias-warning`}>{LOCAL_ALIAS_WARNING}</p>}
       {!hideControls && <div className="gallery-quick-controls">
         <label htmlFor={`${id}-quick-rating`}>Score</label>
-        <select id={`${id}-quick-rating`} value={value('rating')} disabled={!quickEditable||saving}
+        <select id={`${id}-quick-rating`} aria-describedby={aliasWarning ? `${id}-alias-warning` : undefined} value={value('rating')} disabled={!quickEditable||saving}
           onChange={event=>update({type:'edit',field:'rating',value:event.target.value})}>
           <ScoreOptions unchanged="Mixed / unknown" />
         </select>
-        <button type="button" className="remote-btn" disabled={quickDisabled&&!saving} aria-disabled={quickDisabled} onClick={save}>
+        <button type="button" className="remote-btn" aria-describedby={aliasWarning ? `${id}-alias-warning` : undefined} disabled={quickDisabled&&!saving} aria-disabled={quickDisabled} onClick={save}>
           {saving ? 'Saving…' : quickLabel}
         </button>
       </div>}
@@ -191,18 +195,18 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
       <div id={`${id}-fields`}>
         {saved?.owner === 'google'
           ? <p>Saving updates this retained Google cache item in Lumina—not Google Photos. A rating alone does not prevent normal cleanup.</p>
-          : compactDeck ? <p>Saving updates all local copies with this URL. Eligible Google photos save only in Lumina’s cache; other external or mixed sources are read-only. A rating alone does not prevent normal cleanup.</p>
-            : <p>Saving updates all matching local copies, or one eligible retained Google cache item in Lumina—not Google Photos. Other external or mixed sources remain read-only. A rating alone does not prevent normal cleanup.</p>}
+          : compactDeck ? <p>Saving updates all local copies with this URL. Eligible Google photos save only in Lumina’s cache; known external or mixed sources are read-only in these controls. A rating alone does not prevent normal cleanup.</p>
+            : <p>Saving updates all matching local copies, or one eligible retained Google cache item in Lumina—not Google Photos. Known external or mixed sources remain read-only in these controls. A rating alone does not prevent normal cleanup.</p>}
         {!compactDeck && <p>Up to 16 drafts survive Remote tab navigation. Reloading or switching to TV View clears them; your browser may warn before reload.</p>}
         {saved&&!saved.editable&&<p role="alert">{saved.reason}</p>}
         {saved&&!compactDeck&&<p>{saved.owner === 'google' ? 'One retained Google cache item.' : `${saved.count} matching saved local occurrences · showing ${saved.occurrences.length}. Row positions are observations and can change; saves affect all matching rows.`}</p>}
         <label htmlFor={`${id}-rating`}>Saved score</label>
-        <select id={`${id}-rating`} value={value('rating')} disabled={!editable||saving}
+        <select id={`${id}-rating`} aria-describedby={aliasWarning ? `${id}-alias-warning` : undefined} value={value('rating')} disabled={!editable||saving}
           onChange={event=>update({type:'edit',field:'rating',value:event.target.value})}>
           <ScoreOptions unchanged="Unknown / mixed · leave unchanged" />
         </select>
         <label htmlFor={`${id}-loved`}>Permanent membership</label>
-        <select id={`${id}-loved`} value={value('loved')} disabled={!editable||saving}
+        <select id={`${id}-loved`} aria-describedby={aliasWarning ? `${id}-alias-warning` : undefined} value={value('loved')} disabled={!editable||saving}
           onChange={event=>update({type:'edit',field:'loved',value:event.target.value})}>
           <option value="unchanged">Unknown / mixed · leave unchanged</option><option value="true">Included</option><option value="false">Not included</option>
         </select>
@@ -218,8 +222,9 @@ export default function PhotoCurationEditor({url, session, onSaved = () => {}, r
           <small>Score 1 bans playback and may advance the active image. Unrating does not repair a broken image or change global playback weight. Membership removal does not delete the photo. Provider facts and exclusions stay read-only.</small>
           {saved&&<CurationOccurrences occurrences={saved.occurrences} />}
         </>}
+        {aliasWarning && <p id={`${id}-alias-warning`}>{LOCAL_ALIAS_WARNING}</p>}
         <div className="photo-comment-actions">
-          <button className="remote-btn" disabled={(!editable&&!retryOriginal)||busy||!dirty} onClick={save}>Save curation</button>
+          <button className="remote-btn" aria-describedby={aliasWarning ? `${id}-alias-warning` : undefined} disabled={(!editable&&!retryOriginal)||busy||!dirty} onClick={save}>Save curation</button>
           <button className="remote-btn" disabled={!canCancelCuration(entry)||(!dirty&&!entry?.error&&!entry?.latest)} onClick={cancel}>Cancel curation edits</button>
           <button className="remote-btn" disabled={busy||blocked} onClick={reload}>Reload saved curation</button>
           {entry?.status==='error'&&<button className="remote-btn" disabled={busy||blocked} onClick={reload}>Retry loading curation</button>}
