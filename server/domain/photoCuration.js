@@ -57,12 +57,13 @@ const curationPatchRequest = input => record(input) && typeof input.url === 'str
   ? {url:input.url, patch:{...input.patch}, expected:{revision:/** @type {string} */(input.expected.revision), owners:/** @type {string} */(input.expected.owners), ...(input.patch.isBroken === false || input.capability === GENERATION_CAPABILITY ? {generation:/** @type {string} */(input.expected.generation)} : {})}, capability:input.capability} : null;
 
 /** Pure readiness and allowlisted confirmation; raw private/provider fields never leave this boundary.
- * @param {{url:string,collections:Record<string,unknown>,persisted:Record<string,unknown>,externalCollections?:Record<string,unknown>,googleProxy?:boolean,recovery?:boolean,recoveryGeneration?:string}} input */
-const projectPhotoCuration = ({url, collections, persisted, externalCollections = {}, googleProxy = false, recovery = false, recoveryGeneration = ''}) => {
+ * @param {{url:string,collections:Record<string,unknown>,persisted:Record<string,unknown>,externalCollections?:Record<string,unknown>,possibleGoogleAlias?:boolean,googleProxy?:boolean,recovery?:boolean,recoveryGeneration?:string}} input */
+const projectPhotoCuration = ({url, collections, persisted, externalCollections = {}, possibleGoogleAlias = false, googleProxy = false, recovery = false, recoveryGeneration = ''}) => {
   const rows = curationRows(persisted, url), runtime = curationRows(collections, url);
   const external = curationRows(externalCollections, url).length > 0;
   const reason = googleProxy ? 'Google proxy rows are read-only in this editor.'
-    : external ? (runtime.length ? 'Mixed local/external ownership is read-only.' : 'External rows are read-only.')
+    : possibleGoogleAlias && (rows.length || runtime.length) ? 'Possible mixed local/Google ownership is read-only.'
+      : external ? (runtime.length ? 'Mixed local/external ownership is read-only.' : 'External rows are read-only.')
       : !rows.length || !runtime.length ? 'Image is no longer present in both local runtime and saved collections.'
         : recovery && (rows.length !== 1 || runtime.length !== 1) ? 'Recovery requires exactly one saved local occurrence.'
           : rows.some(hasInvalidReference) || runtime.some(hasInvalidReference) ? 'A local reference is invalid; review the saved collection before editing.'

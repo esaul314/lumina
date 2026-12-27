@@ -7680,3 +7680,120 @@ test('unconfirmed local reference pauses local writes until a fresh app loads', 
     expected:stableRow.expected,savedExpected:stableRow.savedExpected,patch:{rating:9}}),/restart/i);
   assert.deepEqual(fs.readFileSync(jsonPath),beforeRename);
 });
+
+test('known Google aliases veto local curation at review and save without changing first-use fallback',()=>{
+  const {normalizeCachedMediaItem}=require('./services/googlePhotosCache.js');
+  const url='https://lh3.googleusercontent.com/fictional=w500?fixture=1';
+  const alias='https://lh3.googleusercontent.com/fictional?fixture=1';
+  const other='https://lh3.googleusercontent.com/fictional?fixture=2';
+  const first=normalizeCachedMediaItem({id:'DUPLICATE',googleBaseUrl:other});
+  const second=normalizeCachedMediaItem({id:'DUPLICATE',googleBaseUrl:alias});
+  let mode='clear';const observations=[];
+  const google={
+    isGooglePhotoProxyUrl:value=>Boolean(require('./domain/googlePhotoProxy.js').getGooglePhotoMediaItemId(value)),
+    getCachedMediaItems:()=>[first],
+    getCachedMediaItemsForIdentity:options=>{
+      observations.push(options);
+      if(mode==='unavailable')throw new Error('fictional cache unavailable');
+      if(mode==='incomplete-first')return [null,{...second,identitySourceUrls:[alias]}];
+      if(mode==='incomplete-last')return [{...second,identitySourceUrls:[alias]},null];
+      if(mode==='sparse-first' || mode==='sparse-last'){
+        const rows=Array(2);rows[mode==='sparse-first'?1:0]={...second,identitySourceUrls:[alias]};return rows;
+      }
+      if(mode==='sparse-alias-first' || mode==='sparse-alias-last'){
+        const aliases=Array(2);aliases[0]=other;
+        const incomplete={...first,identitySourceUrls:aliases},matching={...second,identitySourceUrls:[alias]};
+        return mode==='sparse-alias-first'?[incomplete,matching]:[matching,incomplete];
+      }
+      const matching = mode==='overlap' ? alias
+        : mode==='host' ? 'https://LH3.GOOGLEUSERCONTENT.COM:443/fictional?fixture=1#fragment' : null;
+      return [{...first,identitySourceUrls:[other]},...(matching?[{...second,
+        ...(mode==='host'?{googleBaseUrl:undefined}:{}),identitySourceUrls:[matching]}]:[])];
+    }
+  };
+  const raw={feeds:{A:[{url,rating:7,localReferenceId:'00000000-0000-4000-8000-000000000101'}],
+    B:[{url,rating:7,localReferenceId:'00000000-0000-4000-8000-000000000104'}]},
+    privatePhotoComments:{version:1,entries:{'url:fictional':'kept'}},
+    privateObservationLinks:{version:1,revision:'00000000-0000-4000-8000-000000000102',links:[{
+      id:'00000000-0000-4000-8000-000000000103',
+      local:{source:'local',id:'00000000-0000-4000-8000-000000000101'},
+      google:{source:'google',id:'DUPLICATE'},sourcePairFingerprint:'f'.repeat(64)}]},extension:{keep:true}};
+  return withBadgeFixture(async f=>{
+    const routes=f.h.captured.routes;
+    f.h.state.photosList=[];f.h.state.activePhoto=null;f.h.state.activeSecondPhoto=null;
+    const initial=routes.readOccurrenceCuration(url),wide=routes.readPhotoCuration(url);
+    assert.equal(initial.editable,true);assert.equal(wide.editable,true);assert.equal(initial.occurrences.length,2);
+    const selected=initial.occurrences[0],before=fs.readFileSync(f.jsonPath,'utf8'),runtimeBefore=JSON.stringify(f.h.captured.domain.collections);
+    mode='overlap';
+    const refused=routes.writeOccurrenceCuration({url,pool:selected.pool,index:selected.index,
+      expected:selected.expected,savedExpected:selected.savedExpected,patch:{rating:8}});
+    assert.equal(refused,null,'an alias arriving after review must refuse the one-row save without another read');
+    for(const rating of [8,7]){
+      const result=f.h.captured.domain.commitPhotoCuration({url,capability:'curated-fields-v1',expected:wide.expected,patch:{rating}});
+      assert.equal(result.conflict,true,'a matching no-op must not confirm across the new owner');
+    }
+    const blocked=routes.readOccurrenceCuration(url);
+    assert.equal(blocked.editable,false);assert.match(blocked.reason,/mixed/i);
+    assert.equal(fs.readFileSync(f.jsonPath,'utf8'),before,'refusal preserves feeds, notes and links');
+    assert.equal(JSON.stringify(f.h.captured.domain.collections),runtimeBefore,'refusal does not publish a runtime edit');
+    const externalOnly=routes.readPhotoCuration(alias);
+    assert.equal(externalOnly.legacyEditable,false,'an alias alone never creates a legacy external edit');
+    mode='host';
+    assert.equal(routes.readOccurrenceCuration(url).editable,false,'host, default port and fragment normalization retain a known match');
+    for(const order of ['incomplete-first','incomplete-last','sparse-first','sparse-last','sparse-alias-first','sparse-alias-last']){
+      mode=order;
+      assert.equal(routes.readOccurrenceCuration(url).editable,true,'an incomplete adapter observation remains unknown regardless of row order');
+    }
+    mode='clear';
+    assert.equal(routes.readOccurrenceCuration(url).editable,true,'a different query identity remains distinct');
+    mode='unavailable';
+    assert.equal(routes.readOccurrenceCuration(url).editable,true,'unknown cache retains existing first-use behavior, not proof of sole ownership');
+    assert.ok(observations.some(options=>options?.includeSourceAliases===true && options?.requireUnambiguousDocument===true));
+  },{raw,googleAdapter:google});
+});
+
+for(const operation of ['occurrence-read','wide-read','occurrence-write','wide-write','wide-noop']){
+  let armed=false,triggerAt=0,calls=0;
+  const google={
+    isGooglePhotoProxyUrl:()=>{if(armed && ++calls===triggerAt){armed=false;require('./config/atomicFile.js').invalidateMutationGeneration();}return false;},
+    getCachedMediaItems:()=>[],
+    getCachedMediaItemsForIdentity:()=>[]
+  };
+  test('local curation rejects reentrant admission changes: '+operation,()=>withBadgeFixture(async f=>{
+    const url='https://fixture.invalid/reentrant',routes=f.h.captured.routes;
+    f.h.state.photosList=[];f.h.state.activePhoto=null;f.h.state.activeSecondPhoto=null;
+    const row=routes.readOccurrenceCuration(url).occurrences[0],wide=routes.readPhotoCuration(url);
+    const before=fs.readFileSync(f.jsonPath,'utf8'),runtime=JSON.stringify(f.h.captured.domain.collections);
+    armed=true;triggerAt=operation.startsWith('wide-') && !operation.endsWith('read') ? 2 : 1;calls=0;
+    let result;
+    if(operation==='occurrence-read')result=routes.readOccurrenceCuration(url);
+    else if(operation==='wide-read')result=routes.readPhotoCuration(url);
+    else if(operation==='occurrence-write')result=routes.writeOccurrenceCuration({url,pool:row.pool,index:row.index,
+      expected:row.expected,savedExpected:row.savedExpected,patch:{rating:8}});
+    else result=f.h.captured.domain.commitPhotoCuration({url,capability:'curated-fields-v1',expected:wide.expected,
+      patch:{rating:operation==='wide-noop'?7:8}});
+    assert.equal(armed,false,'the reentrant adapter actually ran');
+    if(operation.endsWith('read'))assert.equal(result.editable,false);
+    else if(operation==='occurrence-write')assert.equal(result,null);
+    else assert.equal(result.conflict,true);
+    assert.equal(fs.readFileSync(f.jsonPath,'utf8'),before);
+    assert.equal(JSON.stringify(f.h.captured.domain.collections),runtime);
+  },{raw:{feeds:{A:[{url:'https://fixture.invalid/reentrant',rating:7}]}},googleAdapter:google}));
+}
+
+let restore=null,restoreIdentityReads=0;
+const googleRestore={
+  isGooglePhotoProxyUrl:()=>false,
+  getCachedMediaItems:()=>{if(restore){const run=restore;restore=null;run();}return [];},
+  getCachedMediaItemsForIdentity:()=>{restoreIdentityReads++;return [{id:'RESTORED',url:'/api/google-photos/media/RESTORED?w=2560&h=1440',
+    identitySourceUrls:['https://fixture.invalid/restored']}];}
+};
+test('local curation rechecks a local row restored by a reentrant browse adapter',()=>withBadgeFixture(async f=>{
+  const url='https://fixture.invalid/restored',collections=f.h.captured.domain.collections;
+  const original=collections.A[0],readsBefore=restoreIdentityReads;collections.A=[];restore=()=>{
+    collections.A=[original];require('./config/atomicFile.js').invalidateMutationGeneration();
+  };
+  const view=f.h.captured.routes.readPhotoCuration(url);
+  assert.equal(view.editable,false,'restored local ownership cannot inherit an older no-alias observation');
+  assert.equal(restoreIdentityReads,readsBefore+1,'the restored local row is checked against the later identity observation');
+},{raw:{feeds:{A:[{url:'https://fixture.invalid/restored',rating:7}]}},googleAdapter:googleRestore}));
