@@ -296,7 +296,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
   const pendingPreview = useRef(null);
   const inspectedUrl = useRef(null), pendingRead = useRef(null);
   const reviewHeading = useRef(null), reviewButton = useRef(null);
-  const heading = useRef(null), expandedHeading = useRef(null), thumbnails = useRef([]);
+  const librarySelect = useRef(null), heading = useRef(null), expandedHeading = useRef(null), thumbnails = useRef([]);
   const returnIndex = useRef(0), returnScroll = useRef(null), inspectorHistory = useRef(null);
   // ponytail: a query transition invalidates the only pending observation, without a second store.
   const cancelPreview = () => { pendingPreview.current?.abort(); pendingPreview.current = null; setMatchPreview(null); };
@@ -555,6 +555,8 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
   const hasDayDraft = draftDay !== request.creationDay;
   const filterCount = appliedQuery.filter(([label])=>label!=='Search').length;
   const resultScope = page?.scopes?.find(scope=>scope.id===page.scope)?.label ?? page?.scope;
+  const sourceScopes = (page?.scopes ?? []).filter(scope => scope.status !== 'unavailable'
+    && (scope.id.startsWith('local:') || scope.id === 'google-cache'));
   const inventoryUnavailable = page?.manualFeedInventoryUnavailable === true;
   const inventoryMessage = 'Saved-feed list is unavailable. Other libraries remain usable. Open More options and choose Refresh collection to try again.';
   const manualScopeMessage = inventoryUnavailable ? inventoryMessage
@@ -572,7 +574,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
       <button type="button" onClick={() => recoverySession[1](null)}>Discard unconfirmed retry details</button>
     </details>}
     <div className="gallery-query gallery-query-primary">
-      <label>Library<select aria-label="Library" value={request.scope} onChange={event => changeContext({ scope: event.target.value })}>
+      <label>Library<select ref={librarySelect} aria-label="Library" value={request.scope} onChange={event => changeContext({ scope: event.target.value })}>
         {(page?.scopes ?? [{ id: request.scope, label: request.scope === 'permanent' ? 'Permanent collection' : request.scope }]).map(scope =>
           <option key={scope.id} value={scope.id}>{scope.label}{scope.status && scope.status !== 'available' ? ' · ' + scope.status : ''}</option>)}
         {page?.scopes && !page.scopes.some(scope => scope.id === request.scope) && <option value={request.scope}>Unavailable library</option>}
@@ -594,8 +596,8 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
     {!busy && page?.localFile === 'missing' && <p>Known Google cache rows with a missing or empty local file when checked. Originals may still be in Google Photos; recorded dates are clues, not identity proof. Images are not loaded automatically in this view. Duplicate URLs can hide rows. {page.unavailableLocalFiles > 0 && `${page.unavailableLocalFiles} local file check${page.unavailableLocalFiles === 1 ? ' was' : 's were'} unavailable across the cache; affected rows are excluded.`}</p>}
     {!busy && page?.inSlideshow === 'only' && <p>Exact URL matches in the slideshow list at this check; the list can change. A match does not prove photo identity or a failed display.</p>}
     {!busy && page?.scope === 'all-saved' && <p>Known rows from local pools and the retained Google cache.
-      Missing or unavailable sources and unresolved feed references are not included. Exact-URL duplicates show
-      the first row, with local pools first; matching URLs do not prove identity.</p>}
+      Missing or unavailable sources and unresolved feed references are omitted. Only the first row per exact URL is
+      searched or filtered (local pools first); matching URLs do not prove identity.</p>}
     <div className="gallery-toolbar">
       <details className="gallery-filters">
         <summary>Sort &amp; filters{filterCount > 0 && ` (${filterCount})`}</summary>
@@ -726,7 +728,23 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
         ? manualScopeMessage
         : 'Collection unavailable. It may have been renamed, deleted or contain invalid data. Choose another library or retry.'}</p>
         : page.status === 'unknown' ? !busy && <p>Google cache availability unknown. No retained rows are known; this does not establish an empty or connected provider.</p>
-        : (page.matching ?? page.total) === 0 ? !busy && <p>{emptyGalleryMessage(page.total, request.scope)}</p> : <>
+        : (page.matching ?? page.total) === 0 ? !busy && <>
+          <p>{emptyGalleryMessage(page.total, request.scope)}</p>
+          {page.scope === 'all-saved' && page.scope === request.scope && page.total > 0 && <>
+            <p>The combined view chooses the first exact-URL row before searching or filtering, so another source may match.
+              A source library can still hide duplicates.</p>
+            {sourceScopes.length > 0 && <>
+              <p>These choices keep the applied search and compatible filters; an unapplied draft is not searched.</p>
+              <div className="gallery-secondary-actions">
+                {sourceScopes.some(scope => scope.id === 'google-cache') &&
+                  <button type="button" onClick={() => { if (readyPage && !pendingRead.current) changeContext({scope:'google-cache'}); }}>
+                    Search retained Google cache
+                  </button>}
+                <button type="button" onClick={() => librarySelect.current?.focus()}>Choose a source library</button>
+              </div>
+            </>}
+          </>}
+        </> : <>
         <ul className="permanent-gallery-grid" aria-label="Gallery thumbnails">
           {page.photos.map((photo, index) => {
             const entry=findCurationEntry(curationSession[0],photo.url);

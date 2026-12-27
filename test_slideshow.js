@@ -8092,6 +8092,190 @@ const unavailableSavedFeedCase = ['unavailable saved feed explains how to check 
 }, undefined, {manualFeeds:true}];
 
 const galleryCases = [
+  ['combined-search offers an explicit source search without losing the selection', async ({page,fixture}) => {
+    const remote=await page.context().newPage(), writes=[], reads=[];
+    const saved=fixture.readRawPersistedFixture(), before=structuredClone(fixture.collections);
+    remote.on('request', request=>{
+      const url=new URL(request.url());
+      if (url.pathname==='/api/admin/permanent-gallery') reads.push(request);
+      else if (!['GET','HEAD'].includes(request.method()) && !url.pathname.startsWith('/socket.io/')) writes.push(request.method()+' '+url.pathname);
+      if (url.pathname.startsWith('/api/google-photos/')) writes.push('unexpected media request');
+    });
+    await remote.addInitScript(() => {
+      const nativeFetch=window.fetch.bind(window);
+      window.fetch=(input,options={})=>{
+        const url=new URL(typeof input==='string' ? input : input.url,location.href);
+        if (!window.__holdFindability || url.pathname!=='/api/admin/permanent-gallery' || url.searchParams.get('scope')!=='google-cache')
+          return nativeFetch(input,options);
+        window.__holdFindability=false;
+        return nativeFetch(input,{...options,signal:undefined}).then(response=>new Promise(resolve=>{
+          const readJson=response.json.bind(response);
+          response.json=async()=>{const body=await readJson();window.__findabilityDecoded=true;return body;};
+          window.__releaseFindability=()=>{window.__findabilityDelivered=true;resolve(response);};
+          window.__findabilityHeld=true;
+        }));
+      };
+    });
+    try {
+      await remote.setViewportSize({width:Number(process.env.LUMINA_GALLERY_SEARCH_WIDTH || 320),height:850});
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery'), library=gallery.getByLabel('Library',{exact:true});
+      await library.selectOption('all-saved');
+      await expect(gallery).toContainText('Only the first row per exact URL is searched or filtered');
+      const local=gallery.getByRole('checkbox',{name:'Select Local fixture',exact:true});
+      await local.check();
+      await openGalleryFilters(gallery);
+      await gallery.getByLabel('Minimum saved score',{exact:true}).selectOption('8');
+      await expect(local).toBeEnabled();
+      const input=gallery.getByRole('searchbox',{name:'Search images',exact:true});
+      await input.fill('Google fixture');
+      await gallery.getByRole('button',{name:'Search images',exact:true}).click();
+      await expect(gallery.getByText('No images match this search.',{exact:true})).toBeVisible();
+      await expect(gallery.getByRole('button',{name:'Open Google fixture',exact:true})).toHaveCount(0);
+      const chooser=gallery.getByRole('button',{name:'Choose a source library',exact:true});
+      const cache=gallery.getByRole('button',{name:'Search retained Google cache',exact:true});
+      await expect(chooser).toBeVisible();await expect(cache).toBeVisible();
+      for (const control of [chooser,cache]) {
+        const box=await control.boundingBox();assert(box && box.width>=44 && box.height>=44,'new control has a 44px target');
+      }
+      assert(await gallery.evaluate(element=>element.scrollWidth<=element.clientWidth+1),'no overflow while the choices are visible');
+      assert(await remote.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),'no page overflow while the choices are visible');
+      const beforeFocus=reads.length;
+      await chooser.focus();await remote.keyboard.press('Enter');await expect(library).toBeFocused();assert.equal(reads.length,beforeFocus);
+      await input.fill('Unapplied draft');
+      await remote.evaluate(()=>{window.__holdFindability=true;});
+      await cache.evaluate(button=>{button.click();button.click();});
+      await expect.poll(()=>remote.evaluate(()=>window.__findabilityHeld===true)).toBe(true);
+      assert.equal(reads.filter(item=>new URL(item.url()).searchParams.get('scope')==='google-cache').length,1,
+        'rapid activation starts only one source read');
+      await library.selectOption('local:Fixture');
+      await expect(gallery.locator('.permanent-gallery-browser')).toHaveAttribute('aria-busy','false');
+      await remote.evaluate(()=>window.__releaseFindability());
+      await expect.poll(()=>remote.evaluate(()=>window.__findabilityDelivered===true && window.__findabilityDecoded===true)).toBe(true);
+      await expect(library).toHaveValue('local:Fixture');
+      await expect(gallery.getByText('No images match this search.',{exact:true})).toBeVisible();
+      await library.selectOption('all-saved');
+      await expect(cache).toBeVisible();
+      const sourceRead=remote.waitForResponse(response=>{
+        const url=new URL(response.url());
+        return url.pathname==='/api/admin/permanent-gallery' && url.searchParams.get('scope')==='google-cache' && response.ok();
+      });
+      await cache.focus();await remote.keyboard.press('Enter');const response=await sourceRead;
+      const query=new URL(response.url()).searchParams;
+      assert.equal(query.get('q'),'Google fixture');assert.equal(query.get('scoreMin'),'8');
+      await expect(library).toHaveValue('google-cache');
+      await expect(gallery.getByRole('heading',{name:'Gallery results'})).toBeFocused();
+      const google=gallery.getByRole('checkbox',{name:'Select Google fixture',exact:true});
+      await expect(google).toBeChecked();
+      await expect(google).toHaveAccessibleDescription(/Selected from Fixture.*local pool.*same URL.*uncheck.*select again/i);
+      await expect(input).toHaveValue('Unapplied draft');
+      await expect(gallery.getByText('Search draft not applied.',{exact:true})).toBeVisible();
+      await expect(gallery.getByLabel('Temporary selection counts')).toContainText('1 selected');
+      await gallery.getByRole('button',{name:'Review selection',exact:true}).click();
+      const review=gallery.getByRole('list',{name:'Selected observations'});
+      await expect(review).toContainText('Local fixture');await expect(review).not.toContainText('Google fixture');
+      assert.equal(fixture.readRawPersistedFixture(),saved);assert.deepEqual(fixture.collections,before);
+      assert.deepEqual(writes,[]);
+      assert(await gallery.evaluate(element=>element.scrollWidth<=element.clientWidth+1),'no horizontal Gallery overflow');
+    } finally {await remote.close();}
+  }, [{...photo('same-search-url'),title:'Local fixture',loved:true,rating:8}],
+  {googlePhotos:[{...photo('same-search-url'),title:'Google fixture',source:'google_photos',rating:8}]}],
+  ['combined-search retains private crawl-query mode when searching the cache', async ({page,fixture}) => {
+    const remote=await page.context().newPage(), writes=[], reads=[];
+    const saved=fixture.readRawPersistedFixture();
+    remote.on('request',request=>{
+      const url=new URL(request.url());
+      if (url.pathname==='/api/admin/permanent-gallery') reads.push(request);
+      else if (!['GET','HEAD'].includes(request.method()) && !url.pathname.startsWith('/socket.io/')) writes.push(request.method()+' '+url.pathname);
+      if (url.pathname.startsWith('/api/google-photos/')) writes.push('unexpected media request');
+    });
+    try {
+      await remote.setViewportSize({width:Number(process.env.LUMINA_GALLERY_SEARCH_WIDTH || 320),height:850});
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library',{exact:true}).selectOption('all-saved');
+      await gallery.getByLabel('Search recorded crawl queries').check();
+      await gallery.getByRole('searchbox',{name:'Search images',exact:true}).fill('fictional-tea');
+      await gallery.getByRole('button',{name:'Search images',exact:true}).click();
+      await expect(gallery.getByText('No images match this search.',{exact:true})).toBeVisible();
+      const sourceRead=remote.waitForResponse(response=>{
+        const request=response.request(),url=new URL(response.url());
+        return url.pathname==='/api/admin/permanent-gallery' && request.method()==='POST'
+          && request.postDataJSON()?.scope==='google-cache' && response.ok();
+      });
+      await gallery.getByRole('button',{name:'Search retained Google cache',exact:true}).click();
+      const request=(await sourceRead).request(), body=request.postDataJSON();
+      assert.equal(body.q,'fictional-tea');assert.equal(body.privateCrawlSearch,true);
+      assert.equal(new URL(request.url()).search,'');
+      await expect(gallery.getByRole('button',{name:'Open Google fixture',exact:true})).toBeVisible();
+      assert(reads.every(item=>!decodeURIComponent(new URL(item.url()).search).includes('fictional-tea')));
+      assert.equal(fixture.readRawPersistedFixture(),saved);assert.deepEqual(writes,[]);
+    } finally {await remote.close();}
+  }, [{...photo('same-private-url'),title:'Local fixture',queryKeyword:'other term'}],
+  {googlePhotos:[{...photo('same-private-url'),title:'Google fixture',source:'google_photos',queryKeyword:'fictional-tea'}]}],
+  ['combined-search reports an unknown cache honestly', async ({page,fixture}) => {
+    const remote=await page.context().newPage(), writes=[];
+    const saved=fixture.readRawPersistedFixture();
+    remote.on('request',request=>{
+      const url=new URL(request.url());
+      if (!['GET','HEAD'].includes(request.method()) && !url.pathname.startsWith('/socket.io/')) writes.push(request.method()+' '+url.pathname);
+      if (url.pathname.startsWith('/api/google-photos/')) writes.push('unexpected media request');
+    });
+    try {
+      await remote.setViewportSize({width:Number(process.env.LUMINA_GALLERY_SEARCH_WIDTH || 320),height:850});
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByLabel('Library',{exact:true}).selectOption('all-saved');
+      await gallery.getByRole('searchbox',{name:'Search images',exact:true}).fill('missing title');
+      await gallery.getByRole('button',{name:'Search images',exact:true}).click();
+      await expect(gallery.getByText('No images match this search.',{exact:true})).toBeVisible();
+      await gallery.getByRole('button',{name:'Search retained Google cache',exact:true}).click();
+      await expect(gallery.getByLabel('Library',{exact:true})).toHaveValue('google-cache');
+      await expect(gallery.getByText('Google cache availability unknown.',{exact:false})).toBeVisible();
+      assert.equal(fixture.readRawPersistedFixture(),saved);assert.deepEqual(writes,[]);
+    } finally {await remote.close();}
+  }, [{...photo('only-local'),title:'Local fixture'}]],
+  ['combined-search avoids offering missing or unavailable source choices', async ({page,fixture}) => {
+    const saved=fixture.readRawPersistedFixture();
+    for (const mode of ['missing','unavailable']) {
+      const remote=await page.context().newPage(),writes=[];
+      remote.on('request',request=>{
+        const path=new URL(request.url()).pathname;
+        if (!['GET','HEAD'].includes(request.method()) && !path.startsWith('/socket.io/')) writes.push(request.method()+' '+path);
+      });
+      await remote.route('**/api/admin/permanent-gallery?*',async route=>{
+        const response=await route.fetch(),body=await response.json(),url=new URL(route.request().url());
+        if (url.searchParams.get('scope')==='all-saved') {
+          if (mode==='missing') delete body.scopes;
+          else body.scopes=body.scopes.map(scope=>scope.id.startsWith('local:') || scope.id==='google-cache'
+            ? {...scope,status:'unavailable'} : scope);
+        }
+        await route.fulfill({response,json:body});
+      });
+      try {
+        await remote.setViewportSize({width:Number(process.env.LUMINA_GALLERY_SEARCH_WIDTH || 320),height:850});
+        await remote.goto(fixture.url+'/?mode=remote');
+        await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+        await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+        const gallery=remote.locator('.permanent-gallery');
+        await gallery.getByLabel('Library',{exact:true}).selectOption('all-saved');
+        await gallery.getByRole('searchbox',{name:'Search images',exact:true}).fill('missing title');
+        await gallery.getByRole('button',{name:'Search images',exact:true}).click();
+        await expect(gallery.getByText('No images match this search.',{exact:true})).toBeVisible();
+        await expect(gallery.getByRole('button',{name:'Search retained Google cache',exact:true})).toHaveCount(0);
+        await expect(gallery.getByRole('button',{name:'Choose a source library',exact:true})).toHaveCount(0);
+        await expect(gallery.getByText('These choices keep the applied search',{exact:false})).toHaveCount(0);
+        assert.deepEqual(writes,[]);
+      } finally {await remote.close();}
+    }
+    assert.equal(fixture.readRawPersistedFixture(),saved);
+  }, [{...photo('only-local'),title:'Local fixture'}]],
   ['short-viewport inspector keeps the whole image reachable', async ({page,fixture}) => {
     const title='A deliberately long synthetic title for the short viewport inspector';
     fixture.collections.Zoom=[{...photo('zoom-short'),title,loved:true},{...photo('zoom-other'),loved:true}];
@@ -20132,6 +20316,10 @@ async function main() {
     if(process.env.LUMINA_TEST_ONLY_SCOPES==='1'){await runScopedGallery(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_VISIBILITY==='1'){await runGalleryVisibility(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_PERFORMANCE==='1'){await runGalleryLargePerformance(browser);return;}
+    if(process.env.LUMINA_TEST_ONLY_GALLERY_SOURCE_SEARCH==='1'){
+      const selected=galleryCases.filter(([name])=>name.startsWith('combined-search '));assert.equal(selected.length,4);
+      for(const [name,run,photos,options] of selected){await withFixture(browser,run,photos,options);console.log('PASS: '+name);}return;
+    }
     if(process.env.LUMINA_TEST_ONLY_GALLERY_BROWSE==='1'){await runGalleryExperience(browser);return;}
     if(process.env.LUMINA_GALLERY_PROTOTYPES==='1'){await runGalleryPrototypes(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_GALLERY_SEARCH_LAYOUT==='1'){await runGallerySearchLayout(browser);return;}

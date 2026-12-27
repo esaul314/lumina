@@ -192,6 +192,22 @@ held obsolete search response. Its 200% root-font simulation is not native
 browser text zoom or physical touch/assistive-technology verification. Use
 `LUMINA_TEST_ONLY_GALLERY_COMMENT_PRESENCE=1` for private-search behavior.
 
+## Combined Gallery source search
+
+The all-saved view chooses the first row per exact URL before search and filters.
+When it has no matches, Gallery can explicitly search the retained Google cache
+or focus the existing source-library selector. These actions keep the applied
+search and compatible filters, not an unapplied draft; they do not change the
+selection or establish photo identity. A source library can still hide duplicates,
+and an unknown cache is not evidence that the provider is empty or connected.
+
+Run the isolated LUMINA_TEST_ONLY_GALLERY_SOURCE_SEARCH=1 browser journey with
+LUMINA_GALLERY_SEARCH_WIDTH=320 and 375. Its fictional duplicate-URL rows check
+retained selection, keyboard focus, private crawl-query POSTs, unknown or
+unavailable scope inventory, and a delayed old response delivered after a later
+library read. The controls do not establish real-provider or physical-device
+behavior.
+
 ## Gallery thumbnail visibility
 
 One shared observer admits each mounted thumbnail when its reserved slot comes
