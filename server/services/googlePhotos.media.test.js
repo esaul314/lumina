@@ -4597,3 +4597,43 @@ test('guarded Google curation refuses unsafe unrelated cache data',t=>{
     assert.equal(fs.readFileSync(f.cache,'utf8'),raw);assert.equal(f.calls.length,0);
   }
 });
+
+
+test('strict identity projection preserves query provenance for vetoes',t=>{
+  const f=fixture(t),base='https://fixture.invalid/photo';
+  const rows=[
+    {id:'LOST',url:base+'=w200?identity=other',baseUrl:'\u00a0'+base},
+    {id:'EXPLICIT',url:base+'=w200?identity=other',baseUrl:'\u00a0'+base,googleBaseUrl:'\u00a0'+base,identityBaseVetoKey:'FORGED'},
+    {id:'LEGACY',url:base+'=not-a-render-suffix'},
+    {id:'TRUNCATED',url:base+'?identity=other'},
+    {id:'BARE',url:base+'=not-a-render-suffix?'},
+    {id:'FRAGMENT',url:base+'=not-a-render-suffix#?ignored'},
+    {id:'QUERY',googleBaseUrl:base+'?identity=other'},
+    {id:'BLANK',googleBaseUrl:' ',url:base+'=not-a-render-suffix'}
+  ];
+  const raw=JSON.stringify(rows);fs.writeFileSync(f.cache,raw);const ioBefore=f.io.length;
+  const {GOOGLE_IDENTITY_BASE_VETO,sameGoogleSource}=require('../domain/googlePhotoProxy.js');
+  const projected=f.getCachedMediaItemsForIdentity({includeSourceAliases:true});
+  assert.equal(Object.hasOwn({...projected[6]},'identityBaseVetoKey'),false,'the derived key must not escape through a row copy');
+  assert.equal(typeof GOOGLE_IDENTITY_BASE_VETO,'symbol');
+  assert.deepEqual(projected.map(row=>row[GOOGLE_IDENTITY_BASE_VETO]),
+    ['',base,base,'','',base,base+'?identity=other','']);
+  assert.deepEqual(projected[0].identitySourceUrls,[rows[0].url,rows[0].baseUrl]);
+  assert.equal(projected[0].googleBaseUrl,projected[1].googleBaseUrl,'different raw provenance can produce the same display base');
+  assert.notEqual(projected[1][GOOGLE_IDENTITY_BASE_VETO],'FORGED','JSON cannot supply the private symbol');
+  assert.equal(Object.getOwnPropertyDescriptor(projected[1],GOOGLE_IDENTITY_BASE_VETO).enumerable,false);
+  assert.equal(Object.hasOwn(f.getCachedMediaItemsForIdentity()[1],GOOGLE_IDENTITY_BASE_VETO),false);
+  const feedId='00000000-0000-4000-8000-000000000404';
+  const {createManualFeedService}=require('./manualFeedService.js');
+  const service=createManualFeedService({store:{readEnabled:()=>[{id:feedId,playbackEnabled:true,
+    members:[{source:'google',id:'QUERY'}]}]},observeOwners:()=>({
+      local:{status:'available',collections:{}},google:{status:'available',items:projected}})});
+  const feedRow=service.playbackSnapshot().collections['manual:'+feedId][0];
+  assert.equal(feedRow.id,'QUERY');
+  assert.equal(Object.hasOwn(feedRow,GOOGLE_IDENTITY_BASE_VETO),false,'feed row copying cannot carry the private symbol');
+  assert.doesNotMatch(JSON.stringify(feedRow),/identityBaseVetoKey/);
+  assert.equal(sameGoogleSource(base+'?identity=other',rows[0].url),true,'same-query raw render variants still match');
+  assert.equal(sameGoogleSource(base,rows[0].url),false,'the different raw query does not match');
+  assert.equal(fs.readFileSync(f.cache,'utf8'),raw);assert.equal(f.calls.length,0);
+  assert.equal(f.io.slice(ioBefore).filter(([method])=>['writeFileSync','renameSync','unlinkSync'].includes(method)).length,0);
+});

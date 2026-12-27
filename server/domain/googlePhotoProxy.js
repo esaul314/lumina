@@ -82,4 +82,7 @@ function googleSourceKey(value) {
 }
 const sameGoogleSource = (left, right) => Boolean(googleSourceKey(left)) && googleSourceKey(left) === googleSourceKey(right);
 
-module.exports = { GOOGLE_PHOTO_PROXY_PREFIX, getGooglePhotoMediaItemId, getRootRelativeGoogleProxyId, getPossibleGoogleProxyId, googleSourceKey, sameGoogleSource };
+// Private observation metadata is neither serialized nor copied into feed rows.
+const GOOGLE_IDENTITY_BASE_VETO = Symbol('Google identity base veto');
+
+module.exports = { GOOGLE_PHOTO_PROXY_PREFIX, GOOGLE_IDENTITY_BASE_VETO, getGooglePhotoMediaItemId, getRootRelativeGoogleProxyId, getPossibleGoogleProxyId, googleSourceKey, sameGoogleSource };
