@@ -437,6 +437,48 @@ This source review did not run tests or inspect real provider data, physical TV,
 independent writers, backup restoration or live performance. It is not milestone
 acceptance or a whole-codebase privacy audit.
 
+### Source-backed sweep through frontend 1.1.375
+
+The bounded source review compared `0d1c0d2..83ba31e` (51 reachable commits,
+including merges and documentation). The existing process, stores and modeled
+components remain the boundaries. The current view already shows transport
+invoking workflows; the reference view deliberately omits some read-model wiring.
+An explicit saved-link review is a read, not a durable command-dispatch write.
+
+A saved-link review reads the assertion in collections JSON, re-observes the
+local collection and strict Google cache, and checks the submitted link revision
+and in-process mutation generation. A ready result means the saved source-pair
+fingerprint still matches; it does not prove photo or account identity, guarantee
+that previews render, or form a transaction across independent writers. Notes and
+ratings remain separately owned. The private response can include current source
+addresses; showing the images is a separate user action.
+
+The explicit local preview makes a browser request to the stored source or a
+derived thumbnail host, which can see the IP address, requested URL and browser
+origin. Its CORS fetch omits credentials and referrers, refuses redirects and
+bounds the response stream and time; this is neither a domain allowlist nor network
+isolation. The Google preview reads a locally cached JPEG thumbnail; this path does
+not contact Google.
+
+Manual-feed admission remains lazy. When a store is expected or a manual feed is
+selected, an absent store refuses the dependent inventory or feed operation;
+ordinary first use remains possible without that expectation. Playback can fall
+back to an empty projection. This is not daemon-wide startup validation, a proof
+that a valid replacement database is the intended one, or protection from an
+uncooperative writer. The writer-lock requirement is a separate setting.
+
+The crawler rechecks application activity after its asynchronous work. The
+inventory callback itself has no lifetime check, and ordering an already-started
+Picker operation against disposal was not tested. Previously dispatched adapter
+effects are not transactionally cancelled. This source review does not establish
+a production incident or change the deferred Picker recovery scope.
+
+The coordinator used `openai/gpt-6.1-terra` with think max; one independent
+`openai/gpt-6.2-sol` source review had no exposed reasoning setting and ran no
+tests. This comparison did not inspect user photos, a real provider, physical TV,
+independent writers, backup restoration or live performance. It is not milestone
+acceptance, a whole-codebase privacy audit or a measured performance gain.
+
 ## Repeat the source-backed sweep
 
 The latest bounded sweep inspected the public runtime revision below. The
@@ -447,7 +489,7 @@ Count all reachable commits, including merges and documentation; roughly 50 is
 a review trigger, not a quality score or an emergency-release gate.
 
 ```sh
-baseline=0d1c0d2ba4eae8a8778451c6cfe6e5de9032b5b9 # last source-backed sweep
+baseline=83ba31e34f5457c709bf991282960d68261c61c9 # last source-backed sweep
 git merge-base --is-ancestor "$baseline" HEAD && git rev-list --count "$baseline"..HEAD
 ```
 
