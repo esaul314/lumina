@@ -29,18 +29,19 @@ const preparedReference = data => data?.capability === 'local-selection-v1' && r
   && token(data.sourceExpected) ? {reference:data.reference,sourceExpected:data.sourceExpected} : null;
 
 const LOCAL_PREVIEW_TIMEOUT = 15000;
+const disclosureClosed = records => records.some(record=>record.oldValue!==null);
 
-function SelectedPreview({label, src, loading=false}) {
+function SelectedPreview({label, src, loading=false, kind='Selected'}) {
   const [failed,setFailed]=useState(false);
   const message=loading ? `Loading ${label.toLowerCase()} preview…` : !src || failed ? `${label} preview unavailable.` : '';
   return <div><strong>{label}</strong><div className="gallery-media">
-    {src && !failed && !loading && <img src={src} alt={`Selected ${label.toLowerCase()} preview`} referrerPolicy="no-referrer"
+    {src && !failed && !loading && <img src={src} alt={`${kind} ${label.toLowerCase()} preview`} referrerPolicy="no-referrer"
       onError={()=>setFailed(true)} />}
     <span role="status">{message}</span>
   </div></div>;
 }
 
-function LocalSelectedPreview({src}) {
+function LocalSelectedPreview({src,kind='Selected'}) {
   const [view,setView]=useState({url:null,loading:Boolean(src)});
   useEffect(()=>{
     if(!src) return undefined;
@@ -53,17 +54,17 @@ function LocalSelectedPreview({src}) {
       .finally(()=>clearTimeout(timeout));
     return ()=>{active=false;clearTimeout(timeout);controller.abort();if(objectUrl)URL.revokeObjectURL(objectUrl);};
   },[src]);
-  return <SelectedPreview label="Local" src={view.url} loading={view.loading} />;
+  return <SelectedPreview label="Local" src={view.url} loading={view.loading} kind={kind} />;
 }
 
-function PhotoLinkReview({preview, draft, approved, onApproval, onSave}) {
+function PhotoLinkReview({preview, draft, approved, onApproval, onSave, allowPreview}) {
   // ponytail: the comparison resets whenever this review is left; no images load by default.
   const [visible,setVisible]=useState(false), sources=photoLinkPreviewSources(draft,globalThis.location?.origin);
   return <section aria-label="Review photo link">
     <p>Current local record: {preview.descriptions.local.title} · {preview.descriptions.local.pool}. Current Google record: {preview.descriptions.google.title}.</p>
     <p>These labels may have changed since selection and do not prove that the photos are the same. Review the source photos before confirming.</p>
-    <p>Showing previews loads images now, which may differ from your earlier selections. Your browser contacts the local source, which can see your IP address, requested URL and browser origin. Cookies, HTTP authentication and referrers are omitted; redirects are refused. The Google preview is made only from a locally cached JPEG and does not contact Google.</p>
-    <button type="button" aria-expanded={visible} onClick={()=>setVisible(value=>!value)}>{visible?'Hide selected previews':'Show selected previews'}</button>
+    <p>Showing previews loads images now, which may differ from your earlier selections. Your browser contacts the local source or a derived thumbnail host, which can see your IP address, requested URL and browser origin. Wallhaven or Unsplash addresses may use thumbnail variants. Cookies, HTTP authentication and referrers are omitted; redirects are refused. The Google preview is made only from a locally cached JPEG and does not contact Google.</p>
+    <button type="button" aria-expanded={visible} onClick={()=>{if(allowPreview())setVisible(value=>!value);}}>{visible?'Hide selected previews':'Show selected previews'}</button>
     {visible && <div className="gallery-link-previews">
       <LocalSelectedPreview key={sources.local ?? 'unavailable'} src={sources.local} />
       <SelectedPreview label="Google" src={sources.google} />
@@ -73,20 +74,87 @@ function PhotoLinkReview({preview, draft, approved, onApproval, onSave}) {
   </section>;
 }
 
+function SavedPairReview({item, revision:expected, disabled, sharedPending, onBusy, allowPreview}) {
+  const [view,setView]=useState(null), [visible,setVisible]=useState(false);
+  const open=useRef(null), pending=useRef(null), renderedReview=open.current;
+  const cancel=()=>{
+    const current=pending.current;pending.current=null;
+    if(current) {clearTimeout(current.timer);current.controller.abort();sharedPending.current=false;onBusy(false);}
+  };
+  useEffect(()=>()=>{open.current=null;cancel();},[]);
+  const toggle=()=>{
+    if(open.current) {open.current=null;cancel();setVisible(false);setView(null);return;}
+    if(disabled || sharedPending.current || !uuid(expected)) return;
+    sharedPending.current=true;onBusy(true);open.current={};
+    const controller=new AbortController(), task={controller,timer:setTimeout(()=>controller.abort(),15000)};
+    pending.current=task;setView({status:'loading'});
+    requestJson(base+'/'+encodeURIComponent(item.id)+'/review',{method:'POST',body:{expected},requireJson:true,redirect:'error',signal:controller.signal})
+      .then(data=>{
+        const images=data?.previews, googlePath=`/api/google-photos/media/${item.google.id}?w=2560&h=1440`;
+        const address=value=>value===null || typeof value==='string' && value.length<=8192;
+        if(data?.capability!=='photo-link-saved-review-v1' || data.id!==item.id || data.status!=='ready'
+          || !validDescriptions(data.descriptions) || !images || !address(images.local) || !address(images.google)
+          || (images.google!==null && (!/^[A-Za-z0-9_-]+$/.test(item.google.id) || images.google!==googlePath))) {
+          throw new Error('Invalid saved pair review.');
+        }
+        if(pending.current!==task || !open.current) return;
+        clearTimeout(task.timer);pending.current=null;sharedPending.current=false;onBusy(false);
+        setView({status:'ready',descriptions:data.descriptions,sources:photoLinkPreviewSources({
+          local:{url:images.local},google:{url:images.google}
+        },globalThis.location?.origin)});
+      }).catch(()=>{
+        if(pending.current!==task || !open.current) return;
+        clearTimeout(task.timer);pending.current=null;sharedPending.current=false;onBusy(false);setView({status:'error'});
+      });
+  };
+  return <>
+    <button type="button" aria-expanded={Boolean(view)} aria-disabled={disabled && !view} onClick={toggle}>
+      {view?'Close saved pair review':'Review saved pair'}
+    </button>
+    {view && <section aria-label="Saved link source preview">
+      {view.status==='loading' && <p role="status">Checking current source records…</p>}
+      {view.status==='error' && <p role="status">This saved pair could not be reviewed. Show saved links and check the sources again.</p>}
+      {view.status==='ready' && <>
+        <p>Current local record: {view.descriptions.local.title} · {view.descriptions.local.pool}. Current Google record: {view.descriptions.google.title}.</p>
+        <p>These are current observations, not proof of photo or account identity. They may change after this check.</p>
+        <p>Showing previews contacts the local source or a derived thumbnail host, which can see your IP address, requested URL and browser origin. Wallhaven or Unsplash addresses may use thumbnail variants. Cookies, HTTP authentication and referrers are omitted; redirects are refused. The Google preview uses only a locally cached thumbnail, which may be unavailable or stale.</p>
+        {/* ponytail: a stale click cannot opt in after this review closes or reopens. */}
+        <button type="button" aria-expanded={visible} onClick={()=>{if(renderedReview && open.current===renderedReview && allowPreview())setVisible(value=>!value);}}>{visible?'Hide linked previews':'Show linked previews'}</button>
+        {visible && <div className="gallery-link-previews">
+          <LocalSelectedPreview key={view.sources.local ?? 'unavailable'} src={view.sources.local} kind="Linked" />
+          <SelectedPreview label="Google" src={view.sources.google} kind="Linked" />
+        </div>}
+      </>}
+    </section>}
+  </>;
+}
+
 export default function PhotoLinkPanel({session, pending}) {
-  const [state,setState]=session, [page,setPage]=useState(0), [disclosureEpoch,setDisclosureEpoch]=useState(0), listHeading=useRef(null), disclosure=useRef(null);
+  const [state,setState]=session, [page,setPage]=useState(0), [disclosureEpoch,setDisclosureEpoch]=useState(0),
+    [savedReviewEpoch,setSavedReviewEpoch]=useState(0), listHeading=useRef(null), disclosure=useRef(null), disclosureObserver=useRef(null);
   const {draft,phase,prepared,preview,links,notice}=state;
   const busy=photoLinkBusy(state), uncertain=photoLinkUncertain(state);
+  const setPreviewBusy = value => setState(old=>({...old,previewBusy:value}));
   useEffect(()=>{
     const element=disclosure.current;
     if(!element) return undefined;
-    // ponytail: a single native observer catches close/reopen even in one task.
+    // ponytail: one native observer owns disclosure-close invalidation.
     const observer=new MutationObserver(records=>{
-      if(records.some(record=>record.oldValue!==null)) setDisclosureEpoch(value=>value+1);
+      if(disclosureClosed(records)) flushSync(()=>setDisclosureEpoch(value=>value+1));
     });
+    disclosureObserver.current=observer;
     observer.observe(element,{attributes:true,attributeFilter:['open'],attributeOldValue:true});
-    return ()=>observer.disconnect();
+    return ()=>{disclosureObserver.current=null;observer.disconnect();};
   },[]);
+  const allowPreview=()=>{
+    const observer=disclosureObserver.current;
+    if(!observer || !disclosure.current?.open) return false;
+    // A stale click can run before the observer callback; inspect its queued records first.
+    if(disclosureClosed(observer.takeRecords())) {
+      flushSync(()=>setDisclosureEpoch(value=>value+1));return false;
+    }
+    return true;
+  };
   useEffect(()=>{if(notice==='Link removed.')listHeading.current?.focus();},[notice]);
   // ponytail: commit discrete choices before another action can use their old render.
   const applyImmediately = update => {if(!pending.current)flushSync(()=>setState(update));};
@@ -152,6 +220,7 @@ export default function PhotoLinkPanel({session, pending}) {
   };
   const showLinks = () => {
     if(pending.current) return;
+    flushSync(()=>setSavedReviewEpoch(value=>value+1));
     setPage(0);
     const previous=phase;
     return run('listing',async()=>{const data=await request(base);if(!validList(data))throw new Error('Invalid link list.');return data;},
@@ -163,6 +232,8 @@ export default function PhotoLinkPanel({session, pending}) {
       {sourceStatuses:{},...(previous!=='unlink-uncertain' ? {removeId:null,unlinkVerified:false} : {})});
   };
   const checkStatus = id => {
+    if(pending.current) return;
+    flushSync(()=>setSavedReviewEpoch(value=>value+1));
     const previous=phase, previousNotice=notice, sourceStatuses={...state.sourceStatuses};
     delete sourceStatuses[id];
     return run('listing',async()=>{
@@ -201,17 +272,18 @@ export default function PhotoLinkPanel({session, pending}) {
     {phase==='needs-local' && <p>A reference may be added to the local photo even if you never save the link. Ambiguous or unsupported photos are refused. <button type="button" onClick={prepareLocal}>Prepare local reference</button></p>}
     {prepared && draft.google && !uncertain && <button type="button" aria-disabled={busy} onClick={review}>Review pair</button>}
     {preview && phase==='ready' && <PhotoLinkReview key={disclosureEpoch} preview={preview} draft={draft} approved={state.approved}
-      onApproval={approved=>applyImmediately(old=>old.phase==='ready'?{...old,approved}:old)} onSave={save} />}
+      onApproval={approved=>applyImmediately(old=>old.phase==='ready'?{...old,approved}:old)} onSave={save} allowPreview={allowPreview} />}
     {notice && <p role={uncertain?'alert':'status'}>{notice}</p>}
     {phase==='save-uncertain' && state.attempt && <button type="button" onClick={()=>sendAttempt(state.attempt,true)}>Retry identical save</button>}
     {uncertain && <button type="button" disabled={busy} onClick={dismiss}>Dismiss uncertainty after review</button>}
     <h4 ref={listHeading} tabIndex={-1}>Saved photo links</h4>
-    <p>Source reference IDs identify records, not confirmed photos. Earlier links may need review or have unavailable sources.</p>
+    <p>Source reference IDs identify records, not confirmed photos. Earlier links may need review or have unavailable sources. Reviewing a saved pair sends its current source addresses to this browser; images load only if requested. Refreshing the list or checking a source status closes saved-pair previews.</p>
     {/* Keep focus on read actions while the shared pending guard prevents repeated reads. */}
     <button type="button" aria-disabled={busy} onClick={showLinks}>{uncertain?'Check saved links':'Show saved links'}</button>
     {links && <><p>{links.length} saved link{links.length===1?'':'s'}.</p>
       <ol aria-label="Saved photo links">{visible.map(item=><li key={item.id}>
         <p>Local reference: <code>{item.local.id}</code><br />Google reference: <code>{item.google.id}</code></p>
+        <SavedPairReview key={`${item.id}:${state.revision}:${disclosureEpoch}:${savedReviewEpoch}`} item={item} revision={state.revision} disabled={busy} sharedPending={pending} onBusy={setPreviewBusy} allowPreview={allowPreview} />
         <button type="button" aria-disabled={busy} onClick={()=>checkStatus(item.id)}>Check source status</button>
         {state.sourceStatuses[item.id] && <><p role="status">{state.sourceStatuses[item.id].status==='needs-review'
           ? 'Needs review: a source changed or is unavailable.'

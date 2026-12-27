@@ -2,7 +2,7 @@
 // @ts-expect-error Express declarations are not installed in the project.
 const express = require('express');
 const { isRecord, isManualFeedId, isManualReference } = require('./domain/manualFeedIdentity.js');
-const { readPhotoLink, readPhotoLinks } = require('./domain/photoLinks.js');
+const { readPhotoLink, readPhotoLinks, validPhotoLinkPreviews } = require('./domain/photoLinks.js');
 
 /** @typedef {{body:unknown, params:Record<string,string>}} LinkRequest */
 /** @typedef {{setHeader:(name:string,value:string)=>unknown, status:(code:number)=>LinkResponse, json:(value:unknown)=>unknown}} LinkResponse */
@@ -111,6 +111,24 @@ function createPhotoLinkRouter({ service, accessMiddleware, isActive = () => tru
         || (result.descriptions !== null && !validDescriptions(result.descriptions))
         || (result.status === 'observed' && !result.descriptions)) throw new Error('Invalid link status.');
       return res.json({capability:'photo-link-status-v1',id:req.params.id,status:result.status,descriptions:result.descriptions});
+    } catch { return unavailable(res); }
+  });
+
+  // A separate user-invoked read; ordinary status never returns image addresses.
+  router.post('/:id/review', (/** @type {LinkRequest} */ req, /** @type {LinkResponse} */ res) => {
+    if (!available('reviewSaved', res)) return;
+    if (!isManualFeedId(req.params.id) || !exactKeys(req.body,['expected']) || !isManualFeedId(req.body.expected)) return invalid(res);
+    try {
+      const result = synchronous(service.reviewSaved(req.params.id, req.body.expected));
+      if (result?.status === 'missing') return res.status(404).json({code:'missing',error:'Photo link not found.'});
+      if (['conflict','source-changed'].includes(result?.status)) {
+        return res.status(409).json({code:result.status,error:'The link or source changed. Show saved links and review again.'});
+      }
+      if (result?.status !== 'ready' || !validDescriptions(result.descriptions) || !validPhotoLinkPreviews(result.previews)) {
+        throw new Error('Invalid saved link review.');
+      }
+      return res.json({capability:'photo-link-saved-review-v1',id:req.params.id,status:'ready',
+        descriptions:result.descriptions,previews:result.previews});
     } catch { return unavailable(res); }
   });
 

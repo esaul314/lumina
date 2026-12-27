@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const { readPrivatePhotoLinkSnapshot, serializePhotoLinks, writeCollectionsFile } = require('../config/collectionsCodec.js');
-const { readPhotoLink, readPhotoLinks, planPhotoLink, planPhotoUnlink, inspectPhotoLinkSources } = require('../domain/photoLinks.js');
+const { readPhotoLink, readPhotoLinks, planPhotoLink, planPhotoUnlink, inspectPhotoLinkSources, inspectPhotoLinkPreviews } = require('../domain/photoLinks.js');
 const { getMutationGeneration } = require('../config/atomicFile.js');
 const { isRecord, isManualFeedId } = require('../domain/manualFeedIdentity.js');
 
@@ -89,6 +89,20 @@ function createPhotoLinksService({ store, observeOwners, confirmLocalCollection 
         return { status: current && current.sourcePairFingerprint === link.sourcePairFingerprint ? 'observed' : 'needs-review',
           descriptions: current?.descriptions ?? null };
       } catch { return { status: 'needs-review', descriptions:null }; }
+    },
+    // Explicit read only: a fresh source and document observation, not proof of identity.
+    /** @param {unknown} id @param {unknown} expected */
+    reviewSaved(id, expected) {
+      if (!isManualFeedId(id) || !isManualFeedId(expected)) throw new Error('Invalid photo link review.');
+      const generation = getMutationGeneration(), document = store.read();
+      const link = document.links.find(item => item.id === id);
+      if (!link) return {status:'missing'};
+      if (document.revision !== expected) return {status:'conflict'};
+      const current = synchronousValue(confirmLocalCollection()) === true
+        ? inspectPhotoLinkPreviews(link.local, link.google, synchronousValue(observeOwners())) : null;
+      if (generation !== getMutationGeneration()) return {status:'conflict'};
+      if (!current || current.observation.sourcePairFingerprint !== link.sourcePairFingerprint) return {status:'source-changed'};
+      return {status:'ready',descriptions:current.descriptions,previews:current.previews};
     },
     /** @param {unknown} local @param {unknown} google */
     preview(local, google) {

@@ -273,12 +273,12 @@ export const createPhotoLinkId = random => {
 };
 
 // The link session is temporary; uncertain writes remain visible across Remote tabs.
-/** @typedef {{draft:PhotoLinkDraft,epoch:number,phase:string,prepared:any,preview:any,approved:boolean,attempt:any,links:any,sourceStatuses:Record<string,{status:string,descriptions:any}>,revision:string|null,removeId:string|null,unlinkVerified:boolean,pendingFromUncertain:boolean,notice:string}} PhotoLinkSession */
+/** @typedef {{draft:PhotoLinkDraft,epoch:number,phase:string,prepared:any,preview:any,approved:boolean,attempt:any,links:any,sourceStatuses:Record<string,{status:string,descriptions:any}>,revision:string|null,removeId:string|null,unlinkVerified:boolean,pendingFromUncertain:boolean,previewBusy:boolean,notice:string}} PhotoLinkSession */
 /** @returns {PhotoLinkSession} */
 export const emptyPhotoLinkSession = () => ({draft:emptyPhotoLinkDraft(),epoch:0,phase:'idle',prepared:null,
-  preview:null,approved:false,attempt:null,links:null,sourceStatuses:{},revision:null,removeId:null,unlinkVerified:false,pendingFromUncertain:false,notice:''});
+  preview:null,approved:false,attempt:null,links:null,sourceStatuses:{},revision:null,removeId:null,unlinkVerified:false,pendingFromUncertain:false,previewBusy:false,notice:''});
 /** @param {PhotoLinkSession} state */
-export const photoLinkBusy = state => ['checking','preparing','reviewing','saving','listing','removing'].includes(state.phase);
+export const photoLinkBusy = state => state.previewBusy || ['checking','preparing','reviewing','saving','listing','removing'].includes(state.phase);
 /** @param {PhotoLinkSession} state */
 export const photoLinkUncertain = state => state.pendingFromUncertain
   || ['prepare-uncertain','save-uncertain','unlink-uncertain'].includes(state.phase);
