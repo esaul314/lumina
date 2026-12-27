@@ -7,8 +7,9 @@ const {galleryPageRequest,projectPermanentGallery}=require('../server/domain/per
 const client=path.resolve(__dirname,'../client'),clientRequire=createRequire(path.join(client,'package.json'));
 const localId='00000000-0000-4000-8000-000000000101',googleId='synthetic-google-'+ 'x'.repeat(300);
 const shared='/api/google-photos/media/'+googleId+'?w=2560&h=1440';
-const comparisonProbe=['compare','compare-missing','compare-redirect','compare-large','compare-hold','compare-unsupported','compare-cors','review-focus','saved-preview'].includes(process.env.LUMINA_LINK_RACE_PROBE);
+const comparisonProbe=['compare','compare-missing','compare-redirect','compare-large','compare-hold','compare-unsupported','compare-cors','review-focus','saved-preview','saved-scores'].includes(process.env.LUMINA_LINK_RACE_PROBE);
 const savedPreviewProbe=process.env.LUMINA_LINK_RACE_PROBE==='saved-preview';
+const savedScoreProbe=process.env.LUMINA_LINK_RACE_PROBE==='saved-scores';
 let localUrl=shared;
 const localPng=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNw6TjzHwAFRAKYH64YhwAAAABJRU5ErkJggg==','base64');
 const collections={A:[{url:localUrl,title:'Local fixture',loved:true,localReferenceId:localId}]};
@@ -18,8 +19,9 @@ let restartRequired=false, holdRestart=false, releaseRestart=null, prepared=fals
 const savedAttempts=new Map();
 let holdSavedReview=false,releaseSavedReview=null,savedReviewChanged=false;
 let holdGallery=false,releaseGallery=null,failGallery=false;
-const heldSavedReviews=[];
-if(savedPreviewProbe) {revision=randomUUID();links=[{id:'00000000-0000-4000-8000-000000000202',local:{source:'local',id:localId},google:{source:'google',id:googleId}}];}
+const heldSavedReviews=[],heldSavedScores=[];
+let holdSavedScore=false,savedScoreChanged=false,localScore={state:'scored',value:8},googleScore={state:'unrated',value:null};
+if(savedPreviewProbe || savedScoreProbe) {revision=randomUUID();links=[{id:'00000000-0000-4000-8000-000000000202',local:{source:'local',id:localId},google:{source:'google',id:googleId}}];}
 let loseDuplicateAcknowledgement=process.env.LUMINA_LINK_RACE_PROBE==='duplicate-retry';
 let vite,browser,dir,imageServer,imageOrigin,holdStatus=false,releaseStatus=null,holdPreview=false,releasePreview=null,releaseLocal=null,localImageRequests=0,redirectTargetHits=0,failGoogleThumbnail=process.env.LUMINA_LINK_RACE_PROBE==='compare-missing';
 const localFetches=[],localResponses=[];
@@ -147,6 +149,13 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
       if(!item || body.expected!==revision || savedReviewChanged){status=409;result={code:'source-changed',error:'PRIVATE-SYNTHETIC-ERROR'};}
       else result={capability:'photo-link-saved-review-v1',id,status:'ready',
         descriptions:{local:{title:'Local fixture',pool:'A'},google:{title:'Google fixture'}},previews:{local:localUrl,google:shared}};
+    } else if(url.pathname.startsWith('/api/admin/photo-links/') && url.pathname.endsWith('/compare-scores') && method==='POST') {
+      if(holdSavedScore){holdSavedScore=false;await new Promise(resolve=>{heldSavedScores.push(resolve);});}
+      const id=url.pathname.split('/').at(-2),item=links.find(link=>link.id===id);
+      if(!item || body.expected!==revision || savedScoreChanged){status=409;result={code:'source-changed',error:'PRIVATE-SYNTHETIC-ERROR'};}
+      else result={capability:'photo-link-scores-v1',id,status:'ready',
+        descriptions:{local:{title:'Local fixture',pool:'A'},google:{title:'Google fixture'}},
+        scores:{local:localScore,google:googleScore}};
     } else if(url.pathname.startsWith('/api/admin/photo-links/') && url.pathname.endsWith('/status') && method==='GET') {
       if(holdStatus){holdStatus=false;await new Promise(resolve=>{releaseStatus=resolve;});releaseStatus=null;}
       if(failStatus){status=503;result={error:'Synthetic source status unavailable'};}
@@ -168,7 +177,7 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
   page.on('request',request=>{if(request.url().startsWith(origin+'/api/google-photos/thumbnail/'))thumbnailAttempts.push(request.url());});
   if(comparisonProbe) await page.addInitScript(({source})=>{
     const created=URL.createObjectURL.bind(URL),revoked=URL.revokeObjectURL.bind(URL),originalFetch=globalThis.fetch;
-    globalThis.__previewObjects={created:[],revoked:[],aborts:0,localFetchAttempts:0,fetchAttempts:[],ignoreSavedReviewAbort:false,lateSavedReviewResponses:0};
+    globalThis.__previewObjects={created:[],revoked:[],aborts:0,localFetchAttempts:0,fetchAttempts:[],ignoreSavedReviewAbort:false,lateSavedReviewResponses:0,ignoreSavedScoreAbort:false,lateSavedScoreResponses:0};
     URL.createObjectURL=value=>{const url=created(value);globalThis.__previewObjects.created.push(url);return url;};
     URL.revokeObjectURL=url=>{globalThis.__previewObjects.revoked.push(url);return revoked(url);};
     globalThis.fetch=(input,options)=>{
@@ -184,6 +193,14 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
         return originalFetch(input,unabortable).then(response=>{
           const read=response.json.bind(response);
           response.json=async()=>{const data=await read();globalThis.__previewObjects.lateSavedReviewResponses++;return data;};
+          return response;
+        });
+      }
+      if(globalThis.__previewObjects.ignoreSavedScoreAbort && target.endsWith('/compare-scores')) {
+        const unabortable={...options};delete unabortable.signal;
+        return originalFetch(input,unabortable).then(response=>{
+          const read=response.json.bind(response);
+          response.json=async()=>{const data=await read();globalThis.__previewObjects.lateSavedScoreResponses++;return data;};
           return response;
         });
       }
@@ -345,6 +362,117 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
     assert.equal(requests.filter(item=>item.method!=='GET').length,0,'filter review sends no writes');
     assert.deepEqual(errors,[]);await context.close();console.log('Gallery filter focus intent preserved.');return;
   }
+  if(savedScoreProbe) {
+    const panel=gallery.locator('.gallery-photo-links');await panel.locator('summary').click();
+    await panel.getByRole('button',{name:'Show saved links',exact:true}).click();
+    const row=panel.getByRole('listitem').first(),compare=row.getByRole('button',{name:'Compare saved scores',exact:true});
+    const list=panel.getByRole('button',{name:'Show saved links',exact:true});
+    const scoreReads=()=>requests.filter(item=>item.path.endsWith('/compare-scores') && item.method==='POST');
+    const previewReads=()=>requests.filter(item=>item.path.endsWith('/review') && item.method==='POST');
+    const before={local:localFetches.length,thumb:thumbnailAttempts.length};
+    await expect(compare).toBeVisible();
+    await expect(row.getByRole('region',{name:'Saved score comparison'})).toHaveCount(0);
+    await compare.focus();
+    await panel.evaluate(element=>{const stale=Array.from(element.querySelectorAll('button')).find(button=>button.textContent.trim()==='Compare saved scores');
+      element.open=false;element.open=true;stale.click();});
+    await expect(compare).toBeVisible();await page.waitForTimeout(250);
+    assert.equal(scoreReads().length,0,'a stale same-tick comparison click sends no read');
+    assert.equal(await page.evaluate(()=>Boolean(document.activeElement?.isConnected)),true,'focus does not remain on a detached control');
+    const status=row.locator('div > span[role="status"]');
+    await expect(status).toHaveText('');await status.evaluate(element=>{element.__persistentScoreStatus=true;});
+    await page.evaluate(()=>{globalThis.__previewObjects.ignoreSavedScoreAbort=true;});
+    holdSavedScore=true;await compare.focus();await page.keyboard.press('Enter');
+    await expect.poll(()=>heldSavedScores.length).toBe(1);
+    await expect(status).toHaveText('Checking saved scores…');
+    const close=row.getByRole('button',{name:'Close score comparison',exact:true});
+    await expect(close).toBeFocused();await expect(close).toHaveAccessibleDescription('Checking saved scores…');await expect(list).toHaveAttribute('aria-disabled','true');
+    assert.equal(scoreReads().length,1);assert.equal(scoreReads()[0].body.expected,revision);
+    heldSavedScores[0]();
+    await expect(status).toHaveText('Saved scores ready to compare.');
+    await expect(row).toContainText('Saved score in local record: 8 / 10');
+    await expect(row).toContainText('Saved score in Lumina’s Google cache: Unrated');
+    assert.equal(await status.evaluate(element=>element.__persistentScoreStatus),true,'status node persists');
+    await expect(close).toBeFocused();await expect(list).toHaveAttribute('aria-disabled','false');
+    await close.click();holdSavedScore=true;
+    await compare.evaluate(button=>{button.click();button.click();});
+    await expect.poll(()=>heldSavedScores.length).toBe(2);
+    assert.equal(scoreReads().length,2,'same-tick activation sends only one read');await close.click();
+    holdSavedScore=true;await compare.click();await expect.poll(()=>heldSavedScores.length).toBe(3);
+    const priorListReads=requests.filter(item=>item.path==='/api/admin/photo-links' && item.method==='GET').length;
+    heldSavedScores[1]();await expect.poll(()=>page.evaluate(()=>globalThis.__previewObjects.lateSavedScoreResponses)).toBe(2);
+    await expect(status).toHaveText('Checking saved scores…');await expect(list).toHaveAttribute('aria-disabled','true');
+    await list.evaluate(button=>button.click());
+    assert.equal(requests.filter(item=>item.path==='/api/admin/photo-links' && item.method==='GET').length,priorListReads,'old reply cannot release newer read');
+    heldSavedScores[2]();await expect(status).toHaveText('Saved scores ready to compare.');
+    await close.click();holdSavedScore=true;await compare.click();await expect.poll(()=>heldSavedScores.length).toBe(4);
+    await panel.evaluate(element=>{element.open=false;element.open=true;});
+    await expect(compare).toBeVisible();heldSavedScores[3]();
+    await expect.poll(()=>page.evaluate(()=>globalThis.__previewObjects.lateSavedScoreResponses)).toBe(4);
+    await expect(status).toHaveText('');await expect(list).toHaveAttribute('aria-disabled','false');
+    savedScoreChanged=true;await compare.click();
+    await expect(status).toHaveText('Saved scores could not be compared. Show saved links and check the sources again.');
+    await expect(row).not.toContainText('PRIVATE-SYNTHETIC-ERROR');
+    await close.click();savedScoreChanged=false;googleScore={state:'unknown',value:null};
+    await compare.click();await expect(row).toContainText('Saved score in Lumina’s Google cache: Unknown (invalid saved value)');
+    await close.click();localScore={state:'scored',value:'8'};await compare.click();
+    await expect(status).toHaveText('Saved scores could not be compared. Show saved links and check the sources again.');
+    await close.click();localScore={state:'scored',value:8};googleScore={state:'unrated',value:null};
+    await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
+    await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+    holdSavedScore=true;await compare.click();await expect.poll(()=>heldSavedScores.length).toBe(5);
+    await page.clock.fastForward(14999);await expect(status).toHaveText('Checking saved scores…');
+    await page.clock.fastForward(2);
+    await expect(status).toHaveText('Saved scores could not be compared. Show saved links and check the sources again.');
+    await expect(list).toHaveAttribute('aria-disabled','false');
+    const lateBefore=await page.evaluate(()=>globalThis.__previewObjects.lateSavedScoreResponses);
+    heldSavedScores[4]();await expect.poll(()=>page.evaluate(()=>globalThis.__previewObjects.lateSavedScoreResponses)).toBe(lateBefore+1);
+    await expect(status).toHaveText('Saved scores could not be compared. Show saved links and check the sources again.');
+    await close.click();
+    await page.evaluate(()=>{const original=globalThis.setTimeout;globalThis.__restoreScoreTimeout=()=>{globalThis.setTimeout=original;};
+      globalThis.setTimeout=(fn,delay,...args)=>{if(delay===15000){globalThis.__lateScoreTimer=()=>fn(...args);return -1;}return original(fn,delay,...args);};});
+    holdSavedScore=true;await compare.click();await expect.poll(()=>heldSavedScores.length).toBe(6);
+    await page.clock.fastForward(15001);heldSavedScores[5]();
+    await expect(status).toHaveText('Saved scores could not be compared. Show saved links and check the sources again.');
+    await expect(list).toHaveAttribute('aria-disabled','false');
+    await page.evaluate(()=>{globalThis.__lateScoreTimer();globalThis.__restoreScoreTimeout();});
+    await expect(status).toHaveText('Saved scores could not be compared. Show saved links and check the sources again.');
+    await page.clock.resume();await close.click();
+    links=[links[0],...Array.from({length:20},(_,index)=>({id:randomUUID(),local:{source:'local',id:randomUUID()},google:{source:'google',id:'page-score-'+index}}))];
+    revision=randomUUID();await list.click();await expect(panel.getByText('21 saved links.',{exact:true})).toBeVisible();
+    holdSavedScore=true;await compare.click();await expect.poll(()=>heldSavedScores.length).toBe(7);await close.click();
+    await panel.getByRole('button',{name:'Next links',exact:true}).click();
+    const pageLateBefore=await page.evaluate(()=>globalThis.__previewObjects.lateSavedScoreResponses);
+    heldSavedScores[6]();await expect.poll(()=>page.evaluate(()=>globalThis.__previewObjects.lateSavedScoreResponses)).toBe(pageLateBefore+1);
+    await expect(panel.getByRole('list',{name:'Saved photo links'}).getByRole('listitem')).toHaveCount(1);
+    await expect(status).toHaveText('');await expect(list).toHaveAttribute('aria-disabled','false');
+    await panel.getByRole('button',{name:'Previous links',exact:true}).click();await expect(status).toHaveText('');
+    assert.equal(scoreReads().length,10,'only deliberate comparisons are sent');
+    assert.equal(previewReads().length,0,'score comparison never requests preview addresses');
+    assert.deepEqual({local:localFetches.length,thumb:thumbnailAttempts.length},before,'score comparison does not load images');
+    const previewToggle=row.getByRole('button',{name:'Review saved pair',exact:true});
+    const previewRegion=row.getByRole('region',{name:'Saved link source preview'});
+    await page.evaluate(()=>{globalThis.__previewObjects.ignoreSavedReviewAbort=true;});
+    holdSavedScore=true;await compare.click();await expect.poll(()=>heldSavedScores.length).toBe(8);await close.click();
+    holdSavedReview=true;await previewToggle.click();await expect.poll(()=>typeof releaseSavedReview==='function').toBe(true);
+    const crossScoreBefore=await page.evaluate(()=>globalThis.__previewObjects.lateSavedScoreResponses);
+    heldSavedScores[7]();await expect.poll(()=>page.evaluate(()=>globalThis.__previewObjects.lateSavedScoreResponses)).toBe(crossScoreBefore+1);
+    await expect(previewRegion).toContainText('Checking current source records');await expect(list).toHaveAttribute('aria-disabled','true');
+    releaseSavedReview();await expect(previewRegion).toContainText('Current local record');
+    await row.getByRole('button',{name:'Close saved pair review',exact:true}).click();
+    holdSavedReview=true;await previewToggle.click();await expect.poll(()=>typeof releaseSavedReview==='function').toBe(true);
+    const oldPreview=releaseSavedReview;await row.getByRole('button',{name:'Close saved pair review',exact:true}).click();
+    holdSavedScore=true;await compare.click();await expect.poll(()=>heldSavedScores.length).toBe(9);
+    const crossPreviewBefore=await page.evaluate(()=>globalThis.__previewObjects.lateSavedReviewResponses);
+    oldPreview();await expect.poll(()=>page.evaluate(()=>globalThis.__previewObjects.lateSavedReviewResponses)).toBe(crossPreviewBefore+1);
+    await expect(status).toHaveText('Checking saved scores…');await expect(list).toHaveAttribute('aria-disabled','true');
+    heldSavedScores[8]();await expect(status).toHaveText('Saved scores ready to compare.');await close.click();
+    await expect(row.getByRole('region',{name:'Saved score comparison'})).toHaveCount(0);
+    assert.equal(scoreReads().length,12);assert.equal(previewReads().length,2,'only deliberately opened previews are read');
+    assert.deepEqual({local:localFetches.length,thumb:thumbnailAttempts.length},before,'cross-control reads do not load images');
+    assert.equal(saveCount,0);assert.equal(deleteCount,0);assert.deepEqual(errors,[]);
+    assert.deepEqual(duplicateKeyWarnings,[],'score and preview controls have distinct component keys');
+    await context.close();console.log('Saved-score comparison and cancellation passed.');return;
+  }
   if(savedPreviewProbe) {
     const panel=gallery.locator('.gallery-photo-links');await panel.locator('summary').click();
     await panel.getByRole('button',{name:'Show saved links',exact:true}).click();
@@ -355,6 +483,10 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
     const thumbs=()=>requests.filter(item=>item.path.startsWith('/api/google-photos/thumbnail/'));
     const before={local:localFetches.length,thumb:thumbs().length};
     assert.equal(reviews().length,0,'listing does not request a saved-pair review');
+    await panel.evaluate(element=>{const stale=Array.from(element.querySelectorAll('button')).find(button=>button.textContent.trim()==='Review saved pair');
+      element.open=false;element.open=true;stale.click();});
+    await expect(toggle).toBeVisible();await page.waitForTimeout(250);
+    assert.equal(reviews().length,0,'a stale same-tick review click sends no address-bearing read');
     const review=row.getByRole('region',{name:'Saved link source preview'});
     const liveStatus=row.locator('section [role="status"]');
     await expect(review).toHaveCount(0);
@@ -971,6 +1103,7 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
   if(releaseStatus)releaseStatus();
   if(releasePreview)releasePreview();
   heldSavedReviews.forEach(release=>release());
+  heldSavedScores.forEach(release=>release());
   if(releaseLocal)releaseLocal();
   if(browser)await browser.close();if(imageServer)await new Promise(resolve=>imageServer.close(resolve));if(vite)await vite.close();if(dir)fs.rmSync(dir,{recursive:true,force:true});
  }

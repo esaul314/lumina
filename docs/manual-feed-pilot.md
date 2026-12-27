@@ -78,10 +78,18 @@ browser. **Show linked previews** is a separate action, subject to the same
 local-source disclosure and cache-only Google limits above. A detected source
 change, ambiguity or unavailability, or a changed link list, prevents that
 review; refresh the list and check the source status. Refreshing the list or
-checking any saved-link source status closes saved-pair previews. Closing the
-review also hides them. These are point-in-time observations and can change
+checking any saved-link source status closes saved-pair previews and score
+comparisons. Closing the review also hides its previews. These are point-in-time observations and can change
 afterward; they do not prove that
 image bytes or accounts match. Previewing does not change the link or metadata.
+
+For an existing link, **Compare saved scores** separately reads the saved score
+for each exact referenced record. It does not request preview addresses or images,
+contact Google, or change either score. The Google value is from Lumina’s cache
+and may be stale. “Unrated” means no score is saved; “Unknown” means the saved
+value is not a valid score. These point-in-time values do not prove identity or
+who set them. If the link or source changed or is unavailable, show the saved
+links and check the source status again.
 
 A link is your assertion, not proof that the photos or accounts are identical.
 It does not copy, merge, delete or split notes or ratings, change existing shared

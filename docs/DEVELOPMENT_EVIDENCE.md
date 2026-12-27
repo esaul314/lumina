@@ -74,7 +74,14 @@ invalidation and late decoded responses after cancellation, including while a
 newer review is pending. It also checks that one live-status node persists
 through checking, success and failure, and that the focused action describes the
 pending check. DOM assertions do not establish what assistive technology announces
-automatically. Both `compare` and `saved-preview` force a disclosure
+automatically. `saved-scores` separately checks source-qualified score labels,
+no preview/image request, focus, same-tick duplicate activation, held and late
+responses, cross-control busy ownership, list/page revision changes, invalid
+values and a delayed deadline callback at 320/375px. Both saved-link actions refuse a stale click after a
+same-tick disclosure close/reopen. The assembled app fixture also checks two
+local references sharing one address and the strict
+synthetic Google cache. These checks do not establish real-provider or physical
+device behavior. Both `compare` and `saved-preview` force a disclosure
 close/reopen and stale Show click in one synchronous commit; neither should
 start a local read or create a Google thumbnail. These synthetic origins do not
 prove real source availability. `node --test client/photoLinkPreview.test.js` checks the bounded

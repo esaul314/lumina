@@ -103,6 +103,55 @@ test('assembled owner reviews, links and unlinks without changing notes or sourc
   assert.deepEqual(savedReview.body.previews,{local:sourceUrl,google:'/api/google-photos/media/'+google.id+'?w=2560&h=1440'});
   assert.doesNotMatch(JSON.stringify(savedReview.body),/PRIVATE-NOTE|PRIVATE-SESSION/);
   assert.deepEqual(fs.readFileSync(jsonPath),beforeSavedReview);assert.deepEqual(fs.readFileSync(cache),cacheBeforeSavedReview);
+  await t.test('explicit score comparison reads each saved source through the assembled owner', async () => {
+    const collectionBefore=fs.readFileSync(jsonPath),cacheBefore=fs.readFileSync(cache);
+    try {
+      const divergence=JSON.parse(collectionBefore);divergence.feeds.A[0].rating=9;fs.writeFileSync(jsonPath,JSON.stringify(divergence));
+      const divergentBytes=fs.readFileSync(jsonPath),cacheBeforeRefusal=fs.readFileSync(cache);
+      const inconsistent=await request('POST','/'+linkId+'/compare-scores',{expected:linked.body.revision});
+      assert.equal(inconsistent.status,409);assert.doesNotMatch(inconsistent.raw,/scores/);
+      assert.deepEqual(fs.readFileSync(jsonPath),divergentBytes);assert.deepEqual(fs.readFileSync(cache),cacheBeforeRefusal);
+      fs.writeFileSync(jsonPath,collectionBefore);
+      for (const [rating,expected] of [[undefined,{state:'unrated',value:null}],[4,{state:'scored',value:4}],['4',{state:'unknown',value:null}]]) {
+        const row={id:google.id,googlePickerSessionId:'PRIVATE-SESSION'};
+        if(rating!==undefined) row.rating=rating;
+        fs.writeFileSync(cache,JSON.stringify([row]));const cacheBeforeRead=fs.readFileSync(cache);
+        const result=await request('POST','/'+linkId+'/compare-scores',{expected:linked.body.revision});
+        assert.deepEqual(fs.readFileSync(cache),cacheBeforeRead,'comparison leaves the cache bytes unchanged');
+        assert.equal(result.status,200);
+        assert.deepEqual(result.body.scores,{local:{state:'scored',value:6},google:expected});
+        assert.deepEqual(result.body.descriptions,{local:{title:'Fixture',pool:'A'},google:{title:'Untitled photo'}});
+        assert.doesNotMatch(result.raw,/PRIVATE-NOTE|PRIVATE-SESSION|fixture\.invalid|api\/google|previews|sourcePairFingerprint/);
+        assert.deepEqual(fs.readFileSync(jsonPath),collectionBefore);
+      }
+      fs.writeFileSync(cache,'[{"id":"synthetic-google","googlePickerSessionId":"old","googlePickerSessionId":"new"}]');
+      const ambiguousBytes=fs.readFileSync(cache);
+      const ambiguous=await request('POST','/'+linkId+'/compare-scores',{expected:linked.body.revision});
+      assert.equal(ambiguous.status,503);assert.doesNotMatch(ambiguous.raw,/scores|PRIVATE/);
+      assert.deepEqual(fs.readFileSync(cache),ambiguousBytes);assert.deepEqual(fs.readFileSync(jsonPath),collectionBefore);
+    } finally {fs.writeFileSync(cache,cacheBefore);}
+    assert.deepEqual(fs.readFileSync(jsonPath),collectionBefore);assert.equal(providerCalls,0);
+  });
+  await t.test('the assembled owner compares the exact local reference when addresses match', async () => {
+    const before=fs.readFileSync(jsonPath),runtime=app.curatedCollections.A,rowsBefore=runtime.slice();
+    const second={source:'local',id:'00000000-0000-4000-8000-000000000707'};
+    const secondId='00000000-0000-4000-8000-000000000808';
+    const row={url:sourceUrl,title:'Second fixture',rating:8,localReferenceId:second.id};
+    try {
+      const document=JSON.parse(before);document.feeds.A.push(row);fs.writeFileSync(jsonPath,JSON.stringify(document));
+      runtime.push(...app.tagPhotosWithKeywords([row],false));
+      const preview=await request('POST','/preview',{local:second,google});assert.equal(preview.status,200);
+      const saved=await request('POST','',{link:{id:secondId,local:second,google,sourcePairFingerprint:preview.body.sourcePairFingerprint},
+        expected:preview.body.revision,localExpected:preview.body.localExpected,googleExpected:preview.body.googleExpected});
+      assert.equal(saved.status,201);const beforeReads=fs.readFileSync(jsonPath);
+      const first=await request('POST','/'+linkId+'/compare-scores',{expected:saved.body.revision});
+      const other=await request('POST','/'+secondId+'/compare-scores',{expected:saved.body.revision});
+      assert.equal(first.status,200);assert.equal(other.status,200);
+      assert.equal(first.body.descriptions.local.title,'Fixture');assert.equal(first.body.scores.local.value,6);
+      assert.equal(other.body.descriptions.local.title,'Second fixture');assert.equal(other.body.scores.local.value,8);
+      assert.deepEqual(fs.readFileSync(jsonPath),beforeReads);assert.equal(providerCalls,0);
+    } finally {runtime.splice(0,runtime.length,...rowsBefore);fs.writeFileSync(jsonPath,before);}
+  });
   fs.writeFileSync(cache,'[{"id":"synthetic-google","googlePickerSessionId":"old","googlePickerSessionId":"new"}]');
   assert.equal((await request('POST','/'+linkId+'/review',{expected:linked.body.revision})).status,503);
   const unavailable=await request('POST','/preview',{local,google});assert.equal(unavailable.status,503);
