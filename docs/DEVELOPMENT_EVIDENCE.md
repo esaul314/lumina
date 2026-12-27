@@ -59,6 +59,8 @@ read to check keyboard focus, disabled semantics, duplicate activation, failure
 and deliberate focus movement; no source or link is changed by the read.
 With `LUMINA_LINK_RACE_PROBE=list-focus`, held list reads also check focus,
 duplicate activation and explicit recovery after an unconfirmed save.
+With `LUMINA_LINK_RACE_PROBE=filter-focus`, held Gallery reads check deliberate
+focus movement, disabled triggers, errors and obsolete responses at 320/375px.
 With `LUMINA_LINK_RACE_PROBE=compare`, a second loopback origin and a synthetic
 cookie canary check explicit pair previews, keyboard focus, no cookies or HTTP
 authentication, no writes and reset on disclosure close or a new review. `compare-missing`,
@@ -137,8 +139,9 @@ Polite announcements can be coalesced by assistive technology.
 Run `LUMINA_TEST_ONLY_QUICK_RATING_DRAFT_FEEDBACK=1 node test_slideshow.js` and
 `LUMINA_TEST_ONLY_GALLERY_QUICK_RATING=1 node test_slideshow.js` against the
 intended frontend build. The synthetic journeys cover draft changes, no write
-before Save, conflicts and deliberate retry; they are not physical-device or
-screen-reader compatibility tests.
+before Save, conflicts and deliberate retry. Held saves and refreshes also check
+focus movement, disabled controls and overlapping saves; they are not physical-device
+or screen-reader compatibility tests.
 
 ## Gallery selected-source cue
 
