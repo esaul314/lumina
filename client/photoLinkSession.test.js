@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {emptyPhotoLinkSession,changePhotoLinkDraft,canChangePhotoLinkDraft,photoLinkAtRisk,photoLinkUncertain,createPhotoLinkId} from './src/state/permanentGallery.js';
+import {emptyPhotoLinkSession,changePhotoLinkDraft,canChangePhotoLinkDraft,photoLinkBusy,photoLinkAtRisk,photoLinkUncertain,createPhotoLinkId} from './src/state/permanentGallery.js';
 test('photo-link IDs use secure browser randomness even without randomUUID',()=>{
   const random={getRandomValues:bytes=>{bytes.fill(0);return bytes;}};
   assert.equal(createPhotoLinkId(random),'00000000-0000-4000-8000-000000000000');
@@ -27,4 +27,12 @@ test('busy or uncertain link operations cannot be silently replaced by a new cho
   }
   const cleared=changePhotoLinkDraft(selected,{type:'clear'});
   assert.equal(cleared.draft.local,null);assert.equal(cleared.epoch,selected.epoch+1);
+});
+
+
+test('a read-only saved-pair review is busy without creating write uncertainty',()=>{
+  const empty=emptyPhotoLinkSession(), current={...empty,previewBusy:true};
+  assert.equal(photoLinkBusy(current),true);assert.equal(canChangePhotoLinkDraft(current),false);
+  assert.equal(changePhotoLinkDraft(current,{type:'clear'}),current);
+  assert.equal(photoLinkUncertain(current),false);assert.equal(photoLinkAtRisk(current),false);
 });
