@@ -156,6 +156,22 @@ the intended frontend build, using `LUMINA_RECOVERY_FOCUS_WIDTH=320` or `375`
 (default 375). They hold synthetic saves and reads, check focus and one write,
 and do not establish real-provider or physical-device behavior.
 
+## Recovery confirmation during overlapping saves
+
+A Gallery refresh may reflect more than one edit. The existing recovery result
+remains explicit, while a persistent status says it does not confirm other edits
+or explain the page. When another read owns the view, a same-image notice reports
+only an earlier saved recovery; it does not confirm later edits. This changes no
+writes or retries and does not establish durable image identity.
+
+Run the isolated `LUMINA_SLIDESHOW_CASE='gallery overlap recovery'`,
+`'gallery reviewed ordering'` and `'gallery attribution uncertainty'` cases with
+`LUMINA_RECOVERY_FOCUS_WIDTH=320` and `375`. They hold synthetic responses and
+check both orders, lost acknowledgements, filtered and failed reads, explicit
+retry, another image and no automatic replay. Also run the existing
+`gallery prior recovery cannot confirm a later curation save` case. These are
+not real-provider or physical-device checks.
+
 ## Gallery selected-source cue
 
 A temporary selection retains its original source observation. Permanent and
