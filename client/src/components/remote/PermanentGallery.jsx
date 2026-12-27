@@ -278,7 +278,7 @@ const emptyGalleryMessage = (total, scope) => {
 
 function GalleryBrowser({ commentSession, curationSession, recoverySession, recoveryPending, linkSession, linkPending, scopeRequest, selectedCategories, onPlayManual, onStopManual, fallbackCategory }) {
   const observeThumbnail = useThumbnailObserver();
-  const [request, setRequest] = useState({ page: 1, focus: Boolean(scopeRequest), scope: scopeRequest?.scope ?? 'permanent', ...defaultQuery, ...(scopeRequest?.source ? {source:scopeRequest.source} : {}) });
+  const [request, setRequest] = useState({ page: 1, focus: Boolean(scopeRequest), focusToken: null, scope: scopeRequest?.scope ?? 'permanent', ...defaultQuery, ...(scopeRequest?.source ? {source:scopeRequest.source} : {}) });
   const lastScopeRequest = useRef(scopeRequest);
   const [result, setResult] = useState({ status: 'loading' });
   const [draftQuery, setDraftQuery] = useState('');
@@ -287,7 +287,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
   const [selected, setSelected] = useState(null);
   const [recoveredPhoto, setRecoveredPhoto] = useState(null);
   const [quickUrl, setQuickUrl] = useState(null), quickId = useId();
-  const quickFocus = useRef(null), quickUrlRef = useRef(quickUrl), ratingButtons = useRef(new Map());
+  const quickUrlRef = useRef(quickUrl), ratingButtons = useRef(new Map());
   quickUrlRef.current = quickUrl;
   const changeQuickUrl = value => { quickUrlRef.current = value; setQuickUrl(value); };
   const [selection, setSelection] = useState(emptyGallerySelection);
@@ -298,6 +298,8 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
   const reviewHeading = useRef(null), reviewButton = useRef(null);
   const librarySelect = useRef(null), heading = useRef(null), expandedHeading = useRef(null), thumbnails = useRef([]);
   const returnIndex = useRef(0), returnScroll = useRef(null), inspectorHistory = useRef(null);
+  const initialFocus = globalThis.document?.activeElement;
+  const focusIntent = useRef(initialFocus && initialFocus !== globalThis.document?.body ? { token: null, origin: initialFocus } : null);
   // ponytail: a query transition invalidates the only pending observation, without a second store.
   const cancelPreview = () => { pendingPreview.current?.abort(); pendingPreview.current = null; setMatchPreview(null); };
   useEffect(() => () => pendingPreview.current?.abort(), []);
@@ -349,11 +351,48 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
     return () => { current = false; clearTimeout(timeout); controller.abort(); };
   }, [request]);
 
+  useLayoutEffect(() => {
+    const observeBlur = event => {
+      const intent = focusIntent.current, origin = intent?.origin;
+      if (event.target !== origin || intent.parking || !origin.isConnected || origin.matches(':disabled')) return;
+      if (intent.preparing && !event.relatedTarget) { intent.precommitBlur = true; return; }
+      focusIntent.current = null;
+    };
+    const observeReturn = event => {
+      const intent = focusIntent.current;
+      if (intent?.preparing && intent.precommitBlur && event.target === intent.origin) focusIntent.current = null;
+    };
+    document.addEventListener('focusout', observeBlur, true);
+    document.addEventListener('focusin', observeReturn, true);
+    return () => { document.removeEventListener('focusout', observeBlur, true); document.removeEventListener('focusin', observeReturn, true); };
+  }, []);
+
+  useLayoutEffect(() => {
+    const intent = focusIntent.current, origin = intent?.origin, active = globalThis.document?.activeElement;
+    if (intent?.token === request.focusToken && intent.preparing) {
+      if (intent.precommitBlur && origin?.isConnected && !origin.matches(':disabled')) { focusIntent.current = null; return; }
+      intent.preparing = false;
+    }
+    if (result.status === 'loading' && request.focus && inspectorHistory.current === null
+      && intent?.token === request.focusToken && origin && (origin.disabled || !origin.isConnected)
+      && (active === origin || active === globalThis.document?.body) && heading.current?.isConnected) {
+      intent.parking = true;
+      heading.current.focus();
+      intent.parking = false;
+      if (globalThis.document?.activeElement === heading.current) { intent.origin = heading.current; intent.parked = true; }
+    }
+  }, [result.status, request]);
+
   useEffect(() => {
     if (result.status !== 'loading' && request.focus && inspectorHistory.current === null) {
-      const button = ratingButtons.current.get(quickFocus.current);
-      quickFocus.current = null;
-      (button && !button.disabled ? button : heading.current)?.focus();
+      const intent = focusIntent.current;
+      if (!intent || intent.token !== request.focusToken) return;
+      focusIntent.current = null;
+      const active = globalThis.document?.activeElement, origin = intent.origin;
+      const canRestore = !origin || active === origin || (!origin.isConnected && active === globalThis.document?.body);
+      const button = ratingButtons.current.get(intent.fallbackUrl);
+      const returnTo = intent.returnTo?.isConnected && !intent.returnTo.disabled ? intent.returnTo : null;
+      if (canRestore) (returnTo || (button && !button.disabled ? button : heading.current))?.focus();
     }
   }, [result, request]);
   useEffect(() => {
@@ -376,8 +415,15 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
     ? page.creationYears : [];
   const addedYears = result.status === 'ready' && page?.scope === request.scope ? page.addedYears : [];
   // One transition marks old rows inert immediately, before the fetch effect starts.
-  const loadGallery = (patch, keepInspector = false, focus = true, focusUrl = null) => {
-    quickFocus.current = focusUrl;
+  const loadGallery = (patch, keepInspector = false, focus = true, focusUrl = null, returnTo = null, parked = false) => {
+    // ponytail: only this request may restore focus, and not after the user moved it.
+    const origin = globalThis.document?.activeElement;
+    const focusToken = focus && origin && origin !== globalThis.document?.body ? {} : null;
+    const intent = focusToken ? { token: focusToken, origin, returnTo, parked, fallbackUrl: focusUrl, preparing: true } : null;
+    focusIntent.current = intent;
+    if (intent) queueMicrotask(() => {
+      if (focusIntent.current === intent && intent.preparing && intent.precommitBlur) focusIntent.current = null;
+    });
     pendingRead.current?.abort();
     // ponytail: mark the transition synchronously, before its fetch effect runs.
     pendingRead.current = new AbortController();
@@ -386,7 +432,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
     if (!keepInspector) { setSelected(null); inspectedUrl.current = null; }
     setResult(previous => ({ status: 'loading', data: previous.data }));
     setRequest(previous => {
-      const next = { ...previous, inspectUrl:undefined, recoveryConfirmation:false, ...(typeof patch === 'function' ? patch(previous) : patch), focus };
+      const next = { ...previous, inspectUrl:undefined, recoveryConfirmation:false, ...(typeof patch === 'function' ? patch(previous) : patch), focus, focusToken };
       return { ...next, ...(next.sort === 'review' && next.scope !== 'google-cache' ? {sort:'stored'} : {}),
         ...(next.scope !== 'google-cache' ? {localFile:'any'} : {}),
         ...(next.scope !== 'google-cache' || next.localFile !== 'missing' ? {inSlideshow:'any'} : {}) };
@@ -399,7 +445,8 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
     if (scopeRequest) loadGallery({ scope: scopeRequest.scope, page: 1, expand: undefined, ...(scopeRequest.source ? {source:scopeRequest.source} : {}) });
   }, [scopeRequest]);
 
-  const changePage = (next, expand) => { changeQuickUrl(null); loadGallery({ page: next, expand }, expand !== undefined); };
+  // Arm the request focus intent before queuing related view-state changes.
+  const changePage = (next, expand) => { loadGallery({ page: next, expand }, expand !== undefined); changeQuickUrl(null); };
   const restoreGrid = () => {
     const thumbnail = thumbnails.current[returnIndex.current];
     const target = thumbnail && !thumbnail.disabled ? thumbnail : heading.current;
@@ -453,7 +500,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
       inspectorHistory.current = null;
     };
   }, []);
-  const changeContext = (patch, focus = true) => { changeQuickUrl(null); loadGallery({ ...patch, page: 1, expand: undefined }, false, focus); };
+  const changeContext = (patch, focus = true) => { loadGallery({ ...patch, page: 1, expand: undefined }, false, focus); changeQuickUrl(null); };
   const inspectorClosing = inspectorHistory.current === 'closing';
   const unavailable = ['unknown', 'unavailable'].includes(page?.status);
   const inspectorLabel = inspectorClosing ? 'Returning to Gallery'
@@ -474,10 +521,17 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
   const refreshCuration = (savedUrl, {quick = false, recovery = false} = {}) => {
     // A save may settle after navigation. Refresh the current intent, not its old render.
     const url = inspectedUrl.current, keepInspector = inspectorHistory.current === 'open';
-    const quickStillOpen = quick && quickUrlRef.current === savedUrl;
-    loadGallery(previous => url ? { inspectUrl: url, expand: undefined, recoveryConfirmation: recovery && url === savedUrl }
+    const active = globalThis.document?.activeElement, openQuickUrl = quickUrlRef.current;
+    const inGallery = quick && active && heading.current?.closest('.permanent-gallery-browser')?.contains(active);
+    const openCardOwnsFocus = quick && active && ratingButtons.current.get(openQuickUrl)?.closest('li')?.contains(active);
+    const intent = focusIntent.current;
+    const carry = Boolean(inGallery && intent?.parked && intent.returnTo && active === intent.origin);
+    const returnTo = inGallery ? (carry ? intent.returnTo : active) : null;
+    const refresh = () => loadGallery(previous => url ? { inspectUrl: url, expand: undefined, recoveryConfirmation: recovery && url === savedUrl }
       : { inspectUrl: previous.inspectUrl, expand: previous.expand }, keepInspector,
-    !quick || quickStillOpen || keepInspector, quickStillOpen ? savedUrl : null);
+    !quick || inGallery || keepInspector, carry ? intent.fallbackUrl : openCardOwnsFocus ? openQuickUrl : null, returnTo, carry);
+    // Quick-save acknowledgement can otherwise leave a focus gap before loading commits.
+    if (quick) flushSync(refresh); else refresh();
   };
   useEffect(() => {
     const saved = recoverySession[0];
@@ -658,7 +712,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
             {exclusionOptions.map(([value,label])=><option key={value} value={value}>{label}</option>)}
           </select></label>
           <div>
-            <button type="button" onClick={() => { setDraftQuery(''); setDraftYear(''); changeContext({ ...defaultQuery, score: '1', exclusion: 'broken' }); }}>Find broken photos with banned rating</button>
+            <button type="button" onClick={() => { changeContext({ ...defaultQuery, score: '1', exclusion: 'broken' }); setDraftQuery(''); setDraftYear(''); }}>Find broken photos with banned rating</button>
             <small>Resets search and year drafts, sort, and other filters in this library. Duplicate URLs can hide matches, including within one library. Results do not establish why a rating was set; no photos are changed.</small>
           </div>
         </div>
@@ -695,7 +749,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
         {draftQuery !== request.q && <small>Search draft not applied.</small>}
         {hasYearDraft && <small>Year draft not applied.</small>}
         {hasDayDraft && <small>Day draft not applied.</small>}</div>
-      <button onClick={() => { setDraftQuery(''); setDraftYear(''); setDraftDay(''); changeContext(defaultQuery); }}>Reset search and filters</button>
+      <button onClick={() => { changeContext(defaultQuery); setDraftQuery(''); setDraftYear(''); setDraftDay(''); }}>Reset search and filters</button>
     </div>}
     <section className="gallery-selection" aria-label="Temporary image selection">
       <div className="gallery-selection-toolbar">
