@@ -1,19 +1,23 @@
-/* global __dirname, process, URL, console, document, Node */
+/* global __dirname, process, URL, console, document, Node, Buffer, fetch */
 // Synthetic Gallery interaction; no real provider, user files or display.
-const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),os=require('node:os'),path=require('node:path');
 const {createRequire}=require('node:module'),{pathToFileURL}=require('node:url'),{randomUUID}=require('node:crypto');
 const {chromium,expect}=require('@playwright/test');
 const {galleryPageRequest,projectPermanentGallery}=require('../server/domain/permanentGallery.js');
 const client=path.resolve(__dirname,'../client'),clientRequire=createRequire(path.join(client,'package.json'));
 const localId='00000000-0000-4000-8000-000000000101',googleId='synthetic-google-'+ 'x'.repeat(300);
 const shared='/api/google-photos/media/'+googleId+'?w=2560&h=1440';
-const collections={A:[{url:shared,title:'Local fixture',loved:true,localReferenceId:localId}]};
+const comparisonProbe=['compare','compare-missing','compare-redirect','compare-large','compare-hold','compare-unsupported','compare-cors','review-focus'].includes(process.env.LUMINA_LINK_RACE_PROBE);
+let localUrl=shared;
+const localPng=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNw6TjzHwAFRAKYH64YhwAAAABJRU5ErkJggg==','base64');
+const collections={A:[{url:localUrl,title:'Local fixture',loved:true,localReferenceId:localId}]};
 const googlePhotos=[{id:googleId,url:shared,title:'Google fixture',source:'google_photos',loved:true}];
 const hex=letter=>letter.repeat(64);
 let restartRequired=false, holdRestart=false, releaseRestart=null, prepared=false, links=[], requests=[], saveCount=0, deleteCount=0, loseAcknowledgement=false, loseUnlinkAcknowledgement=false, losePrepareAcknowledgement=false, mismatchPreview=false, sourceStatus='needs-review', failStatus=false, failList=false, holdList=false, releaseList=null, revision=null;
 const savedAttempts=new Map();
 let loseDuplicateAcknowledgement=process.env.LUMINA_LINK_RACE_PROBE==='duplicate-retry';
-let vite,browser,dir,holdStatus=false,releaseStatus=null;
+let vite,browser,dir,imageServer,imageOrigin,holdStatus=false,releaseStatus=null,holdPreview=false,releasePreview=null,releaseLocal=null,localImageRequests=0,redirectTargetHits=0,failGoogleThumbnail=process.env.LUMINA_LINK_RACE_PROBE==='compare-missing';
+const localFetches=[],localResponses=[];
 (async()=>{
  try {
   dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-link-ui-'));
@@ -38,21 +42,55 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
       {find:/^react-dom$/,replacement:path.join(domDir,'index.js')}]},
     server:{host:'127.0.0.1',port:0,strictPort:true,fs:{allow:[dir,client,path.dirname(reactDir)]}}});
   await vite.listen();const origin='http://127.0.0.1:'+vite.httpServer.address().port;
+  if(comparisonProbe && process.env.LUMINA_LINK_RACE_PROBE!=='compare-unsupported') {
+    imageServer=http.createServer((req,res)=>{
+      if(req.url==='/redirect-target') {
+        redirectTargetHits++;res.writeHead(200,{'Access-Control-Allow-Origin':origin,'Content-Type':'image/png'});res.end(localPng);return;
+      }
+      localImageRequests++;
+      const isFetch=req.headers['sec-fetch-dest']==='empty';
+      if(isFetch) localFetches.push({hasCookie:Boolean(req.headers.cookie),hasAuthorization:Boolean(req.headers.authorization)});
+      const headers={'Cache-Control':'no-store','Content-Type':'image/png',
+        ...(!(isFetch && process.env.LUMINA_LINK_RACE_PROBE==='compare-cors')
+          ? {'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Credentials':'true'} : {})};
+      if(isFetch && process.env.LUMINA_LINK_RACE_PROBE==='compare-hold') {
+        releaseLocal=()=>{if(!res.destroyed && !res.writableEnded){res.writeHead(200,headers);res.end(localPng);}};return;
+      }
+      if(isFetch && process.env.LUMINA_LINK_RACE_PROBE==='compare-redirect') {
+        res.writeHead(302,{...headers,Location:imageOrigin+'/redirect-target'});res.end();return;
+      }
+      res.writeHead(200,headers);
+      if(isFetch && process.env.LUMINA_LINK_RACE_PROBE==='compare-large') {res.write(Buffer.alloc(2*1024*1024+1));res.end();}
+      else res.end(localPng);
+    });
+    await new Promise(resolve=>imageServer.listen(0,'127.0.0.1',resolve));
+    imageOrigin='http://127.0.0.1:'+imageServer.address().port;
+    localUrl=imageOrigin+'/local.png';collections.A[0].url=localUrl;
+  }
   const executablePath=process.env.CHROMIUM_PATH || (fs.existsSync('/usr/bin/chromium-browser')?'/usr/bin/chromium-browser':undefined);
   browser=await chromium.launch({...(executablePath?{executablePath}:{}),headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
   const width=Number(process.env.LUMINA_LINK_TEST_WIDTH || 375);
   assert.ok([320,375].includes(width));
   const context=await browser.newContext({viewport:{width,height:850}});
-  await context.route('**/*',route=>route.request().url().startsWith(origin+'/')?route.continue():route.abort());
+  await context.route('**/*',route=>{
+    const target=new URL(route.request().url());
+    return target.origin===origin || target.origin===imageOrigin ? route.continue() : route.abort();
+  });
+  if(imageOrigin) await context.addCookies([{name:'preview-canary',value:'fixture-only',url:imageOrigin}]);
   await context.route('**/api/**',async route=>{
-    const req=route.request(),url=new URL(req.url()),method=req.method(),body=method==='POST'||method==='DELETE'?req.postDataJSON():null;
+    const req=route.request(),url=new URL(req.url());
+    if (url.origin!==origin) {await route.abort();return;}
+    const method=req.method(),body=method==='POST'||method==='DELETE'?req.postDataJSON():null;
     if (!url.pathname.startsWith('/api/')) {await route.continue();return;}
     requests.push({path:url.pathname,method,body});let result,status=200;
     if(url.pathname==='/api/admin/permanent-gallery') {
       const query=galleryPageRequest(Object.fromEntries(url.searchParams));
       result=projectPermanentGallery({...query,collections,googlePhotos});
     } else if(url.pathname.startsWith('/api/google-photos/')) {
-      await route.fulfill({status:200,contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'});return;
+      if(failGoogleThumbnail && url.pathname.startsWith('/api/google-photos/thumbnail/')) {
+        await route.fulfill({status:404,contentType:'text/plain',body:'Synthetic thumbnail unavailable'});return;
+      }
+      await route.fulfill({status:200,...(comparisonProbe?{headers:{'Cache-Control':'no-store'}}:{}),contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'});return;
     } else if(url.pathname==='/api/admin/manual-feeds/prepare-local-selection') {
       if(restartRequired) {
         if(holdRestart){holdRestart=false;await new Promise(resolve=>{releaseRestart=resolve;});releaseRestart=null;}
@@ -66,7 +104,10 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
         result={capability:'local-selection-v1',reference:{source:'local',id:localId},sourceExpected:hex('a')};
       }
     } else if(url.pathname==='/api/admin/manual-feeds/resolve-google-selection') result={capability:'google-selection-v1',members:[{source:'google',id:googleId}]};
-    else if(url.pathname==='/api/admin/photo-links/preview') result={capability:'photo-link-preview-v1',status:'ready',revision,localExpected:hex(mismatchPreview?'d':'a'),googleExpected:hex('b'),sourcePairFingerprint:hex('c'),descriptions:{local:{title:'Local fixture',pool:'A'},google:{title:'Google fixture'}}};
+    else if(url.pathname==='/api/admin/photo-links/preview') {
+      if(holdPreview){holdPreview=false;await new Promise(resolve=>{releasePreview=resolve;});releasePreview=null;}
+      result={capability:'photo-link-preview-v1',status:'ready',revision,localExpected:hex(mismatchPreview?'d':'a'),googleExpected:hex('b'),sourcePairFingerprint:hex('c'),descriptions:{local:{title:'Local fixture',pool:'A'},google:{title:'Google fixture'}}};
+    }
     else if(url.pathname==='/api/admin/photo-links' && method==='GET') {
       if(holdList){holdList=false;await new Promise(resolve=>{releaseList=resolve;});releaseList=null;}
       if(failList){status=503;result={error:'Synthetic list unavailable'};}
@@ -110,6 +151,22 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
     await route.fulfill({status,contentType:'application/json',body:JSON.stringify(result)});
   });
   const page=await context.newPage(), errors=[], duplicateKeyWarnings=[];
+  if(comparisonProbe) await page.addInitScript(({source})=>{
+    const created=URL.createObjectURL.bind(URL),revoked=URL.revokeObjectURL.bind(URL),originalFetch=globalThis.fetch;
+    globalThis.__previewObjects={created:[],revoked:[],aborts:0,localFetchAttempts:0,fetchAttempts:[]};
+    URL.createObjectURL=value=>{const url=created(value);globalThis.__previewObjects.created.push(url);return url;};
+    URL.revokeObjectURL=url=>{globalThis.__previewObjects.revoked.push(url);return revoked(url);};
+    globalThis.fetch=(input,options)=>{
+      let target=typeof input==='string' ? input : input?.url ?? String(input);
+      try {target=new URL(target,globalThis.location.href).href;} catch {target=String(target);}
+      globalThis.__previewObjects.fetchAttempts.push(target);
+      if(input===source) {
+        globalThis.__previewObjects.localFetchAttempts++;
+        if(options?.signal) options.signal.addEventListener('abort',()=>{globalThis.__previewObjects.aborts++;},{once:true});
+      }
+      return originalFetch(input,options);
+    };
+  },{source:localUrl});
   if(process.env.LUMINA_LINK_WITHOUT_RANDOM_UUID==='1')
     await page.addInitScript(()=>Object.defineProperty(globalThis.crypto,'randomUUID',{value:undefined,configurable:true}));
   page.on('pageerror',e=>{errors.push(e.message);console.error('BROWSER_ERROR',e.message);});
@@ -119,8 +176,23 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
     if(text.includes('Encountered two children with the same key'))duplicateKeyWarnings.push(text);
     console.error('BROWSER_CONSOLE',text);
   });
-  page.on('response',response=>{if(response.status()>=400)console.error('BROWSER_RESPONSE',response.status(),new URL(response.url()).pathname);});
-  await page.goto(origin+'/');await page.getByRole('button',{name:'Gallery',exact:true}).click();
+  page.on('response',response=>{
+    if(response.url()===localUrl && response.request().resourceType()==='fetch') localResponses.push(response.headers());
+    if(response.status()>=400)console.error('BROWSER_RESPONSE',response.status(),new URL(response.url()).pathname);
+  });
+  await page.goto(origin+'/');
+  if(process.env.LUMINA_LINK_RACE_PROBE==='compare') {
+    await page.evaluate(async url=>{const response=await fetch(url,{mode:'cors',credentials:'include',cache:'no-store'});await response.blob();},localUrl);
+    assert.deepEqual(localFetches.at(-1),{hasCookie:true,hasAuthorization:false},'synthetic canary is sent when credentials are included');
+  }
+  if(process.env.LUMINA_LINK_RACE_PROBE==='origin-check') {
+    const foreign='https://outside.fixture.invalid/nested/api/probe';
+    const failed=page.waitForEvent('requestfailed',{predicate:request=>request.url()===foreign});
+    await page.evaluate(url=>fetch(url,{mode:'no-cors'}).catch(()=>null),foreign);
+    assert.equal((await failed).failure()?.errorText,'net::ERR_FAILED','foreign API-shaped requests must be aborted');
+    await context.close();console.log('Foreign API-shaped request aborted.');return;
+  }
+  await page.getByRole('button',{name:'Gallery',exact:true}).click();
   const gallery=page.locator('.permanent-gallery');
   const toolbar=gallery.locator('.gallery-toolbar');
   await expect(gallery.getByRole('button',{name:'Clear selection',exact:true})).toHaveCount(0);
@@ -245,8 +317,152 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
   await expect(gallery.getByText(/The pair could not be safely reviewed/)).toBeVisible();assert.equal(saveCount,0);
   mismatchPreview=false;
   await gallery.getByRole('button',{name:'Check local reference',exact:true}).click();
-  await gallery.getByRole('button',{name:'Review pair',exact:true}).click();
+  const localFetchesBeforeReview=localFetches.length;
+  const localFetchAttemptsBeforeReview=comparisonProbe
+    ? await page.evaluate(()=>globalThis.__previewObjects.localFetchAttempts) : 0;
+  const pairButton=gallery.getByRole('button',{name:'Review pair',exact:true});
+  if(comparisonProbe) {await pairButton.focus();await page.keyboard.press('Enter');} else await pairButton.click();
   await expect(gallery.getByRole('region',{name:'Review photo link'})).toContainText('Current local record: Local fixture · A. Current Google record: Google fixture.');
+  if(comparisonProbe) {
+    const review=gallery.getByRole('region',{name:'Review photo link'});
+    if(process.env.LUMINA_LINK_RACE_PROBE==='review-focus') {
+      const previews=()=>requests.filter(item=>item.path==='/api/admin/photo-links/preview').length;
+      const before=previews();holdPreview=true;await pairButton.focus();await page.keyboard.press('Enter');
+      await expect.poll(()=>typeof releasePreview==='function').toBe(true);
+      await expect(pairButton).toHaveAttribute('aria-disabled','true');await expect(pairButton).toBeFocused();
+      await page.keyboard.press('Enter');await pairButton.evaluate(button=>button.click());
+      assert.equal(previews(),before+1,'busy review cannot issue another request');
+      const other=gallery.getByRole('button',{name:'Show saved links',exact:true});await other.focus();
+      releasePreview();await expect(pairButton).toHaveAttribute('aria-disabled','false');await expect(other).toBeFocused();
+      assert.equal(previews(),before+1);assert.equal(saveCount,0);assert.equal(deleteCount,0);assert.deepEqual(errors,[]);
+      await context.close();console.log('Review-pair focus and overlap guard passed.');return;
+    }
+    const localUnavailable=['compare-redirect','compare-large','compare-unsupported','compare-cors'].includes(process.env.LUMINA_LINK_RACE_PROBE);
+    const noLocalFetch=process.env.LUMINA_LINK_RACE_PROBE==='compare-unsupported';
+    const mediaRequests=()=>requests.filter(item=>item.path.startsWith('/api/google-photos/media/')).length;
+    const thumbRequests=()=>requests.filter(item=>item.path.startsWith('/api/google-photos/thumbnail/')).length;
+    const mutations=()=>requests.filter(item=>item.method!=='GET').length;
+    const initial={local:localImageRequests,media:mediaRequests(),thumb:thumbRequests(),writes:mutations()};
+    assert.equal(localFetches.length,localFetchesBeforeReview,'opening review does not fetch a local preview');
+    await expect(pairButton).toBeFocused();
+    await expect(review.getByLabel('I identify these observations as the same photo')).not.toBeChecked();
+    await expect(review.getByRole('button',{name:'Save link',exact:true})).toBeDisabled();
+    await expect(review.locator('img')).toHaveCount(0);
+    await page.waitForTimeout(150);
+    assert.deepEqual({local:localImageRequests,media:mediaRequests(),thumb:thumbRequests(),writes:mutations()},initial,
+      'review does not automatically load previews or write');
+    const show=review.getByRole('button',{name:'Show selected previews',exact:true});
+    const initialObjects=await page.evaluate(()=>globalThis.__previewObjects.created.length);
+    const fetchesBeforeShow=await page.evaluate(()=>globalThis.__previewObjects.fetchAttempts.length);
+    await show.evaluate(button=>{button.click();button.click();});
+    await expect(review.locator('button[aria-expanded]')).toHaveAttribute('aria-expanded','false');
+    await expect(review.locator('img')).toHaveCount(0);
+    assert.equal(await page.evaluate(()=>globalThis.__previewObjects.localFetchAttempts),localFetchAttemptsBeforeReview,
+      'two same-task toggles leave previews closed without starting a local read');
+    await show.focus();await page.keyboard.press('Enter');
+    await expect(review.getByRole('button',{name:'Hide selected previews',exact:true})).toBeFocused();
+    if(noLocalFetch) {
+      assert.equal(localFetches.length,localFetchesBeforeReview,'unsupported local address sends no server request');
+      assert.equal(await page.evaluate(()=>globalThis.__previewObjects.localFetchAttempts),localFetchAttemptsBeforeReview,
+        'unsupported local address does not attempt fetch');
+    }
+    else {
+      await expect.poll(()=>localFetches.length).toBe(localFetchesBeforeReview+1);
+      assert.deepEqual(localFetches.at(-1),{hasCookie:false,hasAuthorization:false},'local preview omits credentials');
+    }
+    if(process.env.LUMINA_LINK_RACE_PROBE==='compare-hold') {
+      await expect.poll(()=>typeof releaseLocal==='function').toBe(true);
+      await expect(review.getByText('Loading local preview…',{exact:true})).toBeVisible();
+      await linkSummary.click();await expect(linkDetails).toHaveJSProperty('open',false);
+      await expect.poll(()=>page.evaluate(()=>globalThis.__previewObjects.aborts)).toBe(1);
+      releaseLocal();await page.waitForTimeout(150);
+      await linkSummary.click();await expect(linkDetails).toHaveJSProperty('open',true);
+      await expect(review.getByRole('button',{name:'Show selected previews',exact:true})).toBeVisible();
+      await expect(review.locator('img')).toHaveCount(0);
+      releaseLocal=null;
+      await review.getByRole('button',{name:'Show selected previews',exact:true}).click();
+      await expect.poll(()=>typeof releaseLocal==='function').toBe(true);
+      await expect(review.getByText('Loading local preview…',{exact:true})).toBeVisible();
+      await linkDetails.evaluate(root=>{root.open=false;root.open=true;});
+      await expect.poll(()=>page.evaluate(()=>globalThis.__previewObjects.aborts)).toBe(2);
+      releaseLocal();await page.waitForTimeout(150);
+      await expect(review.getByRole('button',{name:'Show selected previews',exact:true})).toBeVisible();
+      await expect(review.locator('img')).toHaveCount(0);assert.equal(saveCount,0);assert.equal(deleteCount,0);
+      assert.equal(mutations(),initial.writes);assert.deepEqual(errors,[]);
+      await context.close();console.log('Held local preview cancelled on disclosure close.');return;
+    }
+    if(localUnavailable) {
+      await expect(review.getByText('Local preview unavailable.',{exact:true})).toBeVisible();
+      if(noLocalFetch) assert.deepEqual(await page.evaluate(index=>globalThis.__previewObjects.fetchAttempts.slice(index),fetchesBeforeShow),[],
+        'unsupported local address causes no fetch, including rewritten or Request inputs');
+      assert.equal(await page.evaluate(()=>globalThis.__previewObjects.created.length),initialObjects,
+        'unavailable local preview creates no object URL');
+      if(process.env.LUMINA_LINK_RACE_PROBE==='compare-redirect')
+        assert.equal(redirectTargetHits,0,'redirect target is not requested');
+      if(process.env.LUMINA_LINK_RACE_PROBE==='compare-large') {
+        await expect.poll(()=>localResponses.length).toBeGreaterThan(0);
+        assert.equal(Object.hasOwn(localResponses.at(-1),'content-length'),false,'oversized response has no declared length');
+      }
+    } else {
+      const localPreview=review.getByAltText('Selected local preview');
+      await expect(localPreview).toBeVisible();await expect(localPreview).toHaveAttribute('src',/^blob:/);
+      await expect.poll(()=>localPreview.evaluate(image=>image.naturalWidth)).toBeGreaterThan(0);
+    }
+    if(failGoogleThumbnail) {
+      await expect(review.getByText('Google preview unavailable.',{exact:true})).toBeVisible();
+      await expect.poll(thumbRequests).toBeGreaterThan(initial.thumb);
+    } else {
+      const googlePreview=review.getByAltText('Selected google preview');
+      await expect(googlePreview).toBeVisible();
+      await expect(googlePreview).toHaveAttribute('src','/api/google-photos/thumbnail/'+googleId);
+      await expect.poll(()=>googlePreview.evaluate(image=>image.naturalWidth)).toBeGreaterThan(0);
+    }
+    await page.waitForTimeout(150);
+    assert.equal(mediaRequests(),initial.media,'preview never falls back to Google full media');
+    assert.equal(mutations(),initial.writes,'showing previews sends no write');
+    assert.equal(await review.evaluate(node=>node.scrollWidth<=node.clientWidth+1),true,'comparison does not overflow');
+    const displayedLocal=localUnavailable?null:await review.getByAltText('Selected local preview').getAttribute('src');
+    await review.getByRole('button',{name:'Hide selected previews',exact:true}).click();
+    await expect(review.locator('img')).toHaveCount(0);
+    if(displayedLocal) await expect.poll(()=>page.evaluate(url=>globalThis.__previewObjects.revoked.includes(url),displayedLocal)).toBe(true);
+    await review.getByRole('button',{name:'Show selected previews',exact:true}).click();
+    if(localUnavailable)
+      await expect(review.getByText('Local preview unavailable.',{exact:true})).toBeVisible();
+    else await expect(review.getByAltText('Selected local preview')).toBeVisible();
+    await linkSummary.click();await expect(linkDetails).toHaveJSProperty('open',false);
+    await expect(linkDetails.locator('section[aria-label="Review photo link"] img')).toHaveCount(0);
+    const beforeReopen=localFetches.length;
+    await linkSummary.click();await expect(linkDetails).toHaveJSProperty('open',true);
+    await expect(review.getByRole('button',{name:'Show selected previews',exact:true})).toBeVisible();
+    await expect(review.locator('img')).toHaveCount(0);assert.equal(localFetches.length,beforeReopen);
+    await review.getByRole('button',{name:'Show selected previews',exact:true}).click();
+    if(localUnavailable)
+      await expect(review.getByText('Local preview unavailable.',{exact:true})).toBeVisible();
+    else await expect(review.getByAltText('Selected local preview')).toBeVisible();
+    if(process.env.LUMINA_LINK_RACE_PROBE==='compare') {
+      await linkDetails.evaluate(root=>{const summary=root.querySelector(':scope > summary');summary.click();summary.click();});
+      await expect(linkDetails).toHaveJSProperty('open',true);
+      await expect(review.getByRole('button',{name:'Show selected previews',exact:true})).toBeVisible();
+      await expect(review.locator('img')).toHaveCount(0);
+      await review.getByRole('button',{name:'Show selected previews',exact:true}).click();
+      await expect(review.getByAltText('Selected local preview')).toBeVisible();
+      await linkDetails.evaluate(root=>{root.open=false;root.open=true;});
+      await expect(review.getByRole('button',{name:'Show selected previews',exact:true})).toBeVisible();
+      await expect(review.locator('img')).toHaveCount(0);
+    }
+    assert.equal(saveCount,0);assert.equal(deleteCount,0);
+    const beforeList=localFetches.length;
+    await gallery.getByRole('button',{name:'Show saved links',exact:true}).click();
+    await expect(review.getByRole('button',{name:'Show selected previews',exact:true})).toBeVisible();
+    await expect(review.locator('img')).toHaveCount(0);
+    const afterList={local:localImageRequests,media:mediaRequests(),thumb:thumbRequests()};
+    await page.waitForTimeout(150);
+    assert.deepEqual({local:localImageRequests,media:mediaRequests(),thumb:thumbRequests()},afterList,
+      'a new review does not automatically reload previews');
+    assert.equal(localFetches.length,beforeList,'a new review does not fetch a local preview');
+    assert.equal(mutations(),initial.writes);assert.deepEqual(errors,[]);
+    await context.close();console.log('Selected-pair opt-in preview passed.');return;
+  }
   await gallery.getByLabel('I identify these observations as the same photo').check();
   await gallery.getByRole('button',{name:'Save link',exact:true}).click();
   await expect(gallery.getByText('Link saved.',{exact:true})).toBeVisible();assert.equal(saveCount,1);
@@ -428,6 +644,8 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
   if(releaseRestart)releaseRestart();
   if(releaseList)releaseList();
   if(releaseStatus)releaseStatus();
-  if(browser)await browser.close();if(vite)await vite.close();if(dir)fs.rmSync(dir,{recursive:true,force:true});
+  if(releasePreview)releasePreview();
+  if(releaseLocal)releaseLocal();
+  if(browser)await browser.close();if(imageServer)await new Promise(resolve=>imageServer.close(resolve));if(vite)await vite.close();if(dir)fs.rmSync(dir,{recursive:true,force:true});
  }
 })().catch(error=>{console.error(error);process.exitCode=1;});

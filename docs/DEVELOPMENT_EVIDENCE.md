@@ -59,6 +59,16 @@ read to check keyboard focus, disabled semantics, duplicate activation, failure
 and deliberate focus movement; no source or link is changed by the read.
 With `LUMINA_LINK_RACE_PROBE=list-focus`, held list reads also check focus,
 duplicate activation and explicit recovery after an unconfirmed save.
+With `LUMINA_LINK_RACE_PROBE=compare`, a second loopback origin and a synthetic
+cookie canary check explicit pair previews, keyboard focus, no cookies or HTTP
+authentication, no writes and reset on disclosure close or a new review. `compare-missing`,
+`compare-unsupported`, `compare-cors`, `compare-redirect`, `compare-large` and
+`compare-hold` exercise unavailable thumbnails, refused sources, real browser
+CORS and redirect handling, a no-length oversized stream and cancellation.
+`review-focus` checks a held pair review and `origin-check` checks the fixture's
+foreign-origin guard. `node --test client/photoLinkPreview.test.js` checks the
+bounded reader and cancellation directly. The synthetic fixture does not verify
+real provider access or photo identity; use the network-isolated runner as well.
 The restart-required link probe checks both preparation and an explicit recheck,
 retaining the draft without displaying raw server errors or replaying a write.
 The `LUMINA_LINK_RACE_PROBE=duplicate` control checks guidance for an existing
