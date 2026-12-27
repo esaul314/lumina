@@ -143,6 +143,19 @@ before Save, conflicts and deliberate retry. Held saves and refreshes also check
 focus movement, disabled controls and overlapping saves; they are not physical-device
 or screen-reader compatibility tests.
 
+## Gallery recovery after navigation
+
+A confirmed playback recovery still refreshes its Gallery observation. If the
+curator has closed the inspector, the refresh preserves a still-focused control
+or pending Gallery focus intent, using the existing heading fallback if the
+control becomes unavailable. It does not retry or undo the recovery save.
+
+Run the isolated `LUMINA_SLIDESHOW_CASE='gallery recovery focus after leaving inspector'`
+and `LUMINA_SLIDESHOW_CASE='gallery recovery preserves'` browser cases with
+the intended frontend build, using `LUMINA_RECOVERY_FOCUS_WIDTH=320` or `375`
+(default 375). They hold synthetic saves and reads, check focus and one write,
+and do not establish real-provider or physical-device behavior.
+
 ## Gallery selected-source cue
 
 A temporary selection retains its original source observation. Permanent and
