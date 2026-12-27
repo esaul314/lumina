@@ -68,6 +68,57 @@ test('assembled owner reviews, links and unlinks without changing notes or sourc
     return {status:response.status,body:response.headers.get('content-type')?.includes('application/json') ? JSON.parse(text) : null,raw:text};
   };
   const empty=await request('GET');assert.equal(empty.status,200);assert.deepEqual(empty.body.links,[]);
+  await t.test('local curation checks real retained aliases but treats unsafe cache as unknown',async()=>{
+    const savedCache=fs.readFileSync(cache),savedCollections=fs.readFileSync(jsonPath);
+    const cacheOwner=actualRequire('./services/googlePhotos.js');
+    const savedRuntime=structuredClone(app.curatedCollections.A);
+    const digest=value=>require('node:crypto').createHash('sha256').update(value).digest('hex');
+    const read=async()=>{
+      const response=await fetch(origin+'/api/admin/photo-curation?url='+encodeURIComponent(sourceUrl),{headers:{Origin:origin}});
+      assert.equal(response.status,200);return response.json();
+    };
+    const write=(view,rating)=>fetch(origin+'/api/admin/photo-curation',{method:'PATCH',
+      headers:{Origin:origin,'Content-Type':'application/json'},
+      body:JSON.stringify({url:sourceUrl,capability:'curated-fields-v1',expected:view.expected,patch:{rating}})});
+    try {
+      const initialView=await read();assert.equal(initialView.editable,true);
+      const overlapping=JSON.stringify([{id:google.id,googleBaseUrl:'https://fixture.invalid/other'},
+        {id:google.id,googleBaseUrl:sourceUrl,googlePickerSessionId:'PRIVATE-SESSION'}]);
+      fs.writeFileSync(cache,overlapping);
+      const blocked=await read();
+      assert.equal(blocked.editable,false);assert.match(blocked.reason,/possible mixed/i);
+      assert.equal((await write(initialView,7)).status,409,'a known alias refuses the earlier observation at save');
+      assert.doesNotMatch(JSON.stringify(blocked),/googleBaseUrl|PRIVATE-SESSION|identitySourceUrls/);
+      assert.deepEqual(fs.readFileSync(jsonPath),savedCollections);
+      assert.equal(digest(fs.readFileSync(cache)),digest(overlapping));
+      const normalized=JSON.stringify([{id:google.id,googleBaseUrl:'\u00a0'+sourceUrl}]);
+      fs.writeFileSync(cache,normalized);
+      const [normalizedRow]=cacheOwner.getCachedMediaItemsForIdentity({includeSourceAliases:true,requireUnambiguousDocument:true});
+      assert.equal(normalizedRow.googleBaseUrl,sourceUrl);
+      assert.notEqual(normalizedRow.identitySourceUrls[0],sourceUrl);
+      assert.equal((await read()).editable,false,'the normalized cache base remains a possible owner');
+      assert.equal(digest(fs.readFileSync(cache)),digest(normalized));
+      const ambiguous='[{"id":"synthetic-google","googleBaseUrl":"https://fixture.invalid/other",'
+        +'"googleBaseUrl":"https://fixture.invalid/local.jpg"}]';
+      const oversized=JSON.stringify([{id:google.id,googleBaseUrl:sourceUrl,padding:'x'.repeat(8*1024*1024)}]);
+      for(const [raw,rating] of [[ambiguous,7],['{bad',8],[oversized,6]]){
+        fs.writeFileSync(cache,raw);
+        assert.throws(()=>cacheOwner.getCachedMediaItemsForIdentity({includeSourceAliases:true,requireUnambiguousDocument:true}));
+        if(raw!=='{bad')assert.equal(cacheOwner.getCachedMediaItemsForIdentity({includeSourceAliases:true})[0].googleBaseUrl,sourceUrl,
+          'without the strict gate the synthetic alias would be visible');
+        const view=await read();
+        assert.equal(view.editable,true,'unavailable strict cache retains the documented unknown fallback');
+        assert.equal((await write(view,rating)).status,200,'the existing save path remains available under the unknown fallback');
+        assert.equal(JSON.parse(fs.readFileSync(jsonPath,'utf8')).feeds.A[0].rating,rating);
+        assert.equal(digest(fs.readFileSync(cache)),digest(raw));
+      }
+      assert.deepEqual(JSON.parse(fs.readFileSync(jsonPath,'utf8')),JSON.parse(savedCollections.toString('utf8')));
+      assert.equal(providerCalls,0);
+    }finally{
+      fs.writeFileSync(cache,savedCache);fs.writeFileSync(jsonPath,savedCollections);
+      app.curatedCollections.A=savedRuntime;
+    }
+  });
   const codec=actualRequire('./config/collectionsCodec.js');
   const normalize=feeds=>Object.fromEntries(Object.entries(feeds).map(([pool,rows])=>[pool,app.tagPhotosWithKeywords(rows,pool==='Cosmic Space')]));
   const options={jsonPath,collections:app.curatedCollections,normalizeFeeds:normalize};

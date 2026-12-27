@@ -66,7 +66,7 @@ function createApplication() {
     saveActiveCategories
   } = require('./config/activeCategories.js');
   const { createPhotoCommentStore, inspectPhotoCommentSource } = require('./services/photoComments.js');
-  const { sameGoogleSource, googleSourceKey, getGooglePhotoMediaItemId, getRootRelativeGoogleProxyId, getPossibleGoogleProxyId } = require('./domain/googlePhotoProxy.js');
+  const { GOOGLE_PHOTO_PROXY_PREFIX, sameGoogleSource, googleSourceKey, getGooglePhotoMediaItemId, getRootRelativeGoogleProxyId, getPossibleGoogleProxyId } = require('./domain/googlePhotoProxy.js');
   // ponytail: the same strict alias observation protects recovery and local preparation.
   const googleOwnersForUrl = (url, rows) => rows.flatMap(row => [
     row, ...((row.identitySourceUrls || []).some(alias => sameGoogleSource(url,alias)) ? [{url}] : [])
@@ -456,7 +456,7 @@ function createApplication() {
           const existingOnly = selection.existingOnly === true;
           // A non-assigning lookup remains usable for removing or moving an existing reference.
           const google = existingOnly ? [] : googlePhotos.getCachedMediaItemsForIdentity({preserveMembership:true,includeSourceAliases:true});
-          const context = curationContext(selection.url,{localReferenceOnly:existingOnly});
+          const context = curationContext(selection.url,{localReferenceOnly:existingOnly,referencePreparation:true});
           const withLocalReferenceInventory = callback => store.withLocalReferenceInventory(inventory => {
             const prepared = callback(inventory);
             if (prepared?.status === 'unconfirmed') {
@@ -962,14 +962,52 @@ function createApplication() {
     observation.snapshot = JSON.stringify(row);
     observation.committed = {revision:payload.expected.revision, signature:JSON.stringify({expected:payload.expected, patch:payload.patch})};
   };
-  const curationContext = (url, {recovery = false, localReferenceOnly = false} = {}) => {
+  // A known alias vetoes local editing; an unreadable cache is not proof of sole ownership.
+  /** @param {string} url */
+  const curationGoogleObservation = url => {
+    const items = googlePhotos.getCachedMediaItems({readOnly:true, includeUnavailable:true});
+    // A re-entrant browse adapter can change local ownership; decide after it returns.
+    const local = Object.values(curatedCollections).some(rows => Array.isArray(rows) && rows.some(row => row?.url === url));
+    if (!local) return {items, possibleGoogleAlias:false};
+    try {
+      const identity = googlePhotos.getCachedMediaItemsForIdentity({includeSourceAliases:true, requireUnambiguousDocument:true});
+      if (!Array.isArray(identity)) throw new Error('Google source observation unavailable.');
+      const sources = Array.from(identity, row => {
+        if (!row || typeof row.url !== 'string' || !row.url.startsWith(GOOGLE_PHOTO_PROXY_PREFIX)
+          || (row.googleBaseUrl !== undefined && typeof row.googleBaseUrl !== 'string')
+          || !Array.isArray(row.identitySourceUrls)) throw new Error('Google source observation unavailable.');
+        const aliases = Array.from(row.identitySourceUrls);
+        if (aliases.some(alias => typeof alias !== 'string')) throw new Error('Google source observation unavailable.');
+        return {proxy:row.url, normalized:row.googleBaseUrl, aliases};
+      });
+      const key = googleSourceKey(url);
+      /** @param {unknown} value */
+      const matches = value => googleSourceKey(value) === key;
+      // Strict identity rows use generated root-relative proxy URLs, whose keys are unchanged.
+      return {items, possibleGoogleAlias:Boolean(key) && sources.some(({proxy,normalized,aliases}) =>
+        proxy === key || matches(normalized) || aliases.some(alias => alias !== normalized && matches(alias)))};
+    } catch {
+      // Preserve existing local-only/first-use behavior; the UI retains its uncertainty warning.
+      return {items, possibleGoogleAlias:false};
+    }
+  };
+  const curationContext = (url, {recovery = false, localReferenceOnly = false, referencePreparation = false} = {}) => {
     requireLoadedCollection();
-    return {jsonPath, collections:curatedCollections, state:screensaverState, normalizeFeeds:normalizeLocalFeeds,
-      batchUndoEnabled:Boolean(lockPath), recovery, recoveryGeneration:recovery ? recoveryGeneration(url) : undefined,
+    // Reference preparation has its own strict source check and same-assignment retry.
+    const admitAliases = !recovery && !localReferenceOnly && !referencePreparation;
+    const admissionGeneration = admitAliases ? getMutationGeneration() : undefined;
+    const recoveryToken = recovery ? recoveryGeneration(url) : undefined;
+    const earlyProxy = admitAliases && googlePhotos.isGooglePhotoProxyUrl(url);
+    const google = localReferenceOnly ? {items:[], possibleGoogleAlias:false}
       // Recovery cannot treat an unreadable or deduplicated provider cache as proof of sole ownership.
-      externalCollections:localReferenceOnly ? {} : {'Google Photos':recovery ? googleOwnersForUrl(url,googlePhotos.getCachedMediaItemsForIdentity({includeSourceAliases:true}))
-        : googlePhotos.getCachedMediaItems({readOnly:true, includeUnavailable:true})},
-      googleProxy:!localReferenceOnly && googlePhotos.isGooglePhotoProxyUrl(url)};
+      : recovery ? {items:googleOwnersForUrl(url,googlePhotos.getCachedMediaItemsForIdentity({includeSourceAliases:true})), possibleGoogleAlias:false}
+        : admitAliases ? curationGoogleObservation(url)
+          : {items:googlePhotos.getCachedMediaItems({readOnly:true, includeUnavailable:true}), possibleGoogleAlias:false};
+    return {jsonPath, collections:curatedCollections, state:screensaverState, normalizeFeeds:normalizeLocalFeeds,
+      batchUndoEnabled:Boolean(lockPath), recovery, recoveryGeneration:recoveryToken, admissionGeneration,
+      externalCollections:localReferenceOnly ? {} : {'Google Photos':google.items},
+      possibleGoogleAlias:google.possibleGoogleAlias,
+      googleProxy:admitAliases ? earlyProxy : !localReferenceOnly && googlePhotos.isGooglePhotoProxyUrl(url)};
   };
   // Google edits remain local to the cache; URL aliases are possible owners, not identity proof.
   const readGooglePhotoCuration = url => {

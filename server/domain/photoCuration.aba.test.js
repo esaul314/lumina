@@ -121,3 +121,13 @@ test('malformed local reference observations fail closed even for recovery proje
     }
   }
 });
+
+test('a known Google alias vetoes local curation without granting external-only editing',()=>{
+  const url='https://fixture.invalid/source',feeds={A:[{url,rating:7}]};
+  const input={url,collections:feeds,persisted:feeds,externalCollections:{}};
+  assert.equal(projectPhotoCuration(input).editable,true);
+  const mixed=projectPhotoCuration({...input,possibleGoogleAlias:true});
+  assert.equal(mixed.editable,false);assert.match(mixed.reason,/mixed/i);
+  const empty=projectPhotoCuration({...input,collections:{A:[]},persisted:{A:[]},possibleGoogleAlias:true});
+  assert.equal(empty.editable,false);assert.equal(empty.legacyEditable,false);
+});

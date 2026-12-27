@@ -534,11 +534,11 @@ function stateWithFeedTimestamp(state = {}, lastFeedUpdated) {
 
 /** Narrow strict edit seam in the existing owner. No broad serializer, dedupe or provider write.
  * Synchronous current-file merge/rename finishes before dispatch applies memory.
- * @typedef {{jsonPath:string, url?:string, batchUndoEnabled?:boolean, collections:Record<string,unknown>, state?:PersistedStateInput, externalCollections?:Record<string,unknown>, googleProxy?:boolean, recovery?:boolean, recoveryGeneration?:string, fsImpl?:typeof fs, savedExpected?:string, normalizeFeeds?:(feeds:CollectionSnapshot)=>CollectionSnapshot}} CurationFileOptions
+ * @typedef {{jsonPath:string, url?:string, batchUndoEnabled?:boolean, collections:Record<string,unknown>, state?:PersistedStateInput, externalCollections?:Record<string,unknown>, possibleGoogleAlias?:boolean, admissionGeneration?:string, googleProxy?:boolean, recovery?:boolean, recoveryGeneration?:string, fsImpl?:typeof fs, savedExpected?:string, normalizeFeeds?:(feeds:CollectionSnapshot)=>CollectionSnapshot}} CurationFileOptions
  */
 /** @param {CurationFileOptions & {url:string}} options
  */
-function readPhotoCuration({jsonPath, url, collections, state, externalCollections = {}, googleProxy = false, recovery = false, recoveryGeneration = '', batchUndoEnabled = false, normalizeFeeds, fsImpl = fs}) {
+function readPhotoCuration({jsonPath, url, collections, state, externalCollections = {}, possibleGoogleAlias = false, admissionGeneration, googleProxy = false, recovery = false, recoveryGeneration = '', batchUndoEnabled = false, normalizeFeeds, fsImpl = fs}) {
   const { projectPhotoCuration } = require('../domain/photoCuration.js');
   let snapshot, raw;
   try { raw = fsImpl.readFileSync(jsonPath); snapshot = JSON.parse(raw.toString('utf8')); }
@@ -546,13 +546,15 @@ function readPhotoCuration({jsonPath, url, collections, state, externalCollectio
   if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)
     || !snapshot.feeds || typeof snapshot.feeds !== 'object' || Array.isArray(snapshot.feeds)
     || !Object.values(snapshot.feeds).every(Array.isArray)) throw new Error('Saved collections unavailable.');
-  const observed = projectPhotoCuration({url, collections, persisted:snapshot.feeds, externalCollections, googleProxy, recovery, recoveryGeneration});
+  const observed = projectPhotoCuration({url, collections, persisted:snapshot.feeds, externalCollections, possibleGoogleAlias, googleProxy, recovery, recoveryGeneration});
   // Recovery must not reserialize ambiguous or lossy JSON, or normalize away
   // an existing saved field that a later ordinary full-snapshot save could erase.
   const recoverySafe = !recovery || safeRecoveryDocument(raw) && preservesRecoveryFields(snapshot.feeds, normalizeFeeds);
   const broadSafe = !recovery || preservesBroadSnapshot(snapshot, collections, state);
-  const current = !recoverySafe
-    ? {...observed,editable:false,reason:'Saved collections contain ambiguous or non-preservable data; recovery is unavailable.'}
+  const current = admissionGeneration !== undefined && admissionGeneration !== getMutationGeneration()
+    ? {...observed,editable:false,legacyEditable:false,reason:'Photo sources changed during review. Refresh and review again.'}
+    : !recoverySafe
+      ? {...observed,editable:false,reason:'Saved collections contain ambiguous or non-preservable data; recovery is unavailable.'}
     : recovery && (!broadSafe || !matchingRecoveryFeeds(collections, snapshot.feeds, normalizeFeeds))
       ? {...observed,editable:false,reason:'Runtime and saved collections differ. Resolve the existing writer before recovery.'}
       : observed;
@@ -739,6 +741,7 @@ function commitPhotoCuration(options, payload) {
   const context = {...options, recovery:payload.patch.isBroken === false};
   const curationGeneration = getMutationGeneration();
   const {snapshot, raw, current, recoverySafe} = readPhotoCuration({...context, url:payload.url});
+  if (context.admissionGeneration !== undefined && context.admissionGeneration !== getMutationGeneration()) return {...current,conflict:true};
   if (context.recovery && payload.expected.generation !== current.expected.generation) return {...current,conflict:true};
   if (payload.capability === require('../domain/photoCuration.js').GENERATION_CAPABILITY
     && (!options.batchUndoEnabled || payload.expected.generation !== getMutationGeneration()
@@ -806,6 +809,7 @@ function commitOccurrenceCuration(options, payload) {
   const { projectPhotoCuration } = require('../domain/photoCuration.js');
   const occurrenceGeneration = getMutationGeneration();
   const {snapshot, raw, current} = readPhotoCuration({...options, url:payload.url});
+  if (options.admissionGeneration !== undefined && options.admissionGeneration !== getMutationGeneration()) return null;
   // The public adapter requires both tokens. This optional owner check keeps
   // legacy internal callers compatible while the public path fails closed.
   if (options.savedExpected && observeOccurrence(snapshot.feeds, payload) !== options.savedExpected) return null;

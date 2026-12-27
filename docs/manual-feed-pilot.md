@@ -35,6 +35,18 @@ Google source decision is shown only for a retained Google-cache observation,
 not a local row in a similarly named pool. This does not establish that two
 same-URL observations are the same photo or account.
 
+## Local rating and favourite source checks
+
+For ordinary local rating and favourite edits, Lumina refuses a recognized
+matching Google source address observed in its bounded cache. Reference
+preparation and broken-image recovery use separate checks and may miss some
+normalized addresses. If the cache is absent, unreadable, ambiguous or over
+8 MiB, local editing may still be allowed; leave uncertain sources unchanged.
+The check does not contact Google, prove identity or coordinate independent
+writers.
+
+## Private notes
+
 Private notes used alongside the pilot live in the existing collections file,
 not in the manual-feed database. If that file has invalid UTF-8 or duplicate
 private-note keys, note reads and saves refuse rather than choosing a value.

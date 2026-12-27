@@ -224,3 +224,62 @@ test('a raw reorder hidden by normalization invalidates the saved observation', 
     {...target,expected,patch:{rating:7}});
   assert.equal(result,null);assert.equal(fs.readFileSync(f.jsonPath,'utf8'),before);
 });
+
+test('occurrence review refuses a source generation changed by normalization',t=>{
+  const f=fixture(t),{getMutationGeneration,invalidateMutationGeneration}=require('../config/atomicFile.js');
+  const before=fs.readFileSync(f.jsonPath,'utf8'),admissionGeneration=getMutationGeneration();
+  let calls=0;
+  const view=readOccurrenceView({jsonPath:f.jsonPath,url:'same',collections:f.collections,admissionGeneration,
+    normalizeFeeds:feeds=>{if(calls++===0)invalidateMutationGeneration();return feeds;}});
+  assert.ok(calls>0);
+  assert.equal(view.editable,false);assert.match(view.reason,/changed during review/i);
+  assert.equal(view.rawExpected,null);
+  assert.ok(view.occurrences.every(row=>row.expected===null && row.savedExpected===null));
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),before);
+});
+
+for(const kind of ['wide','occurrence']){
+  test('curation refuses a source generation changed during the saved read: '+kind,t=>{
+    const f=fixture(t),{readPhotoCuration,commitPhotoCuration}=require('../config/collectionsCodec.js');
+    const {getMutationGeneration,invalidateMutationGeneration}=require('../config/atomicFile.js');
+    const initial=readPhotoCuration({jsonPath:f.jsonPath,url:'same',collections:f.collections}).current;
+    const before=fs.readFileSync(f.jsonPath,'utf8'),admissionGeneration=getMutationGeneration();
+    let reads=0;
+    const fsImpl={...fs,readFileSync(...args){const bytes=fs.readFileSync(...args);reads++;invalidateMutationGeneration();return bytes;},
+      writeFileSync(){assert.fail('a stale admission must not write');}};
+    const options={jsonPath:f.jsonPath,collections:f.collections,admissionGeneration,fsImpl};
+    const result=kind==='wide' ? commitPhotoCuration(options,{url:'same',capability:'curated-fields-v1',
+      expected:initial.expected,patch:{rating:8}}) : commitOccurrenceCuration(options,f.options.request);
+    assert.ok(reads>0);
+    if(kind==='wide')assert.equal(result.conflict,true);else assert.equal(result,null);
+    assert.equal(fs.readFileSync(f.jsonPath,'utf8'),before);
+    assert.deepEqual(f.collections,f.saved.feeds);
+  });
+}
+
+test('a known alias prevents occurrence lost-ack reconciliation',t=>{
+  const f=fixture(t),disk=JSON.parse(fs.readFileSync(f.jsonPath,'utf8'));
+  disk.feeds.A[1]={...disk.feeds.A[1],...f.options.request.patch};
+  fs.writeFileSync(f.jsonPath,JSON.stringify(disk));
+  const options={jsonPath:f.jsonPath,collections:f.collections};
+  assert.deepEqual(commitOccurrenceCuration(options,f.options.request),disk.feeds,'the exact result would otherwise reconcile');
+  const before=fs.readFileSync(f.jsonPath,'utf8');
+  assert.equal(commitOccurrenceCuration({...options,possibleGoogleAlias:true},f.options.request),null);
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),before);
+  assert.deepEqual(f.collections,f.saved.feeds);
+});
+
+test('a known alias prevents URL-wide lost-ack reconciliation',t=>{
+  const f=fixture(t),{readPhotoCuration,commitPhotoCuration}=require('../config/collectionsCodec.js');
+  const options={jsonPath:f.jsonPath,collections:f.collections},url='same';
+  const initial=readPhotoCuration({...options,url}).current;
+  const payload={url,capability:'curated-fields-v1',expected:initial.expected,patch:{rating:8}};
+  const disk=JSON.parse(fs.readFileSync(f.jsonPath,'utf8'));
+  disk.feeds.A=disk.feeds.A.map(row=>row.url===url?{...row,rating:8}:row);
+  fs.writeFileSync(f.jsonPath,JSON.stringify(disk));
+  assert.equal(commitPhotoCuration(options,payload).editable,true,'the exact result would otherwise reconcile');
+  const before=fs.readFileSync(f.jsonPath,'utf8');
+  assert.equal(commitPhotoCuration({...options,possibleGoogleAlias:true},payload).conflict,true);
+  assert.equal(fs.readFileSync(f.jsonPath,'utf8'),before);
+  assert.deepEqual(f.collections,f.saved.feeds);
+});

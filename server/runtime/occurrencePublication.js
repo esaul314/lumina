@@ -4,6 +4,7 @@ const { planOccurrenceCuration, createOccurrenceObserver, observeSavedDocument }
 const { filterVisiblePhotos, selectSmartPhoto } = require('../domain/selectors.js');
 const { buildDomainState, buildSnapshot, applyDomainState, publicPhoto, publicSnapshot } = require('../domain/snapshot.js');
 const { readPhotoCuration, occurrenceRuntimeFeeds } = require('../config/collectionsCodec.js');
+const { getMutationGeneration } = require('../config/atomicFile.js');
 
 /** Read only allowlisted row positions and keyed observations.
  * @param {Parameters<typeof readPhotoCuration>[0]} options
@@ -12,14 +13,16 @@ function readOccurrenceView(options, read = readPhotoCuration) {
   const {snapshot, raw, current} = read(options);
   const runtime = occurrenceRuntimeFeeds(options.collections, options.normalizeFeeds);
   const persisted = occurrenceRuntimeFeeds(snapshot.feeds, options.normalizeFeeds);
-  const editable = current.editable && runtime !== null && persisted !== null && isDeepStrictEqual(runtime, persisted);
+  const admissionStable = options.admissionGeneration === undefined || options.admissionGeneration === getMutationGeneration();
+  const editable = admissionStable && current.editable && runtime !== null && persisted !== null && isDeepStrictEqual(runtime, persisted);
   // Saved positions and saved curation values must come from the same owner.
   const rows = Object.entries(snapshot.feeds).sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0)
     .flatMap(([pool, values]) => values.flatMap((row,index) => row?.url === options.url ? [{pool,index}] : []));
   // ponytail: hash a large feed once per bounded read, not once per row.
   const observe = editable ? createOccurrenceObserver(options.collections) : null;
   const observeSaved = editable ? createOccurrenceObserver(snapshot.feeds) : null;
-  return {url:options.url, editable, reason:editable ? '' : (current.reason || 'Saved and runtime feeds differ; occurrence editing is unavailable.'),
+  return {url:options.url, editable, reason:editable ? '' : (!admissionStable ? 'Photo sources changed during review. Refresh and review again.'
+    : current.reason || 'Saved and runtime feeds differ; occurrence editing is unavailable.'),
     rawExpected:editable ? observeSavedDocument(raw) : null,
     count:rows.length, occurrences:rows.slice(0,20).map((target,index) => ({...target,
       scoreState:current.occurrences[index].scoreState, savedScore:current.occurrences[index].savedScore,
