@@ -9280,6 +9280,127 @@ const galleryCases = [
     assert.deepEqual(fixture.events.slice(events), []);
     await remote.close();
   }],
+  ['gallery recovery focus after leaving inspector', async ({page,fixture}) => {
+    const saved={...photo('recovery-focus'),loved:true,rating:1,isBroken:true,title:'Recovery focus fixture'};
+    fixture.collections.RecoveryFocus=[saved];
+    fixture.writePersistedFixture({...fixture.readPersisted(),feeds:fixture.collections});
+    const remote=await page.context().newPage(),width=Number(process.env.LUMINA_RECOVERY_FOCUS_WIDTH||375);
+    assert([320,375].includes(width));await remote.setViewportSize({width,height:850});let heldSave,heldRead,patches=0;
+    try {
+      await remote.route('**/api/admin/photo-curation',route=>{
+        if(route.request().method()==='PATCH'){patches++;if(!heldSave){heldSave=route;return;}}
+        return route.continue();
+      });
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery');
+      await gallery.getByRole('button',{name:'Open Recovery focus fixture',exact:true}).click();
+      const expanded=gallery.getByRole('region',{name:'Expanded collection image'});
+      const recovery=expanded.getByRole('region',{name:'Playback recovery'});
+      await recovery.getByRole('button',{name:'Review recovery'}).click();
+      await expect(recovery).toContainText('Saved score: 1');
+      await recovery.getByLabel('Score when restoring').selectOption('unrated');
+      await recovery.getByRole('button',{name:'Restore selected photo'}).click();
+      await expect.poll(()=>Boolean(heldSave)).toBe(true);
+      await expanded.getByRole('button',{name:'Back to Gallery',exact:true}).click();
+      const thumbnail=gallery.getByRole('button',{name:'Open Recovery focus fixture',exact:true});await expect(thumbnail).toBeFocused();
+      const search=gallery.getByRole('searchbox',{name:'Search images',exact:true});await search.focus();await expect(search).toBeFocused();
+      await remote.route('**/api/admin/permanent-gallery?*',route=>{if(!heldRead){heldRead=route;return;}return route.continue();});
+      await heldSave.continue();
+      await expect.poll(()=>Boolean(heldRead)).toBe(true);
+      assert.equal(fixture.readPersisted().feeds.RecoveryFocus[0].isBroken,false);
+      assert.equal(fixture.readPersisted().feeds.RecoveryFocus[0].rating,null);
+      await expect(search).toBeFocused();
+      await heldRead.continue();await remote.unroute('**/api/admin/permanent-gallery?*');
+      await expect(gallery.locator('.permanent-gallery-browser')).toHaveAttribute('aria-busy','false');
+      await remote.waitForTimeout(350);
+      console.log('RECOVERY_FOCUS_AFTER_READ',JSON.stringify(await remote.evaluate(()=>({tag:document.activeElement?.tagName,label:document.activeElement?.getAttribute('aria-label'),text:document.activeElement?.textContent?.trim()}))));
+      await expect(search).toBeFocused();await expect(thumbnail).toBeEnabled();
+      await expect(gallery.getByRole('button',{name:/^Rating options for Recovery focus fixture/})).toHaveAttribute('aria-label',/unrated/);
+      assert.equal(patches,1,'no automatic replay');await remote.unroute('**/api/admin/photo-curation');
+    } finally {await remote.close();}
+  }],
+  ...['disabled','search','outside','move','entry','entry-mount','reopen'].map(mode=>[`gallery recovery preserves ${mode} focus intent`,async ({page,fixture})=>{
+    const saved={...photo('recovery-carry'),loved:true,rating:1,isBroken:true,title:'Recovery carry'};
+    const other={...photo('recovery-neighbor'),loved:true,rating:4,title:'Recovery neighbor'};
+    fixture.collections.RecoveryCarry=[saved,other];
+    fixture.writePersistedFixture({...fixture.readPersisted(),feeds:fixture.collections});
+    if(['entry','entry-mount'].includes(mode)) {
+      fixture.state.searchKeywords={Fixture:['fixture']};
+      fixture.state.feedConfigs={Fixture:{unsplash:{enabled:true,keywords:['existing']}}};
+      fixture.collections.Fixture=[...(fixture.collections.Fixture||[]),
+        {...photo('recovery-entry-proof'),title:'Recovery entry source fixture',source:'unsplash',loved:true}];
+      fixture.saveLegacy();
+    }
+    const remote=await page.context().newPage(),width=Number(process.env.LUMINA_RECOVERY_FOCUS_WIDTH||375);
+    assert([320,375].includes(width));await remote.setViewportSize({width,height:850});let heldSave,patches=0;const reads=[];
+    try {
+      await remote.route('**/api/admin/photo-curation',route=>{
+        if(route.request().method()==='PATCH'){patches++;if(!heldSave){heldSave=route;return;}}
+        return route.continue();
+      });
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Gallery',exact:true}).click();
+      const gallery=remote.locator('.permanent-gallery'),thumbnail=gallery.getByRole('button',{name:'Open Recovery carry',exact:true});
+      await thumbnail.click();const expanded=gallery.getByRole('region',{name:'Expanded collection image'});
+      const recovery=expanded.getByRole('region',{name:'Playback recovery'});
+      await recovery.getByRole('button',{name:'Review recovery'}).click();await expect(recovery).toContainText('Saved score: 1');
+      await recovery.getByLabel('Score when restoring').selectOption('unrated');
+      await recovery.getByRole('button',{name:'Restore selected photo'}).click();await expect.poll(()=>Boolean(heldSave)).toBe(true);
+      await expanded.getByRole('button',{name:'Back to Gallery',exact:true}).click();await expect(thumbnail).toBeFocused();
+      if(mode!=='reopen') await remote.route('**/api/admin/permanent-gallery?*',route=>{reads.push(route);});
+      const heading=gallery.getByRole('heading',{name:'Gallery results'});
+      const toggle=gallery.getByRole('button',{name:'Gallery',exact:true});
+      const submit=gallery.getByRole('button',{name:'Search images',exact:true});
+      const input=gallery.getByRole('searchbox',{name:'Search images',exact:true});
+      const outside=remote.getByRole('button',{name:'Direct Control',exact:true});
+      const launcher=remote.locator('[data-source="unsplash"]').getByRole('button',{name:'Browse stored images · Unsplash Scenic · Fixture',exact:true});
+      const options=gallery.locator('.gallery-options > summary');
+      if(mode==='disabled') {
+        await gallery.getByRole('button',{name:/^Rating options for Recovery neighbor/}).click();
+        const score=gallery.getByRole('region',{name:'Quick photo rating'}).getByLabel('Score',{exact:true});
+        await expect(score).toBeEnabled();await score.focus();await expect(score).toBeFocused();
+      } else if(mode==='search') {
+        await input.fill('Recovery');await submit.focus();await submit.press('Enter');
+        await expect.poll(()=>reads.length).toBe(1);await expect(submit).toBeFocused();
+      } else if(mode==='outside') {await outside.focus();await expect(outside).toBeFocused();}
+      else if(mode==='reopen') {
+        await toggle.focus();await toggle.press('Enter');await expect(toggle).toHaveAttribute('aria-expanded','false');
+        await toggle.press('Enter');await expect(toggle).toHaveAttribute('aria-expanded','true');
+        await expect(gallery.locator('.permanent-gallery-browser')).toHaveAttribute('aria-busy','false');
+        await expect(toggle).toBeFocused();await remote.route('**/api/admin/permanent-gallery?*',route=>{reads.push(route);});
+      } else if(['entry','entry-mount'].includes(mode)) {
+        if(mode==='entry-mount') {
+          await toggle.focus();await toggle.press('Enter');await expect(toggle).toHaveAttribute('aria-expanded','false');
+        }
+        await remote.getByRole('button',{name:'Focus Scenic Feed Source Manager',exact:true}).click();
+        await launcher.focus();await launcher.press('Enter');await expect(toggle).toHaveAttribute('aria-expanded','true');
+        await expect.poll(()=>reads.length).toBe(1);await expect(launcher).toBeFocused();
+      } else {await input.focus();await expect(input).toBeFocused();}
+      await heldSave.continue();await expect.poll(()=>reads.length).toBe(['search','entry','entry-mount'].includes(mode)?2:1);
+      assert.equal(fixture.readPersisted().feeds.RecoveryCarry[0].isBroken,false);
+      if(mode==='disabled') await expect(heading).toBeFocused();
+      else if(mode==='search') await expect(submit).toBeFocused();
+      else if(mode==='outside') await expect(outside).toBeFocused();
+      else if(mode==='reopen') await expect(toggle).toBeFocused();
+      else if(['entry','entry-mount'].includes(mode)) await expect(launcher).toBeFocused();
+      else {await expect(input).toBeFocused();await options.focus();await expect(options).toBeFocused();}
+      if(reads.length===2) await reads[0].abort().catch(()=>{});
+      await reads.at(-1).continue();await expect(gallery.locator('.permanent-gallery-browser')).toHaveAttribute('aria-busy','false');
+      if(['disabled','search','entry','entry-mount'].includes(mode)) await expect(heading).toBeFocused();
+      else if(mode==='outside') await expect(outside).toBeFocused();
+      else if(mode==='reopen') await expect(toggle).toBeFocused();
+      else await expect(options).toBeFocused();
+      if(['entry','entry-mount'].includes(mode)) {
+        await expect(gallery.getByLabel('Library',{exact:true})).toHaveValue('local:Fixture');
+        await expect(gallery.getByRole('button',{name:'Open Recovery entry source fixture',exact:true})).toBeEnabled();
+      } else await expect(thumbnail).toBeEnabled();
+      assert.equal(patches,1,'recovery was not replayed');
+      await remote.unroute('**/api/admin/photo-curation');await remote.unroute('**/api/admin/permanent-gallery?*');
+    } finally {await remote.close();}
+  }]),
   ['gallery explicit recovery unrates a chosen image after uncertain save', async ({ page, fixture }) => {
     const saved = { ...photo('recovery'), loved:true, rating:1, isBroken:true, title:'Saved recovery' };
     fixture.collections.Recovery = [saved];

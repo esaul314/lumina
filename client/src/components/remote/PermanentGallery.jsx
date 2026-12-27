@@ -299,7 +299,7 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
   const librarySelect = useRef(null), heading = useRef(null), expandedHeading = useRef(null), thumbnails = useRef([]);
   const returnIndex = useRef(0), returnScroll = useRef(null), inspectorHistory = useRef(null);
   const initialFocus = globalThis.document?.activeElement;
-  const focusIntent = useRef(initialFocus && initialFocus !== globalThis.document?.body ? { token: null, origin: initialFocus } : null);
+  const focusIntent = useRef(scopeRequest && initialFocus && initialFocus !== globalThis.document?.body ? { token: null, origin: initialFocus } : null);
   // ponytail: a query transition invalidates the only pending observation, without a second store.
   const cancelPreview = () => { pendingPreview.current?.abort(); pendingPreview.current = null; setMatchPreview(null); };
   useEffect(() => () => pendingPreview.current?.abort(), []);
@@ -522,14 +522,15 @@ function GalleryBrowser({ commentSession, curationSession, recoverySession, reco
     // A save may settle after navigation. Refresh the current intent, not its old render.
     const url = inspectedUrl.current, keepInspector = inspectorHistory.current === 'open';
     const active = globalThis.document?.activeElement, openQuickUrl = quickUrlRef.current;
-    const inGallery = quick && active && heading.current?.closest('.permanent-gallery-browser')?.contains(active);
+    const inGallery = (quick || recovery) && active && heading.current?.closest('.permanent-gallery-browser')?.contains(active);
     const openCardOwnsFocus = quick && active && ratingButtons.current.get(openQuickUrl)?.closest('li')?.contains(active);
     const intent = focusIntent.current;
-    const carry = Boolean(inGallery && intent?.parked && intent.returnTo && active === intent.origin);
-    const returnTo = inGallery ? (carry ? intent.returnTo : active) : null;
+    // An explicit source-entry intent can originate outside the Gallery.
+    const carry = Boolean(intent && active === intent.origin && (recovery || (inGallery && intent.parked && intent.returnTo)));
+    const returnTo = carry ? intent.returnTo : inGallery ? active : null;
     const refresh = () => loadGallery(previous => url ? { inspectUrl: url, expand: undefined, recoveryConfirmation: recovery && url === savedUrl }
       : { inspectUrl: previous.inspectUrl, expand: previous.expand }, keepInspector,
-    !quick || inGallery || keepInspector, carry ? intent.fallbackUrl : openCardOwnsFocus ? openQuickUrl : null, returnTo, carry);
+    (!quick && !recovery) || inGallery || keepInspector || carry, carry ? intent.fallbackUrl : openCardOwnsFocus ? openQuickUrl : null, returnTo, Boolean(carry && intent?.parked));
     // Quick-save acknowledgement can otherwise leave a focus gap before loading commits.
     if (quick) flushSync(refresh); else refresh();
   };
