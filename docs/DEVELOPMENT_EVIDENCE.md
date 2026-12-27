@@ -342,6 +342,13 @@ different observed photo without that selection precondition. The guard does not
 order socket/REST snapshots, cover comments, fence independent writers, or detect
 secondary-photo A→B→A when the primary revision does not change.
 
+Photo-edit PATCH requests require a valid acknowledgement and reject redirects
+instead of automatically repeating the write. A rejected redirect does not prove
+the first attempt failed; an explicit retry retains any supplied selection guard.
+Run `LUMINA_TEST_ONLY_PHOTO_EDIT_REDIRECT=1 node test_slideshow.js` against the
+intended build for synthetic committed-write, 307/308 and deliberate-retry cases.
+This does not establish real-network behavior or cross-client ordering.
+
 The Rating Deck crop debounce belongs to the mounted Remote, so switching its
 internal tabs no longer cancels the latest pending crop. Leaving Remote cancels
 an unsent timer; an already-sent request may still complete, and reloading can
