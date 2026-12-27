@@ -86,7 +86,7 @@ const planPhotoUnlink = (id, expected, nextRevision, valueDocument) => {
  * Preview tokens are process-local. The saved Google-source digest is bound to
  * the local URL and detects known changes, not account identity or image bytes.
  * @param {unknown} local @param {unknown} google @param {unknown} owners */
-const inspectPhotoLinkSources = (local, google, owners) => {
+const inspectPhotoLinkDetails = (local, google, owners) => {
   try {
     if (!isManualReference(local) || local.source !== 'local' || !isManualFeedId(local.id)
       || !isManualReference(google) || google.source !== 'google' || !isRecord(owners)
@@ -133,9 +133,44 @@ const inspectPhotoLinkSources = (local, google, owners) => {
     };
     return {
       observation:{ localExpected, googleExpected, sourcePairFingerprint },
-      descriptions:{local:{title:title(localRow),pool:Array.from(pool.trim()).slice(0,200).join('') || 'Unknown pool'},google:{title:title(row)}}
+      descriptions:{local:{title:title(localRow),pool:Array.from(pool.trim()).slice(0,200).join('') || 'Unknown pool'},google:{title:title(row)}},
+      previewCandidates:{local:localRow.url,google:row.url}
     };
   } catch { return null; }
+};
+
+// The ordinary source/status projection intentionally never exposes image addresses.
+/** @param {unknown} local @param {unknown} google @param {unknown} owners */
+const inspectPhotoLinkSources = (local, google, owners) => {
+  const details = inspectPhotoLinkDetails(local, google, owners);
+  return details ? {observation:details.observation, descriptions:details.descriptions} : null;
+};
+
+// Only an explicit preview may receive supported source addresses; it performs no I/O.
+/** @param {unknown} value @returns {string|null} */
+const externalPreviewCandidate = value => {
+  if (typeof value !== 'string' || value.length > 8192 || !/^https?:\/\//i.test(value)
+    || /[\s\\]/u.test(value) || Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) return null;
+  try {
+    const url = new URL(value);
+    return ['http:','https:'].includes(url.protocol) && !url.username && !url.password ? value : null;
+  } catch { return null; }
+};
+/** @param {unknown} value */
+const googlePreviewMatch = value => typeof value === 'string' && value.length <= 8192
+  ? /^\/api\/google-photos\/media\/([A-Za-z0-9_-]+)\?w=2560&h=1440(?![\s\S])/.exec(value) : null;
+/** @param {unknown} value @returns {value is {local:string|null,google:string|null}} */
+const validPhotoLinkPreviews = value => hasKeys(value,['local','google'])
+  && (value.local === null || (typeof value.local === 'string' && externalPreviewCandidate(value.local) === value.local))
+  && (value.google === null || Boolean(googlePreviewMatch(value.google)));
+/** @param {unknown} local @param {unknown} google @param {unknown} owners */
+const inspectPhotoLinkPreviews = (local, google, owners) => {
+  const details = inspectPhotoLinkDetails(local, google, owners);
+  if (!details || !isManualReference(google)) return null;
+  const candidate = details.previewCandidates.google;
+  const match = googlePreviewMatch(candidate);
+  return {observation:details.observation, descriptions:details.descriptions,
+    previews:{local:externalPreviewCandidate(details.previewCandidates.local),google:match?.[1] === google.id ? candidate : null}};
 };
 
 /** @param {unknown} local @param {unknown} google @param {unknown} owners */
@@ -149,4 +184,4 @@ const photoLinkSourceStatus = (value, owners) => {
 };
 
 module.exports = { PHOTO_LINK_LIMIT, readPhotoLink: readLink, readPhotoLinks, planPhotoLink, planPhotoUnlink,
-  inspectPhotoLinkSources, observePhotoLinkSources, photoLinkSourceStatus };
+  inspectPhotoLinkSources, inspectPhotoLinkPreviews, validPhotoLinkPreviews, observePhotoLinkSources, photoLinkSourceStatus };
