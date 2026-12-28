@@ -4597,3 +4597,45 @@ test('guarded Google curation refuses unsafe unrelated cache data',t=>{
     assert.equal(fs.readFileSync(f.cache,'utf8'),raw);assert.equal(f.calls.length,0);
   }
 });
+
+
+for (const operation of ['sync','recovery']) test(`Picker rejects malformed later page before publication (${operation})`,async t=>{
+  let pages=0,admissions=0,downloads=0,cleanups=0;
+  const f=fixture(t,{manualFeeds:true,fetchImpl:async()=>({ok:true,json:async()=>++pages===1
+    ? {mediaItems:[{id:'NEW',baseUrl:'https://lh3.googleusercontent.com/new',mimeType:'image/jpeg'}],nextPageToken:'next'}
+    : {mediaItems:{invalid:true}}})});
+  const before=JSON.stringify([{id:'OLD',googleBaseUrl:'https://lh3.googleusercontent.com/old',rating:8}]);
+  const local=path.join(f.media,'OLD.jpg');fs.writeFileSync(f.cache,before);fs.writeFileSync(local,bytes);
+  const options={withReferenceInventory:callback=>{admissions++;return emptyReferenceInventory(callback);},
+    readReviewProtectedIds:()=>new Set(),cleanMediaFiles:()=>{cleanups++;},downloadMediaItems:async()=>{downloads++;}};
+  let rejected=false;
+  try { await (operation==='sync' ? f.syncGoogleAlbum('fixture-session',options) : f.recoverSelectedGooglePhotosMedia('fixture-session',options)); }
+  catch (error) { rejected=/Google Picker media listing failed/.test(error.message); }
+  assert.deepEqual({rejected,pages,admissions,downloads,cleanups,
+    cacheUnchanged:fs.readFileSync(f.cache,'utf8')===before,mediaUnchanged:fs.readFileSync(local).equals(bytes),
+    renames:f.io.filter(([method])=>method==='renameSync').length},
+  {rejected:true,pages:2,admissions:0,downloads:0,cleanups:0,cacheUnchanged:true,mediaUnchanged:true,renames:0});
+});
+
+test('Picker listing accepts an omitted empty page before a valid page',async t=>{
+  let pages=0;
+  const f=fixture(t,{fetchImpl:async()=>({ok:true,json:async()=>++pages===1
+    ? {nextPageToken:'next'} : {mediaItems:[{id:'SYNTHETIC'}]}})});
+  const writes=()=>f.io.filter(([op])=>['writeFileSync','renameSync','unlinkSync','linkSync','rmSync'].includes(op)).length;
+  const before=writes();
+  assert.deepEqual(await f.listPickerMediaItems('fixture-session'),{mediaItems:[{id:'SYNTHETIC'}]});
+  assert.equal(pages,2);assert.equal(writes(),before);
+});
+
+
+for (const [name,page] of [['null list',{mediaItems:null}],['string list',{mediaItems:'PRIVATE_PROVIDER_DETAIL'}],
+  ['array page',[]],['primitive page','PRIVATE_PROVIDER_DETAIL'],['null page',null]]) {
+  test(`Picker listing refuses ${name} without exposing provider detail`,async t=>{
+    const f=fixture(t,{fetchImpl:async()=>({ok:true,json:async()=>page})});
+    const before=f.io.filter(([op])=>['writeFileSync','renameSync','unlinkSync'].includes(op)).length;
+    await assert.rejects(f.listPickerMediaItems('fixture-session'),/Google Picker media listing failed/);
+    assert.equal(f.calls.length,1);
+    assert.equal(f.io.filter(([op])=>['writeFileSync','renameSync','unlinkSync'].includes(op)).length,before);
+    assert.doesNotMatch(JSON.stringify(f.errors),/PRIVATE_PROVIDER_DETAIL/);
+  });
+}
