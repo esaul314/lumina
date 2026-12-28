@@ -1052,8 +1052,9 @@ const readPickerSyncCache = () => {
  * an access token before checking sessionId; refresh-token-only state fails this
  * guard. Injected listing bypasses it. A falsy sessionId then logs and returns []
  * without adapter calls. Await listing before reading the cache synchronously.
- * Missing/non-array mediaItems act as empty input, not a no-op: policy, writing,
- * cleanup, and download still run. Skip truthy MIME types not starting with
+ * An injected listing with missing/non-array mediaItems acts as empty input,
+ * not a no-op; the real Picker reader rejects malformed pages. Policy, writing,
+ * cleanup, and download still run for a valid empty list. Skip truthy MIME types not starting with
  * image; preserve missing MIME compatibility and user metadata via cache helpers.
  *
  * With manual feeds configured, the default cache owners preserve ambiguous,
@@ -1458,9 +1459,9 @@ async function getPickerSession(sessionId) {
  * state, and reuse that token across sequential default-GET requests.
  * Session ids and truthy page tokens are encoded with encodeURIComponent;
  * pageSize=50 is a request size, not a total-item limit. Await each JSON body
- * before requesting the next page. Append only array-valued mediaItems in
- * page order, retaining duplicates and raw element references without item
- * validation. Missing/non-array lists contribute nothing. Continue while
+ * before requesting the next page. Append array-valued mediaItems in page order,
+ * retaining duplicates and raw element references without item validation. A
+ * missing field is an empty page; malformed page/list shapes reject. Continue while
  * nextPageToken is truthy, with native coercion and no cycle or page bound.
  *
  * Input dispatch and token-resolution failures reject outside the catch.
@@ -1515,9 +1516,11 @@ async function listPickerMediaItems(sessionId) {
       }
 
       const data = await res.json();
-      if (data.mediaItems && Array.isArray(data.mediaItems)) {
-        mediaItems.push(...data.mediaItems);
+      if (!data || typeof data !== 'object' || Array.isArray(data)
+        || (data.mediaItems !== undefined && !Array.isArray(data.mediaItems))) {
+        throw new Error('Invalid Picker page.');
       }
+      mediaItems.push(...(data.mediaItems ?? []));
       pageToken = data.nextPageToken;
     } while (pageToken);
 

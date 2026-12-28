@@ -2845,14 +2845,24 @@ const googlePhotosPickerListingChecks = [
       [fixture.logs, fixture.errors, fixture.writes, fixture.persisted].forEach(records => assert.deepStrictEqual(records, []));
     }));
   }),
-  assertAsyncTest('Google Photos Picker listing skips non-array lists and uses native next-token truthiness', async () => {
+  assertAsyncTest('Google Photos Picker listing rejects malformed pages and uses native next-token truthiness', async () => {
     const terminalTokens = [undefined, null, false, 0, '', NaN];
-    const payloads = [false, 42, 'raw', [], {}, { mediaItems: null }, { mediaItems: {} }, { mediaItems: 'not an array' }];
-    await Promise.all(payloads.flatMap(payload => terminalTokens.map(nextPageToken => ({ payload, nextPageToken }))).map(async ({ payload, nextPageToken }) => {
+    const invalidPages = [false, 42, 'raw', [], null, { mediaItems: null }, { mediaItems: {} }, { mediaItems: 'not an array' }];
+    await Promise.all(invalidPages.map(async payload => {
       let calls = 0;
       const fixture = createGooglePhotosServiceFixture({
         initialTokens: { accessToken: 'cached', expiry: Infinity }, now: () => 1_000,
-        fetchResponse: async () => { calls += 1; return { ok: true, json: async () => typeof payload === 'object' ? { ...payload, nextPageToken } : payload }; }
+        fetchResponse: async () => { calls += 1; return { ok: true, json: async () => payload }; }
+      });
+      await assert.rejects(fixture.listPickerMediaItems(''), err => err.message === 'Google Picker media listing failed.');
+      assert.strictEqual(calls, 1);
+    }));
+    const emptyPages = [{}, { mediaItems: [] }];
+    await Promise.all(emptyPages.flatMap(payload => terminalTokens.map(nextPageToken => ({ payload, nextPageToken }))).map(async ({ payload, nextPageToken }) => {
+      let calls = 0;
+      const fixture = createGooglePhotosServiceFixture({
+        initialTokens: { accessToken: 'cached', expiry: Infinity }, now: () => 1_000,
+        fetchResponse: async () => { calls += 1; return { ok: true, json: async () => ({ ...payload, nextPageToken }) }; }
       });
       assert.deepStrictEqual(Array.from((await fixture.listPickerMediaItems('')).mediaItems), []);
       assert.strictEqual(calls, 1);
