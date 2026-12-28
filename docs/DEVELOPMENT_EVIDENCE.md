@@ -99,6 +99,12 @@ The same app fixture creates two disabled feeds sharing a local reference, links
 one synthetic local/Google pair, and checks source-owned notes over HTTP and saved ratings
 and ordered members through a synthetic Google URL refresh. It reopens the feed
 store after the app stops in the same process; this is not a process-crash or restore test.
+The focused `reviewed source association preserves linked feed and note custody`
+test in `server/routes.auth.test.js` joins the reviewed-source route handlers and
+production cache writer against temporary fixtures, with a pre-seeded link,
+separate note owner and in-memory SQLite feed store. It checks the changed-source
+warning and explicit undo;
+its socket and provider inputs are simulated, not a real-provider or restore test.
 The browser fixture blocks non-fixture origins; use the documented
 network-isolated runner as well.
 These controls do not contact a provider or establish real-data recovery,
