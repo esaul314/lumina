@@ -1551,7 +1551,138 @@ const cases = [
     await expect.poll(() => fixture.count('next-photo')).toBe(2);
     assert.strictEqual(fixture.state.activePhoto.url, '/fixtures/a.svg');
     assert.strictEqual(await page.locator('.slide').count(), 1);
-  }, [photo('a')]]
+  }, [photo('a')]],
+  ['a matching receipt invalidates an older photo acknowledgement', async ({ page, fixture }) => {
+    const remote=await page.context().newPage(),writes=[];
+    const width=Number(process.env.LUMINA_PHOTO_RECEIPT_WIDTH||375);
+    assert.ok([320,375].includes(width));await remote.setViewportSize({width,height:800});
+    let releaseEight,releaseSeven,eightHeld=false,sevenCommitted=false,closing=false;
+    const eightGate=new Promise(resolve=>{releaseEight=resolve;}),sevenGate=new Promise(resolve=>{releaseSeven=resolve;});
+    await remote.addInitScript(()=>{
+     const original=window.fetch;
+     window.fetch=async (...args)=>{
+      const response=await original(...args),options=args[1]||{};
+      let body;try{body=JSON.parse(options.body||'null');}catch{body=null;}
+      if(options.method==='PATCH'&&body?.rating===8){
+       const read=response.json.bind(response);
+       response.json=async()=>{const value=await read();window.__eightJsonRead=true;return value;};
+      }
+      return response;
+     };
+    });
+    await remote.route('**/api/photos',async route=>{
+     if(route.request().method()!=='PATCH')return route.continue();
+     const rating=route.request().postDataJSON().rating;writes.push(rating);
+     try {
+      if(rating===8){eightHeld=true;await eightGate;const response=await route.fetch();assert.equal(response.status(),200);await route.fulfill({response});return;}
+      if(rating===7){const response=await route.fetch();assert.equal(response.status(),200);sevenCommitted=true;await sevenGate;await route.fulfill({response});return;}
+      await route.continue();
+     } catch(error){if(!closing)throw error;}
+    });
+    try {
+     await remote.goto(fixture.url+'/?mode=remote');
+     const rating=remote.getByRole('group',{name:/^Photo rating/});
+     await expect(rating.getByText('8 / 10',{exact:true})).toBeVisible();
+     await expect.poll(()=>remote.evaluate(()=>window.__socket.connected)).toBe(true);
+     await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(false);
+     await remote.evaluate(()=>{
+      window.__photoReads=0;window.__photoTokens=[];
+      window.__socket.onAnyOutgoing((event,token)=>{if(event==='request-state-sync'){window.__photoReads++;window.__photoTokens.push(token);}});
+      window.__before=window.__state;
+     });
+     const readsBefore=await remote.evaluate(()=>window.__photoReads),selected=fixture.state.activePhoto.url;
+     const savedRating=()=>fixture.readPersisted().feeds.Fixture.find(row=>row.url===selected)?.rating;
+     await rating.getByRole('button',{name:/^Set rating 8 for /}).click();
+     await expect.poll(()=>eightHeld).toBe(true);
+     fixture.state.alignTimeOfDay=true;fixture.broadcastStateSync();
+     await expect.poll(()=>remote.evaluate(()=>window.__state?.alignTimeOfDay)).toBe(true);
+     await expect.poll(()=>remote.evaluate(()=>window.__state!==window.__before)).toBe(true);
+     await remote.evaluate(()=>{
+      window.__forSeven=window.__state;
+      let current=window.__state;window.__ratingHistory=[current?.currentFrame?.primary?.rating];
+      Object.defineProperty(window,'__state',{configurable:true,get:()=>current,set:next=>{current=next;window.__ratingHistory.push(next?.currentFrame?.primary?.rating);}});
+      const socket=window.__socket,events=['state-sync','photo-update'];window.__targetedReplies=[];
+      window.__holdPhotoEvents=(targetToken=null)=>{
+       const handlers={},wrappers={};window.__heldPhotoEvents=[];
+       for(const event of events){
+        handlers[event]=socket.listeners(event).slice();socket.off(event);
+        wrappers[event]=(...args)=>{
+         if(event==='state-sync'&&Number.isSafeInteger(targetToken)&&targetToken>0&&args[1]===targetToken){
+          window.__targetedReplies.push(args[1]);handlers[event].forEach(handler=>handler(...args));
+         }else window.__heldPhotoEvents.push({event,args});
+        };
+        socket.on(event,wrappers[event]);
+       }
+       window.__restorePhotoEvents=()=>{for(const event of events){socket.off(event,wrappers[event]);handlers[event].forEach(handler=>socket.on(event,handler));}
+        for(const item of window.__heldPhotoEvents)handlers[item.event].forEach(handler=>handler(...item.args));};
+      };
+      window.__holdPhotoEvents();
+     });
+     await rating.getByRole('button',{name:/^Set rating 7 for /}).click();
+     await expect.poll(()=>sevenCommitted).toBe(true);await expect.poll(savedRating).toBe(7);
+     assert.equal(await remote.evaluate(()=>window.__state===window.__forSeven),true,'the older edit still owns its captured view');
+     const eightResponse=remote.waitForResponse(response=>response.request().method()==='PATCH'&&new URL(response.url()).pathname==='/api/photos'&&response.request().postDataJSON().rating===8);
+     releaseEight();assert.equal((await eightResponse).status(),200);await expect.poll(savedRating).toBe(8);
+     await expect.poll(()=>remote.evaluate(()=>window.__eightJsonRead===true)).toBe(true);
+     await page.clock.fastForward(100);
+     await expect.poll(()=>remote.evaluate(()=>window.__state!==window.__forSeven)).toBe(true);
+     const beforeOld=await remote.evaluate(()=>({sameAsSevenView:window.__state===window.__forSeven,rating:window.__state?.currentFrame?.primary?.rating,reads:window.__photoReads}));
+     assert.equal(beforeOld.rating,8);assert.equal(beforeOld.reads,readsBefore,'matching receipt needs no extra read');
+     await expect(rating.getByText('8 / 10',{exact:true})).toBeVisible();
+     await rating.evaluate(element=>{
+      const span=element.querySelector('.photo-rating-summary span');window.__ratingDomHistory=[span.textContent];
+      const observer=new window.MutationObserver(records=>{
+       for(const record of records){
+        window.__ratingDomHistory.push(record.oldValue,record.target.textContent);
+        for(const node of [...record.addedNodes,...record.removedNodes])window.__ratingDomHistory.push(node.textContent);
+       }
+      });
+      observer.observe(span,{subtree:true,childList:true,characterData:true,characterDataOldValue:true});
+      window.__stopRatingDomHistory=()=>observer.disconnect();
+     });
+     const pending=remote.getByText('Waiting for the current photo update.',{exact:false});
+     await expect(pending).toHaveCount(0);
+     fixture.holdTargetedSync(true);
+     const sevenResponse=remote.waitForResponse(response=>response.request().method()==='PATCH'&&new URL(response.url()).pathname==='/api/photos'&&response.request().postDataJSON().rating===7);
+     releaseSeven();assert.equal((await sevenResponse).status(),200);
+     await expect.poll(async()=>await remote.evaluate(()=>window.__state?.currentFrame?.primary?.rating===7)||await pending.isVisible().catch(()=>false)).toBe(true);
+     const afterOld=await remote.evaluate(()=>({url:window.__state?.currentFrame?.primary?.url,rating:window.__state?.currentFrame?.primary?.rating,history:[...window.__ratingHistory],queued:window.__heldPhotoEvents.length}));
+     const isPending=await pending.isVisible().catch(()=>false);
+     assert.equal(savedRating(),8);assert.deepEqual(writes,[8,7]);
+     assert.equal(afterOld.url,selected);assert.equal(afterOld.rating,8,'older receipt must not restore 7');
+     assert.equal(afterOld.history.includes(7),false,'no debug snapshot restored the older score');
+     assert.equal(await remote.evaluate(()=>window.__ratingDomHistory.some(text=>text?.trim()==='7 / 10')),false,'the rating DOM never showed the older score');
+     assert.equal(isPending,true,'the conflicting older receipt requires review');
+     await expect(rating.getByText('8 / 10',{exact:true})).toBeVisible();
+     await remote.evaluate(()=>{window.__stopRatingDomHistory();window.__restorePhotoEvents();});
+     await expect.poll(()=>remote.evaluate(()=>window.__state?.currentFrame?.primary?.rating)).toBe(8);
+     await page.clock.fastForward(1000);
+     await expect.poll(()=>remote.evaluate(()=>window.__photoReads)).toBeGreaterThan(readsBefore);
+     await expect(pending).toBeVisible();
+     const token=await remote.evaluate(()=>window.__photoTokens.at(-1));
+     assert.ok(Number.isSafeInteger(token)&&token>0);
+     await remote.evaluate(value=>window.__holdPhotoEvents(value),token);
+     const later=await page.request.patch(fixture.url+'/api/photos',{data:{url:selected,rating:9}});
+     assert.equal(later.status(),200);await expect.poll(savedRating).toBe(9);
+     await expect.poll(()=>remote.evaluate(()=>window.__heldPhotoEvents.some(item=>item.event==='state-sync'&&item.args[0]?.currentFrame?.primary?.rating===9))).toBe(true);
+     assert.equal(await remote.evaluate(()=>window.__state?.currentFrame?.primary?.rating),8,'the later broadcast is held');
+     await expect(rating.getByText('8 / 10',{exact:true})).toBeVisible();
+     const beforeRetry=await remote.evaluate(()=>window.__photoTokens.length);
+     fixture.holdTargetedSync(false);
+     await remote.getByRole('button',{name:'Retry photo update'}).click();
+     await expect.poll(()=>remote.evaluate(()=>window.__photoTokens.length)).toBeGreaterThan(beforeRetry);
+     assert.equal(await remote.evaluate(()=>window.__photoTokens.at(-1)),token,'retry sends the current numbered request');
+     await expect.poll(()=>remote.evaluate(expected=>window.__targetedReplies.includes(expected),token)).toBe(true);
+     await expect(pending).toHaveCount(0);
+     await expect.poll(()=>remote.evaluate(()=>window.__state?.currentFrame?.primary?.rating)).toBe(9);
+     assert.equal(await remote.evaluate(()=>window.__state?.currentFrame?.primary?.url),selected);
+     await expect(rating.getByText('9 / 10',{exact:true})).toBeVisible();
+     assert.deepEqual(writes,[8,7],'neither acknowledged write is replayed');
+     await remote.evaluate(()=>window.__restorePhotoEvents());
+     console.log('observation',JSON.stringify({beforeOld,afterOld,pending:isPending,finalRating:9,writes:writes.length,laterIndependentWrite:true}));
+    } finally {fixture.holdTargetedSync(false);closing=true;releaseEight();releaseSeven();await remote.close();}
+  }, landscapePhotos().filter(row => !row.url.includes('broken')).map(row => ({...row,rating:8})),
+  {strictPhotoEdits:true,actualStateRoute:true,observeActivePhoto:true}]
 ];
 
 const cursorCases = [
@@ -20822,6 +20953,10 @@ async function main() {
     if (process.env.LUMINA_TEST_ONLY_LOCAL_REFERENCE_UNCERTAIN === '1') { await runLocalReferenceUncertainWarning(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_EMPTY_PHOTO === '1') { await runRemoteEmptyPhotoCheck(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_PHOTO_SYNC_RETRY === '1') { await runManualPhotoSyncRetry(browser); return; }
+    if (process.env.LUMINA_TEST_ONLY_PHOTO_RECEIPT_ORDER === '1') {
+      const [name,run,photos,options]=cases.find(([label])=>label==='a matching receipt invalidates an older photo acknowledgement');
+      await withFixture(browser,run,photos,options);console.log('PASS: '+name);return;
+    }
     if (process.env.LUMINA_TEST_ONLY_PHOTO_EDIT_REFRESH === '1') {
       await runPhotoEditRefreshOrdering(browser);
       await runDirectNavigationSync(browser);

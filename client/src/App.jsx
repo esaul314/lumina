@@ -86,7 +86,10 @@ function App() {
       if (previous.value === expected) {
         return { ...previous, value: patchPhotoInSnapshot(previous.value, url, patch) };
       }
-      if (snapshotHasPhotoPatch(previous.value, url, patch)) return previous;
+      if (snapshotHasPhotoPatch(previous.value, url, patch)) {
+        // ponytail: a matching receipt still invalidates older captured views.
+        return { ...previous, value: { ...previous.value } };
+      }
       return { ...previous, photoPending: true, photoRequest: request };
     });
   };

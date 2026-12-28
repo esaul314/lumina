@@ -391,6 +391,20 @@ or leaving the pending state cancels the interval. Offline reads use the existin
 complete-snapshot guard. This does not establish global ordering across clients
 or independent writers.
 
+A matching receipt also invalidates the previously captured view identity even
+when its fields already agree. A later conflicting receipt therefore uses the
+existing correlated read rather than directly applying a patch tied to a
+superseded view. This is
+a client-local observation guard, not a durable revision or a global ordering
+contract; arbitrary stale socket packets remain a separate limitation.
+
+The additive synthetic case runs with
+`LUMINA_TEST_ONLY_PHOTO_RECEIPT_ORDER=1 LUMINA_PHOTO_RECEIPT_WIDTH=375 node test_slideshow.js`
+(and width 320). It delays one fictional write, holds another response and
+later broadcasts, checks the numbered retry against a later fixture edit, and verifies that writes
+are not replayed. It does not establish real-network, provider or physical-device
+behavior.
+
 For the held-acknowledgement regression, use the existing
 `LUMINA_SLIDESHOW_CASE='a delayed older photo edit acknowledgement keeps the newer rating'`
 with the isolated slideshow fixture and build. The synthetic case covers an
