@@ -19803,6 +19803,88 @@ async function runPhotoBootstrapSafety(browser) {
   console.log('PASS: server-owned bootstrap preserves newer playback and selects only the current feed');
 }
 
+
+async function runCredentialRedirectSafety(browser) {
+  for (const status of [307, 308]) await withFixture(browser, async ({page,fixture}) => {
+    const remote=await page.context().newPage(), commits=[], redirected=[];
+    let mode='redirect', logins=0;
+    remote.on('request', request => {
+      if (request.method()==='POST' && new URL(request.url()).pathname==='/__credential_redirect_probe__') {
+        redirected.push(request);
+      }
+    });
+    const handleSecret = route => {
+      const name=new URL(route.request().url()).pathname.split('/').at(-1);
+      commits.push({name,body:route.request().postDataJSON()});
+      return mode==='redirect'
+        ? route.fulfill({status,headers:{location:'/__credential_redirect_probe__'}})
+        : route.fulfill({status:200,json:{success:true,secret:name,configured:true,state:{...fixture.state,
+          [name==='useapi-token'?'hasUseApiToken':'hasTumblrApiKey']:true}}});
+    };
+    await remote.route('**/api/admin/secrets/**', handleSecret);
+    await remote.route('**/api/auth/google/credentials', route => {
+      commits.push({name:'google',body:route.request().postDataJSON()});
+      return mode==='redirect'
+        ? route.fulfill({status,headers:{location:'/__credential_redirect_probe__'}})
+        : route.fulfill({status:200,json:{success:true}});
+    });
+    await remote.route('**/api/auth/google/login', route => {
+      logins++; return route.fulfill({status:200,contentType:'text/html',body:'<h1>Fictional authorization boundary</h1>'});
+    });
+    try {
+      await remote.setViewportSize({width:375,height:850});
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'System',exact:true}).click();
+      for (const entry of [
+        {card:'Midjourney Integration',button:'Update Midjourney Token',value:'fictional-token',name:'useapi-token',
+          failure:'Token save not confirmed',success:'Token saved and loaded successfully'},
+        {card:'Tumblr API Integration',button:'Update Tumblr API Key',value:'fictional-key',name:'tumblr-api-key',
+          failure:'Tumblr key save not confirmed',success:'Tumblr API key saved'}
+      ]) {
+        const card=remote.locator('.remote-card').filter({hasText:entry.card}),input=card.locator('input');
+        const before=commits.length, forwarded=redirected.length;
+        mode='redirect';await input.fill(entry.value);await card.getByRole('button',{name:entry.button}).click();
+        await expect.poll(async()=>redirected.length>forwarded || await card.getByText(entry.failure,{exact:false}).isVisible()).toBe(true);
+        assert.equal(commits.length,before+1,'the first fictional save was received');
+        assert.equal(commits.at(-1).name,entry.name);
+        assert.deepEqual(commits.at(-1).body,{token:entry.value});
+        assert.equal(redirected.length,forwarded,status+' must not forward credentials to a redirect target');
+        await expect(card.getByText(entry.failure,{exact:false})).toBeVisible();
+        await expect(card.getByText(entry.failure,{exact:false})).toContainText('may have been saved');
+        await expect(input).toHaveValue(entry.value);
+        mode='ok';await card.getByRole('button',{name:entry.button}).click();
+        await expect(card.getByText(entry.success,{exact:false})).toBeVisible();
+        await expect(input).toHaveValue('');
+        assert.equal(commits.length,before+2,'only an explicit retry submits again');
+        assert.deepEqual(commits.at(-1).body,{token:entry.value},'the retry retains the submitted token');
+        assert.equal(redirected.length,forwarded);
+      }
+      await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+      await remote.getByRole('button',{name:'Focus Google Photos Picker',exact:true}).click();
+      const form=remote.locator('.image-feeds-google form:has(#google-picker-client-id)');
+      const id=form.getByLabel('Client ID',{exact:true}), secret=form.getByLabel('Client secret',{exact:true});
+      const submit=form.getByRole('button',{name:'Set up Google Photos Picker'});
+      const before=commits.length, forwarded=redirected.length;
+      mode='redirect';await id.fill('fictional-id');await secret.fill('fictional-secret');await submit.click();
+      await expect.poll(async()=>redirected.length>forwarded || await form.getByRole('alert').isVisible()).toBe(true);
+      assert.equal(commits.length,before+1,'the first fictional Google save was received');
+      assert.equal(commits.at(-1).name,'google');
+      assert.deepEqual(commits.at(-1).body,{clientId:'fictional-id',clientSecret:'fictional-secret'});
+      assert.equal(redirected.length,forwarded,status+' must not forward Google credentials');
+      await expect(form.getByRole('alert')).toContainText('may have been saved');
+      await expect(id).toHaveValue('fictional-id');await expect(secret).toHaveValue('fictional-secret');
+      assert.equal(logins,0,'an unconfirmed save does not start authorization');
+      mode='ok';await submit.click();
+      await expect.poll(()=>logins).toBe(1);
+      await expect(remote.getByRole('heading',{name:'Fictional authorization boundary'})).toBeVisible();
+      assert.equal(commits.length,before+2,'only an explicit retry submits again');
+      assert.deepEqual(commits.at(-1).body,{clientId:'fictional-id',clientSecret:'fictional-secret'});
+      assert.equal(redirected.length,forwarded);
+    } finally {await remote.close();}
+  });
+  console.log('PASS: fictional credential submissions reject 307/308 and preserve deliberate recovery');
+}
+
 async function runRestOnlyCredentialJourney(browser) {
   await withFixture(browser, async ({page,fixture}) => {
     const admin=await page.context().newPage(), frames=[];
@@ -20787,6 +20869,7 @@ async function main() {
       return;
     }
     if(process.env.LUMINA_TEST_ONLY_SLIDE_CASES==='1'){for(const [name,run,photos,options] of cases){await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);}return;}
+    if(process.env.LUMINA_TEST_ONLY_CREDENTIAL_REDIRECT==='1'){await runCredentialRedirectSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_REST_ONLY_CREDENTIALS==='1'){await runRestOnlyCredentialJourney(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MEDIA_LOG_PRIVACY==='1'){await runMediaLogPrivacy(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_PHOTO_BOOTSTRAP==='1'){await runPhotoBootstrapSafety(browser);return;}
