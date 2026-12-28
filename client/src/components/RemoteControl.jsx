@@ -13,7 +13,7 @@ import { useSwipeGesture } from '../hooks/useSwipeGesture';
 import { useCropDrag } from '../hooks/useCropDrag';
 import { useActivePhotoSync } from '../hooks/useActivePhotoSync';
 import { useImagePreloader } from '../hooks/useImagePreloader';
-import { postJson } from '../api/jsonClient.js';
+import { requestJson } from '../api/jsonClient.js';
 import { getPools } from '../api/luminaClient.js';
 import {
   DEFAULT_TV_PREVIEW_DIMENSIONS,
@@ -607,10 +607,12 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
     });
     setGoogleSaveStatus({ phase: 'pending', message: 'Saving credentials…' });
     try {
-      const data = await Promise.race([postJson('/api/auth/google/credentials', {
-        clientId: googleClientId,
-        clientSecret: googleClientSecret
-      }, { signal: controller.signal }), timeout]);
+      const data = await Promise.race([requestJson('/api/auth/google/credentials', {
+        method: 'POST',
+        body: { clientId: googleClientId, clientSecret: googleClientSecret },
+        signal: controller.signal,
+        redirect: 'error'
+      }), timeout]);
       if (!googleOwnerMounted.current) return;
       if (data?.success === true && googleNavigationOwner.current === navigationOwner) {
         setGoogleSaveStatus({ phase: 'redirecting', message: 'Credentials saved; opening Google authorization…' });
