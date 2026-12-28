@@ -455,7 +455,7 @@ function createApplication() {
         }, observeOwners: ({ skipGoogle = false, preserveMembership = false, includeSourceAliases = false } = {}) => {
           let google = { status: 'unavailable' };
           if (!skipGoogle) {
-            try { google = { status: 'available', items: googlePhotos.getCachedMediaItemsForIdentity({ preserveMembership, includeSourceAliases }) }; }
+            try { google = { status: 'available', items: googlePhotos.getCachedMediaItemsForIdentity({ preserveMembership, includeSourceAliases, ...(includeSourceAliases ? {requireDistinctIdentityKeys:true} : {}) }) }; }
             catch { /* unavailable is explicit to the resolver */ }
           }
           return { local: collectionLoadFailed || collectionWriteUncertain ? { status: 'unavailable' } : { status: 'available', collections: curatedCollections }, google };
@@ -471,7 +471,7 @@ function createApplication() {
           requireLoadedCollection();
           const existingOnly = selection.existingOnly === true;
           // A non-assigning lookup remains usable for removing or moving an existing reference.
-          const google = existingOnly ? [] : googlePhotos.getCachedMediaItemsForIdentity({preserveMembership:true,includeSourceAliases:true});
+          const google = existingOnly ? [] : googlePhotos.getCachedMediaItemsForIdentity({preserveMembership:true,includeSourceAliases:true,requireDistinctIdentityKeys:true});
           const context = curationContext(selection.url,{localReferenceOnly:existingOnly,referencePreparation:true});
           const withLocalReferenceInventory = callback => store.withLocalReferenceInventory(inventory => {
             const prepared = callback(inventory);
@@ -1018,7 +1018,7 @@ function createApplication() {
     const earlyProxy = admitAliases && googlePhotos.isGooglePhotoProxyUrl(url);
     const google = localReferenceOnly ? {items:[], possibleGoogleAlias:false}
       // Recovery cannot treat an unreadable or deduplicated provider cache as proof of sole ownership.
-      : recovery ? googleOwnersForUrl(url,googlePhotos.getCachedMediaItemsForIdentity({includeSourceAliases:true}))
+      : recovery ? googleOwnersForUrl(url,googlePhotos.getCachedMediaItemsForIdentity({includeSourceAliases:true,requireDistinctIdentityKeys:true}))
         : admitAliases ? curationGoogleObservation(url)
           : {items:googlePhotos.getCachedMediaItems({readOnly:true, includeUnavailable:true}), possibleGoogleAlias:false};
     return {jsonPath, collections:curatedCollections, state:screensaverState, normalizeFeeds:normalizeLocalFeeds,
