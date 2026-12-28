@@ -66,18 +66,26 @@ function createApplication() {
     saveActiveCategories
   } = require('./config/activeCategories.js');
   const { createPhotoCommentStore, inspectPhotoCommentSource } = require('./services/photoComments.js');
-  const { GOOGLE_PHOTO_PROXY_PREFIX, sameGoogleSource, googleSourceKey, getGooglePhotoMediaItemId, getRootRelativeGoogleProxyId, getPossibleGoogleProxyId } = require('./domain/googlePhotoProxy.js');
+  const { GOOGLE_PHOTO_PROXY_PREFIX, GOOGLE_IDENTITY_BASE_VETO, sameGoogleSource, googleSourceKey, getGooglePhotoMediaItemId, getRootRelativeGoogleProxyId, getPossibleGoogleProxyId } = require('./domain/googlePhotoProxy.js');
   // ponytail: one strict observation protects recovery and local preparation.
+  /** @param {{url?:string,googleBaseUrl?:unknown}} row */
+  const baseVetoKey = row => {
+    const derived = Reflect.get(row,GOOGLE_IDENTITY_BASE_VETO);
+    if (derived !== undefined && typeof derived !== 'string') throw new Error('Google source observation unavailable.');
+    return derived === undefined ? googleSourceKey(row.googleBaseUrl) : derived;
+  };
   /** @param {string} url @param {Array<{url:string,googleBaseUrl?:string,identitySourceUrls?:string[]}|null>} rows */
   const googleOwnersForUrl = (url, rows) => {
     const items = rows.flatMap(row => {
       if (!row) throw new Error('Google source observation unavailable.');
-      return [row, ...((row.identitySourceUrls || []).some(alias => sameGoogleSource(url,alias)) ? [{url}] : [])];
+      baseVetoKey(row);
+      // The downstream writer accepts plain enumerable data only.
+      return [{...row}, ...((row.identitySourceUrls || []).some(alias => sameGoogleSource(url,alias)) ? [{url}] : [])];
     });
     const key = googleSourceKey(url);
     // A projected base is a veto, never a synthetic external editing grant.
     return {items, possibleGoogleAlias:Boolean(key) && !items.some(row => row.url === url)
-      && items.some(row => 'googleBaseUrl' in row && googleSourceKey(row.googleBaseUrl) === key)};
+      && rows.some(row => row && baseVetoKey(row) === key)};
   };
   const { createDomainDispatcher } = require('./domain/dispatch.js');
   const { GENERATION_CAPABILITY } = require('./domain/photoCuration.js');
@@ -988,14 +996,14 @@ function createApplication() {
           || !Array.isArray(row.identitySourceUrls)) throw new Error('Google source observation unavailable.');
         const aliases = Array.from(row.identitySourceUrls);
         if (aliases.some(alias => typeof alias !== 'string')) throw new Error('Google source observation unavailable.');
-        return {proxy:row.url, normalized:row.googleBaseUrl, aliases};
+        return {proxy:row.url, baseKey:baseVetoKey(row), aliases};
       });
       const key = googleSourceKey(url);
       /** @param {unknown} value */
       const matches = value => googleSourceKey(value) === key;
       // Strict identity rows use generated root-relative proxy URLs, whose keys are unchanged.
-      return {items, possibleGoogleAlias:Boolean(key) && sources.some(({proxy,normalized,aliases}) =>
-        proxy === key || matches(normalized) || aliases.some(alias => alias !== normalized && matches(alias)))};
+      return {items, possibleGoogleAlias:Boolean(key) && sources.some(({proxy,baseKey,aliases}) =>
+        proxy === key || baseKey === key || aliases.some(matches))};
     } catch {
       // Preserve existing local-only/first-use behavior; the UI retains its uncertainty warning.
       return {items, possibleGoogleAlias:false};

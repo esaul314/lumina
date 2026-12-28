@@ -215,6 +215,134 @@ test('assembled owner reviews, links and unlinks without changing notes or sourc
       app.curatedCollections.A=savedRuntime;
     }
   });
+
+  await t.test('query-bearing legacy Google sources remain distinct',async t=>{
+    const savedCache=fs.readFileSync(cache),savedCollections=fs.readFileSync(jsonPath);
+    const savedRuntime=structuredClone(app.curatedCollections.A);
+    const legacy=sourceUrl+'=w200?identity=other',source=JSON.stringify([{id:google.id,url:legacy}]);
+    const restore=()=>{fs.writeFileSync(jsonPath,savedCollections);app.curatedCollections.A=structuredClone(savedRuntime);};
+    const read=async recovery=>{
+      const response=await fetch(origin+'/api/admin/photo-curation?url='+encodeURIComponent(sourceUrl)+(recovery?'&recovery=true':''),
+        {headers:{Origin:origin}});
+      assert.equal(response.status,200);return response.json();
+    };
+    try {
+      fs.writeFileSync(cache,source);
+      const [projected]=actualRequire('./services/googlePhotos.js').getCachedMediaItemsForIdentity({includeSourceAliases:true});
+      assert.equal(projected.googleBaseUrl,sourceUrl,'fixture exercises the lossy legacy projection');
+      assert.equal(actualRequire('./domain/googlePhotoProxy.js').sameGoogleSource(sourceUrl,legacy),false,'raw query identities differ');
+      await t.test('ordinary local curation remains editable',async()=>{
+        try {
+          const view=await read(false);assert.equal(view.editable,true,'different query must not be treated as the same source');
+          const response=await fetch(origin+'/api/admin/photo-curation',{method:'PATCH',
+            headers:{Origin:origin,'Content-Type':'application/json'},
+            body:JSON.stringify({url:sourceUrl,capability:'curated-fields-v1',expected:view.expected,patch:{rating:7}})});
+          assert.equal(response.status,200);assert.equal(JSON.parse(fs.readFileSync(jsonPath)).feeds.A[0].rating,7);
+          assert.deepEqual(JSON.parse(fs.readFileSync(jsonPath)).privatePhotoComments,JSON.parse(savedCollections).privatePhotoComments);
+        } finally {restore();}
+      });
+      await t.test('broken-image recovery remains available',async()=>{
+        try {
+          const broken=JSON.parse(savedCollections);broken.feeds.A[0].isBroken=true;
+          fs.writeFileSync(jsonPath,JSON.stringify(broken));
+          app.curatedCollections.A=structuredClone(savedRuntime);app.curatedCollections.A[0].isBroken=true;
+          const view=await read(true);assert.equal(view.editable,true,'different query must not block recovery');
+          const response=await fetch(origin+'/api/admin/photo-curation',{method:'PATCH',
+            headers:{Origin:origin,'Content-Type':'application/json'},
+            body:JSON.stringify({url:sourceUrl,capability:'curated-fields-v1',expected:view.expected,patch:{isBroken:false}})});
+          assert.equal(response.status,200);assert.equal(JSON.parse(fs.readFileSync(jsonPath)).feeds.A[0].isBroken,false);
+        } finally {restore();}
+      });
+      await t.test('new local reference remains eligible',async()=>{
+        try {
+          const noRef=JSON.parse(savedCollections);delete noRef.feeds.A[0].localReferenceId;
+          fs.writeFileSync(jsonPath,JSON.stringify(noRef));
+          app.curatedCollections.A=structuredClone(savedRuntime);delete app.curatedCollections.A[0].localReferenceId;
+          const response=await fetch(origin+'/api/admin/manual-feeds/prepare-local-selection',{method:'POST',
+            headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({scope:'local:A',url:sourceUrl})});
+          assert.equal(response.status,200,'different query must not block a new local reference');
+          const reference=(await response.json()).reference;assert.ok(reference.id);
+          assert.equal(JSON.parse(fs.readFileSync(jsonPath)).feeds.A[0].localReferenceId,reference.id);
+          assert.deepEqual(JSON.parse(fs.readFileSync(jsonPath)).privatePhotoComments,JSON.parse(savedCollections).privatePhotoComments);
+        } finally {restore();}
+      });
+      await t.test('raw aliases and explicit-base provenance remain independent',async()=>{
+        try {
+          const cases=[
+            [{id:google.id,url:legacy,baseUrl:sourceUrl},false,'a matching secondary raw alias vetoes'],
+            [{id:google.id,url:legacy,baseUrl:sourceUrl+'=not-a-render-suffix'},true,'an unrelated secondary legacy alias cannot validate the lossy primary base'],
+            [{id:google.id,url:legacy,baseUrl:'\u00a0'+sourceUrl,googleBaseUrl:'\u00a0'+sourceUrl},false,'an explicit normalized base still vetoes']
+          ];
+          for(const [row,editable,description] of cases){
+            fs.writeFileSync(cache,JSON.stringify([row]));
+            const view=await read(false);
+            assert.equal(view.editable,editable,description);
+            assert.doesNotMatch(JSON.stringify(view),/identityBaseVetoKey|identitySourceUrls|PRIVATE-SESSION/);
+          }
+          const queryUrl=sourceUrl+'?identity=other',withQuery=JSON.parse(savedCollections);
+          withQuery.feeds.A[0].url=queryUrl;fs.writeFileSync(jsonPath,JSON.stringify(withQuery));
+          app.curatedCollections.A=structuredClone(savedRuntime);app.curatedCollections.A[0].url=queryUrl;
+          fs.writeFileSync(cache,source);
+          const response=await fetch(origin+'/api/admin/photo-curation?url='+encodeURIComponent(queryUrl),{headers:{Origin:origin}});
+          assert.equal(response.status,200);
+          assert.equal((await response.json()).editable,false,'same-query raw render variant still vetoes');
+        } finally {restore();fs.writeFileSync(cache,source);}
+      });
+      await t.test('secondary retained media alias vetoes recovery and preparation',async()=>{
+        try {
+          const broken=JSON.parse(savedCollections);broken.feeds.A[0].isBroken=true;
+          fs.writeFileSync(jsonPath,JSON.stringify(broken));
+          app.curatedCollections.A=structuredClone(savedRuntime);app.curatedCollections.A[0].isBroken=true;
+          fs.writeFileSync(cache,source);const reviewed=await read(true);
+          assert.equal(reviewed.editable,true,'the distinct primary source permits review');
+          fs.writeFileSync(cache,JSON.stringify([{id:google.id,url:legacy,mediaFile:{baseUrl:sourceUrl}}]));
+          const blocked=await read(true);assert.equal(blocked.editable,false,'a retained secondary alias vetoes recovery');
+          const response=await fetch(origin+'/api/admin/photo-curation',{method:'PATCH',
+            headers:{Origin:origin,'Content-Type':'application/json'},
+            body:JSON.stringify({url:sourceUrl,capability:'curated-fields-v1',expected:reviewed.expected,patch:{isBroken:false}})});
+          assert.equal(response.status,409);assert.equal(JSON.parse(fs.readFileSync(jsonPath)).feeds.A[0].isBroken,true);
+          const noRef=JSON.parse(savedCollections);delete noRef.feeds.A[0].localReferenceId;
+          fs.writeFileSync(jsonPath,JSON.stringify(noRef));const before=fs.readFileSync(jsonPath);
+          app.curatedCollections.A=structuredClone(savedRuntime);delete app.curatedCollections.A[0].localReferenceId;
+          const prepare=await fetch(origin+'/api/admin/manual-feeds/prepare-local-selection',{method:'POST',
+            headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({scope:'local:A',url:sourceUrl})});
+          assert.equal(prepare.status,409,'a retained secondary alias vetoes a new reference');
+          assert.deepEqual(fs.readFileSync(jsonPath),before);
+        } finally {restore();fs.writeFileSync(cache,source);}
+      });
+      await t.test('a forged cache field cannot suppress a base-only veto or grant external edits',async()=>{
+        try {
+          const broken=JSON.parse(savedCollections);broken.feeds.A[0].isBroken=true;
+          fs.writeFileSync(jsonPath,JSON.stringify(broken));
+          app.curatedCollections.A=structuredClone(savedRuntime);app.curatedCollections.A[0].isBroken=true;
+          fs.writeFileSync(cache,source);const reviewed=await read(true);
+          assert.equal(reviewed.editable,true);
+          const raw=JSON.stringify([{id:google.id,url:sourceUrl+'=opaque',identityBaseVetoKey:''}]);
+          fs.writeFileSync(cache,raw);
+          const [row]=actualRequire('./services/googlePhotos.js').getCachedMediaItemsForIdentity({includeSourceAliases:true});
+          const {GOOGLE_IDENTITY_BASE_VETO,sameGoogleSource}=actualRequire('./domain/googlePhotoProxy.js');
+          assert.equal(sameGoogleSource(sourceUrl,row.identitySourceUrls[0]),false,'only the derived base can veto');
+          assert.equal(row[GOOGLE_IDENTITY_BASE_VETO],sourceUrl,'JSON cannot forge the private observation');
+          assert.equal((await read(true)).editable,false);
+          const response=await fetch(origin+'/api/admin/photo-curation',{method:'PATCH',
+            headers:{Origin:origin,'Content-Type':'application/json'},
+            body:JSON.stringify({url:sourceUrl,capability:'curated-fields-v1',expected:reviewed.expected,patch:{isBroken:false}})});
+          assert.equal(response.status,409);assert.equal(JSON.parse(fs.readFileSync(jsonPath)).feeds.A[0].isBroken,true);
+          const noRef=JSON.parse(savedCollections);delete noRef.feeds.A[0].localReferenceId;
+          fs.writeFileSync(jsonPath,JSON.stringify(noRef));const before=fs.readFileSync(jsonPath);
+          app.curatedCollections.A=structuredClone(savedRuntime);delete app.curatedCollections.A[0].localReferenceId;
+          const prepare=await fetch(origin+'/api/admin/manual-feeds/prepare-local-selection',{method:'POST',
+            headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({scope:'local:A',url:sourceUrl})});
+          assert.equal(prepare.status,409);assert.deepEqual(fs.readFileSync(jsonPath),before);
+          const withoutLocal=JSON.parse(savedCollections);withoutLocal.feeds.A=[];
+          fs.writeFileSync(jsonPath,JSON.stringify(withoutLocal));app.curatedCollections.A=[];
+          const external=await read(true);assert.equal(external.editable,false);assert.equal(external.legacyEditable,false);
+          assert.equal(fs.readFileSync(cache,'utf8'),raw);
+        } finally {restore();fs.writeFileSync(cache,source);}
+      });
+      assert.equal(fs.readFileSync(cache,'utf8'),source);assert.equal(providerCalls,0);
+    } finally {restore();fs.writeFileSync(cache,savedCache);}
+  });
   const codec=actualRequire('./config/collectionsCodec.js');
   const normalize=feeds=>Object.fromEntries(Object.entries(feeds).map(([pool,rows])=>[pool,app.tagPhotosWithKeywords(rows,pool==='Cosmic Space')]));
   const options={jsonPath,collections:app.curatedCollections,normalizeFeeds:normalize};

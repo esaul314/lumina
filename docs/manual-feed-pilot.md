@@ -43,8 +43,12 @@ absent, unreadable, ambiguous or over 8 MiB, local editing may still be allowed;
 leave uncertain sources unchanged.
 
 New reference preparation and broken-image recovery separately check retained
-raw aliases and the projected Google base address. A recognized match blocks
-the local action, and an unreadable cache makes those checks unavailable.
+raw aliases and a projected Google base address when its query identity was
+preserved. These checks retain query distinctions: a legacy projection that
+drops or truncates a query is not itself a match, but another retained alias
+can still match. An older adapter without that provenance can conservatively
+block a distinct address. A recognized match blocks the local action, and an
+unreadable cache makes those checks unavailable.
 Existing-only lookup remains available without the cache and never assigns a
 reference. This identity observation is non-deduplicating but does not use the
 8 MiB or duplicate-key gate used by ordinary edits. None of these checks
