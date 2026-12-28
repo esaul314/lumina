@@ -343,6 +343,211 @@ test('assembled owner reviews, links and unlinks without changing notes or sourc
       assert.equal(fs.readFileSync(cache,'utf8'),source);assert.equal(providerCalls,0);
     } finally {restore();fs.writeFileSync(cache,savedCache);}
   });
+
+
+  await t.test('malformed alias bytes cannot authorize recovery or assign a local reference',async t=>{
+    fs.mkdirSync(process.env.LUMINA_MANUAL_FEEDS_DIR,{mode:0o700,recursive:true});
+    const savedCache=fs.readFileSync(cache),savedCollections=fs.readFileSync(jsonPath);
+    const savedRuntime=structuredClone(app.curatedCollections.A);
+    const damaged=Buffer.concat([Buffer.from('[{"id":"synthetic-google","googleBaseUrl":"https://fixture.invalid/loc'),
+      Buffer.from([0xff]),Buffer.from('al.jpg","googlePickerSessionId":"PRIVATE-SESSION"}]')]);
+    const repaired=Buffer.from(damaged.toString('utf8'),'utf8');
+    const restore=()=>{fs.writeFileSync(cache,savedCache);fs.writeFileSync(jsonPath,savedCollections);
+      app.curatedCollections.A=structuredClone(savedRuntime);};
+    const read=async recovery=>{
+      const response=await fetch(origin+'/api/admin/photo-curation?url='+encodeURIComponent(sourceUrl)+(recovery?'&recovery=true':''),
+        {headers:{Origin:origin}});
+      return {status:response.status,body:await response.json()};
+    };
+    const save=async expected=>{
+      const response=await fetch(origin+'/api/admin/photo-curation',{method:'PATCH',
+        headers:{Origin:origin,'Content-Type':'application/json'},
+        body:JSON.stringify({url:sourceUrl,capability:'curated-fields-v1',expected,patch:{isBroken:false}})});
+      return {status:response.status,body:await response.json()};
+    };
+    const prepare=async body=>{
+      const response=await fetch(origin+'/api/admin/manual-feeds/prepare-local-selection',{method:'POST',
+        headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
+      return {status:response.status,body:await response.json()};
+    };
+    await t.test('recovery reads and stale writes both refuse malformed bytes',async()=>{
+      try {
+        const broken=JSON.parse(savedCollections);broken.feeds.A[0].isBroken=true;
+        const markBroken=()=>{fs.writeFileSync(jsonPath,JSON.stringify(broken));
+          app.curatedCollections.A=structuredClone(savedRuntime);app.curatedCollections.A[0].isBroken=true;};
+        markBroken();fs.writeFileSync(cache,repaired);
+        const positive=await read(true);
+        assert.equal(positive.status,200);assert.equal(positive.body.editable,true);
+        assert.equal((await save(positive.body.expected)).status,200,'the same valid-byte source permits a real fixture save');
+        assert.equal(JSON.parse(fs.readFileSync(jsonPath)).feeds.A[0].isBroken,false);
+
+        markBroken();
+        const reviewed=await read(true);
+        assert.equal(reviewed.status,200);assert.equal(reviewed.body.editable,true);
+        const beforeRecovery=fs.readFileSync(jsonPath);
+        fs.writeFileSync(cache,damaged);
+        const stale=await save(reviewed.body.expected);
+        const unavailable=await read(true);
+        assert.deepEqual({write:stale.status,read:unavailable.status,
+          stillBroken:app.curatedCollections.A[0].isBroken},{write:500,read:500,stillBroken:true});
+        assert.equal(stale.body.error,'Google photo cache unavailable.');
+        assert.equal(unavailable.body.error,'Google photo cache unavailable.');
+        assert.doesNotMatch(JSON.stringify([unavailable.body,stale.body]),/PRIVATE-SESSION|fixture\.invalid/);
+        assert.deepEqual(fs.readFileSync(jsonPath),beforeRecovery);
+        fs.writeFileSync(cache,repaired);
+        assert.equal((await read(true)).body.editable,true,'a repaired cache can be reviewed again');
+      } finally {restore();}
+    });
+    await t.test('new reference assignment refuses malformed bytes but lookup and ordinary editing remain available',async()=>{
+      try {
+        const noRef=JSON.parse(savedCollections);delete noRef.feeds.A[0].localReferenceId;
+        fs.writeFileSync(jsonPath,JSON.stringify(noRef));const beforePrepare=fs.readFileSync(jsonPath);
+        app.curatedCollections.A=structuredClone(savedRuntime);delete app.curatedCollections.A[0].localReferenceId;
+        fs.writeFileSync(cache,damaged);
+        const refused=await prepare({scope:'local:A',url:sourceUrl});
+        assert.equal(refused.status,503);assert.equal(refused.body.code,'unconfirmed');
+        assert.doesNotMatch(JSON.stringify(refused.body),/PRIVATE-SESSION|fixture\.invalid/);
+        assert.deepEqual(fs.readFileSync(jsonPath),beforePrepare);
+        assert.equal(app.curatedCollections.A[0].localReferenceId,undefined);
+
+        fs.writeFileSync(jsonPath,savedCollections);app.curatedCollections.A=structuredClone(savedRuntime);
+        const existing=await prepare({scope:'local:A',url:sourceUrl,existingOnly:true});
+        assert.equal(existing.status,200);assert.deepEqual(existing.body.reference,local);
+        const ordinary=await read(false);
+        assert.equal(ordinary.status,200);assert.equal(ordinary.body.editable,true,
+          'ordinary local editing keeps its existing unknown-cache fallback');
+        assert.deepEqual(fs.readFileSync(cache),damaged);
+      } finally {restore();}
+    });
+    assert.equal(providerCalls,0);
+  });
+
+  await t.test('malformed alias bytes refuse a previously previewed manual feed',async()=>{
+    fs.mkdirSync(process.env.LUMINA_MANUAL_FEEDS_DIR,{mode:0o700,recursive:true});
+    const savedCache=fs.readFileSync(cache),savedCollections=fs.readFileSync(jsonPath);
+    const damaged=Buffer.concat([Buffer.from('[{"id":"synthetic-google","googleBaseUrl":"https://fixture.invalid/loc'),
+      Buffer.from([0xff]),Buffer.from('al.jpg","googlePickerSessionId":"PRIVATE-SESSION"}]')]);
+    const manual=async(method,suffix='',body)=>{
+      const response=await fetch(origin+'/api/admin/manual-feeds'+suffix,{method,headers:{Origin:origin,
+        ...(body===undefined?{}:{'Content-Type':'application/json'})},
+        ...(body===undefined?{}:{body:JSON.stringify(body)})});
+      return {status:response.status,body:await response.json()};
+    };
+    let createdId;
+    try {
+      fs.writeFileSync(cache,JSON.stringify([{id:google.id,googleBaseUrl:'https://fixture.invalid/distinct'}]));
+      const input={requestId:require('node:crypto').randomUUID(),name:'UTF8 pending fixture',members:[local]};
+      const preview=await manual('POST','/preview',input);
+      assert.equal(preview.status,200);assert.equal(preview.body.canCreate,true);
+      const before=(await manual('GET')).body;
+      fs.writeFileSync(cache,damaged);
+      const created=await manual('POST','',{...input,expected:preview.body.revision});
+      if(created.status===201)createdId=created.body.id;
+      assert.equal(created.status,503);assert.equal(created.body.code,'owner-unavailable');
+      const unavailable=await manual('POST','/preview',input);
+      assert.equal(unavailable.status,200);assert.equal(unavailable.body.canCreate,false);
+      assert.equal(unavailable.body.reason,'owner-unavailable');
+      assert.deepEqual((await manual('GET')).body,before,'no feed was added');
+      assert.deepEqual(fs.readFileSync(jsonPath),savedCollections);
+      assert.deepEqual(fs.readFileSync(cache),damaged);assert.equal(providerCalls,0);
+    } finally {
+      fs.writeFileSync(cache,savedCache);
+      if(createdId){
+        const control=await manual('GET','/'+createdId+'/playback');
+        const removed=await manual('DELETE','/'+createdId,{expectedRevision:control.body.revision});
+        assert.equal(removed.status,200,'remove only the test-created feed');
+      }
+    }
+  });
+
+
+  await t.test('malformed alias bytes guard feed maintenance without blocking non-assigning work',async t=>{
+    fs.mkdirSync(process.env.LUMINA_MANUAL_FEEDS_DIR,{mode:0o700,recursive:true});
+    const savedCache=fs.readFileSync(cache),savedCollections=fs.readFileSync(jsonPath);
+    const damaged=Buffer.concat([Buffer.from('[{"id":"synthetic-google","googleBaseUrl":"https://fixture.invalid/loc'),
+      Buffer.from([0xff]),Buffer.from('al.jpg","googlePickerSessionId":"PRIVATE-SESSION"},'+
+        '{"id":"synthetic-other","googleBaseUrl":"https://fixture.invalid/other"}]')]);
+    const damagedWithMissing=Buffer.concat([
+      Buffer.from('[{"id":"unrelated","note":"'),Buffer.from([0xff]),
+      Buffer.from('"},{"id":"synthetic-other","googleBaseUrl":"https://fixture.invalid/other"}]')]);
+    const valid=JSON.stringify([{id:google.id,googleBaseUrl:'https://fixture.invalid/distinct'},
+      {id:'synthetic-other',googleBaseUrl:'https://fixture.invalid/other'}]);
+    const other={source:'google',id:'synthetic-other'};
+    const manual=async(method,suffix='',body)=>{
+      const response=await fetch(origin+'/api/admin/manual-feeds'+suffix,{method,headers:{Origin:origin,
+        ...(body===undefined?{}:{'Content-Type':'application/json'})},
+        ...(body===undefined?{}:{body:JSON.stringify(body)})});
+      return {status:response.status,body:await response.json()};
+    };
+    const withFeed=async check=>{
+      let id;
+      try {
+        fs.writeFileSync(cache,valid);
+        const input={requestId:require('node:crypto').randomUUID(),name:'UTF8 maintenance fixture',members:[local,google]};
+        const preview=await manual('POST','/preview',input);
+        assert.equal(preview.status,200);assert.equal(preview.body.canCreate,true);
+        const created=await manual('POST','',{...input,expected:preview.body.revision});
+        assert.equal(created.status,201);id=created.body.id;
+        const control=await manual('GET','/'+id+'/playback');assert.equal(control.status,200);
+        await check(id,control.body.revision);
+      } finally {
+        fs.writeFileSync(cache,savedCache);
+        if(id){
+          const control=await manual('GET','/'+id+'/playback');assert.equal(control.status,200);
+          const removed=await manual('DELETE','/'+id,{expectedRevision:control.body.revision});
+          assert.equal(removed.status,200,'remove only the test-created feed');
+        }
+      }
+    };
+    const checkAddition=async (id,revision,restore)=>{
+      const suffix=restore?'/members/restore':'/members';
+      const payload=restore?{entries:[{member:other,position:2}],expectedRevision:revision}
+        :{members:[other],expectedRevision:revision};
+      fs.writeFileSync(cache,damaged);
+      const refused=await manual('POST','/'+id+suffix,payload);
+      assert.equal(refused.status,409);assert.equal(refused.body.code,'unresolved-members');
+      assert.deepEqual((await manual('GET','/'+id)).body.members.map(entry=>entry.reference),[local,google]);
+      fs.writeFileSync(cache,Buffer.from(damaged.toString('utf8'),'utf8'));
+      const accepted=await manual('POST','/'+id+suffix,payload);
+      assert.equal(accepted.status,200,'the otherwise identical valid-byte observation permits the operation');
+      assert.ok((await manual('GET','/'+id)).body.members.some(entry=>entry.reference.id===other.id));
+    };
+    await t.test('addition refuses malformed bytes and permits repaired bytes',()=>withFeed(
+      (id,revision)=>checkAddition(id,revision,false)));
+    await t.test('restoration refuses malformed bytes and permits repaired bytes',()=>withFeed(
+      (id,revision)=>checkAddition(id,revision,true)));
+    await t.test('replacement refuses malformed bytes and permits repaired bytes',()=>withFeed(async(id,revision)=>{
+      const payload={missing:google,replacement:other,expectedRevision:revision,
+        observation:{scope:'google-cache',url:actualRequire('./services/googlePhotosCache.js').buildGooglePhotoProxyUrl(other.id)}};
+      fs.writeFileSync(cache,damagedWithMissing);
+      const refused=await manual('POST','/'+id+'/members/replace-missing',payload);
+      assert.equal(refused.status,409);assert.equal(refused.body.code,'preview-conflict');
+      assert.deepEqual((await manual('GET','/'+id)).body.members.map(entry=>entry.reference),[local,google]);
+      fs.writeFileSync(cache,Buffer.from(damagedWithMissing.toString('utf8'),'utf8'));
+      const accepted=await manual('POST','/'+id+'/members/replace-missing',payload);
+      assert.equal(accepted.status,200,'the otherwise identical valid-byte source permits replacement');
+      assert.deepEqual((await manual('GET','/'+id)).body.members.map(entry=>entry.reference),[local,other]);
+    }));
+    await t.test('read, lookup, move and removal remain available',()=>withFeed(async(id,revision)=>{
+      fs.writeFileSync(cache,damaged);
+      const saved=await manual('GET','/'+id);
+      assert.equal(saved.status,200);assert.deepEqual(saved.body.members.map(entry=>entry.reference),[local,google]);
+      const existing=await manual('POST','/prepare-local-selection',{scope:'local:A',url:sourceUrl,existingOnly:true});
+      assert.equal(existing.status,200);assert.deepEqual(existing.body.reference,local);
+      const moved=await manual('POST','/'+id+'/members/move',{
+        member:local,position:2,expectedRevision:revision,sourceExpected:existing.body.sourceExpected});
+      assert.equal(moved.status,200);
+      assert.deepEqual((await manual('GET','/'+id)).body.members.map(entry=>entry.reference),[google,local]);
+      const removed=await manual('POST','/'+id+'/members/remove',{
+        members:[local],expectedRevision:moved.body.revision,sourceExpected:existing.body.sourceExpected});
+      assert.equal(removed.status,200);
+      assert.deepEqual((await manual('GET','/'+id)).body.members.map(entry=>entry.reference),[google]);
+      assert.deepEqual(fs.readFileSync(cache),damaged);
+    }));
+    assert.deepEqual(fs.readFileSync(jsonPath),savedCollections);
+    assert.deepEqual(fs.readFileSync(cache),savedCache);assert.equal(providerCalls,0);
+  });
+
   const codec=actualRequire('./config/collectionsCodec.js');
   const normalize=feeds=>Object.fromEntries(Object.entries(feeds).map(([pool,rows])=>[pool,app.tagPhotosWithKeywords(rows,pool==='Cosmic Space')]));
   const options={jsonPath,collections:app.curatedCollections,normalizeFeeds:normalize};

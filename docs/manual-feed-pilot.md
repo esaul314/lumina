@@ -48,7 +48,11 @@ preserved. These checks retain query distinctions: a legacy projection that
 drops or truncates a query is not itself a match, but another retained alias
 can still match. An older adapter without that provenance can conservatively
 block a distinct address. A recognized match blocks the local action, and an
-unreadable cache makes those checks unavailable.
+unreadable or invalid-UTF-8 cache makes those checks unavailable, even if the
+damaged field concerns another photo. Manual-feed creation and membership changes
+that compare local and Google aliases also require valid UTF-8. If an earlier save
+was unconfirmed, an unavailable cache does not establish whether it landed;
+review before any explicit retry.
 Existing-only lookup remains available without the cache and never assigns a
 reference. This identity observation is non-deduplicating but does not use the
 8 MiB or duplicate-key gate used by ordinary edits. None of these checks
