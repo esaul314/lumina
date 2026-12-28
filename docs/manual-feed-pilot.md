@@ -78,7 +78,9 @@ that raw cache can therefore make Google-keyed notes unavailable, while
 unrelated exact-URL local notes remain available. Preserve the original cache
 and notes while reviewing the issue. These checks do not prove photo or account
 identity, coordinate independent writers, or determine whether a previous
-uncertain save completed.
+uncertain save completed. Comment saves refuse HTTP redirects to avoid forwarding
+private text. The original endpoint may already have accepted a save before a
+redirect, so review an unconfirmed result before retrying.
 
 ## Explicit photo links
 
