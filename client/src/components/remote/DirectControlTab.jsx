@@ -16,6 +16,8 @@ function DirectControlTab({
   dragState,
   activePhotoCrop,
   photoBlocked,
+  photoCheckDisabled,
+  checkCurrentPhoto,
   previewContainerRef,
   tvPreviewFrameStyle,
   tvPreviewMetaLabel,
@@ -82,6 +84,9 @@ function DirectControlTab({
             overflow: 'hidden'
           }}
         >
+          <p role="status" style={{ margin: 0, padding: '0 16px', textAlign: 'center', fontSize: '0.85rem' }}>
+            {!primaryPhoto && 'No current photo is available in this view. Photo controls appear when one is available.'}
+          </p>
           {primaryPhoto && (
             <div style={{
               position: 'absolute',
@@ -254,6 +259,12 @@ function DirectControlTab({
           gap: '6px'
         }}>
           <span>👆</span> {swipeStatus}
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'center', marginTop: '10px' }}>
+          <button type="button" className="remote-btn" aria-disabled={photoCheckDisabled}
+            style={{ opacity: photoCheckDisabled ? 0.55 : 1 }} onClick={checkCurrentPhoto}>
+            Check current photo
+          </button>
         </div>
 
         {selectedPhoto && (

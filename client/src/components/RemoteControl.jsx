@@ -143,6 +143,11 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
     (expected, snapshot) => { if (remoteMounted.current) applyOfflinePhotoSnapshot(expected, snapshot); },
     (expected, url, patch) => { if (remoteMounted.current) applyConfirmedPhotoPatch(expected, url, patch); });
   const photoBlocked = photoPending || actions.photoEditFailures.some(failure => failure.selectionChanged);
+  const canCheckCurrentPhoto = connected && Boolean(socket?.connected) && !photoPending
+    && typeof markPhotoPending === 'function';
+  const checkCurrentPhoto = () => {
+    if (canCheckCurrentPhoto && socket?.connected) markPhotoPending();
+  };
   const [deckCast, setDeckCast] = useState({ status: 'idle', title: '' });
   const deckCastPending = useRef(false);
   const castDeckPhoto = async photo => {
@@ -904,6 +909,8 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
           currentDragY={currentDragY}
           activePhotoCrop={activePhotoCrop}
           photoBlocked={photoBlocked}
+          photoCheckDisabled={!canCheckCurrentPhoto}
+          checkCurrentPhoto={checkCurrentPhoto}
           previewContainerRef={previewContainerRef}
           tvPreviewFrameStyle={tvPreviewFrameStyle}
           tvPreviewMetaLabel={tvPreviewMetaLabel}
