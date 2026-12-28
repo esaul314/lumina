@@ -2913,6 +2913,16 @@ function projectCachedIdentityRows(raw, { preserveMembership = false, includeSou
  */
 function getCachedMediaItemsForIdentity(options = {}) {
   if (!options.requireUnambiguousDocument) {
+    // ponytail: alias checks reject malformed UTF-8 instead of substituting characters.
+    if (options.includeSourceAliases) {
+      try {
+        const bytes = fs.readFileSync(CACHE_PATH);
+        const text = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(bytes);
+        return projectCachedIdentityRows(JSON.parse(text), options);
+      } catch {
+        throw new Error('Google photo cache unavailable.');
+      }
+    }
     return projectCachedIdentityRows(JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8')), options);
   }
   return projectCachedIdentityRows(JSON.parse(readBoundedCacheText()), options);

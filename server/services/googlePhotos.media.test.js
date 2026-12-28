@@ -4686,3 +4686,53 @@ for (const [name,page] of [['null list',{mediaItems:null}],['string list',{media
     assert.doesNotMatch(JSON.stringify(f.errors),/PRIVATE_PROVIDER_DETAIL/);
   });
 }
+
+
+test('alias-aware identity reads reject malformed UTF-8 without adding raw-document restrictions',t=>{
+  const f=fixture(t), options={includeSourceAliases:true};
+  const valid=JSON.stringify([{id:'OWNER',googleBaseUrl:'https://fixture.invalid/valid-\uFFFD'}]);
+  fs.writeFileSync(f.cache,valid);
+  assert.equal(f.getCachedMediaItemsForIdentity(options)[0].identitySourceUrls[0],
+    'https://fixture.invalid/valid-\uFFFD','a genuinely encoded replacement character is valid');
+
+  const damaged=Buffer.concat([Buffer.from('[{"id":"OWNER","googleBaseUrl":"https://fixture.invalid/'),
+    Buffer.from([0xff]),Buffer.from('","private":"PRIVATE-FIXTURE"}]')]);
+  fs.writeFileSync(f.cache,damaged);
+  assert.match(f.getCachedMediaItemsForIdentity()[0].googleBaseUrl,/\uFFFD/,
+    'the unrelated non-alias observation retains its current decoding behavior');
+  assert.throws(()=>f.getCachedMediaItemsForIdentity(options),/Google photo cache unavailable/);
+  assert.deepEqual(fs.readFileSync(f.cache),damaged,'an unavailable observation never rewrites the source');
+  const unrelated=Buffer.concat([Buffer.from('[{"id":"OWNER","googleBaseUrl":"https://fixture.invalid/a","note":"'),
+    Buffer.from([0xff]),Buffer.from('"}]')]);
+  fs.writeFileSync(f.cache,unrelated);
+  assert.equal(f.getCachedMediaItemsForIdentity().length,1);
+  assert.throws(()=>f.getCachedMediaItemsForIdentity(options),/Google photo cache unavailable/,
+    'invalid bytes in an unrelated field still make the alias observation unavailable');
+  assert.deepEqual(fs.readFileSync(f.cache),unrelated);
+  for(const raw of ['[{"id":"PRIVATE-FIXTURE",',JSON.stringify([{id:'OWNER',mediaFile:[]}])]){
+    fs.writeFileSync(f.cache,raw);
+    assert.throws(()=>f.getCachedMediaItemsForIdentity(options),error=>
+      error.message==='Google photo cache unavailable.','parse and projection failures stay generic');
+  }
+  fs.unlinkSync(f.cache);
+  assert.throws(()=>f.getCachedMediaItemsForIdentity(options),error=>
+    error.message==='Google photo cache unavailable.','a missing file does not expose its path');
+  fs.writeFileSync(f.cache,valid);
+  assert.equal(f.getCachedMediaItemsForIdentity(options)[0].identitySourceUrls[0],
+    'https://fixture.invalid/valid-\uFFFD','a repaired cache can be observed again');
+
+  const duplicate='[{"id":"OWNER","googleBaseUrl":"https://fixture.invalid/a","extra":{"x":1,"x":2}}]';
+  fs.writeFileSync(f.cache,duplicate);
+  assert.equal(f.getCachedMediaItemsForIdentity(options).length,1,'this path does not adopt the note-only duplicate-key rule');
+  assert.throws(()=>f.getCachedMediaItemsForIdentity({...options,requireUnambiguousDocument:true}));
+  const large=JSON.stringify([{id:'OWNER',googleBaseUrl:'https://fixture.invalid/a',extra:'x'.repeat(8*1024*1024)}]);
+  fs.writeFileSync(f.cache,large);
+  assert.equal(f.getCachedMediaItemsForIdentity(options).length,1,'this path does not adopt the note-only byte limit');
+  assert.throws(()=>f.getCachedMediaItemsForIdentity({...options,requireUnambiguousDocument:true}));
+  const bom=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from(valid)]);
+  fs.writeFileSync(f.cache,bom);
+  assert.throws(()=>f.getCachedMediaItemsForIdentity(options),'an initial BOM remains rejected');
+  assert.deepEqual(fs.readFileSync(f.cache),bom);
+  assert.equal(f.io.filter(([operation])=>['writeFileSync','renameSync','unlinkSync'].includes(operation)).length,0);
+  assert.equal(f.calls.length,0);
+});
