@@ -228,3 +228,29 @@ test('photo edits explicitly reject redirects without changing other request def
   await patchPhoto({url:'synthetic:photo',rating:7});
   assert.equal(request.redirect,'error');
 });
+
+
+test('credential saves reject redirects and preserve direct receipts', async t => {
+  const {saveUseApiToken,saveTumblrApiKey}=await import('./src/api/luminaClient.js');
+  const oldWindow=globalThis.window;
+  t.after(()=>{if(oldWindow===undefined) delete globalThis.window; else globalThis.window=oldWindow;});
+  globalThis.window={location:{port:'5000',origin:'http://localhost:5000'}};
+  const calls=[];
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
+    const name=new URL(url).pathname.split('/').at(-1);
+    calls.push({name,method:options.method,redirect:options.redirect,body:JSON.parse(options.body)});
+    return {ok:true,status:200,headers:{get:()=> 'application/json'},json:async()=>({
+      success:true,secret:name,configured:true,state:{[name==='useapi-token'?'hasUseApiToken':'hasTumblrApiKey']:true}
+    })};
+  });
+  const useapi=await saveUseApiToken('fictional-token');
+  const tumblr=await saveTumblrApiKey('fictional-key');
+  assert.equal(useapi.secret,'useapi-token');
+  assert.equal(useapi.state.hasUseApiToken,true);
+  assert.equal(tumblr.secret,'tumblr-api-key');
+  assert.equal(tumblr.state.hasTumblrApiKey,true);
+  assert.deepEqual(calls,[
+    {name:'useapi-token',method:'POST',redirect:'error',body:{token:'fictional-token'}},
+    {name:'tumblr-api-key',method:'POST',redirect:'error',body:{token:'fictional-key'}}
+  ]);
+});

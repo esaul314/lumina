@@ -331,6 +331,17 @@ A success receipt does not prove which image the physical TV displayed. Run `LUM
 and `LUMINA_TEST_ONLY_NAVIGATION_RECEIPTS=1 node test_slideshow.js` against the
 intended frontend build for synthetic failure and misleading-receipt controls.
 
+## Credential submission redirects
+
+Google, UseAPI and Tumblr credential submissions reject HTTP redirects rather
+than forwarding a credential-bearing POST. A rejected redirect does not prove
+the first save failed; the existing form keeps its entry and reports an
+unconfirmed result. Any retry is deliberate and may replace a newer credential.
+The credential endpoints must respond directly, including in proxy deployments.
+The synthetic `LUMINA_TEST_ONLY_CREDENTIAL_REDIRECT=1 node test_slideshow.js`
+journey covers fictional 307/308 responses, retained entries and explicit retry;
+it does not contact a provider or establish a real incident.
+
 ## Current-photo edit guard
 
 Direct Control sends the observed slideshow revision and frame side with crop,
