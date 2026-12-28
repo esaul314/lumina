@@ -119,7 +119,9 @@ export function patchPoolFeedSource(name, source, config) {
 
 export const startRecrawlJob = (body = {}) => postJson('/api/jobs/recrawl', body);
 const saveSecret = async (secret, flag, token) => {
-  const result = await requestJson(`/api/admin/secrets/${secret}`, {method:'POST', body:{token}, requireJson:true, redirect:'error'});
+  const result = await requestJson(`/api/admin/secrets/${secret}`, {
+    method:'POST', body:{token}, requireJson:true, redirect:'error', signal:AbortSignal.timeout(15_000)
+  });
   if (result?.success !== true || result.secret !== secret || result.configured !== Boolean(token)
     || !result.state || typeof result.state !== 'object' || Array.isArray(result.state)
     || result.state[flag] !== result.configured) {

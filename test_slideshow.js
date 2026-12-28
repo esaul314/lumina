@@ -19935,6 +19935,253 @@ async function runPhotoBootstrapSafety(browser) {
 }
 
 
+
+
+async function runCredentialDraftPreservation(browser) {
+  const entries=[
+    {name:'useapi-token',card:'Midjourney Integration',label:'USEAPI.NET BEARER TOKEN',
+      button:'Update Midjourney Token',pending:'Saving token',failure:'Token save not confirmed',
+      success:'Token saved and loaded successfully'},
+    {name:'tumblr-api-key',card:'Tumblr API Integration',label:'TUMBLR API KEY',
+      button:'Update Tumblr API Key',pending:'Saving Tumblr key',failure:'Tumblr key save not confirmed',
+      success:'Tumblr API key saved'}
+  ];
+  const newer='Earlier submission confirmed. Your latest edits were not submitted.';
+  for (const width of [320,375]) await withFixture(browser, async ({fixture}) => {
+    fixture.state.hasUseApiToken=false;
+    fixture.state.hasTumblrApiKey=false;
+    const remoteContext=await browser.newContext(), requests=[];
+    await remoteContext.route('**/*',route => new URL(route.request().url()).origin===fixture.url
+      ? route.continue() : route.abort());
+    const remote=await remoteContext.newPage(), failedRequests=[];
+    remote.on('requestfailed',request => failedRequests.push(request));
+    let settled=0;
+    await remote.route('**/api/admin/secrets/**',async route => {
+      const name=new URL(route.request().url()).pathname.split('/').at(-1);
+      let release;
+      const response=new Promise(resolve => { release=resolve; });
+      const request={name,value:route.request().postDataJSON().token,raw:route.request(),release,expectAbort:false};
+      requests.push(request);
+      const success=await response;
+      try {
+        await route.fulfill(success
+          ? {status:200,json:{success:true,secret:name,configured:true,state:{...fixture.state,
+            [name==='useapi-token'?'hasUseApiToken':'hasTumblrApiKey']:true}}}
+          : {status:503,json:{error:'Fictional unavailable'}});
+      } catch (error) {
+        if (!request.expectAbort) throw error;
+      } finally { settled++; }
+    });
+    const cardFor=entry => remote.locator('.remote-card').filter({hasText:entry.card});
+    const controls=entry => {
+      const card=cardFor(entry);
+      return {card,input:card.getByLabel(entry.label,{exact:true}),
+        button:card.getByRole('button',{name:entry.button})};
+    };
+    const begin=async (entry,value,multiple=false) => {
+      const {card,input,button}=controls(entry);
+      await input.fill(value);
+      const count=requests.length;
+      if (multiple) await button.evaluate(element => { element.click(); element.click(); element.click(); });
+      else await button.click();
+      await expect.poll(() => requests.length>=count+1).toBe(true);
+      assert.equal(requests[count].name,entry.name);
+      assert.equal(requests[count].value,value);
+      await expect(card.getByText(entry.pending,{exact:false})).toBeVisible();
+      return {card,input,button,request:requests[count],count:count+1};
+    };
+    const finish=async (request,success) => {
+      const count=settled;
+      request.release(success);
+      await expect.poll(() => settled).toBe(count+1);
+    };
+    try {
+      await remote.setViewportSize({width,height:850});
+      await remote.goto(fixture.url+'/?mode=remote');
+      await remote.getByRole('button',{name:'System',exact:true}).click();
+
+      const statusNodes=[];
+      for (const entry of entries) {
+        const status=controls(entry).card.locator('[role="status"]');
+        await expect(status).toHaveCount(1);
+        await expect(status).toBeEmpty();
+        statusNodes.push(await status.elementHandle());
+      }
+      const first=await begin(entries[0],'fictional-useapi');
+      const second=await begin(entries[1],'fictional-tumblr');
+      assert(await statusNodes[0].evaluate(element => element.isConnected));
+      assert(await statusNodes[1].evaluate(element => element.isConnected));
+      await finish(second.request,true);
+      await expect(second.card.getByText(entries[1].success,{exact:false})).toBeVisible();
+      await expect(second.input).toHaveValue('');
+      await expect(first.input).toHaveValue('fictional-useapi');
+      await expect(first.button).toHaveAttribute('aria-disabled','true');
+      await expect(second.card.getByText('Connected (Tumblr Tags)',{exact:false})).toBeVisible();
+      await expect(first.card.getByText('Lexica Fallback Active',{exact:false})).toBeVisible();
+      await finish(first.request,true);
+      await expect(first.card.getByText(entries[0].success,{exact:false})).toBeVisible();
+      await expect(first.card.getByText('Connected (UseAPI)',{exact:false})).toBeVisible();
+      await expect(second.card.getByText('Connected (Tumblr Tags)',{exact:false})).toBeVisible();
+
+      for (const entry of entries) {
+        let current=await begin(entry,'fictional-first');
+        await current.input.fill('fictional-newer');
+        await current.input.focus();
+        await finish(current.request,true);
+        await expect(current.card.getByText(newer,{exact:false})).toBeVisible();
+        await expect(current.input).toHaveValue('fictional-newer');
+        await expect(current.input).toBeFocused();
+
+        current=await begin(entry,'fictional-hidden');
+        await current.input.fill('fictional-hidden-newer');
+        await remote.getByRole('button',{name:'Image Feeds',exact:true}).click();
+        await finish(current.request,true);
+        await remote.getByRole('button',{name:'System',exact:true}).click();
+        let {card,input}=controls(entry);
+        await expect(card.getByText(newer,{exact:false})).toBeVisible();
+        await expect(input).toHaveValue('fictional-hidden-newer');
+        await expect(card.locator('[role="status"]')).toHaveCount(1);
+
+        current=await begin(entry,'fictional-hidden-newer',true);
+        await current.input.focus();
+        await remote.keyboard.press('Tab');
+        await expect(current.button).toBeFocused();
+        await expect(current.button).toHaveAttribute('aria-disabled','true');
+        const outline=await current.button.evaluate(element => {
+          const style=getComputedStyle(element);
+          return {style:style.outlineStyle,width:parseFloat(style.outlineWidth)};
+        });
+        assert.notEqual(outline.style,'none');
+        assert(outline.width>=2,'keyboard focus is visible');
+        await current.button.press('Enter');
+        await current.button.press('Space');
+        await remote.waitForTimeout(150);
+        assert.equal(requests.length,current.count,'same-tick and keyboard activation must not submit twice');
+        await finish(current.request,true);
+        await expect(current.card.getByText(entry.success,{exact:false})).toBeVisible();
+        await expect(current.input).toHaveValue('');
+        await expect(current.button).toBeFocused();
+
+        current=await begin(entry,'fictional-first');
+        await current.input.fill('fictional-other');
+        await current.input.fill('fictional-first');
+        await finish(current.request,true);
+        await expect(current.card.getByText(newer,{exact:false})).toBeVisible();
+        await expect(current.input).toHaveValue('fictional-first');
+
+        ({card,input}=controls(entry));
+        await input.fill('fictional-rendered');
+        const before=requests.length;
+        await input.evaluate(element => {
+          const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
+          setter.call(element,'fictional-same-tick');
+          element.dispatchEvent(new Event('input',{bubbles:true}));
+          element.closest('.remote-card').querySelector('button').click();
+        });
+        await expect.poll(() => requests.length>=before+1).toBe(true);
+        assert.equal(requests[before].value,'fictional-same-tick','save uses the synchronous draft');
+        await expect(card.getByText(entry.pending,{exact:false})).toBeVisible();
+        await input.fill('fictional-after-tick');
+        await finish(requests[before],true);
+        await expect(card.getByText(newer,{exact:false})).toBeVisible();
+        await expect(input).toHaveValue('fictional-after-tick');
+
+        current=await begin(entry,'fictional-first');
+        await current.input.fill('fictional-newer');
+        await finish(current.request,false);
+        await expect(current.card.getByText(entry.failure,{exact:false})).toContainText('may have been saved');
+        await expect(current.input).toHaveValue('fictional-newer');
+        await remote.waitForTimeout(150);
+        assert.equal(requests.length,current.count,'an unconfirmed save must not be replayed');
+
+        await remote.evaluate(() => {
+          window.__credentialTimeout=AbortSignal.timeout;
+          window.__credentialAborted=false;
+          AbortSignal.timeout=milliseconds => {
+            const signal=window.__credentialTimeout.call(AbortSignal,milliseconds===15_000?1600:milliseconds);
+            if (milliseconds===15_000) signal.addEventListener('abort',()=>{window.__credentialAborted=true;},{once:true});
+            return signal;
+          };
+        });
+        current=await begin(entry,'fictional-timeout');
+        current.request.expectAbort=true;
+        await current.input.fill('fictional-after-timeout');
+        await expect(current.card.getByText(entry.failure,{exact:false})).toContainText('may have been saved',{timeout:10000});
+        await expect.poll(() => remote.evaluate(() => window.__credentialAborted)).toBe(true);
+        await expect(current.input).toHaveValue('fictional-after-timeout');
+        await expect(current.button).toHaveAttribute('aria-disabled','false');
+        await remote.waitForTimeout(150);
+        assert.equal(requests.length,current.count,'timeout does not replay the request');
+        await finish(current.request,true);
+        await expect.poll(() => failedRequests.includes(current.request.raw)).toBe(true);
+        await expect(current.card.getByText(entry.failure,{exact:false})).toBeVisible();
+        await expect(current.input).toHaveValue('fictional-after-timeout');
+        await remote.evaluate(() => {
+          AbortSignal.timeout=window.__credentialTimeout;
+          delete window.__credentialTimeout;
+          delete window.__credentialAborted;
+        });
+        const retryCount=current.count;
+        await current.button.click();
+        await expect.poll(() => requests.length>=retryCount+1).toBe(true);
+        assert.equal(requests.length,retryCount+1,'only the deliberate retry is sent');
+        assert.equal(requests[retryCount].value,'fictional-after-timeout','retry uses the retained draft');
+        await expect(current.card.getByText(entry.pending,{exact:false})).toBeVisible();
+        await finish(requests[retryCount],true);
+        await expect(current.card.getByText(entry.success,{exact:false})).toBeVisible();
+        await expect(current.input).toHaveValue('');
+        assert.equal(requests.length,retryCount+1,'no extra retry is sent');
+
+        if (width===375 && entry.name==='useapi-token') {
+          await remote.evaluate(() => {
+            const timers=window.__credentialTimers={
+              set:window.setTimeout.bind(window),clear:window.clearTimeout.bind(window),
+              next:-1,active:new Map(),cancelled:[]
+            };
+            window.setTimeout=(callback,delay,...args) => {
+              if (delay!==4000) return timers.set(callback,delay,...args);
+              const id=timers.next--;
+              timers.active.set(id,()=>callback(...args));
+              return id;
+            };
+            window.clearTimeout=id => {
+              if (timers.active.has(id)) { timers.active.delete(id); timers.cancelled.push(id); }
+              else timers.clear(id);
+            };
+          });
+          current=await begin(entry,'fictional-timer-first');
+          await finish(current.request,true);
+          await expect(current.card.getByText(entry.success,{exact:false})).toBeVisible();
+          const earlier=await remote.evaluate(() => [...window.__credentialTimers.active.keys()].at(-1));
+          assert.equal(typeof earlier,'number');
+          current=await begin(entry,'fictional-timer-second');
+          await finish(current.request,true);
+          await expect(current.card.getByText(entry.success,{exact:false})).toBeVisible();
+          const timers=await remote.evaluate(() => ({
+            active:[...window.__credentialTimers.active.keys()],cancelled:window.__credentialTimers.cancelled
+          }));
+          assert(timers.cancelled.includes(earlier),'the earlier confirmation timer was cancelled');
+          assert.equal(timers.active.length,1,'the later confirmation has its own timer');
+          await remote.evaluate(id => {
+            const timers=window.__credentialTimers,fire=timers.active.get(id);
+            timers.active.delete(id); fire();
+          },timers.active[0]);
+          await expect(current.card.locator('[role="status"]')).toBeEmpty();
+          await remote.evaluate(() => {
+            window.setTimeout=window.__credentialTimers.set;
+            window.clearTimeout=window.__credentialTimers.clear;
+            delete window.__credentialTimers;
+          });
+        }
+      }
+    } finally {
+      for (const request of requests) request.release(false);
+      await remoteContext.close();
+    }
+  });
+  console.log('PASS: fictional credential drafts survive delayed responses and explicit retries');
+}
+
 async function runCredentialRedirectSafety(browser) {
   for (const status of [307, 308]) await withFixture(browser, async ({page,fixture}) => {
     const remote=await page.context().newPage(), commits=[], redirected=[];
@@ -21004,6 +21251,7 @@ async function main() {
       return;
     }
     if(process.env.LUMINA_TEST_ONLY_SLIDE_CASES==='1'){for(const [name,run,photos,options] of cases){await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);}return;}
+    if(process.env.LUMINA_TEST_ONLY_CREDENTIAL_DRAFT==='1'){await runCredentialDraftPreservation(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_CREDENTIAL_REDIRECT==='1'){await runCredentialRedirectSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_REST_ONLY_CREDENTIALS==='1'){await runRestOnlyCredentialJourney(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_MEDIA_LOG_PRIVACY==='1'){await runMediaLogPrivacy(browser);return;}

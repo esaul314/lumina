@@ -298,3 +298,27 @@ test('private comment saves preserve direct responses and reject 307/308 redirec
     assert.equal(forwarded,0,'private text is not sent to the redirect target');
   });
 });
+
+
+test('credential saves use a bounded abort signal without automatic replay', async t => {
+  const {saveUseApiToken,saveTumblrApiKey}=await import('./src/api/luminaClient.js');
+  const oldWindow=globalThis.window, deadlines=[];
+  t.after(()=>{if(oldWindow===undefined) delete globalThis.window; else globalThis.window=oldWindow;});
+  globalThis.window={location:{port:'5000',origin:'http://localhost:5000'}};
+  t.mock.method(AbortSignal,'timeout',milliseconds=>{
+    deadlines.push(milliseconds);
+    const controller=new AbortController();
+    controller.abort(new Error('fictional deadline'));
+    return controller.signal;
+  });
+  let requests=0;
+  t.mock.method(globalThis,'fetch',async (_url,options)=>{
+    requests++;
+    assert.equal(options.signal.aborted,true);
+    throw options.signal.reason;
+  });
+  await assert.rejects(saveUseApiToken('fictional-token'),/fictional deadline/);
+  await assert.rejects(saveTumblrApiKey('fictional-key'),/fictional deadline/);
+  assert.deepEqual(deadlines,[15_000,15_000]);
+  assert.equal(requests,2,'each explicit save sends only one request');
+});

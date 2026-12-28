@@ -479,6 +479,26 @@ tests. This comparison did not inspect user photos, a real provider, physical TV
 independent writers, backup restoration or live performance. It is not milestone
 acceptance, a whole-codebase privacy audit or a measured performance gain.
 
+### Source-backed sweep through frontend 1.1.388
+
+The bounded independent source comparison covered 51 reachable commits from
+`83ba31e` through runtime source `0fa6f0b`. The existing daemon, stores and
+components remain the ownership boundaries. Occurrence publication applies the
+existing mutable snapshot helper after a confirmed commit; it does not dispatch
+a command at that point. Google sync and recovery can invoke a route-supplied
+protected-ID reader as an in-process callback, not a static import. The
+manual-feed store also invokes its service validator synchronously under SQLite
+admission; this does not create a transaction across the other file owners.
+
+The source review identified a pre-existing possibility of losing an unsaved
+credential draft after an earlier response; that UI behavior is tracked
+separately. Synthetic reproduction does not establish a real incident. The
+review did not test a real provider, independent
+writer, backup restore, physical display or live performance. It is not milestone
+acceptance or a whole-codebase privacy audit. One independent GPT-6.3 Astra
+source review inspected the changed runtime paths; its reasoning setting was not
+reported and it did not run tests.
+
 ## Repeat the source-backed sweep
 
 The latest bounded sweep inspected the public runtime revision below. The
@@ -489,7 +509,7 @@ Count all reachable commits, including merges and documentation; roughly 50 is
 a review trigger, not a quality score or an emergency-release gate.
 
 ```sh
-baseline=83ba31e34f5457c709bf991282960d68261c61c9 # last source-backed sweep
+baseline=0fa6f0b2523fc5126f185d6a8fe99d453b4cc7de # last source-backed sweep
 git merge-base --is-ancestor "$baseline" HEAD && git rev-list --count "$baseline"..HEAD
 ```
 
