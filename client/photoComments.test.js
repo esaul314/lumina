@@ -64,3 +64,16 @@ test('a clean-looking but unconfirmed entry cannot be evicted from the bounded s
   assert.equal(findCommentEntry(next, '/fixture/0').uncertain, true);
   assert.ok(findCommentEntry(next, '/fixture/new'));
 });
+
+
+test('an unconfirmed comment save retains its dirty draft and uncertainty',()=>{
+  let entries=read([]);
+  entries=update(entries,'edit',{draft:'Fictional draft'});
+  entries=unconfirmed(entries);
+  assert.equal(entry(entries).saved,'Saved note');
+  assert.equal(entry(entries).draft,'Fictional draft');
+  assert.equal(entry(entries).uncertain,true);
+  entries=read(entries,result('Fictional draft'));
+  assert.equal(entry(entries).draft,'Fictional draft');
+  assert.equal(entry(entries).uncertain,true,'a read alone does not prove the earlier save outcome');
+});

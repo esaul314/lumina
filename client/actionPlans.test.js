@@ -254,3 +254,47 @@ test('credential saves reject redirects and preserve direct receipts', async t =
     {name:'tumblr-api-key',method:'POST',redirect:'error',body:{token:'fictional-key'}}
   ]);
 });
+
+
+test('private comment saves preserve direct responses and reject 307/308 redirects',async t=>{
+  const {default:http}=await import('node:http');
+  const {setPhotoComment}=await import('./src/api/luminaClient.js');
+  const previousWindow=globalThis.window;
+  t.after(()=>{if(previousWindow===undefined)delete globalThis.window;else globalThis.window=previousWindow;});
+  const listen=server=>new Promise(resolve=>server.listen(0,'127.0.0.1',()=>resolve(server.address().port)));
+  const cleanup=(child,server)=>child.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
+  const readBody=async request=>{let text='';for await(const chunk of request)text+=chunk;return JSON.parse(text);};
+  const useOrigin=port=>{
+    const origin='http://127.0.0.1:'+port;
+    globalThis.window={location:{port:String(port),protocol:'http:',hostname:'127.0.0.1',origin}};
+  };
+  await t.test('direct response remains available',async child=>{
+    let seen;
+    const server=http.createServer(async(request,response)=>{
+      seen={method:request.method,body:await readBody(request)};
+      response.writeHead(200,{'Content-Type':'application/json'});
+      response.end(JSON.stringify({key:'fixture-key',comment:'fictional-note',generation:'fixture-generation'}));
+    });
+    const port=await listen(server);cleanup(child,server);useOrigin(port);
+    const result=await setPhotoComment('synthetic:photo','fictional-note','old','fixture-generation');
+    assert.deepEqual(seen,{method:'PUT',body:{url:'synthetic:photo',comment:'fictional-note',expected:'old',generation:'fixture-generation'}});
+    assert.deepEqual(result,{key:'fixture-key',comment:'fictional-note',generation:'fixture-generation'});
+  });
+  for(const status of [307,308])await t.test('rejects redirect '+status,async child=>{
+    let original=0,forwarded=0,accepted='';
+    const target=http.createServer(async(request,response)=>{
+      forwarded++;await readBody(request);
+      response.writeHead(200,{'Content-Type':'application/json'});response.end('{"success":true}');
+    });
+    const targetPort=await listen(target);cleanup(child,target);
+    const source=http.createServer(async(request,response)=>{
+      original++;accepted=(await readBody(request)).comment;
+      response.writeHead(status,{Location:'http://127.0.0.1:'+targetPort+'/synthetic-target'});response.end();
+    });
+    const sourcePort=await listen(source);cleanup(child,source);useOrigin(sourcePort);
+    await assert.rejects(setPhotoComment('synthetic:photo','fictional-note','old','fixture-generation'));
+    assert.equal(original,1);
+    assert.equal(accepted,'fictional-note','the original request may already have applied');
+    assert.equal(forwarded,0,'private text is not sent to the redirect target');
+  });
+});

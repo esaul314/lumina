@@ -162,7 +162,8 @@ export function getPhotoComment(url, { signal } = {}) {
 
 /** @param {string} url @param {string} comment @param {string} expected @param {string} generation */
 export function setPhotoComment(url, comment, expected, generation) {
-  return requestJson('/api/admin/photo-comment', { method: 'PUT', body: { url, comment, expected, generation } });
+  // A redirect can forward private text; the original save may still have applied.
+  return requestJson('/api/admin/photo-comment', { method: 'PUT', body: { url, comment, expected, generation }, redirect: 'error' });
 }
 
 /** @param {string} url */
