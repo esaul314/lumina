@@ -416,6 +416,7 @@ async function createFixture(photos, { screensaverActive = false, widgets = {}, 
       rawSocketEmitters.get(id)('state-sync',packet);
     },
     sendUncorrelatedFull: id => statePublisher.send({emit:rawSocketEmitters.get(id)}),
+    sendCorrelatedFull: (id, token) => statePublisher.send({emit:rawSocketEmitters.get(id)}, token),
     sendPhotoHint: (id,photo) => rawSocketEmitters.get(id)('photo-update',photo),
     get reportedViewport() { return reportedViewport; },
     saveLegacy: () => writerModule.exports.saveCuratedCollections(collections, state), readPersisted: () => JSON.parse(fs.readFileSync(commentPath, 'utf8')),
@@ -6602,6 +6603,112 @@ async function runPhotoEditRefreshOrdering(browser) {
   { observeActivePhoto: true, actualStateRoute: true, strictPhotoEdits: true });
   await runManualPhotoSyncRetry(browser);
   console.log('PASS: photo actions keep the newer live selection and flag an unconfirmed refresh');
+}
+
+// An empty current frame must be explainable and explicitly rechecked without navigation.
+async function runRemoteEmptyPhotoCheck(browser) {
+  await withFixture(browser, async ({ page, fixture }) => {
+    const remote = await page.context().newPage();
+    let photoWrites = 0;
+    remote.on('request', request => {
+      if (['POST', 'PATCH', 'DELETE'].includes(request.method())
+        && new URL(request.url()).pathname.startsWith('/api/photos')) photoWrites++;
+    });
+    try {
+      await remote.setViewportSize({ width: 320, height: 720 });
+      await remote.goto(fixture.url + '/?mode=remote');
+      await expect.poll(() => remote.evaluate(() => Boolean(window.__socket?.connected))).toBe(true);
+      await expect.poll(() => remote.evaluate(() => window.__state?.currentFrame?.primary?.url)).toBe('/fixtures/a.svg');
+      const region = remote.locator('.swipe-pad [role="status"]');
+      await expect(region).toHaveCount(1);
+      await expect(region).toHaveText('');
+      await remote.evaluate(() => { window.__emptyPhotoRegion = document.querySelector('.swipe-pad [role="status"]'); });
+      const navigationBefore = fixture.count('next-photo') + fixture.count('prev-photo');
+      const photos = fixture.state.photosList, collection = fixture.collections.Fixture;
+      fixture.state.activePhoto = null;
+      fixture.state.activeSecondPhoto = null;
+      fixture.state.photosList = [];
+      fixture.collections.Fixture = [];
+      fixture.broadcastStateSync();
+      await expect.poll(() => remote.evaluate(() => window.__state?.currentFrame?.primary)).toBeNull();
+      await expect(region).toHaveText('No current photo is available in this view. Photo controls appear when one is available.');
+      assert.equal(await remote.evaluate(() => window.__emptyPhotoRegion === document.querySelector('.swipe-pad [role="status"]')), true,
+        'the status region remains mounted when the photo disappears');
+      await remote.reload();
+      await expect.poll(() => remote.evaluate(() => window.__state?.currentFrame?.primary)).toBeNull();
+      await remote.evaluate(() => { window.__emptyPhotoRegion = document.querySelector('.swipe-pad [role="status"]'); });
+      const empty = remote.getByText('No current photo is available in this view. Photo controls appear when one is available.', { exact: true });
+      const check = remote.getByRole('button', { name: 'Check current photo', exact: true });
+      for (const width of [320, 375]) {
+        await remote.setViewportSize({ width, height: 720 });
+        await expect(empty).toBeVisible();
+        await expect(check).toBeVisible();
+        assert.ok(await remote.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
+          'the empty-photo controls fit the viewport');
+      }
+      await remote.evaluate(() => {
+        window.__emptyPhotoChecks = [];
+        window.__emptyPhotoUncorrelated = 0;
+        window.__emptyPhotoReplies = [];
+        window.__socket.onAnyOutgoing((event, token) => {
+          if (event === 'request-state-sync') window.__emptyPhotoChecks.push(token);
+        });
+        window.__socket.on('state-sync', (_snapshot, token) => {
+          window.__emptyPhotoReplies.push(token);
+          if (token == null) window.__emptyPhotoUncorrelated++;
+        });
+      });
+      fixture.holdTargetedSync(true);
+      await check.focus();
+      await check.press('Enter');
+      const pending = remote.getByRole('status').filter({ hasText: 'Waiting for the current photo update' });
+      await expect(pending).toBeVisible();
+      await expect(check).toHaveAttribute('aria-disabled', 'true');
+      await expect(check).toBeFocused();
+      fixture.sendUncorrelatedFull(await remote.evaluate(() => window.__socket.id));
+      await expect.poll(() => remote.evaluate(() => window.__emptyPhotoUncorrelated)).toBe(1);
+      await expect(pending).toBeVisible();
+      await remote.clock.runFor(1100);
+      await expect.poll(() => remote.evaluate(() => window.__emptyPhotoChecks.length)).toBe(1);
+      const token = await remote.evaluate(() => window.__emptyPhotoChecks[0]);
+      assert.ok(Number.isSafeInteger(token) && token > 0, 'the check uses the existing correlation owner');
+      fixture.sendCorrelatedFull(await remote.evaluate(() => window.__socket.id), token + 1);
+      await expect.poll(() => remote.evaluate(value => window.__emptyPhotoReplies.includes(value), token + 1)).toBe(true);
+      await expect(pending).toBeVisible();
+      await check.press('Enter');
+      assert.equal(await remote.evaluate(() => window.__emptyPhotoChecks.length), 1, 'a pending check is not repeated by activation');
+      fixture.holdTargetedSync(false);
+      await remote.getByRole('button', { name: 'Retry photo update', exact: true }).click();
+      await expect(pending).toHaveCount(0);
+      await expect(empty).toBeVisible();
+      assert.equal(await remote.evaluate(() => window.__emptyPhotoChecks.at(-1)), token, 'retry keeps the pending token');
+
+      fixture.state.photosList = photos;
+      fixture.collections.Fixture = collection;
+      fixture.state.activePhoto = photos[0];
+      fixture.refreshSnapshot();
+      await check.focus();
+      await check.press('Enter');
+      await remote.clock.runFor(1100);
+      await expect.poll(() => remote.evaluate(() => window.__state?.currentFrame?.primary?.url)).toBe('/fixtures/a.svg');
+      await expect(check).toBeFocused();
+      await expect(empty).toHaveCount(0);
+      assert.equal(await remote.evaluate(() => window.__emptyPhotoRegion === document.querySelector('.swipe-pad [role="status"]')), true,
+        'the status region remains mounted when a photo returns');
+      await remote.evaluate(() => window.__socket.disconnect());
+      await expect(check).toHaveAttribute('aria-disabled', 'true');
+      const checks = await remote.evaluate(() => window.__emptyPhotoChecks.length);
+      await check.press('Enter');
+      assert.equal(await remote.evaluate(() => window.__emptyPhotoChecks.length), checks, 'offline activation sends no check');
+      assert.equal(photoWrites, 0, 'checking the current photo sends no photo write');
+      assert.equal(fixture.count('next-photo') + fixture.count('prev-photo'), navigationBefore, 'checking does not navigate');
+    } finally {
+      fixture.holdTargetedSync(false);
+      await remote.close();
+    }
+  }, landscapePhotos().filter(item => !item.url.includes('broken')),
+  { observeActivePhoto: true, actualStateRoute: true, strictPhotoEdits: true });
+  console.log('PASS: empty remote frame offers a read-only current-photo check');
 }
 
 async function runManualPhotoSyncRetry(browser) {
@@ -20631,6 +20738,7 @@ async function main() {
     if (process.env.LUMINA_TEST_ONLY_INITIAL_REMOTE_CONNECTION === '1') { await runInitialRemoteConnectionRecovery(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_COLLECTION_STARTUP_WARNING === '1') { await runCollectionStartupWarning(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_LOCAL_REFERENCE_UNCERTAIN === '1') { await runLocalReferenceUncertainWarning(browser); return; }
+    if (process.env.LUMINA_TEST_ONLY_EMPTY_PHOTO === '1') { await runRemoteEmptyPhotoCheck(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_PHOTO_SYNC_RETRY === '1') { await runManualPhotoSyncRetry(browser); return; }
     if (process.env.LUMINA_TEST_ONLY_PHOTO_EDIT_REFRESH === '1') {
       await runPhotoEditRefreshOrdering(browser);
