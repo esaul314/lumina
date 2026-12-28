@@ -54,9 +54,12 @@ that compare local and Google aliases also require valid UTF-8. If an earlier sa
 was unconfirmed, an unavailable cache does not establish whether it landed;
 review before any explicit retry.
 Existing-only lookup remains available without the cache and never assigns a
-reference. This identity observation is non-deduplicating but does not use the
-8 MiB or duplicate-key gate used by ordinary edits. None of these checks
-contacts Google, proves identity or coordinates independent writers.
+reference. These non-deduplicating admission observations have no 8 MiB limit.
+They refuse repeated row identity keys (id, url, googleBaseUrl, baseUrl,
+mediaFile) and repeated mediaFile.baseUrl; unrelated duplicate metadata remains
+allowed. Unlike ordinary edits, they do not apply a whole-document duplicate-key
+gate. None of these checks contacts Google, proves identity or coordinates
+independent writers.
 
 ## Private notes
 
