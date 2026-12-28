@@ -548,6 +548,96 @@ test('assembled owner reviews, links and unlinks without changing notes or sourc
     assert.deepEqual(fs.readFileSync(cache),savedCache);assert.equal(providerCalls,0);
   });
 
+
+  await t.test('duplicate cache identity fields cannot authorize local actions',async t=>{
+    fs.mkdirSync(process.env.LUMINA_MANUAL_FEEDS_DIR,{mode:0o700,recursive:true});
+    const savedCache=fs.readFileSync(cache),savedCollections=fs.readFileSync(jsonPath);
+    const savedRuntime=structuredClone(app.curatedCollections.A);
+    const distinct='https://fixture.invalid/distinct';
+    const valid=JSON.stringify([{id:google.id,googleBaseUrl:distinct,googlePickerSessionId:'PRIVATE-SESSION'}]);
+    const ambiguous='[{"id":"'+google.id+'","googleBaseUrl":"'+sourceUrl+
+      '","googleBaseUrl":"'+distinct+'","googlePickerSessionId":"PRIVATE-SESSION"}]';
+    const restore=()=>{fs.writeFileSync(cache,savedCache);fs.writeFileSync(jsonPath,savedCollections);
+      app.curatedCollections.A=structuredClone(savedRuntime);};
+    const requestCuration=async(method,expected)=>{
+      const suffix=method==='GET'?'?url='+encodeURIComponent(sourceUrl)+'&recovery=true':'';
+      const response=await fetch(origin+'/api/admin/photo-curation'+suffix,{method,headers:{Origin:origin,
+        ...(method==='PATCH'?{'Content-Type':'application/json'}:{})},
+        ...(method==='PATCH'?{body:JSON.stringify({url:sourceUrl,capability:'curated-fields-v1',expected,patch:{isBroken:false}})}:{})});
+      return {status:response.status,body:await response.json()};
+    };
+    const manual=async(method,suffix,body)=>{
+      const response=await fetch(origin+'/api/admin/manual-feeds'+suffix,{method,headers:{Origin:origin,
+        ...(body===undefined?{}:{'Content-Type':'application/json'})},
+        ...(body===undefined?{}:{body:JSON.stringify(body)})});
+      return {status:response.status,body:await response.json()};
+    };
+    await t.test('recovery read and stale save refuse an ambiguous identity field',async()=>{
+      try{
+        const broken=JSON.parse(savedCollections);broken.feeds.A[0].isBroken=true;
+        fs.writeFileSync(jsonPath,JSON.stringify(broken));const before=fs.readFileSync(jsonPath);
+        app.curatedCollections.A=structuredClone(savedRuntime);app.curatedCollections.A[0].isBroken=true;
+        fs.writeFileSync(cache,valid);
+        const reviewed=await requestCuration('GET');assert.equal(reviewed.status,200);assert.equal(reviewed.body.editable,true);
+        fs.writeFileSync(cache,ambiguous);
+        const stale=await requestCuration('PATCH',reviewed.body.expected);
+        const unavailable=await requestCuration('GET');
+        assert.deepEqual({write:stale.status,read:unavailable.status,broken:app.curatedCollections.A[0].isBroken},
+          {write:500,read:500,broken:true});
+        assert.equal(stale.body.error,'Google photo cache unavailable.');
+        assert.doesNotMatch(JSON.stringify([stale.body,unavailable.body]),/PRIVATE-SESSION|fixture\.invalid/);
+        assert.deepEqual(fs.readFileSync(jsonPath),before);
+        assert.equal(fs.readFileSync(cache,'utf8'),ambiguous);
+      }finally{restore();}
+    });
+    await t.test('new reference preparation refuses ambiguity but existing-only lookup remains available',async()=>{
+      try{
+        const noRef=JSON.parse(savedCollections);delete noRef.feeds.A[0].localReferenceId;
+        fs.writeFileSync(jsonPath,JSON.stringify(noRef));const before=fs.readFileSync(jsonPath);
+        app.curatedCollections.A=structuredClone(savedRuntime);delete app.curatedCollections.A[0].localReferenceId;
+        fs.writeFileSync(cache,ambiguous);
+        const refused=await manual('POST','/prepare-local-selection',{scope:'local:A',url:sourceUrl});
+        assert.equal(refused.status,503);assert.deepEqual(fs.readFileSync(jsonPath),before);
+        assert.equal(app.curatedCollections.A[0].localReferenceId,undefined);
+        fs.writeFileSync(cache,valid);
+        const admitted=await manual('POST','/prepare-local-selection',{scope:'local:A',url:sourceUrl});
+        assert.equal(admitted.status,200);assert.equal(admitted.body.reference.source,'local');
+        assert.ok(admitted.body.reference.id);
+        assert.equal(JSON.parse(fs.readFileSync(jsonPath,'utf8')).feeds.A[0].localReferenceId,admitted.body.reference.id);
+        fs.writeFileSync(jsonPath,savedCollections);app.curatedCollections.A=structuredClone(savedRuntime);
+        fs.writeFileSync(cache,ambiguous);
+        const existing=await manual('POST','/prepare-local-selection',{scope:'local:A',url:sourceUrl,existingOnly:true});
+        assert.equal(existing.status,200);assert.deepEqual(existing.body.reference,local);
+        assert.equal(fs.readFileSync(cache,'utf8'),ambiguous);
+      }finally{restore();}
+    });
+    await t.test('a reviewed feed cannot be created after identity becomes ambiguous',async()=>{
+      let createdId;
+      try{
+        fs.writeFileSync(cache,valid);
+        const input={requestId:require('node:crypto').randomUUID(),name:'Duplicate identity fixture',members:[local]};
+        const preview=await manual('POST','/preview',input);
+        assert.equal(preview.status,200);assert.equal(preview.body.canCreate,true);
+        const before=(await manual('GET','')).body;
+        fs.writeFileSync(cache,ambiguous);
+        const created=await manual('POST','',{...input,expected:preview.body.revision});
+        if(created.status===201)createdId=created.body.id;
+        assert.equal(created.status,503);assert.equal(created.body.code,'owner-unavailable');
+        assert.deepEqual((await manual('GET','')).body,before);
+        assert.deepEqual(fs.readFileSync(jsonPath),savedCollections);
+      }finally{
+        fs.writeFileSync(cache,savedCache);
+        if(createdId){
+          const control=await manual('GET','/'+createdId+'/playback');
+          const removed=await manual('DELETE','/'+createdId,{expectedRevision:control.body.revision});
+          assert.equal(removed.status,200);
+        }
+        restore();
+      }
+    });
+    assert.equal(providerCalls,0);
+  });
+
   const codec=actualRequire('./config/collectionsCodec.js');
   const normalize=feeds=>Object.fromEntries(Object.entries(feeds).map(([pool,rows])=>[pool,app.tagPhotosWithKeywords(rows,pool==='Cosmic Space')]));
   const options={jsonPath,collections:app.curatedCollections,normalizeFeeds:normalize};

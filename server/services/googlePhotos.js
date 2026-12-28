@@ -12,7 +12,7 @@ const { isManualReference } = require('../domain/manualFeedIdentity.js');
 const { GOOGLE_IDENTITY_BASE_VETO, getPossibleGoogleProxyId, googleSourceKey } = require('../domain/googlePhotoProxy.js');
 const { GOOGLE_SOURCE_UNDO, REMOVE_REVIEWED_SOURCE_ROW, hasGoogleSourceUndo, sameGoogleSourceObservation, validStoredGoogleSource, associateReviewedGoogleSource, undoReviewedGoogleSource, keepReviewedGoogleSource } = require('../domain/googleSourceReview.js');
 const { readBoundedRegularFile } = require('../utils/readBoundedRegularFile.js');
-const { visit } = require('jsonc-parser');
+const { visit, createScanner, SyntaxKind, ScanError } = require('jsonc-parser');
 const { GENERATION_CAPABILITY, projectGooglePhotoCuration, decideGooglePhotoCuration } = require('../domain/photoCuration.js');
 const { getMutationGeneration, invalidateMutationGeneration } = require('../config/atomicFile.js');
 const {
@@ -2903,22 +2903,92 @@ function projectCachedIdentityRows(raw, { preserveMembership = false, includeSou
   return rows;
 }
 
+// Native JSON.parse owns syntax; only alias-significant property names are inspected.
+/** @type {Readonly<Record<string, number>>} */
+const ALIAS_IDENTITY_KEY_BITS = Object.freeze({id:1,url:2,googleBaseUrl:4,baseUrl:8,mediaFile:16});
+const MAX_ALIAS_KEY_SOURCE_LENGTH = 6 * 'googleBaseUrl'.length;
+/** @param {string} text @returns {boolean} */
+function hasDistinctAliasIdentityKeys(text) {
+  if (typeof createScanner !== 'function') return false;
+  const scanner = createScanner(text,true);
+  let depth=0, row=false, media=false, rowSeen=0, mediaSeen=false, rowKey='';
+  /** @param {number} position */
+  const skipWhitespace = position => {
+    let code=text.charCodeAt(position);
+    while (code===0x20 || code===0x09 || code===0x0a || code===0x0d) code=text.charCodeAt(++position);
+    return position;
+  };
+  /** @param {number} start */
+  const closingQuote = start => {
+    let end=text.indexOf('"',start+1);
+    while(end!==-1){
+      let previous=end-1;
+      while(previous>start && text.charCodeAt(previous)===0x5c)previous--;
+      if((end-previous-1)%2===0)return end;
+      end=text.indexOf('"',end+1);
+    }
+    return -1;
+  };
+  while(true){
+    const position=skipWhitespace(scanner.getPosition());
+    if(text.charCodeAt(position)===0x22){
+      // ponytail: skip already-validated opaque strings without decoding them.
+      const end=closingQuote(position);
+      if(end<0)return false;
+      if(text.charCodeAt(skipWhitespace(end+1))===0x3a){
+        if(row && depth===2){
+          rowKey=end-position-1<=MAX_ALIAS_KEY_SOURCE_LENGTH ? JSON.parse(text.slice(position,end+1)) : '';
+          if(Object.hasOwn(ALIAS_IDENTITY_KEY_BITS,rowKey)){
+            const bit=ALIAS_IDENTITY_KEY_BITS[rowKey];
+            if(rowSeen & bit)return false;
+            rowSeen|=bit;
+          }
+        }else if(media && depth===3 && end-position-1<=MAX_ALIAS_KEY_SOURCE_LENGTH
+          && JSON.parse(text.slice(position,end+1))==='baseUrl'){
+          if(mediaSeen)return false;
+          mediaSeen=true;
+        }
+      }
+      scanner.setPosition(end+1);
+      continue;
+    }
+    if(position!==scanner.getPosition())scanner.setPosition(position);
+    const token=scanner.scan();
+    if(scanner.getTokenError()!==ScanError.None)return false;
+    if(token===SyntaxKind.EOF)return position===text.length && scanner.getPosition()===text.length && depth===0;
+    if(scanner.getPosition()<=position)return false;
+    if(token===SyntaxKind.OpenBraceToken){
+      if(depth===1){row=true;rowSeen=0;rowKey='';}
+      else if(depth===2 && row && rowKey==='mediaFile'){media=true;mediaSeen=false;}
+      depth++;
+    }else if(token===SyntaxKind.OpenBracketToken){
+      depth++;
+    }else if(token===SyntaxKind.CloseBraceToken || token===SyntaxKind.CloseBracketToken){
+      if(depth===3 && media && token===SyntaxKind.CloseBraceToken)media=false;
+      if(depth===2 && row && token===SyntaxKind.CloseBraceToken)row=false;
+      if(--depth<0)return false;
+    }
+  }
+}
+
 /** Strict, non-deduplicating identity observation for explicit manual-feed
  * selection. Missing/unreadable cache, non-array input and unnormalizable rows
  * are errors; no repair write or provider request occurs. Duplicate IDs remain
  * for the caller to reject; an observed row is not proof of cached bytes.
  * Private note admission may request bounded, unambiguous raw JSON without
  * changing the existing observation used by other callers.
- * @param {{preserveMembership?: boolean, includeSourceAliases?: boolean, requireUnambiguousDocument?: boolean}} [options]
+ * @param {{preserveMembership?: boolean, includeSourceAliases?: boolean, requireUnambiguousDocument?: boolean, requireDistinctIdentityKeys?: boolean}} [options]
  */
 function getCachedMediaItemsForIdentity(options = {}) {
   if (!options.requireUnambiguousDocument) {
-    // ponytail: alias checks reject malformed UTF-8 instead of substituting characters.
-    if (options.includeSourceAliases) {
+    // ponytail: identity admission rejects malformed UTF-8 instead of substituting characters.
+    if (options.includeSourceAliases || options.requireDistinctIdentityKeys) {
       try {
         const bytes = fs.readFileSync(CACHE_PATH);
         const text = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(bytes);
-        return projectCachedIdentityRows(JSON.parse(text), options);
+        const rows = JSON.parse(text);
+        if (options.requireDistinctIdentityKeys && !hasDistinctAliasIdentityKeys(text)) throw new Error('Google photo cache unavailable.');
+        return projectCachedIdentityRows(rows, options);
       } catch {
         throw new Error('Google photo cache unavailable.');
       }

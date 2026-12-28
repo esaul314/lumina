@@ -4736,3 +4736,278 @@ test('alias-aware identity reads reject malformed UTF-8 without adding raw-docum
   assert.equal(f.io.filter(([operation])=>['writeFileSync','renameSync','unlinkSync'].includes(operation)).length,0);
   assert.equal(f.calls.length,0);
 });
+
+
+test('alias-aware identity reads reject duplicate source identity fields only',async t=>{
+  const f=fixture(t),options={includeSourceAliases:true,requireDistinctIdentityKeys:true};
+  const a='"https://fixture.invalid/a"',b='"https://fixture.invalid/b"';
+  const cases=[
+    {name:'id',first:'"A"',second:'"B"',prefix:''},
+    {name:'url',first:a,second:b,prefix:'"id":"OWNER",'},
+    {name:'googleBaseUrl',first:a,second:b,prefix:'"id":"OWNER",'},
+    {name:'baseUrl',first:a,second:b,prefix:'"id":"OWNER",'},
+    {name:'mediaFile',first:'{"baseUrl":'+a+'}',second:'{"baseUrl":'+b+'}',prefix:'"id":"OWNER",'}
+  ];
+  for(const {name,first,second,prefix} of cases)for(const [left,right] of [[first,second],[second,first]]) {
+    await t.test(name+' in either order',()=>{
+      const raw='[{'+prefix+JSON.stringify(name)+':'+left+','+JSON.stringify(name)+':'+right+'}]';
+      fs.writeFileSync(f.cache,raw);
+      assert.doesNotThrow(()=>f.getCachedMediaItemsForIdentity(),'non-alias reads keep their existing policy');
+      assert.doesNotThrow(()=>f.getCachedMediaItemsForIdentity({includeSourceAliases:true}),
+        'the default alias projection keeps its existing policy');
+      assert.throws(()=>f.getCachedMediaItemsForIdentity(options),/Google photo cache unavailable/);
+      assert.equal(fs.readFileSync(f.cache,'utf8'),raw);
+    });
+  }
+  const slash=String.fromCharCode(92);
+  const ambiguous=[
+    '[{"id":"OWNER","googleBaseUrl":'+a+',"googleBase'+slash+'u0055rl":'+b+'}]',
+    '[{"id":"OWNER","url":'+a+',"url":'+a+'}]',
+    '[{"id":null,"id":"OWNER"}]',
+    '[{"id":"OWNER","googleBaseUrl":17,"googleBaseUrl":'+a+'}]',
+    '[{"id":"OWNER","mediaFile":[],"mediaFile":{"baseUrl":'+a+'}}]',
+    '[{"id":"OWNER","mediaFile":{"baseUrl":'+a+',"baseUrl":'+b+'}}]',
+    '[{"id":"OWNER","mediaFile":{"baseUrl":'+a+',"base'+slash+'u0055rl":'+b+'}}]'
+  ];
+  for(const [index,raw] of ambiguous.entries())await t.test('escaped, repeated or overwritten field '+index,()=>{
+    fs.writeFileSync(f.cache,raw);
+    assert.throws(()=>f.getCachedMediaItemsForIdentity(options),/Google photo cache unavailable/);
+    assert.equal(fs.readFileSync(f.cache,'utf8'),raw);
+  });
+  await t.test('unrelated duplicates and separate rows remain accepted',()=>{
+    const raw='[{"id":"A","extra":{"url":"a","url":"b","x":1,"x":2},'+
+      '"items":[{"id":"inside","id":"inside-again"}]},{"id":"B"}]';
+    fs.writeFileSync(f.cache,raw);
+    assert.equal(f.getCachedMediaItemsForIdentity(options).length,2);
+    assert.equal(fs.readFileSync(f.cache,'utf8'),raw);
+  });
+  await t.test('deep opaque values remain accepted but cannot hide a later duplicate',()=>{
+    const nested='['.repeat(50000)+'0'+']'.repeat(50000);
+    const prefix='[{"id":"OWNER","extra":'+nested;
+    fs.writeFileSync(f.cache,prefix+'}]');
+    assert.equal(f.getCachedMediaItemsForIdentity(options).length,1);
+    fs.writeFileSync(f.cache,prefix+',"baseUrl":'+a+',"baseUrl":'+b+'}]');
+    assert.throws(()=>f.getCachedMediaItemsForIdentity(options),/Google photo cache unavailable/);
+  });
+  await t.test('large escaped opaque values retain size behavior and cannot hide a later duplicate',()=>{
+    const escaped=slash+'u0061',padding=escaped.repeat(Math.ceil((8*1024*1024)/escaped.length));
+    const prefix='[{"id":"OWNER","extra":"'+padding+'"';
+    fs.writeFileSync(f.cache,prefix+'}]');
+    assert.equal(f.getCachedMediaItemsForIdentity(options).length,1);
+    fs.writeFileSync(f.cache,prefix+',"url":'+a+',"url":'+b+'}]');
+    assert.throws(()=>f.getCachedMediaItemsForIdentity(options),/Google photo cache unavailable/);
+  });
+  await t.test('quoted values and backslash parity cannot hide a later duplicate',()=>{
+    for(let count=0;count<=20;count++){
+      const value='quoted'+slash.repeat(count)+'"tail';
+      const raw='[{"id":"OWNER","extra":'+JSON.stringify(value)+',"url":'+a+',"url":'+b+'}]';
+      fs.writeFileSync(f.cache,raw);
+      assert.throws(()=>f.getCachedMediaItemsForIdentity(options),/Google photo cache unavailable/);
+    }
+  });
+  assert.equal(f.calls.length,0);
+});
+
+
+test('alias-aware identity reads preserve unusual valid numbers and long unrelated keys',t=>{
+  const f=fixture(t),options={includeSourceAliases:true,requireDistinctIdentityKeys:true};
+  for(const number of ['1.0','-0','1e3','1e999']){
+    const prefix='[{"id":"OWNER",'+JSON.stringify('unrelated-'.repeat(80))+':'+number;
+    fs.writeFileSync(f.cache,prefix+'}]');
+    assert.equal(f.getCachedMediaItemsForIdentity(options).length,1,number+' remains accepted');
+    fs.writeFileSync(f.cache,prefix+',"url":"https://fixture.invalid/a","url":"https://fixture.invalid/b"}]');
+    assert.throws(()=>f.getCachedMediaItemsForIdentity(options),/Google photo cache unavailable/);
+  }
+  assert.equal(f.calls.length,0);
+  assert.equal(f.io.filter(([op])=>['writeFileSync','renameSync','unlinkSync'].includes(op)).length,0);
+});
+
+test('alias-aware identity reads skip opaque strings and whitespace in the scanner',t=>{
+  const original="const { visit, createScanner, SyntaxKind, ScanError } = require('jsonc-parser');";
+  const replacement=[
+    "const { visit, createScanner: makeScanner, SyntaxKind, ScanError } = require('jsonc-parser');",
+    'const createScanner=(text,ignoreTrivia)=>{',
+    '  const scanner=makeScanner(text,ignoreTrivia),scan=scanner.scan;',
+    '  scanner.scan=()=>{',
+    '    const code=text.charCodeAt(scanner.getPosition());',
+    "    if(code===34||code===32||code===9||code===10||code===13)throw new Error('scanner decoded opaque content');",
+    '    return scan.call(scanner);',
+    '  };',
+    '  return scanner;',
+    '};'
+  ].join('\n');
+  assert.ok(source.includes(original));
+  const f=fixture(t,{serviceSource:source.replace(original,replacement)});
+  const options={includeSourceAliases:true,requireDistinctIdentityKeys:true};
+  const value='escaped "\\\\ path '.repeat(10000);
+  const prefix='[\n { "id" : "OWNER", "extra" : '+JSON.stringify(value);
+  fs.writeFileSync(f.cache,prefix+' } \n]');
+  assert.equal(f.getCachedMediaItemsForIdentity(options).length,1);
+  fs.writeFileSync(f.cache,prefix+', "url":"a", "url":"b" } ]');
+  assert.throws(()=>f.getCachedMediaItemsForIdentity(options),/Google photo cache unavailable/);
+  assert.equal(f.calls.length,0);
+});
+
+test('alias-aware identity reads fail closed when the scanner is unavailable',t=>{
+  const original="const { visit, createScanner, SyntaxKind, ScanError } = require('jsonc-parser');";
+  const replacement="const { visit, SyntaxKind, ScanError } = require('jsonc-parser'); const createScanner=undefined;";
+  assert.ok(source.includes(original));
+  const f=fixture(t,{serviceSource:source.replace(original,replacement)});
+  fs.writeFileSync(f.cache,'[{"id":"OWNER","googleBaseUrl":"https://fixture.invalid/a"}]');
+  assert.equal(f.getCachedMediaItemsForIdentity({includeSourceAliases:true}).length,1);
+  assert.throws(()=>f.getCachedMediaItemsForIdentity({includeSourceAliases:true,requireDistinctIdentityKeys:true}),
+    error=>error.message==='Google photo cache unavailable.');
+  assert.equal(f.calls.length,0);
+});
+
+test('alias-aware identity reads match an independent JSON tree oracle',t=>{
+  const {parseTree}=require('jsonc-parser');
+  const exposed=source.replace('module.exports = {','module.exports = { hasDistinctAliasIdentityKeys,');
+  assert.notEqual(exposed,source);
+  const f=fixture(t,{serviceSource:exposed});
+  const protectedKeys=new Set(['id','url','googleBaseUrl','baseUrl','mediaFile']);
+  const distinct=raw=>{
+    const errors=[],tree=parseTree(raw,errors);
+    assert.deepEqual(errors,[]);
+    if(tree?.type!=='array')return true;
+    return tree.children.every(row=>{
+      if(row.type!=='object')return true;
+      const keys=new Set();
+      return row.children.every(property=>{
+        const [key,value]=property.children;
+        if(protectedKeys.has(key.value)){
+          if(keys.has(key.value))return false;
+          keys.add(key.value);
+        }
+        if(key.value!=='mediaFile'||value.type!=='object')return true;
+        let seen=false;
+        return value.children.every(inner=>{
+          if(inner.children[0].value!=='baseUrl')return true;
+          if(seen)return false;
+          seen=true;
+          return true;
+        });
+      });
+    });
+  };
+  let state=0x36de2711;
+  const random=limit=>{state=(Math.imul(state,1664525)+1013904223)>>>0;return Math.floor(state/0x100000000*limit);};
+  const key=name=>'"'+[...name].map(char=>random(3)===0
+    ?'\\u'+char.charCodeAt(0).toString(16).padStart(4,'0'):char).join('')+'"';
+  const values=['null','true','false','0','-0','1.0','1e3',JSON.stringify('text "quoted" \\ path'),
+    '{"url":"nested","url":"not-direct","inner":{"baseUrl":1,"baseUrl":2}}',
+    '[{"id":1,"id":2},{"mediaFile":{"baseUrl":1,"baseUrl":2}}]'];
+  const media=()=>{
+    const properties=[],names=['baseUrl','baseUrl','extra','other'];
+    for(let count=random(5);count>0;count--)properties.push(key(names[random(names.length)])+':'+values[random(values.length)]);
+    return '{'+properties.join(',')+'}';
+  };
+  const names=['id','url','googleBaseUrl','baseUrl','mediaFile','extra','longUnrelatedKey','metadata'];
+  const nonObjects=values.filter(value=>!value.startsWith('{'));
+  let accepted=0,rejected=0,objectMedia=0,otherMedia=0;
+  for(let example=0;example<2000;example++){
+    const rows=[];
+    for(let count=1+random(4);count>0;count--){
+      const properties=[];
+      for(let fields=random(9);fields>0;fields--){
+        const name=names[random(names.length)],encodedKey=key(name);
+        let value;
+        if(name==='mediaFile'){
+          const object=random(2)===0;
+          value=object?media():nonObjects[random(nonObjects.length)];
+          object?objectMedia++:otherMedia++;
+        }else value=values[random(values.length)];
+        properties.push(encodedKey+':'+value);
+      }
+      rows.push('{'+properties.join(',')+'}');
+    }
+    const raw='['+rows.join(',')+']';
+    JSON.parse(raw);
+    const expected=distinct(raw);
+    assert.equal(f.hasDistinctAliasIdentityKeys(raw),expected,'synthetic example '+example);
+    expected?accepted++:rejected++;
+  }
+  assert.ok(accepted>0&&rejected>0,'the oracle exercises both outcomes');
+  assert.ok(objectMedia>0&&otherMedia>0,'the corpus contains object and non-object mediaFile values');
+  assert.equal(f.calls.length,0);
+});
+
+test('alias-aware identity reads fail closed when scanner enums are unavailable',t=>{
+  const original="const { visit, createScanner, SyntaxKind, ScanError } = require('jsonc-parser');";
+  assert.ok(source.includes(original));
+  for(const name of ['SyntaxKind','ScanError']){
+    const names=['visit','createScanner','SyntaxKind','ScanError'].filter(item=>item!==name);
+    const replacement=`const { ${names.join(', ')} } = require('jsonc-parser'); const ${name}=undefined;`;
+    const f=fixture(t,{serviceSource:source.replace(original,replacement)});
+    fs.writeFileSync(f.cache,'[{"id":"OWNER","googleBaseUrl":"https://fixture.invalid/a"}]');
+    assert.equal(f.getCachedMediaItemsForIdentity({includeSourceAliases:true}).length,1);
+    assert.throws(()=>f.getCachedMediaItemsForIdentity({includeSourceAliases:true,requireDistinctIdentityKeys:true}),
+      error=>error.message==='Google photo cache unavailable.',name+' fails closed');
+    assert.equal(f.calls.length,0);
+  }
+});
+
+test('alias-aware identity reads reject premature or erroneous scanner EOF',async t=>{
+  const original="const { visit, createScanner, SyntaxKind, ScanError } = require('jsonc-parser');";
+  const prefix="const { visit, createScanner: makeScanner, SyntaxKind, ScanError } = require('jsonc-parser');";
+  const failures=[
+    'const createScanner=(text,skip)=>{const scanner=makeScanner(text,skip);scanner.scan=()=>SyntaxKind.EOF;return scanner;};',
+    'const createScanner=(text,skip)=>{const scanner=makeScanner(text,skip),scan=scanner.scan;'+
+      'scanner.scan=()=>{const token=scan.call(scanner);if(token===SyntaxKind.EOF)scanner.getTokenError=()=>1;return token;};return scanner;};'
+  ];
+  assert.ok(source.includes(original));
+  for(const [index,failure] of failures.entries())await t.test(index===0?'premature EOF':'error at EOF',child=>{
+    const f=fixture(child,{serviceSource:source.replace(original,prefix+'\n'+failure)});
+    for(const raw of ['[{"id":"OWNER"}]','[{"id":"OWNER","id":"OTHER"}]']){
+      fs.writeFileSync(f.cache,raw);
+      assert.equal(f.getCachedMediaItemsForIdentity({includeSourceAliases:true}).length,1);
+      assert.throws(()=>f.getCachedMediaItemsForIdentity({includeSourceAliases:true,requireDistinctIdentityKeys:true}),
+        error=>error.message==='Google photo cache unavailable.');
+      assert.equal(fs.readFileSync(f.cache,'utf8'),raw);
+    }
+    assert.equal(f.calls.length,0);
+  });
+});
+
+test('alias-aware identity reads accept opaque quote parity and fully escaped unique keys',t=>{
+  const f=fixture(t),options={includeSourceAliases:true,requireDistinctIdentityKeys:true};
+  for(let count=0;count<=20;count++)for(const suffix of ['', '"quoted']){
+    const value='tail'+'\\'.repeat(count)+suffix;
+    const prefix='[{"id":"OWNER","extra":'+JSON.stringify(value)+',"url":"https://fixture.invalid/a"';
+    fs.writeFileSync(f.cache,prefix+'}]');
+    assert.equal(f.getCachedMediaItemsForIdentity(options).length,1);
+    fs.writeFileSync(f.cache,prefix+',"url":"https://fixture.invalid/b"}]');
+    assert.throws(()=>f.getCachedMediaItemsForIdentity(options),/Google photo cache unavailable/);
+  }
+  const escaped=[...'googleBaseUrl'].map(char=>'\\u'+char.charCodeAt(0).toString(16).padStart(4,'0')).join('');
+  assert.equal(escaped.length,6*'googleBaseUrl'.length);
+  const prefix='[{"id":"OWNER","'+escaped+'":"https://fixture.invalid/a"';
+  fs.writeFileSync(f.cache,prefix+'}]');
+  assert.equal(f.getCachedMediaItemsForIdentity(options).length,1);
+  fs.writeFileSync(f.cache,prefix+',"googleBaseUrl":"https://fixture.invalid/b"}]');
+  assert.throws(()=>f.getCachedMediaItemsForIdentity(options),/Google photo cache unavailable/);
+  assert.equal(f.calls.length,0);
+});
+
+test('alias-aware identity reads ignore nested duplicate fields in non-object mediaFile values',t=>{
+  const exposed=source.replace('module.exports = {','module.exports = { hasDistinctAliasIdentityKeys,');
+  assert.notEqual(exposed,source);
+  const f=fixture(t,{serviceSource:exposed});
+  for(const value of ['null','true','7','"media"','[{"baseUrl":"a","baseUrl":"b"}]']){
+    const raw='[{"id":"OWNER","mediaFile":'+value+'}]';
+    JSON.parse(raw);
+    assert.equal(f.hasDistinctAliasIdentityKeys(raw),true);
+    assert.equal(f.hasDistinctAliasIdentityKeys(raw.slice(0,-2)+',"mediaFile":null}]'),false);
+  }
+  assert.equal(f.calls.length,0);
+});
+
+test('alias-aware identity admission rejects malformed UTF-8 with the distinct-key flag',t=>{
+  const f=fixture(t),options={includeSourceAliases:true,requireDistinctIdentityKeys:true};
+  const raw=Buffer.concat([Buffer.from('[{"id":"OWNER","googleBaseUrl":"https://fixture.invalid/'),
+    Buffer.from([0xff]),Buffer.from('"}]')]);
+  fs.writeFileSync(f.cache,raw);
+  assert.throws(()=>f.getCachedMediaItemsForIdentity(options),error=>error.message==='Google photo cache unavailable.');
+  assert.deepEqual(fs.readFileSync(f.cache),raw);
+  assert.equal(f.calls.length,0);
+});
