@@ -281,3 +281,15 @@ test('complete snapshots reject unnormalizable category observations', async () 
   ];
   for (const observation of observations) assert.equal(readCompleteSnapshot(observation), null);
 });
+
+test('a matching photo patch still produces a fresh view for receipt guards', async () => {
+  const { patchPhotoInSnapshot, snapshotHasPhotoPatch } = await import('./src/state/frameSelectors.js');
+  const { photo, snapshot } = incoherentFrameFixture();
+  const before = structuredClone(snapshot);
+  assert.equal(snapshotHasPhotoPatch(snapshot, photo.url, { rating: 8 }), true, 'fixture already matches the patch');
+  const next = patchPhotoInSnapshot(snapshot, photo.url, { rating: 8 });
+  assert.notStrictEqual(next, snapshot);
+  assert.equal(snapshotHasPhotoPatch(next, photo.url, { rating: 8 }), true);
+  assert.equal(next.fallbackConsentRevision, snapshot.fallbackConsentRevision);
+  assert.deepEqual(snapshot, before, 'matching patches do not mutate the original view');
+});
