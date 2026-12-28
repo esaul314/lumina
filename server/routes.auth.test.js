@@ -2602,3 +2602,111 @@ test('private notes projection route requires explicit same-origin review and le
     assert.equal(fs.readFileSync(jsonPath,'utf8'),raw,'review never writes saved data');
   },{realAccessBoundary:true,readSavedPhotoNotes});
 });
+
+test('reviewed source association preserves linked feed and note custody', {timeout:20000}, async t => {
+  const {randomUUID} = require('node:crypto');
+  const {DatabaseSync} = require('node:sqlite');
+  const {initializeManualFeedStore} = require('./services/manualFeedStore.js');
+  const {createPhotoLinksStore,createPhotoLinksService} = require('./services/photoLinks.js');
+  const {inspectPhotoLinkSources} = require('./domain/photoLinks.js');
+  const {createPhotoCommentStore} = require('./services/photoComments.js');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lumina-linked-review-'));
+  let db;
+  t.after(()=>{db?.close();fs.rmSync(dir,{recursive:true,force:true});});
+  const cache=path.join(dir,'google.json'), jsonPath=path.join(dir,'collections.json');
+  const media=path.join(dir,'google_photos_media'), image=Buffer.from('old-image');
+  fs.mkdirSync(media);
+  let providerCalls=0, downloads=0;
+  const {service}=syntheticGoogleExchange(async()=>{providerCalls++;assert.fail('unexpected provider call');},
+    undefined,undefined,fs,cache,{NODE_ENV:'isolated-review-fixture',LUMINA_MANUAL_FEEDS_DIR:dir});
+  const local={source:'local',id:'00000000-0000-4000-8000-000000000101'};
+  const google={source:'google',id:fixtureReviewItem.id}, localUrl='https://fixture.invalid/local.jpg';
+  const googleUrl=service.buildGooglePhotoProxyUrl(google.id);
+  const old={id:google.id,source:'google_photos',url:googleUrl,googleBaseUrl:'https://lh3.googleusercontent.com/old',
+    googlePickerSessionId:'old-session',googleBaseUrlFetchedAt:1,rating:7,custom:{keep:true}};
+  const collections={A:[{url:localUrl,title:'Local fixture',rating:6,localReferenceId:local.id}]};
+  fs.writeFileSync(cache,JSON.stringify([old]));
+  fs.writeFileSync(path.join(media,google.id+'.jpg'),image);
+  const owners=()=>({local:{status:'available',collections},
+    google:{status:'available',items:service.getCachedMediaItemsForIdentity({
+      requireUnambiguousDocument:true,preserveMembership:true,includeSourceAliases:true})}});
+  const observed=inspectPhotoLinkSources(local,google,owners());
+  assert.ok(observed,'the initial source pair is observable');
+  const edge={id:randomUUID(),local,google,sourcePairFingerprint:observed.observation.sourcePairFingerprint};
+  const linkDocument={version:1,revision:randomUUID(),links:[edge]};
+  fs.writeFileSync(jsonPath,JSON.stringify({feeds:collections,
+    privatePhotoComments:{version:1,entries:{['url:'+localUrl]:'LOCAL-NOTE',['google:'+google.id]:'GOOGLE-NOTE'}},
+    privateObservationLinks:linkDocument}));
+  const comments=createPhotoCommentStore({jsonPath}), linkStore=createPhotoLinksStore({jsonPath});
+  const links=createPhotoLinksService({store:linkStore,observeOwners:owners,confirmLocalCollection:()=>true});
+  db=new DatabaseSync(':memory:');
+  const feedStore=initializeManualFeedStore(db);
+  const feeds=[
+    feedStore.create({requestId:randomUUID(),name:'First fixture',members:[local,google]},()=>true),
+    feedStore.create({requestId:randomUUID(),name:'Second fixture',members:[google,local]},()=>true)
+  ];
+  const savedFeeds=feeds.map(feed=>feedStore.read(feed.id));
+  const before=fs.readFileSync(jsonPath), beforeLinks=linkStore.read();
+  const changes=db.prepare('SELECT total_changes() AS count').get().count;
+  const checkCustody=status=>{
+    assert.equal(links.status(edge.id).status,status);
+    assert.deepEqual(linkStore.read(),beforeLinks);
+    assert.deepEqual(feeds.map(feed=>feedStore.read(feed.id)),savedFeeds);
+    assert.equal(db.prepare('SELECT total_changes() AS count').get().count,changes);
+    assert.equal(comments.read({url:localUrl}).comment,'LOCAL-NOTE');
+    assert.equal(comments.read({url:googleUrl}).comment,'GOOGLE-NOTE');
+    assert.equal(JSON.parse(fs.readFileSync(jsonPath,'utf8')).feeds.A[0].rating,6);
+    assert.equal(JSON.parse(fs.readFileSync(cache,'utf8'))[0].rating,7);
+    assert.deepEqual(fs.readFileSync(jsonPath),before);
+    assert.deepEqual(fs.readFileSync(path.join(media,google.id+'.jpg')),image);
+  };
+  checkCustody('observed');
+  await withReviewAuthServer(async f=>{
+    const client=f.connect();
+    assert.equal((await client.startReview(recoveryRequest)).ok,true);
+    const preview=await client.previewReview(recoveryRequest,0);
+    assert.equal(preview.ok,true);
+    assert.doesNotMatch(JSON.stringify(preview),/LOCAL-NOTE|GOOGLE-NOTE|old-session/);
+    assert.equal(preview.legacy.commentPresent,true);
+    const reviewNoteUrl='/api/google-photos/media/'+encodeURIComponent(google.id);
+    const noteReads=()=>f.calls.reviewComments.filter(photo=>photo.url===reviewNoteUrl).length;
+    const previewNoteReads=noteReads();
+    assert.ok(previewNoteReads>0,'preview reads the selected note');
+    assert.deepEqual(preview.legacy.memberships.map(item=>item.name+':'+item.position).sort(),
+      ['First fixture:2','Second fixture:1']);
+    const saved=await client.confirmExisting(recoveryRequest,0,false);
+    assert.deepEqual(saved,{ok:true,localStatus:'existing',undoAvailable:true});
+    assert.ok(noteReads()>previewNoteReads,'confirmation rechecks the selected note');
+    assert.equal(f.calls.reviewAssociations.length,1);
+    const associated=JSON.parse(fs.readFileSync(cache,'utf8'))[0];
+    assert.equal(associated.googlePickerSessionId,'picker-session');
+    assert.equal(associated.googleBaseUrl,fixtureReviewItem.mediaFile.baseUrl);
+    const changed=inspectPhotoLinkSources(local,google,owners());
+    assert.ok(changed,'the changed source remains resolvable');
+    assert.notEqual(changed.observation.sourcePairFingerprint,edge.sourcePairFingerprint,'changed source must have a different fingerprint');
+    checkCustody('needs-review');
+    assert.deepEqual(links.reviewSaved(edge.id,beforeLinks.revision),{status:'source-changed'});
+    const pending=service.getPendingSourceReview(google.id);
+    assert.equal(pending.pending,true);
+    const response=await f.request('/api/admin/google-photos/review-resolve',
+      {Origin:f.origin,'Content-Type':'application/json'},'POST',
+      {url:googleUrl,choice:'undo',revision:pending.revision});
+    assert.equal(response.status,200);assert.equal(JSON.parse(response.body).ok,true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(cache,'utf8')),[old]);
+    assert.equal(service.getPendingSourceReview(google.id).pending,false);
+    checkCustody('observed');
+    await client.cancelReview(recoveryRequest);
+  },{
+    referenceInventory:callback=>feedStore.withReferenceInventory(callback),
+    reviewComment:photo=>comments.readForReview(photo),reviewKeys:()=>comments.reviewKeys(),
+    reviewGoogle:id=>service.observeGoogleReviewOwners(id),
+    reviewAssociate:(...args)=>service.associateReviewedExistingMediaItem(...args),
+    reviewPending:id=>service.getPendingSourceReview(id),
+    reviewResolve:(...args)=>service.resolvePendingSourceReview(...args),
+    reviewLocalPreview:async()=>image,
+    reviewPreview:async(_session,index)=>({index,total:1,preview:Buffer.from('new-image-preview'),item:fixtureReviewItem}),
+    reviewDownload:async()=>{downloads++;},
+    reviewLocalIds:()=>new Set()
+  });
+  assert.equal(providerCalls,0);assert.equal(downloads,0);
+});
