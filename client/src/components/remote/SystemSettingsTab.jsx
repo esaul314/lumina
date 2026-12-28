@@ -857,35 +857,27 @@ function GeneralSettingsTab({
         </p>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
           <div>
-            <label style={{ display: 'block', fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)', marginBottom: '4px' }}>USEAPI.NET BEARER TOKEN</label>
+            <label htmlFor="useapi-token" style={{ display: 'block', fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)', marginBottom: '4px' }}>USEAPI.NET BEARER TOKEN</label>
             <input 
-              type="password" 
+              id="useapi-token" className="credential-draft-input" type="password"
               placeholder={state.hasUseApiToken ? '••••••••••••••••••••' : 'Enter UseAPI.net Token'} 
               value={useapiToken}
               onChange={(e) => setUseapiToken(e.target.value)}
               style={{ width: '100%', padding: '10px', background: 'rgba(0,0,0,0.4)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', color: '#fff', fontSize: '0.85rem', outline: 'none' }} 
             />
           </div>
-          {useapiStatus === 'success' && (
-            <div style={{ color: '#10b981', fontSize: '0.8rem', textAlign: 'center', fontWeight: 500 }}>
-              ✓ Token saved and loaded successfully!
-            </div>
-          )}
-          {useapiStatus === 'error' && (
-            <div style={{ color: '#ef4444', fontSize: '0.8rem', textAlign: 'center', fontWeight: 500 }}>
-              ✗ Token save not confirmed; it may have been saved. Your entry is kept. Inspect the server before retrying.
-            </div>
-          )}
+          <div id="useapi-save-status" role="status" aria-live="polite" style={{ color: useapiStatus === 'error' ? '#ef4444' : '#10b981', fontSize: '0.8rem', textAlign: 'center', fontWeight: 500, position: useapiStatus === 'idle' ? 'absolute' : 'static' }}>
+            {useapiStatus === 'saving' && 'Saving token…'}
+            {useapiStatus === 'success' && '✓ Token saved and loaded successfully!'}
+            {useapiStatus === 'success-draft' && '✓ Earlier submission confirmed. Your latest edits were not submitted.'}
+            {useapiStatus === 'error' && '✗ Token save not confirmed; it may have been saved. Your current entry is kept. Retrying may replace a newer value.'}
+          </div>
           <button 
-            onClick={async () => {
-              if (!useapiToken.trim()) {
-                alert('Please enter a valid token.');
-                return;
-              }
-              await handleSaveUseapiToken();
-            }}
-            className="remote-btn" 
-            style={{ background: 'rgba(255, 255, 255, 0.05)', borderColor: 'rgba(255, 255, 255, 0.1)', fontSize: '0.85rem' }}
+            aria-disabled={useapiStatus === 'saving'}
+            aria-describedby={useapiStatus === 'saving' ? 'useapi-save-status' : undefined}
+            onClick={handleSaveUseapiToken}
+            className="remote-btn credential-draft-save"
+            style={{ background: 'rgba(255, 255, 255, 0.05)', borderColor: 'rgba(255, 255, 255, 0.1)', fontSize: '0.85rem', opacity: useapiStatus === 'saving' ? 0.6 : 1, cursor: useapiStatus === 'saving' ? 'not-allowed' : 'pointer' }}
           >
             Update Midjourney Token
           </button>
@@ -913,35 +905,27 @@ function GeneralSettingsTab({
         </p>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
           <div>
-            <label style={{ display: 'block', fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)', marginBottom: '4px' }}>TUMBLR API KEY</label>
+            <label htmlFor="tumblr-api-key" style={{ display: 'block', fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)', marginBottom: '4px' }}>TUMBLR API KEY</label>
             <input
-              type="password"
+              id="tumblr-api-key" className="credential-draft-input" type="password"
               placeholder={state.hasTumblrApiKey ? '••••••••••••••••••••' : 'Enter Tumblr API Key'}
               value={tumblrApiKey}
               onChange={(e) => setTumblrApiKey(e.target.value)}
               style={{ width: '100%', padding: '10px', background: 'rgba(0,0,0,0.4)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', color: '#fff', fontSize: '0.85rem', outline: 'none' }}
             />
           </div>
-          {tumblrApiStatus === 'success' && (
-            <div style={{ color: '#10b981', fontSize: '0.8rem', textAlign: 'center', fontWeight: 500 }}>
-              ✓ Tumblr API key saved to `.env`.
-            </div>
-          )}
-          {tumblrApiStatus === 'error' && (
-            <div style={{ color: '#ef4444', fontSize: '0.8rem', textAlign: 'center', fontWeight: 500 }}>
-              ✗ Tumblr key save not confirmed; it may have been saved. Your entry is kept. Inspect the server before retrying.
-            </div>
-          )}
+          <div id="tumblr-save-status" role="status" aria-live="polite" style={{ color: tumblrApiStatus === 'error' ? '#ef4444' : '#10b981', fontSize: '0.8rem', textAlign: 'center', fontWeight: 500, position: tumblrApiStatus === 'idle' ? 'absolute' : 'static' }}>
+            {tumblrApiStatus === 'saving' && 'Saving Tumblr key…'}
+            {tumblrApiStatus === 'success' && '✓ Tumblr API key saved to `.env`.'}
+            {tumblrApiStatus === 'success-draft' && '✓ Earlier submission confirmed. Your latest edits were not submitted.'}
+            {tumblrApiStatus === 'error' && '✗ Tumblr key save not confirmed; it may have been saved. Your current entry is kept. Retrying may replace a newer value.'}
+          </div>
           <button
-            onClick={async () => {
-              if (!tumblrApiKey.trim()) {
-                alert('Please enter a valid Tumblr API key.');
-                return;
-              }
-              await handleSaveTumblrApiKey();
-            }}
-            className="remote-btn"
-            style={{ background: 'rgba(255, 255, 255, 0.05)', borderColor: 'rgba(255, 255, 255, 0.1)', fontSize: '0.85rem' }}
+            aria-disabled={tumblrApiStatus === 'saving'}
+            aria-describedby={tumblrApiStatus === 'saving' ? 'tumblr-save-status' : undefined}
+            onClick={handleSaveTumblrApiKey}
+            className="remote-btn credential-draft-save"
+            style={{ background: 'rgba(255, 255, 255, 0.05)', borderColor: 'rgba(255, 255, 255, 0.1)', fontSize: '0.85rem', opacity: tumblrApiStatus === 'saving' ? 0.6 : 1, cursor: tumblrApiStatus === 'saving' ? 'not-allowed' : 'pointer' }}
           >
             Update Tumblr API Key
           </button>

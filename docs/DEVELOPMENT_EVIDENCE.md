@@ -348,6 +348,18 @@ The synthetic `LUMINA_TEST_ONLY_CREDENTIAL_REDIRECT=1 node test_slideshow.js`
 journey covers fictional 307/308 responses, retained entries and explicit retry;
 it does not contact a provider or establish a real incident.
 
+UseAPI and Tumblr keep later edits when an earlier save is confirmed; those
+edits are not automatically submitted. While one Remote instance is mounted,
+each field allows one pending client attempt at a time. A 15-second active-time
+deadline stops the client waiting; it does not cancel or undo a server write.
+Retrying can replace a newer value; the connected badge only indicates that a
+credential is configured, not which value was saved. Drafts survive switching
+Remote tabs, but leaving Remote or refreshing can discard them, and a new Remote
+instance can submit while an earlier write is still resolving. The synthetic
+`LUMINA_TEST_ONLY_CREDENTIAL_DRAFT=1 node test_slideshow.js` journey covers
+delayed responses, concurrent activation, tab navigation and fictional entries;
+it is not a real-provider or physical-device test.
+
 ## Current-photo edit guard
 
 Direct Control sends the observed slideshow revision and frame side with crop,

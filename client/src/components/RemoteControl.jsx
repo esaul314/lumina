@@ -312,12 +312,27 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
 
   const [useapiToken, setUseapiToken] = useState('');
   const [tumblrApiKey, setTumblrApiKey] = useState('');
+  const credentialRequests = useRef({
+    useapi: { revision: 0, pending: false, draft: '', resetTimer: null },
+    tumblr: { revision: 0, pending: false, draft: '', resetTimer: null }
+  });
+  const credentialOwnerMounted = useRef(true);
+  useEffect(() => {
+    credentialOwnerMounted.current = true;
+    return () => {
+      credentialOwnerMounted.current = false;
+      Object.values(credentialRequests.current).forEach(request => {
+        clearTimeout(request.resetTimer);
+        request.resetTimer = null;
+      });
+    };
+  }, []);
   const [recrawl, setRecrawl] = useState(createRecrawlFeedback);
   const recrawlRequestRef = useRef(null);
   useEffect(() => () => { recrawlRequestRef.current = null; }, []);
   const [visionAnalysisStatus, setVisionAnalysisStatus] = useState('idle'); // idle, loading, success, error
-  const [useapiStatus, setUseapiStatus] = useState('idle'); // idle, success, error
-  const [tumblrApiStatus, setTumblrApiStatus] = useState('idle'); // idle, success, error
+  const [useapiStatus, setUseapiStatus] = useState('idle'); // idle, saving, success, success-draft, error
+  const [tumblrApiStatus, setTumblrApiStatus] = useState('idle'); // idle, saving, success, success-draft, error
   const [visionAnalysisCount, setVisionAnalysisCount] = useState(0);
   const [visionAnalysisMessage, setVisionAnalysisMessage] = useState('');
   const visionResetTimer = useRef(null);
@@ -336,8 +351,12 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
       visionResetTimer.current = null;
     }, 4000);
   };
-  const scheduleTokenStatusReset = (setStatus) => {
-    setTimeout(() => setStatus(status => status === 'success' ? 'idle' : status), 4000);
+  const scheduleTokenStatusReset = (request, setStatus) => {
+    clearTimeout(request.resetTimer);
+    request.resetTimer = setTimeout(() => {
+      request.resetTimer = null;
+      if (credentialOwnerMounted.current) setStatus(status => status === 'success' ? 'idle' : status);
+    }, 4000);
   };
 
   useEffect(() => {
@@ -525,31 +544,59 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
     if (update.reset) scheduleVisionReset();
   };
 
-  const handleSaveUseapiToken = async () => {
-    setUseapiStatus('idle');
-    const result = await actions.saveUseapiToken(useapiToken.trim(), state);
-    if (result.success) {
-      setUseapiStatus('success');
-      setUseapiToken('');
-    } else {
-      setUseapiStatus('error');
-    }
-
-    if (result.success) scheduleTokenStatusReset(setUseapiStatus);
+  const editCredential = (kind, setValue, setStatus) => value => {
+    const request = credentialRequests.current[kind];
+    request.revision += 1;
+    request.draft = value;
+    clearTimeout(request.resetTimer);
+    request.resetTimer = null;
+    setValue(value);
+    setStatus(status => status === 'success' ? 'success-draft' : status);
   };
 
-  const handleSaveTumblrApiKey = async () => {
-    setTumblrApiStatus('idle');
-    const result = await actions.saveTumblrApiKey(tumblrApiKey.trim(), state);
-    if (result.success) {
-      setTumblrApiStatus('success');
-      setTumblrApiKey('');
-    } else {
-      setTumblrApiStatus('error');
+  const saveCredential = async ({ kind, save, setValue, setStatus, invalidMessage }) => {
+    const request = credentialRequests.current[kind];
+    if (request.pending) return;
+    const value = request.draft.trim();
+    if (!value) {
+      alert(invalidMessage);
+      return;
     }
-
-    if (result.success) scheduleTokenStatusReset(setTumblrApiStatus);
+    request.pending = true;
+    clearTimeout(request.resetTimer);
+    request.resetTimer = null;
+    const submittedRevision = request.revision;
+    setStatus('saving');
+    try {
+      const result = await save(value, state);
+      if (!credentialOwnerMounted.current) return;
+      if (!result?.success) {
+        setStatus('error');
+      } else if (request.revision !== submittedRevision) {
+        // ponytail: keep newer edits in the existing Remote draft, never replay them.
+        setStatus('success-draft');
+      } else {
+        request.draft = '';
+        setValue('');
+        setStatus('success');
+        scheduleTokenStatusReset(request, setStatus);
+      }
+    } catch {
+      if (credentialOwnerMounted.current) setStatus('error');
+    } finally {
+      request.pending = false;
+    }
   };
+
+  const handleSaveUseapiToken = () => saveCredential({
+    kind: 'useapi', save: actions.saveUseapiToken, invalidMessage: 'Please enter a valid token.',
+    setValue: setUseapiToken, setStatus: setUseapiStatus
+  });
+
+  const handleSaveTumblrApiKey = () => saveCredential({
+    kind: 'tumblr', save: actions.saveTumblrApiKey, invalidMessage: 'Please enter a valid Tumblr API key.',
+    setValue: setTumblrApiKey, setStatus: setTumblrApiStatus
+  });
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -1009,9 +1056,9 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
           manualLon={manualLon}
           setManualLon={setManualLon}
           useapiToken={useapiToken}
-          setUseapiToken={setUseapiToken}
+          setUseapiToken={editCredential('useapi', setUseapiToken, setUseapiStatus)}
           tumblrApiKey={tumblrApiKey}
-          setTumblrApiKey={setTumblrApiKey}
+          setTumblrApiKey={editCredential('tumblr', setTumblrApiKey, setTumblrApiStatus)}
           recrawl={recrawl}
           recrawlConnected={Boolean(socket?.connected)}
           visionAnalysisStatus={visionAnalysisStatus}
