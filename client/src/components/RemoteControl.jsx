@@ -93,24 +93,32 @@ const curationAtRisk = entry => entry.status === 'saving' || !entry.confirmation
   || entry.occurrence?.uncertain || entry.occurrence?.dirty
     && [entry.occurrence.rating, entry.occurrence.loved].some(value => value && value !== 'unchanged');
 
-function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapshot, applyConfirmedPhotoPatch, connectionInfo, fallbackAvailable, fallbackConsent, photoPending = false, photoRequest = null, connected = false, markPhotoPending, photoDraftRisk = { current: false } }) {
+/** @param {string} draft @param {string} status */
+const credentialAtRisk = (draft, status) => Boolean(draft) || status === 'saving' || status === 'error';
+
+function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapshot, applyConfirmedPhotoPatch, connectionInfo, fallbackAvailable, fallbackConsent, photoPending = false, photoRequest = null, connected = false, markPhotoPending, remoteDraftRisk = { current: false } }) {
   // One bounded private session survives panel/inspector unmounts, never browser storage.
   const commentSession = useState([]);
   const curationSession = useState([]);
   const linkSession = useState(emptyPhotoLinkSession), linkPending = useRef(false);
-  const photoDraftAtRisk = commentSession[0].some(commentAtRisk) || curationSession[0].some(curationAtRisk)
-    || photoLinkAtRisk(linkSession[0]);
+  const [useapiToken, setUseapiToken] = useState('');
+  const [tumblrApiKey, setTumblrApiKey] = useState('');
+  const [useapiStatus, setUseapiStatus] = useState('idle'); // idle, saving, success, success-draft, error
+  const [tumblrApiStatus, setTumblrApiStatus] = useState('idle'); // idle, saving, success, success-draft, error
+  const draftAtRisk = commentSession[0].some(commentAtRisk) || curationSession[0].some(curationAtRisk)
+    || photoLinkAtRisk(linkSession[0]) || credentialAtRisk(useapiToken, useapiStatus)
+    || credentialAtRisk(tumblrApiKey, tumblrApiStatus);
   useLayoutEffect(() => {
-    photoDraftRisk.current = photoDraftAtRisk;
-    if (!photoDraftAtRisk) return undefined;
+    remoteDraftRisk.current = draftAtRisk;
+    if (!draftAtRisk) return undefined;
     /** @param {BeforeUnloadEvent} event */
     const warn = event => { event.preventDefault(); event.returnValue = ''; };
     window.addEventListener('beforeunload', warn);
     return () => {
-      photoDraftRisk.current = false;
+      remoteDraftRisk.current = false;
       window.removeEventListener('beforeunload', warn);
     };
-  }, [photoDraftAtRisk, photoDraftRisk]);
+  }, [draftAtRisk, remoteDraftRisk]);
   const recoverySession = useState(null), recoveryPending = useRef(false);
   const sourceSetupSession = useState({});
   const [activeTab, setActiveTab] = useState('controls'); // controls, settings, photos
@@ -310,8 +318,6 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
   const [manualLat, setManualLat] = useState(state.manualLocation?.lat || 45.45);
   const [manualLon, setManualLon] = useState(state.manualLocation?.lon || -73.56);
 
-  const [useapiToken, setUseapiToken] = useState('');
-  const [tumblrApiKey, setTumblrApiKey] = useState('');
   const credentialRequests = useRef({
     useapi: { revision: 0, pending: false, draft: '', resetTimer: null },
     tumblr: { revision: 0, pending: false, draft: '', resetTimer: null }
@@ -331,8 +337,6 @@ function RemoteControl({ state, socket, setClientState, applyOfflinePhotoSnapsho
   const recrawlRequestRef = useRef(null);
   useEffect(() => () => { recrawlRequestRef.current = null; }, []);
   const [visionAnalysisStatus, setVisionAnalysisStatus] = useState('idle'); // idle, loading, success, error
-  const [useapiStatus, setUseapiStatus] = useState('idle'); // idle, saving, success, success-draft, error
-  const [tumblrApiStatus, setTumblrApiStatus] = useState('idle'); // idle, saving, success, success-draft, error
   const [visionAnalysisCount, setVisionAnalysisCount] = useState(0);
   const [visionAnalysisMessage, setVisionAnalysisMessage] = useState('');
   const visionResetTimer = useRef(null);

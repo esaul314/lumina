@@ -354,11 +354,15 @@ each field allows one pending client attempt at a time. A 15-second active-time
 deadline stops the client waiting; it does not cancel or undo a server write.
 Retrying can replace a newer value; the connected badge only indicates that a
 credential is configured, not which value was saved. Drafts survive switching
-Remote tabs, but leaving Remote or refreshing can discard them, and a new Remote
-instance can submit while an earlier write is still resolving. The synthetic
-`LUMINA_TEST_ONLY_CREDENTIAL_DRAFT=1 node test_slideshow.js` journey covers
-delayed responses, concurrent activation, tab navigation and fictional entries;
-it is not a real-provider or physical-device test.
+Remote tabs. A typed credential draft, in-flight save or unconfirmed result
+uses the existing unsaved-work warning when switching to TV View; supported
+browsers may also warn on reload or close after user interaction. Proceeding
+still discards local drafts/status, and a write may already have applied or may
+finish later. Browser or process termination is not prevented; a new Remote
+instance can submit while an earlier write resolves. The fictional
+`LUMINA_TEST_ONLY_CREDENTIAL_DRAFT=1 node test_slideshow.js` and
+`LUMINA_TEST_ONLY_CREDENTIAL_EXIT=1 node test_slideshow.js` journeys cover
+draft saves and departure guards, not real-provider or physical-device behavior.
 
 ## Current-photo edit guard
 
