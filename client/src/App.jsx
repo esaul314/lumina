@@ -47,7 +47,7 @@ window.__socket = socket;
 
 function App() {
   const [deviceMode, setDeviceMode] = useState(null); // 'tv' or 'remote'
-  const photoDraftRisk = useRef(false);
+  const remoteDraftRisk = useRef(false);
   // Keep snapshot and consent freshness in one React update so a late socket
   // observation cannot make a retained newer consent value appear freshly read.
   const [snapshot, setSnapshot] = useState({ value: null, fresh: false, epoch: null, conflict: false, photoPending: false, photoRequest: null, compactRecovery: false, httpBootstrap: false });
@@ -271,8 +271,8 @@ function App() {
   }, [deviceMode]);
 
   const toggleDeviceMode = () => {
-    if (deviceMode === 'remote' && photoDraftRisk.current
-      && !window.confirm('Switching to TV View discards unsaved photo drafts and unconfirmed save information. A save may already have applied or may still finish. Switch anyway?')) return;
+    if (deviceMode === 'remote' && remoteDraftRisk.current
+      && !window.confirm('Switching to TV View discards unsaved photo or credential drafts and unconfirmed save information. A save may already have applied or may still finish. Switch anyway?')) return;
     setDeviceMode(prev => prev === 'tv' ? 'remote' : 'tv');
   };
 
@@ -381,7 +381,7 @@ function App() {
           photoRequest={photoRequest}
           connected={connected}
           markPhotoPending={markPhotoPending}
-          photoDraftRisk={photoDraftRisk}
+          remoteDraftRisk={remoteDraftRisk}
           fallbackAvailable={fallbackAvailable}
           fallbackConsent={fallbackConsent}
           connectionInfo={connectionInfo}

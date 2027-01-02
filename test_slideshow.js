@@ -19937,6 +19937,197 @@ async function runPhotoBootstrapSafety(browser) {
 
 
 
+// Credential drafts stay in this Remote owner; leaving must be deliberate.
+async function runCredentialDraftExitGuard(browser) {
+  const entries = [
+    { name: 'useapi-token', card: 'Midjourney Integration', label: 'USEAPI.NET BEARER TOKEN',
+      button: 'Update Midjourney Token', pending: 'Saving token', failure: 'Token save not confirmed',
+      success: 'Token saved and loaded successfully' },
+    { name: 'tumblr-api-key', card: 'Tumblr API Integration', label: 'TUMBLR API KEY',
+      button: 'Update Tumblr API Key', pending: 'Saving Tumblr key', failure: 'Tumblr key save not confirmed',
+      success: 'Tumblr API key saved' }
+  ];
+  for (const width of [320, 375]) await withFixture(browser, async ({ fixture }) => {
+    const context = await browser.newContext();
+    await context.route('**/*', route => new URL(route.request().url()).origin === fixture.url
+      ? route.continue() : route.abort());
+    const remote = await context.newPage(), dialogs = [], requests = [];
+    await remote.addInitScript(() => {
+      const nativeFetch = window.fetch.bind(window);
+      window.__credentialJsonReads = 0;
+      window.fetch = async (...args) => {
+        const response = await nativeFetch(...args);
+        if (String(args[0]).includes('/api/admin/secrets/')) {
+          const json = response.json.bind(response);
+          response.json = async (...jsonArgs) => {
+            const body = await json(...jsonArgs);
+            window.__credentialJsonReads += 1;
+            return body;
+          };
+        }
+        return response;
+      };
+    });
+    let accept = false;
+    remote.on('dialog', async dialog => {
+      dialogs.push({ type: dialog.type(), text: dialog.message() });
+      await (accept ? dialog.accept() : dialog.dismiss());
+    });
+    await remote.route('**/api/admin/secrets/**', async route => {
+      const name = new URL(route.request().url()).pathname.split('/').at(-1);
+      let release;
+      const response = new Promise(resolve => { release = resolve; });
+      requests.push({ name, release });
+      const success = await response;
+      await route.fulfill(success
+        ? { status: 200, json: { success: true, secret: name, configured: true, state: { ...fixture.state,
+          [name === 'useapi-token' ? 'hasUseApiToken' : 'hasTumblrApiKey']: true } } }
+        : { status: 503, json: { error: 'Fictional unavailable' } }).catch(() => {});
+    });
+    const toTv = () => remote.getByRole('button', { name: /Switch to TV View/ });
+    const returnToRemote = async () => {
+      await expect(remote.locator('body')).toHaveClass(/mode-tv/);
+      await remote.getByRole('button', { name: /Switch to Remote/ }).click();
+      await expect(remote.locator('body')).toHaveClass(/mode-remote/);
+    };
+    const cleanSwitch = async () => {
+      const count = dialogs.length;
+      await toTv().click();
+      await returnToRemote();
+      assert.equal(dialogs.length, count, 'clean Remote must not prompt');
+    };
+    const guardedSwitch = async proceed => {
+      const count = dialogs.length;
+      accept = proceed;
+      await toTv().focus();
+      await toTv().press('Enter');
+      await expect.poll(() => dialogs.length, { timeout: 4000 }).toBe(count + 1);
+      assert.equal(dialogs.at(-1).type, 'confirm');
+      assert.match(dialogs.at(-1).text, /unsaved|unconfirmed/i);
+      assert.match(dialogs.at(-1).text, /save.*(?:already|still)/i);
+      if (!proceed) {
+        await expect(remote.locator('body')).toHaveClass(/mode-remote/);
+        await expect(toTv()).toBeFocused();
+      }
+    };
+    const guardedReload = async () => {
+      const count = dialogs.length;
+      accept = false;
+      await remote.evaluate(() => { queueMicrotask(() => location.reload()); });
+      await expect.poll(() => dialogs.length, { timeout: 4000 }).toBe(count + 1);
+      assert.equal(dialogs.at(-1).type, 'beforeunload');
+      await expect(remote.locator('body')).toHaveClass(/mode-remote/);
+    };
+    const cleanReload = async reason => {
+      const count = dialogs.length;
+      accept = true; // A stray listener must not stall the test; its dialog is still a failure.
+      await remote.reload({ timeout: 10000 });
+      await expect(remote.locator('body')).toHaveClass(/mode-remote/);
+      assert.equal(dialogs.length, count, reason);
+    };
+    const settings = () => remote.getByRole('button', { name: 'System', exact: true }).click();
+    const controls = entry => {
+      const card = remote.locator('.remote-card').filter({ hasText: entry.card });
+      return { card, input: card.getByLabel(entry.label, { exact: true }),
+        button: card.getByRole('button', { name: entry.button }) };
+    };
+    try {
+      await remote.setViewportSize({ width, height: 850 });
+      await remote.goto(fixture.url + '/?mode=remote');
+      await expect(toTv()).toBeEnabled();
+      await cleanSwitch();
+      await settings();
+      await controls(entries[0]).input.fill('fictional-tv-discard');
+      await guardedSwitch(true);
+      await expect(remote.locator('body')).toHaveClass(/mode-tv/);
+      await cleanReload('TV View must not retain the Remote unload listener');
+      for (const entry of entries) {
+        await settings();
+        let { card, input, button } = controls(entry);
+        const beforeDraft = requests.length;
+        await input.fill('fictional-unsaved');
+        await guardedSwitch(false);
+        await expect(input).toHaveValue('fictional-unsaved');
+        await guardedReload();
+        await expect(input).toHaveValue('fictional-unsaved');
+        assert.equal(requests.length, beforeDraft, 'navigation must not submit a draft');
+        await input.fill('');
+        await cleanSwitch();
+        await settings();
+        ({ card, input, button } = controls(entry));
+        await input.fill('fictional-pending');
+        const count = requests.length;
+        await button.click();
+        await expect.poll(() => requests.length).toBe(count + 1);
+        assert.equal(requests[count].name, entry.name);
+        await expect(card.getByText(entry.pending, { exact: false })).toBeVisible();
+        await input.fill(''); // An in-flight write is still at risk with no typed text.
+        await guardedSwitch(false);
+        await guardedReload();
+        requests[count].release(false);
+        await expect(card.getByText(entry.failure, { exact: false })).toBeVisible();
+        await guardedSwitch(false); // A failed acknowledgement remains unconfirmed.
+        await input.fill('fictional-retry');
+        await button.click();
+        await expect.poll(() => requests.length).toBe(count + 2);
+        requests[count + 1].release(true);
+        await expect(card.getByText(entry.success, { exact: false })).toBeVisible();
+        await expect(input).toHaveValue('');
+        await cleanReload('a confirmed save must remove the native unload warning');
+        await cleanSwitch();
+        await settings();
+        ({ card, input, button } = controls(entry));
+        await input.fill('fictional-departure');
+        await button.click();
+        await expect.poll(() => requests.length).toBe(count + 3);
+        await expect(card.getByText(entry.pending, { exact: false })).toBeVisible();
+        await guardedSwitch(true);
+        await expect(remote.locator('body')).toHaveClass(/mode-tv/);
+        await returnToRemote();
+        await settings();
+        ({ card, input } = controls(entry));
+        await input.fill('fictional-new-session');
+        const reads = await remote.evaluate(() => window.__credentialJsonReads);
+        requests[count + 2].release(true); // The old owner settles after the new draft exists.
+        await expect.poll(() => remote.evaluate(() => window.__credentialJsonReads)).toBe(reads + 1);
+        await remote.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
+        await expect(input).toHaveValue('fictional-new-session');
+        await expect(card.locator('[role="status"]')).toBeEmpty();
+        await guardedSwitch(false);
+        assert.equal(requests.length, count + 3, 'departure must not replay a save');
+        await input.fill('');
+        await cleanSwitch();
+      }
+      await openComment(remote);
+      const direct = remote.getByRole('region', { name: 'Private photo comment', exact: true });
+      const note = direct.getByRole('textbox', { name: 'Private photo comment', exact: true });
+      const savedNote = fixture.commentStore.read(fixture.collections.Fixture[0]).comment;
+      await note.fill('Fictional combined note');
+      await settings();
+      await controls(entries[0]).input.fill('fictional-combined');
+      await guardedSwitch(false); // Both owners have a draft.
+      await controls(entries[0]).input.fill('');
+      await guardedSwitch(false); // The hidden photo draft alone still protects exit.
+      await controls(entries[0]).input.fill('fictional-combined');
+      await remote.getByRole('button', { name: 'Direct Control', exact: true }).click();
+      await openComment(remote);
+      await direct.getByRole('button', { name: 'Cancel edits', exact: true }).click();
+      await guardedSwitch(false); // The hidden credential alone still protects exit.
+      await settings();
+      await controls(entries[0]).input.fill('');
+      assert.equal(fixture.commentStore.read(fixture.collections.Fixture[0]).comment, savedNote);
+      await cleanSwitch();
+      const leaked = await remote.evaluate(() => [...Object.values(localStorage), ...Object.values(sessionStorage)]
+        .some(value => /fictional-(unsaved|pending|retry|departure|new-session|combined|tv-discard)/.test(String(value))));
+      assert.equal(leaked, false, 'credential drafts must not be placed in browser storage');
+    } finally {
+      for (const request of requests) request.release(false);
+      await context.close();
+    }
+  }, landscapePhotos());
+  console.log('PASS: credential drafts and unconfirmed saves guard Remote exit');
+}
+
 async function runCredentialDraftPreservation(browser) {
   const entries=[
     {name:'useapi-token',card:'Midjourney Integration',label:'USEAPI.NET BEARER TOKEN',
@@ -21251,6 +21442,7 @@ async function main() {
       return;
     }
     if(process.env.LUMINA_TEST_ONLY_SLIDE_CASES==='1'){for(const [name,run,photos,options] of cases){await withFixture(browser,run,photos,options);console.log(`PASS: ${name}`);}return;}
+    if(process.env.LUMINA_TEST_ONLY_CREDENTIAL_EXIT==='1'){await runCredentialDraftExitGuard(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_CREDENTIAL_DRAFT==='1'){await runCredentialDraftPreservation(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_CREDENTIAL_REDIRECT==='1'){await runCredentialRedirectSafety(browser);return;}
     if(process.env.LUMINA_TEST_ONLY_REST_ONLY_CREDENTIALS==='1'){await runRestOnlyCredentialJourney(browser);return;}
